@@ -1,10 +1,14 @@
-// @effect-diagnostics nodeBuiltinImport:off - Streams go to this server's Node listener.
+// oxlint-disable effecttsgo/node-builtin-import -- Streams go to this server's Node listener.
 import * as NodeHttp from "node:http";
 import * as NodeCrypto from "node:crypto";
 import * as NodeNet from "node:net";
 
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
-import { MESH_CHANNEL_PROTOCOL, MESH_CHANNEL_ROUTE } from "@t3tools/contracts";
+import {
+  managedCapabilityDenial,
+  MESH_CHANNEL_PROTOCOL,
+  MESH_CHANNEL_ROUTE,
+} from "@t3tools/contracts";
 import { meshEarlyFirstMessage, RESUME_NOTICE } from "@t3tools/shared/mesh/resumption";
 import {
   acceptMeshEarlyFirstMessage,
@@ -31,7 +35,6 @@ import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
-import * as Stream from "effect/Stream";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -291,10 +294,9 @@ interface RouteState {
   readonly origins: typeof MeshChannelOrigins.Service;
   readonly tickets: ReturnType<typeof makeTickets>;
   readonly key: MeshChannelKey.MeshChannelKey["Service"];
-  readonly settings: ServerSettings.ServerSettingsService["Service"];
+  /** A managed policy turns linked environments off; read once, as the policy is fixed at start. */
+  readonly linksDenied: boolean;
   readonly limits: Limits;
-  /** Closes every channel admitted, handshaking or open. */
-  readonly open: Set<() => void>;
 }
 
 const encoder = new TextEncoder();
@@ -322,13 +324,11 @@ const serveChannel = Effect.fn("MeshChannel.serve")(function* (
 ) {
   const { key, limits } = state;
   const { connection, server } = input;
-  // However the channel ends (linking off, overflow, a violation), the connection goes with it.
+  // However the channel ends (overflow, a violation), the connection goes with it.
   const closing = yield* Queue.unbounded<void>();
   const closeNow = () => {
     Queue.offerUnsafe(closing, undefined);
   };
-  state.open.add(closeNow);
-  yield* Effect.addFinalizer(() => Effect.sync(() => state.open.delete(closeNow)));
   // A ticket admits a channel to the authenticated pool, but it stays only once a credential shows:
   // a ticket read off the wire buys no more than an anonymous channel's life.
   let credentialSeen = false;
@@ -622,9 +622,9 @@ const acquireSlot = (state: RouteState, clientAddress: string) => {
 
 const handler = Effect.fn("MeshChannel.handle")(function* (state: RouteState) {
   const request = yield* HttpServerRequest.HttpServerRequest;
-  // Served only while linking is on, and indistinguishable from no route at all while it is off.
-  const current = yield* state.settings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
-  if (current?.linkedEnvironmentsEnabled !== true) {
+  // Linked environments are always on unless a managed policy turns them off; then this route is
+  // indistinguishable from no route at all.
+  if (state.linksDenied) {
     return HttpServerResponse.text("Not Found", { status: 404 });
   }
   const upgrade = request.headers.upgrade?.toLowerCase();
@@ -715,17 +715,6 @@ export const layer = Layer.unwrap(
     const limits = yield* MeshChannelLimits;
     const origins = yield* MeshChannelOrigins;
     const clock = yield* Clock.Clock;
-    const open = new Set<() => void>();
-    // Turning linking off closes every channel admitted, handshaking ones included.
-    yield* settings.streamChanges.pipe(
-      Stream.runForEach((changed) =>
-        Effect.sync(() => {
-          if (changed.linkedEnvironmentsEnabled) return;
-          for (const close of open) close();
-        }),
-      ),
-      Effect.forkScoped,
-    );
     const state: RouteState = {
       provisional: new Set(),
       anonymous: makeChannelAdmissions(limits.anonymous),
@@ -737,9 +726,9 @@ export const layer = Layer.unwrap(
       origins,
       tickets: makeTickets(limits.ticketLifetime, () => monotonicMillis(clock)),
       key,
-      settings,
+      linksDenied:
+        managedCapabilityDenial(settings.managedPolicy, "linkedEnvironments") !== undefined,
       limits,
-      open,
     };
     return HttpRouter.add("GET", MESH_CHANNEL_ROUTE, handler(state));
   }),

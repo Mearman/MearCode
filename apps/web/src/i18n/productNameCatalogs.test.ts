@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Reads the committed locale catalogues from disk.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads the committed locale catalogues from disk.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -6,7 +6,11 @@ import { UPSTREAM_PRODUCT_PATTERN } from "@t3tools/shared/productName";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { loadGtHashSource } from "../../../../scripts/lib/gt-hash.ts";
-import { renameCatalog, type HashSource } from "../../../../scripts/lib/product-name-transform.ts";
+import {
+  CATALOG_DATA_FORMATS,
+  renameCatalog,
+  type HashSource,
+} from "../../../../scripts/lib/product-name-transform.ts";
 
 const DIRECTORY = NodePath.join(import.meta.dirname, "translations");
 const LOCALES = NodeFS.readdirSync(DIRECTORY)
@@ -32,7 +36,7 @@ describe("renaming the product in the locale catalogues, with GT's own hash", ()
     const unreproduced = Object.entries(english).filter(
       ([key, source]) =>
         namesUpstream(source) &&
-        !(["ICU", "JSX"] as const).some((dataFormat) => hashSource({ source, dataFormat }) === key),
+        !CATALOG_DATA_FORMATS.some((dataFormat) => hashSource({ source, dataFormat }) === key),
     );
     expect(unreproduced.map(([key]) => key)).toEqual([]);
   });
@@ -50,7 +54,7 @@ describe("renaming the product in the locale catalogues, with GT's own hash", ()
         const renamedSource = JSON.parse(
           JSON.stringify(source).replace(UPSTREAM_PRODUCT_PATTERN, "MearCode"),
         ) as string | ReadonlyArray<unknown>;
-        const dataFormat = (["ICU", "JSX"] as const).find(
+        const dataFormat = CATALOG_DATA_FORMATS.find(
           (format) => hashSource({ source, dataFormat: format }) === key,
         )!;
         const renamedKey = hashSource({ source: renamedSource, dataFormat });

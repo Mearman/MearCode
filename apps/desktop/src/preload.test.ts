@@ -26,6 +26,8 @@ describe("desktop preload", () => {
   });
 
   it("names the page main started for this document in every report", async () => {
+    // The bundle defines this at build time; a build without the connect service has none.
+    vi.stubGlobal("__T3CODE_BUILD_CONNECT_CONFIG__", null);
     vi.stubGlobal("window", Object.assign(new EventTarget(), { localStorage: undefined }));
     vi.stubGlobal(
       "document",

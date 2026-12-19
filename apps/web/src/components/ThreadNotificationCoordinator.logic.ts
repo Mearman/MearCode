@@ -3,7 +3,7 @@ import {
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
 
-import type { SidebarThreadStatus } from "./Sidebar.logic";
+import type { ThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 
 export type ThreadNotificationKind = "input" | "completion";
 
@@ -11,12 +11,10 @@ export type ThreadNotificationKind = "input" | "completion";
  * Whether a thread's status asks for the user. A failure or limit of a run read back from a
  * provider transcript happened outside T3, so only a pending request still does.
  */
-export function needsNotificationAttention(
-  status: SidebarThreadStatus,
-  external: boolean,
-): boolean {
+export function needsNotificationAttention(status: ThreadListStatus, external: boolean): boolean {
   return (
     status === "input" ||
+    status === "action" ||
     status === "request" ||
     status === "approval" ||
     (!external && (status === "failed" || status === "limited"))

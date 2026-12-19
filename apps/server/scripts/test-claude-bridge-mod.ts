@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - a script that writes a folder and runs claude.
+// oxlint-disable effecttsgo/node-builtin-import -- a script that writes a folder and runs claude.
 /**
  * Runs the T3 bridge mod's tests in Claude Code's mod test kit (`claude plugin test`), against
  * the exact files `t3 claude bridge install` writes. Needs a `claude` of the bridge's minimum

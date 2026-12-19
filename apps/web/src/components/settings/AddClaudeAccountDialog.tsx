@@ -76,7 +76,7 @@ export function AddClaudeAccountDialog({
     setError(
       failure instanceof Error
         ? (thrownErrorMessage(failure, resolveMessage) ?? failure.message)
-        : gt("Could not add the {provider} account.", { provider: "Claude" }),
+        : gt`Could not add the ${{ provider: "Claude" }} account.`,
     );
   };
 
@@ -92,10 +92,8 @@ export function AddClaudeAccountDialog({
     >
       <WizardPopup size="wide">
         <WizardHeader
-          title={gt("Add {provider} account", { provider: "Claude" })}
-          description={gt(
-            "Each account has its own config folder and sign-in. Sharing history lets both accounts resume the same sessions.",
-          )}
+          title={gt`Add ${{ provider: "Claude" }} account`}
+          description={gt`Each account has its own config folder and sign-in. Sharing history lets both accounts resume the same sessions.`}
         />
         <WizardPanel>
           {instanceId ? (
@@ -108,7 +106,7 @@ export function AddClaudeAccountDialog({
                 readOnly={!canManageProviders}
               />
             ) : (
-              <SettingsRow title={gt("Account")} description={gt("Preparing the new account.")} />
+              <SettingsRow title={gt`Account`} description={gt`Preparing the new account.`} />
             )
           ) : (
             <form
@@ -120,33 +118,31 @@ export function AddClaudeAccountDialog({
               }}
             >
               <SettingsRow
-                title={gt("Account name")}
-                description={gt("Shown in the provider list and model picker.")}
+                title={gt`Account name`}
+                description={gt`Shown in the provider list and model picker.`}
                 control={
                   <Input
-                    aria-label={gt("Account name")}
+                    aria-label={gt`Account name`}
                     value={name}
                     disabled={pending}
                     maxLength={64}
                     onChange={(event) => setName(event.target.value)}
-                    placeholder={gt("e.g. Personal or Work")}
+                    placeholder={gt`e.g. Personal or Work`}
                   />
                 }
               />
               <SettingsRow
-                title={gt("Share history with")}
-                description={gt(
-                  "Projects, sessions, file history and tasks stay in one place, so either account can resume them.",
-                )}
+                title={gt`Share history with`}
+                description={gt`Projects, sessions, file history and tasks stay in one place, so either account can resume them.`}
                 control={
                   <Select
                     value={source ? source.instanceId : ""}
                     disabled={pending}
                     onValueChange={(value) => setShareWith(value ?? "")}
                   >
-                    <SelectTrigger size="sm" aria-label={gt("Share history with")} className="w-48">
+                    <SelectTrigger size="sm" aria-label={gt`Share history with`} className="w-48">
                       <SelectValue>
-                        {source ? (source.displayName ?? "Claude") : gt("Keep history separate")}
+                        {source ? (source.displayName ?? "Claude") : gt`Keep history separate`}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
@@ -185,7 +181,7 @@ export function AddClaudeAccountDialog({
                 form="add-claude-account"
                 disabled={pending || !name.trim() || !canManageProviders}
               >
-                {pending ? gt("Adding account…") : gt("Continue")}
+                {pending ? gt`Adding account…` : gt`Continue`}
               </Button>
             </>
           )}

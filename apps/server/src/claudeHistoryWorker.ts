@@ -12,6 +12,7 @@ const decodeHistoryOptions = Schema.decodeSync(
       dir: Schema.optionalKey(Schema.String),
       includeSystemMessages: Schema.optionalKey(Schema.Boolean),
       upToMessageId: Schema.optionalKey(Schema.String),
+      title: Schema.optionalKey(Schema.String),
       agentId: Schema.optionalKey(Schema.String),
       limit: Schema.optionalKey(Schema.Number),
     }),
@@ -28,15 +29,15 @@ export async function runClaudeHistoryWorker(
   const result =
     method === "getSessionMessages"
       ? await getSessionMessages(sessionId, options)
-      : method === "getSubagentMessages" && agentId !== undefined
-        ? await getSubagentMessages(sessionId, agentId, options)
-        : method === "forkSession"
-          ? await forkSession(sessionId, options).then(async (forked) => {
-              const headMessageId = await getSessionMessages(forked.sessionId, options)
-                .then((messages) => messages.at(-1)?.uuid)
-                .catch(() => undefined);
-              return headMessageId === undefined ? forked : { ...forked, headMessageId };
-            })
+      : method === "forkSession"
+        ? await forkSession(sessionId, options).then(async (forked) => {
+            const headMessageId = await getSessionMessages(forked.sessionId, options)
+              .then((messages) => messages.at(-1)?.uuid)
+              .catch(() => undefined);
+            return headMessageId === undefined ? forked : { ...forked, headMessageId };
+          })
+        : method === "getSubagentMessages" && agentId !== undefined
+          ? await getSubagentMessages(sessionId, agentId, options)
           : (() => {
               throw new Error("Unknown Claude history operation.");
             })();

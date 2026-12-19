@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - a maintenance script that walks a transcript tree.
+// oxlint-disable effecttsgo/node-builtin-import -- a maintenance script that walks a transcript tree.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -164,19 +164,15 @@ const readAll = Effect.fn("checkClaudeTranscripts.readAll")(function* (
   tracker: ClaudeTranscriptTurnTracker,
   structure: ClaudeTranscriptStructure,
 ) {
-  const contents = [];
-  for (const turn of structure.turns) {
-    contents.push(
-      yield* readClaudeTranscriptTurn({
-        filePath,
-        index: tracker.index,
-        idScope: "check",
-        turn,
-        known: new Map(),
-      }),
-    );
-  }
-  return contents;
+  return yield* Effect.forEach(structure.turns, (turn) =>
+    readClaudeTranscriptTurn({
+      filePath,
+      index: tracker.index,
+      idScope: "check",
+      turn,
+      known: new Map(),
+    }),
+  );
 });
 
 const checkFile = Effect.fn("checkClaudeTranscripts.checkFile")(function* (

@@ -1,9 +1,9 @@
+import { SERVER_EXIT_CODE_STATE_DIR_OWNED } from "@t3tools/contracts";
+import * as NetService from "@t3tools/shared/Net";
 import { assert, describe, it } from "@effect/vitest";
-import { DESKTOP_UPDATE_IN_PROGRESS_TTL_MS } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 import * as FileSystem from "effect/FileSystem";
@@ -16,6 +16,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
+import { vi } from "vite-plus/test";
 
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -32,6 +33,11 @@ import * as DesktopBackendConfiguration from "./DesktopBackendConfiguration.ts";
 import * as DesktopBackendPool from "./DesktopBackendPool.ts";
 import { setPrimaryUnavailableShown } from "../ipc/methods/window.ts";
 import type { DesktopBackendStartConfig } from "./DesktopBackendManager.ts";
+
+// These backends use synthetic PIDs; never spawn the native recovery worker against them.
+vi.mock("./DesktopBackendRecoveryProcess.ts", () => ({
+  make: () => ({ track: async () => undefined }),
+}));
 
 // Models the spawner's release for a backend that ignores SIGTERM, without OS signals.
 const makeFakeBackendProcess = Effect.fn("test.makeFakeBackendProcess")(function* () {
@@ -71,6 +77,10 @@ const makeFakeBackendProcess = Effect.fn("test.makeFakeBackendProcess")(function
           getInputFd: () => Sink.drain,
           getOutputFd: () => Stream.empty,
           exitCode: Deferred.await(exited),
+          exitStatus: Effect.map(Deferred.await(exited), (code) => ({
+            _tag: "Exited",
+            code,
+          })),
           isRunning: Effect.sync(() => running),
           kill: () => exit,
           unref: Effect.succeed(Effect.void),
@@ -126,6 +136,7 @@ function layerPool(
     readonly backend?: Effect.Success<ReturnType<typeof makeFakeBackendProcess>>;
     // The recovery worker is a real process with wall-clock deadlines the test clock cannot move.
     readonly withoutRecoveryWorker?: boolean;
+    readonly onErrorBox?: (title: string, content: string) => Effect.Effect<void>;
   } = {},
 ): Layer.Layer<
   DesktopBackendPool.DesktopBackendPool | DesktopState.DesktopState | DesktopWindow.DesktopWindow
@@ -196,6 +207,7 @@ function layerPool(
           updateCancellations: Stream.empty,
         }),
         DesktopBrowserHost.layer,
+        Layer.mock(NetService.NetService, {}),
         Layer.succeed(DesktopBackendConfiguration.DesktopBackendConfiguration, {
           resolvePrimary:
             options.resolvePrimary ??
@@ -213,9 +225,12 @@ function layerPool(
           pickFolder: () => Effect.die("unexpected folder picker"),
           pickFiles: () => Effect.die("unexpected file picker"),
           showMessageBox: () => Effect.die("unexpected message box"),
-          showErrorBox: () => Effect.void,
+          showMessageBoxSync: () => Effect.die("unexpected message box"),
+          showErrorBox: options.onErrorBox ?? (() => Effect.void),
         } satisfies ElectronDialog.ElectronDialog["Service"]),
-        ElectronApp.layer,
+        options.onErrorBox
+          ? Layer.mock(ElectronApp.ElectronApp, { quit: Effect.void })
+          : ElectronApp.layer,
         Layer.succeed(DesktopWindow.DesktopWindow, {
           createMain: Effect.die("unexpected window create"),
           ensureMain: Effect.die("unexpected window ensure"),
@@ -230,6 +245,9 @@ function layerPool(
           dispatchMenuAction: () => Effect.die("unexpected menu action"),
           dispatchSnapShotEvent: () => Effect.void,
           zoomMain: () => Effect.die("unexpected zoom"),
+          allowThreadPopout: () => Effect.void,
+          revealThreadPopout: () => Effect.void,
+          threadPopout: () => Effect.succeedNone,
           runMainContentsCommand:
             options.onMainContentsCommand ?? (() => Effect.die("unexpected main contents command")),
           syncAppearance: Effect.void,
@@ -307,6 +325,10 @@ const makeUpdateMarkerFixture = () =>
             stderr: Stream.empty,
             all: Stream.empty,
             exitCode: Deferred.await(exited),
+            exitStatus: Effect.map(Deferred.await(exited), (code) => ({
+              _tag: "Exited",
+              code,
+            })),
             isRunning: Effect.succeed(true),
             kill: () => exit,
             stdin: Sink.drain,
@@ -379,105 +401,50 @@ describe("DesktopBackendPool", () => {
       }),
   );
 
-  it.effect("leaves a replacement update marker written while an earlier wait is pending", () =>
+  it.effect("names the WSL distro's T3 home when a WSL primary finds it owned", () =>
     Effect.gen(function* () {
-      const fixture = yield* makeUpdateMarkerFixture();
+      const errorBox = yield* Deferred.make<string>();
       yield* Effect.gen(function* () {
-        const pool = yield* DesktopBackendPool.DesktopBackendPool;
-        const primary = yield* pool.primary;
-        yield* primary.start;
-        yield* Deferred.succeed(fixture.allowReady, undefined);
-        yield* Queue.take(fixture.readyRuns);
-        yield* Deferred.await(fixture.runtimeChecked);
-        yield* TestClock.adjust(Duration.millis(DESKTOP_UPDATE_IN_PROGRESS_TTL_MS - 1_000));
-        const replacement = JSON.stringify({ startedAt: 59_000, expiresAt: 119_000 });
-        fixture.files.set(markerPath, replacement);
-        yield* TestClock.adjust(Duration.millis(DESKTOP_UPDATE_IN_PROGRESS_TTL_MS));
-        assert.equal(fixture.files.get(markerPath), replacement);
-        assert.deepEqual(fixture.removed, []);
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
-
-  it.effect("a later backend run's readiness supersedes the earlier run's marker wait", () =>
-    Effect.gen(function* () {
-      const fixture = yield* makeUpdateMarkerFixture();
-      yield* Effect.gen(function* () {
-        const pool = yield* DesktopBackendPool.DesktopBackendPool;
-        const primary = yield* pool.primary;
-        yield* primary.start;
-        yield* Deferred.succeed(fixture.allowReady, undefined);
-        yield* Queue.take(fixture.readyRuns);
-        yield* Deferred.await(fixture.runtimeChecked);
-        yield* TestClock.adjust(Duration.seconds(30));
-        yield* primary.stop();
-        yield* primary.start;
-        yield* Queue.take(fixture.readyRuns);
-        yield* TestClock.adjust(Duration.seconds(31));
-        assert.isTrue(
-          fixture.files.has(markerPath),
-          "the earlier run's wait must not end the later run's handoff",
-        );
-        assert.deepEqual(fixture.removed, []);
-        fixture.publishRuntime(124);
-        yield* TestClock.adjust(Duration.millis(100));
-        yield* Deferred.await(fixture.markerRemoved);
-        assert.deepEqual(fixture.removed, [markerPath]);
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
-
-  it.effect("unregister during pool quit does not interrupt sibling stops", () =>
-    Effect.gen(function* () {
-      const backend = yield* makeFakeBackendProcess();
-      yield* Effect.gen(function* () {
-        const pool = yield* DesktopBackendPool.DesktopBackendPool;
-        const id = DesktopBackendPool.BackendInstanceId("wsl:Ubuntu");
-        const ready = yield* Deferred.make<void>();
-        const siblingStarted = yield* Deferred.make<void>();
-        const finishSibling = yield* Deferred.make<void>();
-        let siblingCompleted = false;
-        const instance = yield* pool.register({
-          id,
-          label: Effect.succeed("WSL (Ubuntu)"),
-          configResolve: Effect.succeed(runningConfig),
-          onReady: () => Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
-        });
-        yield* instance.start;
-        yield* backend.started;
-        yield* Deferred.await(ready);
-        const quitFiber = yield* Effect.all(
-          [
-            instance.stop({ timeout: Duration.seconds(5) }),
-            Deferred.succeed(siblingStarted, undefined).pipe(
-              Effect.andThen(Deferred.await(finishSibling)),
-              Effect.andThen(
-                Effect.sync(() => {
-                  siblingCompleted = true;
+        yield* (yield* (yield* DesktopBackendPool.DesktopBackendPool).primary).start;
+        const message = yield* Deferred.await(errorBox);
+        assert.include(message, '--base-dir "/home/me/.t3"');
+        assert.notInclude(message, "/test-home");
+      }).pipe(
+        Effect.provide(
+          layerPool(Ref.makeUnsafe("WSL (Ubuntu)"), {
+            config: { ...runningConfig, runningDistro: "Ubuntu", wslT3Home: "/home/me/.t3" },
+            fileSystem: {
+              exists: () => Effect.succeed(true),
+              readFileString: (path) => Effect.die(`read the desktop home's ${path}`),
+            },
+            spawner: ChildProcessSpawner.make(() =>
+              Effect.succeed(
+                ChildProcessSpawner.makeHandle({
+                  pid: ChildProcessSpawner.ProcessId(123),
+                  stdout: Stream.empty,
+                  stderr: Stream.empty,
+                  all: Stream.empty,
+                  exitCode: Effect.succeed(
+                    ChildProcessSpawner.ExitCode(SERVER_EXIT_CODE_STATE_DIR_OWNED),
+                  ),
+                  exitStatus: Effect.succeed({
+                    _tag: "Exited",
+                    code: ChildProcessSpawner.ExitCode(SERVER_EXIT_CODE_STATE_DIR_OWNED),
+                  }),
+                  isRunning: Effect.succeed(false),
+                  kill: () => Effect.void,
+                  stdin: Sink.drain,
+                  getInputFd: () => Sink.drain,
+                  getOutputFd: () => Stream.empty,
+                  unref: Effect.succeed(Effect.void),
                 }),
               ),
             ),
-          ],
-          { concurrency: "unbounded" },
-        ).pipe(Effect.forkChild);
-        yield* Deferred.await(siblingStarted);
-        assert.equal(yield* Queue.take(backend.signals), "SIGTERM");
-        const unregisterFiber = yield* pool.unregister(id).pipe(Effect.forkChild);
-        yield* TestClock.adjust(Duration.seconds(5));
-        assert.equal(yield* Queue.take(backend.signals), "SIGKILL");
-        assert.isUndefined(quitFiber.pollUnsafe());
-        assert.isUndefined(unregisterFiber.pollUnsafe());
-        assert.isTrue(yield* backend.isRunning);
-        yield* TestClock.adjust(backend.killWait);
-        yield* Fiber.join(unregisterFiber);
-        yield* Deferred.succeed(finishSibling, undefined);
-        yield* Fiber.join(quitFiber);
-
-        assert.isTrue(siblingCompleted);
-        assert.isFalse(yield* backend.isRunning);
-        assert.isTrue(Option.isNone((yield* instance.snapshot).activePid));
-        assert.isTrue(Option.isNone(yield* pool.get(id)));
-      }).pipe(Effect.provide(layerPool(Ref.makeUnsafe("Windows"), { backend })));
+            onErrorBox: (_title, content) =>
+              Deferred.succeed(errorBox, content).pipe(Effect.asVoid),
+          }),
+        ),
+      );
     }),
   );
 
@@ -546,6 +513,10 @@ describe("DesktopBackendPool", () => {
                   stderr: Stream.empty,
                   all: Stream.empty,
                   exitCode: Deferred.await(exited),
+                  exitStatus: Effect.map(Deferred.await(exited), (code) => ({
+                    _tag: "Exited",
+                    code,
+                  })),
                   isRunning: Effect.succeed(true),
                   kill: () => exit,
                   stdin: Sink.drain,
@@ -594,6 +565,7 @@ describe("DesktopBackendPool", () => {
               stderr: Stream.empty,
               all: Stream.empty,
               exitCode: Deferred.await(exited),
+              exitStatus: Effect.map(Deferred.await(exited), (code) => ({ _tag: "Exited", code })),
               isRunning: Effect.succeed(true),
               kill: () => exit,
               stdin: Sink.drain,
@@ -646,7 +618,7 @@ describe("DesktopBackendPool", () => {
       yield* SubscriptionRef.set(primaryBackendStartup, {
         _tag: "Failing",
         reason: "The server using this T3 home is not answering.",
-        managedPolicy: false,
+        kind: "generic",
         output: "",
       });
     });

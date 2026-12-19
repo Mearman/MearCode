@@ -10,13 +10,12 @@ import {
   threadAccountToConfirm,
 } from "@t3tools/client-runtime/state/thread-workflows";
 import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
-import { m } from "../../i18n/messages";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -35,6 +34,7 @@ export function ThreadAccountConfirmButton(props: {
   readonly row: FailureRow;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const confirm = useAtomCommand(serverEnvironment.confirmClaudeThreadAccount, {
     reportFailure: false,
   });
@@ -51,7 +51,7 @@ export function ThreadAccountConfirmButton(props: {
   return (
     <View className="ml-7 mt-2">
       <Button
-        label={gt("Send as this account")}
+        label={gt`Send as this account`}
         tone="secondary"
         disabled={busy}
         onPress={() => {
@@ -65,7 +65,7 @@ export function ThreadAccountConfirmButton(props: {
               if (result._tag !== "Success") {
                 const failure = squashAtomCommandFailure(result);
                 Dialog.alert(
-                  gt("Could not confirm the account"),
+                  gt`Could not confirm the account`,
                   failure instanceof Error
                     ? (errorDisplayMessage(failure, m) ?? failure.message)
                     : undefined,
@@ -75,14 +75,14 @@ export function ThreadAccountConfirmButton(props: {
               const outcome = result.value.outcome;
               if (outcome === "confirmed")
                 Dialog.alert(
-                  gt("Account confirmed"),
-                  gt("Anything refused before was not sent, so send it again."),
+                  gt`Account confirmed`,
+                  gt`Anything refused before was not sent, so send it again.`,
                 );
               else if (outcome === "stale")
                 Dialog.alert(
-                  gt("Claude is now signed in as another account. Send again to see which."),
+                  gt`Claude is now signed in as another account. Send again to see which.`,
                 );
-              else Dialog.alert(gt("This thread has no account change to confirm."));
+              else Dialog.alert(gt`This thread has no account change to confirm.`);
             })
             .finally(() => setBusy(false));
         }}

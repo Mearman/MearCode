@@ -102,10 +102,29 @@ export const renderCliShim = (input: {
     `trap 'if [ -n "$cli" ]; then kill -HUP "$cli" 2>/dev/null; else stop=HUP; fi' HUP`,
     // A Ctrl-C that lands before $cli is known becomes TERM.
     `trap '[ -n "$cli" ] || stop=TERM' INT`,
-    // The mounter unmounts itself on TERM, which it ignores here, so this trap unmounts it, lazily
-    // like the runtime since the server's children may still be exiting. It and the commands it
-    // runs ignore further stops, or a second Ctrl-C would leave the extracted image behind.
-    `trap 'trap "" INT TERM HUP; [ -z "$mount" ] || fusermount3 -uz "$mount" 2>/dev/null || fusermount -uz "$mount" 2>/dev/null; kill -HUP "$mounter" 2>/dev/null; rm -rf "$work"' EXIT`,
+    // The mounter, which would unmount itself on TERM, ignores it here, so this unmounts it lazily
+    // while the server's children exit. A wrapper (AppImageLauncher's binfmt-bypass) or a caller
+    // ignoring HUP can shield the runtime, so HUP goes to the whole group, then KILL. Cleanup
+    // ignores further stops, or a second Ctrl-C would leave the extracted image behind.
+    "cleanup() {",
+    "  trap '' INT TERM HUP",
+    '  if [ -n "$mounter" ]; then',
+    '    [ -z "$mount" ] || fusermount3 -uz "$mount" 2>/dev/null || fusermount -uz "$mount" 2>/dev/null',
+    '    kill -HUP -"$mounter" 2>/dev/null',
+    "    i=0",
+    '    while [ "$i" -lt 20 ] && kill -0 -"$mounter" 2>/dev/null; do',
+    '      [ "$i" -ne 6 ] || kill -KILL -"$mounter" 2>/dev/null',
+    // `command` skips any shell function named sleep, such as the tests' hook that holds the
+    // launcher's startup polls, so teardown always waits with the utility itself.
+    "      command sleep 0.05",
+    "      i=$((i + 1))",
+    "    done",
+    // A killed runtime cannot remove its mount point; rmdir leaves it if anything is still in it.
+    '    [ -z "$mount" ] || rmdir "$mount" 2>/dev/null',
+    "  fi",
+    '  rm -rf "$work"',
+    "}",
+    "trap cleanup EXIT",
     // mktemp ignores stops: one killing it after it made the directory would leave that behind. One
     // that lands before then, or on the extraction, kills it, which is then no failure.
     `work=$(trap '' INT TERM HUP; mktemp -d) || { [ -z "$stop" ] || exit 130; exit 1; }`,
@@ -129,6 +148,8 @@ export const renderCliShim = (input: {
     '[ -z "$stop" ] || exit 130',
     // Without FUSE the runtime cannot mount (it prints why and exits); extracting the image still works.
     'if [ -z "$mount" ]; then',
+    '  wait "$mounter" 2>/dev/null',
+    "  mounter=",
     '  (cd "$work" && "$app" --appimage-extract >/dev/null) || { [ -z "$stop" ] || exit 130; echo "Could not open $app." >&2; exit 1; }',
     '  mount="$work/squashfs-root"',
     "fi",

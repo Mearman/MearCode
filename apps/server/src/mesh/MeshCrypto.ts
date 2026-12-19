@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Node's CSPRNG is the server's randomness.
+// oxlint-disable effecttsgo/node-builtin-import -- Node's CSPRNG is the server's randomness.
 import * as NodeCrypto from "node:crypto";
 
 import { type MeshCrypto, nobleMeshCrypto } from "@t3tools/shared/mesh/crypto";

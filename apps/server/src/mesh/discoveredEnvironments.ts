@@ -41,19 +41,20 @@ export const MESH_DISCOVERED_MAX_PER_SOURCE = 4;
 export const MESH_DISCOVERED_SAVE_SPACING = Duration.seconds(5);
 
 /**
- * Whether discovery runs: it needs linked environments, its own opt-in (it announces this
- * machine's name and addresses), and a policy that lets other machines in.
+ * Whether discovery runs: its own opt-in (it announces this machine's name and addresses), and a
+ * policy that leaves linked environments on (they are otherwise always on) and lets other machines
+ * in.
  */
 export const discoveryActive = (
-  settings: Pick<ServerSettings, "linkedEnvironmentsEnabled" | "meshDiscoveryEnabled">,
+  settings: Pick<ServerSettings, "meshDiscoveryEnabled">,
   policy: ManagedLimits.PolicyDocument,
 ) =>
-  settings.linkedEnvironmentsEnabled &&
   settings.meshDiscoveryEnabled &&
+  policy.document?.limits?.linkedEnvironments !== false &&
   ManagedLimits.allowsRemoteClients(policy);
 
 export const DISCOVERY_OFF_MESSAGE =
-  'Discovery is off here. Set "linkedEnvironmentsEnabled" and "meshDiscoveryEnabled" to true in userdata/settings.json in this T3 home.';
+  'Discovery is off here. Set "meshDiscoveryEnabled" to true in userdata/settings.json in this T3 home.';
 
 /** One discovered environment as this one keeps it: what is listed, plus the key it announced. */
 export const DiscoveredEntry = Schema.Struct({

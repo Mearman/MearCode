@@ -441,7 +441,7 @@ const driver = ProviderDriverKind.make("claudeAgent");
 const instanceId = ProviderInstanceId.make("claude");
 const threadId = ThreadId.make("thread-held");
 const modelSelection = { instanceId, model: "default" } as const;
-const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: "/work",
@@ -472,7 +472,7 @@ const providerThread = (now: DateTime.Utc): OrchestrationV2ProviderThread => ({
 const turnInput = (
   thread: OrchestrationV2ProviderThread,
   now: DateTime.Utc,
-): ProviderAdapter.ProviderAdapterV2TurnInput => ({
+): ProviderAdapter.ProviderAdapterTurnInput => ({
   appThread: {
     createdBy: "user",
     creationSource: "web",
@@ -516,7 +516,7 @@ const turnInput = (
 
 type FakeRuntime = Required<
   Pick<
-    ProviderAdapter.ProviderAdapterV2SessionRuntime,
+    ProviderAdapter.ProviderAdapterSessionRuntime,
     | "driver"
     | "resumeThread"
     | "startTurn"
@@ -669,7 +669,7 @@ describe("gateHeldClaudeSessionRuntime", () => {
     operations: Readonly<
       Record<
         string,
-        Effect.Effect<unknown, ProviderAdapter.ProviderAdapterV2Error | ProviderMcpSignInError>
+        Effect.Effect<unknown, ProviderAdapter.ProviderAdapterError | ProviderMcpSignInError>
       >
     >,
   ) =>
@@ -758,7 +758,7 @@ describe("gateHeldClaudeSessionRuntime", () => {
     // A sender with terminal:operate, unless a test says otherwise.
     const turn = (
       now: DateTime.Utc,
-      message: Partial<ProviderAdapter.ProviderAdapterV2TurnMessage>,
+      message: Partial<ProviderAdapter.ProviderAdapterTurnMessage>,
     ) => {
       const base = turnInput(providerThread(now), now);
       return {

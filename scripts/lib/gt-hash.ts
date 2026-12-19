@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Resolves a transitive package from a given file.
 import * as NodeModule from "node:module";
 import * as NodeURL from "node:url";
 

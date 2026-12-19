@@ -57,7 +57,7 @@ import { LAN, LINK6, makeMemoryBus } from "./MeshDiscoveryTransport.testkit.ts";
 import * as MeshIdentity from "./MeshIdentity.ts";
 
 const NOW_MS = Date.UTC(2026, 10, 1);
-const ON = { linkedEnvironmentsEnabled: true, meshDiscoveryEnabled: true };
+const ON = { meshDiscoveryEnabled: true };
 
 const endpointsOf = (resolve: () => Effect.Effect<ReadonlyArray<ServerDirectEndpoint>>) =>
   Layer.succeed(DirectEndpoints.DirectEndpoints, {
@@ -83,7 +83,12 @@ const discovering = (
     Layer.provide(options.endpoints ?? noEndpoints),
     Layer.provide(ManagedPolicy.layerTest()),
     Layer.provideMerge(
-      layerLinkingEnvironment(descriptor, undefined, undefined, options.settings ?? ON),
+      layerLinkingEnvironment(
+        descriptor,
+        undefined,
+        undefined,
+        ServerSettings.layerTest(options.settings ?? ON),
+      ),
     ),
     Layer.provideMerge(ServerSecretStore.layer),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mesh-discovery-" })),
@@ -483,9 +488,9 @@ it.effect(
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
         const bus = yield* makeMemoryBus;
-        // Linking alone does not announce this machine.
+        // Linked environments, always on, do not announce this machine on their own.
         const a = yield* discovering(laptop, bus.layer(), {
-          settings: { linkedEnvironmentsEnabled: true, meshDiscoveryEnabled: false },
+          settings: { meshDiscoveryEnabled: false },
         });
         expect(yield* bus.openCount).toBe(0);
         expect(yield* bus.heard).toEqual([]);
@@ -497,12 +502,12 @@ it.effect(
         yield* bus.send(presenceOf(generateMeshIdentityKeyPair(), "environment-x", "X", []));
         expect(yield* labelsOf(a)).toEqual(["X"]);
 
-        yield* a.settings.updateSettings({ linkedEnvironmentsEnabled: false });
+        yield* a.settings.updateSettings({ meshDiscoveryEnabled: false });
         yield* TestClock.adjust(MESH_ANNOUNCE_INTERVAL);
         yield* bus.awaitOpen(0);
         // Closing forgets what was heard, in the file the CLI reads too.
         expect(yield* readDiscoveredFile(a.stateDir)).toEqual([]);
-        yield* a.settings.updateSettings({ linkedEnvironmentsEnabled: true });
+        yield* a.settings.updateSettings({ meshDiscoveryEnabled: true });
         expect(yield* labelsOf(a)).toEqual([]);
       }),
     ).pipe(Effect.provide(NodeServices.layer)),

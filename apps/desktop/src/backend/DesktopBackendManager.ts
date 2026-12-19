@@ -16,9 +16,11 @@ import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { HttpClient } from "effect/http";
+import { msg } from "gt-i18n";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import {
+  SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE,
   SERVER_EXIT_CODE_MANAGED_POLICY,
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
   DesktopBackendBootstrap,
@@ -34,8 +36,11 @@ import {
   databaseMigrationProgress,
   isRunningDatabaseMigrations,
 } from "@t3tools/shared/databaseMigrationLog";
+import * as NetService from "@t3tools/shared/Net";
 import { waitForHttpReady as waitForHttpReadyShared } from "@t3tools/shared/httpReadiness";
+import { manageTailscaleServe } from "@t3tools/tailscale";
 
+import { m } from "../i18n/messages.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopBrowserHost from "../preview/DesktopBrowserHost.ts";
@@ -65,7 +70,10 @@ const ATTACHED_SERVER_PROBE_INTERVAL = Duration.millis(DESKTOP_ATTACHED_SERVER_P
 const { logWarning: logBackendProcessWarning } =
   DesktopObservability.makeComponentLogger("desktop-backend-process");
 
-type BackendProcessLayerServices = ChildProcessSpawner.ChildProcessSpawner | HttpClient.HttpClient;
+type BackendProcessLayerServices =
+  | ChildProcessSpawner.ChildProcessSpawner
+  | HttpClient.HttpClient
+  | NetService.NetService;
 
 type BackendProcessRunRequirements = BackendProcessLayerServices | Scope.Scope;
 
@@ -99,6 +107,10 @@ export interface DesktopBackendStartConfig extends BackendProcessContext {
   readonly preflightFailure: Option.Option<PreflightFailure>;
   /** Set for a backend without a control channel; each evaluation yields a fresh probe. */
   readonly readinessProbe?: Effect.Effect<BackendReadinessProbe>;
+  readonly hostTailscaleServe?: {
+    readonly tailscaleServeEnabled: boolean;
+    readonly tailscaleServePort: number;
+  };
   readonly runningDistro?: string;
   readonly wslRuntimeId?: string;
   readonly wslT3Home?: string | null;
@@ -317,8 +329,7 @@ export const PRIMARY_INSTANCE_ID: BackendInstanceId = BackendInstanceId(
 
 export interface BackendStartupFailure {
   readonly reason: string;
-  /** The server refused to start under this machine's managed policy. */
-  readonly managedPolicy: boolean;
+  readonly kind: "generic" | "managed-policy" | "incompatible-database";
   /** Tail of the last run's stdout and stderr. */
   readonly output: string;
 }
@@ -343,10 +354,13 @@ export interface BackendInstanceSpec {
   readonly onReady?: (httpBaseUrl: URL, pid: number) => Effect.Effect<void>;
   readonly onShutdown?: () => Effect.Effect<void>;
   readonly onPreflightFailed?: (failure: PreflightFailure) => Effect.Effect<boolean>;
-  readonly onStateDirOwned?: () => Effect.Effect<void>;
+  /** Receives the refused run's WSL fields: a WSL backend's home is the distro's, not the desktop's. */
+  readonly onStateDirOwned?: (
+    run: Pick<DesktopBackendStartConfig, "runningDistro" | "wslT3Home">,
+  ) => Effect.Effect<void>;
   /** An attached run's session was replaced; a renderer still holds the old token. */
   readonly onSessionRenewed?: () => Effect.Effect<void>;
-  /** Fires on each repeated crash or readiness timeout until the backend becomes ready. */
+  /** Reports refusals immediately, as well as repeated crashes and readiness timeouts. */
   readonly onStartupFailure?: (failure: BackendStartupFailure) => Effect.Effect<void>;
   readonly onMigrationProgress?: (
     progress: DatabaseMigrationProgress | null,
@@ -737,7 +751,52 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     ),
   );
 
-  yield* probeReadiness().pipe(Effect.repeat({ while: (ready) => !ready }), Effect.forkScoped);
+  const hostServe = options.hostTailscaleServe?.tailscaleServeEnabled
+    ? options.hostTailscaleServe
+    : undefined;
+  const hostServeScope = hostServe === undefined ? undefined : yield* Scope.make("sequential");
+  const publishHostServe =
+    hostServe === undefined || hostServeScope === undefined
+      ? Effect.void
+      : Effect.gen(function* () {
+          const loopbackReady = waitForHttpReady({
+            ...readinessContext,
+            ...(options.readinessProbe === undefined
+              ? {}
+              : { readinessProbe: options.readinessProbe }),
+            httpBaseUrl: new URL(`http://127.0.0.1:${options.bootstrap.port}`),
+            timeout: Duration.seconds(10),
+          });
+          // Tailscale Serve proxies to Windows loopback, which WSL can forward after the distro IP is ready.
+          yield* loopbackReady.pipe(
+            Effect.catchTags({
+              BackendReadinessTimeoutError: () =>
+                logBackendProcessWarning(
+                  "WSL localhost forwarding is not yet reachable; waiting before enabling Tailscale HTTPS",
+                  { localPort: options.bootstrap.port, servePort: hostServe.tailscaleServePort },
+                ).pipe(Effect.andThen(loopbackReady.pipe(Effect.retry({ while: () => true })))),
+            }),
+          );
+          yield* manageTailscaleServe({
+            localPort: options.bootstrap.port,
+            servePort: hostServe.tailscaleServePort,
+          }).pipe(Scope.provide(hostServeScope));
+        });
+
+  const readinessFiber = yield* probeReadiness().pipe(
+    Effect.repeat({ while: (ready) => !ready }),
+    Effect.andThen(publishHostServe),
+    Effect.forkScoped,
+  );
+  const stopHostServe =
+    hostServeScope === undefined
+      ? Effect.void
+      : Fiber.interrupt(readinessFiber).pipe(
+          Effect.andThen(Scope.close(hostServeScope, Exit.void)),
+        );
+  if (hostServeScope !== undefined) {
+    yield* Effect.addFinalizer(() => stopHostServe);
+  }
 
   const exit = yield* handle.exitCode.pipe(
     Effect.withSpan("desktop.backendProcess.awaitExit"),
@@ -770,6 +829,8 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     Effect.exit,
   );
   yield* options.onExitObserved?.() ?? Effect.void;
+  // Retire the host Serve route before the supervisor can start the next launch.
+  yield* stopHostServe;
   // A cancelled run may leave a survivor. Only forget after observing a real exit.
   if (tracking && Exit.isSuccess(exit)) {
     const forgetProcess = yield* Fiber.join(tracking);
@@ -797,6 +858,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   | FileSystem.FileSystem
   | ChildProcessSpawner.ChildProcessSpawner
   | HttpClient.HttpClient
+  | NetService.NetService
   | DesktopObservability.DesktopBackendOutputLogFactory
   | DesktopTelemetryPublisher.DesktopTelemetryPublisher
   | DesktopBrowserHost.DesktopBrowserHost
@@ -812,6 +874,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const httpClient = yield* HttpClient.HttpClient;
+  const net = yield* NetService.NetService;
   const state = yield* SubscriptionRef.make(initialState);
   const mutex = yield* Semaphore.make(1);
   const outputTail = yield* Ref.make("");
@@ -819,11 +882,9 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   // One streaming decoder per stream keeps UTF-8 characters split across chunks intact.
   const makeOutputDecoders = () => ({ stdout: new TextDecoder(), stderr: new TextDecoder() });
   let outputDecoders = makeOutputDecoders();
-  const reportStartupFailure = (reason: string, managedPolicy = false) =>
+  const reportStartupFailure = (reason: string, kind: BackendStartupFailure["kind"] = "generic") =>
     Ref.get(outputTail).pipe(
-      Effect.flatMap(
-        (output) => spec.onStartupFailure?.({ reason, managedPolicy, output }) ?? Effect.void,
-      ),
+      Effect.flatMap((output) => spec.onStartupFailure?.({ reason, kind, output }) ?? Effect.void),
     );
 
   const { logWarning: logInstanceWarning, logError: logInstanceError } =
@@ -862,10 +923,12 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   const finalizeRun = Effect.fn("desktop.backendInstance.finalizeRun")(function* (
     runId: number,
     reason: string,
+    run: Pick<DesktopBackendStartConfig, "runningDistro" | "wslT3Home">,
     exitCode?: number,
     homeRefused = false,
   ) {
     const stateDirOwned = homeRefused || exitCode === SERVER_EXIT_CODE_STATE_DIR_OWNED;
+    const incompatibleDatabase = exitCode === SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE;
     yield* mutex.withPermits(1)(
       Effect.gen(function* () {
         const { isCurrentRun, nextState, pid, exitObserved, stopRequested, wasReady } =
@@ -937,12 +1000,24 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
         }
 
         if (isCurrentRun && nextState.desiredRunning) {
-          if (stateDirOwned && !stopRequested) {
+          if ((stateDirOwned || incompatibleDatabase) && !stopRequested) {
             yield* SubscriptionRef.update(state, (latest) => ({
               ...latest,
               desiredRunning: false,
             }));
-            yield* (spec.onStateDirOwned?.() ?? Effect.void).pipe(Effect.ignore);
+            if (stateDirOwned) {
+              yield* (spec.onStateDirOwned?.(run) ?? Effect.void).pipe(Effect.ignore);
+            } else {
+              yield* logInstanceError("backend refused incompatible database", { reason });
+              yield* reportStartupFailure(
+                m(
+                  msg(
+                    "This version of T3 Code does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
+                  ),
+                ),
+                "incompatible-database",
+              );
+            }
             return;
           }
           yield* scheduleRestart(reason, exitCode);
@@ -1060,267 +1135,283 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
       watchAttachedServer(config, runId),
       Deferred.await(closed).pipe(Effect.as({ reason: "stopped", refused: false })),
     ).pipe(
-      Effect.flatMap((outcome) => finalizeRun(runId, outcome.reason, undefined, outcome.refused)),
+      Effect.flatMap((outcome) =>
+        finalizeRun(runId, outcome.reason, {}, undefined, outcome.refused),
+      ),
       Effect.ensuring(Scope.close(runScope, Exit.void).pipe(Effect.ignore)),
     );
     const fiber = yield* Effect.forkIn(program, parentScope);
     yield* updateActiveRun(runId, (run) => ({ ...run, fiber: Option.some(fiber) }));
   });
 
-  const start: Effect.Effect<void> = Effect.suspend(() =>
-    mutex.withPermits(1)(
-      Effect.gen(function* () {
-        const current = yield* SubscriptionRef.get(state);
-        if (Option.isSome(current.active)) {
-          if (!current.desiredRunning) {
-            yield* SubscriptionRef.update(state, (latest) => ({
-              ...latest,
-              desiredRunning: true,
-            }));
+  const startWith = (fromRestart: boolean): Effect.Effect<void> =>
+    Effect.suspend(() =>
+      mutex.withPermits(1)(
+        Effect.gen(function* () {
+          const current = yield* SubscriptionRef.get(state);
+          // A stop that ran while this restart waited for the lock wins.
+          if (fromRestart && !current.desiredRunning) return;
+          if (Option.isSome(current.active)) {
+            if (!current.desiredRunning) {
+              yield* SubscriptionRef.update(state, (latest) => ({
+                ...latest,
+                desiredRunning: true,
+              }));
+            }
+            return;
           }
-          return;
-        }
 
-        if (current.ready) {
-          yield* spec.onShutdown?.() ?? Effect.void;
-          yield* SubscriptionRef.update(state, (latest) =>
-            latest.ready ? { ...latest, ready: false } : latest,
-          );
-        }
-        const config = yield* spec.configResolve.pipe(
-          Effect.tapError((error) =>
-            logInstanceError("failed to generate desktop backend configuration", {
-              cause: error.message,
-            }),
-          ),
-          Effect.option,
-        );
-        if (Option.isNone(config)) {
-          if (current.desiredRunning) {
-            yield* scheduleRestart("failed to generate desktop backend configuration");
-          }
-          return;
-        }
-        if (config.value._tag === "Attach") {
-          yield* cancelRestart;
-          yield* startAttachedRun(config.value);
-          return;
-        }
-        const spawnConfig = config.value;
-        const entryExists = yield* fileSystem
-          .exists(spawnConfig.entryPath)
-          .pipe(Effect.orElseSucceed(() => false));
-
-        const resetFatalPreflightCounter =
-          !current.desiredRunning && current.preflightFailureAttempt > 0;
-        yield* cancelRestart;
-        yield* SubscriptionRef.update(state, (latest) => ({
-          ...latest,
-          desiredRunning: true,
-          ready: false,
-          config: Option.some(spawnConfig),
-          preflightFailureAttempt: resetFatalPreflightCounter ? 0 : latest.preflightFailureAttempt,
-        }));
-
-        const preflightFailure = spawnConfig.preflightFailure;
-        if (Option.isSome(preflightFailure)) {
-          const { reason, fatal, retryLimit } = preflightFailure.value;
-          if (!fatal && retryLimit === undefined) {
+          if (current.ready) {
+            yield* spec.onShutdown?.() ?? Effect.void;
             yield* SubscriptionRef.update(state, (latest) =>
-              latest.preflightFailureAttempt === 0
-                ? latest
-                : { ...latest, preflightFailureAttempt: 0 },
+              latest.ready ? { ...latest, ready: false } : latest,
             );
-            yield* scheduleRestart(reason);
+          }
+          const config = yield* spec.configResolve.pipe(
+            Effect.tapError((error) =>
+              logInstanceError("failed to generate desktop backend configuration", {
+                cause: error.message,
+              }),
+            ),
+            Effect.option,
+          );
+          if (Option.isNone(config)) {
+            if (current.desiredRunning) {
+              yield* scheduleRestart("failed to generate desktop backend configuration");
+            }
             return;
           }
-          const attemptLimit = retryLimit ?? MAX_PREFLIGHT_FAILURE_ATTEMPTS;
-          const attempt = yield* SubscriptionRef.modify(state, (latest) => {
-            const next = latest.preflightFailureAttempt + 1;
-            return [next, { ...latest, preflightFailureAttempt: next }] as const;
-          });
-          if (attempt > attemptLimit) {
-            yield* logInstanceError("backend preflight still failing after fallback; stopping", {
-              reason,
-              attempt,
-            });
-            yield* SubscriptionRef.update(state, (latest) => ({
-              ...latest,
-              desiredRunning: false,
-              ready: false,
-            }));
+          if (config.value._tag === "Attach") {
+            yield* cancelRestart;
+            yield* startAttachedRun(config.value);
             return;
           }
-          if (attempt === attemptLimit) {
-            yield* logInstanceError(
-              "backend preflight failed repeatedly; surfacing and falling back",
-              { reason, attempt },
-            );
-            const shouldRestart = yield* (
-              spec.onPreflightFailed?.(preflightFailure.value) ?? Effect.succeed(false)
-            );
-            if (shouldRestart) {
+          const spawnConfig = config.value;
+          const entryExists = yield* fileSystem
+            .exists(spawnConfig.entryPath)
+            .pipe(Effect.orElseSucceed(() => false));
+
+          const resetFatalPreflightCounter =
+            !current.desiredRunning && current.preflightFailureAttempt > 0;
+          yield* cancelRestart;
+          yield* SubscriptionRef.update(state, (latest) => ({
+            ...latest,
+            desiredRunning: true,
+            ready: false,
+            config: Option.some(spawnConfig),
+            preflightFailureAttempt: resetFatalPreflightCounter
+              ? 0
+              : latest.preflightFailureAttempt,
+          }));
+
+          const preflightFailure = spawnConfig.preflightFailure;
+          if (Option.isSome(preflightFailure)) {
+            const { reason, fatal, retryLimit } = preflightFailure.value;
+            if (!fatal && retryLimit === undefined) {
+              yield* SubscriptionRef.update(state, (latest) =>
+                latest.preflightFailureAttempt === 0
+                  ? latest
+                  : { ...latest, preflightFailureAttempt: 0 },
+              );
               yield* scheduleRestart(reason);
-            } else {
+              return;
+            }
+            const attemptLimit = retryLimit ?? MAX_PREFLIGHT_FAILURE_ATTEMPTS;
+            const attempt = yield* SubscriptionRef.modify(state, (latest) => {
+              const next = latest.preflightFailureAttempt + 1;
+              return [next, { ...latest, preflightFailureAttempt: next }] as const;
+            });
+            if (attempt > attemptLimit) {
+              yield* logInstanceError("backend preflight still failing after fallback; stopping", {
+                reason,
+                attempt,
+              });
               yield* SubscriptionRef.update(state, (latest) => ({
                 ...latest,
                 desiredRunning: false,
                 ready: false,
               }));
-            }
-            return;
-          }
-          yield* scheduleRestart(reason);
-          return;
-        }
-        yield* SubscriptionRef.update(state, (latest) =>
-          latest.preflightFailureAttempt === 0 ? latest : { ...latest, preflightFailureAttempt: 0 },
-        );
-
-        if (!entryExists) {
-          yield* scheduleRestart(`missing server entry at ${spawnConfig.entryPath}`);
-          return;
-        }
-
-        const runScope = yield* Scope.make("sequential");
-        const runId = yield* SubscriptionRef.modify(state, (latest) => [
-          latest.nextRunId,
-          {
-            ...latest,
-            active: Option.some({
-              id: latest.nextRunId,
-              scope: runScope,
-              fiber: Option.none(),
-              pid: Option.none(),
-              exitObserved: false,
-              stopRequested: false,
-            } satisfies ActiveBackendRun),
-            nextRunId: latest.nextRunId + 1,
-          },
-        ]);
-
-        const program = runBackendProcess({
-          ...spawnConfig,
-          ...(spec.trackProcess === undefined ? {} : { trackProcess: spec.trackProcess }),
-          desktopTelemetryStream: desktopTelemetryPublisher.encoded,
-          desktopBrowserStream: desktopBrowserHost.events,
-          onDesktopBrowserCommand: desktopBrowserHost.handleCommandLine,
-          onDesktopTelemetryControl: (message) =>
-            desktopTelemetryPublisher.handleControlForSource(spec.id, message),
-          onStarted: Effect.fn("desktop.backendInstance.onStarted")(function* (pid) {
-            yield* updateActiveRun(runId, (run) => ({
-              ...run,
-              pid: Option.some(pid),
-            }));
-            yield* Ref.set(outputTail, "");
-            yield* Ref.set(migrationProgress, null);
-            yield* spec.onMigrationProgress?.(null) ?? Effect.void;
-            outputDecoders = makeOutputDecoders();
-            yield* backendOutputLog.beginSession({
-              details: `pid=${pid} port=${spawnConfig.bootstrap.port} cwd=${spawnConfig.cwd}`,
-            });
-          }),
-          onExitObserved: () =>
-            updateActiveRun(runId, (run) => ({
-              ...run,
-              exitObserved: true,
-            })),
-          onReady: Effect.fn("desktop.backendInstance.onReady")(function* (pid) {
-            const isCurrentRun = yield* SubscriptionRef.modify(state, (latest) => {
-              const activeRun = Option.getOrUndefined(latest.active);
-              if (activeRun?.id !== runId) {
-                return [false, latest] as const;
-              }
-
-              return [
-                true,
-                {
-                  ...latest,
-                  restartAttempt: 0,
-                  ready: true,
-                },
-              ] as const;
-            });
-            if (!isCurrentRun) {
               return;
             }
-
-            yield* Ref.set(migrationProgress, null);
-            yield* spec.onMigrationProgress?.(null) ?? Effect.void;
-            yield* spec.onReady?.(spawnConfig.httpBaseUrl, pid) ?? Effect.void;
-            if (spawnConfig.runningDistro !== undefined && spawnConfig.wslRuntimeId !== undefined) {
-              yield* wslEnvironment.pruneRuntimes(
-                spawnConfig.runningDistro,
-                spawnConfig.wslRuntimeId,
-                spawnConfig.wslT3Home ?? null,
+            if (attempt === attemptLimit) {
+              yield* logInstanceError(
+                "backend preflight failed repeatedly; surfacing and falling back",
+                { reason, attempt },
               );
+              const shouldRestart = yield* (
+                spec.onPreflightFailed?.(preflightFailure.value) ?? Effect.succeed(false)
+              );
+              if (shouldRestart) {
+                yield* scheduleRestart(reason);
+              } else {
+                yield* SubscriptionRef.update(state, (latest) => ({
+                  ...latest,
+                  desiredRunning: false,
+                  ready: false,
+                }));
+              }
+              return;
             }
-          }),
-          onReadinessFailure: Effect.fn("desktop.backendInstance.onReadinessFailure")(
-            function* (error) {
-              if (
-                (yield* Ref.get(migrationProgress)) !== null ||
-                isRunningDatabaseMigrations(yield* Ref.get(outputTail))
-              ) {
-                yield* logInstanceWarning("backend is still migrating its database; waiting", {
-                  error: error.message,
-                });
+            yield* scheduleRestart(reason);
+            return;
+          }
+          yield* SubscriptionRef.update(state, (latest) =>
+            latest.preflightFailureAttempt === 0
+              ? latest
+              : { ...latest, preflightFailureAttempt: 0 },
+          );
+
+          if (!entryExists) {
+            yield* scheduleRestart(`missing server entry at ${spawnConfig.entryPath}`);
+            return;
+          }
+
+          const runScope = yield* Scope.make("sequential");
+          const runId = yield* SubscriptionRef.modify(state, (latest) => [
+            latest.nextRunId,
+            {
+              ...latest,
+              active: Option.some({
+                id: latest.nextRunId,
+                scope: runScope,
+                fiber: Option.none(),
+                pid: Option.none(),
+                exitObserved: false,
+                stopRequested: false,
+              } satisfies ActiveBackendRun),
+              nextRunId: latest.nextRunId + 1,
+            },
+          ]);
+
+          const program = runBackendProcess({
+            ...spawnConfig,
+            ...(spec.trackProcess === undefined ? {} : { trackProcess: spec.trackProcess }),
+            desktopTelemetryStream: desktopTelemetryPublisher.encoded,
+            desktopBrowserStream: desktopBrowserHost.events,
+            onDesktopBrowserCommand: desktopBrowserHost.handleCommandLine,
+            onDesktopTelemetryControl: (message) =>
+              desktopTelemetryPublisher.handleControlForSource(spec.id, message),
+            onStarted: Effect.fn("desktop.backendInstance.onStarted")(function* (pid) {
+              yield* updateActiveRun(runId, (run) => ({
+                ...run,
+                pid: Option.some(pid),
+              }));
+              yield* Ref.set(outputTail, "");
+              yield* Ref.set(migrationProgress, null);
+              yield* spec.onMigrationProgress?.(null) ?? Effect.void;
+              outputDecoders = makeOutputDecoders();
+              yield* backendOutputLog.beginSession({
+                details: `pid=${pid} port=${spawnConfig.bootstrap.port} cwd=${spawnConfig.cwd}`,
+              });
+            }),
+            onExitObserved: () =>
+              updateActiveRun(runId, (run) => ({
+                ...run,
+                exitObserved: true,
+              })),
+            onReady: Effect.fn("desktop.backendInstance.onReady")(function* (pid) {
+              const isCurrentRun = yield* SubscriptionRef.modify(state, (latest) => {
+                const activeRun = Option.getOrUndefined(latest.active);
+                if (activeRun?.id !== runId) {
+                  return [false, latest] as const;
+                }
+
+                return [
+                  true,
+                  {
+                    ...latest,
+                    restartAttempt: 0,
+                    ready: true,
+                  },
+                ] as const;
+              });
+              if (!isCurrentRun) {
                 return;
               }
-              yield* logInstanceWarning("backend readiness check failed during bootstrap", {
-                error: error.message,
-              });
-              yield* backendOutputLog.persistFailureSnapshot({
-                details: error.message,
-              });
-              yield* reportStartupFailure("The server started but did not become ready in time.");
-            },
-          ),
-          onOutput: (streamName, chunk) =>
-            Ref.modify(outputTail, (tail) => {
-              const output = tail + outputDecoders[streamName].decode(chunk, { stream: true });
-              return [
-                output,
-                // A cut through a surrogate pair would make encodeURIComponent throw when rendering.
-                output.slice(-STARTUP_FAILURE_OUTPUT_CHARS).toWellFormed(),
-              ];
-            }).pipe(
-              Effect.flatMap((output) =>
-                Effect.gen(function* () {
-                  const latest = yield* SubscriptionRef.get(state);
-                  if (
-                    !latest.ready &&
-                    Option.isSome(latest.active) &&
-                    latest.active.value.id === runId
-                  ) {
-                    const progress = yield* Ref.updateAndGet(migrationProgress, (previous) =>
-                      databaseMigrationProgress(output, previous),
-                    );
-                    yield* spec.onMigrationProgress?.(progress) ?? Effect.void;
-                  }
-                }),
-              ),
-              Effect.andThen(backendOutputLog.writeOutputChunk(streamName, chunk)),
-            ),
-        }).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.provideService(HttpClient.HttpClient, httpClient),
-          Scope.provide(runScope),
-          Effect.matchEffect({
-            onFailure: (error) => finalizeRun(runId, error.message),
-            onSuccess: (exit) => finalizeRun(runId, exit.reason, Option.getOrUndefined(exit.code)),
-          }),
-          Effect.ensuring(Scope.close(runScope, Exit.void).pipe(Effect.ignore)),
-        );
 
-        const fiber = yield* Effect.forkIn(program, parentScope);
-        yield* updateActiveRun(runId, (run) => ({
-          ...run,
-          fiber: Option.some(fiber),
-        }));
-      }),
-    ),
-  ).pipe(Effect.withSpan("desktop.backendInstance.start", { attributes: { id: spec.id } }));
+              yield* Ref.set(migrationProgress, null);
+              yield* spec.onMigrationProgress?.(null) ?? Effect.void;
+              yield* spec.onReady?.(spawnConfig.httpBaseUrl, pid) ?? Effect.void;
+              if (
+                spawnConfig.runningDistro !== undefined &&
+                spawnConfig.wslRuntimeId !== undefined
+              ) {
+                yield* wslEnvironment.pruneRuntimes(
+                  spawnConfig.runningDistro,
+                  spawnConfig.wslRuntimeId,
+                  spawnConfig.wslT3Home ?? null,
+                );
+              }
+            }),
+            onReadinessFailure: Effect.fn("desktop.backendInstance.onReadinessFailure")(
+              function* (error) {
+                if (
+                  (yield* Ref.get(migrationProgress)) !== null ||
+                  isRunningDatabaseMigrations(yield* Ref.get(outputTail))
+                ) {
+                  yield* logInstanceWarning("backend is still migrating its database; waiting", {
+                    error: error.message,
+                  });
+                  return;
+                }
+                yield* logInstanceWarning("backend readiness check failed during bootstrap", {
+                  error: error.message,
+                });
+                yield* backendOutputLog.persistFailureSnapshot({
+                  details: error.message,
+                });
+                yield* reportStartupFailure("The server started but did not become ready in time.");
+              },
+            ),
+            onOutput: (streamName, chunk) =>
+              Ref.modify(outputTail, (tail) => {
+                const output = tail + outputDecoders[streamName].decode(chunk, { stream: true });
+                return [
+                  output,
+                  // A cut through a surrogate pair would make encodeURIComponent throw when rendering.
+                  output.slice(-STARTUP_FAILURE_OUTPUT_CHARS).toWellFormed(),
+                ];
+              }).pipe(
+                Effect.flatMap((output) =>
+                  Effect.gen(function* () {
+                    const latest = yield* SubscriptionRef.get(state);
+                    if (
+                      !latest.ready &&
+                      Option.isSome(latest.active) &&
+                      latest.active.value.id === runId
+                    ) {
+                      const progress = yield* Ref.updateAndGet(migrationProgress, (previous) =>
+                        databaseMigrationProgress(output, previous),
+                      );
+                      yield* spec.onMigrationProgress?.(progress) ?? Effect.void;
+                    }
+                  }),
+                ),
+                Effect.andThen(backendOutputLog.writeOutputChunk(streamName, chunk)),
+              ),
+          }).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+            Effect.provideService(NetService.NetService, net),
+            Scope.provide(runScope),
+            Effect.matchEffect({
+              onFailure: (error) => finalizeRun(runId, error.message, spawnConfig),
+              onSuccess: (exit) =>
+                finalizeRun(runId, exit.reason, spawnConfig, Option.getOrUndefined(exit.code)),
+            }),
+            Effect.ensuring(Scope.close(runScope, Exit.void).pipe(Effect.ignore)),
+          );
+
+          const fiber = yield* Effect.forkIn(program, parentScope);
+          yield* updateActiveRun(runId, (run) => ({
+            ...run,
+            fiber: Option.some(fiber),
+          }));
+        }),
+      ),
+    ).pipe(Effect.withSpan("desktop.backendInstance.start", { attributes: { id: spec.id } }));
+
+  const start = startWith(false);
 
   const scheduleRestart = Effect.fn("desktop.backendInstance.scheduleRestart")(function* (
     reason: string,
@@ -1351,7 +1442,10 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
         // Retrying cannot fix a policy refusal, so say so at once; retries still pick up a fix.
         const managedPolicy = exitCode === SERVER_EXIT_CODE_MANAGED_POLICY;
         if (managedPolicy || attempt >= STARTUP_FAILURE_RESTART_ATTEMPTS) {
-          yield* reportStartupFailure(`The server could not start (${reason}).`, managedPolicy);
+          yield* reportStartupFailure(
+            `The server could not start (${reason}).`,
+            managedPolicy ? "managed-policy" : "generic",
+          );
         }
         const restartFiber = yield* Effect.forkIn(
           Effect.sleep(delay).pipe(
@@ -1367,7 +1461,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                 ] as const;
               }),
             ),
-            Effect.flatMap((shouldRestart) => (shouldRestart ? start : Effect.void)),
+            Effect.flatMap((shouldRestart) => (shouldRestart ? startWith(true) : Effect.void)),
             Effect.catchCause((cause) =>
               logInstanceError("desktop backend restart fiber failed", {
                 cause: Cause.pretty(cause),

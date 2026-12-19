@@ -1,281 +1,327 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
-import { ProviderInstanceId, type ProviderAuthState } from "@t3tools/contracts";
-import * as Deferred from "effect/Deferred";
+import { assert, describe, it } from "@effect/vitest";
+import { type ProviderAuthState, ProviderInstanceId } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
-import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import {
-  ClaudeControlLoginUnavailable,
+  claudeSignInUrl,
+  claudeSignInUsesLoopbackCallback,
+  extractClaudeSignInUrl,
   makeClaudeAuth,
-  makeClaudeQueryLoginSession,
-  parseClaudeAuthorizationPaste,
-  type ClaudeLoginSession,
 } from "./ClaudeAuth.ts";
 
-const instanceId = ProviderInstanceId.make("claude-auth-test");
-const state = "test-only-state";
-const manualUrl = `https://claude.ai/oauth/authorize?code=true&state=${state}`;
-const automaticUrl = `https://claude.ai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1%2Fcallback&state=${state}`;
-const links = [manualUrl, automaticUrl];
-const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+const testLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+const owner = "session-1";
+const PRINTED_URL = "https://claude.ai/oauth/authorize?abc123";
+const OPENED_URL =
+  "https://claude.com/cai/oauth/authorize?code=true&redirect_uri=http%3A%2F%2Flocalhost%3A40123%2Fcallback&state=s";
+const OPENED_CODE_URL =
+  "https://claude.ai/oauth/authorize?code=true&redirect_uri=https%3A%2F%2Fconsole.anthropic.com%2Foauth%2Fcode%2Fcallback&state=s";
 
-it("reads a bare code, code#state and a redirect URL, refusing another flow's state", () => {
-  const parse = (pasted: string) => parseClaudeAuthorizationPaste(pasted, state, links);
-  const expected = { authorizationCode: "test-only-code", state };
-  assert.deepEqual(parse(" test-only-code "), expected);
-  assert.deepEqual(parse(`test-only-code#${state}`), expected);
-  assert.deepEqual(
-    parse(`https://console.anthropic.com/oauth/code/callback?code=test-only-code&state=${state}`),
-    expected,
+// Mirrors `claude auth` 2.1.337 over pipes: a link, a prompt, then the code on stdin.
+// In "browser" mode it opens $BROWSER and waits for the localhost callback, a FIFO here.
+const fakeClaude = (
+  dir: string,
+  options: {
+    readonly openedUrl?: string;
+    readonly skipBrowser?: boolean;
+    readonly browserFlags?: string;
+    readonly printedLine?: string;
+  } = {},
+) => `#!/bin/sh
+dir='${dir}'
+case "$1 $2" in
+"auth login")
+  echo "$3" > "$dir/method"
+  echo $$ > "$dir/pid"
+  echo "Opening browser to sign in…"
+  ${options.skipBrowser ? ":" : `if [ -n "$BROWSER" ] && [ "$BROWSER" != true ]; then "$BROWSER" ${options.browserFlags ?? ""} '${options.openedUrl ?? OPENED_URL}'; fi`}
+  echo "If the browser didn't open, visit:"
+  printf '%s\\n' '${options.printedLine ?? PRINTED_URL}'
+  printf 'Paste code here if prompted > '
+  if [ -e "$dir/callback" ]; then
+    read -r done < "$dir/callback"
+  else
+    IFS= read -r code || { echo "Input ended before a code was pasted."; exit 1; }
+    printf '%s' "$code" > "$dir/received"
+    [ "$code" = good-code ] || exit 1
+  fi
+  touch "$dir/signed-in"
+  echo "Login successful."
+  ;;
+"auth status")
+  if [ -e "$dir/signed-in" ]; then echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0; fi
+  echo '{"loggedIn":false,"authMethod":"none"}'; exit 1
+  ;;
+"auth logout") rm -f "$dir/signed-in" ;;
+esac
+`;
+
+const makeHarness = Effect.fn("ClaudeAuth.test.makeHarness")(function* (
+  options: {
+    readonly statusSaysSignedOut?: boolean;
+    readonly openedUrl?: string;
+    readonly skipBrowser?: boolean;
+    readonly browserFlags?: string;
+    readonly printedLine?: string;
+    readonly pty?: PtyAdapter.PtyAdapter["Service"];
+  } = {},
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-auth-" });
+  const binaryPath = `${dir}/claude`;
+  const script = fakeClaude(dir, options);
+  yield* fs.writeFileString(
+    binaryPath,
+    options.statusSaysSignedOut ? script.replace('touch "$dir/signed-in"', ":") : script,
+    { mode: 0o755 },
   );
-  assert.deepEqual(
-    parse(`http://localhost:1/callback?code=test-only-code&state=${state}`),
-    expected,
+  let changes = 0;
+  const made = makeClaudeAuth({
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    credentialKey: `claude:home:${dir}`,
+    binaryPath,
+    environment: { PATH: "/usr/bin:/bin", HOME: dir },
+    onChanged: Effect.sync(() => {
+      changes++;
+    }),
+  }).pipe(Effect.provideService(HostProcess.HomeDirectory, dir));
+  const controller = yield* options.pty === undefined
+    ? made
+    : made.pipe(Effect.provideService(PtyAdapter.PtyAdapter, options.pty));
+  const waitFor = (predicate: (state: ProviderAuthState) => boolean) =>
+    controller
+      .subscribe(owner)
+      .pipe(Stream.filter(predicate), Stream.runHead, Effect.map(Option.getOrThrow));
+  const finished = waitFor(
+    (state) =>
+      state.phase === "succeeded" || state.phase === "failed" || state.phase === "cancelled",
   );
-  assert.strictEqual(parse("test-only-code#other"), "wrongFlow");
-  assert.strictEqual(
-    parse("http://localhost:1/callback?code=test-only-code&state=other"),
-    "wrongFlow",
-  );
-  assert.strictEqual(parse("http://localhost:1/callback?code=test-only-code"), "wrongFlow");
-  assert.strictEqual(parse("   "), "invalid");
-  assert.strictEqual(parse("two words"), "invalid");
+  const waiting = waitFor((state) => state.phase === "waiting");
+  return { fs, dir, controller, waiting, finished, changes: () => changes };
 });
 
-it("does not take the sign-in link itself as an answer", () => {
-  for (const link of links)
-    assert.strictEqual(parseClaudeAuthorizationPaste(link, state, links), "signInLink");
-});
+// The fixtures are /bin/sh scripts.
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude Code sign-in", () => {
+  it.live("passes the pasted code to the CLI and checks auth status", () =>
+    Effect.gen(function* () {
+      const { fs, dir, controller, waiting, finished, changes } = yield* makeHarness();
+      yield* controller.start(owner, Effect.void, "console", undefined, "client");
+      const prompt = yield* waiting;
+      assert.deepInclude(prompt.interaction, {
+        type: "browser",
+        url: PRINTED_URL,
+        acceptsCallback: true,
+        callbackKind: "code",
+      });
+      yield* controller.complete(owner, { flowId: prompt.flowId!, callbackUrl: " good-code " });
+      assert.strictEqual((yield* finished).phase, "succeeded");
+      assert.strictEqual(yield* fs.readFileString(`${dir}/received`), "good-code");
+      assert.strictEqual((yield* fs.readFileString(`${dir}/method`)).trim(), "--console");
+      assert.strictEqual(changes(), 1);
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
 
-interface Fakes {
-  readonly session?: Partial<ClaudeLoginSession>;
-  readonly loggedIn?: boolean;
-  readonly logoutCode?: number;
-  readonly pty?: PtyAdapter.PtyAdapter["Service"];
-}
+  it.live("finishes through the localhost callback when the browser runs on this machine", () =>
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const { fs, dir, controller, waiting, finished } = yield* makeHarness();
+      yield* spawner.exitCode(ChildProcess.make("mkfifo", [`${dir}/callback`]));
+      yield* controller.start(owner, Effect.void, undefined, undefined, "server");
+      const prompt = yield* waiting;
+      assert.deepInclude(prompt.interaction, { url: OPENED_URL, acceptsCallback: false });
+      // The browser follows the link and claude.ai redirects to the CLI's own listener.
+      yield* fs.writeFileString(`${dir}/callback`, "done\n");
+      assert.strictEqual((yield* finished).phase, "succeeded");
+      assert.strictEqual((yield* fs.readFileString(`${dir}/method`)).trim(), "--claudeai");
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
 
-const harness = (fakes: Fakes = {}) =>
-  Effect.gen(function* () {
-    const submitted: Array<readonly [string, string]> = [];
-    const commands: Array<ReadonlyArray<string>> = [];
-    let changed = 0;
-    const session: ClaudeLoginSession = {
-      authenticate: () => Effect.succeed({ manualUrl, automaticUrl }),
-      submitCode: (code, flowState) => Effect.sync(() => void submitted.push([code, flowState])),
-      awaitAutomaticCompletion: Effect.never,
-      ...fakes.session,
-    };
-    const auth = makeClaudeAuth({
-      instanceId,
-      configDir: "/claude-home",
-      openLoginSession: Effect.succeed(session),
-      runCommand: (args) =>
-        Effect.sync(() => {
-          commands.push(args);
-          return args[1] === "logout"
-            ? { stdout: "", code: fakes.logoutCode ?? 0 }
-            : { stdout: JSON.stringify({ loggedIn: fakes.loggedIn ?? true }), code: 0 };
-        }),
-      terminal: { shell: "claude", cwd: "/", env: {} },
-      onChanged: Effect.sync(() => void changed++),
-    });
-    const controller = yield* fakes.pty
-      ? auth.pipe(Effect.provideService(PtyAdapter.PtyAdapter, fakes.pty))
-      : auth;
-    const phase = (...phases: ReadonlyArray<ProviderAuthState["phase"]>) =>
-      controller.subscribe("owner").pipe(
-        Stream.filter((current) => phases.includes(current.phase)),
+  it.live.each([
+    {
+      label: "opened URL uses a code callback (with $BROWSER flags)",
+      options: { openedUrl: OPENED_CODE_URL, browserFlags: "--new-tab" },
+      expectedUrl: OPENED_CODE_URL,
+    },
+    {
+      label: "CLI skips $BROWSER and prints an ANSI-wrapped link",
+      options: { skipBrowser: true, printedLine: `\u001b[36mVisit: ${PRINTED_URL}\u001b[0m` },
+      expectedUrl: PRINTED_URL,
+    },
+  ])("accepts a pasted auth code in server mode when $label", ({ options, expectedUrl }) =>
+    Effect.gen(function* () {
+      const { fs, dir, controller, waiting, finished } = yield* makeHarness(options);
+      yield* controller.start(owner, Effect.void, undefined, undefined, "server");
+      const prompt = yield* waiting;
+      assert.deepInclude(prompt.interaction, {
+        type: "browser",
+        url: expectedUrl,
+        acceptsCallback: true,
+        callbackKind: "code",
+      });
+      yield* controller.complete(owner, { flowId: prompt.flowId!, callbackUrl: "good-code" });
+      assert.strictEqual((yield* finished).phase, "succeeded");
+      assert.strictEqual(yield* fs.readFileString(`${dir}/received`), "good-code");
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("fails without echoing a rejected code", () =>
+    Effect.gen(function* () {
+      const { controller, waiting, finished, changes } = yield* makeHarness();
+      yield* controller.start(owner, Effect.void, "claudeai", undefined, "client");
+      const prompt = yield* waiting;
+      const malformed = yield* Effect.flip(
+        controller.complete(owner, { flowId: prompt.flowId!, callbackUrl: "secret code-123" }),
+      );
+      assert.notInclude(malformed.detail, "secret");
+      yield* controller.complete(owner, { flowId: prompt.flowId!, callbackUrl: "secret-code-123" });
+      const done = yield* finished;
+      assert.strictEqual(done.phase, "failed");
+      assert.notInclude(JSON.stringify(done), "secret-code-123");
+      // The CLI ran to the end, so the provider re-probes even though sign-in failed.
+      assert.strictEqual(changes(), 1);
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("fails when the CLI exits 0 but auth status is signed out", () =>
+    Effect.gen(function* () {
+      const { controller, waiting, finished } = yield* makeHarness({ statusSaysSignedOut: true });
+      yield* controller.start(owner, Effect.void, "claudeai", undefined, "client");
+      const prompt = yield* waiting;
+      yield* controller.complete(owner, { flowId: prompt.flowId!, callbackUrl: "good-code" });
+      const done = yield* finished;
+      assert.strictEqual(done.phase, "failed");
+      assert.include(done.message, "did not report a signed-in account");
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("cancel stops the CLI", () =>
+    Effect.gen(function* () {
+      const { fs, dir, controller, waiting, changes } = yield* makeHarness();
+      yield* controller.start(owner, Effect.void, "claudeai", undefined, "client");
+      const prompt = yield* waiting;
+      const pid = Number((yield* fs.readFileString(`${dir}/pid`)).trim());
+      assert.strictEqual((yield* controller.cancel(owner, prompt.flowId!)).phase, "cancelled");
+      assert.throws(() => process.kill(pid, 0));
+      // The stopped CLI may have saved an account, so the provider re-probes.
+      assert.strictEqual(changes(), 1);
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("signs in through `claude auth login` in a terminal where a PTY exists", () =>
+    Effect.gen(function* () {
+      let exit: ((event: PtyAdapter.PtyExitEvent) => void) | undefined;
+      let spawned: PtyAdapter.PtySpawnInput | undefined;
+      const pty: PtyAdapter.PtyAdapter["Service"] = {
+        spawn: (input) =>
+          Effect.sync(() => {
+            spawned = input;
+            return {
+              pid: 1,
+              write: () => {},
+              resize: () => {},
+              kill: () => {},
+              onData: () => () => {},
+              onExit: (callback) => {
+                exit = callback;
+                return () => {};
+              },
+            };
+          }),
+      };
+      const { fs, dir, controller, waiting, finished, changes } = yield* makeHarness({ pty });
+      const methods = (yield* controller.subscribe(owner).pipe(
+        Stream.filter((state) => state.methods !== undefined),
         Stream.runHead,
         Effect.map(Option.getOrThrow),
+      )).methods!;
+      assert.deepEqual(
+        methods.map((method) => method.id),
+        ["claudeai", "console", "sso", "terminal"],
       );
-    return { controller, phase, submitted, commands, changed: () => changed };
+      yield* controller.start(owner, Effect.void, "terminal", undefined, "client");
+      assert.strictEqual((yield* waiting).interaction?.type, "terminal");
+      assert.deepEqual(spawned?.args, ["auth", "login", "--claudeai"]);
+      yield* fs.writeFileString(`${dir}/signed-in`, "");
+      exit!({ exitCode: 0, signal: null });
+      assert.strictEqual((yield* finished).phase, "succeeded");
+      assert.strictEqual(changes(), 1);
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("offers no terminal sign-in without a PTY", () =>
+    Effect.gen(function* () {
+      const { controller } = yield* makeHarness();
+      const methods = (yield* controller.subscribe(owner).pipe(
+        Stream.filter((state) => state.methods !== undefined),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      )).methods!;
+      assert.deepEqual(
+        methods.map((method) => method.id),
+        ["claudeai", "console", "sso"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("logout runs the CLI's own logout", () =>
+    Effect.gen(function* () {
+      const { fs, dir, controller, changes } = yield* makeHarness();
+      yield* fs.writeFileString(`${dir}/signed-in`, "");
+      const state = yield* controller.logout(Effect.void);
+      assert.strictEqual(state.message, "Signed out of Claude Code.");
+      assert.isFalse(yield* fs.exists(`${dir}/signed-in`));
+      assert.strictEqual(changes(), 1);
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it("accepts only Anthropic sign-in links", () => {
+    assert.strictEqual(claudeSignInUrl(PRINTED_URL), PRINTED_URL);
+    assert.strictEqual(claudeSignInUrl(OPENED_URL), OPENED_URL);
+    for (const url of [
+      "http://claude.ai/oauth/authorize",
+      "https://claude.ai.evil.test/oauth",
+      "https://user:pass@claude.ai/oauth",
+      "javascript:alert(1)",
+    ]) {
+      assert.isUndefined(claudeSignInUrl(url));
+    }
   });
 
-it.effect("signs in with a pasted bare code through the CLI's control requests", () =>
-  Effect.gen(function* () {
-    const h = yield* harness();
-    const started = yield* h.controller.start("owner");
-    const waiting = yield* h.phase("waiting");
-    assert.deepEqual(waiting.interaction, {
-      type: "browser",
-      id: "claude-oauth",
-      url: automaticUrl,
-      codeUrl: manualUrl,
-      requiresConsent: false,
-      acceptsCallback: true,
-      callbackInput: "code",
-    });
-    const flowId = started.flowId!;
-    const wrong = yield* h.controller
-      .complete("owner", { flowId, callbackUrl: "test-only-code#other" })
-      .pipe(Effect.flip);
-    assert.notInclude(wrong.detail, "test-only-code");
-    const link = yield* h.controller
-      .complete("owner", { flowId, callbackUrl: manualUrl })
-      .pipe(Effect.flip);
-    assert.include(link.detail, "That is the sign-in link.");
-    assert.deepEqual(h.submitted, []);
-    yield* h.controller.complete("owner", { flowId, callbackUrl: "test-only-code" });
-    const done = yield* h.phase("succeeded", "failed");
-    assert.strictEqual(done.phase, "succeeded");
-    assert.deepEqual(h.submitted, [["test-only-code", state]]);
-    assert.deepEqual(h.commands, [["auth", "status", "--json"]]);
-    assert.strictEqual(h.changed(), 1);
-  }).pipe(Effect.scoped, Effect.provide(services)),
-);
-
-it.effect("finishes without a paste when the automatic link's redirect completes", () =>
-  Effect.gen(function* () {
-    const completed = yield* Deferred.make<void>();
-    const h = yield* harness({ session: { awaitAutomaticCompletion: Deferred.await(completed) } });
-    yield* h.controller.start("owner");
-    yield* h.phase("waiting");
-    yield* Deferred.succeed(completed, undefined);
-    assert.strictEqual((yield* h.phase("succeeded", "failed")).phase, "succeeded");
-    assert.deepEqual(h.submitted, []);
-  }).pipe(Effect.scoped, Effect.provide(services)),
-);
-
-it.effect("asks a CLI with the request to wait for the automatic redirect", () =>
-  Effect.gen(function* () {
-    let waited = 0;
-    const session = makeClaudeQueryLoginSession(instanceId, {
-      claudeOAuthWaitForCompletion: () => {
-        waited++;
-        return Promise.resolve({});
-      },
-    });
-    yield* session.awaitAutomaticCompletion;
-    assert.strictEqual(waited, 1);
-  }),
-);
-
-it.effect("fails when Claude reports no account after the code is accepted", () =>
-  Effect.gen(function* () {
-    const h = yield* harness({ loggedIn: false });
-    const { flowId } = yield* h.controller.start("owner");
-    yield* h.phase("waiting");
-    yield* h.controller.complete("owner", { flowId: flowId!, callbackUrl: "test-only-code" });
-    const failed = yield* h.phase("failed", "succeeded");
-    assert.strictEqual(failed.phase, "failed");
-    assert.strictEqual(h.changed(), 0);
-  }).pipe(Effect.scoped, Effect.provide(services)),
-);
-
-it.effect("falls back to `auth login` in a terminal when control login is unavailable", () =>
-  Effect.gen(function* () {
-    let exit: ((event: PtyAdapter.PtyExitEvent) => void) | undefined;
-    let spawned: PtyAdapter.PtySpawnInput | undefined;
-    const pty: PtyAdapter.PtyAdapter["Service"] = {
-      spawn: (input) =>
-        Effect.sync(() => {
-          spawned = input;
-          return {
-            pid: 1,
-            write: () => {},
-            resize: () => {},
-            kill: () => {},
-            onData: () => () => {},
-            onExit: (callback) => {
-              exit = callback;
-              return () => {};
-            },
-          };
-        }),
-    };
-    const h = yield* harness({
-      pty,
-      session: { authenticate: () => Effect.fail(new ClaudeControlLoginUnavailable()) },
-    });
-    yield* h.controller.start("owner", undefined, "console");
-    const waiting = yield* h.phase("waiting");
-    assert.strictEqual(waiting.interaction?.type, "terminal");
-    assert.deepEqual(spawned?.args, ["auth", "login", "--console"]);
-    exit!({ exitCode: 0, signal: null });
-    assert.strictEqual((yield* h.phase("succeeded", "failed")).phase, "succeeded");
-  }).pipe(Effect.scoped, Effect.provide(services)),
-);
-
-it.effect("without a PTY, unavailable control login fails with a safe message", () =>
-  Effect.gen(function* () {
-    const h = yield* harness({
-      session: { authenticate: () => Effect.fail(new ClaudeControlLoginUnavailable()) },
-    });
-    const methods = (yield* h.controller.subscribe("owner").pipe(
-      Stream.filter((current) => current.methods !== undefined),
-      Stream.runHead,
-      Effect.map(Option.getOrThrow),
-    )).methods!;
-    assert.deepEqual(
-      methods.map((method) => method.id),
-      ["claudeai", "console"],
-    );
-    yield* h.controller.start("owner");
-    const failed = yield* h.phase("failed");
-    assert.strictEqual(failed.message, "Interactive sign-in is unavailable on this environment.");
-  }).pipe(Effect.scoped, Effect.provide(services)),
-);
-
-it.effect("signs out with `auth logout` and reports a refusal", () =>
-  Effect.gen(function* () {
-    const h = yield* harness({ logoutCode: 1 });
-    const failure = yield* h.controller.logout(Effect.void).pipe(Effect.flip);
-    assert.strictEqual(failure.detail, "Claude could not sign out.");
-    assert.deepEqual(h.commands, [["auth", "logout"]]);
-    const ok = yield* harness();
-    const signedOut = yield* ok.controller.logout(Effect.void);
-    assert.strictEqual(signedOut.message, "Signed out of Claude.");
-    assert.strictEqual(ok.changed(), 1);
-  }).pipe(Effect.scoped, Effect.provide(services)),
-);
-
-it.effect("treats a CLI without the control request as unavailable and redacts other errors", () =>
-  Effect.gen(function* () {
-    const missing = makeClaudeQueryLoginSession(instanceId, {});
-    assert.strictEqual(
-      (yield* missing.authenticate(true).pipe(Effect.flip))._tag,
-      "ClaudeControlLoginUnavailable",
-    );
-    const old = makeClaudeQueryLoginSession(instanceId, {
-      claudeAuthenticate: () =>
-        Promise.reject(new Error("Unsupported control request subtype: claude_authenticate")),
-    });
-    assert.strictEqual(
-      (yield* old.authenticate(true).pipe(Effect.flip))._tag,
-      "ClaudeControlLoginUnavailable",
-    );
-    const secret = "test-only-0123456789abcdefghijklmnop";
-    const leaky = makeClaudeQueryLoginSession(instanceId, {
-      claudeOAuthCallback: () =>
-        Promise.reject(
-          new Error(`Token exchange failed for ${secret} at https://example.com/token?x=1`),
-        ),
-    });
-    const error = yield* leaky.submitCode(secret, state).pipe(Effect.flip);
-    for (const recorded of [error.detail, JSON.stringify(error.cause), String(error.cause)]) {
-      assert.notInclude(recorded, secret);
-      assert.notInclude(recorded, "https://");
+  it("detects whether a Claude sign-in URL uses a loopback callback or a code page", () => {
+    const withRedirect = (uri: string) =>
+      `https://claude.ai/oauth/authorize?redirect_uri=${encodeURIComponent(uri)}`;
+    assert.isTrue(claudeSignInUsesLoopbackCallback(OPENED_URL));
+    for (const uri of [
+      "http://127.0.0.1:54321/cb",
+      "http://[::1]:54321/cb",
+      "http://localhost.:54321/cb",
+    ]) {
+      assert.isTrue(claudeSignInUsesLoopbackCallback(withRedirect(uri)));
     }
-    assert.include(error.detail, "Claude did not accept the sign-in code.");
-  }),
-);
-
-it.effect("returns the manual and automatic sign-in links the CLI issues", () =>
-  Effect.gen(function* () {
-    const calls: Array<unknown> = [];
-    const session = makeClaudeQueryLoginSession(instanceId, {
-      claudeAuthenticate: (loginWithClaudeAi: unknown) => {
-        calls.push(loginWithClaudeAi);
-        return Promise.resolve({ manualUrl, automaticUrl: "http://localhost:1/callback" });
-      },
-    });
-    const urls = yield* session.authenticate(false);
-    assert.strictEqual(urls.manualUrl, manualUrl);
-    assert.deepEqual(calls, [false]);
-  }),
-);
+    for (const uri of [
+      "https://console.anthropic.com/oauth/code/callback",
+      "https://platform.claude.com/oauth/code/callback",
+      "https://localhost:40123/callback",
+      "http://localhost:0/callback",
+      "http://user:pass@localhost:40123/callback",
+      "http://localhost.evil.test:40123/callback",
+    ]) {
+      assert.isFalse(claudeSignInUsesLoopbackCallback(withRedirect(uri)));
+    }
+    assert.isFalse(claudeSignInUsesLoopbackCallback(PRINTED_URL));
+    assert.strictEqual(
+      extractClaudeSignInUrl(`\u001b[4mOpen (${PRINTED_URL}).\u001b[0m`),
+      PRINTED_URL,
+    );
+  });
+});

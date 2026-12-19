@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - node:crypto digests a store key into a thread id suffix.
+// oxlint-disable effecttsgo/node-builtin-import -- node:crypto digests a store key into a thread id suffix.
 import * as NodeCrypto from "node:crypto";
 
 import {
@@ -44,7 +44,7 @@ import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
-import { CLAUDE_PROVIDER } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { CLAUDE_PROVIDER } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import { runOriginSql } from "../orchestration-v2/runOriginSql.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
