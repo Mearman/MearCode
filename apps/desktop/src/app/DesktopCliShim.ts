@@ -114,7 +114,9 @@ export const renderCliShim = (input: {
     "    i=0",
     '    while [ "$i" -lt 20 ] && kill -0 -"$mounter" 2>/dev/null; do',
     '      [ "$i" -ne 6 ] || kill -KILL -"$mounter" 2>/dev/null',
-    "      sleep 0.05",
+    // `command` skips any shell function named sleep, such as the tests' hook that holds the
+    // launcher's startup polls, so teardown always waits with the utility itself.
+    "      command sleep 0.05",
     "      i=$((i + 1))",
     "    done",
     // A killed runtime cannot remove its mount point; rmdir leaves it if anything is still in it.

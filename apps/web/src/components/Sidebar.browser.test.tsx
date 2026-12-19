@@ -1646,7 +1646,10 @@ describe("sidebar terminal origin badge", () => {
     );
 
     await expect.element(screen.getByText("Started in a terminal").first()).toBeInTheDocument();
-    await screen.getByRole("button", { name: "Working2" }).click();
+    // The shelf's open state persists in localStorage, and earlier tests in this file leave it
+    // open, so a plain click would collapse it.
+    const working = screen.getByRole("button", { name: "Working2" });
+    if (working.element().getAttribute("aria-expanded") !== "true") await working.click();
     await expect.element(screen.getByText("Started in the app").first()).toBeInTheDocument();
     await expect.element(screen.getByText("Terminal", { exact: true })).toBeInTheDocument();
     expect(screen.getByText("Terminal", { exact: true }).elements()).toHaveLength(1);
