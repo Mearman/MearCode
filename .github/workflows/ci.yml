@@ -691,6 +691,12 @@ jobs:
         src/claudeSessions/ClaudeLiveSessions.test.ts
         src/claudeSessions/ClaudeSessionFiles.test.ts
         src/claudeSessions/ClaudeSessionProjects.test.ts
+        # Upstream's tests, new since this selection was made, never written for Windows:
+        # the pair-command test asserts POSIX single quotes (hostShellWord emits PowerShell
+        # double quotes on win32) and the CLI-dirs fallback hard-codes the upstream product
+        # data directory. Tracked with issues 92 and 93.
+        src/startupAccess.test.ts
+        src/os-jank.test.ts
     steps:
       # The workspace has paths past the legacy 260-character limit.
       - name: Enable long paths

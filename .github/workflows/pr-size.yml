@@ -151,16 +151,20 @@ jobs:
               `${baseSha}...${resolvedHeadSha}`,
             ];
 
+            // A sync PR can touch tens of thousands of files; the default 1 MB buffer
+            // overflows (ENOBUFS) on their numstat.
+            const maxBuffer = 512 * 1024 * 1024;
             const totalChangedLines = sumNumstat(
               execFileSync(
                 "git",
                 diffArgs,
-                { encoding: "utf8" },
+                { encoding: "utf8", maxBuffer },
               ),
             );
             const nonTestChangedLines = sumNumstat(
               execFileSync("git", [...diffArgs, "--", ".", ...testExcludePathspecs], {
                 encoding: "utf8",
+                maxBuffer,
               }),
             );
             const testChangedLines = Math.max(0, totalChangedLines - nonTestChangedLines);
