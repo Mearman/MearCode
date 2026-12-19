@@ -151,6 +151,31 @@ export function resolveIngestEndpoint(input: {
   return { _tag: "Endpoint", key: key.value.trim(), host: host.value.trim() };
 }
 
+// Users name or import their own distros, so only well-known families are reported.
+const WSL_DISTRO_FAMILIES = [
+  ["ubuntu", "Ubuntu"],
+  ["debian", "Debian"],
+  ["kali", "Kali"],
+  ["opensuse", "openSUSE"],
+  ["suse", "SUSE"],
+  ["sles", "SUSE"],
+  ["oraclelinux", "OracleLinux"],
+  ["almalinux", "AlmaLinux"],
+  ["rockylinux", "RockyLinux"],
+  ["fedora", "Fedora"],
+  ["archlinux", "Arch"],
+  ["alpine", "Alpine"],
+  ["nixos", "NixOS"],
+  ["pengwin", "Pengwin"],
+  ["docker-desktop", "docker-desktop"],
+] as const;
+
+const wslDistroFamily = (distroName: string): string | undefined => {
+  const name = distroName.trim().toLowerCase();
+  if (name === "") return undefined;
+  return WSL_DISTRO_FAMILIES.find(([prefix]) => name.startsWith(prefix))?.[1] ?? "other";
+};
+
 export class AnalyticsService extends Context.Service<
   AnalyticsService,
   {
@@ -252,6 +277,9 @@ const makeFor = Effect.fnUntraced(function* (build: AnalyticsBuild) {
   const clientType = serverConfig.mode === "desktop" ? "desktop-app" : "cli-web-client";
   const hostPlatform = yield* HostProcess.Platform;
   const hostArchitecture = yield* HostProcess.Architecture;
+  const wslDistro = Option.getOrUndefined(
+    Option.flatMapNullishOr(telemetryConfig.wslDistroName, wslDistroFamily),
+  );
 
   const enqueueBufferedEvent = (
     uuid: string,
@@ -310,14 +338,14 @@ const makeFor = Effect.fnUntraced(function* (build: AnalyticsBuild) {
               ...(installId === null ? {} : { installId }),
               $process_person_profile: false,
               platform: hostPlatform,
-              wsl: Option.getOrUndefined(telemetryConfig.wslDistroName),
+              wsl: wslDistro,
               arch: hostArchitecture,
               t3CodeVersion: packageJson.version,
               telemetryChannel: ServerConfig.telemetryChannel,
               clientType,
               serverOs: serverOsFromNodePlatform(hostPlatform),
               serverArch: hostArchitecture,
-              serverWslDistro: Option.getOrUndefined(telemetryConfig.wslDistroName),
+              serverWslDistro: wslDistro,
               serverAppVersion: packageJson.version,
               serverMode: serverConfig.mode,
             },

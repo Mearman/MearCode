@@ -40,8 +40,8 @@ export const ProviderAuthInteraction = Schema.Union([
     url: SignInUrl,
     requiresConsent: Schema.Boolean,
     acceptsCallback: Schema.optionalKey(Schema.Boolean),
-    // "code": the field takes the code the provider's page shows, which is not a URL.
-    callbackInput: Schema.optionalKey(Schema.Literals(["url", "code"])),
+    // What the user pastes back: the final redirect URL (the default) or a one-time code.
+    callbackKind: Schema.optionalKey(Schema.Literals(["url", "code"])),
     /** The page that shows that code; clients that read it open it instead of `url`. */
     codeUrl: Schema.optionalKey(SignInUrl),
   }),

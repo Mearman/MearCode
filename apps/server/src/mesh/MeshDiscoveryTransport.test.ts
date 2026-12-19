@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - These tests drive real UDP sockets.
 import * as NodeEvents from "node:events";
 import * as NodeDgram from "node:dgram";
 import * as NodeOS from "node:os";
@@ -16,7 +15,11 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
-import { type LinuxBridges, NO_LINUX_BRIDGES, realInterfaceGroups } from "../startupAccess.ts";
+import {
+  type LinuxBridges,
+  NO_LINUX_BRIDGES,
+  realInterfaceGroups,
+} from "../hostNetworkInterfaces.ts";
 
 import {
   acceptsDiscoverySource,

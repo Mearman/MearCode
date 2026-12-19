@@ -6,7 +6,7 @@ import * as Schema from "effect/Schema";
 import {
   claudeMessagesBeforeTrailingAborts,
   isClaudeTranscriptTurnEnd,
-} from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+} from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { field } from "../orchestration-v2/unknownField.ts";
 import {
   claudeTitle,

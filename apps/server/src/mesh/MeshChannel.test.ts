@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - A tap sees what the network sees.
+// oxlint-disable effecttsgo/node-builtin-import -- A tap sees what the network sees.
 import * as NodeNet from "node:net";
 import * as NodeTimers from "node:timers";
 
@@ -43,7 +43,7 @@ import {
   certified,
   entryFor,
   linking as linking_,
-  meshSettings,
+  linksOffByPolicy,
   persistentState,
   serveMachine,
   trust,
@@ -55,6 +55,8 @@ import {
   tlsTap,
   concatenated,
   withIdentity,
+  awaitEach,
+  socketClosed,
 } from "./MeshChannel.testkit.ts";
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
@@ -329,22 +331,28 @@ it.effect(
   () =>
     Effect.scoped(
       Effect.gen(function* () {
+        // Linked environments are off only under a managed policy, fixed when the server starts.
+        const offIdentity = generateMeshIdentityKeyPair();
+        const offMachine = yield* serveMachine({
+          descriptor: withIdentity(box, offIdentity),
+          proof: offIdentity,
+          channel: certified(offIdentity, box.environmentId),
+          settings: linksOffByPolicy,
+        });
+        const a = yield* linking;
+        const offEntry = yield* entryFor(box, offIdentity, offMachine.url);
+        const off = yield* trust(a, offEntry, offMachine).pipe(Effect.flip);
+        expect(off).toMatchObject({ reason: "needs_encrypted_channel" });
+        expect(off.message).toContain("Linked environments is off there");
+        expect(yield* offMachine.linkedSessions).toEqual([]);
         const identity = generateMeshIdentityKeyPair();
-        const settings = yield* meshSettings;
         const b = yield* serveMachine({
           descriptor: withIdentity(box, identity),
           proof: identity,
           channel: certified(identity, box.environmentId),
-          settings: settings.layer,
           limits: { anonymous: { ...MeshChannelLimits.defaultValue().anonymous, maxPerSource: 1 } },
         });
-        const a = yield* linking;
         const entry = yield* entryFor(box, identity, b.url);
-        yield* settings.setLinking(false);
-        const off = yield* trust(a, entry, b).pipe(Effect.flip);
-        expect(off).toMatchObject({ reason: "needs_encrypted_channel" });
-        expect(off.message).toContain("Linked environments is off there");
-        yield* settings.setLinking(true);
         // The one slot this source has is taken, so the route answers 503.
         const held = yield* rawChannel(b.url, identity, box.environmentId);
         expect(held.channel).toBeDefined();
@@ -542,13 +550,7 @@ it.effect("a linked machine's next channel gets past a full anonymous pool on it
       // The channel drops, and something else takes the only anonymous slot.
       const dropped = [...tap.sockets];
       for (const socket of dropped) socket.destroy();
-      yield* Effect.promise(() =>
-        Promise.all(
-          dropped.map(
-            (socket) => new Promise<void>((resolve) => socket.once("close", () => resolve())),
-          ),
-        ),
-      );
+      yield* awaitEach(dropped.map(socketClosed));
       const squatter = yield* rawChannel(b.url, identity, box.environmentId);
       expect(squatter.channel).toBeDefined();
       expect(yield* Effect.promise(authenticated)).toBe(200);
@@ -832,13 +834,13 @@ it.effect("more requests at once than a channel's stream cap all go on that one 
       const count = MESH_MAX_STREAMS + 8;
       const ids = Array.from({ length: count }, (_, index) => `burst-${index}`);
       const entered = ids.map((id) => holdEntered(id));
-      const answers = Promise.all(ids.map((id) => m.get(`/test/hold?ms=1000&id=${id}`)));
+      const answers = ids.map((id) => m.get(`/test/hold?ms=1000&id=${id}`));
       // The first streams the cap allows are in, and the rest wait for one to end.
-      yield* Effect.promise(() => Promise.all(entered.slice(0, MESH_MAX_STREAMS)));
+      yield* awaitEach(entered.slice(0, MESH_MAX_STREAMS));
       yield* TestClock.adjust(Duration.seconds(1));
-      yield* Effect.promise(() => Promise.all(entered.slice(MESH_MAX_STREAMS)));
+      yield* awaitEach(entered.slice(MESH_MAX_STREAMS));
       yield* TestClock.adjust(Duration.seconds(1));
-      expect(new Set(yield* Effect.promise(() => answers))).toEqual(new Set([200]));
+      expect(new Set(yield* awaitEach(answers))).toEqual(new Set([200]));
       expect(m.tap.clients).toHaveLength(1);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
@@ -900,13 +902,7 @@ const earnedThroughTap = (
     expect(yield* Effect.promise(authenticated)).toBe(200);
     const dropped = [...tap.sockets];
     for (const socket of dropped) socket.destroy();
-    yield* Effect.promise(() =>
-      Promise.all(
-        dropped.map(
-          (socket) => new Promise<void>((resolve) => socket.once("close", () => resolve())),
-        ),
-      ),
-    );
+    yield* awaitEach(dropped.map(socketClosed));
     const early = () =>
       tap.upgrades.map(
         (upgrade) =>
@@ -1177,14 +1173,14 @@ it.effect("a request waiting for a stream settles when its channel closes under 
       const ids = Array.from({ length: MESH_MAX_STREAMS }, (_, index) => `full-${index}`);
       const entered = ids.map((id) => holdEntered(id));
       const held = ids.map((id) => m.get(`/test/hold?ms=600000&id=${id}`));
-      yield* Effect.promise(() => Promise.all(entered));
+      yield* awaitEach(entered);
       // Every stream is taken, so this one waits on the channel.
       const waiting = m.get();
       const [client] = m.tap.clients;
       if (client === undefined) return yield* Effect.die("no connection");
       client.destroy();
       // Both settle: the held ones fail with the channel, the waiting one is never left hanging.
-      yield* Effect.promise(() => Promise.all([...held, waiting]));
+      yield* awaitEach([...held, waiting]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1214,7 +1210,7 @@ it.effect("a request waiting for a stream gives up the moment it is aborted", ()
       const ids = Array.from({ length: MESH_MAX_STREAMS }, (_, index) => `abort-${index}`);
       const entered = ids.map((id) => holdEntered(id));
       for (const id of ids) void m.get(`/test/hold?ms=600000&id=${id}`);
-      yield* Effect.promise(() => Promise.all(entered));
+      yield* awaitEach(entered);
       // Every stream is taken, so this one waits; aborting it ends it there, with no stream freed.
       const outcome = yield* Effect.promise(() =>
         abortedWhileWaiting((signal) =>
@@ -1240,7 +1236,7 @@ it.effect("a request waiting for a stream on a channel that drains is sent on a 
       const ids = Array.from({ length: MESH_MAX_STREAMS }, (_, index) => `drained-${index}`);
       const entered = ids.map((id) => holdEntered(id));
       for (const id of ids) void m.get(`/test/hold?ms=${holdMs}&id=${id}`);
-      yield* Effect.promise(() => Promise.all(entered));
+      yield* awaitEach(entered);
       const waiting = m.get();
       const notice = m.tap.nextFromResponder();
       yield* TestClock.adjust(m.anonymous.lifetime);

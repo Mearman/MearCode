@@ -14,10 +14,8 @@ import {
   newestCliReleaseVersion,
 } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
-import { msg } from "gt-react-native";
+import { getMessages, msg } from "gt-react-native";
 import * as Schema from "effect/Schema";
-
-import { m } from "../../i18n/messages";
 
 export function canMaintainEnvironment(session: AuthSessionState | null, connected: boolean) {
   return (
@@ -58,12 +56,15 @@ const Release = Schema.Struct({
 const decodeRelease = Schema.decodeUnknownSync(Release);
 const decodeReleases = Schema.decodeUnknownSync(Schema.Array(Release));
 
-const releaseCheckFailed = (status: number) =>
-  new Error(m(msg("Could not check releases ({status}). Try again.", { status })));
+async function releaseCheckFailed(status: number) {
+  return new Error(
+    (await getMessages())(msg`Could not check releases (${{ status }}). Try again.`),
+  );
+}
 
 async function fetchReleases(url: string, accept: string, signal: AbortSignal) {
   const response = await fetch(url, { signal, headers: { Accept: accept } });
-  if (!response.ok) throw releaseCheckFailed(response.status);
+  if (!response.ok) throw await releaseCheckFailed(response.status);
   return response;
 }
 
@@ -84,7 +85,7 @@ async function readChannelReleases(
       headers: { Accept: "application/json" },
     });
     if (response.status === 404) return [];
-    if (!response.ok) throw releaseCheckFailed(response.status);
+    if (!response.ok) throw await releaseCheckFailed(response.status);
     return [decodeRelease(await response.json())];
   }
   const response = await fetchReleases(`${releasesPage}.atom`, "application/atom+xml", signal);
@@ -115,7 +116,7 @@ export async function findEnvironmentUpdate(
   if (version === undefined || pointerMayLag) {
     for (let page = 1; ; page++) {
       const response = await fetchReleases(
-        cliReleaseIndexPageUrl(page, repository),
+        cliReleaseIndexPageUrl(page, undefined, repository),
         "application/vnd.github+json",
         signal,
       );
@@ -131,6 +132,6 @@ export async function findEnvironmentUpdate(
   }
 
   if (version === undefined)
-    throw new Error(m(msg("No {channel} release was found.", { channel })));
+    throw new Error((await getMessages())(msg`No ${{ channel }} release was found.`));
   return compareSemverVersions(version, currentVersion) > 0 ? version : null;
 }

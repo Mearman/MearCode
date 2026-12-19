@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Node reads a channel stream as a socket.
+// oxlint-disable effecttsgo/node-builtin-import -- Node reads a channel stream as a socket.
 import * as NodeStream from "node:stream";
 import * as NodeTimers from "node:timers";
 
@@ -154,7 +154,7 @@ export class MeshStreamSocket extends NodeStream.Duplex {
     if (this.#idleTimer !== undefined) NodeTimers.clearTimeout(this.#idleTimer);
     this.#idleTimer =
       this.#idleMillis > 0 && !this.destroyed
-        ? // @effect-diagnostics-next-line globalTimers:off - a Node socket's own idle timer.
+        ? // oxlint-disable-next-line effecttsgo/global-timers -- a Node socket's own idle timer.
           NodeTimers.setTimeout(() => this.emit("timeout"), this.#idleMillis).unref()
         : undefined;
   }

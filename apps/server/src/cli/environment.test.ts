@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - CLI integration exercises the filesystem boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- CLI integration exercises the filesystem boundary.
 import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -16,10 +16,10 @@ import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestConsole from "effect/testing/TestConsole";
-import { Command } from "effect/cli";
 
-import { cli } from "../binCli.ts";
+import { runCliWith } from "../binCli.ts";
 import * as ServerConfig from "../config.ts";
 import { writeDiscoveredFile } from "../mesh/discoveredEnvironments.ts";
 import { descriptorOf, servePeer } from "../peer/PeerLinks.testkit.ts";
@@ -31,9 +31,14 @@ import {
 } from "../mesh/MeshChannel.testkit.ts";
 import { noThreads, serveThreadMachine } from "../mesh/meshMigration.testkit.ts";
 
-const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer);
+const layerCliRuntime = Layer.mergeAll(
+  NodeServices.layer,
+  NodeCrypto.layer,
+  NetService.layer,
+  FetchHttpClient.layer,
+);
 
-const runCli = (args: ReadonlyArray<string>) => Command.runWith(cli, { version: "0.0.0" })(args);
+const runCli = (args: ReadonlyArray<string>) => runCliWith(args, { version: "0.0.0" });
 
 /** The batch reports printed so far; the logger writes to the same console. */
 const reports = TestConsole.logLines.pipe(
@@ -55,9 +60,6 @@ it.effect("links a file of environments, reports each line, and fails when one d
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-environment-cli-" });
-      const { settingsPath } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
-      yield* fs.makeDirectory(NodePath.dirname(settingsPath), { recursive: true });
-      yield* fs.writeFileString(settingsPath, JSON.stringify({ linkedEnvironmentsEnabled: true }));
 
       const one = yield* serveMachine(descriptorOf("environment-vm-1", "VM 1"));
       const two = yield* serveMachine(descriptorOf("environment-vm-2", "VM 2"));
@@ -162,10 +164,7 @@ it.effect("lists discovered machines as untrusted, with the command that trusts 
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-environment-cli-" });
       const { settingsPath, stateDir } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
       yield* fs.makeDirectory(NodePath.dirname(settingsPath), { recursive: true });
-      yield* fs.writeFileString(
-        settingsPath,
-        JSON.stringify({ linkedEnvironmentsEnabled: true, meshDiscoveryEnabled: true }),
-      );
+      yield* fs.writeFileString(settingsPath, JSON.stringify({ meshDiscoveryEnabled: true }));
       const identity = generateMeshIdentityKeyPair();
       const fingerprint = meshIdentityFingerprint(identity.publicKey);
       const now = yield* DateTime.now;
@@ -248,9 +247,6 @@ it.effect("refuses a machine whose name holds control characters, printing nothi
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-environment-cli-" });
-      const { settingsPath } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
-      yield* fs.makeDirectory(NodePath.dirname(settingsPath), { recursive: true });
-      yield* fs.writeFileString(settingsPath, JSON.stringify({ linkedEnvironmentsEnabled: true }));
       const hostile = yield* serveMachine(
         descriptorOf("environment-hostile", "Box\u001b]52;c;eA==\u0007\nLinked Other"),
       );
@@ -288,10 +284,7 @@ it.effect("lists the links when the discovery file is damaged, and says discover
       const { settingsPath, stateDir } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
       yield* fs.makeDirectory(NodePath.dirname(settingsPath), { recursive: true });
       const settings = (meshDiscoveryEnabled: boolean) =>
-        fs.writeFileString(
-          settingsPath,
-          JSON.stringify({ linkedEnvironmentsEnabled: true, meshDiscoveryEnabled }),
-        );
+        fs.writeFileString(settingsPath, JSON.stringify({ meshDiscoveryEnabled }));
       yield* settings(true);
       yield* fs.writeFileString(NodePath.join(stateDir, "mesh-discovered.json"), "not json");
       const printed = TestConsole.logLines.pipe(
@@ -324,10 +317,7 @@ it.effect(
           undefined,
         );
         yield* fs.makeDirectory(NodePath.dirname(settingsPath), { recursive: true });
-        yield* fs.writeFileString(
-          settingsPath,
-          JSON.stringify({ linkedEnvironmentsEnabled: true, meshDiscoveryEnabled: true }),
-        );
+        yield* fs.writeFileString(settingsPath, JSON.stringify({ meshDiscoveryEnabled: true }));
         const identity = generateMeshIdentityKeyPair();
         const studio = descriptorOf("environment-studio", "Studio");
         const b = yield* serveMeshMachine({
@@ -374,10 +364,7 @@ it.effect("reports a move onto the mesh per machine, and keeps a link that fails
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-environment-cli-" });
       const { settingsPath, stateDir } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
       yield* fs.makeDirectory(NodePath.dirname(settingsPath), { recursive: true });
-      yield* fs.writeFileString(
-        settingsPath,
-        JSON.stringify({ linkedEnvironmentsEnabled: true, meshDiscoveryEnabled: true }),
-      );
+      yield* fs.writeFileString(settingsPath, JSON.stringify({ meshDiscoveryEnabled: true }));
       const identity = generateMeshIdentityKeyPair();
       const fingerprint = meshIdentityFingerprint(identity.publicKey);
       const studio = descriptorOf("environment-studio", "Studio");
@@ -435,10 +422,7 @@ it.effect("moves a heard machine that reads threads, and refuses a scope it cann
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-environment-cli-" });
       const { settingsPath, stateDir } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
       yield* fs.makeDirectory(NodePath.dirname(settingsPath), { recursive: true });
-      yield* fs.writeFileString(
-        settingsPath,
-        JSON.stringify({ linkedEnvironmentsEnabled: true, meshDiscoveryEnabled: true }),
-      );
+      yield* fs.writeFileString(settingsPath, JSON.stringify({ meshDiscoveryEnabled: true }));
       const identity = generateMeshIdentityKeyPair();
       const fingerprint = meshIdentityFingerprint(identity.publicKey);
       const studio = descriptorOf("environment-studio", "Studio");

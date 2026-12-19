@@ -9,7 +9,7 @@ import {
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { ThreadId } from "@t3tools/contracts";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { useState } from "react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
@@ -79,7 +79,7 @@ function MoveClaudeAccountDialog({
   const describe = (failure: unknown) =>
     failure instanceof Error
       ? (thrownErrorMessage(failure, resolveMessage) ?? failure.message)
-      : gt("The move failed.");
+      : gt`The move failed.`;
 
   const run = async (threadIds: ReadonlyArray<ThreadId> | undefined, withCompaction: boolean) => {
     if (target === undefined || pending) return;
@@ -126,10 +126,14 @@ function MoveClaudeAccountDialog({
     if (summary.uncompacted.length === 0 && summary.refused.length === 0) {
       toastManager.add({
         type: "success",
-        title: gt(
-          "{count, plural, =0 {No threads to move} one {Moved {count} thread to {account}} other {Moved {count} threads to {account}}}",
-          { count: summary.moved, account: to },
-        ),
+        title: gt`${plural(
+          { count: summary.moved },
+          {
+            "=0": "No threads to move",
+            one: part`Moved ${{ count: summary.moved }} thread to ${{ account: to }}`,
+            other: part`Moved ${{ count: summary.moved }} threads to ${{ account: to }}`,
+          },
+        )}`,
       });
       onClose();
       return;
@@ -175,22 +179,29 @@ function MoveClaudeAccountDialog({
             {result ? (
               <div className="grid gap-2 text-sm">
                 <p>
-                  {gt(
-                    "{count, plural, =0 {No threads moved.} one {{count} thread moved.} other {{count} threads moved.}}",
+                  {gt`${plural(
                     { count: result.moved },
-                  )}
+                    {
+                      "=0": "No threads moved.",
+                      one: part`${{ count: result.moved }} thread moved.`,
+                      other: part`${{ count: result.moved }} threads moved.`,
+                    },
+                  )}`}
                 </p>
                 {result.uncompacted.length > 0 ? (
                   <p>
-                    {gt(
-                      "{count, plural, one {{from} could not compact {count} thread, so it stayed.} other {{from} could not compact {count} threads, so they stayed.}} Move them without compacting to send their full history to {to}.",
-                      { count: result.uncompacted.length, from, to },
-                    )}
+                    {gt`${plural(
+                      { count: result.uncompacted.length },
+                      {
+                        one: part`${{ from }} could not compact ${{ count: result.uncompacted.length }} thread, so it stayed.`,
+                        other: part`${{ from }} could not compact ${{ count: result.uncompacted.length }} threads, so they stayed.`,
+                      },
+                    )} Move them without compacting to send their full history to ${{ to }}.`}
                   </p>
                 ) : null}
                 {result.refused.map((outcome) => (
                   <p key={outcome.threadId} className="text-muted-foreground">
-                    {outcome.detail ?? gt("A thread could not be moved.")}
+                    {outcome.detail ?? gt`A thread could not be moved.`}
                   </p>
                 ))}
               </div>
@@ -205,7 +216,7 @@ function MoveClaudeAccountDialog({
                     disabled={pending}
                     onValueChange={(value) => setTargetId(value ?? undefined)}
                   >
-                    <SelectTrigger size="sm" aria-label={gt("Move to")}>
+                    <SelectTrigger size="sm" aria-label={gt`Move to`}>
                       <SelectValue>{to}</SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
@@ -243,13 +254,8 @@ function MoveClaudeAccountDialog({
             {pending ? (
               <p role="status" className="text-xs text-muted-foreground">
                 {progress !== null && progress.total > 1
-                  ? gt("Moved {done} of {total} threads. Keep this open to see what moved.", {
-                      done: progress.done,
-                      total: progress.total,
-                    })
-                  : gt(
-                      "Each thread compacts and moves in turn, which can take a few minutes. Keep this open to see what moved.",
-                    )}
+                  ? gt`Moved ${{ done: progress.done }} of ${{ total: progress.total }} threads. Keep this open to see what moved.`
+                  : gt`Each thread compacts and moves in turn, which can take a few minutes. Keep this open to see what moved.`}
               </p>
             ) : null}
             {error ? (
@@ -270,7 +276,7 @@ function MoveClaudeAccountDialog({
           ) : null}
           {!result && target ? (
             <Button disabled={pending} onClick={() => void start()}>
-              {pending ? gt("Moving…") : gt("Move to {account}", { account: to })}
+              {pending ? gt`Moving…` : gt`Move to ${{ account: to }}`}
             </Button>
           ) : null}
         </DialogFooter>

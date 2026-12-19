@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - A proxy that can go dark stands in for a dead route.
 import * as NodeNet from "node:net";
 
 import * as Effect from "effect/Effect";

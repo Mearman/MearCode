@@ -68,7 +68,7 @@ export function ThreadAccountConfirmAction(props: {
                 const failure = squashAtomCommandFailure(result);
                 toastManager.add({
                   type: "error",
-                  title: gt("Could not confirm the account"),
+                  title: gt`Could not confirm the account`,
                   description:
                     failure instanceof Error
                       ? (thrownErrorMessage(failure, resolveMessage) ?? failure.message)
@@ -81,17 +81,15 @@ export function ThreadAccountConfirmAction(props: {
                 outcome === "confirmed"
                   ? {
                       type: "success",
-                      title: gt("Account confirmed"),
-                      description: gt("Anything refused before was not sent, so send it again."),
+                      title: gt`Account confirmed`,
+                      description: gt`Anything refused before was not sent, so send it again.`,
                     }
                   : outcome === "stale"
                     ? {
                         type: "info",
-                        title: gt(
-                          "Claude is now signed in as another account. Send again to see which.",
-                        ),
+                        title: gt`Claude is now signed in as another account. Send again to see which.`,
                       }
-                    : { type: "info", title: gt("This thread has no account change to confirm.") },
+                    : { type: "info", title: gt`This thread has no account change to confirm.` },
               );
             })
             .finally(() => setBusy(false));

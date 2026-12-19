@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - node:os gives the load average and node:fs the free disk the sync yields to.
+// oxlint-disable effecttsgo/node-builtin-import -- node:os gives the load average and node:fs the free disk the sync yields to.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 

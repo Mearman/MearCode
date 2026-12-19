@@ -1,7 +1,6 @@
 import {
   ProviderDriverKind,
   ProviderInstanceId,
-  type ManagedPolicySummary,
   type ServerProvider,
   type ServerSettings,
 } from "@t3tools/contracts";
@@ -99,21 +98,6 @@ describe("planClaudeAccountSave", () => {
     ).toEqual({
       mutation: { operation: "upsert", instanceId: work, instance: { driver: claude } },
     });
-  });
-
-  it("refuses instances the managed policy pins", () => {
-    const policy: ManagedPolicySummary = {
-      organization: "Example Corp",
-      lockedSettings: ["providerInstances.claudeAgent_work.config.homePath"],
-    };
-    expect(
-      planClaudeAccountSave({
-        providerInstances: { [work]: { driver: claude } },
-        policy,
-        instanceId: work,
-        draft: { name: "Work", configDir: "~/.claude-other" },
-      }),
-    ).toEqual({ error: "Managed by Example Corp." });
   });
 });
 

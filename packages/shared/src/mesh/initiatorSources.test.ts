@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The test reads the modules' own source text.
+// oxlint-disable effecttsgo/node-builtin-import -- The test reads the modules' own source text.
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 

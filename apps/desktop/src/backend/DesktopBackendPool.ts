@@ -2,6 +2,7 @@ import {
   DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_TTL_MS,
 } from "@t3tools/contracts";
+import * as NetService from "@t3tools/shared/Net";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -115,6 +116,7 @@ export type BackendInstanceFactoryRequirements =
   | FileSystem.FileSystem
   | ChildProcessSpawner.ChildProcessSpawner
   | HttpClient.HttpClient
+  | NetService.NetService
   | DesktopObservability.DesktopBackendOutputLogFactory
   | DesktopTelemetryPublisher.DesktopTelemetryPublisher
   | DesktopBrowserHost.DesktopBrowserHost
@@ -338,36 +340,47 @@ export const layerWithRecoveryWorker = Layer.effect(
           ),
         onPreflightFailed: handlePrimaryPreflightFailure,
         // Runs outside the instance's lock: waiting on the owner must not hold up a quit.
-        onStateDirOwned: () =>
-          attachConfig.refusal.pipe(
-            Effect.flatMap((refusal) =>
-              Option.match(refusal, {
-                onSome: (unavailable) =>
-                  Effect.succeed<DesktopHomeOwner.HomeOwnerState>({
-                    _tag: "Unavailable",
-                    unavailable,
+        onStateDirOwned: (run) =>
+          // A WSL primary owns the distro's home, so the desktop home's owner says nothing about it.
+          run.runningDistro !== undefined
+            ? electronDialog
+                .showErrorBox(
+                  DesktopHomeOwner.homeUnavailableTitle(),
+                  DesktopHomeOwner.unknownHomeOwnerMessage(run.wslT3Home ?? null),
+                )
+                .pipe(Effect.andThen(electronApp.quit))
+            : attachConfig.refusal.pipe(
+                Effect.flatMap((refusal) =>
+                  Option.match(refusal, {
+                    onSome: (unavailable) =>
+                      Effect.succeed<DesktopHomeOwner.HomeOwnerState>({
+                        _tag: "Unavailable",
+                        unavailable,
+                      }),
+                    onNone: () =>
+                      DesktopHomeOwner.explainHomeRefusal().pipe(
+                        Effect.provideContext(homeOwnerContext),
+                        Effect.provideService(Scope.Scope, layerScope),
+                      ),
                   }),
-                onNone: () =>
-                  DesktopHomeOwner.explainHomeRefusal().pipe(
-                    Effect.provideContext(homeOwnerContext),
-                  ),
-              }),
-            ),
-            Effect.flatMap((state) =>
-              state._tag === "Unavailable"
-                ? electronDialog
-                    .showErrorBox(
-                      DesktopHomeOwner.homeUnavailableTitle(),
-                      DesktopHomeOwner.homeUnavailableMessage(state.unavailable),
-                    )
-                    .pipe(Effect.andThen(electronApp.quit))
-                : logBackendPoolInfo("attaching to the server that owns the T3 home").pipe(
-                    Effect.andThen(Effect.suspend(() => primary.start)),
-                  ),
-            ),
-            Effect.forkIn(layerScope),
-            Effect.asVoid,
-          ),
+                ),
+                Effect.flatMap((state) =>
+                  state._tag === "Unavailable"
+                    ? electronDialog
+                        .showErrorBox(
+                          DesktopHomeOwner.homeUnavailableTitle(),
+                          DesktopHomeOwner.homeUnavailableMessage(state.unavailable),
+                        )
+                        .pipe(Effect.andThen(electronApp.quit))
+                    : logBackendPoolInfo(
+                        state._tag === "Free"
+                          ? "starting on the T3 home taken from a server launched over SSH"
+                          : "attaching to the server that owns the T3 home",
+                      ).pipe(Effect.andThen(Effect.suspend(() => primary.start))),
+                ),
+                Effect.forkIn(layerScope),
+                Effect.asVoid,
+              ),
         // The renderer caches its token until it fails, so it loads again to take the new one.
         onSessionRenewed: () => reloadMain,
       });

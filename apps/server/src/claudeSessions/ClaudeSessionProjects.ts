@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - node:os names the system temporary directory and node:crypto digests a store key.
+// oxlint-disable effecttsgo/node-builtin-import -- node:os names the system temporary directory and node:crypto digests a store key.
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
 

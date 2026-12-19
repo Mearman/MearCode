@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - a real-time bound while the test clock is held.
+// oxlint-disable effecttsgo/node-builtin-import -- a real-time bound while the test clock is held.
 import * as NodeTimers from "node:timers";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -265,6 +265,7 @@ const tailscaleStatus = (dnsName: string) =>
       ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+        exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
         isRunning: Effect.succeed(false),
         kill: () => Effect.void,
         unref: Effect.succeed(Effect.void),
@@ -329,7 +330,7 @@ const withinRealTime = <A, E, R>(effect: Effect.Effect<A, E, R>, ms: number) =>
     Effect.promise(
       () =>
         new Promise<never>((_, reject) =>
-          // @effect-diagnostics-next-line globalTimers:off - real time while the test clock is held.
+          // oxlint-disable-next-line effecttsgo/global-timers -- real time while the test clock is held.
           NodeTimers.setTimeout(() => reject(new Error("It waited on a read.")), ms).unref(),
         ),
     ),
@@ -342,7 +343,7 @@ const admits = (origin: string) =>
       Effect.promise(
         () =>
           new Promise<never>((_, reject) =>
-            // @effect-diagnostics-next-line globalTimers:off - real time while the test clock is held.
+            // oxlint-disable-next-line effecttsgo/global-timers -- real time while the test clock is held.
             NodeTimers.setTimeout(
               () => reject(new Error("The admission waited on a read.")),
               ADMISSION_WITHIN_MS,

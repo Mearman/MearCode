@@ -13,11 +13,13 @@ import { LoginShellPathUnread } from "../os-jank.ts";
 import * as DesktopTelemetryReceiver from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
 import * as ProviderHostPathWatcher from "./ProviderHostPathWatcher.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+import * as ProviderRegistryMock from "./testUtils/providerRegistryMock.ts";
 
 const shellRun = (exitCode: number, stdout: string) =>
   ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(exitCode)),
+    exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(exitCode) }),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     unref: Effect.succeed(Effect.void),
@@ -46,12 +48,16 @@ const watch = (loginShellPathUnread: boolean) =>
     yield* Layer.build(
       ProviderHostPathWatcher.layer.pipe(
         Layer.provide(
-          Layer.mock(ProviderRegistry.ProviderRegistry)({
-            rebuildMissingAndRefresh: Effect.sync(() => {
-              pathsAtRebuild.push(env.PATH);
-              return [];
-            }),
-          }),
+          Layer.effect(
+            ProviderRegistry.ProviderRegistry,
+            Effect.map(ProviderRegistry.ProviderRegistry, (registry) => ({
+              ...registry,
+              rebuildMissingAndRefresh: Effect.sync(() => {
+                pathsAtRebuild.push(env.PATH);
+                return [];
+              }),
+            })),
+          ).pipe(Layer.provide(ProviderRegistryMock.layer())),
         ),
         Layer.provide(DesktopTelemetryReceiver.layerTest({})),
         Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),

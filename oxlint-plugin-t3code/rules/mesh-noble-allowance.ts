@@ -24,7 +24,10 @@ const ALLOWANCES: Readonly<Record<string, Allowance>> = {
 };
 
 // Modules whose dynamic import takes a specifier computed at run time: each loads a file it names by URL, which no literal can.
-const COMPUTED_IMPORTS: ReadonlyArray<string> = ["apps/server/src/workflows/WorkflowRuntime.ts"];
+const COMPUTED_IMPORTS: ReadonlyArray<string> = [
+  "apps/server/src/workflows/WorkflowRuntime.ts",
+  "apps/server/src/speech/synthesisAudio.ts",
+];
 
 const isModule = (filename: string, module: string) => {
   const path = filename.replaceAll("\\", "/");

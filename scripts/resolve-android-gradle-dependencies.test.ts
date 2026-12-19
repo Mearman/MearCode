@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Runs the shell script the build job uses.
+// oxlint-disable effecttsgo/node-builtin-import -- Runs the shell script the build job uses.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

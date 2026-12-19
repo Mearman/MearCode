@@ -16,7 +16,7 @@ import {
   type ServerProvider,
   type ThreadId,
 } from "@t3tools/contracts";
-import { useGT, useMessages } from "gt-react-native";
+import { part, plural, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
@@ -58,7 +58,7 @@ export function useClaudeAccountMove(environmentId: EnvironmentId) {
   const describe = (failure: unknown) =>
     failure instanceof Error
       ? (thrownErrorMessage(failure, resolveMessage) ?? failure.message)
-      : gt("Reconnect and try again.");
+      : gt`Reconnect and try again.`;
 
   /** Moves these threads, or every thread on the source account when `threadIds` is undefined. */
   const run = async (
@@ -74,7 +74,7 @@ export function useClaudeAccountMove(environmentId: EnvironmentId) {
       const listed = await list({ environmentId, input: { instanceId: source.instanceId } });
       if (isAtomCommandInterrupted(listed)) return;
       if (listed._tag !== "Success") {
-        Dialog.alert(gt("Could not move"), describe(squashAtomCommandFailure(listed)));
+        Dialog.alert(gt`Could not move`, describe(squashAtomCommandFailure(listed)));
         return;
       }
       ids = listed.value.threadIds;
@@ -94,7 +94,7 @@ export function useClaudeAccountMove(environmentId: EnvironmentId) {
     });
     setProgress(null);
     if (moved.failure !== undefined && moved.outcomes.length === 0) {
-      Dialog.alert(gt("Could not move"), describe(moved.failure));
+      Dialog.alert(gt`Could not move`, describe(moved.failure));
       return;
     }
     const summary = summariseClaudeMove(moved.outcomes);
@@ -103,27 +103,34 @@ export function useClaudeAccountMove(environmentId: EnvironmentId) {
     const stopped =
       moved.failure === undefined
         ? []
-        : [describe(moved.failure), gt("The remaining threads were not moved.")];
-    const movedCount = gt(
-      "{count, plural, =0 {No threads moved} one {Moved {count} thread to {to}} other {Moved {count} threads to {to}}}",
-      { count: summary.moved, to },
-    );
+        : [describe(moved.failure), gt`The remaining threads were not moved.`];
+    const movedCount = gt`${plural(
+      { count: summary.moved },
+      {
+        "=0": "No threads moved",
+        one: part`Moved ${{ count: summary.moved }} thread to ${{ to }}`,
+        other: part`Moved ${{ count: summary.moved }} threads to ${{ to }}`,
+      },
+    )}`;
     if (summary.uncompacted.length > 0) {
       Dialog.alert(
-        gt("{from} could not compact", { from }),
+        gt`${{ from }} could not compact`,
         [
           ...(summary.moved > 0 ? [`${movedCount}.`] : []),
-          gt(
-            "{count, plural, one {{count} thread stayed on {from}.} other {{count} threads stayed on {from}.}} Move without compacting to send the full history to {to}.",
-            { count: summary.uncompacted.length, from, to },
-          ),
+          gt`${plural(
+            { count: summary.uncompacted.length },
+            {
+              one: part`${{ count: summary.uncompacted.length }} thread stayed on ${{ from }}.`,
+              other: part`${{ count: summary.uncompacted.length }} threads stayed on ${{ from }}.`,
+            },
+          )} Move without compacting to send the full history to ${{ to }}.`,
           ...refused,
           ...stopped,
         ].join("\n"),
         [
-          { text: gt("Cancel"), style: "cancel" },
+          { text: gt`Cancel`, style: "cancel" },
           {
-            text: gt("Move without compacting"),
+            text: gt`Move without compacting`,
             onPress: () => void run(summary.uncompacted, source, target, false),
           },
         ],
@@ -144,21 +151,18 @@ export function useClaudeAccountMove(environmentId: EnvironmentId) {
     const from = claudeAccountLabel(source);
     const to = claudeAccountLabel(target);
     const compactFirst = {
-      text: gt("Compact, then move"),
+      text: gt`Compact, then move`,
       onPress: () => void run(threadIds, source, target, true),
     };
     const moveNow = {
-      text: gt("Move without compacting"),
+      text: gt`Move without compacting`,
       onPress: () => void run(threadIds, source, target, false),
     };
     Dialog.alert(
-      gt("Move to {to}?", { to }),
-      gt(
-        "The conversation history goes to {to}, and the thread continues there instead of on {from}. Compacting first runs under {from}, so {to} starts from a summary.",
-        { from, to },
-      ),
+      gt`Move to ${{ to }}?`,
+      gt`The conversation history goes to ${{ to }}, and the thread continues there instead of on ${{ from }}. Compacting first runs under ${{ from }}, so ${{ to }} starts from a summary.`,
       [
-        { text: gt("Cancel"), style: "cancel" },
+        { text: gt`Cancel`, style: "cancel" },
         ...(compactByDefault ? [compactFirst, moveNow] : [moveNow, compactFirst]),
       ],
     );
@@ -194,11 +198,7 @@ export function useClaudeAccountMove(environmentId: EnvironmentId) {
   const progressMessage =
     progress === null
       ? undefined
-      : gt("Moving threads to {to}: {done} of {total} done", {
-          to: progress.to,
-          done: progress.done,
-          total: progress.total,
-        });
+      : gt`Moving threads to ${{ to: progress.to }}: ${{ done: progress.done }} of ${{ total: progress.total }} done`;
 
   return { menuAction, handleMenuAction, progressMessage };
 }
