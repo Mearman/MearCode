@@ -590,6 +590,15 @@ it.effect("backfills missing history without rewriting newer messages or items",
     expect(after.turnItems.filter((row) => originalItemIds.has(row.id))).toEqual(before.turnItems);
     expect(after.providerThreads).toEqual(before.providerThreads);
     expect(after.thread).toEqual(before.thread);
+    const snapshot = yield* projections.getThreadSnapshotWindow(threadId, {
+      rowLimit: 16,
+      userTurnLimit: 5,
+    });
+    expect(
+      snapshot.projection.turnItems
+        .filter((row) => row.ordinal < 0)
+        .map((row) => ("text" in row ? row.text : null)),
+    ).toEqual(["Earlier recovered", "Later recovered"]);
     const page = yield* projections.getTimelinePage(threadId, { limit: 4, view: "messages" });
     expect(page.items.slice(0, 2).map(({ item }) => ("text" in item ? item.text : null))).toEqual([
       "Earlier recovered",
