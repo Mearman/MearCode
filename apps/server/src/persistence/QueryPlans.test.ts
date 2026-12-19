@@ -4,7 +4,6 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 
-import { activeRunQuery } from "../background/KeepAwake.ts";
 import { nativeThreadOwnerQuery } from "../orchestration-v2/EventSink.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
@@ -30,15 +29,6 @@ describe("query plans of statements run per event", () => {
         }),
       );
       expect(plan).toContain("fork_provider_threads_claude_native_id_idx");
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-  );
-
-  it.effect("reads active runs through the recovery index, not a scan of every run", () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      const plan = yield* planOf(activeRunQuery(sql));
-      expect(plan).toContain("orchestration_v2_projection_runs_recovery_idx");
-      expect(plan).not.toMatch(/SCAN orchestration_v2_projection_runs\b/);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 });

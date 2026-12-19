@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Builds a temporary repository tree for the plugin.
+// oxlint-disable effecttsgo/node-builtin-import -- Builds a temporary repository tree for the plugin.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -44,8 +44,8 @@ it("re-keys an entry in the format it was keyed with, plain text or structured",
   const english = {
     [hashSource({ source: plainJsx, dataFormat: "JSX" })]: plainJsx,
     [hashSource({ source: structured, dataFormat: "JSX" })]: structured,
-    [hashSource({ source: "Close", dataFormat: "ICU" })]: "Close",
-    [hashSource({ source: "Open T3 Code", dataFormat: "ICU" })]: "Open T3 Code",
+    [hashSource({ source: "Close", dataFormat: "MESSAGE_TREE" })]: "Close",
+    [hashSource({ source: "Open T3 Code", dataFormat: "MESSAGE_TREE" })]: "Open T3 Code",
   };
   const translated = Object.fromEntries(
     Object.entries(english).map(([key, value]) => [key, JSON.stringify(value)]),
@@ -58,8 +58,8 @@ it("re-keys an entry in the format it was keyed with, plain text or structured",
         source: ["Get MearCode", { t: "code", i: 1, c: "t3 pair" }],
         dataFormat: "JSX",
       }),
-      hashSource({ source: "Close", dataFormat: "ICU" }),
-      hashSource({ source: "Open MearCode", dataFormat: "ICU" }),
+      hashSource({ source: "Close", dataFormat: "MESSAGE_TREE" }),
+      hashSource({ source: "Open MearCode", dataFormat: "MESSAGE_TREE" }),
     ].toSorted(),
   );
 });
@@ -125,7 +125,9 @@ it("renames shipped source and skips desktop, dependencies, vendored code and te
 
 it("renames a locale catalogue through the English one beside it", async () => {
   await withTreeAsync(async (root) => {
-    const english = { [hashSource({ source: "Open T3 Code", dataFormat: "ICU" })]: "Open T3 Code" };
+    const english = {
+      [hashSource({ source: "Open T3 Code", dataFormat: "MESSAGE_TREE" })]: "Open T3 Code",
+    };
     const [key] = Object.keys(english) as [string];
     write(root, "apps/web/src/i18n/translations/en.json", JSON.stringify(english));
     const german = JSON.stringify({ [key]: "T3 Code öffnen" });
@@ -138,7 +140,7 @@ it("renames a locale catalogue through the English one beside it", async () => {
     await plugin.buildStart();
     const out = plugin.transform(german, path);
     expect(JSON.parse(out?.code ?? "{}")).toEqual({
-      [hashSource({ source: "Open MearCode", dataFormat: "ICU" })]: "MearCode öffnen",
+      [hashSource({ source: "Open MearCode", dataFormat: "MESSAGE_TREE" })]: "MearCode öffnen",
     });
   });
 });

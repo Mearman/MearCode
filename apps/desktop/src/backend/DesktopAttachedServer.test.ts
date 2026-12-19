@@ -53,6 +53,7 @@ const handle = (
     stderr: Stream.empty,
     all: Stream.empty,
     exitCode,
+    exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     stdin: Sink.drain,

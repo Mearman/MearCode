@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Raw clients speak to the route over sockets.
+// oxlint-disable effecttsgo/node-builtin-import -- Raw clients speak to the route over sockets.
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 
@@ -27,7 +27,6 @@ import {
   closesWithin,
   lanAddress,
   MESH_TRANSPORTS,
-  meshSettings,
   rawChannel,
   requestOver,
   serveMachine,
@@ -302,19 +301,6 @@ describe("frames", () => {
         expect(idle.channel).toBeDefined();
         yield* TestClock.adjust(IDLE_BOUND);
         expect(yield* Effect.promise(() => idle.closeCode)).toBe(1000);
-      }),
-    ),
-  );
-
-  it.effect("closes with 1000 when linking is turned off", () =>
-    live(
-      Effect.gen(function* () {
-        const settings = yield* meshSettings;
-        const b = yield* machine({ settings: settings.layer });
-        const raw = yield* openWs(b);
-        expect(raw.channel).toBeDefined();
-        yield* settings.setLinking(false);
-        expect(yield* Effect.promise(() => raw.closeCode)).toBe(1000);
       }),
     ),
   );

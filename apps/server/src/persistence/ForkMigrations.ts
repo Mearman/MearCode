@@ -7,7 +7,7 @@ import ForkMigration0002 from "./ForkMigrations/002_ClaudeSessionSyncProgress.ts
 import ForkMigration0003 from "./ForkMigrations/003_PeerLinkMeshIdentity.ts";
 import ForkMigration0004 from "./ForkMigrations/004_PeerLinkMeshAddresses.ts";
 import { claudeNativeIdIndex } from "./ForkIndexes.ts";
-import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
+import { BUILD_MIGRATION_HEAD, checkMigrations, runMigrations } from "./Migrations.ts";
 
 // Upstream's migrator skips every id at or below the highest it has recorded, so a fork migration in its ledger would suppress the upstream one that later takes that id. Fork schema names start with `fork_` so no upstream CREATE can collide with them.
 const FORK_MIGRATIONS_TABLE = "fork_migrations";
@@ -129,7 +129,8 @@ export const runForkMigrations = Effect.fn("runForkMigrations")(function* () {
 export const runUpstreamThenForkMigrations = Effect.fn("runUpstreamThenForkMigrations")(
   function* () {
     yield* assertForkHistoryCanRun;
-    if (yield* hasPendingMigrations()) {
+    const check = yield* checkMigrations();
+    if (check.preview || check.latest < BUILD_MIGRATION_HEAD) {
       const sql = yield* SqlClient.SqlClient;
       for (const { name } of forkIndexesOnUpstreamTables) {
         yield* sql`DROP INDEX IF EXISTS ${sql(name)}`;

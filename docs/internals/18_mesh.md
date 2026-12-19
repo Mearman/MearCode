@@ -306,8 +306,8 @@ with no I/O of its own; [`MeshChannels.ts`](../../apps/server/src/mesh/MeshChann
   channel if its channel drains or closes meanwhile), so a refusal is always such a crossing, and it
   sends the request once more on the fresh channel. A
   stream reset any other way is never sent again, as the responder may have acted on it. The streams
-  already open get a bounded grace. Turning linking off closes every channel, handshaking ones
-  included, and a channel closes when its initiator is slow to finish the handshake, when nothing
+  already open get a bounded grace. Linking follows the managed policy fixed at server startup, so
+  no setting change closes channels mid-run; a channel closes when its initiator is slow to finish the handshake, when nothing
   has passed either way for its pool's idle limit, or when its initiator stops reading the replies.
 - **Features.** The responder lists what it offers as bits in its handshake reply's payload,
   which is encrypted and part of the handshake hash, so nothing in between can read or strip it;

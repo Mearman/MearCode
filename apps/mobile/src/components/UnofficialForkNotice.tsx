@@ -10,10 +10,7 @@ export function UnofficialForkNotice(props: { readonly className?: string }) {
   if (FORK_PRODUCT_NAME === undefined) return null;
   return (
     <Text className={props.className ?? "text-xs text-foreground-muted"}>
-      {gt(
-        "An unofficial fork based on the {upstream} source code. Not affiliated with, endorsed by or maintained by T3 Tools, Inc.",
-        { upstream: UPSTREAM_PRODUCT_NAME },
-      )}
+      {gt`An unofficial fork based on the ${{ upstream: UPSTREAM_PRODUCT_NAME }} source code. Not affiliated with, endorsed by or maintained by T3 Tools, Inc.`}
     </Text>
   );
 }

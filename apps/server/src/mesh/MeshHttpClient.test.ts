@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Node's own HTTP client is the reference here.
+// oxlint-disable effecttsgo/node-builtin-import -- Node's own HTTP client is the reference here.
 import * as NodeHttp from "node:http";
 
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";

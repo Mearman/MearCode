@@ -30,6 +30,7 @@ const offeredRelease = async (
   pointerTag: string | undefined,
   listedTag?: string | Error,
   pointerOnly = false,
+  manifestError?: Error,
 ) => {
   let apiScans = 0;
   const request = async ({ path = "" }: { readonly path?: string | null }) => {
@@ -42,6 +43,7 @@ const offeredRelease = async (
       return JSON.stringify({ tag_name: pointerTag, name: pointerTag, body: "pointer notes" });
     }
     const manifest = /\/releases\/download\/v([^/]+)\/nightly\.yml$/.exec(path ?? "");
+    if (manifest && manifestError) throw manifestError;
     if (manifest) return `version: ${manifest[1]}\npath: T3-Code.exe\nsha512: abc\n`;
     apiScans += 1;
     if (listedTag instanceof Error) throw listedTag;
@@ -94,18 +96,9 @@ describe("GitHubProvider nightly lookup", () => {
     });
   });
 
-  it("keeps the pointer's answer when the API scan fails", async () => {
-    const rateLimited = new Error("403");
-    expect(await offeredRelease(crowdedFeed, nightly(4580), rateLimited)).toMatchObject({
-      tag: nightly(4580),
-      apiScans: 1,
-    });
-  });
-
   it.each([
     ["the feed is newer than the pointer", nightly(4603)],
     ["there is no pointer", undefined],
-    ["the pointer names another channel", "v0.1.10-preview.20261112.4700"],
   ])("keeps the feed's nightly when %s", async (_case, pointerTag) => {
     expect(await offeredRelease([nightly(4606)], pointerTag)).toEqual({
       tag: nightly(4606),
@@ -129,6 +122,13 @@ describe("GitHubProvider nightly lookup", () => {
       releaseNotes: "API notes",
       apiScans: 1,
     });
+  });
+
+  it("reports why the nightly manifest failed instead of a missing latest manifest", async () => {
+    const timeout = new Error("net::ERR_TIMED_OUT");
+    await expect(
+      offeredRelease([nightly(4606)], undefined, undefined, undefined, timeout),
+    ).rejects.toBe(timeout);
   });
 });
 

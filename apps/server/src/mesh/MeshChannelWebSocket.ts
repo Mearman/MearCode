@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The channel's WebSocket rides this server's Node sockets.
+// oxlint-disable effecttsgo/node-builtin-import -- The channel's WebSocket rides this server's Node sockets.
 import type * as NodeHttp from "node:http";
 import type * as NodeStream from "node:stream";
 

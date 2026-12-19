@@ -4,9 +4,9 @@ import {
   monitorHoldsWakeCompletion,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 
-import { m, type MessageResolver } from "../i18n/messages";
+import type { MessageResolver } from "../i18n/messages";
 import type { SidebarThreadSummary } from "../types";
 import {
   runOutcomeText,
@@ -45,8 +45,8 @@ export function resolveBackgroundThreadRequest(
 }
 
 /**
- * Suppresses Done announcements for stopped runs, awaited background work, and monitor wakes, and
- * every ending of a run read back from a provider transcript, which happened outside T3.
+ * Suppresses Done announcements for stopped or quiet runs, awaited background work, and monitor
+ * wakes, and every ending of a run read back from a provider transcript, which happened outside T3.
  */
 export function resolveBackgroundThreadRunStatus(thread: {
   readonly latestRun: {
@@ -56,7 +56,10 @@ export function resolveBackgroundThreadRunStatus(thread: {
   readonly pendingBackgroundTasks: SidebarThreadSummary["pendingBackgroundTasks"];
   readonly source: Pick<
     SidebarThreadSummary["source"],
-    "latestRunBackgroundWake" | "latestRunStopRequested" | "pendingBackgroundTasks"
+    | "latestRunBackgroundWake"
+    | "latestRunQuiet"
+    | "latestRunStopRequested"
+    | "pendingBackgroundTasks"
   >;
 }): OrchestrationV2RunStatus | null {
   if (thread.latestRun?.external === true) return null;
@@ -64,6 +67,7 @@ export function resolveBackgroundThreadRunStatus(thread: {
   if (
     status === "completed" &&
     (thread.source.latestRunStopRequested === true ||
+      thread.source.latestRunQuiet === true ||
       backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks) ||
       monitorHoldsWakeCompletion(thread.source))
   ) {
@@ -89,7 +93,7 @@ export function nextBackgroundThreadAnnouncement(
   previous: BackgroundThreadMemory,
   threads: ReadonlyArray<BackgroundThreadSnapshot>,
   openThreadKey: string | null,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): { readonly memory: BackgroundThreadMemory; readonly announcement: string | null } {
   const memory = new Map<string, BackgroundThreadMemoryEntry>();
   const announcements: string[] = [];
@@ -109,10 +113,7 @@ export function nextBackgroundThreadAnnouncement(
     ) {
       announcements.push(
         resolve(
-          msg("{status}: {title}", {
-            status: resolve(THREAD_STATUS_TEXT[thread.request]),
-            title: thread.title,
-          }),
+          msg`${{ status: resolve(THREAD_STATUS_TEXT[thread.request]) }}: ${{ title: thread.title }}`,
         ),
       );
     }
@@ -121,9 +122,7 @@ export function nextBackgroundThreadAnnouncement(
     // only reports the latest run, so the working run's own ending stays quiet.
     const anotherRunWorking = thread.activeRunId !== null && thread.activeRunId !== thread.runId;
     if (outcome !== null && thread.runId !== before.settledRunId && !anotherRunWorking) {
-      announcements.push(
-        resolve(msg("{status}: {title}", { status: outcome, title: thread.title })),
-      );
+      announcements.push(resolve(msg`${{ status: outcome }}: ${{ title: thread.title }}`));
     }
   }
   return {

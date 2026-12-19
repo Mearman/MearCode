@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - A bundler plugin reads source and catalog files.
+// oxlint-disable effecttsgo/node-builtin-import -- A bundler plugin reads source and catalog files.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -38,7 +38,12 @@ export function renameProductInSource(code: string, identity: ProductIdentity): 
 
 type CatalogValue = string | ReadonlyArray<unknown>;
 type Catalog = Readonly<Record<string, CatalogValue>>;
-type DataFormat = "ICU" | "JSX";
+/**
+ * The formats GT 12 keys a catalogue entry by: `MESSAGE_TREE` for `msg()`/`gt()` text, plain or
+ * with variables, and `JSX` for `<T>` content. ICU is only a legacy format GT migrates from.
+ */
+export const CATALOG_DATA_FORMATS = ["MESSAGE_TREE", "JSX"] as const;
+type DataFormat = (typeof CATALOG_DATA_FORMATS)[number];
 export type HashSource = (input: {
   readonly source: CatalogValue;
   readonly dataFormat: DataFormat;
@@ -67,10 +72,10 @@ const renameDeep = (value: unknown, name: string): unknown => {
   return value;
 };
 
-// GT keys a string by the format it was extracted with: a `<T>` of plain text is stored as a
-// string but keyed as JSX, so the format cannot be read off the value's type.
+// GT keys an entry by the format it was extracted with, and both formats store plain text as a
+// string and structured content as an array, so the format cannot be read off the value's type.
 const formatOf = (hashSource: HashSource, source: CatalogValue, key: string) =>
-  (["ICU", "JSX"] as const).find((dataFormat) => hashSource({ source, dataFormat }) === key);
+  CATALOG_DATA_FORMATS.find((dataFormat) => hashSource({ source, dataFormat }) === key);
 
 /**
  * A locale catalog for a build whose source names the product `name`: each entry whose English

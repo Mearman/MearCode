@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Inner connections are served by a Node listener.
+// oxlint-disable effecttsgo/node-builtin-import -- Inner connections are served by a Node listener.
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 
@@ -33,14 +33,13 @@ import {
   certified,
   closesWithin,
   holdEntered,
+  linksOffByPolicy,
   MESH_TRANSPORTS,
-  meshSettings,
   noticedWithin,
   rawChannel,
   type RawChannel,
   requestOver,
   serveMachine,
-  settlesWithin,
   withIdentity,
 } from "./MeshChannel.testkit.ts";
 import { channelPair } from "./MeshChannelPair.testkit.ts";
@@ -108,30 +107,16 @@ const both = <E>(name: string, body: (open: Open) => Effect.Effect<void, E, neve
   );
 };
 
-both("with linking off the route answers as if it did not exist", (open) =>
+both("with linked environments off by policy the route answers as if it did not exist", (open) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const settings = yield* meshSettings;
-      const b = yield* machine({ settings: settings.layer });
-      yield* settings.setLinking(false);
-      expect((yield* open(b)).status).toContain(" 404 ");
+      const off = yield* machine({ settings: linksOffByPolicy });
+      expect((yield* open(off)).status).toContain(" 404 ");
       // Not even the protocol it would upgrade to shows.
-      expect((yield* open(b, { upgrade: false })).status).toContain(" 404 ");
-      yield* settings.setLinking(true);
-      expect((yield* open(b, { upgrade: false })).status).toContain(" 426 ");
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-both("turning linking off closes the channels already open", (open) =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const settings = yield* meshSettings;
-      const b = yield* machine({ settings: settings.layer });
-      const held = yield* open(b);
-      expect(held.channel).toBeDefined();
-      yield* settings.setLinking(false);
-      yield* Effect.promise(() => held.closed);
+      expect((yield* open(off, { upgrade: false })).status).toContain(" 404 ");
+      // With no policy, linked environments are on.
+      const on = yield* machine();
+      expect((yield* open(on, { upgrade: false })).status).toContain(" 426 ");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -546,8 +531,7 @@ both("channels holding a pool slot on a ticket alone never keep a credentialed o
       );
       expect((yield* ticketOf(linked)).ticket).toHaveLength(MESH_TICKET_BYTES);
       // Evicted for the linked channel: a slot that cannot be taken leaves every holder open.
-      const evicted = Promise.race(holders.map((raw) => raw.closed)).then(() => true);
-      expect(yield* Effect.promise(() => settlesWithin(evicted, ANSWER_WITHIN_MS, false))).toBe(
+      expect(yield* Effect.raceAll(holders.map((raw) => closesWithin(raw, ANSWER_WITHIN_MS)))).toBe(
         true,
       );
       // Past the anonymous lifetime and grace it stays, so it was promoted.
@@ -645,18 +629,6 @@ both("a ticket without a credential buys no more than an anonymous channel's lif
         yield* TestClock.adjust(BUSY_STEP);
       }
       yield* Effect.promise(() => stolen.closed);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-both("turning linking off during a handshake closes the channel once it finishes", (open) =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const settings = yield* meshSettings;
-      const b = yield* machine({ settings: settings.layer });
-      const stalled = yield* open(b, { handshake: false });
-      yield* settings.setLinking(false);
-      yield* Effect.promise(() => stalled.closed);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -956,35 +928,36 @@ const FLOOD_MILLIS_PER_UPGRADE = 4;
 
 /** Status lines of custom upgrades carrying `field`, one from each of `sources`, `FLOOD_IN_FLIGHT` at a time. */
 const flood = (url: string, field: string, sources: ReadonlyArray<string>) =>
-  Effect.promise(async () => {
+  Effect.gen(function* () {
     const target = new URL(url);
     const statuses = new Map<string, number>();
     const one = (source: string) =>
-      new Promise<void>((resolve) => {
-        const socket = NodeNet.connect(Number(target.port), target.hostname);
-        let head = "";
-        let failed = false;
-        // Counted once the responder has closed: it closes first, so the wait in its closed state
-        // is its own, and this side's ports are free again at once, however many upgrades run.
-        socket.on("error", () => {
-          failed = true;
-        });
-        socket.on("close", () => {
-          const status = failed ? "error" : head.slice(9, 12) || "closed";
-          statuses.set(status, (statuses.get(status) ?? 0) + 1);
-          resolve();
-        });
-        socket.on("data", (chunk: Buffer) => {
-          head += chunk.toString("latin1");
-        });
-        socket.write(
-          `GET ${MESH_CHANNEL_ROUTE} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\n` +
-            `Upgrade: t3-mesh\r\nt3-mesh-ticket: ${field}\r\nX-Forwarded-For: ${source}\r\n\r\n`,
-        );
-      });
-    for (let start = 0; start < sources.length; start += FLOOD_IN_FLIGHT) {
-      await Promise.all(sources.slice(start, start + FLOOD_IN_FLIGHT).map(one));
-    }
+      Effect.promise(
+        () =>
+          new Promise<void>((resolve) => {
+            const socket = NodeNet.connect(Number(target.port), target.hostname);
+            let head = "";
+            let failed = false;
+            // Counted once the responder has closed: it closes first, so the wait in its closed state
+            // is its own, and this side's ports are free again at once, however many upgrades run.
+            socket.on("error", () => {
+              failed = true;
+            });
+            socket.on("close", () => {
+              const status = failed ? "error" : head.slice(9, 12) || "closed";
+              statuses.set(status, (statuses.get(status) ?? 0) + 1);
+              resolve();
+            });
+            socket.on("data", (chunk: Buffer) => {
+              head += chunk.toString("latin1");
+            });
+            socket.write(
+              `GET ${MESH_CHANNEL_ROUTE} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\n` +
+                `Upgrade: t3-mesh\r\nt3-mesh-ticket: ${field}\r\nX-Forwarded-For: ${source}\r\n\r\n`,
+            );
+          }),
+      );
+    yield* Effect.forEach(sources, one, { concurrency: FLOOD_IN_FLIGHT, discard: true });
     return Object.fromEntries(statuses);
   });
 

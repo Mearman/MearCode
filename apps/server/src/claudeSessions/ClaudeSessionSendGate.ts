@@ -259,7 +259,7 @@ const TAKE_OVER_EXIT_CHECKS = 30;
 // Each write checks up to this many more times before refusing for a holder it did not see.
 const PROBE_RETRIES = 2;
 
-type SessionRuntime = ProviderAdapter.ProviderAdapterV2SessionRuntime;
+type SessionRuntime = ProviderAdapter.ProviderAdapterSessionRuntime;
 type GatedRuntime = Pick<
   SessionRuntime,
   | "driver"
@@ -479,12 +479,9 @@ export function gateHeldClaudeSessionRuntime<Runtime extends GatedRuntime>(
   // Hands the prompt to a holder running the bridge mod; Claude writes it, so nothing branches.
   // Anything it cannot hand over refuses as `ask` does, saying why, so no message is lost.
   const adoptHeld = (
-    input: Pick<
-      ProviderAdapter.ProviderAdapterV2TurnInput,
-      "threadId" | "runId" | "providerThread"
-    >,
+    input: Pick<ProviderAdapter.ProviderAdapterTurnInput, "threadId" | "runId" | "providerThread">,
     message: Pick<
-      ProviderAdapter.ProviderAdapterV2TurnMessage,
+      ProviderAdapter.ProviderAdapterTurnMessage,
       "text" | "adoptAsUser" | "heldSessionTerminalAccess"
     >,
   ): Effect.Effect<void, ProviderAdapter.ProviderAdapterThreadInUseError> => {
@@ -554,11 +551,11 @@ export function gateHeldClaudeSessionRuntime<Runtime extends GatedRuntime>(
   };
   const refuseBeforePrompt = (
     input: Pick<
-      ProviderAdapter.ProviderAdapterV2TurnInput,
+      ProviderAdapter.ProviderAdapterTurnInput,
       "threadId" | "runId" | "providerThread"
     > & {
       readonly message?: Pick<
-        ProviderAdapter.ProviderAdapterV2TurnMessage,
+        ProviderAdapter.ProviderAdapterTurnMessage,
         | "heldSessionSend"
         | "resendsHeldRefusal"
         | "text"
@@ -625,10 +622,7 @@ export function gateHeldClaudeSessionRuntime<Runtime extends GatedRuntime>(
     effect: Effect.Effect<A, E, R>,
   ) => fenced(providerThread, effect, () => movingRefusal(providerThread));
   const startUnlessMoving = <A, E, R>(
-    input: Pick<
-      ProviderAdapter.ProviderAdapterV2TurnInput,
-      "threadId" | "runId" | "providerThread"
-    >,
+    input: Pick<ProviderAdapter.ProviderAdapterTurnInput, "threadId" | "runId" | "providerThread">,
     effect: Effect.Effect<A, E, R>,
   ) =>
     fenced(
@@ -648,7 +642,7 @@ export function gateHeldClaudeSessionRuntime<Runtime extends GatedRuntime>(
   return {
     ...runtime,
     // A fork reads the transcript, which a move renames aside part-way, so it is refused then.
-    forkThread: (input: ProviderAdapter.ProviderAdapterV2ForkThreadInput) =>
+    forkThread: (input: ProviderAdapter.ProviderAdapterForkThreadInput) =>
       unlessMoving(
         input.sourceProviderThread,
         Effect.suspend(() => runtime.forkThread(input)),
@@ -661,12 +655,12 @@ export function gateHeldClaudeSessionRuntime<Runtime extends GatedRuntime>(
         input.providerThread,
         refuseHeld(input.providerThread).pipe(Effect.andThen(() => runtime.resumeThread(input))),
       ),
-    startTurn: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+    startTurn: (input: ProviderAdapter.ProviderAdapterTurnInput) =>
       startUnlessMoving(
         input,
         refuseBeforePrompt(input).pipe(Effect.andThen(() => runtime.startTurn(input))),
       ),
-    steerTurn: (input: ProviderAdapter.ProviderAdapterV2SteerInput) =>
+    steerTurn: (input: ProviderAdapter.ProviderAdapterSteerInput) =>
       unlessMoving(
         input.providerThread,
         refuseHeld(input.providerThread).pipe(Effect.andThen(() => runtime.steerTurn(input))),
@@ -674,7 +668,7 @@ export function gateHeldClaudeSessionRuntime<Runtime extends GatedRuntime>(
     ...(resumeTurn === undefined
       ? {}
       : {
-          resumeTurn: (input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
+          resumeTurn: (input: ProviderAdapter.ProviderAdapterResumeTurnInput) =>
             startUnlessMoving(
               input,
               refuseBeforePrompt(input).pipe(Effect.andThen(() => resumeTurn(input))),
@@ -684,7 +678,7 @@ export function gateHeldClaudeSessionRuntime<Runtime extends GatedRuntime>(
       ? {}
       : {
           // A compaction never forks: it would compact a copy, not the session the person meant.
-          compactThread: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+          compactThread: (input: ProviderAdapter.ProviderAdapterTurnInput) =>
             startUnlessMoving(
               input,
               refuseBeforePrompt({
@@ -714,9 +708,7 @@ export function gateHeldClaudeSessionRuntime<Runtime extends GatedRuntime>(
       : {
           mcpApps: {
             ...mcpApps,
-            callTool: (
-              input: Parameters<ProviderAdapter.ProviderAdapterV2McpApps["callTool"]>[0],
-            ) =>
+            callTool: (input: Parameters<ProviderAdapter.ProviderAdapterMcpApps["callTool"]>[0]) =>
               refuseHeld(input.providerThread).pipe(Effect.andThen(() => mcpApps.callTool(input))),
           },
         }),
@@ -724,10 +716,10 @@ export function gateHeldClaudeSessionRuntime<Runtime extends GatedRuntime>(
       ? {}
       : {
           mcpSignIn: {
-            start: (input: Parameters<ProviderAdapter.ProviderAdapterV2McpSignIn["start"]>[0]) =>
+            start: (input: Parameters<ProviderAdapter.ProviderAdapterMcpSignIn["start"]>[0]) =>
               refuseHeld(input.providerThread).pipe(Effect.andThen(() => mcpSignIn.start(input))),
             complete: (
-              input: Parameters<ProviderAdapter.ProviderAdapterV2McpSignIn["complete"]>[0],
+              input: Parameters<ProviderAdapter.ProviderAdapterMcpSignIn["complete"]>[0],
             ) =>
               refuseHeld(input.providerThread).pipe(
                 Effect.andThen(() => mcpSignIn.complete(input)),
@@ -739,14 +731,14 @@ export function gateHeldClaudeSessionRuntime<Runtime extends GatedRuntime>(
 
 /** Gates every session the adapter opens; see `gateHeldClaudeSessionRuntime`. */
 export function gateHeldClaudeSessions(
-  adapter: ProviderAdapter.ProviderAdapterV2["Service"],
+  adapter: ProviderAdapter.ProviderAdapter["Service"],
   probe: ClaudeSessionHoldProbe,
   processTableRequirement: string,
   takeOver: ClaudeSessionTakeOver,
   secondWriters: Pick<ClaudeSecondWriterRuns["Service"], "record">,
   bridge: ClaudeSessionBridge,
   moveFence: ClaudeSessionMoveFence,
-): ProviderAdapter.ProviderAdapterV2["Service"] {
+): ProviderAdapter.ProviderAdapter["Service"] {
   return {
     ...adapter,
     openSession: (input) =>

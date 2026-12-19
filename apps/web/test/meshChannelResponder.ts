@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - A Node responder the browser tests dial.
+// oxlint-disable effecttsgo/node-builtin-import -- A Node responder the browser tests dial.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";

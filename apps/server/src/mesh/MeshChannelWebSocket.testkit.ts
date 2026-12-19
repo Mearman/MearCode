@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - A raw WebSocket client writes frames to the route itself.
+// oxlint-disable effecttsgo/node-builtin-import -- A raw WebSocket client writes frames to the route itself.
 import * as NodeCrypto from "node:crypto";
 import * as NodeNet from "node:net";
 import * as NodeTimers from "node:timers";
@@ -180,7 +180,7 @@ export const probeWebSocket = (
         rest = received.subarray(end + 4);
         for (const frame of options.frames ?? []) socket.write(frame);
         // A responder that never closes after the frames answers with no code.
-        // @effect-diagnostics-next-line globalTimers:off - real time while the test clock is held.
+        // oxlint-disable-next-line effecttsgo/global-timers -- real time while the test clock is held.
         NodeTimers.setTimeout(() => settle(undefined), ANSWER_WITHIN_MS).unref();
       }
       for (const frame of frames.push(rest)) {

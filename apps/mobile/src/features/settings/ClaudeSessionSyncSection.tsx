@@ -73,13 +73,11 @@ export function ClaudeSessionSyncSection(props: {
     props.write({ claudeSessionSync: patch });
 
   return (
-    <SettingsSection title={gt("Claude Code sessions")}>
+    <SettingsSection title={gt`Claude Code sessions`}>
       <SettingsSwitchRow
         icon="terminal"
-        label={gt("Show Claude Code sessions")}
-        subtitle={gt(
-          "Show every Claude Code session from this machine's Claude homes as a thread, and follow sessions a terminal is running.",
-        )}
+        label={gt`Show Claude Code sessions`}
+        subtitle={gt`Show every Claude Code session from this machine's Claude homes as a thread, and follow sessions a terminal is running.`}
         value={options.enabled}
         disabled={disabled}
         onValueChange={(value) => update({ enabled: value })}
@@ -88,10 +86,8 @@ export function ClaudeSessionSyncSection(props: {
         <>
           <SettingsSwitchRow
             icon="clock"
-            label={gt("Read unopened sessions in the background")}
-            subtitle={gt(
-              "Read the history of sessions nobody has opened while the machine is idle. Off, a session's history is read when you open it.",
-            )}
+            label={gt`Read unopened sessions in the background`}
+            subtitle={gt`Read the history of sessions nobody has opened while the machine is idle. Off, a session's history is read when you open it.`}
             value={options.backgroundFill}
             disabled={disabled}
             onValueChange={(value) => update({ backgroundFill: value })}
@@ -99,7 +95,7 @@ export function ClaudeSessionSyncSection(props: {
           {options.backgroundFill ? (
             <View className="px-4 py-3">
               <NumberField
-                label={gt("Fill recent sessions first (days)")}
+                label={gt`Fill recent sessions first (days)`}
                 min={0}
                 max={MAX_DAYS}
                 value={Math.min(options.hydrateRecentDays, MAX_DAYS)}
@@ -109,11 +105,9 @@ export function ClaudeSessionSyncSection(props: {
             </View>
           ) : null}
           <View className="gap-1 px-4 pt-3">
-            <Text textRole="body">{gt("Sending to an open session")}</Text>
+            <Text textRole="body">{gt`Sending to an open session`}</Text>
             <Text textRole="footnote" className="text-foreground-muted">
-              {gt(
-                "What a message you send does when another Claude Code process, such as a terminal, has the session open. Use default hands it to the terminal where that claude runs the T3 bridge mod, and otherwise asks; Send anyway writes beside an idle terminal, which branches the session.",
-              )}
+              {gt`What a message you send does when another Claude Code process, such as a terminal, has the session open. Use default hands it to the terminal where that claude runs the T3 bridge mod, and otherwise asks; Send anyway writes beside an idle terminal, which branches the session.`}
             </Text>
           </View>
           {(["default", ...ClaudeHeldSessionSend.literals] as const).map((choice, index) => (
@@ -128,7 +122,7 @@ export function ClaudeSessionSyncSection(props: {
           ))}
           <View className="px-4 py-3">
             <NumberField
-              label={gt("Minimum free disk (GB)")}
+              label={gt`Minimum free disk (GB)`}
               min={0}
               max={MAX_FREE_DISK_GIB}
               value={Math.min(options.minFreeDiskGiB, MAX_FREE_DISK_GIB)}
@@ -137,30 +131,24 @@ export function ClaudeSessionSyncSection(props: {
             />
           </View>
           <ListField
-            label={gt("Additional Claude homes")}
-            description={gt(
-              "Further Claude homes to show sessions from, separated by commas. Each gets a Claude instance of its own, so a send uses that home's login.",
-            )}
+            label={gt`Additional Claude homes`}
+            description={gt`Further Claude homes to show sessions from, separated by commas. Each gets a Claude instance of its own, so a send uses that home's login.`}
             placeholder="~/.claude-work"
             value={options.additionalHomes.join(", ")}
             disabled={disabled}
             onCommit={(text) => update({ additionalHomes: parseSettingList(text) })}
           />
           <ListField
-            label={gt("Excluded session folders")}
-            description={gt(
-              "Sessions run in a folder matching one of these patterns, separated by commas, are archived and not followed.",
-            )}
+            label={gt`Excluded session folders`}
+            description={gt`Sessions run in a folder matching one of these patterns, separated by commas, are archived and not followed.`}
             placeholder="~/scratch/**"
             value={options.excludedCwdGlobs.join(", ")}
             disabled={disabled}
             onCommit={(text) => update({ excludedCwdGlobs: parseSettingList(text) })}
           />
           <ListField
-            label={gt("Restore a deleted session")}
-            description={gt(
-              "Enter the id of a Claude Code session whose thread you deleted to show it again as a new thread.",
-            )}
+            label={gt`Restore a deleted session`}
+            description={gt`Enter the id of a Claude Code session whose thread you deleted to show it again as a new thread.`}
             placeholder=""
             value=""
             disabled={disabled}
@@ -175,10 +163,8 @@ export function ClaudeSessionSyncSection(props: {
       ) : null}
       <SettingsSwitchRow
         icon="arrow.left.arrow.right"
-        label={gt("Compact before moving to another account")}
-        subtitle={gt(
-          "Moving a thread to another Claude account compacts it under the old account first, so the new account starts from a summary. You can skip this for a single move.",
-        )}
+        label={gt`Compact before moving to another account`}
+        subtitle={gt`Moving a thread to another Claude account compacts it under the old account first, so the new account starts from a summary. You can skip this for a single move.`}
         value={options.compactBeforeAccountMove}
         disabled={disabled}
         onValueChange={(value) => update({ compactBeforeAccountMove: value })}

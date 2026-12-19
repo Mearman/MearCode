@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The transport wraps a Node stream.
+// oxlint-disable effecttsgo/node-builtin-import -- The transport wraps a Node stream.
 import * as NodeStream from "node:stream";
 
 import { describe, expect, it } from "@effect/vitest";

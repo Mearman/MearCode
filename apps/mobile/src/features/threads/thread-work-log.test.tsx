@@ -10,6 +10,7 @@ type Children = { children?: ReactNode };
 type ButtonProps = { label: string; disabled?: boolean; onPress: () => void };
 
 const forkFromRun = vi.hoisted(() => vi.fn(async (): Promise<unknown> => ({ _tag: "Success" })));
+const heldThreadAtom = vi.hoisted(() => ({}));
 
 vi.mock("react-native", () => ({
   Animated: {},
@@ -48,24 +49,36 @@ vi.mock("@legendapp/list/reanimated", () => ({ AnimatedLegendList: () => null })
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 vi.mock("@effect/atom-react", () => ({
   // The held-session buttons select the source thread's projection, the account button its
-  // latest run.
-  useAtomValue: (_atom: unknown, select?: (thread: unknown) => unknown) =>
+  // latest run; the row's other selectors (read-target presentation and shell) see no target.
+  useAtomValue: (atom: unknown, select?: (value: unknown) => unknown) =>
     select === undefined
       ? false
-      : select({
-          projection: {
-            thread: { title: "Held", runtimeMode: "full-access" },
-            runs: [
-              { id: "run-earlier", ordinal: 1 },
-              { id: "run-refused", ordinal: 2 },
-            ],
-            turnItems: [],
-          },
-        }),
+      : select(
+          atom === heldThreadAtom
+            ? {
+                projection: {
+                  thread: { title: "Held", runtimeMode: "full-access" },
+                  runs: [
+                    { id: "run-earlier", ordinal: 1 },
+                    { id: "run-refused", ordinal: 2 },
+                  ],
+                  turnItems: [],
+                },
+              }
+            : null,
+        ),
 }));
 vi.mock("../../state/orchestration", () => ({
-  orchestrationEnvironment: { v2: { dispatchCommand: { permissionAtom: () => ({}) } } },
+  orchestrationEnvironment: {
+    turnItem: {},
+    v2: { dispatchCommand: { permissionAtom: () => ({}) } },
+  },
 }));
+vi.mock("../../state/use-atom-query-runner", () => ({ useAtomQueryRunner: () => vi.fn() }));
+vi.mock("../../state/presentation", () => ({ environmentPresentations: {} }));
+vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => ({ data: null, error: null }) }));
+vi.mock("../../state/peerLinks", () => ({ useLinkedEnvironments: () => [] }));
+vi.mock("./McpServerIconsContext", () => ({ useMcpServerIcon: () => undefined }));
 vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("../../components/T3Wordmark", () => ({ T3Wordmark: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
@@ -92,7 +105,8 @@ vi.mock("../../lib/uuid", () => ({ uuidv4: () => "forked-thread" }));
 vi.mock("../../state/assets", () => ({ useAssetUrl: () => null }));
 vi.mock("../../state/queries", () => ({ useTurnItemDetail: () => ({ data: null }) }));
 vi.mock("../../state/threads", () => ({
-  environmentThreadDetails: { threadAtom: () => null },
+  environmentThreadDetails: { threadAtom: () => heldThreadAtom },
+  environmentThreadShells: {},
   threadEnvironment: {
     forkFromRun: {},
     mcpSignInStart: { permissionAtom: () => null },
@@ -117,7 +131,10 @@ vi.mock("./thread-command-output", () => ({
 vi.mock("./thread-subagent-group", () => ({ ThreadSubagentGroup: () => null }));
 vi.mock("./threadForkNavigation", () => ({ waitForThreadShell: async () => true }));
 vi.mock("./ThreadMarkdownImage", () => ({ ThreadMarkdownImage: () => null }));
-vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => vi.fn() }));
+vi.mock("./useOpenLinkedThread", () => ({
+  useOpenLinkedThread: () => vi.fn(),
+  useOpenLinkedThreadRead: () => vi.fn(),
+}));
 vi.mock("./work-log-layout", () => {
   const Plain = ({ children }: Children) => <div>{children}</div>;
   return {
@@ -147,6 +164,12 @@ const failedRow = (
     id: "row-1",
     createdAt: "2026-01-01T00:00:00.000Z",
     summary: "Provider error",
+    workEntry: {
+      id: "row-1",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      label: "Provider error",
+      tone: "error",
+    },
     projectedItem: {
       visibility,
       item: {
@@ -220,6 +243,12 @@ const heldRow = (visibility: OrchestrationV2ProjectedTurnItem["visibility"]) =>
     id: "row-1",
     createdAt: "2026-01-01T00:00:00.000Z",
     summary: "Provider error",
+    workEntry: {
+      id: "row-1",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      label: "Provider error",
+      tone: "error",
+    },
     projectedItem: {
       visibility,
       item: {

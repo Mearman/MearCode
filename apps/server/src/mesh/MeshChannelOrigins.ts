@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - The names a machine knows for itself come from its OS.
 import * as NodeOS from "node:os";
 
 import { readTailscaleStatus } from "@t3tools/tailscale";

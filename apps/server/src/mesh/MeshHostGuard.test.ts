@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Plain requests name any Host, as a raw client can.
+// oxlint-disable effecttsgo/node-builtin-import -- Plain requests name any Host, as a raw client can.
 import * as NodeHttp from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";

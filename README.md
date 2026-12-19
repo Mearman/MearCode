@@ -13,7 +13,7 @@
 
 MearCode runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from another device.
 
-It works with Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, MearCode can control it.
+It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, MearCode can control it.
 
 ## What you get
 
@@ -32,6 +32,8 @@ Every MearCode release is on [GitHub Releases](https://github.com/Mearman/t3code
 
 - **macOS:** the `MearCode-*.dmg` or `.zip` for your Mac's architecture. Builds are signed with a self-signed certificate, so macOS asks you to approve the first launch.
 - **Linux:** the `MearCode-*.AppImage` (`chmod +x` it, then run it) or the `MearCode-*.deb`, for x86_64 or ARM64.
+
+If you haven't added the Extras bucket, run `scoop bucket add extras` before installing with Scoop.
 
 ### Command line
 

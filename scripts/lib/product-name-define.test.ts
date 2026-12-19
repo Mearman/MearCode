@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Reads each app's vite.config.ts from disk.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 

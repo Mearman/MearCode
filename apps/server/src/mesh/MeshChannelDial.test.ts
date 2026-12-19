@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - A raw listener stands in for a machine that stalls or quits mid-handshake.
+// oxlint-disable effecttsgo/node-builtin-import -- A raw listener stands in for a machine that stalls or quits mid-handshake.
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodeTimers from "node:timers";

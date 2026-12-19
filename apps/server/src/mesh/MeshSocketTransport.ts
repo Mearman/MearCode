@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The channel's upgrade hands over a Node socket.
+// oxlint-disable effecttsgo/node-builtin-import -- The channel's upgrade hands over a Node socket.
 import type * as NodeStream from "node:stream";
 
 import type { MeshRecordTransport } from "@t3tools/shared/mesh/transport";

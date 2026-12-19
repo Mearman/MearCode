@@ -23,7 +23,7 @@ import {
   classifyClaudeNativeTool,
   commandInputFromClaudeTool,
   fileNameFromClaudeTool,
-} from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+} from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import {
   MAX_NATIVE_RUN_ORDINAL,
   TURN_ITEM_POSITIONS_PER_RUN,

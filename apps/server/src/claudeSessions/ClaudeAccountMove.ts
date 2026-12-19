@@ -467,19 +467,16 @@ export const moveClaudeThreads = Effect.fn("ClaudeAccountMove.move")(function* (
   deps: ClaudeAccountMoveDependencies,
   input: ClaudeThreadMoveInput,
 ) {
-  const outcomes: Array<ClaudeThreadMoveOutcome> = [];
-  for (const threadId of input.threadIds) {
-    outcomes.push(
-      yield* moveOne(deps, input, threadId).pipe(
-        Effect.catch((cause) =>
-          Effect.succeed<ClaudeThreadMoveOutcome>({
-            threadId,
-            status: "failed",
-            detail: describeFailure(cause),
-          }),
-        ),
+  const outcomes = yield* Effect.forEach(input.threadIds, (threadId) =>
+    moveOne(deps, input, threadId).pipe(
+      Effect.catch((cause) =>
+        Effect.succeed<ClaudeThreadMoveOutcome>({
+          threadId,
+          status: "failed",
+          detail: describeFailure(cause),
+        }),
       ),
-    );
-  }
+    ),
+  );
   return { outcomes };
 });

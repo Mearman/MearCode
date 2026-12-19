@@ -11,7 +11,6 @@ import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  turnItemIsWorkspacePreparation,
   workspacePreparationRetryRunIds,
   canRetryWorkspacePreparation,
 } from "./turnItemPresentation.ts";
@@ -65,22 +64,18 @@ const instance = ProviderInstanceId.make("claudeAgent");
 function run(
   status: OrchestrationV2Run["status"],
   workspacePreparation?: typeof worktree,
-): Pick<OrchestrationV2Run, "id" | "status" | "workspacePreparation" | "providerInstanceId"> {
+): Pick<
+  OrchestrationV2Run,
+  "id" | "status" | "startedAt" | "workspacePreparation" | "providerInstanceId"
+> {
   return {
     id: RunId.make("run-1"),
     status,
     providerInstanceId: instance,
+    startedAt: null,
     ...(workspacePreparation === undefined ? {} : { workspacePreparation }),
   };
 }
-
-describe("turnItemIsWorkspacePreparation", () => {
-  it("hides a preparation failure only once a retry cancelled it", () => {
-    expect(turnItemIsWorkspacePreparation(preparationFailure("failed"))).toBe(false);
-    expect(turnItemIsWorkspacePreparation(preparationFailure("cancelled"))).toBe(true);
-    expect(turnItemIsWorkspacePreparation(preparationFailure("cancelled", null))).toBe(false);
-  });
-});
 
 describe("workspacePreparationRetryRunIds", () => {
   it("offers a retry while the run still ends in its failed preparation", () => {

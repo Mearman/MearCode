@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The responder hands its streams to a Node listener.
+// oxlint-disable effecttsgo/node-builtin-import -- The responder hands its streams to a Node listener.
 import type * as NodeHttp from "node:http";
 
 import { EnvironmentId } from "@t3tools/contracts";

@@ -1,5 +1,4 @@
-// A synchronous digest of bytes already in memory.
-// @effect-diagnostics-next-line nodeBuiltinImport:off
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest of bytes already in memory.
 import * as NodeCrypto from "node:crypto";
 
 import * as Effect from "effect/Effect";

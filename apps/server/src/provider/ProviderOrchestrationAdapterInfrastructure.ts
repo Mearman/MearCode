@@ -1,13 +1,20 @@
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ClaudeSecondWriterRuns from "../claudeSessions/ClaudeSecondWriterRuns.ts";
 import * as ClaudeBridge from "../claudeSessions/ClaudeBridge.ts";
-import type { ClaudeSpawnedProcesses } from "../claudeSessions/ClaudeSpawnedProcesses.ts";
-import * as ClaudeAdapterV2 from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import * as CodexAdapterV2 from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { makeClaudeProcessTableReader } from "../claudeSessions/ClaudeProcessTable.ts";
+import {
+  ClaudeSpawnedProcesses,
+  makeClaudeSpawnedProcesses,
+} from "../claudeSessions/ClaudeSpawnedProcesses.ts";
+import * as ClaudeAdapterSupport from "../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
+import * as CodexAdapterSupport from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import { NativeTelemetryClient } from "../resourceTelemetry/NativeTelemetryClient.ts";
 import * as ProviderProcesses from "../process/providerProcesses.ts";
 import type * as CursorAgentSdk from "@t3tools/provider-cursor/server/CursorAgentSdk";
 import * as CursorAgentSdkProcessRunner from "@t3tools/provider-cursor/server/CursorAgentSdkProcessRunner";
@@ -17,11 +24,11 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 export type ProviderOrchestrationAdapterInfrastructure =
-  | ClaudeAdapterV2.ClaudeAgentSdkQueryRunner
+  | ClaudeAdapterSupport.ClaudeAgentSdkQueryRunner
   | ClaudeSecondWriterRuns.ClaudeSecondWriterRuns
   | ClaudeBridge.ClaudeBridge
   | ClaudeSpawnedProcesses
-  | CodexAdapterV2.CodexAppServerClientFactory
+  | CodexAdapterSupport.CodexAppServerClientFactory
   | CursorAgentSdk.CursorAgentSdkRunner
   | CursorSdk.CursorSdk
   | IdAllocator.IdAllocatorV2;
@@ -64,12 +71,29 @@ const resolveCursorWorkerLaunch = Effect.gen(function* () {
   };
 });
 
+/** The Claude CLIs T3 Code spawned, which the query runner records and drivers read. */
+const layerClaudeSpawnedProcesses = Layer.effect(
+  ClaudeSpawnedProcesses,
+  Effect.gen(function* () {
+    const platform = yield* HostProcess.Platform;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const monitor = Option.getOrUndefined(yield* Effect.serviceOption(NativeTelemetryClient));
+    const readProcesses = yield* makeClaudeProcessTableReader(
+      platform,
+      platform === "darwin" ? monitor?.processIdentities : undefined,
+    );
+    return makeClaudeSpawnedProcesses(readProcesses, fileSystem.realPath);
+  }),
+);
+
 /** Reuse the continuation worker's exact layer reference so memoization shares one queue. */
 export const layer = Layer.mergeAll(
-  ClaudeAdapterV2.layerQueryRunner,
+  // The runner loads on first use, but drivers read the spawned CLIs as they are built, so the
+  // registry is its own layer, merged into the runner's context so both see one instance.
+  ClaudeAdapterSupport.layerQueryRunner.pipe(Layer.provideMerge(layerClaudeSpawnedProcesses)),
   ClaudeSecondWriterRuns.layer,
   ClaudeBridge.layer,
-  CodexAdapterV2.layerAppServerClientFactory,
+  CodexAdapterSupport.layerAppServerClientFactory,
   Layer.unwrap(
     Effect.gen(function* () {
       const path = yield* Path.Path;

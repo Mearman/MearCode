@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Requests ride streams via Node's HTTP client.
+// oxlint-disable effecttsgo/node-builtin-import -- Requests ride streams via Node's HTTP client.
 import * as NodeHttp from "node:http";
 import * as NodeHttps from "node:https";
 import type * as NodeStream from "node:stream";
@@ -787,7 +787,7 @@ const openFailure = (failure: MeshChannelFailure, label: string) => {
     case "no_channel":
       return new PeerLinkError({
         reason: "needs_encrypted_channel",
-        message: `${name} offers no encrypted mesh channel, so nothing was sent: Linked environments is off there, or it runs a version without the channel. Turn it on or update it, or link it with \`t3 environment link\` at an https address.`,
+        message: `${name} offers no encrypted mesh channel, so nothing was sent: Linked environments is off there, by its organization's policy or, on an older version, in its Settings → Labs, or it runs a version without the channel. Update it, or link it with \`t3 environment link\` at an https address.`,
       });
     case "busy":
       return new PeerLinkError({

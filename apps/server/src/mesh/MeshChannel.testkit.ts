@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - A raw initiator speaks to the route over a socket.
+// oxlint-disable effecttsgo/node-builtin-import -- A raw initiator speaks to the route over a socket.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -15,7 +15,6 @@ import {
   MESH_CHANNEL_PROTOCOL,
   MESH_CHANNEL_ROUTE,
   type PeerLink,
-  type ServerSettings as ServerSettingsValue,
 } from "@t3tools/contracts";
 import {
   createMeshChannel,
@@ -50,8 +49,6 @@ import * as Option from "effect/Option";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Result from "effect/Result";
 import * as Layer from "effect/Layer";
-import * as PubSub from "effect/PubSub";
-import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
@@ -100,26 +97,15 @@ export const withIdentity = (
 export const certified = (identity: MeshIdentityKeyPair, environmentId: EnvironmentId) =>
   MeshChannelKey.makeCertified(identity, environmentId);
 
-/** Settings for the channel route whose changes are published, as the server's are. */
-export const meshSettings = Effect.gen(function* () {
-  const base = yield* ServerSettings.ServerSettingsService.pipe(
-    Effect.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
-  );
-  const changes = yield* PubSub.unbounded<ServerSettingsValue>();
-  const service: ServerSettings.ServerSettingsService["Service"] = {
-    ...base,
-    streamChanges: Stream.fromPubSub(changes),
-  };
-  return {
-    layer: Layer.succeed(ServerSettings.ServerSettingsService, service),
-    /** Turns linking on or off at the route, publishing the change. */
-    setLinking: (on: boolean) =>
-      base.updateSettings({ linkedEnvironmentsEnabled: on }).pipe(
-        Effect.flatMap((settings) => PubSub.publish(changes, settings)),
-        Effect.orDie,
-      ),
-  };
-});
+/**
+ * Settings under a managed policy that turns linked environments off: the only way left to turn
+ * them off, since they are otherwise always on and the policy is fixed when the server starts.
+ */
+export const linksOffByPolicy = ServerSettings.layerTest(
+  {},
+  { organization: "Example Corp", lockedSettings: [], limits: { linkedEnvironments: false } },
+  // The defaults always normalise, so a failure here is a defect in the test settings.
+).pipe(Layer.orDie);
 
 /** What a request inside the channel looked like to the server, and an echo of its body. */
 const holdListeners = new Map<string, () => void>();
@@ -413,7 +399,7 @@ export const tapTo = (url: string) =>
           const connectionHooks: Array<() => void> = [];
           const later = (lag: { delayMs: number }, act: () => void) => {
             if (lag.delayMs === 0) return act();
-            // @effect-diagnostics-next-line globalTimers:off - a path that stopped answering.
+            // oxlint-disable-next-line effecttsgo/global-timers -- a path that stopped answering.
             NodeTimers.setTimeout(act, lag.delayMs);
           };
           const server = NodeNet.createServer((client) => {
@@ -579,7 +565,7 @@ const realDelay = (ms: number) =>
   Effect.promise(
     () =>
       new Promise<void>((wake) => {
-        // @effect-diagnostics-next-line globalTimers:off - real time while the test clock is held.
+        // oxlint-disable-next-line effecttsgo/global-timers -- real time while the test clock is held.
         NodeTimers.setTimeout(wake, ms).unref();
       }),
   );
@@ -739,7 +725,7 @@ export const rawChannel = (
           let certificateSeen = false;
           const socket = NodeNet.connect(Number(target.port), target.hostname);
           // A responder that never finishes the handshake ends the attempt, closed.
-          // @effect-diagnostics-next-line globalTimers:off - real time while the test clock is held.
+          // oxlint-disable-next-line effecttsgo/global-timers -- real time while the test clock is held.
           const unanswered = NodeTimers.setTimeout(
             () => socket.destroy(),
             ANSWER_WITHIN_MS,
@@ -1004,10 +990,20 @@ export const settlesWithin = <A>(promise: Promise<A>, ms: number, fallback: A) =
   Promise.race([
     promise,
     new Promise<A>((settle) =>
-      // @effect-diagnostics-next-line globalTimers:off - real time while the test clock is held.
+      // oxlint-disable-next-line effecttsgo/global-timers -- real time while the test clock is held.
       NodeTimers.setTimeout(() => settle(fallback), ms).unref(),
     ),
   ]);
+
+/** Waits for every one of `promises`, already under way, at once: the first rejection fails it, as `Promise.all` would. Results keep their order. */
+export const awaitEach = <A>(promises: ReadonlyArray<Promise<A>>) =>
+  Effect.forEach(promises, (promise) => Effect.promise(() => promise), {
+    concurrency: "unbounded",
+  });
+
+/** Resolves once `socket` has closed; take it before anything can close the socket. */
+export const socketClosed = (socket: NodeNet.Socket) =>
+  new Promise<void>((resolve) => socket.once("close", () => resolve()));
 
 /** Whether the responder sent a control notice starting with `prefix` within `ms` of real time, whatever the test clock says. */
 export const noticedWithin = (raw: RawChannel, prefix: string, ms: number) =>
@@ -1025,7 +1021,7 @@ export const closesWithin = (raw: RawChannel, ms: number) =>
     Promise.race([
       raw.closed.then(() => true),
       new Promise<boolean>((settle) =>
-        // @effect-diagnostics-next-line globalTimers:off - real time while the test clock is held.
+        // oxlint-disable-next-line effecttsgo/global-timers -- real time while the test clock is held.
         NodeTimers.setTimeout(() => settle(false), ms).unref(),
       ),
     ]),

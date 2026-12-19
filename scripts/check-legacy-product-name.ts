@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - Standalone repository check.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- Standalone repository check.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

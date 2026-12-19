@@ -129,6 +129,8 @@ function section(options: SectionOptions = {}) {
       enabled={options.enabled ?? true}
       readOnly={options.readOnly ?? false}
       onEnable={vi.fn()}
+      displayName="Antigravity"
+      managedRuntime
     />
   );
 }
@@ -183,41 +185,6 @@ function resetSetup() {
 }
 
 describe("Antigravity setup", () => {
-  it("can start installation before the first install snapshot arrives", async () => {
-    resetSetup();
-    setup.auth = authState({ phase: "idle", flowId: null, authorizationUrl: null });
-    const idleInstallation = setup.installation!;
-    setup.installation = null;
-    let resolveStart!: () => void;
-    const command = new Promise<{ _tag: "Success"; value: undefined }>((resolve) => {
-      resolveStart = () => resolve({ _tag: "Success", value: undefined });
-    });
-    setup.startInstall.mockReturnValueOnce(command);
-    await using screen = await renderSetup({ provider: { ...provider, installed: false } });
-
-    await screen.click("Install Antigravity");
-    await expect
-      .element(screen.getByRole("status").filter({ hasText: "Starting installation." }))
-      .toBeVisible();
-
-    setup.installation = {
-      ...idleInstallation,
-      operationId: "install-1",
-      phase: "downloading",
-      downloadedBytes: 1_000_000,
-      totalBytes: 2_000_000,
-    };
-    await publish();
-    await expect
-      .element(screen.getByRole("button", { name: "Cancel installation" }))
-      .toBeDisabled();
-    await act(async () => resolveStart());
-    await expect.element(screen.getByRole("button", { name: "Cancel installation" })).toBeEnabled();
-    await expect
-      .element(screen.getByRole("status").filter({ hasText: "Downloading 1.0 MB of 2.0 MB." }))
-      .toBeVisible();
-  });
-
   it("waits for verified auth after submitting a callback to the selected environment", async () => {
     resetSetup();
     const callbackUrl = "http://127.0.0.1:5555/?state=test-only&code=test-only";
@@ -254,7 +221,7 @@ describe("Antigravity setup", () => {
         codeUrl: "https://claude.ai/oauth/authorize?code=true&state=test-only",
         requiresConsent: false,
         acceptsCallback: true,
-        callbackInput: "code",
+        callbackKind: "code",
       },
     });
     await using screen = await renderSetup();
@@ -262,7 +229,7 @@ describe("Antigravity setup", () => {
     expect(setup.openExternal).toHaveBeenCalledWith(
       "https://claude.ai/oauth/authorize?code=true&state=test-only",
     );
-    expect(screen.callbackInput().type).toBe("text");
+    expect(screen.callbackInput().type).toBe("password");
     await userEvent.fill(screen.callbackInput(), "test-only-code");
     await screen.click("Continue");
 
@@ -270,45 +237,5 @@ describe("Antigravity setup", () => {
       environmentId,
       input: { instanceId, flowId: "flow-1", callbackUrl: "test-only-code" },
     });
-  });
-
-  it("does not send a callback left over from a replaced sign-in flow", async () => {
-    resetSetup();
-    const interaction = {
-      type: "browser" as const,
-      id: "same-interaction",
-      url: "https://example.com/login",
-      requiresConsent: false,
-      acceptsCallback: true,
-    };
-    setup.auth = authState({ interaction });
-    await using screen = await renderSetup();
-    await userEvent.fill(
-      screen.callbackInput(),
-      "http://127.0.0.1:5555/?state=old-flow&code=test-only",
-    );
-    setup.auth = authState({ flowId: "flow-2", interaction });
-    await publish();
-    expect(screen.callbackInput().value).toBe("");
-    await act(async () => screen.callbackInput().form!.requestSubmit());
-
-    expect(setup.completeAuth).not.toHaveBeenCalled();
-    expect(setup.authState).toHaveBeenLastCalledWith({ environmentId, input: { instanceId } });
-  });
-
-  it("does not let a shared managed install hide an invalid custom binary path", async () => {
-    resetSetup();
-    setup.auth = authState({ phase: "idle", flowId: null, authorizationUrl: null });
-    setup.installation = {
-      ...setup.installation!,
-      installedVersion: "test-version",
-      canRemove: true,
-    };
-    await using screen = await renderSetup({
-      provider: { ...provider, installed: false },
-      binaryPath: "/missing/antigravity",
-    });
-    expect(screen.button("Sign in")?.disabled).toBe(true);
-    expect(setup.startAuth).not.toHaveBeenCalled();
   });
 });

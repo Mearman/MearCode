@@ -24,12 +24,12 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { isUniqueLocalIpv6 } from "@t3tools/shared/hostClassification";
 import {
-  isPrivateNetworkAddress,
   type LinuxBridges,
   NO_LINUX_BRIDGES,
   readLinuxBridges,
   realInterfaceGroups,
-} from "../startupAccess.ts";
+} from "../hostNetworkInterfaces.ts";
+import { isPrivateNetworkAddress } from "../startupAccess.ts";
 
 /** An address and the netmask that defines the network it is on. */
 export interface MeshNetwork {

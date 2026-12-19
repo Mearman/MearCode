@@ -8,6 +8,8 @@ export const SERVER_EXIT_CODE_STATE_DIR_OWNED = 78;
 export const SERVER_EXIT_CODE_MANAGED_POLICY = 77;
 // A CLI refused to open a database that lacks its build's migrations: the server owning it is older.
 export const SERVER_EXIT_CODE_SCHEMA_BEHIND = 79;
+// The bundled server rejected the database's migration history. Retrying the same build cannot help.
+export const SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE = 76;
 
 export const DesktopBackendBootstrap = Schema.Struct({
   mode: Schema.Literal("desktop"),

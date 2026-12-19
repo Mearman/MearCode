@@ -44,18 +44,15 @@ const parse = (records: ReadonlyArray<unknown>) =>
     const tracker = new ClaudeTranscriptTurnTracker();
     yield* syncClaudeTranscript({ filePath, tracker });
     const structure = claudeTranscriptStructure(tracker.index);
-    const contents: Array<ClaudeTranscriptTurnContent> = [];
-    for (const turn of structure.turns) {
-      contents.push(
-        yield* readClaudeTranscriptTurn({
-          filePath,
-          index: tracker.index,
-          idScope: "s",
-          turn,
-          known: new Map(),
-        }),
-      );
-    }
+    const contents = yield* Effect.forEach(structure.turns, (turn) =>
+      readClaudeTranscriptTurn({
+        filePath,
+        index: tracker.index,
+        idScope: "s",
+        turn,
+        known: new Map(),
+      }),
+    );
     const parsed: Parsed = { lines, structure, contents };
     return parsed;
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));

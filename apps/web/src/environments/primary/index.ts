@@ -17,7 +17,6 @@ export {
   DesktopPrimaryEnvironmentUnavailableError,
   PrimaryEnvironmentProtocolUnsupportedError,
   PrimaryEnvironmentUrlInvalidError,
-  readPrimaryEnvironmentTarget,
   resolvePrimaryEnvironmentHttpUrl,
   waitForPrimaryEnvironmentTarget,
   isLoopbackHostname,

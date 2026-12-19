@@ -44,6 +44,7 @@ import {
   tlsTap,
   trust,
   withIdentity,
+  socketClosed,
 } from "./MeshChannel.testkit.ts";
 import * as MeshChannelRoute from "./MeshChannelRoute.ts";
 import * as MeshChannels from "./MeshChannels.ts";
@@ -1153,11 +1154,12 @@ it.effect("presents a ticket only at the address that earned it", () =>
 const endTlsChannel = (tap: Effect.Success<ReturnType<typeof tlsTap>>) =>
   Effect.gen(function* () {
     const sockets = [...tap.sockets];
-    const closed = Promise.all(
-      sockets.map((socket) => new Promise<void>((settle) => socket.once("close", () => settle()))),
-    );
+    const closed = sockets.map(socketClosed);
     for (const socket of sockets) socket.destroy();
-    yield* settledWithin(closed, SETTLE_MS);
+    yield* Effect.forEach(closed, (one) => settledWithin(one, SETTLE_MS), {
+      concurrency: "unbounded",
+      discard: true,
+    });
   });
 
 it.effect(

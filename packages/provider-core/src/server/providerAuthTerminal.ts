@@ -11,7 +11,7 @@ const MAX_ERROR_MESSAGE_LENGTH = 500;
 const MAX_LOGIN_OUTPUT_LINES = 5;
 
 /** Appends a provider's own reason to safe setup text, truncated so a long log cannot flood it. */
-export const appendDetail = (detail: string, reason: string): string => {
+const appendDetail = (detail: string, reason: string): string => {
   let message = reason.trim();
   if (message.length > MAX_ERROR_MESSAGE_LENGTH) {
     message = `${message.slice(0, MAX_ERROR_MESSAGE_LENGTH).trimEnd()}…`;

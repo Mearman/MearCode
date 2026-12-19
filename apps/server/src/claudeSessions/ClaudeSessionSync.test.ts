@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -88,9 +89,10 @@ const secondTurn = [
   reply("a2", "p2", "2026-11-26T10:01:05.000Z"),
 ];
 
-const stores = Layer.mergeAll(EventStore.layer, ProjectionStore.layer).pipe(
-  Layer.provideMerge(SqlitePersistence.layerMemory),
-);
+const stores = Layer.mergeAll(
+  EventStore.layer,
+  ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer)),
+).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
 const ROOMY = 1024 ** 4;
 const capacityOf = (overrides: Partial<ClaudeSyncCapacity.ClaudeSyncCapacity["Service"]> = {}) =>
   Layer.succeed(ClaudeSyncCapacity.ClaudeSyncCapacity, {
@@ -112,12 +114,15 @@ const persistence = Layer.mergeAll(
   ProviderSessionRuntime.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
   ClaudeSessionSyncState.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
   IdAllocator.layer,
-  SecureRandom.layerWebCrypto,
   ThreadCommandExecutor.layer,
-  Layer.mock(ClaudeSessionProjects.ClaudeSessionProjects)({
-    resolve: () => Effect.succeed({ projectId, worktreePath: null }),
-  }),
-);
+  // Every session in these tests belongs to one project.
+  Layer.succeed(
+    ClaudeSessionProjects.ClaudeSessionProjects,
+    ClaudeSessionProjects.ClaudeSessionProjects.of({
+      resolve: () => Effect.succeed({ projectId, worktreePath: null }),
+    }),
+  ),
+).pipe(Layer.provideMerge(SecureRandom.layerWebCrypto));
 
 const syncLayer = (
   settings: DeepPartial<ServerSettings>,

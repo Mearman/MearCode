@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
 import { msg } from "gt-react";
-import { m } from "../../i18n/messages";
+import { markedTextEnglish, type MarkedText } from "@t3tools/client-runtime/errors";
 
 const PrimaryEnvironmentTargetSource = Schema.Literals([
   "configured",
@@ -70,7 +70,11 @@ export class PrimaryEnvironmentDisabledError extends Schema.TaggedError<PrimaryE
   {},
 ) {
   override get message(): string {
-    return m(msg("The local environment is disabled."));
+    return markedTextEnglish(this.i18nMessage);
+  }
+
+  get i18nMessage(): MarkedText {
+    return [msg("The local environment is disabled.")];
   }
 }
 
@@ -92,18 +96,22 @@ export class DesktopPrimaryEnvironmentUnavailableError extends Schema.TaggedErro
   },
 ) {
   override get message(): string {
+    return markedTextEnglish(this.i18nMessage);
+  }
+
+  get i18nMessage(): MarkedText {
     // Restarting the app would attach to the same server again, so name the server instead.
     return this.attached
-      ? m(
+      ? [
           msg(
             "The T3 server this app is attached to did not answer in time. Restart that server (the background service or `t3 serve`), then try again.",
           ),
-        )
-      : m(
+        ]
+      : [
           msg(
             "The local server did not become ready in time. Try again, or restart the app if this keeps happening.",
           ),
-        );
+        ];
   }
 }
 
@@ -283,8 +291,9 @@ function resolveWindowOriginPrimaryTarget(): PrimaryEnvironmentTarget {
   };
 }
 
-function resolveDesktopPrimaryTarget(): PrimaryEnvironmentTarget | null {
-  const desktopBootstrap = getDesktopLocalEnvironmentBootstrap();
+function resolveDesktopPrimaryTarget(
+  desktopBootstrap: DesktopEnvironmentBootstrap | null = getDesktopLocalEnvironmentBootstrap(),
+): PrimaryEnvironmentTarget | null {
   if (!desktopBootstrap) {
     return null;
   }
@@ -340,11 +349,13 @@ export function resolvePrimaryEnvironmentHttpUrl(
  * Null only for desktop with its local environment disabled; other hosts fall back to page origin.
  * Throws DesktopPrimaryEnvironmentPendingError while a desktop window has no address to use yet.
  */
-export function readPrimaryEnvironmentTarget(): PrimaryEnvironmentTarget | null {
+export function readPrimaryEnvironmentTarget(
+  desktopBootstrap?: DesktopEnvironmentBootstrap | null,
+): PrimaryEnvironmentTarget | null {
   if (isLocalEnvironmentDisabled()) {
     return null;
   }
-  const target = resolveDesktopPrimaryTarget() ?? resolveConfiguredPrimaryTarget();
+  const target = resolveDesktopPrimaryTarget(desktopBootstrap) ?? resolveConfiguredPrimaryTarget();
   if (target) return target;
   const protocol = window.location.protocol;
   // A desktop window's custom-scheme origin never serves the app: its server is still starting.

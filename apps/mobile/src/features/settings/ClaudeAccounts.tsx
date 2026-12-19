@@ -1,6 +1,6 @@
 import { claudeShareSource } from "@t3tools/client-runtime/claudeAccounts";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { useGT } from "gt-react-native";
+import { useMessages, useGT } from "gt-react-native";
 import type { MenuAction } from "@react-native-menu/menu";
 import {
   isAtomCommandInterrupted,
@@ -14,9 +14,9 @@ import {
 } from "@t3tools/contracts";
 import { useRef, useState, type ReactNode } from "react";
 import { TextInput, View } from "react-native";
-import { m } from "../../i18n/messages";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { ListActionRow } from "../../components/ui/ListActionRow";
@@ -34,6 +34,7 @@ import type { SettingsTarget } from "./settings-environment-filter";
 import { useClaudeAccountMove } from "./useClaudeAccountMove";
 
 function useProviderInstanceMutation(environment: SettingsTarget) {
+  const m = useMessages();
   const gt = useGT();
   const mutate = useAtomCommand(serverEnvironment.mutateProviderInstance, {
     reportFailure: false,
@@ -59,7 +60,7 @@ function useProviderInstanceMutation(environment: SettingsTarget) {
       setError(
         failure instanceof Error
           ? (errorDisplayMessage(failure, m) ?? failure.message)
-          : gt("Could not save the {provider} account.", { provider: "Claude" }),
+          : gt`Could not save the ${{ provider: "Claude" }} account.`,
       );
     }
     return false;
@@ -95,19 +96,19 @@ export function useClaudeAccountEditor(
     );
   const accountMove = useClaudeAccountMove(environment.environmentId);
   const moveThreads = accountMove.menuAction(provider.instanceId, {
-    title: gt("Move threads to another account…"),
+    title: gt`Move threads to another account…`,
     image: "arrow.left.arrow.right",
   });
   const actions: MenuAction[] = editing
     ? []
     : [
-        { id: "claude:edit", title: gt("Edit"), image: "pencil" },
+        { id: "claude:edit", title: gt`Edit`, image: "pencil" },
         ...(moveThreads === undefined ? [] : [moveThreads]),
         ...(removable
           ? [
               {
                 id: "claude:remove",
-                title: gt("Remove"),
+                title: gt`Remove`,
                 image: "trash",
                 attributes: { destructive: true },
               } satisfies MenuAction,
@@ -116,15 +117,12 @@ export function useClaudeAccountEditor(
       ];
   function remove() {
     Dialog.alert(
-      gt("Remove {account}?", { account: name }),
-      gt(
-        "It leaves the model picker on {environment}. The config folder and its sign-in stay on the server.",
-        { environment: environment.label },
-      ),
+      gt`Remove ${{ account: name }}?`,
+      gt`It leaves the model picker on ${{ environment: environment.label }}. The config folder and its sign-in stay on the server.`,
       [
-        { text: gt("Cancel"), style: "cancel" },
+        { text: gt`Cancel`, style: "cancel" },
         {
-          text: gt("Remove"),
+          text: gt`Remove`,
           style: "destructive",
           onPress: () => {
             void run({ operation: "remove", instanceId: provider.instanceId });
@@ -134,7 +132,7 @@ export function useClaudeAccountEditor(
     );
   }
   return {
-    detail: configDir || gt("Default config folder"),
+    detail: configDir || gt`Default config folder`,
     actions,
     pending,
     onAction: (id) => {
@@ -168,38 +166,43 @@ export function useClaudeAccountEditor(
 export function ClaudeAccount({
   environment,
   provider,
+  divider,
 }: {
   readonly environment: SettingsTarget;
   readonly provider: ServerProvider;
+  readonly divider: boolean;
 }) {
   const gt = useGT();
   const editor = useClaudeAccountEditor(environment, provider);
   const name = provider.displayName ?? "Claude";
   const status = !provider.enabled
-    ? gt("Turned off")
+    ? gt`Turned off`
     : provider.auth.status === "authenticated"
-      ? gt("Signed in")
+      ? gt`Signed in`
       : provider.auth.status === "unauthenticated"
-        ? gt("Not signed in")
+        ? gt`Not signed in`
         : !provider.installed
-          ? gt("Not installed")
+          ? gt`Not installed`
           : null;
   return (
-    <View className="border-t border-border-subtle">
+    <View className={divider ? "border-t border-border-subtle" : undefined}>
       <View className="min-h-16 flex-row items-center gap-3 px-4 py-3">
+        <ProviderIcon provider={provider.driver} size={22} />
         <View className="min-w-0 shrink grow gap-0.5">
           <Text textRole="body" className="text-foreground" numberOfLines={1}>
             {name}
           </Text>
           <Text textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
-            {[status, editor.detail].filter(Boolean).join(" · ")}
+            {[name === "Claude" ? null : "Claude", status, editor.detail]
+              .filter(Boolean)
+              .join(" · ")}
           </Text>
         </View>
         {editor.actions.length === 0 ? null : (
           <Menu
             accessible
             accessibilityRole="button"
-            accessibilityLabel={gt("{account} options", { account: name })}
+            accessibilityLabel={gt`${{ account: name }} options`}
             title={name}
             actions={[...editor.actions]}
             onPressAction={({ nativeEvent }) => {
@@ -208,7 +211,7 @@ export function ClaudeAccount({
           >
             <ControlPill
               icon="ellipsis"
-              accessibilityLabel={gt("{account} options", { account: name })}
+              accessibilityLabel={gt`${{ account: name }} options`}
               disabled={editor.pending}
             />
           </Menu>
@@ -254,10 +257,8 @@ export function AddClaudeAccount({
           {managed ? (
             <ListActionRow
               icon="plus"
-              label={gt("Add {provider} account", { provider: "Claude" })}
-              description={gt(
-                "Gets its own config folder and sign-in on this server, and can share history with another account.",
-              )}
+              label={gt`Add ${{ provider: "Claude" }} account`}
+              description={gt`Gets its own config folder and sign-in on this server, and can share history with another account.`}
               onPress={() => setAdding("managed")}
             />
           ) : null}
@@ -265,20 +266,13 @@ export function AddClaudeAccount({
             icon={managed ? "folder" : "plus"}
             label={
               managed
-                ? gt("Use an existing config folder")
-                : gt("Add {provider} account", { provider: "Claude" })
+                ? gt`Use an existing config folder`
+                : gt`Add ${{ provider: "Claude" }} account`
             }
             description={
               signsIn
-                ? gt(
-                    "Use another {provider} config folder on this server, then sign in to it here.",
-                    {
-                      provider: "Claude",
-                    },
-                  )
-                : gt("Use a {provider} config folder that is already signed in on this server.", {
-                    provider: "Claude",
-                  })
+                ? gt`Use another ${{ provider: "Claude" }} config folder on this server, then sign in to it here.`
+                : gt`Use a ${{ provider: "Claude" }} config folder that is already signed in on this server.`
             }
             onPress={() => setAdding("folder")}
           />
@@ -297,6 +291,7 @@ function ManagedClaudeAccountForm({
   readonly claudeInstances: ReadonlyArray<ServerProvider>;
   readonly onDone: () => void;
 }) {
+  const m = useMessages();
   const gt = useGT();
   const create = useAtomCommand(serverEnvironment.createClaudeAccount, {
     reportFailure: false,
@@ -311,7 +306,7 @@ function ManagedClaudeAccountForm({
     const displayName = name.trim();
     if (pending) return;
     if (!displayName) {
-      setError(gt("Enter a name for this account."));
+      setError(gt`Enter a name for this account.`);
       return;
     }
     setPending(true);
@@ -330,7 +325,7 @@ function ManagedClaudeAccountForm({
     setError(
       failure instanceof Error
         ? (errorDisplayMessage(failure, m) ?? failure.message)
-        : gt("Could not save the {provider} account.", { provider: "Claude" }),
+        : gt`Could not save the ${{ provider: "Claude" }} account.`,
     );
   }
   const shareActions: MenuAction[] = [
@@ -338,21 +333,18 @@ function ManagedClaudeAccountForm({
       id: candidate.instanceId,
       title: candidate.displayName ?? "Claude",
     })),
-    { id: "", title: gt("Keep history separate") },
+    { id: "", title: gt`Keep history separate` },
   ];
   return (
     <View className="gap-2 px-4 py-3">
       <Text textRole="footnote" className="text-foreground-muted">
-        {gt(
-          "{environment} creates a config folder for this account. Sign in to it here once it is added.",
-          { environment: environment.label },
-        )}
+        {gt`${{ environment: environment.label }} creates a config folder for this account. Sign in to it here once it is added.`}
       </Text>
       <TextInput
-        accessibilityLabel={gt("Account name")}
+        accessibilityLabel={gt`Account name`}
         className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
         placeholderTextColorClassName="accent-foreground-muted"
-        placeholder={gt("Name, e.g. Work")}
+        placeholder={gt`Name, e.g. Work`}
         autoCapitalize="none"
         autoCorrect={false}
         editable={!pending}
@@ -362,13 +354,13 @@ function ManagedClaudeAccountForm({
       />
       <View className="flex-row items-center justify-between gap-3">
         <Text textRole="body" className="text-foreground">
-          {gt("Share history with")}
+          {gt`Share history with`}
         </Text>
         <Menu
           accessible
           accessibilityRole="button"
-          accessibilityLabel={gt("Share history with")}
-          title={gt("Share history with")}
+          accessibilityLabel={gt`Share history with`}
+          title={gt`Share history with`}
           actions={shareActions}
           onPressAction={({ nativeEvent }) => {
             if (!pending) setShareWith(nativeEvent.event);
@@ -376,7 +368,7 @@ function ManagedClaudeAccountForm({
         >
           <ControlPill
             variant="pill"
-            label={source ? (source.displayName ?? "Claude") : gt("Keep history separate")}
+            label={source ? (source.displayName ?? "Claude") : gt`Keep history separate`}
             disabled={pending}
           />
         </Menu>
@@ -387,10 +379,10 @@ function ManagedClaudeAccountForm({
         </Text>
       ) : null}
       <View className="flex-row justify-end gap-2">
-        <ControlPill variant="pill" label={gt("Cancel")} disabled={pending} onPress={onDone} />
+        <ControlPill variant="pill" label={gt`Cancel`} disabled={pending} onPress={onDone} />
         <ControlPill
           variant="primary"
-          label={gt("Add")}
+          label={gt`Add`}
           disabled={pending}
           onPress={() => void save()}
         />
@@ -412,16 +404,20 @@ function ClaudeAccountForm({
   readonly signsIn: boolean;
   readonly onDone: () => void;
 }) {
+  const m = useMessages();
   const gt = useGT();
   const [draft, setDraft] = useState(initial);
   const { run, pending, error, setError } = useProviderInstanceMutation(environment);
   function save() {
-    const plan = planClaudeAccountSave({
-      providerInstances: environment.serverConfig.settings.providerInstances,
-      policy: environment.serverConfig.managedPolicy,
-      instanceId,
-      draft,
-    });
+    const plan = planClaudeAccountSave(
+      {
+        providerInstances: environment.serverConfig.settings.providerInstances,
+        policy: environment.serverConfig.managedPolicy,
+        instanceId,
+        draft,
+      },
+      m,
+    );
     if ("error" in plan) {
       setError(plan.error);
       return;
@@ -449,28 +445,14 @@ function ClaudeAccountForm({
     <View className="gap-2 px-4 py-3">
       <Text textRole="footnote" className="text-foreground-muted">
         {signsIn
-          ? gt(
-              "Point at a {variable} folder on {environment}. Sign in to it here once it is saved.",
-              {
-                variable: "CLAUDE_CONFIG_DIR",
-                environment: environment.label,
-              },
-            )
-          : gt(
-              "Point at a {variable} folder on {environment} where {product} is already signed in. Sign in there with the {cli} first.",
-              {
-                variable: "CLAUDE_CONFIG_DIR",
-                environment: environment.label,
-                product: "Claude Code",
-                cli: "Claude CLI",
-              },
-            )}
+          ? gt`Point at a ${{ variable: "CLAUDE_CONFIG_DIR" }} folder on ${{ environment: environment.label }}. Sign in to it here once it is saved.`
+          : gt`Point at a ${{ variable: "CLAUDE_CONFIG_DIR" }} folder on ${{ environment: environment.label }} where ${{ product: "Claude Code" }} is already signed in. Sign in there with the ${{ cli: "Claude CLI" }} first.`}
       </Text>
-      {field("name", gt("Account name"), gt("Name, e.g. Work"))}
+      {field("name", gt`Account name`, gt`Name, e.g. Work`)}
       {field(
         "configDir",
-        gt("{provider} config folder", { provider: "Claude" }),
-        gt("Config folder, e.g. {path}", { path: "~/.claude-work" }),
+        gt`${{ provider: "Claude" }} config folder`,
+        gt`Config folder, e.g. ${{ path: "~/.claude-work" }}`,
       )}
       {error ? (
         <Text accessibilityRole="alert" className="text-danger-foreground">
@@ -478,10 +460,10 @@ function ClaudeAccountForm({
         </Text>
       ) : null}
       <View className="flex-row justify-end gap-2">
-        <ControlPill variant="pill" label={gt("Cancel")} disabled={pending} onPress={onDone} />
+        <ControlPill variant="pill" label={gt`Cancel`} disabled={pending} onPress={onDone} />
         <ControlPill
           variant="primary"
-          label={instanceId === null ? gt("Add") : gt("Save")}
+          label={instanceId === null ? gt`Add` : gt`Save`}
           disabled={pending}
           onPress={save}
         />

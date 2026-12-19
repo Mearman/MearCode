@@ -96,7 +96,7 @@ export function HeldSessionForkButton(props: {
           ))
         : null}
       <Button
-        label={gt("Fork into a new session")}
+        label={gt`Fork into a new session`}
         tone="secondary"
         disabled={busy}
         icon="arrow.triangle.branch"
@@ -118,8 +118,8 @@ export function HeldSessionForkButton(props: {
               if (isAtomCommandInterrupted(result)) return;
               if (result._tag !== "Success") {
                 Dialog.alert(
-                  gt("Could not confirm fork"),
-                  gt("Reconnect and check the thread list before trying again."),
+                  gt`Could not confirm fork`,
+                  gt`Reconnect and check the thread list before trying again.`,
                 );
                 return;
               }
@@ -128,10 +128,8 @@ export function HeldSessionForkButton(props: {
               );
               if (!ready) {
                 Dialog.alert(
-                  gt("Fork created"),
-                  gt(
-                    "Its thread data did not reach this client. Reconnect and try opening it from the thread list.",
-                  ),
+                  gt`Fork created`,
+                  gt`Its thread data did not reach this client. Reconnect and try opening it from the thread list.`,
                 );
                 return;
               }

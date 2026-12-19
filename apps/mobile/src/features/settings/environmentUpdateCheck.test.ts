@@ -2,11 +2,7 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import {
-  environmentReleaseCheckAtom,
-  environmentReleaseSource,
-  releaseCheckError,
-} from "./environmentUpdateCheck";
+import { environmentReleaseCheckAtom, environmentReleaseSource } from "./environmentUpdateCheck";
 
 vi.mock("expo-constants", () => ({
   default: { expoConfig: { extra: { releaseRepository: "owner/fork" } } },
@@ -87,26 +83,6 @@ describe("environmentReleaseCheckAtom", () => {
     await fetchStub.called;
     expect(fetchStub.urls).toEqual(["https://github.com/other/server-fork/releases/latest"]);
 
-    unmount();
-    flush();
-  });
-
-  it("reports a timeout in words after 20 seconds", async () => {
-    using fetchStub = stubHangingFetch();
-    using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
-    vi.useFakeTimers();
-    const { registry, flush } = makeRegistry();
-    const atom = environmentReleaseCheckAtom(EnvironmentId.make("env-timeout"));
-    const unmount = registry.mount(atom);
-
-    registry.set(atom, server());
-    const signal = await fetchStub.called;
-
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(signal.aborted).toBe(true);
-    expect(releaseCheckError(registry.get(atom))).toBe(
-      "Checking for updates timed out. Try again.",
-    );
     unmount();
     flush();
   });

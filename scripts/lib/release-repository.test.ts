@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Bundles packages/shared the way the build configs do.
+// oxlint-disable effecttsgo/node-builtin-import -- Bundles packages/shared the way the build configs do.
 import * as NodeBuffer from "node:buffer";
 import * as NodePath from "node:path";
 import { ExecutionEnvironmentCapabilities } from "@t3tools/contracts";

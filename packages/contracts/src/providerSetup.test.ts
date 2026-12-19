@@ -38,7 +38,8 @@ describe("provider auth state", () => {
       url: "https://claude.ai/oauth/authorize?state=s",
       requiresConsent: false,
       acceptsCallback: true,
-      callbackInput: "code",
+      callbackKind: "code",
+      codeUrl: "https://claude.ai/oauth/code",
     };
     const state = {
       instanceId: "claudeAgent",

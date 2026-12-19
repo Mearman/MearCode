@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - A proxy that can go dark stands in for a dead route.
 import * as NodeNet from "node:net";
 
 import { NodeHttpServer } from "@effect/platform-node";
@@ -23,11 +22,12 @@ import {
   certified,
   entryFor,
   linking,
-  meshSettings,
   rawChannel,
   serveMachine,
   tapTo,
   withIdentity,
+  awaitEach,
+  socketClosed,
 } from "./MeshChannel.testkit.ts";
 import { MeshChannelLimits } from "./MeshChannelRoute.ts";
 import { MeshKeepaliveSchedule } from "./MeshChannels.ts";
@@ -59,12 +59,10 @@ const LONG_ANONYMOUS = {
 const machine = (features?: number) =>
   Effect.gen(function* () {
     const identity = generateMeshIdentityKeyPair();
-    const settings = yield* meshSettings;
     const b = yield* serveMachine({
       descriptor: withIdentity(box, identity),
       proof: identity,
       channel: certified(identity, box.environmentId),
-      settings: settings.layer,
       // The responder's own idle limit and lifetime would end a quiet channel before the
       // initiator's keepalive had missed enough, so they are out of the way here.
       limits: {
@@ -74,7 +72,7 @@ const machine = (features?: number) =>
       },
     });
     const proxy = yield* darkeningProxy(b.url);
-    return { identity, settings, b, proxy, entry: yield* entryFor(box, identity, proxy.url) };
+    return { identity, b, proxy, entry: yield* entryFor(box, identity, proxy.url) };
   });
 
 /**
@@ -236,14 +234,11 @@ it.effect("a channel closed for another reason stops its keepalive and reports n
       expect(yield* i.get(m.entry.fingerprint)).toBe(200);
       expect(i.ticks.running()).toBe(1);
       const sockets = [...m.proxy.sockets];
-      const closed = Promise.all(
-        sockets.map(
-          (socket) => new Promise<void>((resolve) => socket.once("close", () => resolve())),
-        ),
-      );
-      // The responder closes every channel when linking turns off there.
-      yield* m.settings.setLinking(false);
-      yield* Effect.promise(() => closed);
+      const closed = sockets.map(socketClosed);
+      // The connection to the responder is cut for good, not by a missed keepalive.
+      m.proxy.server.close();
+      for (const socket of sockets) socket.destroy();
+      yield* awaitEach(closed);
       // The initiator's channel closes, and its check stops with it.
       yield* i.ticks.idle();
       for (let tick = 0; tick < (STATED_MAX_MISSES + 2) * 4; tick += 1) i.ticks.tick();

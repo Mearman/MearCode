@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off - Counts the release commit's history with git.
+// oxlint-disable effecttsgo/node-builtin-import -- Counts the release commit's history with git.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 
