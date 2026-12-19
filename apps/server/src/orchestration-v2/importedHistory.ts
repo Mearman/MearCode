@@ -8,6 +8,9 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { RECOVERED_POSITIONS_PER_MILLISECOND } from "./TurnItemPositionStore.ts";
+
+const RECOVERY_EPOCH = Date.UTC(2100, 0, 1);
 
 /** One message of a conversation that happened before its thread ran here. */
 export interface ImportedHistoryMessage {
@@ -25,9 +28,14 @@ export function importedMessageEvents(input: {
   readonly threadId: ThreadId;
   readonly index: number;
   readonly message: ImportedHistoryMessage;
+  readonly recoveredKey?: string;
 }): ReadonlyArray<OrchestrationV2DomainEvent> {
-  const ordinal = input.index + 1;
-  const suffix = String(input.index).padStart(6, "0");
+  const ordinal =
+    input.recoveredKey === undefined
+      ? input.index + 1
+      : (Date.parse(input.message.createdAt) - RECOVERY_EPOCH) *
+        RECOVERED_POSITIONS_PER_MILLISECOND;
+  const suffix = input.recoveredKey ?? String(input.index).padStart(6, "0");
   const messageId = MessageId.make(`${input.threadId}:${suffix}`);
   const turnItemId = TurnItemId.make(`${input.prefix}:turn-item:${input.threadId}:${suffix}`);
   const at = DateTime.makeUnsafe(input.message.createdAt);

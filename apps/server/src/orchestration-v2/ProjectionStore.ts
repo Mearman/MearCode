@@ -1,3 +1,4 @@
+import { isAgentSessionHistoryBackfillEvent } from "@t3tools/contracts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
   isIntermediateCheckpointBaseline,
@@ -3751,6 +3752,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 payload_json = excluded.payload_json,
                 search_text = excluded.search_text,
                 cjk_bigrams = excluded.cjk_bigrams
+              WHERE NOT ${booleanInt(isAgentSessionHistoryBackfillEvent(event))}
             `;
               if (event.payload.streaming && canRepeatPayload(payload)) {
                 // Naming unchanged keys in SET can rewrite their indexes. Keep the fallback
@@ -3866,6 +3868,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 updated_at = excluded.updated_at,
                 payload_json = excluded.payload_json,
                 inline_work_output = excluded.inline_work_output
+              WHERE NOT ${booleanInt(isAgentSessionHistoryBackfillEvent(event))}
             `;
               if (isOrchestrationV2WorkActive(event.payload.status) && canRepeatPayload(payload)) {
                 // As for messages, changes() must see the guarded upsert immediately before it.
@@ -4084,7 +4087,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             event.type !== "thread.guest-share-updated" &&
             event.type !== "provider-session.attached" &&
             event.type !== "provider-session.updated" &&
-            event.type !== "provider-session.detached"
+            event.type !== "provider-session.detached" &&
+            !isAgentSessionHistoryBackfillEvent(event)
           ) {
             const updatedAt = yield* encodeThreadUpdatedAt(event.occurredAt);
             if (batch !== undefined) batch.threadTouches.set(event.threadId, updatedAt);
@@ -4329,7 +4333,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     WHEN COUNT(*) >= ${(window.userTurnLimit ?? 0) + 2} THEN MIN(ordinal)
                     WHEN (SELECT COUNT(*) FROM turn_anchors) >= ${THREAD_HISTORY_MAX_RAW_TURNS + 2}
                       THEN (SELECT MIN(ordinal) FROM turn_anchors)
-                    ELSE 0
+                    ELSE ${Number.MIN_SAFE_INTEGER}
                   END AS ordinal
                   FROM user_anchors
                 ), run_sizes AS (
@@ -11222,7 +11226,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               SELECT (
                 SELECT COUNT(*) ${allItems}
                   AND (ordinal, turn_item_id) ${past} (
-                    COALESCE(json_extract(gap.value, '$.from.ordinal'), ${descending ? Number.POSITIVE_INFINITY : -1}),
+                    COALESCE(json_extract(gap.value, '$.from.ordinal'), ${descending ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY}),
                     json_extract(gap.value, '$.from.turn_item_id'))
                   AND (ordinal, turn_item_id) ${through} (
                     json_extract(gap.value, '$.to.ordinal'), json_extract(gap.value, '$.to.turn_item_id'))

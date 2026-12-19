@@ -1,3 +1,4 @@
+import { isAgentSessionHistoryBackfillEvent } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../threadPullRequests.ts";
 import {
   applyOrchestrationV2ThreadVisit,
@@ -346,7 +347,10 @@ export function applyOrchestrationV2ProjectionEvent(
 
   const partialTimeline = options?.partialTimeline === true;
   const latestLocalTurnOrdinal = options?.latestLocalTurnOrdinal;
-  const base = event.cleanup === true ? projection : { ...projection, updatedAt: event.occurredAt };
+  const base =
+    event.cleanup === true || isAgentSessionHistoryBackfillEvent(event)
+      ? projection
+      : { ...projection, updatedAt: event.occurredAt };
   switch (event.type) {
     case "thread.pull-request-link-updated":
       return {

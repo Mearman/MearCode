@@ -287,8 +287,10 @@ it.effect(
         ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
         Layer.succeed(
           AgentSessionImporter.AgentSessionImporter,
+          // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- This fixture captures only the native-history call made by ACP recovery.
           AgentSessionImporter.AgentSessionImporter.of({
             importRecentAgentThreads: () => Effect.die("unused"),
+            backfillHistory: () => Effect.die("unused"),
             importNativeHistory: ({ threadId, workspaceRoot }) =>
               Effect.sync(() => repaired.push({ threadId, workspaceRoot })).pipe(Effect.as(1)),
           }),

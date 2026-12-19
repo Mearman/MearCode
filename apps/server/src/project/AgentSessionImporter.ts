@@ -4,15 +4,18 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
   isRuntimeModeAbove,
+  AgentSessionHistoryBackfillError,
   AgentSessionImportProjectChangedError,
   AgentSessionImportProjectNotFoundError,
   AgentSessionScanError,
   AgentSessionSource,
   EventId,
+  MessageId,
   ProjectId,
   ProviderDriverKind,
   ThreadId,
   TurnItemId,
+  AgentSessionHistoryBackfill,
   type AgentSessionImportInput,
   type AgentSessionImportResult,
   type OrchestrationV2AppThread,
@@ -46,6 +49,11 @@ const isProjectionStoreThreadNotFoundError = Schema.is(
   ProjectionStore.ProjectionStoreThreadNotFoundError,
 );
 
+const RECOVERY_EPOCH = Date.UTC(2100, 0, 1);
+const encodeRecoveredMessages = Schema.encodeSync(
+  Schema.fromJsonString(AgentSessionHistoryBackfill.fields.messages),
+);
+const recoveredContentKey = (at: number, role: string, text: string) => `${at}:${role}:${text}`;
 const IMPORT_EVENT_PREFIX = "agent-session-import:v2";
 const CLAUDE_SESSION_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -108,6 +116,7 @@ const messageEvents = (input: {
   readonly threadId: ThreadId;
   readonly index: number;
   readonly message: ImportedHistory.ImportedHistoryMessage;
+  readonly recoveredKey?: string;
 }) => ImportedHistory.importedMessageEvents({ prefix: IMPORT_EVENT_PREFIX, ...input });
 
 function historyTruncatedEvent(input: {
@@ -154,6 +163,85 @@ const make = Effect.gen(function* () {
   const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const ceiling = settingsService.managedPolicy?.limits?.maxRuntimeMode;
+  const backfillHistory = Effect.fn("AgentSessionImporter.backfillHistory")(function* (
+    input: AgentSessionHistoryBackfill,
+  ) {
+    const fail = (detail: string) => new AgentSessionHistoryBackfillError({ detail });
+    if (Buffer.byteLength(encodeRecoveredMessages(input.messages)) > 2 * 1024 * 1024) {
+      return yield* fail("Recovered history batches must be at most 2 MiB.");
+    }
+    const cutoff = Date.parse(input.before);
+    if (
+      !Number.isFinite(cutoff) ||
+      input.messages.some((message) => {
+        const at = Date.parse(message.createdAt);
+        return (
+          !Number.isFinite(at) ||
+          at < 0 ||
+          at >= RECOVERY_EPOCH ||
+          at >= cutoff ||
+          message.text.trim() === ""
+        );
+      })
+    ) {
+      return yield* fail(
+        "Every recovered message needs text and a valid timestamp before the cutoff.",
+      );
+    }
+    if (new Set(input.messages.map((message) => message.sourceId)).size !== input.messages.length) {
+      return yield* fail("Recovered history contains duplicate source IDs.");
+    }
+    return yield* threadCommands.withLock(
+      input.threadId,
+      Effect.gen(function* () {
+        const records = yield* orchestrator
+          .getThreadRecords(input.threadId, ["messages"])
+          .pipe(Effect.mapError(() => fail("The target thread could not be read.")));
+        if (records.thread.projectId !== input.projectId || records.thread.deletedAt !== null) {
+          return yield* fail("The target thread must belong to the selected project and exist.");
+        }
+        const existingIds = new Set(records.messages.map((message) => message.id));
+        const existingContent = new Set(
+          records.messages.map((message) =>
+            recoveredContentKey(
+              DateTime.toEpochMillis(message.createdAt),
+              message.role,
+              message.text,
+            ),
+          ),
+        );
+        const events: OrchestrationV2DomainEvent[] = [];
+        for (const message of input.messages) {
+          const when = DateTime.formatIso(dateTime(message.createdAt));
+          const sourceKey = Buffer.from(message.sourceId, "utf8").toString("base64url");
+          const recoveredKey = `recovered:${sourceKey}`;
+          const id = MessageId.make(`${input.threadId}:${recoveredKey}`);
+          const key = recoveredContentKey(Date.parse(when), message.role, message.text);
+          if (existingIds.has(id) || existingContent.has(key)) continue;
+          events.push(
+            ...messageEvents({
+              threadId: input.threadId,
+              index: 0,
+              message: { ...message, createdAt: when },
+              recoveredKey,
+            }),
+          );
+          existingContent.add(key);
+        }
+        if (!input.dryRun && events.length > 0) {
+          yield* eventSink
+            .write({ events })
+            .pipe(Effect.mapError(() => fail("The recovered history could not be committed.")));
+        }
+        const missingMessageCount = events.length / 2;
+        return {
+          dryRun: input.dryRun,
+          missingMessageCount,
+          existingMessageCount: input.messages.length - missingMessageCount,
+        };
+      }),
+    );
+  });
   const importRecentAgentThreads = Effect.fn("importRecentAgentThreadsV2")(function* (
     input: AgentSessionImportInput,
   ) {
@@ -602,7 +690,7 @@ const make = Effect.gen(function* () {
     return yield* commit(messages);
   });
 
-  return { importRecentAgentThreads, importNativeHistory };
+  return { importRecentAgentThreads, importNativeHistory, backfillHistory };
 });
 
 type AgentSessionImporterShape = Effect.Success<typeof make>;
