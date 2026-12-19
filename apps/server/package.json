@@ -23,6 +23,7 @@
     "speech:catalog:sync": "node scripts/sync-speech-catalog.ts",
     "speech:catalog:check": "node scripts/sync-speech-catalog.ts --check",
     "test": "vp test run",
+    "history:backfill": "node scripts/backfill-thread-history.ts",
     "test:claude-bridge-mod": "node scripts/test-claude-bridge-mod.ts",
     "record:codex-replay": "bun scripts/record-codex-app-server-replay-fixture.ts",
     "record:claude-replay": "bun scripts/record-claude-agent-sdk-replay-fixture.ts",

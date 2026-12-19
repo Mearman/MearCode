@@ -1,5 +1,11 @@
 import * as Schema from "effect/Schema";
-import { IsoDateTime, NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  IsoDateTime,
+  NonNegativeInt,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 export const AgentSessionSource = Schema.Literals(["claudeAgent", "codex", "pi"]);
@@ -50,6 +56,23 @@ export const AgentSessionScanResult = Schema.Struct({
 });
 export type AgentSessionScanResult = typeof AgentSessionScanResult.Type;
 
+/** Explicit, bounded historical message batch for one existing thread. */
+export const AgentSessionHistoryBackfill = Schema.Struct({
+  projectId: ProjectId,
+  threadId: ThreadId,
+  before: IsoDateTime,
+  dryRun: Schema.Boolean,
+  messages: Schema.Array(
+    Schema.Struct({
+      sourceId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+      role: Schema.Literals(["user", "assistant"]),
+      text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128_000)),
+      createdAt: IsoDateTime,
+    }),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(250)),
+});
+export type AgentSessionHistoryBackfill = typeof AgentSessionHistoryBackfill.Type;
+
 export const AgentSessionImportInput = Schema.Struct({
   projectId: ProjectId,
   expectedWorkspaceRoot: Schema.optional(TrimmedNonEmptyString),
@@ -74,13 +97,26 @@ export class AgentSessionImportProjectChangedError extends Schema.TaggedError<Ag
   }
 }
 
+export class AgentSessionHistoryBackfillError extends Schema.TaggedError<AgentSessionHistoryBackfillError>()(
+  "AgentSessionHistoryBackfillError",
+  { detail: Schema.String },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
 export const AgentSessionImportResult = Schema.Struct({
   importedCount: NonNegativeInt,
   skippedCount: NonNegativeInt,
-  /** A folder did not answer, so threads may be missing from this import. */
-  unanswered: Schema.optional(Schema.Boolean),
 });
 export type AgentSessionImportResult = typeof AgentSessionImportResult.Type;
+
+export const AgentSessionHistoryBackfillResult = Schema.Struct({
+  dryRun: Schema.Boolean,
+  missingMessageCount: NonNegativeInt,
+  existingMessageCount: NonNegativeInt,
+});
 
 export class AgentSessionScanError extends Schema.TaggedError<AgentSessionScanError>()(
   "AgentSessionScanError",
@@ -92,4 +128,23 @@ export class AgentSessionScanError extends Schema.TaggedError<AgentSessionScanEr
   override get message(): string {
     return `Failed to scan agent sessions during ${this.operation}.`;
   }
+}
+
+/** Recovery events extend the historical timeline without changing thread activity. */
+export function isAgentSessionHistoryBackfillEvent(event: {
+  readonly type: string;
+  readonly id: string;
+  readonly threadId?: string | null;
+}): boolean {
+  const kind =
+    event.type === "message.updated"
+      ? "message"
+      : event.type === "turn-item.updated"
+        ? "turn-item"
+        : null;
+  return (
+    kind !== null &&
+    event.threadId != null &&
+    event.id.startsWith(`agent-session-import:v2:${kind}:${event.threadId}:recovered:`)
+  );
 }

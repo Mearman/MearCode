@@ -34,6 +34,8 @@ export interface TurnItemPositionStoreV2Shape {
 }
 
 /** Item positions each run's range holds: a run's items take `ordinal * TURN_ITEM_POSITIONS_PER_RUN` onward. */
+export const RECOVERED_POSITIONS_PER_MILLISECOND = 1024;
+
 export const TURN_ITEM_POSITIONS_PER_RUN = 1_000_000;
 
 /** The largest run ordinal whose item positions all stay safe integers, which SQLite reads back as numbers. */
@@ -154,6 +156,43 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
       allocate,
       // Per-event normalization shares the enclosing orchestration span.
       normalize: Effect.fnUntraced(function* (item, runOrdinal) {
+        if (
+          item.ordinal < 0 &&
+          item.runId === null &&
+          (item.type === "user_message" || item.type === "assistant_message") &&
+          item.id.startsWith(`agent-session-import:v2:turn-item:${item.threadId}:recovered:`)
+        ) {
+          const start =
+            Math.floor(item.ordinal / RECOVERED_POSITIONS_PER_MILLISECOND) *
+            RECOVERED_POSITIONS_PER_MILLISECOND;
+          const end = start + RECOVERED_POSITIONS_PER_MILLISECOND - 1;
+          const slots = yield* sql<{ readonly ordinal: number }>`
+            INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
+            SELECT ${item.threadId}, ${item.id}, COALESCE(MAX(ordinal) + 1, ${start})
+            FROM orchestration_v2_turn_item_positions
+            WHERE thread_id = ${item.threadId} AND ordinal BETWEEN ${start} AND ${end}
+            HAVING COALESCE(MAX(ordinal), ${start - 1}) < ${end}
+            ON CONFLICT(thread_id, turn_item_id) DO UPDATE SET ordinal = ordinal
+            RETURNING ordinal
+          `.pipe(
+            Effect.mapError(
+              (cause) =>
+                new TurnItemPositionStoreError({
+                  threadId: item.threadId,
+                  turnItemId: item.id,
+                  cause,
+                }),
+            ),
+          );
+          if (slots[0] === undefined) {
+            return yield* new TurnItemPositionStoreError({
+              threadId: item.threadId,
+              turnItemId: item.id,
+              cause: "There are no free recovered message positions for this timestamp.",
+            });
+          }
+          return { ...item, ordinal: slots[0].ordinal };
+        }
         return yield* allocate({
           threadId: item.threadId,
           turnItemId: item.id,

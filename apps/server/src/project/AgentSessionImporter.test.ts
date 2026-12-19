@@ -279,6 +279,7 @@ const makeImporter = Effect.fn(function* (
   const importer = Context.get(context, AgentSessionImporter.AgentSessionImporter);
   return {
     run: importer.importRecentAgentThreads({ projectId }),
+    backfillHistory: importer.backfillHistory,
     importNativeHistory: importer.importNativeHistory,
     published,
   };
@@ -385,6 +386,116 @@ it.effect(
         });
       }
     }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("backfills missing history without rewriting newer messages or items", () =>
+  Effect.gen(function* () {
+    const source = candidate(CODEX_MODEL_SELECTION, "recovered-history");
+    const importer = yield* makeImporter([source]);
+    yield* importer.run;
+    const threadId = importId(source);
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const read = projections.getThreadRecords(threadId, [
+      "messages",
+      "turnItems",
+      "providerThreads",
+    ]);
+    const imported = yield* read;
+    const existing = imported.messages[0]!;
+    const live = {
+      ...existing,
+      id: MessageId.make("live-message"),
+      text: "Newer T3 message, including whitespace\n",
+      creationSource: "web" as const,
+      streaming: true,
+      createdAt: DateTime.makeUnsafe("2026-09-02T10:00:00.000Z"),
+      updatedAt: DateTime.makeUnsafe("2026-09-02T10:01:00.000Z"),
+    };
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("live-message-event"),
+          type: "message.updated",
+          threadId,
+          occurredAt: live.updatedAt,
+          payload: live,
+        },
+      ],
+    });
+    const before = yield* read;
+    const request = {
+      projectId,
+      threadId,
+      before: "2026-09-02T10:00:00.000Z",
+      dryRun: true,
+      messages: [
+        {
+          sourceId: "part-2",
+          role: "assistant" as const,
+          text: "Later recovered",
+          createdAt: "2026-08-31T11:00:00.000Z",
+        },
+        {
+          sourceId: "existing",
+          role: "user" as const,
+          text: existing.text,
+          createdAt: timestamp,
+        },
+        {
+          sourceId: "part-1",
+          role: "user" as const,
+          text: "Earlier recovered",
+          createdAt: "2026-08-31T10:00:00.000Z",
+        },
+      ],
+    };
+    const preview = yield* importer.backfillHistory(request);
+    expect(preview).toEqual({
+      dryRun: true,
+      missingMessageCount: 2,
+      existingMessageCount: 1,
+    });
+    expect(yield* read).toEqual(before);
+    const apply = { ...request, dryRun: false };
+    const result = yield* importer.backfillHistory(apply);
+    expect(result.missingMessageCount).toBe(2);
+    const after = yield* read;
+    const originalMessageIds = new Set(before.messages.map((row) => row.id));
+    const originalItemIds = new Set(before.turnItems.map((row) => row.id));
+    expect(after.messages.filter((row) => originalMessageIds.has(row.id))).toEqual(before.messages);
+    expect(after.turnItems.filter((row) => originalItemIds.has(row.id))).toEqual(before.turnItems);
+    expect(after.providerThreads).toEqual(before.providerThreads);
+    expect(after.thread).toEqual(before.thread);
+    const page = yield* projections.getTimelinePage(threadId, { limit: 4, view: "messages" });
+    expect(page.items.slice(0, 2).map(({ item }) => ("text" in item ? item.text : null))).toEqual([
+      "Earlier recovered",
+      "Later recovered",
+    ]);
+    expect(after.turnItems.slice(0, 2).map((row) => ("text" in row ? row.text : null))).toEqual([
+      "Earlier recovered",
+      "Later recovered",
+    ]);
+    expect((yield* importer.backfillHistory(apply)).missingMessageCount).toBe(0);
+    expect(yield* read).toEqual(after);
+    const newer = {
+      ...request,
+
+      dryRun: false,
+      messages: [
+        {
+          sourceId: "too-new",
+          role: "user" as const,
+          text: "Too new",
+          createdAt: "2026-09-02T10:00:00.000Z",
+        },
+      ],
+    };
+    expect((yield* importer.backfillHistory(newer).pipe(Effect.flip))._tag).toBe(
+      "AgentSessionHistoryBackfillError",
+    );
+    expect(yield* read).toEqual(after);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
 it.effect("reports an import a folder that did not answer left incomplete", () =>
