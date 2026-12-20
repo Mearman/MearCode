@@ -8,6 +8,7 @@ import { fromRunner } from "@t3tools/provider-core/server/textGenerationOperatio
 import { assert, it } from "@effect/vitest";
 import {
   AcpRegistryOperationError,
+  CommandId,
   EventId,
   MessageId,
   ProjectId,
@@ -22,9 +23,13 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as ImportedHistory from "../orchestration-v2/importedHistory.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as AgentSessionImporter from "../project/AgentSessionImporter.ts";
@@ -200,11 +205,12 @@ const seedAcpThread = Effect.fn("test.seedAcpThread")(function* (
 });
 
 it.effect(
-  "lists threads missing native history, repairs on import, and blocks deleting owned sessions",
+  "repairs native history, protects session ownership, and adopts into an existing recovered thread",
   () =>
     Effect.gen(function* () {
       const otherProjectId = ProjectId.make("project:acp-other");
       let ownerRoot = "/workspace/acp";
+      let adoptionCwd: string | undefined;
       const repaired: Array<{ threadId: ThreadId; workspaceRoot: string }> = [];
       const deleted: Array<string> = [];
       const session = (sessionId: string) => ({
@@ -230,7 +236,9 @@ it.effect(
                 ? ["new", "pending", "complete", "ran", "owned-session", "cross-project"].map(
                     session,
                   )
-                : [],
+                : cwd === adoptionCwd
+                  ? [{ ...session("recovered-source"), cwd }]
+                  : [],
             nextCursor: null,
             canLoad: true,
             canResume: true,
@@ -246,7 +254,10 @@ it.effect(
         disableProvider: unsupported,
       });
 
-      const baseLayer = makeMcpTestBaseLayer({ prefix: "t3-acp-sessions-" });
+      const baseLayer = makeMcpTestBaseLayer({
+        prefix: "t3-acp-sessions-",
+        settings: { providerInstances: { [acpInstanceId]: { driver: acpDriver, enabled: true } } },
+      });
       const depsLayer = Layer.mergeAll(
         AcpRegistryRuntimeCoordinator.layer,
         Layer.succeed(
@@ -392,6 +403,83 @@ it.effect(
           { threadId: pending, workspaceRoot: "/workspace/acp" },
           { threadId: crossProject, workspaceRoot: "/workspace/acp" },
         ]);
+
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped();
+        const canonicalRoot = yield* fileSystem.realPath(root);
+        adoptionCwd = path.join(canonicalRoot, "native-workspace");
+        yield* fileSystem.makeDirectory(adoptionCwd);
+        ownerRoot = canonicalRoot;
+        const projects = yield* ProjectService.ProjectService;
+        yield* projects.create({
+          commandId: CommandId.make("recovered-test-project"),
+          projectId: acpProjectId,
+          title: "Recovered work",
+          workspaceRoot: canonicalRoot,
+        });
+        const target = yield* seedAcpThread("existing-recovered-thread", {
+          imported: false,
+          ran: false,
+        });
+        const sink = yield* EventSink.EventSinkV2;
+        yield* sink.write({
+          events: ImportedHistory.importedMessageEvents({
+            prefix: "test-recovery",
+            threadId: target,
+            index: 0,
+            recoveredKey: "recovered:source-message",
+            message: {
+              role: "user",
+              text: "Preserve this exact message.",
+              createdAt: "2026-10-23T00:00:00.000Z",
+            },
+          }),
+        });
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const before = yield* threads.getThreadRecords(target, ["messages"]);
+        const bind = {
+          instanceId: acpInstanceId,
+          projectId: acpProjectId,
+          sessionId: "recovered-source",
+          existingThread: { threadId: target, cwd: adoptionCwd },
+        };
+        const wrongSession = yield* acpSessions
+          .importSession({
+            ...bind,
+            sessionId: "not-listed",
+          })
+          .pipe(Effect.flip);
+        assert.include(wrongSession.message, "did not list that native session");
+        assert.deepEqual(yield* acpSessions.importSession(bind), {
+          threadId: target,
+          imported: true,
+        });
+        assert.deepEqual(yield* acpSessions.importSession(bind), {
+          threadId: target,
+          imported: false,
+        });
+        const after = yield* threads.getThreadRecords(target, [
+          "messages",
+          "providerThreads",
+          "runs",
+        ]);
+        assert.deepEqual(after.messages, before.messages);
+        assert.deepEqual(after.runs, []);
+        assert.strictEqual(after.thread.worktreePath, adoptionCwd);
+        assert.strictEqual(after.thread.historyOrigin, "v1_import");
+        assert.strictEqual(after.providerThreads.length, 1);
+        assert.strictEqual(after.providerThreads[0]?.nativeThreadRef?.nativeId, "recovered-source");
+        assert.strictEqual(
+          yield* threads.getThreadShell(
+            AcpRegistrySessions.importedThreadId({
+              driver: acpDriver,
+              instanceId: acpInstanceId,
+              sessionId: "recovered-source",
+            }),
+          ),
+          null,
+        );
       }).pipe(Effect.provide(testLayer));
     }).pipe(Effect.scoped),
 );

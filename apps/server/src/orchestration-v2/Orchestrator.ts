@@ -796,6 +796,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.title.regeneration.complete":
     case "thread.workspace.move":
     case "thread.project.adopt-folder":
+    case "thread.native-session.adopt":
     case "thread.runtime-mode.set":
     case "thread.interaction-mode.set":
     case "thread.model-selection.set":
@@ -4673,6 +4674,151 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       nativeThreadId: ref.nativeId,
     });
 
+  const emitImportedNativeProviderThread = Effect.fnUntraced(function* (input: {
+    readonly threadId: ThreadId;
+    readonly providerThreadId: ProviderThreadId;
+    readonly instanceId: ProviderInstanceId;
+    readonly nativeThread: NonNullable<
+      Extract<OrchestrationV2Command, { readonly type: "thread.create" }>["importedNativeThread"]
+    >;
+    readonly now: DateTime.Utc;
+    readonly emitEvent: ReturnType<typeof emit>;
+  }) {
+    const { ref, metadata } = input.nativeThread;
+    yield* input.emitEvent({
+      type: "provider-thread.updated",
+      threadId: input.threadId,
+      driver: ref.driver,
+      providerInstanceId: input.instanceId,
+      occurredAt: input.now,
+      payload: {
+        id: input.providerThreadId,
+        driver: ref.driver,
+        providerInstanceId: input.instanceId,
+        providerSessionId: null,
+        appThreadId: input.threadId,
+        ownerNodeId: null,
+        nativeThreadRef: ref,
+        nativeConversationHeadRef: null,
+        status: "not_loaded",
+        firstRunOrdinal: null,
+        lastRunOrdinal: null,
+        handoffIds: [],
+        forkedFrom: null,
+        contextUsage: null,
+        nativeMetadata: metadata ?? null,
+        createdAt: input.now,
+        updatedAt: input.now,
+      },
+    });
+  });
+
+  const dispatchThreadNativeSessionAdopt = Effect.fn(
+    "orchestrationV2.dispatch.threadNativeSessionAdopt",
+  )(function* (
+    command: Extract<
+      OrchestrationV2ServerCommand,
+      { readonly type: "thread.native-session.adopt" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const reject = (cause: string) =>
+      new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause,
+      });
+    const records = yield* projectionStore
+      .getThreadRecords(
+        command.threadId,
+        ["runs", "providerThreads", "runtimeRequests", "messages"],
+        {
+          recentMessageLimit: 1,
+        },
+      )
+      .pipe(mapDispatchError(command));
+    const { thread, providerThreads, runs } = records;
+    if (
+      thread.projectId !== command.projectId ||
+      thread.archivedAt !== null ||
+      thread.deletedAt !== null ||
+      thread.lineage.parentThreadId !== null
+    ) {
+      return yield* reject("Choose an open root thread in the selected project.");
+    }
+    yield* refuseMovedThread(command, thread.handoff);
+    if (thread.handoff?.state === "pending") {
+      return yield* reject("Cancel the current machine move before attaching a native session.");
+    }
+    if (providerThreads.length > 0 || runs.length > 0 || threadHasUnfinishedWork(records)) {
+      return yield* reject("The target thread already has provider work.");
+    }
+    if (!records.messages.some((message) => message.id.startsWith(`${thread.id}:recovered:`))) {
+      return yield* reject("The target thread must contain recovered history.");
+    }
+    const project = Option.getOrUndefined(
+      yield* projects.get(command.projectId).pipe(mapDispatchError(command)),
+    );
+    if (project === undefined || project.deletedAt !== null || project.archivedAt != null) {
+      return yield* reject("The selected project is unavailable.");
+    }
+    const root = yield* fileSystem.realPath(project.workspaceRoot).pipe(mapDispatchError(command));
+    const cwd = yield* fileSystem.realPath(command.cwd).pipe(mapDispatchError(command));
+    const relative = path.relative(root, cwd);
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      return yield* reject("The native session must belong to a directory inside the project.");
+    }
+    if ((yield* fileSystem.stat(cwd).pipe(mapDispatchError(command))).type !== "Directory") {
+      return yield* reject("The native session's working directory is unavailable.");
+    }
+    if (thread.worktreePath !== null) {
+      const original = yield* fileSystem
+        .realPath(thread.worktreePath)
+        .pipe(mapDispatchError(command));
+      if (original !== cwd) {
+        return yield* reject(
+          "The native session works in a different directory from the target thread.",
+        );
+      }
+    }
+
+    const instanceId = command.modelSelection.instanceId;
+    const ref = { driver: command.driver, nativeId: command.nativeId, strength: "strong" as const };
+    const providerThreadId = nativeImportProviderThreadId(instanceId, ref);
+    if (
+      yield* projectionStore
+        .hasProviderThread(command.threadId, providerThreadId)
+        .pipe(mapDispatchError(command))
+    ) {
+      return yield* reject("The native session already has a provider binding.");
+    }
+    const now = yield* DateTime.now;
+    const emitEvent = emit(events, command);
+    yield* emitEvent({
+      type: "thread.metadata-updated",
+      threadId: command.threadId,
+      providerInstanceId: instanceId,
+      occurredAt: now,
+      payload: {
+        ...thread,
+        providerInstanceId: instanceId,
+        modelSelection: command.modelSelection,
+        worktreePath: thread.worktreePath ?? (relative === "" ? null : cwd),
+        // The verified recovery already populated history. Do not replay it again.
+        historyOrigin: "v1_import",
+        updatedAt: now,
+      },
+    });
+    yield* emitImportedNativeProviderThread({
+      threadId: command.threadId,
+      providerThreadId,
+      instanceId,
+      nativeThread: { ref, metadata: { itemIdentityVersion: 2 } },
+      now,
+      emitEvent,
+    });
+  });
+
   const dispatchThreadCreate = Effect.fn("orchestrationV2.dispatch.threadCreate")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "thread.create" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -4774,33 +4920,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
           ),
         );
-      yield* emitEvent({
-        type: "provider-thread.updated",
+      yield* emitImportedNativeProviderThread({
         threadId: command.threadId,
-        driver: command.importedNativeThread.ref.driver,
-        providerInstanceId: command.modelSelection.instanceId,
-        occurredAt: now,
-        payload: {
-          id: retained
-            ? IdAllocator.deriveReimportedProviderThread(providerThreadId, command.threadId)
-            : providerThreadId,
-          driver: command.importedNativeThread.ref.driver,
-          providerInstanceId: command.modelSelection.instanceId,
-          providerSessionId: null,
-          appThreadId: command.threadId,
-          ownerNodeId: null,
-          nativeThreadRef: command.importedNativeThread.ref,
-          nativeConversationHeadRef: null,
-          status: "not_loaded",
-          firstRunOrdinal: null,
-          lastRunOrdinal: null,
-          handoffIds: [],
-          forkedFrom: null,
-          contextUsage: null,
-          nativeMetadata: command.importedNativeThread.metadata ?? null,
-          createdAt: now,
-          updatedAt: now,
-        },
+        providerThreadId: retained
+          ? IdAllocator.deriveReimportedProviderThread(providerThreadId, command.threadId)
+          : providerThreadId,
+        instanceId: command.modelSelection.instanceId,
+        nativeThread: command.importedNativeThread,
+        now,
+        emitEvent,
       });
     }
   });
@@ -18301,6 +18429,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         break;
       }
+      case "thread.native-session.adopt":
+        yield* dispatchThreadNativeSessionAdopt(command, events);
+        break;
       case "thread.visit":
         yield* dispatchThreadVisit(command, events);
         break;
@@ -19403,6 +19534,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.modelSelection.instanceId,
           command.importedNativeThread.ref,
         ),
+        dispatch,
+      );
+    }
+    if (command.type === "thread.native-session.adopt") {
+      return yield* nativeImportLocks.withLock(
+        nativeImportProviderThreadId(command.modelSelection.instanceId, {
+          driver: command.driver,
+          nativeId: command.nativeId,
+        }),
         dispatch,
       );
     }

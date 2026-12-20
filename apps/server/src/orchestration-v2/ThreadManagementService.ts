@@ -857,6 +857,12 @@ const make = Effect.gen(function* () {
 
   const assertDispatchTargetEnabled = (command: OrchestrationV2ServerCommand) => {
     switch (command.type) {
+      case "thread.native-session.adopt":
+        return assertProviderInstanceEnabled({
+          projectId: command.projectId,
+          commandId: command.commandId,
+          instanceId: command.modelSelection.instanceId,
+        });
       case "thread.metadata.update":
         return command.continuation === undefined
           ? Effect.void

@@ -4158,6 +4158,16 @@ const OrchestrationV2InternalCommand = Schema.Union([
     expectedProjectId: ProjectId,
     expectedWorktreePath: Schema.NullOr(TrimmedNonEmptyString),
   }),
+  Schema.Struct({
+    type: Schema.Literal("thread.native-session.adopt"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    projectId: ProjectId,
+    modelSelection: ModelSelection,
+    cwd: TrimmedNonEmptyString,
+    driver: ProviderDriverKind,
+    nativeId: TrimmedNonEmptyString,
+  }),
   /** Moves a thread to a project rooted at the folder it already works in, so its cwd never changes. */
   Schema.Struct({
     type: Schema.Literal("thread.project.adopt-folder"),

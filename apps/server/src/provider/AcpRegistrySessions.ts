@@ -20,6 +20,8 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -85,6 +87,8 @@ const make = Effect.gen(function* () {
   const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
   const random = yield* SecureRandom.SecureRandom;
   const sql = yield* SqlClient.SqlClient;
+  const path = yield* Path.Path;
+  const fileSystem = yield* FileSystem.FileSystem;
 
   const findOwner = Effect.fn("AcpRegistrySessions.findOwner")(function* (input: {
     readonly driver: ProviderDriverKind;
@@ -154,11 +158,109 @@ const make = Effect.gen(function* () {
     return { instance, manager: instance.acpSessionManagement };
   });
 
+  const defaultModel = Effect.fnUntraced(function* (instanceId: ProviderInstanceId) {
+    const provider = (yield* providerRegistry.getProviders).find(
+      (candidate) => candidate.instanceId === instanceId,
+    );
+    return (
+      provider?.models.find((model) => model.isDefault)?.slug ??
+      provider?.models[0]?.slug ??
+      "default"
+    );
+  });
+
+  const attachToExistingThread = Effect.fn("AcpRegistrySessions.attachToExistingThread")(function* (
+    input: AcpRegistryImportSessionInput,
+    target: NonNullable<AcpRegistryImportSessionInput["existingThread"]>,
+    workspaceRoot: string,
+    instance: ProviderInstance,
+    manager: NonNullable<ProviderInstance["acpSessionManagement"]>,
+    owner: ThreadId | null,
+  ) {
+    const fail = (message: string, cause?: unknown) =>
+      new AcpRegistryOperationError({
+        reason: "session_import_failed",
+        message,
+        ...(cause === undefined ? {} : { cause }),
+      });
+    const thread = yield* threadManagement
+      .getThreadShell(target.threadId)
+      .pipe(Effect.mapError((cause) => fail("Could not inspect the target thread.", cause)));
+    if (
+      thread === null ||
+      thread.projectId !== input.projectId ||
+      thread.archivedAt !== null ||
+      thread.deletedAt !== null
+    ) {
+      return yield* fail("Choose an open thread in the selected project.");
+    }
+    if (owner !== null) {
+      if (owner !== target.threadId)
+        return yield* fail("The native session belongs to another T3 thread.");
+      return { threadId: owner, imported: false } as const;
+    }
+
+    const root = yield* fileSystem
+      .realPath(workspaceRoot)
+      .pipe(Effect.mapError((cause) => fail("The project directory is unavailable.", cause)));
+    const cwd = yield* fileSystem
+      .realPath(target.cwd)
+      .pipe(
+        Effect.mapError((cause) => fail("The native session directory is unavailable.", cause)),
+      );
+    const relative = path.relative(root, cwd);
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      return yield* fail("The native session directory must be inside the selected project.");
+    }
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    for (;;) {
+      const listed = yield* manager.listSessions({
+        cwd,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      if (
+        listed.sessions.some(
+          (session) => session.sessionId === input.sessionId && session.cwd === cwd,
+        )
+      )
+        break;
+      if (listed.nextCursor === null || seen.has(listed.nextCursor)) {
+        return yield* fail(
+          "The selected provider did not list that native session in this directory.",
+        );
+      }
+      cursor = listed.nextCursor;
+      seen.add(cursor);
+    }
+
+    yield* threadManagement
+      .dispatch({
+        type: "thread.native-session.adopt",
+        commandId: CommandId.make(yield* random.uuidV4()),
+        threadId: target.threadId,
+        projectId: input.projectId,
+        driver: instance.driverKind,
+        nativeId: input.sessionId,
+        cwd,
+        modelSelection: {
+          instanceId: input.instanceId,
+          model: yield* defaultModel(input.instanceId),
+        },
+      })
+      .pipe(
+        Effect.mapError((cause) =>
+          fail("Could not attach the native session to the existing thread.", cause),
+        ),
+      );
+    return { threadId: target.threadId, imported: true } as const;
+  });
+
   const importSession = Effect.fn("AcpRegistrySessions.importSession")(function* (
     input: AcpRegistryImportSessionInput,
   ) {
     const { workspaceRoot } = yield* project(input.projectId);
-    const { instance } = yield* sessionManager(input.instanceId);
+    const { instance, manager } = yield* sessionManager(input.instanceId);
     const providerSnapshot = yield* instance.snapshot.getSnapshot;
     if (
       providerSnapshot.nativeSessions?.canLoad !== true &&
@@ -175,6 +277,22 @@ const make = Effect.gen(function* () {
       sessionId: input.sessionId,
     };
     const owner = yield* findOwner(sessionKey);
+    if (input.existingThread !== undefined) {
+      if (providerSnapshot.nativeSessions?.canList !== true) {
+        return yield* new AcpRegistryOperationError({
+          reason: "session_list_unsupported",
+          message: "The ACP agent must list a native session before it can be attached.",
+        });
+      }
+      return yield* attachToExistingThread(
+        input,
+        input.existingThread,
+        workspaceRoot,
+        instance,
+        manager,
+        owner,
+      );
+    }
     const threadId = owner ?? importedThreadId(sessionKey);
     const existing = yield* threadManagement.getThreadShell(threadId).pipe(
       Effect.mapError(
@@ -209,13 +327,7 @@ const make = Effect.gen(function* () {
       return { threadId, imported: true } as const;
     }
 
-    const provider = (yield* providerRegistry.getProviders).find(
-      (candidate) => candidate.instanceId === input.instanceId,
-    );
-    const model =
-      provider?.models.find((candidate) => candidate.isDefault)?.slug ??
-      provider?.models[0]?.slug ??
-      "default";
+    const model = yield* defaultModel(input.instanceId);
     const commandId = CommandId.make(yield* random.uuidV4());
     const launched = yield* Effect.result(
       startup.enqueueCommand(
