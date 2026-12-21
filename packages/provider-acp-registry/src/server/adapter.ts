@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_FLAVOR, isAntigravityAgent } from "./antigravityAcp.ts";
 import { extractClaudeSubagentUpdate, isClaudeProvisionalSubagentTool } from "./claudeAcp.ts";
 import {
   normalizeDevinSessionUpdate,
@@ -196,11 +197,7 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
   const startupKey =
     options.settings.source === "local" ? `local:${options.instanceId}` : registryAgentId;
   const isDevin = registryAgentId === "devin";
-  const isAntigravityCli =
-    options.settings.source === "local" &&
-    /^(?:agy|antigravity)(?:\.(?:exe|cmd|bat))?$/i.test(
-      options.settings.commandPath.split(/[\\/]/).pop() ?? "",
-    );
+  const isAntigravity = isAntigravityAgent(options.settings);
   const isOmp =
     options.settings.source === "local" &&
     /^omp(\.exe|\.cmd)?$/i.test(options.settings.commandPath.split(/[\\/]/).pop() ?? "");
@@ -270,7 +267,7 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
     compactViaAdvertisedCommand: true,
     // Claude Code has native ToolSearch; Copilot uses dynamic tools/list_changed; other ACP agents defer via tool_search/tool_call.
     ...(isClaude ? {} : { deferMcpTools: "proxy" as const }),
-    ...(isAntigravityCli ? { wakeOnDetachedRequest: true, replyEndsWithUsageUpdate: true } : {}),
+    ...(isAntigravity ? ANTIGRAVITY_FLAVOR : {}),
     promptFailure: (cause) =>
       acpRegistryPromptFailure(isVibe ? "mistral-vibe" : registryAgentId, cause),
     ...(isDroid
@@ -307,11 +304,10 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
     // Hermes replies on the root session when a background process it started exits; no
     // prompt response follows, so the continuation ends on the deferred-finalize debounce.
     // Hermes is not in the public registry and may run through a wrapper, so only its
-    // initialize reply identifies it. agy does the same and is known by its command.
-    enablePostSettleContinuation: (initializeResult) =>
-      isAntigravityCli || isHermes(initializeResult),
+    // initialize reply identifies it. agy does the same and is known by its registry id or command.
+    enablePostSettleContinuation: (initializeResult) => isAntigravity || isHermes(initializeResult),
     deferFinalizeForBackgroundWork: (initializeResult) =>
-      isAntigravityCli || isHermes(initializeResult),
+      isAntigravity || isHermes(initializeResult),
     ...(isDevin
       ? {
           clientCapabilitiesMeta: {
