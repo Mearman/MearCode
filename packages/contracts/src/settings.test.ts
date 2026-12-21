@@ -420,6 +420,33 @@ describe("server model preferences", () => {
   });
 });
 
+describe("ServerSettings.advertisedDirectEndpoints", () => {
+  it("advertises nothing by default", () => {
+    expect(DEFAULT_SERVER_SETTINGS.advertisedDirectEndpoints).toEqual([]);
+  });
+
+  it("keeps https origins and drops every other entry alone, so a hand edit cannot reset settings", () => {
+    const settings = decodeServerSettings({
+      enablePreviewTunnel: false,
+      advertisedDirectEndpoints: [
+        { kind: "lan", httpBaseUrl: "https://bb-1.local:43774/" },
+        { kind: "lan", httpBaseUrl: "http://bb-1.local:3773/" },
+        { kind: "lan", httpBaseUrl: "https://bb-1.local:43774/t3/" },
+        { kind: "lan", httpBaseUrl: "https://user:secret@bb-1.local/" },
+        { kind: "lan", httpBaseUrl: "https://bb-1.local/?token=1" },
+        { kind: "lan", httpBaseUrl: "not a url" },
+        { kind: "relay", httpBaseUrl: "https://bb-2.local/" },
+        { kind: "tailnet", httpBaseUrl: "https://bb-1.tail1234.ts.net" },
+      ],
+    });
+    expect(settings.enablePreviewTunnel).toBe(false);
+    expect(settings.advertisedDirectEndpoints).toEqual([
+      { kind: "lan", httpBaseUrl: "https://bb-1.local:43774/" },
+      { kind: "tailnet", httpBaseUrl: "https://bb-1.tail1234.ts.net" },
+    ]);
+  });
+});
+
 it.each(["chatgpt", "openai"])(
   "disables retired %s read aloud without resetting other preferences",
   (provider) => {

@@ -23,6 +23,7 @@ import {
   KeybindingWhen,
   ResolvedKeybindingsConfig,
 } from "./keybindings.ts";
+import { ServerDirectEndpoint } from "./directEndpoint.ts";
 import { EditorId, FileManagerRevealKind, RemoteOpenTarget } from "./editor.ts";
 import { ManagedPolicySummary } from "./managedPolicy.ts";
 import { ModelCapabilities, ModelCapabilityProfiles, ProviderOptionDescriptor } from "./model.ts";
@@ -1081,16 +1082,6 @@ export function environmentThemeFileHasColors(file: EnvironmentThemeFile): boole
     (file.colors !== undefined && Object.keys(file.colors).length > 0)
   );
 }
-
-/** tailnet means this machine's Tailscale interface; other private addresses are lan. */
-export const ServerDirectEndpointKind = Schema.Literals(["lan", "tailnet"]);
-export type ServerDirectEndpointKind = typeof ServerDirectEndpointKind.Type;
-
-export const ServerDirectEndpoint = Schema.Struct({
-  kind: ServerDirectEndpointKind,
-  httpBaseUrl: TrimmedNonEmptyString,
-});
-export type ServerDirectEndpoint = typeof ServerDirectEndpoint.Type;
 
 /**
  * A stretch where the server's event loop could not run, so it answered
