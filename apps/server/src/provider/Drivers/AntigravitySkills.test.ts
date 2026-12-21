@@ -298,6 +298,103 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
     }),
   );
 
+  it.effect("marks disable-slash-command skills as non-user-invocable", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const input = yield* makeWorkspace();
+      const root = path.join(input.cwd, ".agents", "skills");
+
+      const disabledColonPath = yield* writeSkill(
+        path.join(root, "disabled-colon"),
+        "---\nname: disabled-colon\ndescription: Internal: helper skill.\ndisable-slash-command: true\n---\n",
+      );
+      const disabledLowerPath = yield* writeSkill(
+        path.join(root, "disabled-lower"),
+        "---\nname: disabled-lower\ndisable-slash-command: true\n---\n",
+      );
+      const disabledTitlePath = yield* writeSkill(
+        path.join(root, "disabled-title"),
+        "---\nname: disabled-title\ndisable-slash-command: True\n---\n",
+      );
+      const disabledUpperPath = yield* writeSkill(
+        path.join(root, "disabled-upper"),
+        "---\nname: disabled-upper\ndisable-slash-command: TRUE\n---\n",
+      );
+      const enabledFalsePath = yield* writeSkill(
+        path.join(root, "enabled-false"),
+        "---\nname: enabled-false\ndisable-slash-command: false\n---\n",
+      );
+      const enabledNullPath = yield* writeSkill(
+        path.join(root, "enabled-null"),
+        "---\nname: enabled-null\ndisable-slash-command: null\n---\n",
+      );
+      const enabledOmittedPath = yield* writeSkill(
+        path.join(root, "enabled-omitted"),
+        "---\nname: enabled-omitted\n---\n",
+      );
+      const enabledYesPath = yield* writeSkill(
+        path.join(root, "enabled-yes"),
+        "---\nname: enabled-yes\ndisable-slash-command: yes\n---\n",
+      );
+
+      assert.deepEqual(yield* discoverAntigravitySkills(input), [
+        {
+          name: "disabled-colon",
+          description: "Internal: helper skill.",
+          userInvocable: false,
+          path: disabledColonPath,
+          scope: "project",
+          enabled: true,
+        },
+        {
+          name: "disabled-lower",
+          userInvocable: false,
+          path: disabledLowerPath,
+          scope: "project",
+          enabled: true,
+        },
+        {
+          name: "disabled-title",
+          userInvocable: false,
+          path: disabledTitlePath,
+          scope: "project",
+          enabled: true,
+        },
+        {
+          name: "disabled-upper",
+          userInvocable: false,
+          path: disabledUpperPath,
+          scope: "project",
+          enabled: true,
+        },
+        {
+          name: "enabled-false",
+          path: enabledFalsePath,
+          scope: "project",
+          enabled: true,
+        },
+        {
+          name: "enabled-null",
+          path: enabledNullPath,
+          scope: "project",
+          enabled: true,
+        },
+        {
+          name: "enabled-omitted",
+          path: enabledOmittedPath,
+          scope: "project",
+          enabled: true,
+        },
+        {
+          name: "enabled-yes",
+          path: enabledYesPath,
+          scope: "project",
+          enabled: true,
+        },
+      ]);
+    }),
+  );
+
   it.effect(
     "trims trailing spaces on colon scalars and ignores colons in keys during fallback",
     () =>

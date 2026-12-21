@@ -49,7 +49,9 @@ const SKILL_READ_CHUNK_BYTES = 1024;
 const SkillFrontmatter = Schema.Struct({
   name: Schema.optional(Schema.NullOr(Schema.String)),
   description: Schema.optional(Schema.NullOr(Schema.String)),
+  "disable-slash-command": Schema.optional(Schema.Unknown),
 });
+const YAML_TRUE_SCALARS = new Set(["true", "True", "TRUE"]);
 const decodeSkillFrontmatter = Schema.decodeUnknownSync(SkillFrontmatter);
 const SkillConfigEntry = Schema.Struct({
   path: Schema.String,
@@ -164,7 +166,18 @@ function parseSkillFrontmatter(
     const description = frontmatter.description?.trim();
     // Native names are not trimmed. Do not rename one to fit the picker contract.
     if (!name || name !== name.trim()) return undefined;
-    return { name, ...(description ? { description } : {}) };
+    const disableSlashCommand = frontmatter["disable-slash-command"];
+    // failsafe YAML parses plain booleans as strings; agy uses YAML 1.2 (yaml/v3).
+    const userInvocable =
+      disableSlashCommand === true ||
+      (typeof disableSlashCommand === "string" && YAML_TRUE_SCALARS.has(disableSlashCommand))
+        ? false
+        : undefined;
+    return {
+      name,
+      ...(description ? { description } : {}),
+      ...(userInvocable === false ? { userInvocable: false } : {}),
+    };
   } catch {
     return undefined;
   }
