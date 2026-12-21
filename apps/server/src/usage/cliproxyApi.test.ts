@@ -6,6 +6,9 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
+import { EnvironmentId, UsageLimitSourceId } from "@t3tools/contracts";
+import { collectLimitAccounts } from "@t3tools/shared/usageLimits";
+
 import { makeCliproxyApi } from "./cliproxyApi.ts";
 
 const config = {
@@ -286,6 +289,98 @@ describe("CLIProxyAPI built-in management API", () => {
       expect(encodeJson(result)).not.toContain("do-not-publish");
     }),
   );
+
+  describe("Claude logins that share an email", () => {
+    const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
+    const logins = [
+      { id: "claude-1.json", auth_index: "c1", provider: "claude", email: "same@example.com" },
+      { id: "claude-2.json", auth_index: "c2", provider: "claude", email: "same@example.com" },
+    ];
+    const organisationOf: Record<string, string> = { c1: "org-personal", c2: "org-team" };
+    const weeklyOf: Record<string, number> = { c1: 28, c2: 92 };
+    const hub =
+      (options: { readonly profileStatus?: number } = {}) =>
+      (request: RequestBody) =>
+        request.url === PROFILE_URL
+          ? {
+              status: options.profileStatus ?? 200,
+              body: { organization: { uuid: organisationOf[request.auth_index] } },
+            }
+          : {
+              status: 200,
+              body: { seven_day: { utilization: weeklyOf[request.auth_index], resets_at: null } },
+            };
+
+    it.effect("tells them apart by organisation, each row with its own limits", () =>
+      Effect.gen(function* () {
+        const test = fixture({ accounts: logins, upstream: hub() });
+        const api = yield* test.api;
+        const { accounts: read } = yield* api.readAccounts(config);
+        expect(
+          read.map((account) => [
+            account.id,
+            account.workspaceId,
+            account.usageLimits.windows[0]?.usedPercent,
+          ]),
+        ).toEqual([
+          ["claude-1.json", "org-personal", 28],
+          ["claude-2.json", "org-team", 92],
+        ]);
+        const rows = collectLimitAccounts(
+          new Map([
+            [
+              EnvironmentId.make("env-a"),
+              {
+                entry: { target: { label: "Laptop" } },
+                serverConfig: {
+                  providers: [],
+                  usageLimitSources: [
+                    {
+                      id: UsageLimitSourceId.make("hub"),
+                      kind: "cliproxy" as const,
+                      label: "hub",
+                      checkedAt: "2026-09-03T11:00:00.000Z",
+                      accounts: read,
+                    },
+                  ],
+                },
+              },
+            ],
+          ]),
+        );
+        expect(rows.map((row) => row.limits.windows[0]?.usedPercent)).toEqual([28, 92]);
+      }),
+    );
+
+    it.effect("keeps the organisation on an account whose usage read failed", () =>
+      Effect.gen(function* () {
+        const test = fixture({
+          accounts: logins,
+          upstream: (request) =>
+            request.url === PROFILE_URL ? hub()(request) : { status: 401, body: {} },
+        });
+        const api = yield* test.api;
+        const { accounts: read } = yield* api.readAccounts(config);
+        expect(read.map((account) => account.workspaceId)).toEqual(["org-personal", "org-team"]);
+        expect(read.map((account) => account.usageLimits.unavailable?.reason)).toEqual([
+          "probeFailed",
+          "probeFailed",
+        ]);
+      }),
+    );
+
+    it.effect("still reads usage when the profile call fails, without an organisation", () =>
+      Effect.gen(function* () {
+        const test = fixture({ accounts: logins, upstream: hub({ profileStatus: 403 }) });
+        const api = yield* test.api;
+        const { accounts: read } = yield* api.readAccounts(config);
+        expect(read.map((account) => account.workspaceId)).toEqual([undefined, undefined]);
+        expect(read.map((account) => account.usageLimits.windows[0]?.usedPercent)).toEqual([
+          28, 92,
+        ]);
+      }),
+    );
+  });
 
   it.effect("maps Claude scoped windows without a scheduler plugin", () =>
     Effect.gen(function* () {

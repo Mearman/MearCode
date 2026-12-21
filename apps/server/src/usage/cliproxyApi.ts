@@ -1,5 +1,6 @@
 import {
   ProviderDriverKind,
+  TrimmedNonEmptyString,
   UsageLimitSourceError,
   type ProviderConsumeResetCreditResult,
   type ServerProviderUsageWindow,
@@ -110,6 +111,11 @@ const ClaudeUsage = Schema.Struct({
     ),
   ),
 });
+// The organisation is the id the local Claude provider reports as its workspace.
+const ClaudeProfile = Schema.Struct({
+  organization: Schema.Struct({ uuid: TrimmedNonEmptyString }),
+});
+const CLAUDE_PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
 const CreditList = Schema.Struct({
   credits: Schema.Array(
     Schema.Struct({
@@ -126,6 +132,7 @@ const decodeAuthFileModels = Schema.decodeUnknownEffect(AuthFileModels);
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeApiResponse = Schema.decodeUnknownEffect(ApiResponse);
 const decodeCreditList = Schema.decodeUnknownEffect(Schema.fromJsonString(CreditList));
+const decodeClaudeProfile = Schema.decodeUnknownEffect(Schema.fromJsonString(ClaudeProfile));
 const decodeClaudeUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(ClaudeUsage));
 const decodeCodexUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(CodexUsage));
 const GROK_USAGE_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
@@ -253,6 +260,10 @@ type HubReading = Omit<UsageLimitSourceAccount, "id" | "driver">;
 interface HubProvider {
   readonly driver: ProviderDriverKind;
   readonly header: (account: AuthFile) => Record<string, string>;
+  /** Names the workspace of a login whose auth file does not list one. */
+  readonly workspaceId?: (
+    call: HubCall,
+  ) => Effect.Effect<string, UsageLimitSourceError | Schema.SchemaError>;
   readonly read: (input: {
     readonly account: AuthFile;
     readonly call: HubCall;
@@ -368,6 +379,12 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
         // The OAuth usage endpoint can return 429 without a Claude Code user agent.
         "User-Agent": "claude-code/2.1.273",
       }),
+      // One email can hold logins in several organisations; only the profile tells them apart.
+      workspaceId: (call) =>
+        call(CLAUDE_PROFILE_URL).pipe(
+          Effect.flatMap(decodeClaudeProfile),
+          Effect.map((profile) => profile.organization.uuid),
+        ),
       read: Effect.fnUntraced(function* ({ account, call, checkedAt }) {
         const usage = yield* decodeClaudeUsage(
           yield* call("https://api.anthropic.com/api/oauth/usage"),
@@ -507,7 +524,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
   ) {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     const call: HubCall = (url, data) => apiCall(hub, account, provider.header(account), url, data);
-    const reading = yield* provider.read({ account, call, checkedAt }).pipe(
+    const read = provider.read({ account, call, checkedAt }).pipe(
       Effect.catch((error) =>
         Effect.succeed({
           ...listedIdentity(account),
@@ -522,7 +539,18 @@ export const makeCliproxyApi = Effect.gen(function* () {
         }),
       ),
     );
-    return { id: account.id, driver: provider.driver, ...reading };
+    // An unreadable profile leaves the login with its listed identity, so its usage still shows.
+    const workspace =
+      provider.workspaceId === undefined
+        ? Effect.undefined
+        : provider.workspaceId(call).pipe(Effect.orElseSucceed(() => undefined));
+    const [reading, workspaceId] = yield* Effect.all([read, workspace], { concurrency: 2 });
+    return {
+      id: account.id,
+      driver: provider.driver,
+      ...reading,
+      ...(reading.workspaceId === undefined && workspaceId !== undefined ? { workspaceId } : {}),
+    };
   });
 
   const readAccounts = Effect.fn("CliproxyApi.readAccounts")(function* (
