@@ -742,6 +742,66 @@ describe("AntigravityAdapter compaction", () => {
   );
 });
 
+describe("AntigravityAdapter native goal", () => {
+  const openGoalHarness = Effect.fn("openGoalHarness")(function* (
+    runtime: (index: number) => FakeAcpRuntimeOptions,
+  ) {
+    const agy = yield* openAgyHarness({
+      supportsNativeGoals: Effect.succeed(true),
+      runtime,
+    });
+    const goals = () =>
+      agy.harness
+        .eventsOf("provider_thread.updated")
+        .flatMap((e) => (e.providerThread.goal !== undefined ? [e.providerThread.goal] : []));
+    return { agy, goals };
+  });
+
+  it.effect("sets the goal active and clears it when the /goal turn completes", () =>
+    Effect.gen(function* () {
+      const { agy, goals } = yield* openGoalHarness(() => ({}));
+      assert.equal((yield* agy.thread.turn("/goal Count to 3")).terminal.status, "completed");
+      assert.deepEqual(goals(), [{ objective: "Count to 3", status: "active" }, null]);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "keeps the goal active when Stop interrupts the /goal turn until a later turn completes",
+    () =>
+      Effect.gen(function* () {
+        const promptStarted = yield* Deferred.make<void>();
+        const promptCancelled = yield* Deferred.make<void>();
+        const { agy, goals } = yield* openGoalHarness((index) => ({
+          onCancel: () => Deferred.succeed(promptCancelled, undefined).pipe(Effect.asVoid),
+          onPrompt:
+            index > 0
+              ? () => Effect.succeed(END_TURN)
+              : Effect.fn("goalStop.onPrompt")(function* () {
+                  yield* Deferred.succeed(promptStarted, undefined);
+                  yield* Deferred.await(promptCancelled);
+                  return { stopReason: "cancelled" as const };
+                }),
+        }));
+        const active = { objective: "Count to 3", status: "active" } as const;
+
+        const goalTurn = yield* agy.thread.startTurn("/goal Count to 3");
+        yield* Deferred.await(promptStarted);
+        yield* goalTurn.interrupt({ requestRuntimeRestart: true });
+        assert.equal((yield* goalTurn.awaitTerminal()).status, "interrupted");
+        assert.deepEqual(goals().at(-1), active);
+        assert.notInclude(goals(), null);
+
+        const followUp = yield* agy.thread.turn("keep going");
+        assert.equal(followUp.terminal.status, "completed");
+        assert.deepEqual(
+          goals().slice(0, -1),
+          Array.from({ length: goals().length - 1 }, () => active),
+        );
+        assert.isNull(goals().at(-1));
+      }).pipe(Effect.provide(layerSession)),
+  );
+});
+
 describe("AntigravityAdapter profile MCP wait", () => {
   it.live.each(["ready", "stopped"] as const)(
     "keeps another process's cache from releasing a prompt that is $0",

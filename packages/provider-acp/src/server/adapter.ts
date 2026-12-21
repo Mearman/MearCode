@@ -11720,12 +11720,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             threadId: context.input.threadId,
             providerTurn: turn,
           });
-          // A native /goal ends with the prompt that set it.
+          // A native /goal ends with the prompt that set it, except when Stop interrupted that prompt: the agent's goal stays armed until a later turn finishes.
           const previousProviderThread = (yield* Ref.get(providerThreadByNativeSessionId)).get(
             context.nativeThreadId,
           );
           const goalEnded =
-            context.input.providerThread.goal != null || previousProviderThread?.goal != null;
+            settledStatus !== "interrupted" &&
+            (context.input.providerThread.goal != null || previousProviderThread?.goal != null);
           const pendingBackgroundTasks =
             settledStatus === "completed" && !directStopQuarantine
               ? [
@@ -11750,7 +11751,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ...(pendingBackgroundTasks.length > 0 || hadPendingBackgroundTasks
               ? { pendingBackgroundTasks }
               : {}),
-            ...(goalEnded ? { goal: null } : {}),
+            ...(goalEnded
+              ? { goal: null }
+              : previousProviderThread?.goal == null
+                ? {}
+                : { goal: previousProviderThread.goal }),
             updatedAt: now,
           };
           yield* Ref.update(providerThreadByNativeSessionId, (current) =>
@@ -13233,7 +13238,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               threadId: turnInput.threadId,
               providerTurn: runningTurn,
             });
-            // ACP reports no goal state: a native /goal runs for as long as the prompt that set it.
+            // ACP reports no goal state: a native /goal runs for as long as the prompt that set it, or until a later turn finishes after Stop interrupted it.
             const goalCommand =
               (yield* readCapabilities).turns.supportsNativeGoals === true
                 ? parseGoalCommand(turnInput.message)
@@ -13257,9 +13262,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 : { pendingBackgroundTasks: knownPendingBackgroundTasks }),
               ...(goalCommand?.type === "set"
                 ? { goal: { objective: goalCommand.objective, status: "active" as const } }
-                : turnInput.providerThread.goal == null
-                  ? {}
-                  : { goal: null }),
+                : goalCommand?.type === "clear" && turnInput.providerThread.goal != null
+                  ? { goal: null }
+                  : {}),
               updatedAt: startedAt,
             };
             yield* Ref.update(providerThreadByNativeSessionId, (current) =>
