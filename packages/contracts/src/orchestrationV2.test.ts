@@ -16,6 +16,7 @@ import {
 } from "./index.ts";
 import {
   latestProviderTurnForAttempt,
+  parseGoalCommand,
   repositoryRewindCheckpoint,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
@@ -706,5 +707,32 @@ describe("thread stream text-delta contract", () => {
       threadId: ThreadId.make("thread-1"),
       acceptTextDeltas: true,
     });
+  });
+});
+
+describe("parseGoalCommand", () => {
+  it("reads a bare /goal, /goal edit and /goal status as showing the goal", () => {
+    for (const text of ["/goal", "/goal edit", "/goal status", "  /goal   STATUS  "]) {
+      expect(parseGoalCommand({ text }), text).toEqual({ type: "show" });
+    }
+  });
+
+  it("reads the control words as controls and anything else as an objective", () => {
+    expect(parseGoalCommand({ text: "/goal clear" })).toEqual({ type: "clear" });
+    expect(parseGoalCommand({ text: "/goal pause" })).toEqual({ type: "pause" });
+    expect(parseGoalCommand({ text: "/goal resume" })).toEqual({ type: "resume" });
+    expect(parseGoalCommand({ text: "/goal ship it" })).toEqual({
+      type: "set",
+      objective: "ship it",
+    });
+    expect(parseGoalCommand({ text: "/goal status of the migration" })).toEqual({
+      type: "set",
+      objective: "status of the migration",
+    });
+  });
+
+  it("leaves a message with attachments or no /goal prefix as an ordinary prompt", () => {
+    expect(parseGoalCommand({ text: "/goal status", attachments: [{}] })).toBeNull();
+    expect(parseGoalCommand({ text: "goal status" })).toBeNull();
   });
 });

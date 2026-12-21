@@ -808,6 +808,7 @@ export function parseGoalCommand(message: {
   switch (argument.toLowerCase()) {
     case "":
     case "edit":
+    case "status":
       return { type: "show" };
     case "clear":
       return { type: "clear" };
