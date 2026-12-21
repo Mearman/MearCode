@@ -2164,6 +2164,97 @@ it.effect(
     }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );
 
+it.effect(
+  "subscribeServerConfig re-resolves direct endpoints when the advertised ones change in settings",
+  () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const initial = yield* settings.getSettings;
+      const changes = yield* PubSub.unbounded<typeof initial>();
+      const bound = [{ kind: "lan" as const, httpBaseUrl: "http://192.168.1.10:3773/" }];
+      const proxy = { kind: "lan" as const, httpBaseUrl: "https://bb-1.local:43774/" };
+      let advertised: ReadonlyArray<typeof proxy> = [];
+      let resolveCalls = 0;
+      const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
+      const configRpcServices = Layer.mergeAll(
+        layerServerConfigRpcServices("config-advertised-test"),
+        Layer.succeed(
+          DirectEndpoints.DirectEndpoints,
+          DirectEndpoints.DirectEndpoints.of({
+            resolveAvailable: () => Effect.succeed(bound),
+            resolve: () =>
+              Effect.sync(() => {
+                resolveCalls += 1;
+                return [...bound, ...advertised];
+              }),
+          }),
+        ),
+        // Stands in for the settings file watcher, which publishes each edit made on disk.
+        Layer.succeed(ServerSettings.ServerSettingsService, {
+          ...settings,
+          streamChanges: Stream.fromPubSub(changes),
+          subscribeChanges: PubSub.subscribe(changes).pipe(Effect.map(Stream.fromSubscription)),
+        }),
+      );
+      const server = yield* RpcServer.makeNoSerialization(
+        RpcGroup.make(WsSubscribeServerConfigRpc),
+        {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Chunk"
+              ? Effect.forEach(response.values, (event) => Queue.offer(responses, event), {
+                  discard: true,
+                })
+              : Effect.void,
+        },
+      ).pipe(
+        Effect.provide(
+          makeServerConfigRpcLayer("config-advertised-test").pipe(Layer.provide(configRpcServices)),
+        ),
+      );
+      const requestId = RpcMessage.RequestId("config-advertised");
+      const acknowledge = server.write(0, { _tag: "Ack", requestId });
+      yield* server.write(0, {
+        _tag: "Request",
+        id: requestId,
+        tag: WS_METHODS.subscribeServerConfig,
+        payload: { discoveryDeltas: true },
+        headers: Headers.empty,
+      });
+
+      const snapshot = yield* Queue.take(responses);
+      if (snapshot.type !== "snapshot") return yield* Effect.die("Missing initial snapshot");
+      assert.deepEqual(snapshot.config.directEndpoints, bound);
+      yield* acknowledge;
+      assert.equal(resolveCalls, 1);
+
+      // Any other edit keeps the endpoints, so it probes nothing.
+      const unrelated = { ...initial, defaultAutoPull: !initial.defaultAutoPull };
+      yield* PubSub.publish(changes, unrelated);
+      assert.equal((yield* Queue.take(responses)).type, "settingsUpdated");
+      yield* acknowledge;
+
+      advertised = [proxy];
+      yield* PubSub.publish(changes, { ...unrelated, advertisedDirectEndpoints: [proxy] });
+      const events = [yield* Queue.take(responses)];
+      yield* acknowledge;
+      events.push(yield* Queue.take(responses));
+      yield* acknowledge;
+      assert.deepEqual(events.map((event) => event.type).sort(), [
+        "discoveryUpdated",
+        "settingsUpdated",
+      ]);
+      assert.deepInclude(events, {
+        version: 1,
+        type: "discoveryUpdated",
+        payload: { directEndpoints: [...bound, proxy] },
+      });
+      assert.equal(resolveCalls, 2);
+
+      yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
+    }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
+);
+
 it.effect("access changes made while the snapshot loads reach the client after it", () =>
   Effect.gen(function* () {
     const pairingChanges = yield* PubSub.unbounded<PairingGrantStore.BootstrapCredentialChange>();

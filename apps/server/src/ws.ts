@@ -411,7 +411,7 @@ const withLateConfigDiscovery = <E, R>(
   liveUpdates: Stream.Stream<ServerConfigStreamEvent, E, R>,
   launcher: EditorDiscovery,
   remoteOpenTargets: Pick<RemoteOpenTargets.RemoteOpenTargets["Service"], "resolveTargets">,
-  directEndpoints: Pick<DirectEndpoints.DirectEndpoints["Service"], "resolve">,
+  directEndpoints: Stream.Stream<ReadonlyArray<ServerDirectEndpoint>>,
   environmentLabel: Effect.Effect<string>,
   scratchRoot: Effect.Effect<Option.Option<string>>,
   options?: { readonly discoveryDeltas?: boolean },
@@ -465,8 +465,7 @@ const withLateConfigDiscovery = <E, R>(
     Stream.map((targets) => ({ type: "remoteOpenTargetsResolved" as const, targets })),
   );
 
-  const lateDirectEndpoints = Stream.fromEffect(directEndpoints.resolve()).pipe(
-    Stream.catchCause(() => Stream.empty),
+  const lateDirectEndpoints = directEndpoints.pipe(
     Stream.map((endpoints) => ({ type: "directEndpointsResolved" as const, endpoints })),
   );
 
@@ -2645,6 +2644,11 @@ export const layerServerConfigWsRpc = (options: {
                 ? Stream.empty
                 : yield* keybindings.subscribeChanges;
               const settingsChanges = yield* serverSettings.subscribeChanges;
+              // A second subscription, as each delivers a change once: an edit to the advertised endpoints must reach discovery as well as the settings update.
+              const endpointSettingsChanges = yield* serverSettings.subscribeChanges;
+              // Read before discovery starts, so an edit saved while it runs still differs from this.
+              const discoveredAdvertised = (yield* serverSettings.getSettings)
+                .advertisedDirectEndpoints;
               const remoteTargets = yield* Effect.forkScoped(remoteOpenTargets.resolveTargets(), {
                 startImmediately: true,
               });
@@ -2786,6 +2790,29 @@ export const layerServerConfigWsRpc = (options: {
                   ? { remoteOpenTargets: remoteResult.value }
                   : {}),
               };
+              // Discovery resolves again on each edit to the advertised endpoints, and only then; the newest edit wins over a resolve still probing.
+              const advertisedEdits = Stream.concat(
+                Stream.make(discoveredAdvertised),
+                endpointSettingsChanges.pipe(
+                  Stream.map((settings) => settings.advertisedDirectEndpoints),
+                ),
+              ).pipe(
+                Stream.changesWith((previous, next) => sameJsonValue(previous, next)),
+                Stream.drop(1),
+                Stream.map(() =>
+                  directEndpoints
+                    .resolve()
+                    .pipe(Effect.catchCause(() => directEndpoints.resolveAvailable())),
+                ),
+              );
+              const lateDirectEndpoints = Stream.concat(
+                Stream.make(directDiscovery.settled),
+                advertisedEdits,
+              ).pipe(
+                Stream.switchMap((discovery) =>
+                  Stream.fromEffect(discovery).pipe(Stream.catchCause(() => Stream.empty)),
+                ),
+              );
               const updates = withLateConfigDiscovery(
                 initialConfig,
                 liveUpdates,
@@ -2796,7 +2823,7 @@ export const layerServerConfigWsRpc = (options: {
                     externalLauncher.resolveSettledFileManagerRevealKind(),
                 },
                 { resolveTargets: () => remoteOpenTargets.resolveSettledTargets() },
-                { resolve: () => directDiscovery.settled },
+                lateDirectEndpoints,
                 serverEnvironment.getDescriptor.pipe(Effect.map((descriptor) => descriptor.label)),
                 managedFolders.settledScratchRoot,
                 { discoveryDeltas: input.discoveryDeltas === true },
