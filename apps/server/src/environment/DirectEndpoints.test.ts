@@ -2,7 +2,11 @@ import * as FileSystem from "effect/FileSystem";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId } from "@t3tools/contracts";
+import {
+  type AdvertisedDirectEndpoint,
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+} from "@t3tools/contracts";
 import { it as effectIt } from "@effect/vitest";
 import type * as NodeOS from "node:os";
 import * as Effect from "effect/Effect";
@@ -19,6 +23,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { describe, expect, it } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as DirectEndpoints from "./DirectEndpoints.ts";
 import { realInterfaces } from "../mesh/MeshDiscoveryTransport.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
@@ -787,6 +792,7 @@ const layerServeConfig = (host: string) =>
         }),
       ),
     ),
+    Layer.merge(ServerSettings.layerTest()),
   );
 
 describe("DirectEndpoints Tailscale Serve", () => {
@@ -941,5 +947,95 @@ describe("DirectEndpoints Tailscale Serve", () => {
         yield* Deferred.succeed(finishOlderResolveBridge, undefined);
         expect(yield* Fiber.join(olderResolve)).toEqual(expectedThird);
       }),
+  );
+});
+
+const descriptorBody = (environmentId: string) =>
+  JSON.stringify({ ...JSON.parse(T3_DESCRIPTOR_BODY), environmentId });
+
+/** Answers as this server at `ours`, as another T3 server at `foreign`, and 502 elsewhere. */
+const layerProxyProbe = (hosts: {
+  readonly ours: ReadonlyArray<string>;
+  readonly foreign: ReadonlyArray<string>;
+}) =>
+  Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) => {
+      const host = new URL(request.url).host;
+      const body = hosts.ours.includes(host)
+        ? descriptorBody("serve-test")
+        : hosts.foreign.includes(host)
+          ? descriptorBody("someone-else")
+          : null;
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(request, new Response(body, { status: body ? 200 : 502 })),
+      );
+    }),
+  );
+
+/** Settings whose advertised endpoints the test rewrites, as an edit to settings.json would. */
+const layerAdvertisedSettings = (advertised: Ref.Ref<ReadonlyArray<AdvertisedDirectEndpoint>>) =>
+  Layer.effect(
+    ServerSettings.ServerSettingsService,
+    Effect.map(ServerSettings.ServerSettingsService, (base) =>
+      ServerSettings.ServerSettingsService.of({
+        ...base,
+        getSettings: Effect.map(Ref.get(advertised), (advertisedDirectEndpoints) => ({
+          ...DEFAULT_SERVER_SETTINGS,
+          advertisedDirectEndpoints,
+        })),
+      }),
+    ),
+  ).pipe(Layer.provide(ServerSettings.layerTest()));
+
+describe("DirectEndpoints advertised endpoints", () => {
+  const bound = { kind: "lan" as const, httpBaseUrl: "http://192.168.1.10:3773/" };
+  const served = { kind: "tailnet" as const, httpBaseUrl: "https://bb-1.tail1234.ts.net/" };
+  const proxy = { kind: "lan" as const, httpBaseUrl: "https://bb-1.local:43774/" };
+  const makeService = (advertised: Ref.Ref<ReadonlyArray<AdvertisedDirectEndpoint>>) =>
+    DirectEndpoints.make.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerServeConfig("192.168.1.10"),
+          NodeFileSystem.layer,
+          layerTailscaleUp,
+          layerProxyProbe({
+            ours: ["bb-1.local:43774", "bb-1.tail1234.ts.net", "bb-1-alias.local"],
+            foreign: ["other.local"],
+          }),
+          layerAdvertisedSettings(advertised),
+        ),
+      ),
+    );
+
+  effectIt.effect("advertises a configured endpoint only once it answers as this server", () =>
+    Effect.gen(function* () {
+      const advertised = yield* Ref.make<ReadonlyArray<AdvertisedDirectEndpoint>>([
+        proxy,
+        { kind: "lan", httpBaseUrl: "https://other.local/" },
+        { kind: "lan", httpBaseUrl: "https://down.local/" },
+        // Tailscale Serve already lists this origin.
+        { kind: "lan", httpBaseUrl: "https://bb-1.tail1234.ts.net" },
+      ]);
+      const service = yield* makeService(advertised);
+      expect(yield* service.resolveAvailable()).toEqual([bound]);
+      const resolved = yield* service.resolve();
+      expect(resolved).toEqual([bound, served, proxy]);
+      expect(yield* service.resolveAvailable()).toEqual(resolved);
+    }),
+  );
+
+  effectIt.effect("follows a settings change without a restart", () =>
+    Effect.gen(function* () {
+      const advertised = yield* Ref.make<ReadonlyArray<AdvertisedDirectEndpoint>>([proxy]);
+      const service = yield* makeService(advertised);
+      expect(yield* service.resolve()).toEqual([bound, served, proxy]);
+
+      // A removed endpoint goes at once; only an added one waits for its probe.
+      const alias = { kind: "lan" as const, httpBaseUrl: "https://bb-1-alias.local/" };
+      yield* Ref.set(advertised, [alias]);
+      expect(yield* service.resolveAvailable()).toEqual([bound, served]);
+      expect(yield* service.resolve()).toEqual([bound, served, alias]);
+    }),
   );
 });

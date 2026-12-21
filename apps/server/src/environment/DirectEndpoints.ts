@@ -1,4 +1,4 @@
-import type { ServerDirectEndpoint } from "@t3tools/contracts";
+import type { AdvertisedDirectEndpoint, ServerDirectEndpoint } from "@t3tools/contracts";
 import {
   buildTailscaleHttpsBaseUrl,
   probeTailscaleHttpsEndpoint,
@@ -28,6 +28,7 @@ import {
 } from "@t3tools/shared/hostClassification";
 
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 import {
   isTunnelInterface,
@@ -42,6 +43,10 @@ type NetworkInterfacesMap = ReturnType<typeof NodeOS.networkInterfaces>;
 
 // Stay below the config discovery timeout so slow Tailscale drops only the tailnet name.
 const TAILSCALE_ENDPOINT_TIMEOUT = Duration.seconds(3);
+// The same bound, so a slow proxy drops only its own endpoint.
+const ADVERTISED_ENDPOINT_TIMEOUT = TAILSCALE_ENDPOINT_TIMEOUT;
+
+const endpointOrigin = (httpBaseUrl: string): string => new URL(httpBaseUrl).origin;
 
 export class DirectEndpoints extends Context.Service<
   DirectEndpoints,
@@ -192,7 +197,21 @@ export const make = Effect.gen(function* () {
     : Effect.succeed(false);
   yield* Effect.forkDetach(onCloudVm);
 
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
+  // Settings that cannot be read advertise no configured endpoint, as none can be vouched for.
+  const readAdvertised = serverSettings.getSettings.pipe(
+    Effect.map((settings) => settings.advertisedDirectEndpoints),
+    Effect.catch((error) =>
+      Effect.logWarning("Advertised direct endpoints skipped: settings unreadable", {
+        operation: error.operation,
+        cause: error.cause,
+      }).pipe(Effect.as<ReadonlyArray<AdvertisedDirectEndpoint>>([])),
+    ),
+  );
+
   const servedEndpoint = yield* Ref.make<Option.Option<string>>(Option.none());
+  // Configured endpoints that last answered as this server, by origin.
+  const verifiedAdvertised = yield* Ref.make<ReadonlySet<string>>(new Set());
   let boundCaptureSeq = 0;
   let latestBoundCapture: {
     readonly seq: number;
@@ -226,12 +245,47 @@ export const make = Effect.gen(function* () {
       latestBoundCapture !== null && captureSeq < latestBoundCapture.seq
         ? latestBoundCapture.endpoints
         : (latestBoundCapture = { seq: captureSeq, endpoints: bound }).endpoints;
-    return Option.isSome(servedUrl)
+    const resolved: ReadonlyArray<ServerDirectEndpoint> = Option.isSome(servedUrl)
       ? [...endpoints, { kind: "tailnet" as const, httpBaseUrl: servedUrl.value }]
       : endpoints;
+    // Read the setting now, so an endpoint removed from it is dropped without waiting for a probe.
+    const verified = yield* Ref.get(verifiedAdvertised);
+    const listed = new Set(resolved.map((endpoint) => endpointOrigin(endpoint.httpBaseUrl)));
+    const advertised = (yield* readAdvertised).flatMap((endpoint) => {
+      const origin = endpointOrigin(endpoint.httpBaseUrl);
+      if (!verified.has(origin) || listed.has(origin)) return [];
+      listed.add(origin);
+      return [{ kind: endpoint.kind, httpBaseUrl: `${origin}/` }];
+    });
+    return [...resolved, ...advertised];
   });
 
-  const resolve = Effect.gen(function* () {
+  let advertisedReadSeq = 0;
+  let advertisedAppliedSeq = 0;
+  // A configured endpoint is usually a proxy whose upstream can be another server or none.
+  const verifyAdvertised = Effect.gen(function* () {
+    const readSeq = ++advertisedReadSeq;
+    const advertised = yield* readAdvertised;
+    const verified = yield* Effect.forEach(
+      advertised,
+      (endpoint) =>
+        probeTailscaleHttpsEndpoint({
+          baseUrl: endpoint.httpBaseUrl,
+          environmentId,
+          timeout: ADVERTISED_ENDPOINT_TIMEOUT,
+        }).pipe(
+          Effect.map((answers) => (answers ? [endpointOrigin(endpoint.httpBaseUrl)] : [])),
+          Effect.provideService(HttpClient.HttpClient, httpClient),
+        ),
+      { concurrency: "unbounded" },
+    );
+    // Order by settings read, so a probe of an older setting that ends last cannot win.
+    if (readSeq < advertisedAppliedSeq) return;
+    advertisedAppliedSeq = readSeq;
+    yield* Ref.set(verifiedAdvertised, new Set(verified.flat()));
+  });
+
+  const verifyServed = Effect.gen(function* () {
     // Serve setup can fail without stopping startup; advertise only after it answers as this server.
     if (config.tailscaleServeEnabled) {
       const servedUrl = yield* readTailscaleStatus.pipe(
@@ -254,8 +308,12 @@ export const make = Effect.gen(function* () {
       );
       yield* Ref.set(servedEndpoint, servedUrl);
     }
-    return yield* resolveAvailable();
   });
+
+  const resolve = Effect.all([verifyServed, verifyAdvertised], {
+    concurrency: "unbounded",
+    discard: true,
+  }).pipe(Effect.andThen(() => resolveAvailable()));
 
   return DirectEndpoints.of({
     resolveAvailable,
