@@ -46,9 +46,9 @@ it("names a fork build, gives it its own package and icons, and keeps it off ups
   expect(config.extra?.releaseRepository).toBe("example/fork");
 });
 
-it("keeps MearCode's name and update channel when no product name is set", async () => {
+it("keeps T3 Code's name and update channel when no product name is set", async () => {
   const config = await loadConfig("production", { GITHUB_REPOSITORY: "pingdotgg/t3code" });
-  expect(config.name).toBe("MearCode");
+  expect(config.name).toBe("T3 Code");
   expect(config.extra?.productName).toBeNull();
   expect(config.android?.versionCode).toBeUndefined();
   expect(config.updates?.enabled).toBe(true);

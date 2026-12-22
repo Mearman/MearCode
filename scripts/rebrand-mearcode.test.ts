@@ -10,6 +10,6 @@ it("names MearCode except on the lines it is told to keep", () => {
   );
 });
 
-it("finds no upstream branding in the repository's mobile apps or documentation", () => {
+it("finds no upstream branding in the repository's documentation", () => {
   assert.deepStrictEqual(findUpstreamBranding(), []);
 });

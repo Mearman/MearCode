@@ -4,7 +4,7 @@ import Constants from "expo-constants";
 // app.config.ts records a fork build's product name; Metro substitutes no bundle defines.
 const configuredProductName: unknown = Constants.expoConfig?.extra?.productName;
 
-/** The fork build's own product name, or undefined for upstream's build. */
+/** The fork build's own product name, or undefined for T3 Code itself. */
 export const FORK_PRODUCT_NAME =
   typeof configuredProductName === "string" ? configuredProductName : undefined;
 

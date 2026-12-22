@@ -6,6 +6,7 @@ import {
   MEARCODE_ICON_PATHS,
 } from "../../scripts/lib/brand-assets.ts";
 import { forkIdentity, provablyUpstream } from "../../scripts/lib/product-name-define.ts";
+import { renameProduct } from "@t3tools/shared/productName";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 import { resolveReleaseRepository } from "../../scripts/lib/release-repository.ts";
 
@@ -54,7 +55,7 @@ function resolveAndroidVersionCode(value: string | undefined): number | undefine
   return versionCode;
 }
 
-// A fork build (T3CODE_DESKTOP_PRODUCT_NAME) installs beside upstream's app under its own Android
+// A fork build (T3CODE_DESKTOP_PRODUCT_NAME) installs beside T3 Code under its own Android
 // package, never upstream's.
 const forkProduct = forkIdentity(repoEnv);
 const fork =
@@ -133,7 +134,7 @@ const FORK_ASSETS = {
 
 const VARIANT_CONFIG = {
   development: {
-    appName: "MearCode Dev",
+    appName: "T3 Code Dev",
     scheme: "t3code-dev",
     iosBundleIdentifier: "com.t3tools.t3code.dev",
     androidPackage: "com.t3tools.t3code.dev",
@@ -141,7 +142,7 @@ const VARIANT_CONFIG = {
     assets: DEVELOPMENT_ASSETS,
   },
   preview: {
-    appName: "MearCode Preview",
+    appName: "T3 Code Preview",
     scheme: "t3code-preview",
     iosBundleIdentifier: "com.t3tools.t3code.preview",
     androidPackage: "com.t3tools.t3code.preview",
@@ -149,7 +150,7 @@ const VARIANT_CONFIG = {
     assets: PREVIEW_ASSETS,
   },
   production: {
-    appName: "MearCode",
+    appName: "T3 Code",
     scheme: "t3code",
     iosBundleIdentifier: "com.t3tools.t3code",
     androidPackage: "com.t3tools.t3code",
@@ -211,7 +212,7 @@ const widgetsPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
       {
         name: "SubscriptionUsage",
         displayName: "Subscription usage",
-        description: "Subscription quotas from your connected MearCode environments.",
+        description: "Subscription quotas from your connected T3 Code environments.",
         ios: {
           configuration: {
             title: "Subscription usage",
@@ -263,7 +264,7 @@ const widgetsPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
       {
         name: "AgentActivity",
         displayName: "Agent Activity",
-        description: "Shows the current state of active MearCode agents.",
+        description: "Shows the current state of active T3 Code agents.",
         android: null,
         ios: {
           supportedFamilies: ["systemSmall", "systemMedium", "accessoryRectangular"],
@@ -303,7 +304,7 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
 // Match iOS PostScript names on Android so RN and the native composer share fonts before runtime loading.
 
 const microphonePermission =
-  "Allow MearCode to use your microphone for voice input and video recording.";
+  "Allow T3 Code to use your microphone for voice input and video recording.";
 
 const config: ExpoConfig = {
   name: variant.appName,
@@ -350,11 +351,11 @@ const config: ExpoConfig = {
         NSAllowsArbitraryLoads: true,
       },
       NSLocalNetworkUsageDescription:
-        "Allow MearCode to connect to MearCode servers on your local network or tailnet.",
+        "Allow T3 Code to connect to T3 Code servers on your local network or tailnet.",
       // Built with the iOS 27 SDK, only view controllers can hide or style the status bar.
       UIViewControllerBasedStatusBarAppearance: true,
       NSPhotoLibraryAddUsageDescription:
-        "Allow MearCode to save images and videos to your photo library.",
+        "Allow T3 Code to save images and videos to your photo library.",
       // System picture in picture needs background audio to start and survive outside the app.
       UIBackgroundModes: ["audio"],
       ITSAppUsesNonExemptEncryption: false,
@@ -494,7 +495,7 @@ const config: ExpoConfig = {
       "expo-camera",
       {
         cameraPermission:
-          "Allow MearCode to use your camera to scan pairing QR codes and capture photos and videos to attach.",
+          "Allow T3 Code to use your camera to scan pairing QR codes and capture photos and videos to attach.",
         microphonePermission,
         barcodeScannerEnabled: true,
         recordAudioAndroid: true,
@@ -568,7 +569,7 @@ const config: ExpoConfig = {
   ],
   extra: {
     appVariant: APP_VARIANT,
-    // The fork's own product name; null for upstream's.
+    // The fork's own product name; null for T3 Code.
     productName: fork?.name ?? null,
     // Connected servers update from this repository's releases; unset keeps upstream's.
     releaseRepository: resolveReleaseRepository(repoEnv) ?? null,
@@ -602,4 +603,16 @@ const config: ExpoConfig = {
   },
 };
 
-export default config;
+/** `value` with a fork's own name in every string, as the bundle's plugin does for source. */
+function brandStrings<Value>(value: Value, brand: (text: string) => string): Value {
+  if (typeof value === "string") return brand(value) as Value; // a string in, a string out
+  if (Array.isArray(value)) return value.map((entry) => brandStrings(entry, brand)) as Value;
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]) => [key, brandStrings(entry, brand)]),
+  ) as Value;
+}
+
+export default fork === undefined
+  ? config
+  : brandStrings(config, (text) => renameProduct(text, fork.name));
