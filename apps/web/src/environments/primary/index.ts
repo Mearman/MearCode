@@ -19,6 +19,5 @@ export {
   PrimaryEnvironmentUrlInvalidError,
   resolvePrimaryEnvironmentHttpUrl,
   waitForPrimaryEnvironmentTarget,
-  isLoopbackHostname,
   type PrimaryEnvironmentTarget,
 } from "./target";
