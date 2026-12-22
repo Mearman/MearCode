@@ -13515,6 +13515,6 @@
   "af82430ae1f4707a": "Wyświetl powiadomienie, gdy maszyna poprosi o dołączenie. Zamknięcie powiadomienia lub odrzucenie prośby wycisza nowe powiadomienia na 24 godziny.",
   "01a419e11bbdf6df": "Dodaj maszynę",
   "db97f5806fa2df30": "Zgłoszona nazwa",
-  "ab9c53fd44bfd052": ["T3 Code sends no usage data unless a build is set up with its own collection endpoint. See the", " ", {"t": "a", "i": 1, "c": "telemetry notes"}, "."],
+  "ab9c53fd44bfd052": ["T3 Code sends no usage data unless a build is set up with its own collection endpoint. See the", " ", { "t": "a", "i": 1, "c": "telemetry notes" }, "."],
   "b8ef14733ff14bf7": "What T3 Code sends, if anything, and how to turn it on or off."
 }

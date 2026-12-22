@@ -12734,6 +12734,6 @@
   "af82430ae1f4707a": "Recibe una notificación cuando una máquina solicite unirse. Si descartas la notificación o rechazas la solicitud, se silenciarán las notificaciones durante 24 horas.",
   "01a419e11bbdf6df": "Añadir máquina",
   "db97f5806fa2df30": "Nombre declarado",
-  "ab9c53fd44bfd052": ["T3 Code no envía datos de uso a menos que una compilación esté configurada con su propio punto de recopilación. Consulta las", " ", {"t": "a", "i": 1, "c": "notas de telemetría"}, "."],
+  "ab9c53fd44bfd052": ["T3 Code no envía datos de uso a menos que una compilación esté configurada con su propio punto de recopilación. Consulta las", " ", { "t": "a", "i": 1, "c": "notas de telemetría" }, "."],
   "b8ef14733ff14bf7": "Qué envía T3 Code, si envía algo, y cómo activarlo o desactivarlo."
 }
