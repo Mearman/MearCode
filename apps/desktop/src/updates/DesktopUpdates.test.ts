@@ -60,6 +60,24 @@ describe("DesktopUpdates", () => {
     }),
   );
 
+  it.effect("turns updates off for a macOS build signed ad hoc, and only on macOS", () =>
+    Effect.gen(function* () {
+      const stateOn = (platform: NodeJS.Platform) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const updates = yield* DesktopUpdates.DesktopUpdates;
+            yield* updates.configure;
+            return yield* updates.getState;
+          }),
+        ).pipe(
+          Effect.provide(makeHarness({ platform, adHocSigned: true, packageType: "deb\n" }).layer),
+        );
+
+      assert.equal((yield* stateOn("darwin")).status, "disabled");
+      assert.equal((yield* stateOn("linux")).status, "idle");
+    }),
+  );
+
   it.effect("checks an extracted AppImage without allowing a local or remote install", () => {
     const harness = makeHarness({
       platform: "linux",

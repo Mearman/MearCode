@@ -20,6 +20,20 @@ import { isNightlyDesktopVersion } from "../updates/updateChannels.ts";
 import { CLIENT_SETTINGS_FILE_NAME } from "@t3tools/shared/clientSettingsFile";
 import type { OtlpProtocol } from "@t3tools/shared/observability";
 
+// Set by scripts/lib/product-name-define.ts for a fork's build.
+declare const __T3CODE_DESKTOP_APP_ID__: string | undefined;
+declare const __T3CODE_DESKTOP_AD_HOC_SIGNED__: boolean | undefined;
+
+// The installer's shortcuts carry the packaging app id, so Windows must be told the same one.
+const BUILD_APP_ID =
+  typeof __T3CODE_DESKTOP_APP_ID__ === "undefined"
+    ? "com.t3tools.t3code"
+    : __T3CODE_DESKTOP_APP_ID__;
+const BUILD_IS_AD_HOC_SIGNED =
+  typeof __T3CODE_DESKTOP_AD_HOC_SIGNED__ === "undefined"
+    ? false
+    : __T3CODE_DESKTOP_AD_HOC_SIGNED__;
+
 export interface MakeDesktopEnvironmentInput {
   readonly dirname: string;
   readonly homeDirectory: string;
@@ -30,6 +44,8 @@ export interface MakeDesktopEnvironmentInput {
   readonly isPackaged: boolean;
   readonly resourcesPath: string;
   readonly runningUnderArm64Translation: boolean;
+  /** Overrides what the build says about its macOS signature. */
+  readonly adHocSigned?: boolean;
 }
 
 export class DesktopEnvironment extends Context.Service<
@@ -79,6 +95,8 @@ export class DesktopEnvironment extends Context.Service<
     readonly branding: DesktopAppBranding;
     readonly displayName: string;
     readonly appUserModelId: string;
+    /** A macOS build signed ad hoc, which cannot install an update over itself. */
+    readonly cannotSelfUpdate: boolean;
     readonly linuxDesktopEntryName: string;
     readonly linuxApplicationsDir: string;
     readonly desktopLauncherPath: Option.Option<string>;
@@ -236,8 +254,9 @@ const make = Effect.fn("desktop.environment.make")(function* (
     branding,
     displayName,
     appUserModelId: Option.getOrElse(config.appUserModelIdOverride, () =>
-      isDevelopment ? "com.t3tools.t3code.dev" : "com.t3tools.t3code",
+      isDevelopment ? "com.t3tools.t3code.dev" : BUILD_APP_ID,
     ),
+    cannotSelfUpdate: input.platform === "darwin" && (input.adHocSigned ?? BUILD_IS_AD_HOC_SIGNED),
     linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment),
     linuxApplicationsDir,
     desktopLauncherPath: config.desktopLauncherPath,

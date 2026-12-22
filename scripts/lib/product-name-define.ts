@@ -11,6 +11,7 @@ export function productNameDefine(
 ): Record<string, string> {
   const productName = env.T3CODE_DESKTOP_PRODUCT_NAME?.trim();
   const label = env.T3CODE_TRIAGE_LABEL?.trim();
+  const appId = env.T3CODE_DESKTOP_APP_ID?.trim();
   return productName === undefined || productName === ""
     ? {}
     : {
@@ -18,6 +19,12 @@ export function productNameDefine(
         ...(label === undefined || label === ""
           ? {}
           : { __T3CODE_TRIAGE_LABEL__: JSON.stringify(label) }),
+        ...(appId === undefined || appId === ""
+          ? {}
+          : { __T3CODE_DESKTOP_APP_ID__: JSON.stringify(appId) }),
+        ...(env.T3CODE_DESKTOP_AD_HOC_SIGNED === "1"
+          ? { __T3CODE_DESKTOP_AD_HOC_SIGNED__: "true" }
+          : {}),
         __T3CODE_BUILD_ISSUES_ENABLED__: JSON.stringify(env.T3CODE_ISSUES_ENABLED === "1"),
       };
 }

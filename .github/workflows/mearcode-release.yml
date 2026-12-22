@@ -144,6 +144,8 @@ jobs:
         env:
           T3CODE_TELEMETRY_CHANNEL: dev
           T3CODE_DESKTOP_PRODUCT_NAME: MearCode
+          T3CODE_DESKTOP_APP_ID: uk.mearman.mearcode
+          T3CODE_DESKTOP_AD_HOC_SIGNED: "1"
           # The repository has Issues on, so the boot error may offer its report link.
           T3CODE_ISSUES_ENABLED: "1"
         run: vp run build:desktop:bundle
@@ -308,6 +310,7 @@ jobs:
       relay_url: ""
       product_name: MearCode
       label: Windows x64
+      app_id: uk.mearman.mearcode
       runner: ubuntu-24.04
       verify_runner: windows-2025
       platform: win
@@ -335,6 +338,7 @@ jobs:
       relay_url: ""
       product_name: MearCode
       label: Windows arm64
+      app_id: uk.mearman.mearcode
       runner: ubuntu-24.04
       verify_runner: windows-11-arm
       platform: win
