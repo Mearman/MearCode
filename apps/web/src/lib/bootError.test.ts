@@ -1,7 +1,12 @@
 import type { DesktopBridge, DesktopCliCommandState } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { type BootErrorEnvironment, buildErrorReport, resolveTriageCommand } from "./bootError";
+import {
+  type BootErrorEnvironment,
+  buildErrorReport,
+  issuesAvailable,
+  resolveTriageCommand,
+} from "./bootError";
 
 const desktopWith = (getState: () => Promise<DesktopCliCommandState>) =>
   ({ cliCommand: { getState } }) as unknown as DesktopBridge;
@@ -59,5 +64,14 @@ describe("buildErrorReport", () => {
     expect(report).toContain("module: /assets/a.js\n    at /src/main.tsx:10:5");
     expect(report).toContain("Caused by: Error: /ws closed, main-a.js");
     expect(report).toContain("Version: 0.1.3-nightly.20261026.3707");
+  });
+});
+
+describe("issuesAvailable", () => {
+  it("links the report form for upstream and only a fork told Issues are on", () => {
+    expect(issuesAvailable(false, undefined)).toBe(true);
+    expect(issuesAvailable(true, true)).toBe(true);
+    expect(issuesAvailable(true, false)).toBe(false);
+    expect(issuesAvailable(true, undefined)).toBe(false);
   });
 });
