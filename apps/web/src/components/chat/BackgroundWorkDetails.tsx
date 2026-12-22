@@ -1,5 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
+import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
+import { userActionRevealKey, useUserActionReveal } from "./userActionReveal";
 import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
@@ -253,12 +255,29 @@ function BackgroundWorkDetailsContent(
           child.environmentId === (remote?.environmentId ?? props.environmentId) &&
           child.id === (remote?.threadId ?? row.childThreadId),
       );
+      const waitsOnAction = request !== undefined && resolveThreadRequest(request) === "action";
       const action = request ? (
         <span className="text-info-foreground group-hover/subagent:underline underline-offset-2">
-          {request.hasPendingApprovals ? <T>Open approval</T> : <T>Open question</T>}
+          {request.hasPendingApprovals ? (
+            <T>Open approval</T>
+          ) : waitsOnAction ? (
+            <T>Waiting on you</T>
+          ) : (
+            <T>Open question</T>
+          )}
         </span>
       ) : null;
-      return { ...row, action };
+      // Opening a child that waits on the user also points at its line about the wait.
+      const onOpenThread: typeof props.onOpenThread =
+        request && waitsOnAction
+          ? (...args) => {
+              useUserActionReveal
+                .getState()
+                .reveal(userActionRevealKey(request.environmentId, request.id));
+              props.onOpenThread(...args);
+            }
+          : props.onOpenThread;
+      return { ...row, action, onOpenThread };
     })
     .sort((a, b) => Number(!!b.action) - Number(!!a.action));
   const other = sections.filter((row) => row.task.kind !== "subagent");
@@ -283,7 +302,7 @@ function BackgroundWorkDetailsContent(
               >
                 {gt`Subagents`}
               </h3>
-              {agents.map(({ task, agent, title, childThreadId, action }, index) => {
+              {agents.map(({ task, agent, title, childThreadId, action, onOpenThread }, index) => {
                 const isLast =
                   index === agents.length - 1 && other.length === 0 && watches.length === 0;
                 const row = !agent ? (
@@ -292,13 +311,13 @@ function BackgroundWorkDetailsContent(
                     childThreadId={childThreadId}
                     title={title}
                     action={action}
-                    onOpenThread={props.onOpenThread}
+                    onOpenThread={onOpenThread}
                   />
                 ) : (
                   <SubagentTurnItemLink
                     parentRef={parentRef}
                     item={agent}
-                    onOpenThread={props.onOpenThread}
+                    onOpenThread={onOpenThread}
                     background={{
                       action,
                       fallbackTitle: title,

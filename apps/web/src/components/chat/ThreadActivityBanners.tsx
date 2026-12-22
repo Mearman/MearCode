@@ -19,6 +19,7 @@ import {
   type RunStopPresentation,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { childThreadInputsTitle } from "@t3tools/client-runtime/state/threads";
+import { resolveThreadRequest, userActionLabel } from "@t3tools/client-runtime/state/thread-status";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import * as DateTime from "effect/DateTime";
 import { mSource, msg, T, Var } from "gt-react";
@@ -38,6 +39,7 @@ import { tickLiveDuration } from "~/lib/tickTextContent";
 import { isMacPlatform } from "~/lib/utils";
 import { BackgroundWorkDetailsPanel, BackgroundWorkDetailsTrigger } from "./BackgroundWorkDetails";
 import { UserExclamationIcon } from "../UserExclamationIcon";
+import { userActionRevealKey, useUserActionReveal } from "./userActionReveal";
 import { Button, InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
@@ -73,6 +75,23 @@ export function childInputNowItem(
   const { childThreadInputs, onOpenThread } = input;
   const first = childThreadInputs[0];
   if (!first || input.parentAwaitingUser) return null;
+  // A child can wait on work only the user can finish, which is not a question: say what it is
+  // for, and point at the child's own line about it.
+  const waitsOnAction = resolveThreadRequest(first) === "action";
+  const awaited = waitsOnAction ? userActionLabel(first) : null;
+  const allWaitOnAction = childThreadInputs.every(
+    (child) => resolveThreadRequest(child) === "action",
+  );
+  const openFirst = (event: Parameters<typeof sideThreadOpenIntentOf>[0]) => {
+    if (waitsOnAction) {
+      useUserActionReveal.getState().reveal(userActionRevealKey(first.environmentId, first.id));
+    }
+    onOpenThread(
+      first.id,
+      first.environmentId,
+      sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform)),
+    );
+  };
   return {
     id: `child-input:${first.id}`,
     // The only line at the end of the timeline that needs you gets the info color.
@@ -81,7 +100,11 @@ export function childInputNowItem(
     ) : (
       <MessageCircleIcon className="text-info-foreground" />
     ),
-    title: childThreadInputsTitle(childThreadInputs, resolve),
+    title: allWaitOnAction ? (
+      <T>Waiting on you</T>
+    ) : (
+      childThreadInputsTitle(childThreadInputs, resolve)
+    ),
     waitingLabel: childThreadInputs.every((child) => child.lineage.sideChat === true)
       ? resolve(msg("Side chat waiting"))
       : resolve(msg("Subagent waiting")),
@@ -101,21 +124,20 @@ export function childInputNowItem(
           >
             {child.title}
           </InlineButton>
+          {index === 0 && awaited !== null ? <> · {awaited}</> : null}
           {index < childThreadInputs.length - 1 ? "," : null}
         </span>
       </Fragment>
     )),
     actions: (
-      <InlineButton
-        onClick={(event) =>
-          onOpenThread(
-            first.id,
-            first.environmentId,
-            sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform)),
-          )
-        }
-      >
-        {first.hasPendingApprovals ? <T>Open approval</T> : <T>Open question</T>}
+      <InlineButton onClick={openFirst}>
+        {first.hasPendingApprovals ? (
+          <T>Open approval</T>
+        ) : waitsOnAction ? (
+          <T>Details</T>
+        ) : (
+          <T>Open question</T>
+        )}
       </InlineButton>
     ),
   };
@@ -313,6 +335,7 @@ function backgroundWorkNowItem(
   const startedAtMs = only?.startedAtMs ?? null;
   return {
     id: `${forUser ? "user-action" : "background-work"}:${input.threadId}`,
+    ...(forUser ? { revealKey: userActionRevealKey(input.environmentId, input.threadId) } : {}),
     icon: forUser ? (
       <UserExclamationIcon className="text-info-foreground" />
     ) : rows.every(isCommand) ? (

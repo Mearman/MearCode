@@ -22,7 +22,7 @@ import { applyShellStreamEvent } from "./shellReducer.ts";
 import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { filterVisibleThreadListThreads } from "./threadList.ts";
-import { resolveThreadListStatus } from "./threadStatus.ts";
+import { resolveThreadListStatus, userActionLabel } from "./threadStatus.ts";
 import {
   childThreadInputsTitle,
   createEnvironmentThreadShellAtoms,
@@ -552,7 +552,7 @@ describe("v2 thread shell lists", () => {
   });
 
   it("asks for input while the agent waits on work only the user can finish", () => {
-    const waiting = (task: { readonly needsUserAction?: true }) =>
+    const waiting = (task: { readonly needsUserAction?: true; readonly description?: string }) =>
       presentThreadShell(environmentId, {
         ...v2ThreadShell,
         status: "completed",
@@ -568,6 +568,9 @@ describe("v2 thread shell lists", () => {
     expect(isThreadWorking(login)).toBe(false);
     // No question to answer, so the list says it needs you rather than asking for input.
     expect(resolveThreadListStatus(login)).toBe("action");
+    expect(userActionLabel(login)).toBeNull();
+    const described = waiting({ needsUserAction: true, description: " Sign in to the registry " });
+    expect(userActionLabel(described)).toBe("Sign in to the registry");
 
     // A snoozed wait stays snoozed after an unrelated run ends; only a fresh mark wakes it,
     // even behind an older open question.
