@@ -4582,6 +4582,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
                     sendToThread: (input) => {
                       inputs.push(input);
                       return Effect.succeed({
+                        dispatch: emptyDispatchResult,
                         run: { id: RunId.make("run:sent"), status: "running" },
                         delivery: "started",
                       } as never);

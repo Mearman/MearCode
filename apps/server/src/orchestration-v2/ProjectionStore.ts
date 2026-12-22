@@ -5445,12 +5445,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               SELECT run.provider_instance_id FROM orchestration_v2_projection_runs AS run
                 INDEXED BY orchestration_v2_projection_runs_thread_instance_idx
               WHERE run.thread_id = ${threadId}
+                ${runOriginSql("run", "any")}
               ORDER BY run.provider_instance_id LIMIT 1
             )
             AND provider_instance_id = (
               SELECT run.provider_instance_id FROM orchestration_v2_projection_runs AS run
                 INDEXED BY orchestration_v2_projection_runs_thread_instance_idx
               WHERE run.thread_id = ${threadId}
+                ${runOriginSql("run", "any")}
               ORDER BY run.provider_instance_id DESC LIMIT 1
             )
             AND NOT EXISTS (
@@ -8118,7 +8120,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 deferred.some(
                   (message) => message.id === last.userMessageId && isSlashCommandMessage(message),
                 ) ||
-                recent.runs.some(
+                runsByOrigin(recent.runs, "any").some(
                   (source) =>
                     (source.status === "rolled_back" && source.ordinal > last.ordinal) ||
                     (source.status === "completed" && runRanAfter(source, last)),

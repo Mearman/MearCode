@@ -378,6 +378,7 @@ class CellCursor {
     const first = this.run + (spent ? 1 : 0);
     if (first >= this.runs.length) return [count, pen];
     if (this.runs[first]!.pen !== pen) count += 1;
+    // oxlint-disable-next-line t3code/explicit-run-origin -- runs of terminal styling, not orchestration runs
     return [count + this.runs.length - first - 1, this.runs.at(-1)!.pen];
   }
 
