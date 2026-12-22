@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Reads repository files, like the script it tests.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
