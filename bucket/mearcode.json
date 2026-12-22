@@ -1,0 +1,24 @@
+{
+  "##": "Written by scripts/mearcode-package-manifests.ts; do not edit by hand.",
+  "version": "0.2.0",
+  "description": "Unofficial T3 Code fork for running coding agents on your own machines",
+  "homepage": "https://github.com/Mearman/MearCode",
+  "license": "MIT",
+  "notes": [
+    "MearCode is an unofficial fork based on the T3 Code source code, not affiliated with, endorsed by or maintained by T3 Tools, Inc.",
+    "The command is t3. Update it with scoop update, not t3 update."
+  ],
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/Mearman/MearCode/releases/download/v0.2.0/t3-0.2.0-win32-x64.zip",
+      "hash": "fbc4dc89eb206474b041bf8cab22ffdec67a86d2e8e1ae750e7545c052c1a04f",
+      "extract_dir": "t3-0.2.0-win32-x64"
+    },
+    "arm64": {
+      "url": "https://github.com/Mearman/MearCode/releases/download/v0.2.0/t3-0.2.0-win32-arm64.zip",
+      "hash": "ffc28cc535746d3222773e328b2e5c0957d322f6b81a090faae950da93ed8b33",
+      "extract_dir": "t3-0.2.0-win32-arm64"
+    }
+  },
+  "bin": "t3.exe"
+}
