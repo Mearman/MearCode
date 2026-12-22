@@ -1071,7 +1071,9 @@ describe("Fork: history written at dispatch, across transcript runs and side cha
             readInheritedHandoffItems(projectionStore, projection.thread),
           ),
           Effect.map((items) =>
-            items.flatMap((item) => (item.type === "user_message" ? [item.text] : [])),
+            items.flatMap((item) =>
+              "type" in item && item.type === "user_message" ? [item.text] : [],
+            ),
           ),
         );
       // A fresh session for the fork gets the same. A side chat inherits the main runs it was opened with as rows, and reverting them after its first run takes none away.
