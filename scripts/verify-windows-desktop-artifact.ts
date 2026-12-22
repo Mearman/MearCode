@@ -5,6 +5,7 @@
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -28,10 +29,13 @@ const verifyWindowsDesktopArtifactCli = Command.make("verify-windows-desktop-art
   Command.withDescription("Verify a Windows desktop artifact's packaged natives load."),
   Command.withHandler(({ appDir, arch, buildVersion, verbose }) =>
     Effect.gen(function* () {
+      // A fork names its own executable; empty outside a fork's build.
+      const forkName = yield* Config.String("T3CODE_DESKTOP_PRODUCT_NAME").pipe(
+        Config.withDefault(""),
+      );
       yield* verifyWindowsPackagedRuntime({
         packagedAppDir: appDir,
-        // A fork names its own executable.
-        appExecutableName: `${process.env.T3CODE_DESKTOP_PRODUCT_NAME || resolveDesktopProductName(buildVersion)}.exe`,
+        appExecutableName: `${forkName || resolveDesktopProductName(buildVersion)}.exe`,
         targetArch: arch,
         verbose,
       });
