@@ -199,7 +199,7 @@ jobs:
         run: |
           set -euo pipefail
           for dir in apps/server/dist apps/desktop/dist-electron; do
-            if ! grep -rqE "\"$GITHUB_REPOSITORY\"|github\.com/$GITHUB_REPOSITORY/releases" "$dir"; then
+            if ! grep -rqE "[\"'\`]$GITHUB_REPOSITORY[\"'\`]|github\.com/$GITHUB_REPOSITORY/releases" "$dir"; then
               echo "::error::$dir does not update from $GITHUB_REPOSITORY."
               exit 1
             fi
