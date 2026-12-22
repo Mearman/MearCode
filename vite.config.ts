@@ -572,7 +572,7 @@ export default defineConfig({
       },
       {
         // Plain JavaScript and the two Astro/docs apps are outside the Effect tsconfig.
-        files: ["**/*.{js,cjs,mjs,jsx}", "apps/marketing/**", "apps/docs/**"],
+        files: ["**/*.{js,cjs,mjs,jsx}", "apps/docs/**"],
         rules: Object.fromEntries(Object.keys(EFFECT_RULES).map((rule) => [rule, "off" as const])),
       },
       {
@@ -814,8 +814,6 @@ export default defineConfig({
           "**/*.{test,spec,story}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
           "**/testkit/**",
           "**/_generated/**",
-          // Real user quotes stay verbatim.
-          "apps/marketing/src/lib/tweets.ts",
         ],
         rules: { "t3code/no-em-dash-copy": "error" },
       },
