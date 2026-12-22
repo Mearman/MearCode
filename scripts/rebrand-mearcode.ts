@@ -19,10 +19,11 @@ const PRODUCT = "MearCode";
 const REPO_ROOT = NodePath.resolve(import.meta.dirname, "..");
 
 const DOCUMENT = /\.mdx?$/;
-// Upstream's own policy and history, and vendored projects, keep their wording. So does the triage
+// Upstream's own policies and history, and vendored projects, keep their wording: putting MearCode's
+// name on upstream's contribution and security policies would misstate both. So does the triage
 // playbook: it must stay byte-identical to the prompt in source, which a fork build renames itself.
 const UNTOUCHED =
-  /^(?:\.repos\/|\.macroscope\/|TRADEMARK\.md$|\.github\/triage\/PLAYBOOK\.md$)|CHANGELOG/;
+  /^(?:\.repos\/|\.macroscope\/|(?:TRADEMARK|CONTRIBUTING|SECURITY)\.md$|\.github\/triage\/PLAYBOOK\.md$)|CHANGELOG/;
 // A line that attributes, or talks about upstream, names it as a fact.
 const ATTRIBUTION =
   /unofficial|affiliated|based on the T3 Code|derived from|fork of|T3 Tools|pingdotgg|upstream|trademark/i;
