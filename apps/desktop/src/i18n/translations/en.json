@@ -189,5 +189,6 @@
   "4188ef53a7b02ef1": "Images",
   "c38ec1ad5100c82e": "Manual update required",
   "50423d47fe8e463f": "This copy can’t install updates. Run the AppImage directly or install the .deb on Ubuntu or Debian.",
-  "9836bb67559ddebc": "Open downloads"
+  "9836bb67559ddebc": "Open downloads",
+  "235797f13642b975": ["An unofficial fork based on the ", ["upstream"], " source code. Not affiliated with, endorsed by or maintained by T3 Tools, Inc."]
 }

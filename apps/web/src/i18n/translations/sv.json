@@ -12476,5 +12476,7 @@
   "c92bbabf1eecd3d7": "Förfrågningar om att gå med i T3 Connect",
   "af82430ae1f4707a": "Visa en avisering när en maskin vill ansluta. Om du stänger aviseringen eller avslår förfrågan tystas nya aviseringar i 24 timmar.",
   "01a419e11bbdf6df": "Lägg till maskin",
-  "db97f5806fa2df30": "Rapporterat namn"
+  "db97f5806fa2df30": "Rapporterat namn",
+  "ab9c53fd44bfd052": ["T3 Code skickar inga användningsdata om inte ett bygge är inställt med en egen insamlingsslutpunkt. Se", " ", {"t": "a", "i": 1, "c": "anteckningarna om telemetri"}, "."],
+  "b8ef14733ff14bf7": "Vad T3 Code skickar, om något, och hur du slår på eller av det."
 }

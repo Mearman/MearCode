@@ -12802,5 +12802,7 @@
   "c92bbabf1eecd3d7": "Demandes d’accès à T3 Connect",
   "af82430ae1f4707a": "Afficher une notification lorsqu’une machine demande à rejoindre T3 Connect. Fermer la notification ou refuser la demande suspend les notifications pendant 24 heures.",
   "01a419e11bbdf6df": "Ajouter une machine",
-  "db97f5806fa2df30": "Nom déclaré"
+  "db97f5806fa2df30": "Nom déclaré",
+  "ab9c53fd44bfd052": ["T3 Code n'envoie aucune donnée d'utilisation, sauf si une version est configurée avec son propre point de collecte. Consultez les", " ", {"t": "a", "i": 1, "c": "notes sur la télémétrie"}, "."],
+  "b8ef14733ff14bf7": "Ce que T3 Code envoie, le cas échéant, et comment l'activer ou le désactiver."
 }

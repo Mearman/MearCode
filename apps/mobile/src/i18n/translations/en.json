@@ -7081,5 +7081,7 @@
   "35191466396e93e0": ["+", ["percent"], "% now"],
   "eb1790e015a8b351": ["+", ["percent"], "% Resets momentarily"],
   "8e371011c030c973": ["+", ["percent"], "% in ", ["duration"]],
-  "69b9a667f6add019": ["Reference in ", ["source"]]
+  "69b9a667f6add019": ["Reference in ", ["source"]],
+  "aa4f6eaad0458d4d": [["product"], ", Threads"],
+  "235797f13642b975": ["An unofficial fork based on the ", ["upstream"], " source code. Not affiliated with, endorsed by or maintained by T3 Tools, Inc."]
 }

@@ -12982,5 +12982,7 @@
   "c92bbabf1eecd3d7": "Beitrittsanfragen für T3 Connect",
   "af82430ae1f4707a": "Benachrichtigen, wenn eine Maschine beitreten möchte. Wenn du die Benachrichtigung schließt oder die Anfrage ablehnst, erhältst du 24 Stunden lang keine neuen Benachrichtigungen.",
   "01a419e11bbdf6df": "Maschine hinzufügen",
-  "db97f5806fa2df30": "Gemeldeter Name"
+  "db97f5806fa2df30": "Gemeldeter Name",
+  "ab9c53fd44bfd052": ["T3 Code sendet keine Nutzungsdaten, solange ein Build nicht mit einem eigenen Erfassungsendpunkt eingerichtet ist. Siehe die", " ", {"t": "a", "i": 1, "c": "Hinweise zur Telemetrie"}, "."],
+  "b8ef14733ff14bf7": "Was T3 Code sendet, falls überhaupt, und wie du es ein- oder ausschaltest."
 }
