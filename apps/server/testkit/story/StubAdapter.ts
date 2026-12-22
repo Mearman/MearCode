@@ -34,6 +34,7 @@ export interface StoryProviderConfig {
   readonly scriptEnsureThread?: boolean;
   readonly scriptResumeThread?: boolean;
   readonly supportsResumeTurn?: boolean;
+  readonly reportsSteerAcceptance?: boolean;
   readonly prefersMessageReferences?: boolean;
   readonly backgroundTasksEndWithProcess?: true;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
@@ -45,11 +46,6 @@ export interface StoryProviderConfig {
    * `holderObserved`. It is checked before `checkNativeThreadFree`, which still runs for a free one.
    */
   readonly heldNativeThreads?: Effect.Effect<ReadonlySet<string>>;
-  /**
-   * A native thread forced fresh gets a new id, as a provider's does. Unset, it keeps the thread's
-   * id, which the server refuses as a provider that returned its existing session.
-   */
-  readonly freshNativeThreads?: true;
   /** What the session reports as every model's context window, in tokens. */
   readonly modelContextWindow?: number;
   readonly continuationKey?: string;
@@ -104,7 +100,6 @@ export const make = (input: {
   const capabilities = capabilitiesOf(input.config);
   const providerThreadIdOf = (threadId: ThreadId) =>
     ProviderThreadId.make(`provider-thread:${instanceId}:${threadId}`);
-  let freshNativeThreads = 0;
   const { heldNativeThreads, checkNativeThreadFree: ownCheck } = input.config;
   const checkNativeThreadFree: ProviderAdapter.ProviderAdapterSessionRuntime["checkNativeThreadFree"] =
     heldNativeThreads === undefined
@@ -153,6 +148,7 @@ export const make = (input: {
         threadId: providerThread.appThreadId ?? session.threadId,
         providerThreadId: providerThread.id,
       });
+      let freshThreads = 0;
       const newProviderThread = (
         threadId: ThreadId,
         at: DateTime.Utc,
@@ -224,6 +220,7 @@ export const make = (input: {
         },
         prefersMessageReferences: input.config.prefersMessageReferences === true,
         supportsRestartSteerReceipts: () => driver === "codex",
+        reportsSteerAcceptance: input.config.reportsSteerAcceptance === true,
         ...(input.config.backgroundTasksEndWithProcess === true
           ? { backgroundTasksEndWithProcess: true as const }
           : {}),
@@ -246,13 +243,12 @@ export const make = (input: {
             yield* calls.suspend("ensureThread", { ...base, threadId });
           }
           const thread = newProviderThread(threadId, now, null);
-          return forceNewNativeThread === true && input.config.freshNativeThreads === true
+          return forceNewNativeThread === true && thread.nativeThreadRef !== null
             ? {
                 ...thread,
                 nativeThreadRef: {
-                  driver,
-                  nativeId: `native:${instanceId}:${threadId}:fresh-${++freshNativeThreads}`,
-                  strength: "strong" as const,
+                  ...thread.nativeThreadRef,
+                  nativeId: `${thread.nativeThreadRef.nativeId}:fresh-${++freshThreads}`,
                 },
               }
             : thread;
@@ -313,6 +309,7 @@ export const make = (input: {
               providerTurnId: steer.providerTurnId,
               messageId: steer.message.messageId,
               text: steer.message.text,
+              requeuedIfUnread: steer.requeuedIfUnread === true,
               raw: steer,
             })
             .pipe(Effect.asVoid),

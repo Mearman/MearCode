@@ -454,26 +454,64 @@ const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
 // WSL distro IP, so one sequential poller notices readiness up to a second late.
 const STAGGERED_READINESS_POLLERS = 4;
 const READINESS_POLLER_STAGGER = Duration.millis(250);
+// A backend that answers before it is ready answers fast, which would have every poller retry on
+// the short interval. While it answers, the pollers share one probe per this interval instead.
+const ANSWERING_READINESS_INTERVAL = Duration.millis(500);
+// Each poller stops sharing this long before its own deadline, so near the deadline the pollers
+// retry staggered and on the short interval again.
+const UNPACED_READINESS_TAIL = Duration.times(DEFAULT_BACKEND_READINESS_REQUEST_TIMEOUT, 2);
+// Sharing shifts when each poller probes, by less than one retry and probe. That much past its
+// deadline keeps a backend that turned ready in time from being reported as failed.
+const SHARED_READINESS_GRACE = Duration.sum(
+  DEFAULT_BACKEND_READINESS_REQUEST_TIMEOUT,
+  DEFAULT_BACKEND_READINESS_INTERVAL,
+);
 
 interface HttpReadinessOptions extends BackendProcessContext {
   readonly timeout: Duration.Duration;
   readonly readinessProbe?: Effect.Effect<BackendReadinessProbe>;
 }
 
-const waitForHttpReady = (
+const waitForHttpReady = Effect.fnUntraced(function* (
   options: HttpReadinessOptions,
-): Effect.Effect<void, BackendReadinessTimeoutError, HttpClient.HttpClient> => {
-  const poll = pollHttpReady(options);
-  if (LOOPBACK_HOSTNAMES.has(options.httpBaseUrl.hostname)) return poll;
-  return Effect.raceAll(
+): Effect.fn.Return<void, BackendReadinessTimeoutError, HttpClient.HttpClient> {
+  if (LOOPBACK_HOSTNAMES.has(options.httpBaseUrl.hostname)) return yield* pollHttpReady(options);
+  const client = yield* HttpClient.HttpClient;
+  const interval = Duration.toMillis(ANSWERING_READINESS_INTERVAL);
+  const paced = Duration.toMillis(options.timeout) - Duration.toMillis(UNPACED_READINESS_TAIL);
+  const quietUntil = yield* Ref.make(0);
+  const noteAnswer = Clock.currentTimeMillis.pipe(
+    Effect.flatMap((now) => Ref.update(quietUntil, (until) => Math.max(until, now + interval))),
+  );
+  const awaitTurn = (pacedUntil: number) =>
+    Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) =>
+        Ref.modify(quietUntil, (until) =>
+          until > now && pacedUntil > now
+            ? [Math.min(until, pacedUntil) - now, until + interval]
+            : [0, until],
+        ),
+      ),
+      Effect.flatMap((wait) => (wait > 0 ? Effect.sleep(Duration.millis(wait)) : Effect.void)),
+    );
+  return yield* Effect.raceAll(
     Array.from({ length: STAGGERED_READINESS_POLLERS }, (_, index) =>
-      Effect.sleep(Duration.times(READINESS_POLLER_STAGGER, index)).pipe(Effect.andThen(poll)),
+      Effect.sleep(Duration.times(READINESS_POLLER_STAGGER, index)).pipe(
+        Effect.andThen(Clock.currentTimeMillis),
+        Effect.flatMap((startedAt) => pollHttpReady(options, awaitTurn(startedAt + paced))),
+      ),
+    ),
+  ).pipe(
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.tap(client, () => noteAnswer),
     ),
   );
-};
+});
 
 const pollHttpReady = Effect.fnUntraced(function* (
   options: HttpReadinessOptions,
+  beforeProbe?: Effect.Effect<void>,
 ): Effect.fn.Return<void, BackendReadinessTimeoutError, HttpClient.HttpClient> {
   const probe = options.readinessProbe === undefined ? undefined : yield* options.readinessProbe;
   const path = probe?.path ?? BACKEND_READINESS_PATH;
@@ -482,7 +520,10 @@ const pollHttpReady = Effect.fnUntraced(function* (
     baseUrl: options.httpBaseUrl.href,
     path,
     ...(probe === undefined ? {} : { accept: probe.accept }),
-    timeoutMs: Duration.toMillis(options.timeout),
+    ...(beforeProbe === undefined ? {} : { beforeProbe }),
+    timeoutMs:
+      Duration.toMillis(options.timeout) +
+      (beforeProbe === undefined ? 0 : Duration.toMillis(SHARED_READINESS_GRACE)),
     intervalMs: Duration.toMillis(DEFAULT_BACKEND_READINESS_INTERVAL),
     probeTimeoutMs: Duration.toMillis(DEFAULT_BACKEND_READINESS_REQUEST_TIMEOUT),
     makeError: ({ cause }) =>
@@ -1057,29 +1098,38 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
           return { reason: "the server owning the T3 home moved", refused: false };
         }
         waitingSince = Option.none();
-        const becameReady = yield* SubscriptionRef.modify(state, (latest) => {
-          const activeRun = Option.getOrUndefined(latest.active);
-          const previous = Option.flatMap(latest.config, (current) =>
-            current._tag === "Attach" ? current.server : Option.none(),
-          );
-          const changed =
-            !latest.ready || Option.isNone(previous) || previous.value.ownerId !== server.ownerId;
-          if (activeRun?.id !== runId || !changed) return [false, latest] as const;
-          return [
-            true,
-            {
-              ...latest,
-              ready: true,
-              restartAttempt: 0,
-              config: Option.some({ ...config, server: Option.some(server) }),
-            },
-          ] as const;
-        });
+        // As a spawned run's onReady: hold the mutex so stop cannot run onShutdown before it fires.
+        yield* mutex.withPermits(1)(
+          Effect.gen(function* () {
+            const becameReady = yield* SubscriptionRef.modify(state, (latest) => {
+              const activeRun = Option.getOrUndefined(latest.active);
+              const previous = Option.flatMap(latest.config, (current) =>
+                current._tag === "Attach" ? current.server : Option.none(),
+              );
+              const changed =
+                !latest.ready ||
+                Option.isNone(previous) ||
+                previous.value.ownerId !== server.ownerId;
+              if (activeRun?.id !== runId || activeRun.stopRequested || !changed) {
+                return [false, latest] as const;
+              }
+              return [
+                true,
+                {
+                  ...latest,
+                  ready: true,
+                  restartAttempt: 0,
+                  config: Option.some({ ...config, server: Option.some(server) }),
+                },
+              ] as const;
+            });
+            if (becameReady) {
+              yield* spec.onReady?.(server.httpBaseUrl, server.pid) ?? Effect.void;
+            }
+          }),
+        );
         const wasAttached = Option.isSome(attached);
         attached = Option.some(server);
-        if (becameReady) {
-          yield* spec.onReady?.(server.httpBaseUrl, server.pid) ?? Effect.void;
-        }
         if (wasAttached && session === "renewed") {
           yield* spec.onSessionRenewed?.() ?? Effect.void;
         }
@@ -1310,28 +1360,42 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                 exitObserved: true,
               })),
             onReady: Effect.fn("desktop.backendInstance.onReady")(function* (pid) {
-              const isCurrentRun = yield* SubscriptionRef.modify(state, (latest) => {
-                const activeRun = Option.getOrUndefined(latest.active);
-                if (activeRun?.id !== runId) {
-                  return [false, latest] as const;
-                }
+              // Hold mutex across spec.onReady so stop/finalizeRun cannot run onShutdown before it fires.
+              const becameReady = yield* mutex.withPermits(1)(
+                Effect.gen(function* () {
+                  const isCurrentRun = yield* SubscriptionRef.modify(state, (latest) => {
+                    const activeRun = Option.getOrUndefined(latest.active);
+                    if (
+                      activeRun?.id !== runId ||
+                      !latest.desiredRunning ||
+                      activeRun.stopRequested ||
+                      activeRun.exitObserved
+                    ) {
+                      return [false, latest] as const;
+                    }
 
-                return [
-                  true,
-                  {
-                    ...latest,
-                    restartAttempt: 0,
-                    ready: true,
-                  },
-                ] as const;
-              });
-              if (!isCurrentRun) {
+                    return [
+                      true,
+                      {
+                        ...latest,
+                        restartAttempt: 0,
+                        ready: true,
+                      },
+                    ] as const;
+                  });
+                  if (!isCurrentRun) {
+                    return false;
+                  }
+
+                  yield* Ref.set(migrationProgress, null);
+                  yield* spec.onMigrationProgress?.(null) ?? Effect.void;
+                  yield* spec.onReady?.(spawnConfig.httpBaseUrl, pid) ?? Effect.void;
+                  return true;
+                }),
+              );
+              if (!becameReady) {
                 return;
               }
-
-              yield* Ref.set(migrationProgress, null);
-              yield* spec.onMigrationProgress?.(null) ?? Effect.void;
-              yield* spec.onReady?.(spawnConfig.httpBaseUrl, pid) ?? Effect.void;
               if (
                 spawnConfig.runningDistro !== undefined &&
                 spawnConfig.wslRuntimeId !== undefined

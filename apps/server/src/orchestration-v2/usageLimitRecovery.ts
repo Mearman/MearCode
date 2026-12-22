@@ -24,7 +24,10 @@ export function limitRecoveryCommand(
   // An already-expired window reported with a fresh failure cannot start a retry loop.
   if (
     !Number.isFinite(resetMs) ||
-    resetMs <= DateTime.toEpochMillis(thread.latestRunCompletedAt ?? thread.updatedAt)
+    resetMs <=
+      DateTime.toEpochMillis(
+        thread.latestRunCompletedAt ?? thread.latestRunRequestedAt ?? thread.updatedAt,
+      )
   )
     return null;
   const identity = `${thread.id}:${thread.latestRunId}:${resetMs}`;
@@ -32,7 +35,11 @@ export function limitRecoveryCommand(
   // oxlint-disable-next-line t3code/explicit-run-origin -- limit-recovery candidates carry T3's own latest executed run
   if (recovery?.runId !== thread.latestRunId || recovery.resetAt !== thread.usageLimitResetAt) {
     if (nowMs - resetMs > MAX_OVERDUE_ARM_MS) return null;
-    if (!autoResume && (!snooze || resetMs <= nowMs)) return null;
+    // A per-thread resume of the run a refused continuation retries still applies.
+    const resumes =
+      autoResume ||
+      (recovery?.autoResume === true && recovery.runId === thread.refusedContinuationOfRunId);
+    if (!resumes && (!snooze || resetMs <= nowMs)) return null;
     return {
       type: "thread.metadata.update",
       commandId: CommandId.make(`limit-arm:${identity}`),
@@ -41,7 +48,7 @@ export function limitRecoveryCommand(
         // oxlint-disable-next-line t3code/explicit-run-origin -- limit-recovery candidates carry T3's own latest executed run
         runId: thread.latestRunId,
         resetAt: thread.usageLimitResetAt,
-        autoResume,
+        autoResume: resumes,
         snooze: snooze && resetMs > nowMs,
       },
     };
