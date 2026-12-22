@@ -193,11 +193,11 @@ Most code changes do not need an internal documentation change. Agents can read 
 
 MearCode is a fork of [pingdotgg/t3code](https://github.com/pingdotgg/t3code) that is deployable and installable in its own right. Its default branch keeps up with upstream and also carries changes that upstream may or may not want.
 
-| Repository | Role |
-| --- | --- |
-| [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | Upstream. |
-| [Mearman/MearCode](https://github.com/Mearman/MearCode) | This repository: MearCode itself. |
-| [Mearman/t3code](https://github.com/Mearman/t3code) | Where contributions to upstream are made. Its pull requests to pingdotgg/t3code can point at code and pull requests here as working demonstrations. |
+| Repository                                              | Role                                                                                                                                                |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | Upstream.                                                                                                                                           |
+| [Mearman/MearCode](https://github.com/Mearman/MearCode) | This repository: MearCode itself.                                                                                                                   |
+| [Mearman/t3code](https://github.com/Mearman/t3code)     | Where contributions to upstream are made. Its pull requests to pingdotgg/t3code can point at code and pull requests here as working demonstrations. |
 
 ### Keeping changes portable
 
