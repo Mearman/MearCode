@@ -192,21 +192,20 @@ it("points at a child's own line when it waits on the user rather than on a ques
     description: "Sign in to the registry",
     needsUserAction: true,
   } as const;
+  const child: Partial<EnvironmentThreadShell> = {
+    id: threadId,
+    environmentId,
+    title: "Child",
+    hasPendingApprovals: false,
+    hasPendingUserInput: true,
+    pendingBackgroundTasks: [task],
+    lineage: { sideChat: false } as EnvironmentThreadShell["lineage"],
+  };
   await using screen = await render(
     <ThreadNow
       goal={null}
       attention={childInputNowItem({
-        childThreadInputs: [
-          {
-            id: threadId,
-            environmentId,
-            title: "Child",
-            hasPendingApprovals: false,
-            hasPendingUserInput: true,
-            pendingBackgroundTasks: [task],
-            lineage: { sideChat: false },
-          } as EnvironmentThreadShell,
-        ],
+        childThreadInputs: [child as EnvironmentThreadShell],
         parentAwaitingUser: false,
         onOpenThread: () => undefined,
       })}
@@ -231,6 +230,6 @@ it("points at a child's own line when it waits on the user rather than on a ques
   await banner.getByRole("button", { name: "Details", exact: true }).click();
   await vi.waitFor(() => expect(scroll).toHaveBeenCalledOnce());
   const [revealed] = scroll.mock.contexts;
-  expect(revealed?.textContent).toContain("Waiting on you");
-  expect(revealed?.textContent).not.toContain("Child");
+  expect(revealed).toHaveProperty("textContent", expect.stringContaining("Waiting on you"));
+  expect(revealed).not.toHaveProperty("textContent", expect.stringContaining("Child"));
 });
