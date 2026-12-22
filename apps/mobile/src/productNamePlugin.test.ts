@@ -1,21 +1,24 @@
-// @ts-expect-error -- Babel ships no types to this package.
-import { transformSync } from "@babel/core";
+import * as NodeModule from "node:module";
+
 import { describe, expect, it } from "vite-plus/test";
 
 import { UPSTREAM_PRODUCT_PATTERN } from "@t3tools/shared/productName";
 
-// @ts-expect-error -- a CommonJS Babel plugin.
-import productName from "../babel-plugin-product-name.cjs";
-
+const require = NodeModule.createRequire(import.meta.url);
+// Babel ships no types to this package; the plugin is CommonJS.
+const babel: {
+  transformSync: (code: string, options: Record<string, unknown>) => { code: string };
+} = require("@babel/core");
+const productName: unknown = require("../babel-plugin-product-name.cjs");
 const upstream = ["T3", "Code"].join(" ");
 const brand = (code: string) =>
-  transformSync(code, {
+  babel.transformSync(code, {
     babelrc: false,
     configFile: false,
     filename: "/repo/apps/mobile/src/example.tsx",
     parserOpts: { plugins: ["jsx", "typescript"] },
     plugins: [[productName, { name: "MearCode" }]],
-  })?.code as string;
+  }).code;
 
 describe("the fork's bundle plugin", () => {
   it("renames string, template and JSX text", () => {
