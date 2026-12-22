@@ -1,0 +1,31 @@
+name: Mirror to Mearman/t3code
+
+# Keeps Mearman/t3code main equal to pingdotgg/t3code main. It runs here because a schedule only runs from a repository's default branch, and the mirror's default branch carries nothing of its own.
+
+on:
+  schedule:
+    - cron: "47 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: mirror-t3code
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Mirror upstream main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: Mearman/t3code
+          ref: main
+          ssh-key: ${{ secrets.T3CODE_MIRROR_KEY }}
+      # Never forced: a commit on the mirror that upstream does not have must fail the run, not be discarded.
+      - run: |
+          git fetch --unshallow --no-tags origin main
+          git fetch --no-tags https://github.com/pingdotgg/t3code.git main
+          git push origin FETCH_HEAD:refs/heads/main
