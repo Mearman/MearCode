@@ -1,3 +1,4 @@
+import { IS_FORK_PRODUCT, IS_PROVABLY_UPSTREAM_BUILD } from "@t3tools/shared/productName";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useAtomValue } from "@effect/atom-react";
@@ -78,6 +79,7 @@ import { scopedIdleCompaction } from "./scopedSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
+import { ClaudeSessionSyncSettings } from "./ClaudeSessionSyncSettings";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { managedTelemetryOffMessage, usePrimaryManagedPolicy } from "../../state/managedPolicy";
 import {
@@ -2217,6 +2219,8 @@ export function ThreadsSettingsPanel() {
         </SettingsSection>
       ) : null}
 
+      {!isProjectScope ? <ClaudeSessionSyncSettings /> : null}
+
       <SettingsSection id="usage-limits" title={gt`Usage limits`}>
         <SettingsRow
           serverScoped
@@ -2782,7 +2786,7 @@ export function AboutSettingsPanel() {
             />
           </>
         )}
-        <MobileAppSettingsRow />
+        {IS_FORK_PRODUCT ? null : <MobileAppSettingsRow />}
         {primaryEnvironmentId === null ? null : (
           <SettingsRow
             {...setting("welcome-page")}
@@ -2805,9 +2809,11 @@ export function AboutSettingsPanel() {
         <SettingsRow
           {...setting("privacy-policy")}
           description={
-            telemetryOff === undefined
-              ? gt`How we handle your data, including the pseudonymous product usage data T3 Code collects.`
-              : gt`How we handle your data. ${{ telemetryOff }}`
+            telemetryOff !== undefined
+              ? gt`How we handle your data. ${{ telemetryOff }}`
+              : !IS_PROVABLY_UPSTREAM_BUILD
+                ? gt`What T3 Code sends, if anything, and how to turn it on or off.`
+                : gt`How we handle your data, including the pseudonymous product usage data T3 Code collects.`
           }
           control={
             <Button

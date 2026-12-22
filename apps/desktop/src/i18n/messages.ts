@@ -1,16 +1,37 @@
 import { resolveLocale } from "@t3tools/client-runtime/locales";
 import * as Effect from "effect/Effect";
-import { initializeGT, setLocale } from "gt-i18n";
+import { initializeGT, isMsg, m as gtM, setLocale, type M } from "gt-i18n";
 
+import { brandText } from "@t3tools/shared/productName";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 
+export { onLocaleChange } from "gt-i18n";
+
+/** Stands in for the string value at `index` while the product name is swapped. */
+const placeholder = (index: number) => `\uE000${index}\uE001`;
+
 /**
- * `m` resolves a `msg()` message in the active UI language at call time. Pass numbers as strings
- * so nothing reformats them (a PID of 12345 would print "12,345"). `onLocaleChange` runs its
- * listener after each switch to a different UI language. Import both from here, not from
- * gt-i18n: this module sets GT up, so English renders before a language is applied.
+ * Resolves a `msg()` message in the active UI language and names a fork build in its text, never in
+ * a string value (upstream's name in the fork notice, a path). Pass numbers as strings. Import this
+ * and `onLocaleChange` from here, not gt-i18n: this module sets GT up so English renders first.
  */
-export { m, onLocaleChange } from "gt-i18n";
+export const m: M = ((message, values) => {
+  // Only plain string values are shielded: GT 12 passes a plural, select or number value as an
+  // object it formats itself, and one of those must reach GT as passed.
+  const shielded = Object.entries({ ...(isMsg(message) ? message.values : {}), ...values }).filter(
+    (entry): entry is [string, string] => typeof entry[1] === "string",
+  );
+  const resolved = gtM(message, {
+    ...values,
+    ...Object.fromEntries(shielded.map(([name], index) => [name, placeholder(index)])),
+  });
+  return typeof resolved === "string"
+    ? shielded.reduce(
+        (text, [, value], index) => text.replaceAll(placeholder(index), () => value),
+        brandText(resolved),
+      )
+    : resolved;
+}) as M;
 
 const DEFAULT_LOCALE = "en";
 

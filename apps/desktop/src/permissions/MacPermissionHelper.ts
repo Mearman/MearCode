@@ -14,6 +14,7 @@ import {
 import { MAC_PERMISSION_SETUP_TITLES, type MacPermission } from "./MacPermission.ts";
 import { escapeHtml, renderHtml } from "../DesktopHtml.ts";
 import helperTemplate from "./macPermissionHelper.html?raw";
+import { PRODUCT_NAME } from "@t3tools/shared/productName";
 
 const permissionGranted = (permission: MacPermission) => {
   if (permission === "screen-recording")
@@ -35,6 +36,7 @@ function helperHtml(permission: MacPermission, icon: string) {
     close: escapeHtml(m(msg("Close permission helper"))),
     heading: escapeHtml(m(msg("↑ Drag T3 Code into the list above"))),
     drag: escapeHtml(m(msg("Drag T3 Code to System Settings, or click to reveal in Finder"))),
+    name: escapeHtml(PRODUCT_NAME),
   });
 }
 
@@ -66,7 +68,7 @@ export class MacPermissionHelper {
     const appIcon = iconPaths
       .map((iconPath) => Electron.nativeImage.createFromPath(iconPath))
       .find((image) => !image.isEmpty());
-    if (!appIcon) throw new Error("The packaged T3 Code icon is missing.");
+    if (!appIcon) throw new Error(`The packaged ${PRODUCT_NAME} icon is missing.`);
     const icon = appIcon.resize({ width: 64, height: 64 });
     const window = new Electron.BrowserWindow({
       width: 560,

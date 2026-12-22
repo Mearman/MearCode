@@ -50,7 +50,7 @@ import {
   normalizeDesktopUpdateReleaseNotes,
   releaseNotesOfOfferedVersion,
 } from "./releaseNotes.ts";
-import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import { desktopUpdateChannelOf, isUpstreamReleaseRepository } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import {
   createInitialDesktopUpdateState,
@@ -66,6 +66,7 @@ import {
   reduceDesktopUpdateStateOnUpdateAvailable,
   resolveNotAppliedInstallVersion,
 } from "./updateMachine.ts";
+import { PRODUCT_NAME } from "@t3tools/shared/productName";
 
 const CHANNEL_CHANGE_RETRY_DELAY = Duration.seconds(1);
 const CHANNEL_CHANGE_RETRIES = 30;
@@ -312,6 +313,31 @@ export function describeUpdateErrorCause(cause: unknown): string {
   } catch {
     return "UnknownError";
   }
+}
+
+/** A GitHub feed read through its releases only, never its tag feed (patches/electron-updater). */
+type PointerOnlyGitHubFeed = Extract<
+  ElectronUpdater.ElectronUpdaterFeedUrl,
+  { provider: "github" }
+> & {
+  readonly updateFeedPointerOnly: true;
+};
+
+/**
+ * The feed for an app-update.yml naming a GitHub repository other than upstream's, whose tags
+ * include upstream's without their releases, so its newest tag is not its newest release.
+ */
+function pointerOnlyGitHubFeed(config: AppUpdateYmlConfig): PointerOnlyGitHubFeed | undefined {
+  const { provider, owner, repo, channel } = config;
+  if (provider !== "github" || owner === undefined || repo === undefined) return undefined;
+  if (isUpstreamReleaseRepository(`${owner}/${repo}`)) return undefined;
+  return {
+    provider: "github",
+    owner,
+    repo,
+    ...(channel === undefined ? {} : { channel }),
+    updateFeedPointerOnly: true,
+  };
 }
 
 function parseAppUpdateYml(raw: string): Effect.Effect<Option.Option<AppUpdateYmlConfig>> {
@@ -1623,6 +1649,11 @@ export const make = Effect.gen(function* () {
           provider: "generic",
           url: policy.feedUrl,
         } as ElectronUpdater.ElectronUpdaterFeedUrl);
+      } else {
+        const pointerOnlyFeed = Option.getOrUndefined(
+          Option.map(appUpdateYmlConfig, pointerOnlyGitHubFeed),
+        );
+        if (pointerOnlyFeed !== undefined) yield* electronUpdater.setFeedURL(pointerOnlyFeed);
       }
 
       const settings = yield* desktopSettings.get;
@@ -1702,7 +1733,7 @@ export const make = Effect.gen(function* () {
       if (Option.isSome(channelBlockedReason(nextChannel))) {
         return yield* new DesktopUpdateChannelManagedError({
           channel: nextChannel,
-          policyMessage: policy.message ?? "Your administrator manages T3 Code updates.",
+          policyMessage: policy.message ?? `Your administrator manages ${PRODUCT_NAME} updates.`,
         });
       }
       // A background check holds the updater only briefly, so wait it out instead of refusing.

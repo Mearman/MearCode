@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./productName": {
+      "types": "./src/productName.ts",
+      "import": "./src/productName.ts"
+    },
     "./directoryEntries": "./src/directoryEntries.ts",
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": "./src/formatBytes.ts",

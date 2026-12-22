@@ -1,10 +1,63 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { PRODUCT_NAME } from "./productName.ts";
 import { compareSemverVersions } from "./semver.ts";
 
-const CLI_RELEASE_REPOSITORY = "pingdotgg/t3code";
-export const CLI_RELEASES_PAGE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases`;
+const UPSTREAM_RELEASE_REPOSITORY = "pingdotgg/t3code"; // product-name: keep
+// Bundles define this from the build's release repository (scripts/lib/release-repository.ts).
+declare const __T3CODE_RELEASE_REPOSITORY__: string | undefined;
+/** The `owner/name` repository whose GitHub releases this bundle updates from. */
+export const CLI_RELEASE_REPOSITORY =
+  typeof __T3CODE_RELEASE_REPOSITORY__ === "undefined"
+    ? UPSTREAM_RELEASE_REPOSITORY
+    : __T3CODE_RELEASE_REPOSITORY__;
+
+/**
+ * Whether `repository` publishes upstream's releases. Any other repository may carry upstream's
+ * tags without their releases, so its clients trust only its releases and `update-feed` pointer.
+ */
+export function isUpstreamReleaseRepository(repository: string): boolean {
+  return repository === UPSTREAM_RELEASE_REPOSITORY;
+}
+
+export const UPSTREAM_INSTALL_SCRIPT_URL = "https://t3.codes/install.sh";
+export const UPSTREAM_INSTALL_POWERSHELL_URL = "https://t3.codes/install.ps1";
+
+/** Where this build's project lives: upstream's site, or a fork's own repository. */
+export const PROJECT_HOME_URL = isUpstreamReleaseRepository(CLI_RELEASE_REPOSITORY)
+  ? "https://t3.codes"
+  : `https://github.com/${CLI_RELEASE_REPOSITORY}`;
+
+/**
+ * The committer address of commits this build's tooling makes. Upstream uses its own domain. A
+ * fork has no domain, and every `@users.noreply.github.com` form belongs to some real account
+ * (the bare one to the user "noreply"), so it gets an address on the reserved `.invalid` TLD,
+ * which no account can verify and GitHub therefore attributes to nobody.
+ */
+export function projectNoreplyEmail(upstream: boolean, productName: string): string {
+  if (upstream) return "noreply@t3.codes";
+  const slug = productName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return `noreply@${slug === "" ? "fork" : slug}.invalid`;
+}
+
+export const PROJECT_NOREPLY_EMAIL = projectNoreplyEmail(
+  isUpstreamReleaseRepository(CLI_RELEASE_REPOSITORY),
+  PRODUCT_NAME,
+);
+
+export function cliReleasesPageUrl(repository: string = CLI_RELEASE_REPOSITORY): string {
+  return `https://github.com/${repository}/releases`;
+}
+export const CLI_RELEASES_PAGE_URL = cliReleasesPageUrl();
+
+/** The `update-feed` release's record of `channel`'s newest release (see release workflows). */
+export function cliChannelPointerUrl(channel: CliReleaseChannel, repository: string): string {
+  return `${cliReleasesPageUrl(repository)}/download/update-feed/${channel}.json`;
+}
 export const CLI_RELEASE_CHECKSUMS_FILE = "SHA256SUMS";
 export const CLI_RELEASE_BASE_URL_ENV = "T3CODE_RELEASE_BASE_URL";
 
@@ -67,6 +120,19 @@ export function cliReleaseAssetUrl(
   return releaseAssetUrl(baseUrl?.trim() || CLI_RELEASE_DEFAULT_BASE_URL, `v${version}`, fileName);
 }
 
+/**
+ * The shell installer that installs `version`. Builds of another repository use the installer
+ * attached to their own release, which defaults to that repository and the release's channel.
+ */
+export function cliInstallScriptUrl(
+  version: string,
+  repository: string = CLI_RELEASE_REPOSITORY,
+): string {
+  return isUpstreamReleaseRepository(repository)
+    ? UPSTREAM_INSTALL_SCRIPT_URL
+    : `https://github.com/${repository}/releases/download/v${version}/install.sh`;
+}
+
 export function parseChecksums(text: string): ReadonlyMap<string, string> {
   const checksums = new Map<string, string>();
   for (const line of text.split(/\r?\n/)) {
@@ -103,7 +169,12 @@ export function desktopUpdateChannelOf(version: string): "latest" | "nightly" {
   return cliReleaseChannelOf(version) === "nightly" ? "nightly" : "latest";
 }
 
-export function desktopDownloadPage(channel: "latest" | "nightly"): string {
+/** Where to download the desktop app by hand: upstream's site, or a fork's releases page. */
+export function desktopDownloadPage(
+  channel: "latest" | "nightly",
+  repository: string = CLI_RELEASE_REPOSITORY,
+): string {
+  if (!isUpstreamReleaseRepository(repository)) return cliReleasesPageUrl(repository);
   return channel === "nightly"
     ? "https://t3.codes/download?channel=nightly"
     : "https://t3.codes/download";
@@ -138,8 +209,12 @@ export function acceptsTrackSwitchRelease(
 }
 
 /** Page until the channel matches; nightlies can push preview/stable releases past the first page. */
-export function cliReleaseIndexPageUrl(page: number, pageSize = 100): string {
-  return `https://api.github.com/repos/${CLI_RELEASE_REPOSITORY}/releases?per_page=${pageSize}&page=${page}`;
+export function cliReleaseIndexPageUrl(
+  page: number,
+  pageSize = 100,
+  repository: string = CLI_RELEASE_REPOSITORY,
+): string {
+  return `https://api.github.com/repos/${repository}/releases?per_page=${pageSize}&page=${page}`;
 }
 
 /** Draft assets are not publicly downloadable; include them only when authenticated. */

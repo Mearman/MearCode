@@ -30,9 +30,11 @@ import {
   releasePackageFiles,
   updateReleasePackageVersions,
 } from "./update-release-package-versions.ts";
+import { isUpstreamReleaseRepository } from "@t3tools/shared/cliRelease";
 import { applyWebBrandAssets } from "./apply-web-brand-assets.ts";
 import {
   BRAND_ASSET_PATHS,
+  MEARCODE_ICON_PATHS,
   resolveWebAssetBrandForChannel,
   type WebAssetBrand,
 } from "./lib/brand-assets.ts";
@@ -76,6 +78,7 @@ const WorkspaceConfig = Schema.Struct({
   overrides: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   patchedDependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   allowBuilds: Schema.optional(Schema.Record(Schema.String, Schema.Boolean)),
+  minimumReleaseAgeExclude: Schema.optional(Schema.Array(Schema.String)),
 });
 type WorkspaceConfig = typeof WorkspaceConfig.Type;
 
@@ -102,6 +105,8 @@ const StageWorkspaceConfig = Schema.Struct({
     ),
   ),
   nodeLinker: Schema.optional(Schema.Literals(["hoisted"])),
+  // Without the repo's exemptions a build host's release-age policy refuses releases the repo already approved.
+  minimumReleaseAgeExclude: Schema.optional(Schema.Array(Schema.String)),
 });
 type StageWorkspaceConfig = typeof StageWorkspaceConfig.Type;
 
@@ -973,6 +978,8 @@ interface ResolvedBuildOptions {
   readonly skipBuild: boolean;
   readonly keepStage: boolean;
   readonly signed: boolean;
+  /** Signed with a certificate Apple did not issue: no provisioning profile or passkeys. */
+  readonly macSelfSigned: boolean;
   readonly verbose: boolean;
   readonly mockUpdates: boolean;
   readonly mockUpdateServerPort: number | undefined;
@@ -1380,6 +1387,23 @@ export function resolveMacWebAuthnEntitlements(
   };
 }
 
+const MAC_RUNTIME_ENTITLEMENTS = `    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <key>com.apple.security.automation.apple-events</key>
+    <true/>
+    <!-- The hardened runtime denies camera and microphone to the app and every
+         child process, with no prompt, unless the app claims these. Terminals
+         and coding agents inherit the app's TCC identity, so without these a
+         command like ffmpeg or imagesnap gets silent access-denied. -->
+    <key>com.apple.security.device.camera</key>
+    <true/>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>`;
+
 export function renderMacPasskeyEntitlements(
   configuration: MacPasskeySigningConfiguration,
   webAuthn: MacWebAuthnEntitlements,
@@ -1412,22 +1436,19 @@ export function renderMacPasskeyEntitlements(
     <array>
 ${associatedDomains}
     </array>${keychainAccessGroups}${browserPasskeys}
-    <key>com.apple.security.cs.allow-jit</key>
-    <true/>
-    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-    <true/>
-    <key>com.apple.security.cs.disable-library-validation</key>
-    <true/>
-    <key>com.apple.security.automation.apple-events</key>
-    <true/>
-    <!-- The hardened runtime denies camera and microphone to the app and every
-         child process, with no prompt, unless the app claims these. Terminals
-         and coding agents inherit the app's TCC identity, so without these a
-         command like ffmpeg or imagesnap gets silent access-denied. -->
-    <key>com.apple.security.device.camera</key>
-    <true/>
-    <key>com.apple.security.device.audio-input</key>
-    <true/>
+${MAC_RUNTIME_ENTITLEMENTS}
+  </dict>
+</plist>
+`;
+}
+
+/** Entitlements for a certificate Apple did not issue: none that Apple must provision. */
+export function renderMacSelfSignedEntitlements(): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+${MAC_RUNTIME_ENTITLEMENTS}
   </dict>
 </plist>
 `;
@@ -1690,8 +1711,10 @@ export function createStageWorkspaceConfig(input: {
   readonly allowBuilds?: Record<string, boolean>;
   readonly patchedDependencies?: Record<string, string>;
   readonly overrides?: Record<string, string>;
+  readonly minimumReleaseAgeExclude?: ReadonlyArray<string>;
 }): StageWorkspaceConfig {
   const { platform, arch, allowBuilds, patchedDependencies, overrides } = input;
+  const { minimumReleaseAgeExclude } = input;
   const hostOs = platform === "mac" ? "darwin" : platform === "win" ? "win32" : "linux";
   const hostCpu = arch === "universal" ? ["arm64", "x64"] : [arch];
   // Linux AppImages require glibc native optional dependencies; tell pnpm explicitly.
@@ -1716,6 +1739,9 @@ export function createStageWorkspaceConfig(input: {
       ? { patchedDependencies }
       : {}),
     ...(overrides && Object.keys(overrides).length > 0 ? { overrides } : {}),
+    ...(minimumReleaseAgeExclude && minimumReleaseAgeExclude.length > 0
+      ? { minimumReleaseAgeExclude }
+      : {}),
     packageExtensions: STAGE_PACKAGE_EXTENSIONS,
   };
 }
@@ -1759,6 +1785,7 @@ const BuildEnvConfig = Config.all({
   skipBuild: Config.Boolean("T3CODE_DESKTOP_SKIP_BUILD").pipe(Config.withDefault(false)),
   keepStage: Config.Boolean("T3CODE_DESKTOP_KEEP_STAGE").pipe(Config.withDefault(false)),
   signed: Config.Boolean("T3CODE_DESKTOP_SIGNED").pipe(Config.withDefault(false)),
+  macSelfSigned: Config.Boolean("T3CODE_MACOS_SELF_SIGNED").pipe(Config.withDefault(false)),
   verbose: Config.Boolean("T3CODE_DESKTOP_VERBOSE").pipe(Config.withDefault(false)),
   mockUpdates: Config.Boolean("T3CODE_DESKTOP_MOCK_UPDATES").pipe(Config.withDefault(false)),
   mockUpdateServerPort: Config.String("T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT").pipe(Config.option),
@@ -1865,6 +1892,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     skipBuild,
     keepStage,
     signed,
+    macSelfSigned: env.macSelfSigned,
     verbose,
     mockUpdates,
     mockUpdateServerPort,
@@ -2832,18 +2860,22 @@ export function resolveDesktopRuntimeDependencies(
   );
 }
 
-export const resolveGitHubPublishConfig = Effect.fn("resolveGitHubPublishConfig")(function* (
-  updateChannel: "latest" | "nightly",
-) {
+const readReleaseRepository = Effect.gen(function* () {
   const env = yield* Config.all({
     updateRepository: Config.String("T3CODE_DESKTOP_UPDATE_REPOSITORY").pipe(Config.option),
     githubRepository: Config.String("GITHUB_REPOSITORY").pipe(Config.option),
   });
-  const rawRepo = (
+  return (
     Option.getOrUndefined(env.updateRepository)?.trim() ||
     Option.getOrUndefined(env.githubRepository)?.trim() ||
     ""
   ).trim();
+});
+
+export const resolveGitHubPublishConfig = Effect.fn("resolveGitHubPublishConfig")(function* (
+  updateChannel: "latest" | "nightly",
+) {
+  const rawRepo = yield* readReleaseRepository;
   if (!rawRepo) return undefined;
 
   const [owner, repo, ...rest] = rawRepo.split("/");
@@ -2866,11 +2898,24 @@ export function isDesktopPreviewVersion(version: string): boolean {
   return /-pr\./.test(version) || /-preview\.\d{8}\.\d+$/.test(version);
 }
 
-export function resolveDesktopWebAssetBrand(version: string): WebAssetBrand {
-  return resolveWebAssetBrandForChannel(resolveDesktopUpdateChannel(version));
+export function resolveDesktopWebAssetBrand(
+  version: string,
+  forkProductName?: string | undefined,
+): WebAssetBrand {
+  return resolveWebAssetBrandForChannel(resolveDesktopUpdateChannel(version), forkProductName);
 }
 
-export function resolveDesktopBuildIconAssets(version: string): DesktopBuildIconAssets {
+export function resolveDesktopBuildIconAssets(
+  version: string,
+  forkProductName?: string | undefined,
+): DesktopBuildIconAssets {
+  if (forkProductName !== undefined) {
+    return {
+      macIconPng: MEARCODE_ICON_PATHS.macIconPng,
+      linuxIconPng: MEARCODE_ICON_PATHS.linuxIconPng,
+      windowsIconIco: MEARCODE_ICON_PATHS.windowsIconIco,
+    };
+  }
   if (resolveDesktopUpdateChannel(version) === "nightly") {
     return {
       macIconPng: BRAND_ASSET_PATHS.nightlyMacIconPng,
@@ -2901,6 +2946,136 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
   return `${trimmed.slice(0, versionSeparator)}/${trimmed.slice(versionSeparator + 1)}`;
 }
 
+const UPSTREAM_PRODUCT_NAME = "T3 Code";
+
+interface DesktopListing {
+  readonly appName: string;
+  readonly description: string;
+  readonly homepage: string;
+  readonly author: string;
+  readonly maintainer: string | undefined;
+  readonly developerId: string;
+  readonly bugTracker: string;
+  readonly sourceUrl: string;
+  readonly unofficialStatement: string | undefined;
+}
+
+/**
+ * The user-visible product text of a build. A fork build (its own product name) states that it
+ * is unofficial and points at its own repository, so no T3 Tools contact or page is shown.
+ */
+export function resolveDesktopListing(input: {
+  readonly productName: string | undefined;
+  readonly repository: string;
+  readonly maintainer: string | undefined;
+}): DesktopListing {
+  const upstreamDescription =
+    "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.";
+  if (input.productName === undefined) {
+    return {
+      appName: UPSTREAM_PRODUCT_NAME,
+      description: upstreamDescription,
+      homepage: "https://t3.codes",
+      author: "T3 Tools",
+      maintainer: "T3 Tools <hello@t3.codes>",
+      developerId: "com.t3tools",
+      bugTracker: "https://github.com/pingdotgg/t3code/issues",
+      sourceUrl: "https://github.com/pingdotgg/t3code",
+      unofficialStatement: undefined,
+    };
+  }
+  const sourceUrl = `https://github.com/${input.repository}`;
+  const unofficialStatement = `${input.productName} is an unofficial fork based on the T3 Code source code, not affiliated with, endorsed by or maintained by T3 Tools, Inc.`;
+  return {
+    appName: input.productName,
+    description: `${unofficialStatement} ${upstreamDescription.replace("T3 Code is", "It is")}`,
+    homepage: sourceUrl,
+    author: input.productName,
+    maintainer: input.maintainer,
+    developerId: `io.github.${(input.repository.split("/")[0] ?? "").toLowerCase()}`,
+    bugTracker: `${sourceUrl}/issues`,
+    sourceUrl,
+    unofficialStatement,
+  };
+}
+
+export function renderLinuxMetainfo(template: string, listing: DesktopListing): string {
+  return template
+    .replace("<name>T3 Code</name>", `<name>${listing.appName}</name>`)
+    .replace(
+      /<developer id="com\.t3tools">\s*<name>T3 Tools Inc\.<\/name>\s*<\/developer>/,
+      `<developer id="${listing.developerId}">\n    <name>${listing.author}</name>\n  </developer>`,
+    )
+    .replace(
+      /<p>\s*T3 Code is an open-source desktop app for coding agents\. Work with your\s+existing agent subscriptions, review code changes, and run commands in\s+your projects\.\s*<\/p>/,
+      `<p>${listing.description}</p>`,
+    )
+    .replace(
+      '<url type="homepage">https://t3.codes</url>',
+      `<url type="homepage">${listing.homepage}</url>`,
+    )
+    .replace(
+      '<url type="bugtracker">https://github.com/pingdotgg/t3code/issues</url>',
+      `<url type="bugtracker">${listing.bugTracker}</url>`,
+    )
+    .replace(
+      '<url type="vcs-browser">https://github.com/pingdotgg/t3code</url>',
+      `<url type="vcs-browser">${listing.sourceUrl}</url>`,
+    );
+}
+
+// A fork's release build names its own app and bundle id (mearcode-release.yml); unset keeps these.
+const DesktopIdentityConfig = Config.all({
+  productName: Config.String("T3CODE_DESKTOP_PRODUCT_NAME").pipe(Config.option),
+  appId: Config.String("T3CODE_DESKTOP_APP_ID").pipe(Config.option),
+  // The Linux package's contact; a Linux build with its own product name must name a real one.
+  maintainer: Config.String("T3CODE_DESKTOP_MAINTAINER").pipe(Config.option),
+});
+
+export class DesktopRepositoryMissingError extends Schema.TaggedError<DesktopRepositoryMissingError>()(
+  "DesktopRepositoryMissingError",
+  {},
+) {
+  override get message(): string {
+    return "A build with its own product name needs T3CODE_DESKTOP_UPDATE_REPOSITORY or GITHUB_REPOSITORY.";
+  }
+}
+
+export class DesktopRepositoryIsUpstreamError extends Schema.TaggedError<DesktopRepositoryIsUpstreamError>()(
+  "DesktopRepositoryIsUpstreamError",
+  { repository: Schema.String },
+) {
+  override get message(): string {
+    return `A build with its own product name cannot release from ${this.repository}, upstream's own repository.`;
+  }
+}
+
+export class DesktopMaintainerMissingError extends Schema.TaggedError<DesktopMaintainerMissingError>()(
+  "DesktopMaintainerMissingError",
+  {},
+) {
+  override get message(): string {
+    return "A Linux build with its own product name needs T3CODE_DESKTOP_MAINTAINER, the package's contact.";
+  }
+}
+
+const readDesktopListing = Effect.gen(function* () {
+  const identity = yield* DesktopIdentityConfig;
+  if (Option.isNone(identity.productName)) {
+    return resolveDesktopListing({ productName: undefined, repository: "", maintainer: undefined });
+  }
+  const repository = yield* readReleaseRepository;
+  if (repository === "") return yield* new DesktopRepositoryMissingError();
+  if (isUpstreamReleaseRepository(repository)) {
+    return yield* new DesktopRepositoryIsUpstreamError({ repository });
+  }
+  return resolveDesktopListing({
+    productName: identity.productName.value,
+    repository,
+    maintainer: Option.getOrUndefined(identity.maintainer),
+  });
+});
+
 export function resolveDesktopProductName(version: string): string {
   return resolveDesktopUpdateChannel(version) === "nightly"
     ? "T3 Code (Nightly)"
@@ -2917,18 +3092,28 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   macPasskeySigning:
     | {
         readonly entitlementsPath: string;
-        readonly provisioningProfilePath: string;
+        readonly provisioningProfilePath: string | undefined;
       }
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
   officeUnpack: readonly string[] = [],
 ) {
+  const identity = yield* DesktopIdentityConfig;
+  const productName = Option.getOrElse(identity.productName, () =>
+    resolveDesktopProductName(version),
+  );
+  // Asset names drop the product name's spaces; upstream's stay "T3-Code" on every channel.
+  const artifactPrefix = Option.match(identity.productName, {
+    onNone: () => "T3-Code",
+    onSome: (name) => name.replaceAll(" ", "-"),
+  });
+  const listing = yield* readDesktopListing;
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
-    appId: DESKTOP_APP_ID,
-    productName: resolveDesktopProductName(version),
-    artifactName: "T3-Code-${version}-${arch}.${ext}",
+    appId: Option.getOrElse(identity.appId, () => DESKTOP_APP_ID),
+    productName,
+    artifactName: `${artifactPrefix}-\${version}-\${arch}.\${ext}`,
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
     // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
     // binary as Node, and that mode still accepts inspector flags.
@@ -2997,24 +3182,15 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       extendInfo: {
         // macOS 26 offers Messages/Mail codes in every text field unless opted out.
         NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac: true,
-        NSLocalNetworkUsageDescription:
-          "T3 Code connects to devices on your local network for remote environments and commands run by terminals and coding agents.",
-        NSCalendarsUsageDescription:
-          "Commands you run in T3 Code may need access to your calendars.",
-        NSCalendarsFullAccessUsageDescription:
-          "Commands you run in T3 Code may need to read and write your calendar events.",
-        NSCalendarsWriteOnlyAccessUsageDescription:
-          "Commands you run in T3 Code may need to add events to your calendars.",
-        NSScreenCaptureUsageDescription:
-          "T3 Code captures the active window when you use the window capture shortcut.",
-        NSCameraUsageDescription:
-          "T3 Code lets commands run by terminals and coding agents use the camera.",
-        NSMicrophoneUsageDescription:
-          "T3 Code lets commands run by terminals and coding agents use the microphone.",
-        NSAppleEventsUsageDescription:
-          "T3 Code lets commands run by terminals and coding agents control other apps.",
-        NSSpeechRecognitionUsageDescription:
-          "T3 Code transcribes your dictation on this Mac when you choose Apple Speech.",
+        NSLocalNetworkUsageDescription: `${listing.appName} connects to devices on your local network for remote environments and commands run by terminals and coding agents.`,
+        NSCalendarsUsageDescription: `Commands you run in ${listing.appName} may need access to your calendars.`,
+        NSCalendarsFullAccessUsageDescription: `Commands you run in ${listing.appName} may need to read and write your calendar events.`,
+        NSCalendarsWriteOnlyAccessUsageDescription: `Commands you run in ${listing.appName} may need to add events to your calendars.`,
+        NSScreenCaptureUsageDescription: `${listing.appName} captures the active window when you use the window capture shortcut.`,
+        NSCameraUsageDescription: `${listing.appName} lets commands run by terminals and coding agents use the camera.`,
+        NSMicrophoneUsageDescription: `${listing.appName} lets commands run by terminals and coding agents use the microphone.`,
+        NSAppleEventsUsageDescription: `${listing.appName} lets commands run by terminals and coding agents control other apps.`,
+        NSSpeechRecognitionUsageDescription: `${listing.appName} transcribes your dictation on this Mac when you choose Apple Speech.`,
         // macOS lists an app under Default web browser only when it opens web
         // pages as documents as well as http and https links (see protocols).
         CFBundleDocumentTypes: [
@@ -3028,7 +3204,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       },
       protocols: [
         {
-          name: "T3 Code",
+          name: listing.appName,
           schemes: ["t3code", "t3code-dev"],
         },
         {
@@ -3038,11 +3214,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         },
       ],
       ...(signed ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),
-      ...(macPasskeySigning
-        ? {
-            entitlements: macPasskeySigning.entitlementsPath,
-            provisioningProfile: macPasskeySigning.provisioningProfilePath,
-          }
+      ...(macPasskeySigning ? { entitlements: macPasskeySigning.entitlementsPath } : {}),
+      ...(macPasskeySigning?.provisioningProfilePath
+        ? { provisioningProfile: macPasskeySigning.provisioningProfilePath }
         : {}),
     };
   }
@@ -3050,7 +3224,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "mac" && target === "dmg") {
     buildConfig.dmg = {
       // Finder caches DMG backgrounds by volume name; give each installer its own.
-      title: `${resolveDesktopProductName(version)} ${version} Installer`,
+      title: `${productName} ${version} Installer`,
       background: `dmg/dmg-background-${updateChannel}.png`,
       window: {
         width: 640,
@@ -3078,10 +3252,10 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       icon: "icons",
       category: "Development",
       synopsis: "Desktop GUI for coding agents",
-      maintainer: "T3 Tools <hello@t3.codes>",
+      maintainer: listing.maintainer ?? (yield* new DesktopMaintainerMissingError()),
       protocols: [
         {
-          name: "T3 Code",
+          name: listing.appName,
           schemes: ["t3code", "t3code-dev"],
         },
       ],
@@ -3089,6 +3263,10 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         entry: {
           // Match Electron's WM_CLASS from setDesktopName so docks use this launcher.
           StartupWMClass: "com.t3tools.T3Code",
+          // Electron's About panel shows no credits on Linux, so the launcher states it.
+          ...(listing.unofficialStatement === undefined
+            ? {}
+            : { Comment: listing.unofficialStatement }),
         },
       },
     };
@@ -3096,13 +3274,30 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     if (buildConfig.publish) {
       buildConfig.appImage = {
         artifactName:
-          updateChannel === "nightly" ? "T3-Code-Nightly-${arch}.${ext}" : "T3-Code-${arch}.${ext}",
+          updateChannel === "nightly"
+            ? `${artifactPrefix}-Nightly-\${arch}.\${ext}`
+            : `${artifactPrefix}-\${arch}.\${ext}`,
       };
+    }
+    const upstreamMetainfoPath = path.join(
+      repoRoot,
+      "apps/desktop/resources/linux/com.t3tools.t3code.metainfo.xml",
+    );
+    // A fork's package carries its own name and links in the software centre's listing.
+    let metainfoPath = upstreamMetainfoPath;
+    if (Option.isSome(identity.productName)) {
+      const fs = yield* FileSystem.FileSystem;
+      const renderedDir = yield* fs.makeTempDirectory({ prefix: "t3code-metainfo-" });
+      metainfoPath = path.join(renderedDir, "com.t3tools.t3code.metainfo.xml");
+      yield* fs.writeFileString(
+        metainfoPath,
+        renderLinuxMetainfo(yield* fs.readFileString(upstreamMetainfoPath), listing),
+      );
     }
     buildConfig.deb = {
       // FPM runs outside the staged app directory, so source paths must be absolute.
       fpm: [
-        `${path.join(repoRoot, "apps/desktop/resources/linux/com.t3tools.t3code.metainfo.xml")}=/usr/share/metainfo/com.t3tools.t3code.metainfo.xml`,
+        `${metainfoPath}=/usr/share/metainfo/com.t3tools.t3code.metainfo.xml`,
         `${path.join(repoRoot, "LICENSE")}=/usr/share/doc/t3code/copyright`,
       ],
       // Debian 13 and Ubuntu 24.04 use 64-bit-time names; retain old-name fallbacks.
@@ -3269,6 +3464,7 @@ export const stageWindowsServerSidecar = Effect.fn("stageWindowsServerSidecar")(
   readonly allowBuilds: Record<string, boolean>;
   readonly patchedDependencies: Record<string, string>;
   readonly overrides: Record<string, string>;
+  readonly minimumReleaseAgeExclude: ReadonlyArray<string>;
   readonly asarPath: string;
   readonly verbose: boolean;
 }) {
@@ -3306,6 +3502,7 @@ export const stageWindowsServerSidecar = Effect.fn("stageWindowsServerSidecar")(
       allowBuilds: input.allowBuilds,
       patchedDependencies: sidecarPatchedDependencies,
       overrides: input.overrides,
+      minimumReleaseAgeExclude: input.minimumReleaseAgeExclude,
     }),
     // server.asar cannot carry pnpm symlinks or junctions; install physical hoisted dependencies.
     nodeLinker: "hoisted" as const,
@@ -3916,6 +4113,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   const workspaceOverrides = workspaceConfig.overrides ?? {};
   const workspacePatchedDependencies = workspaceConfig.patchedDependencies ?? {};
   const workspaceAllowBuilds = workspaceConfig.allowBuilds ?? {};
+  const workspaceReleaseAgeExclude = workspaceConfig.minimumReleaseAgeExclude ?? [];
 
   const platformConfig = PLATFORM_CONFIG[options.platform];
   if (!platformConfig) {
@@ -3967,7 +4165,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
 
   const appVersion =
     options.version ?? resolveTaggedSourceVersion(repoRoot, serverPackageJson.version);
-  const iconAssets = resolveDesktopBuildIconAssets(appVersion);
+  const forkProductName = Option.getOrUndefined((yield* DesktopIdentityConfig).productName);
+  const iconAssets = resolveDesktopBuildIconAssets(appVersion, forkProductName);
   const commitHash = yield* resolveGitCommitHash(repoRoot);
   const mkdir = options.keepStage ? fs.makeTempDirectory : fs.makeTempDirectoryScoped;
   const stageRoot = yield* mkdir({
@@ -4057,7 +4256,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     });
   }
 
-  const webAssetBrand = resolveDesktopWebAssetBrand(appVersion);
+  const webAssetBrand = resolveDesktopWebAssetBrand(appVersion, forkProductName);
   yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");
   yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
   yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
@@ -4138,7 +4337,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
 
   const configuredMacPasskeySigning =
-    options.platform === "mac" && options.signed
+    options.platform === "mac" && options.signed && !options.macSelfSigned
       ? yield* Effect.try({
           try: () => resolveMacPasskeySigningConfiguration(loadRepoEnv({ repoRoot })),
           catch: MacPasskeySigningConfigurationResolutionError.fromCause,
@@ -4153,9 +4352,14 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         ),
       }
     : undefined;
-  const macEntitlementsPath = macPasskeySigning
-    ? path.join(stageAppDir, "entitlements.mac.plist")
-    : undefined;
+  const macSelfSigned = options.platform === "mac" && options.signed && options.macSelfSigned;
+  const macEntitlementsPath =
+    macPasskeySigning || macSelfSigned
+      ? path.join(stageAppDir, "entitlements.mac.plist")
+      : undefined;
+  if (macSelfSigned && macEntitlementsPath) {
+    yield* fs.writeFileString(macEntitlementsPath, renderMacSelfSignedEntitlements());
+  }
   let macWebAuthn: MacWebAuthnEntitlements | undefined;
   if (macPasskeySigning && macEntitlementsPath) {
     if (!(yield* fs.exists(macPasskeySigning.provisioningProfilePath))) {
@@ -4194,6 +4398,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     options.platform === "win"
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
+  const stageListing = yield* readDesktopListing;
   const stagePackageJson: StagePackageJson = {
     name: "t3code",
     version: appVersion,
@@ -4203,11 +4408,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     ...(macWebAuthn ? { t3codeWebAuthn: macWebAuthn } : {}),
     private: true,
     packageManager: rootPackageJson.packageManager,
-    description:
-      "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
+    description: stageListing.description,
     license: "MIT",
-    homepage: "https://t3.codes",
-    author: "T3 Tools",
+    homepage: stageListing.homepage,
+    author: stageListing.author,
     main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(
       options.platform,
@@ -4216,10 +4420,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       options.signed,
       options.mockUpdates,
       options.mockUpdateServerPort,
-      macPasskeySigning && macEntitlementsPath
+      macEntitlementsPath
         ? {
             entitlementsPath: macEntitlementsPath,
-            provisioningProfilePath: macPasskeySigning.provisioningProfilePath,
+            provisioningProfilePath: macPasskeySigning?.provisioningProfilePath,
           }
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
@@ -4240,6 +4444,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     allowBuilds: workspaceAllowBuilds,
     patchedDependencies: stagePatchedDependencies,
     overrides: resolvedOverrides,
+    minimumReleaseAgeExclude: workspaceReleaseAgeExclude,
   });
   const stageWorkspaceConfigString = yield* encodeStageWorkspaceConfig(stageWorkspaceConfig);
   yield* fs.writeFileString(
@@ -4277,6 +4482,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       allowBuilds: workspaceAllowBuilds,
       patchedDependencies: workspacePatchedDependencies,
       overrides: resolvedOverrides,
+      minimumReleaseAgeExclude: workspaceReleaseAgeExclude,
       asarPath: windowsServerAsarPath,
       verbose: options.verbose,
     });

@@ -6,6 +6,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
+import { PRODUCT_NAME, UPSTREAM_PRODUCT_NAME } from "@t3tools/shared/productName";
+import { MEARCODE_ICON_PATHS } from "../../../../scripts/lib/brand-assets.ts";
 
 export interface DesktopIconPaths {
   readonly ico: Option.Option<string>;
@@ -79,6 +81,15 @@ function resolveSourceTreeIconPath(
   ext: keyof DesktopIconPaths,
 ): string | undefined {
   if (environment.isPackaged || ext === "icns") return undefined;
+  if (PRODUCT_NAME !== UPSTREAM_PRODUCT_NAME) {
+    const forkIconPath =
+      ext === "ico"
+        ? MEARCODE_ICON_PATHS.windowsIconIco
+        : environment.platform === "darwin"
+          ? MEARCODE_ICON_PATHS.macIconPng
+          : MEARCODE_ICON_PATHS.linuxIconPng;
+    return environment.path.join(environment.rootDir, forkIconPath);
+  }
   const brand = environment.isDevelopment ? "dev" : "prod";
   const fileNames = sourceTreeIconFileNames[brand];
   const fileName =

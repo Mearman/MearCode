@@ -1,3 +1,4 @@
+import * as NodeURL from "node:url";
 import * as NodeZlib from "node:zlib";
 
 import react from "@vitejs/plugin-react";
@@ -14,9 +15,18 @@ import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 
 import { cliTestFiles } from "../../scripts/lib/cli-test-files";
+import { loadGtHashSource } from "../../scripts/lib/gt-hash";
+import {
+  buildKindDefine,
+  forkIdentity,
+  productNameDefine,
+} from "../../scripts/lib/product-name-define";
+import { productNameTransformPlugin } from "../../scripts/lib/product-name-transform";
 import { loadRepoEnv } from "../../scripts/lib/public-config";
+import { releaseRepositoryDefine } from "../../scripts/lib/release-repository";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
+import type { MeshResponderOptions, MeshResponderProbe } from "./test/meshChannelResponder.ts";
 import { desktopFrontendPlugin } from "./vite/desktopFrontend";
 import { tailwindPlugins } from "./vite/tailwind";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
@@ -24,6 +34,16 @@ import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.lo
 
 const repoEnv = loadRepoEnv();
 Object.assign(process.env, repoEnv);
+const productIdentity = forkIdentity(repoEnv);
+const productName = productIdentity?.name;
+const productNamePlugin = () =>
+  productIdentity === undefined
+    ? undefined
+    : productNameTransformPlugin({
+        identity: productIdentity,
+        repositoryRoot: NodeURL.fileURLToPath(new URL("../../", import.meta.url)),
+        hashSource: () => loadGtHashSource(import.meta.url),
+      });
 
 // Signal single-origin dev explicitly; loadRepoEnv can restore deleted URL keys from .env.
 const isSingleOriginDev = process.env.T3CODE_SINGLE_ORIGIN_DEV === "1";
@@ -188,6 +208,17 @@ const browserTestProject = {
         pointerUp: async ({ page }) => {
           await page.mouse.up();
         },
+        // Imported on use, so loading this config never loads the mesh responder.
+        startMeshResponder: async (_context, options?: MeshResponderOptions) =>
+          (await import("./test/meshChannelResponder.ts")).startMeshResponder(options),
+        stopMeshResponder: async (_context, id: string) =>
+          (await import("./test/meshChannelResponder.ts")).stopMeshResponder(id),
+        meshResponderCloseCodes: async (_context, id: string) =>
+          (await import("./test/meshChannelResponder.ts")).meshResponderCloseCodes(id),
+        meshResponderOfferedProtocols: async (_context, id: string) =>
+          (await import("./test/meshChannelResponder.ts")).meshResponderOfferedProtocols(id),
+        probeMeshResponder: async (_context, id: string, probe: MeshResponderProbe) =>
+          (await import("./test/meshChannelResponder.ts")).probeMeshResponder(id, probe),
       },
     },
   },
@@ -394,7 +425,7 @@ function bootstrapTitlePlugin(): Plugin {
         hostedAppChannel: configuredHostedAppChannel,
         development,
       });
-      const title = formatAppDisplayName({ baseName: "T3 Code", stageLabel });
+      const title = formatAppDisplayName({ baseName: productName ?? "T3 Code", stageLabel });
       return html.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
     },
   };
@@ -421,6 +452,7 @@ export default defineConfig(({ command, mode }) => {
     },
     assetsInclude: ["**/*.wasm"],
     plugins: [
+      productNamePlugin(),
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
       desktopFrontendPlugin(),
@@ -463,6 +495,10 @@ export default defineConfig(({ command, mode }) => {
       ],
     },
     define: {
+      ...productNameDefine(repoEnv),
+      ...buildKindDefine(repoEnv),
+      // Only a fork build points its links at its own repository; tests and upstream keep T3's.
+      ...(productName === undefined ? {} : releaseRepositoryDefine(repoEnv)),
       "import.meta.env.VITE_WS_URL": JSON.stringify(configuredWsUrl ?? ""),
       // Override .env URLs with empty values in single-origin dev so clients use window.location.origin.
       "import.meta.env.VITE_HTTP_URL": JSON.stringify(configuredHttpUrl ?? ""),
@@ -521,7 +557,10 @@ export default defineConfig(({ command, mode }) => {
                   // Keep the client's Host: OAuth metadata, cookie Origin checks and DPoP proofs
                   // all compare against the URL the client used.
                   changeOrigin: false,
-                  ...(prefix === "/ws" || prefix === "/api" ? { ws: true } : {}),
+                  // `/.well-known` carries the mesh channel's WebSocket for browsers.
+                  ...(prefix === "/ws" || prefix === "/api" || prefix === "/.well-known"
+                    ? { ws: true }
+                    : {}),
                 },
               ]),
             ),
@@ -559,7 +598,8 @@ export default defineConfig(({ command, mode }) => {
         },
       },
     },
-    worker: { format: "es", plugins: () => [wholeCjkFontsOnlyPlugin()] },
+    // Workers are bundled apart, with only the plugins listed here.
+    worker: { format: "es", plugins: () => [productNamePlugin(), wholeCjkFontsOnlyPlugin()] },
     test: {
       projects: [
         ...(namesUnitTest === false ? [] : [defineProject(unitTestProject)]),

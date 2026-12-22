@@ -6,9 +6,13 @@ import { defaultInclude, defineConfig } from "vite-plus";
 import { Rolldown } from "vite-plus/pack";
 
 import { isDesktopRuntimeExternalDependency } from "../../scripts/lib/desktop-external-packages.ts";
+import { forkIdentity, productNameDefine } from "../../scripts/lib/product-name-define.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
+import { releaseRepositoryDefine } from "../../scripts/lib/release-repository.ts";
 
 const repoEnv = loadRepoEnv();
+// Fails a fork build that has no repository to name, before it bundles anything.
+forkIdentity(repoEnv);
 const domTests = ["src/preview/PickPreload.test.ts"];
 
 // Install only bundle externals; the server bundle already carries its dependency tree.
@@ -32,6 +36,8 @@ const connectConfig: DesktopBridge["connectConfig"] =
 const publicConfigDefine = {
   __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(clerkPublishableKey ?? ""),
   __T3CODE_BUILD_CONNECT_CONFIG__: JSON.stringify(connectConfig),
+  ...releaseRepositoryDefine(repoEnv),
+  ...productNameDefine(repoEnv),
 };
 
 // vp pack uses Rolldown directly, without Vite's ?raw loader.

@@ -4,6 +4,7 @@ import type * as Fiber from "effect/Fiber";
 import * as Electron from "electron";
 import { renderHtml } from "../DesktopHtml.ts";
 import transitionTemplate from "./transition.html?raw";
+import { PRODUCT_NAME } from "@t3tools/shared/productName";
 
 const MIN_DURATION_MS = 280;
 const MAX_DURATION_MS = 680;
@@ -115,7 +116,7 @@ function createWindow(
     resizable: false,
     show: false,
     skipTaskbar: true,
-    title: "T3 Code Snapshot Animation",
+    title: `${PRODUCT_NAME} Snapshot Animation`,
     transparent: true,
     webPreferences: {
       backgroundThrottling: false,
