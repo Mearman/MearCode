@@ -68,3 +68,10 @@ Set secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_
 2. Dispatch **Release** on `main` with `channel=stable` (leave `version` blank unless overriding the nightly's base version).
 3. Confirm `Resolve release commit` matches the verified nightly, then verify `release` → `publish_cli` → `deploy_web` all succeed.
 4. Smoke-test the published artifacts.
+
+## MearCode
+
+`release.yml` above is upstream's. MearCode releases with semantic-release (`release.config.ts`, tools locked in `packaging/release-tools`) from `mearcode-release.yml`, once CI passes on a push to `main`. `feat` releases a minor version, `fix`, `perf` and `revert` a patch, and a breaking change a major; other types release nothing. The assets are built first, then tagged and published together, with CLI archives, desktop installers, `install.sh` and `SHA256SUMS`. A dispatch with `dry_run` builds everything and publishes nothing.
+
+- **Signing:** none. macOS is signed ad hoc and publishes no update feed, because an ad-hoc signature cannot accept an update. Windows is unsigned.
+- **Homebrew and Scoop:** after publishing, the workflow runs `scripts/mearcode-package-manifests.ts` and commits `Formula/`, `Casks/` and `bucket/` to `main`. That push starts no CI, so a commit touching only those folders does not count as `main` having moved. Branch rules on `main` must let it through.

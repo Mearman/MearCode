@@ -20,7 +20,7 @@ brew install mearcode
 ```
 
 ```powershell
-# Windows x64
+# Windows x64 and ARM64
 scoop bucket add mearcode https://github.com/Mearman/MearCode
 scoop install mearcode/mearcode
 ```
@@ -51,7 +51,7 @@ node apps/server/dist/bin.mjs
 
 ## Desktop app
 
-From the first release, on macOS or Linux (there is no Windows desktop app):
+Download an installer from [GitHub Releases](https://github.com/Mearman/MearCode/releases) (`.dmg`, `.exe`, `.deb` or `.AppImage`), or on macOS and Linux use Homebrew:
 
 ```bash
 brew tap mearman/mearcode https://github.com/Mearman/MearCode
@@ -59,7 +59,7 @@ brew trust mearman/mearcode
 brew install --cask mearcode-app
 ```
 
-The macOS build is not notarised: after the first blocked launch, allow it in System Settings > Privacy & Security. The app updates itself.
+The macOS build is not notarised: after the first blocked launch, allow it in System Settings > Privacy & Security. It cannot update itself, so update it with `brew upgrade` or a new download. The Windows installer is unsigned, so SmartScreen asks before it runs.
 
 ### The `t3` command
 

@@ -1,0 +1,52 @@
+// MearCode's releases (.github/workflows/mearcode-release.yml), run with the tools locked in packaging/release-tools. A release is a tag and a GitHub release with every asset: nothing is committed back.
+const types = [
+  { type: "feat", release: "minor", section: "Features" },
+  { type: "fix", release: "patch", section: "Bug Fixes" },
+  { type: "perf", release: "patch", section: "Performance" },
+  { type: "revert", release: "patch", section: "Reverts" },
+];
+
+const notice =
+  "MearCode is an unofficial fork based on the T3 Code source code, not affiliated with, endorsed by or maintained by T3 Tools, Inc. The macOS builds are signed ad hoc and are not notarised.";
+
+export default {
+  branches: ["main"],
+  plugins: [
+    [
+      "@semantic-release/commit-analyzer",
+      {
+        preset: "conventionalcommits",
+        releaseRules: [
+          { breaking: true, release: "major" },
+          ...types.map(({ type, release }) => ({ type, release })),
+        ],
+      },
+    ],
+    [
+      "@semantic-release/release-notes-generator",
+      {
+        preset: "conventionalcommits",
+        presetConfig: { types: types.map(({ type, section }) => ({ type, section })) },
+      },
+    ],
+    [
+      "@semantic-release/exec",
+      {
+        // The assets are built before this runs, so their version must be the one released.
+        verifyReleaseCmd:
+          'if [ -n "$EXPECTED_VERSION" ] && [ "$EXPECTED_VERSION" != "${nextRelease.version}" ]; then echo "The assets are $EXPECTED_VERSION, not ${nextRelease.version}." >&2; exit 1; fi; if [ -n "$RELEASE_VERSION_FILE" ]; then echo "${nextRelease.version}" > "$RELEASE_VERSION_FILE"; fi',
+        generateNotesCmd: `echo "${notice}"`,
+      },
+    ],
+    [
+      "@semantic-release/github",
+      {
+        assets: ["release-assets/*"],
+        successComment: false,
+        failComment: false,
+        failTitle: false,
+        releasedLabels: false,
+      },
+    ],
+  ],
+};
