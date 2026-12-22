@@ -1,6 +1,6 @@
 # Mesh: discovery, trust and routes
 
-Machines running T3 Code should find one another on any network they share, connect over the best
+Machines running MearCode should find one another on any network they share, connect over the best
 route they have, go through another machine when there is no direct route, and move when networks
 change. None of it may depend on Tailscale, a VPN or any particular network: a Tailscale interface
 is one more set of addresses. And a machine that is heard is never thereby trusted. This page

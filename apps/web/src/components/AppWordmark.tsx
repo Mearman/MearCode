@@ -6,8 +6,11 @@ import { T3Wordmark } from "./T3Wordmark";
 /** The "E" of the MearCode monogram, as a glyph that takes the surrounding text colour. */
 function MearCodeMark(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg {...props} viewBox="337 272 350 480" xmlns="http://www.w3.org/2000/svg">
-      <path d="M337 272H687V372H437V462H647V562H437V652H687V752H337V272Z" fill="currentColor" />
+    <svg {...props} viewBox="292 272 440 480" xmlns="http://www.w3.org/2000/svg">
+      <path
+        d="M292 752V272H402L512 472L622 272H732V752H632V442L547 597H477L392 442V752H292Z"
+        fill="currentColor"
+      />
     </svg>
   );
 }
