@@ -189,11 +189,29 @@ Most code changes do not need an internal documentation change. Agents can read 
 2. **Writing to the live install.** `~/.t3/userdata` is the developer's real MearCode database, in use while you work. Reading or copying from it is fine. Never start a server against it, never open it read-write, never clean it up.
 3. **Baking in origins.** Never set `VITE_HTTP_URL` or `VITE_WS_URL` for dev. Dev is single-origin and Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known`. Setting them bakes localhost into the bundle and silently breaks every remote browser.
 
-## Upstream
+## MearCode and upstream
 
-MearCode follows [pingdotgg/t3code](https://github.com/pingdotgg/t3code). The `upstream` branch is a copy of upstream's `main`, updated every hour by [the sync workflow](./.github/workflows/sync-upstream.yml), with one pull request from it into `main`.
+MearCode is a fork of [pingdotgg/t3code](https://github.com/pingdotgg/t3code) that is deployable and installable in its own right. Its default branch keeps up with upstream and also carries changes that upstream may or may not want.
 
-After merging upstream, run `vp run icons:export:mearcode` and `node scripts/rebrand-mearcode.ts`. Both have tests that fail while upstream's name or art is still present. The branch cannot be committed to, so resolve a conflicting pull request on another branch that merges `upstream`.
+| Repository | Role |
+| --- | --- |
+| [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | Upstream. |
+| [Mearman/MearCode](https://github.com/Mearman/MearCode) | This repository: MearCode itself. |
+| [Mearman/t3code](https://github.com/Mearman/t3code) | Where contributions to upstream are made. Its pull requests to pingdotgg/t3code can point at code and pull requests here as working demonstrations. |
+
+### Keeping changes portable
+
+Build so that changes from either side are easy to adopt on the other.
+
+- Make each pull request standalone: one change that builds and passes without any other change that only this fork has.
+- Where possible, add files and use existing extension points instead of rewriting upstream's lines, and do not reformat or move upstream code. Every such edit is a future merge conflict.
+- To offer a change to upstream, apply it to a branch of Mearman/t3code that starts from upstream's `main`, follow upstream's [CONTRIBUTING.md](./CONTRIBUTING.md), and link the pull request here as the demonstration. Branding changes stay here.
+
+### Following upstream
+
+The `upstream` branch is a copy of upstream's `main`, updated every hour by [the sync workflow](./.github/workflows/sync-upstream.yml), with one pull request from it into `main`.
+
+After merging upstream, run `vp run icons:export:mearcode` and `node scripts/rebrand-mearcode.ts`. Both have tests that fail while upstream's name or art is still present. The `upstream` branch cannot be committed to, so resolve a conflicting pull request on another branch that merges it.
 
 Every GitHub Actions workflow except CI and the sync is disabled in this repository, so nothing is released or deployed until a workflow is enabled.
 
