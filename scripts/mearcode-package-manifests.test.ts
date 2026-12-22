@@ -7,7 +7,7 @@ import {
   SCOOP_PATH,
 } from "./mearcode-package-manifests.ts";
 
-const version = "1.2.3-nightly.20260101.4";
+const version = "1.2.3";
 const assets = [
   `t3-${version}-darwin-arm64.tar.gz`,
   `t3-${version}-linux-arm64.tar.gz`,
@@ -15,8 +15,9 @@ const assets = [
   `t3-${version}-win32-x64.zip`,
   `MearCode-${version}-arm64.dmg`,
   `MearCode-${version}-x64.dmg`,
-  "MearCode-Nightly-arm64.AppImage",
-  "MearCode-Nightly-x86_64.AppImage",
+  "MearCode-arm64.AppImage",
+  "MearCode-x86_64.AppImage",
+  `t3-${version}-win32-arm64.zip`,
 ];
 const digest = (index: number) => index.toString(16).repeat(64);
 const checksums = assets.map((asset, index) => `${digest(index)}  ${asset}\n`).join("");

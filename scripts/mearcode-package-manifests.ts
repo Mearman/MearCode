@@ -110,8 +110,8 @@ cask "mearcode-app" do
   version "${version}"
   sha256 arm:          "${sha(`MearCode-${version}-arm64.dmg`)}",
          intel:        "${sha(`MearCode-${version}-x64.dmg`)}",
-         arm64_linux:  "${sha("MearCode-Nightly-arm64.AppImage")}",
-         x86_64_linux: "${sha("MearCode-Nightly-x86_64.AppImage")}"
+         arm64_linux:  "${sha("MearCode-arm64.AppImage")}",
+         x86_64_linux: "${sha("MearCode-x86_64.AppImage")}"
 
   on_macos do
     arch arm: "arm64", intel: "x64"
@@ -125,9 +125,9 @@ cask "mearcode-app" do
   on_linux do
     arch arm: "arm64", intel: "x86_64"
 
-    url "${base}/v#{version}/MearCode-Nightly-#{arch}.AppImage"
+    url "${base}/v#{version}/MearCode-#{arch}.AppImage"
 
-    app_image "MearCode-Nightly-#{arch}.AppImage", target: "MearCode.AppImage"
+    app_image "MearCode-#{arch}.AppImage", target: "MearCode.AppImage"
   end
 
   name "MearCode"
@@ -138,13 +138,11 @@ cask "mearcode-app" do
     skip "Written from each release"
   end
 
-  auto_updates true
-
   # No zap: MearCode shares its profile directory with T3 Code.
   caveats <<~TEXT
     ${UNOFFICIAL}
-    The macOS build is signed with a self-signed certificate and is not notarised: after the first
-    blocked launch, allow it in System Settings > Privacy & Security.
+    The macOS build is signed ad hoc and is not notarised: after the first blocked launch, allow it
+    in System Settings > Privacy & Security. It cannot update itself; use brew upgrade.
     MearCode cannot run alongside T3 Code.
   TEXT
 end
@@ -162,6 +160,11 @@ end
         url: cliUrl("win32-x64", "zip"),
         hash: sha(cli("win32-x64", "zip")),
         extract_dir: `t3-${version}-win32-x64`,
+      },
+      arm64: {
+        url: cliUrl("win32-arm64", "zip"),
+        hash: sha(cli("win32-arm64", "zip")),
+        extract_dir: `t3-${version}-win32-arm64`,
       },
     },
     bin: "t3.exe",
