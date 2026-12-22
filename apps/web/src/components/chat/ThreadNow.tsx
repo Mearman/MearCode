@@ -15,6 +15,7 @@ import { observeResize } from "~/lib/observeResize";
 import { threadSyncLabel } from "../../threadSync";
 import { cn } from "~/lib/utils";
 import { useMessages } from "gt-react";
+import { useUserActionReveal } from "./userActionReveal";
 
 interface ThreadNowDisclosureState {
   readonly open: boolean;
@@ -39,6 +40,8 @@ export interface ThreadNowItem {
   readonly description?: ReactNode;
   readonly actions?: ReactNode;
   readonly details?: ReactNode;
+  /** Set on a line that another view can ask to bring into view (userActionReveal.ts). */
+  readonly revealKey?: string;
 }
 
 /** Matches ThreadStatusLine, so every line at the end of the timeline reads as one family. */
@@ -70,9 +73,25 @@ function ThreadNowLine({
     measure();
     return observeResize(text, measure);
   });
+  const reveal = useUserActionReveal(
+    (state) => item.revealKey !== undefined && state.key === item.revealKey,
+  );
+  // A callback ref runs both when the line mounts and when a request arrives while it is mounted.
+  const revealRef = (line: HTMLDivElement | null) => {
+    if (!line || !reveal) return;
+    line.scrollIntoView({ block: "nearest" });
+    line.animate(
+      [
+        { backgroundColor: "color-mix(in oklab, var(--info) 25%, transparent)" },
+        { backgroundColor: "transparent" },
+      ],
+      { duration: 1600, easing: "ease-out" },
+    );
+    useUserActionReveal.getState().done();
+  };
   return (
     <ThreadNowDisclosureContext value={{ open, setOpen, panelId }}>
-      <div className="mx-auto w-full max-w-(--chat-content-max-width)">
+      <div ref={revealRef} className="mx-auto w-full max-w-(--chat-content-max-width)">
         <div
           role={announce ? "alert" : undefined}
           className={cn(lineClassName, "items-baseline", open && item.details && "pb-0.5")}

@@ -1,6 +1,7 @@
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { resolveThreadRequest, userActionLabel } from "@t3tools/client-runtime/state/thread-status";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
 import { watchShownPage } from "./threadForkNavigation";
 import { useForkFromRun } from "./useForkFromRun";
@@ -1038,12 +1039,21 @@ function ThreadDetailBody(
     }
     const childInput = childThreadInputs[0];
     if (childInput && contentPresentationKind === "ready") {
+      // A wait on work only the user can finish is not a question: name what it is for.
+      const waitsOnAction = resolveThreadRequest(childInput) === "action";
+      const awaited =
+        waitsOnAction && childThreadInputs.length === 1 ? userActionLabel(childInput) : null;
       return {
         kind: "child-input",
-        label: childThreadInputsTitle(childThreadInputs, messages),
+        label:
+          awaited === null
+            ? childThreadInputsTitle(childThreadInputs, messages)
+            : `${childInput.title}: ${awaited}`,
         accessibilityLabel: childInput.hasPendingApprovals
           ? gt`Open approval from ${{ title: childInput.title }}`
-          : gt`Open question from ${{ title: childInput.title }}`,
+          : waitsOnAction
+            ? gt`Open thread`
+            : gt`Open question from ${{ title: childInput.title }}`,
         onPress: () => {
           Keyboard.dismiss();
           openLinkedThread({ environmentId: childInput.environmentId, threadId: childInput.id });

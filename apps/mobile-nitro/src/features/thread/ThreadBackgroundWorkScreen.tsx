@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { resolveThreadRequest, userActionLabel } from "@t3tools/client-runtime/state/thread-status";
 import type {
   EnvironmentThreadShell,
   ThreadStructureTurnItem,
@@ -232,7 +233,9 @@ function AgentRow(props: {
     request && target
       ? request.hasPendingApprovals
         ? m(msg("Open approval"))
-        : m(msg("Open question"))
+        : resolveThreadRequest(request) === "action"
+          ? (userActionLabel(request) ?? m(msg("Open thread")))
+          : m(msg("Open question"))
       : info?.statusLabel;
   const body = (
     <View

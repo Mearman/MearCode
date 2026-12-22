@@ -3,6 +3,7 @@ import { StackActions, useNavigation, type StaticScreenProps } from "@react-navi
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { subagentCardDetail } from "@t3tools/client-runtime/state/subagent-display";
 import { presentPendingBackgroundWork } from "@t3tools/client-runtime/state/thread-execution";
+import { resolveThreadRequest, userActionLabel } from "@t3tools/client-runtime/state/thread-status";
 import {
   subagentThreadTarget,
   type SubagentThreadTarget,
@@ -165,7 +166,9 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                   request && child
                     ? request.hasPendingApprovals
                       ? gt`Open approval`
-                      : gt`Open question`
+                      : resolveThreadRequest(request) === "action"
+                        ? (userActionLabel(request) ?? gt`Open thread`)
+                        : gt`Open question`
                     : info?.statusLabel;
                 return (
                   <Pressable
