@@ -8,19 +8,24 @@ You need at least one installed, authenticated coding agent (provider) before st
 
 ## Command line
 
-Install the `t3` command to `~/.local/bin`:
+MearCode has no releases yet, so [build it from source](../operations/00_development.md#first-checkout). Upstream's installers and packages install T3 Code, not MearCode.
+
+This repository is MearCode's own Homebrew tap and Scoop bucket. They hold no packages until the first release, after which these install it. Both clone this whole repository, which is large.
 
 ```bash
-# macOS / Linux
-curl -fsSL https://t3.codes/install.sh | sh
+# macOS (Apple silicon) and Linux
+brew tap mearman/mearcode https://github.com/Mearman/MearCode
+brew trust mearman/mearcode
+brew install mearcode
 ```
 
 ```powershell
-# Windows (PowerShell)
-irm https://t3.codes/install.ps1 | iex
+# Windows x64
+scoop bucket add mearcode https://github.com/Mearman/MearCode
+scoop install mearcode/mearcode
 ```
 
-Set `T3CODE_CHANNEL=nightly` for nightly builds or `T3CODE_VERSION=<ver>` to pin a version. To try once without installing, run `npx t3@latest` (requires Node.js; always runs the latest stable release).
+Update with `brew upgrade` or `scoop update`, not `t3 update`.
 
 | Task                          | Command                                                                 |
 | ----------------------------- | ----------------------------------------------------------------------- |
@@ -36,32 +41,25 @@ If `t3` reports a server is already running, connect with `t3 pair` or pass a se
 
 ### Intel Macs
 
-There is no standalone `t3` binary for Intel Macs—use the desktop app, or build a server from source with `vp` ([development runbook](https://github.com/pingdotgg/t3code/blob/main/docs/operations/00_development.md#first-checkout)):
+There is no standalone `t3` binary for Intel Macs. Use the desktop app, or build a server from source with `vp` ([development runbook](../operations/00_development.md#first-checkout)):
 
 ```bash
-git clone https://github.com/pingdotgg/t3code
-cd t3code && vp i && vp run build:desktop
+git clone https://github.com/Mearman/MearCode
+cd MearCode && vp i && vp run build:desktop
 node apps/server/dist/bin.mjs
 ```
 
 ## Desktop app
 
-Choose your installer on the [download page](https://t3.codes/download) or install via a package manager:
+From the first release, on macOS or Linux (there is no Windows desktop app):
 
-| Platform                | Command                                                          |
-| ----------------------- | ---------------------------------------------------------------- |
-| macOS                   | `brew install --cask t3-code`                                    |
-| Windows                 | `winget install T3Tools.T3Code` or `scoop install extras/t3code` |
-| Debian / Ubuntu         | `sudo apt install ./MearCode-*.deb`                              |
-| Arch Linux              | `yay -S t3code-bin` (or `yay -S t3code-nightly-bin`)             |
-| Nix (flakes, Nix 2.30+) | `nix profile add github:NixOS/nixpkgs/nixos-unstable#t3code`     |
+```bash
+brew tap mearman/mearcode https://github.com/Mearman/MearCode
+brew trust mearman/mearcode
+brew install --cask mearcode-app
+```
 
-If you haven't added the Extras bucket, run `scoop bucket add extras` before installing with Scoop.
-
-- **Ubuntu and Debian**: Install the `.deb` package. MearCode asks for your password when it installs an update.
-- **Linux AppImage**: Make the file executable and run it directly (`chmod +x ./MearCode-*.AppImage && ./MearCode-*.AppImage`). Extracted copies cannot update themselves. If you already extracted the app, point your shortcut to the original AppImage. On Ubuntu or Debian, you can also install the `.deb` and use its launcher.
-- **Arch Linux**: Update AUR packages with your AUR helper (`yay -Syu`).
-- **NixOS / Home Manager**: Add `pkgs.t3code` to `environment.systemPackages` or `home.packages` (`t3code-desktop` launches the app; `t3` is included). Update via Nix rather than the in-app updater.
+The macOS build is not notarised: after the first blocked launch, allow it in System Settings > Privacy & Security. The app updates itself.
 
 ### The `t3` command
 
