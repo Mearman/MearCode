@@ -49,7 +49,7 @@ export function CompactBrandTitle(
       accessibilityLabel={
         props.accessibilityLabel ??
         (FORK_PRODUCT_NAME === undefined
-          ? gt`MearCode, Threads`
+          ? gt`T3 Code, Threads`
           : gt`${{ product: FORK_PRODUCT_NAME }}, Threads`)
       }
       accessible

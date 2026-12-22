@@ -24,7 +24,7 @@ import { waitForThreadShell } from "./threadForkNavigation";
 
 /**
  * Offered on this thread's own run refused because another process holds its session. The fork
- * starts from the refused run, which is never forked natively, so it carries what MearCode
+ * starts from the refused run, which is never forked natively, so it carries what T3 Code
  * recorded and nothing only the other process wrote.
  */
 export function HeldSessionForkButton(props: {

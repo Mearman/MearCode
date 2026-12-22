@@ -1,28 +1,23 @@
 #!/usr/bin/env node
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- Standalone repository script.
 /**
- * Names MearCode, not upstream's product, wherever a user or reader sees it in text that no build
- * step renames: the mobile apps and the documentation. Web, server and desktop bundles are renamed
- * by scripts/lib/product-name-transform.ts, and images by scripts/export-mearcode-icons.ts.
+ * Names MearCode, not upstream's product, in the documentation, which no build step renames.
+ * Builds rename web, server and desktop text (scripts/lib/product-name-transform.ts) and mobile
+ * text (apps/mobile/babel-plugin-product-name.cjs); images come from scripts/export-mearcode-icons.ts.
  *
  * Run it after merging upstream. With `--check` it writes nothing and fails on whatever it would change.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
 
 import { renameProduct } from "@t3tools/shared/productName";
 
-import { loadGtHashSource } from "./lib/gt-hash.ts";
-import { KEEP_UPSTREAM_NAME_MARKER, renameCatalog } from "./lib/product-name-transform.ts";
+import { KEEP_UPSTREAM_NAME_MARKER } from "./lib/product-name-transform.ts";
 
 const PRODUCT = "MearCode";
 const REPO_ROOT = NodePath.resolve(import.meta.dirname, "..");
 
-const MOBILE_SOURCE = /^apps\/mobile(-nitro)?\/.*\.(?:ts|tsx|js|json|swift|kt|xml|plist|strings)$/;
-const MOBILE_CATALOGS = "apps/mobile/src/i18n/translations";
-const VENDORED = /\/(?:Vendor|generated|node_modules)\//;
 const DOCUMENT = /\.mdx?$/;
 // Upstream's own policy and history, and vendored projects, keep their wording. So does the triage
 // playbook: it must stay byte-identical to the prompt in source, which a fork build renames itself.
@@ -54,7 +49,8 @@ const trackedFiles = () =>
       NodeFS.lstatSync(NodePath.join(REPO_ROOT, file), { throwIfNoEntry: false })?.isFile(),
     );
 
-const isCatalog = (file: string) => file.startsWith(`${MOBILE_CATALOGS}/`);
+const keepLine = (line: string) =>
+  line.includes(KEEP_UPSTREAM_NAME_MARKER) || ATTRIBUTION.test(line);
 
 /** The repository-relative paths that still name upstream's product or ship what was removed. */
 export function findUpstreamBranding(): ReadonlyArray<string> {
@@ -68,42 +64,22 @@ export function findUpstreamBranding(): ReadonlyArray<string> {
     ) {
       findings.push(file);
     }
-    const document = DOCUMENT.test(file) && !UNTOUCHED.test(file);
-    if (!document && !(MOBILE_SOURCE.test(file) && !VENDORED.test(file))) continue;
+    if (!DOCUMENT.test(file) || UNTOUCHED.test(file)) continue;
     const text = NodeFS.readFileSync(NodePath.join(REPO_ROOT, file), "utf8");
-    const keep = (line: string) =>
-      line.includes(KEEP_UPSTREAM_NAME_MARKER) || (document && ATTRIBUTION.test(line));
-    if (rebrandText(text, keep) !== text) findings.push(file);
+    if (rebrandText(text, keepLine) !== text) findings.push(file);
   }
   return findings;
 }
 
-async function rebrand() {
-  const hashSource = await loadGtHashSource(
-    NodeURL.pathToFileURL(NodePath.join(REPO_ROOT, "apps/web/package.json")).href,
-  );
-  const read = (file: string) => NodeFS.readFileSync(NodePath.join(REPO_ROOT, file), "utf8");
+function rebrand() {
   const findings = findUpstreamBranding();
-  const english = JSON.parse(read(`${MOBILE_CATALOGS}/en.json`));
   for (const file of findings) {
     const path = NodePath.join(REPO_ROOT, file);
-    if (REMOVED.some((prefix) => file.startsWith(prefix))) {
-      NodeFS.rmSync(path);
-    } else if (isCatalog(file)) {
-      // A catalogue keys each entry by a hash of its English text, so renamed entries move.
-      const renamed = renameCatalog({
-        english,
-        translated: JSON.parse(read(file)),
-        name: PRODUCT,
-        hashSource,
-      });
-      NodeFS.writeFileSync(path, `${JSON.stringify(renamed, null, 2)}\n`);
-    } else {
-      const document = DOCUMENT.test(file);
-      const keep = (line: string) =>
-        line.includes(KEEP_UPSTREAM_NAME_MARKER) || (document && ATTRIBUTION.test(line));
-      NodeFS.writeFileSync(path, rebrandText(read(file), keep));
-    }
+    if (REMOVED.some((prefix) => file.startsWith(prefix))) NodeFS.rmSync(path);
+    else if (DOCUMENT.test(file)) {
+      NodeFS.writeFileSync(path, rebrandText(NodeFS.readFileSync(path, "utf8"), keepLine));
+    } else
+      console.error(`${file} draws upstream's wordmark; replace it with assets/mearcode/logo.svg.`);
   }
   console.log(`Rebranded ${findings.length} files.`);
 }
@@ -118,6 +94,6 @@ if (import.meta.main) {
       process.exit(1);
     }
   } else {
-    await rebrand();
+    rebrand();
   }
 }
