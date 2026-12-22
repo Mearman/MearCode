@@ -4,14 +4,39 @@ import {
   messageFromError,
   translatableMessage,
 } from "@t3tools/client-runtime/errors";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { CLI_RELEASE_REPOSITORY } from "@t3tools/shared/cliRelease";
+import Constants from "expo-constants";
 import { type M, msg } from "gt-react-native";
 
 import { findEnvironmentUpdate } from "./environment-maintenance";
+
+// app.config.ts records the build's release repository; Metro substitutes no bundle defines.
+const configuredReleaseRepository: unknown = Constants.expoConfig?.extra?.releaseRepository;
+const buildReleaseRepository =
+  typeof configuredReleaseRepository === "string"
+    ? configuredReleaseRepository
+    : CLI_RELEASE_REPOSITORY;
+
+/** A server's version, and the repository it updates from when it reports one. */
+export interface EnvironmentReleaseSource {
+  readonly serverVersion: string;
+  readonly releaseRepository: string | undefined;
+}
+
+/** What a server's release check reads from its descriptor. */
+export function environmentReleaseSource(
+  descriptor: Pick<ExecutionEnvironmentDescriptor, "serverVersion" | "capabilities">,
+): EnvironmentReleaseSource {
+  return {
+    serverVersion: descriptor.serverVersion,
+    releaseRepository: descriptor.capabilities.serverReleaseRepository,
+  };
+}
 
 export interface EnvironmentReleaseCheck {
   readonly fromVersion: string;
@@ -38,15 +63,18 @@ const asError = (cause: unknown) =>
 /**
  * Looks up the newest T3 Code release for one environment. The atom is not
  * kept alive, so leaving the screen interrupts the lookup and aborts its fetch.
- * The argument reads the server version, which an outdated server only
- * reports through a separate description request.
+ * The argument reads the server's version and release repository, which an
+ * outdated server only reports through a separate description request.
  */
 export const environmentReleaseCheckAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.fn((readServerVersion: () => Promise<string>) =>
+  Atom.fn((readServer: () => Promise<EnvironmentReleaseSource>) =>
     Effect.gen(function* () {
-      const fromVersion = yield* Effect.tryPromise({ try: readServerVersion, catch: asError });
+      const server = yield* Effect.tryPromise({ try: readServer, catch: asError });
+      const fromVersion = server.serverVersion;
+      // Servers from before serverReleaseRepository update from this app's own repository.
+      const repository = server.releaseRepository ?? buildReleaseRepository;
       const targetVersion = yield* Effect.tryPromise({
-        try: (signal) => findEnvironmentUpdate(fromVersion, signal),
+        try: (signal) => findEnvironmentUpdate(fromVersion, repository, signal),
         catch: asError,
       }).pipe(
         Effect.timeoutOrElse({

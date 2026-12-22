@@ -1,10 +1,11 @@
+import { CLI_RELEASE_REPOSITORY } from "@t3tools/shared/cliRelease";
 import { type EnvironmentId, SourceControlProviderKind } from "@t3tools/contracts";
 
 // The GitHub star prompt's rules, shared by every client: when to ask, what counts as a
 // dismissal, and which servers still need one written.
 
-const GITHUB_STAR_PROMPT_REPOSITORY = "pingdotgg/t3code";
-export const GITHUB_STAR_PROMPT_URL = `https://github.com/${GITHUB_STAR_PROMPT_REPOSITORY}`;
+// A fork build stars its own repository, as its other links do.
+const GITHUB_STAR_PROMPT_REPOSITORY = CLI_RELEASE_REPOSITORY;
 // Separate keys so a count written by another tab can never undo a dismissal.
 export const GITHUB_STAR_PROMPT_SENT_KEY = "t3code:github-star-prompt:sent";
 export const GITHUB_STAR_PROMPT_DISMISSED_KEY = "t3code:github-star-prompt:dismissed";

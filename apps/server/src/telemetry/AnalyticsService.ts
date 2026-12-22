@@ -38,6 +38,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { IS_FORK_PRODUCT } from "@t3tools/shared/productName";
 import { projectEvent } from "./eventProjection.ts";
 import { getServerOwners, getTelemetryIdentity, type TelemetryOwner } from "./Identify.ts";
 
@@ -231,8 +232,15 @@ export const make = Effect.gen(function* () {
         Effect.orElseSucceed((): TelemetryTier => "off"),
       ),
   });
+  // The default collector is upstream's, so a fork sends nothing unless a collector is named.
+  const noCollector = IS_FORK_PRODUCT && hostEnvironment.T3CODE_TELEMETRY_HOST === undefined;
   const resolveStatus = (configuredTier: TelemetryTier | undefined): ServerTelemetryStatus => {
-    const status = resolveTelemetryStatus({ env: hostEnvironment, configuredTier, deniedByPolicy });
+    const resolved = resolveTelemetryStatus({
+      env: hostEnvironment,
+      configuredTier,
+      deniedByPolicy,
+    });
+    const status = noCollector ? { ...resolved, effectiveTier: "off" as const } : resolved;
     // A cached PATH does not establish consent from the current login shell.
     return hostEnvironment.T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING === "1" &&
       status.effectiveTier !== "off"

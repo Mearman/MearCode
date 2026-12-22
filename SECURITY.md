@@ -1,7 +1,7 @@
 # Security
 
-Report vulnerabilities to [security@t3.codes](mailto:security@t3.codes). The
-[security policy](.github/SECURITY.md) covers disclosure and safe harbor.
+Report a vulnerability privately through [GitHub's vulnerability reporting](https://github.com/Mearman/MearCode/security/advisories/new). The
+[security policy](.github/SECURITY.md) says what to send upstream as well.
 
 The rest of this file is for agents and maintainers auditing T3 Code or triaging
 reports. It defines who is trusted with what, which boundaries a real finding
@@ -61,6 +61,13 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
    the relay, socket URLs (outside short-lived tickets), the access read model,
    or error messages. A token sent to an address that has not answered as the
    expected environment, or a token paired over HTTPS sent over plain HTTP.
+   Moving a tunnel link onto the mesh sends its token only inside the channel
+   to the identity the link stored, the fingerprint the user gave, or else
+   whatever answers at its loopback port proved, and no pairing code at all;
+   anything else is this finding. Without a fingerprint that proof pins a key
+   no person approved, on first use: a local process holding the port while
+   the tunnel is down could be pinned, as it could already take the token in
+   clear. Only links with a loopback address are moved.
 7. **Impersonation and egress.** Another process or the relay impersonating an
    environment; endpoint discovery, previews, or webhooks used to reach
    arbitrary hosts (SSRF).
@@ -91,6 +98,16 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
   loopback. DPoP protects their credentials there, not the traffic. `t3 serve`
   warns when advertising a non-loopback HTTP address. The iOS app allows
   arbitrary loads so it can reach these addresses.
+- The background service listens on private networks only. With network access on (`T3CODE_LAN`),
+  it binds `::` (which also takes IPv4 peers) only when a real, non-tunnel interface holds a stable
+  IPv6 unique-local address (`fc00::/7`) at start, else `0.0.0.0`. A `::` listener completes the TCP
+  handshake with any routable IPv6 peer and then closes the connection unless both its ends are
+  loopback, private IPv4, tailnet or unique-local, so no request is read from a global, link-local or
+  other peer, but the port is visible to them. The gate filters out the internet; it is not a trust
+  boundary against hosts on the same link, since any of them can advertise a unique-local prefix in a
+  router advertisement and so on an IPv6-only network with only global addresses reach the
+  authentication layer, which they could not before. Tailscale's IPv6 range is tagged tailnet only on
+  a tunnel interface, for the same reason.
 - `access-control-allow-origin: *` on the environment API. Auth is a bearer
   header, so the wildcard grants nothing a caller without a token lacks.
 - Rendered Markdown loads remote images and media from the host its author

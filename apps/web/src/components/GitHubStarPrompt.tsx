@@ -4,7 +4,6 @@ import {
   GITHUB_STAR_PROMPT_DISMISSED_KEY,
   GITHUB_STAR_PROMPT_IDLE_MS,
   GITHUB_STAR_PROMPT_SENT_KEY,
-  GITHUB_STAR_PROMPT_URL,
   githubStarPromptRepository,
   isStarPromptDismissed,
   isWaitingForServerSettings,
@@ -39,9 +38,13 @@ import { serverEnvironment } from "../state/server";
 import { environmentSession, sessionHasScope } from "../state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
 import { toastManager } from "./ui/toast";
+import { CLI_RELEASE_REPOSITORY } from "@t3tools/shared/cliRelease";
 
 const SENT_KEY = GITHUB_STAR_PROMPT_SENT_KEY;
 const DISMISSED_KEY = GITHUB_STAR_PROMPT_DISMISSED_KEY;
+// A fork build stars and links its own repository, not the one the shared prompt rules name.
+const STAR_REPOSITORY = CLI_RELEASE_REPOSITORY;
+const STAR_URL = `https://github.com/${STAR_REPOSITORY}`;
 // User-driven actions (send, navigate, type, scroll) start with one of these; touch fires pointerdown.
 const ACTIVITY_EVENTS = ["pointerdown", "keydown", "wheel", "focus"] as const;
 
@@ -154,7 +157,7 @@ function showStarPrompt(environmentId: EnvironmentId, m: M) {
   const openInBrowser = () => {
     close();
     void readLocalApi()
-      ?.shell.openExternal(GITHUB_STAR_PROMPT_URL)
+      ?.shell.openExternal(STAR_URL)
       .catch(() => undefined);
   };
   const starInPlace = async () => {
@@ -246,7 +249,7 @@ function waitForIdle() {
 // The server's GitHub account stands in for the user's; it may not be theirs on a shared server.
 const starInput = (environmentId: EnvironmentId) => ({
   environmentId,
-  input: githubStarPromptRepository,
+  input: { ...githubStarPromptRepository, repository: STAR_REPOSITORY },
 });
 
 async function alreadyStarred(environmentId: EnvironmentId) {

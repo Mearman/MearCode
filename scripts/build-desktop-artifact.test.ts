@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Tests use Node's glob matcher and module resolution to inspect electron-builder.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
@@ -11,6 +12,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -22,13 +25,20 @@ import {
   BuildCommandFailedError,
   readWorkspaceConfig,
   createBuildConfig,
+  renderLinuxMetainfo,
+  resolveDesktopBuildIconAssets,
+  resolveDesktopWebAssetBrand,
+  resolveDesktopListing,
+  createStageWorkspaceConfig,
   DESKTOP_FILE_EXCLUSIONS,
   packWindowsServerAsar,
   pruneOnnxBindings,
   renderMacPasskeyEntitlements,
+  renderMacSelfSignedEntitlements,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
+  resolveBuildOptions,
   resolveMergedStageDependencies,
   StagePackageMutationOutsideStageError,
   stageWslRuntimeArchive,
@@ -316,6 +326,63 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }),
   );
 
+  it.effect.each([
+    {
+      env: {},
+      productName: "T3 Code (Nightly)",
+      appId: "com.t3tools.t3code",
+      artifactName: "T3-Code-${version}-${arch}.${ext}",
+      appImageName: "T3-Code-Nightly-${arch}.${ext}",
+      maintainer: "T3 Tools <hello@t3.codes>",
+    },
+    {
+      env: {
+        T3CODE_DESKTOP_PRODUCT_NAME: "MearCode",
+        T3CODE_DESKTOP_APP_ID: "uk.mearman.mearcode",
+        T3CODE_DESKTOP_MAINTAINER: "Jo Maintainer <jo@example.com>",
+      },
+      productName: "MearCode",
+      appId: "uk.mearman.mearcode",
+      artifactName: "MearCode-${version}-${arch}.${ext}",
+      appImageName: "MearCode-Nightly-${arch}.${ext}",
+      maintainer: "Jo Maintainer <jo@example.com>",
+    },
+  ])("names the app $productName ($appId)", (expected) =>
+    Effect.gen(function* () {
+      const version = "0.1.13-nightly.20261127.14171";
+      const mac = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        version,
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      assert.equal(mac.productName, expected.productName);
+      assert.equal(mac.appId, expected.appId);
+      assert.equal(mac.artifactName, expected.artifactName);
+      assert.nestedPropertyVal(mac, "dmg.title", `${expected.productName} ${version} Installer`);
+      const linux = yield* createBuildConfig(
+        "linux",
+        "AppImage",
+        version,
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      assert.nestedPropertyVal(linux, "appImage.artifactName", expected.appImageName);
+      assert.nestedPropertyVal(linux, "linux.maintainer", expected.maintainer);
+    }).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "owner/fork", ...expected.env } }),
+        ),
+      ),
+    ),
+  );
+
   it.effect("omits update feeds for pull request preview builds", () =>
     Effect.gen(function* () {
       const preview = yield* createBuildConfig(
@@ -432,6 +499,19 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           `allowBuilds names a missing tarball: ${key}`,
         );
       }
+    }),
+  );
+
+  it.effect("carries the repo release-age exemptions into the staged install", () =>
+    Effect.gen(function* () {
+      const { minimumReleaseAgeExclude = [] } = yield* readWorkspaceConfig();
+      assert.isNotEmpty(minimumReleaseAgeExclude);
+      const staged = createStageWorkspaceConfig({
+        platform: "mac",
+        arch: "arm64",
+        minimumReleaseAgeExclude,
+      });
+      assert.deepStrictEqual(staged.minimumReleaseAgeExclude, minimumReleaseAgeExclude);
     }),
   );
 
@@ -1039,6 +1119,14 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     );
   });
 
+  it("gives a self-signed build the runtime entitlements without Apple-provisioned ones", () => {
+    const entitlements = renderMacSelfSignedEntitlements();
+    assert.match(entitlements, /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/u);
+    assert.match(entitlements, /<key>com\.apple\.security\.device\.audio-input<\/key>/u);
+    assert.notMatch(entitlements, /com\.apple\.developer\./u);
+    assert.notMatch(entitlements, /application-identifier|keychain-access-groups/u);
+  });
+
   it.effect("signs Windows builds with signtool on Windows and the jsign hook elsewhere", () =>
     Effect.gen(function* () {
       const signedWinConfig = (hostPlatform: string) =>
@@ -1204,4 +1292,131 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }),
     ),
   );
+
+  it.effect("reads a self-signed macOS signing identity from the environment", () =>
+    Effect.gen(function* () {
+      const resolved = yield* resolveBuildOptions({
+        platform: Option.some("mac"),
+        target: Option.none(),
+        arch: Option.some("arm64"),
+        buildVersion: Option.none(),
+        outputDir: Option.some("release-test"),
+        skipBuild: Option.none(),
+        keepStage: Option.none(),
+        signed: Option.some(true),
+        verbose: Option.none(),
+        mockUpdates: Option.none(),
+        mockUpdateServerPort: Option.none(),
+        wslRuntime: Option.none(),
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({ env: { T3CODE_MACOS_SELF_SIGNED: "true" } }),
+          ),
+        ),
+      );
+
+      assert.equal(resolved.signed, true);
+      assert.equal(resolved.macSelfSigned, true);
+    }),
+  );
 });
+
+it("lists a fork build as unofficial under its own name and repository", () => {
+  const listing = resolveDesktopListing({
+    productName: "MearCode",
+    repository: "Owner/fork",
+    maintainer: "Jo Maintainer <jo@example.com>",
+  });
+  assert.equal(listing.appName, "MearCode");
+  assert.equal(listing.homepage, "https://github.com/Owner/fork");
+  assert.equal(listing.developerId, "io.github.owner");
+  assert.equal(listing.maintainer, "Jo Maintainer <jo@example.com>");
+  assert.equal(listing.author, "MearCode");
+  assert.include(listing.description, "unofficial fork");
+  assert.equal(
+    resolveDesktopListing({ productName: undefined, repository: "", maintainer: undefined })
+      .maintainer,
+    "T3 Tools <hello@t3.codes>",
+  );
+});
+
+it("renders the Linux metainfo under the fork's name and links", () => {
+  const template = NodeFS.readFileSync(
+    NodePath.join(
+      import.meta.dirname,
+      "../apps/desktop/resources/linux/com.t3tools.t3code.metainfo.xml",
+    ),
+    "utf8",
+  );
+  const rendered = renderLinuxMetainfo(
+    template,
+    resolveDesktopListing({
+      productName: "MearCode",
+      repository: "owner/fork",
+      maintainer: "Jo Maintainer <jo@example.com>",
+    }),
+  );
+  assert.include(rendered, "<name>MearCode</name>");
+  assert.include(rendered, '<url type="vcs-browser">https://github.com/owner/fork</url>');
+  assert.notInclude(rendered, "<name>T3 Tools");
+  assert.include(rendered, '<developer id="io.github.owner">');
+  assert.notInclude(rendered, 'id="com.t3tools"');
+  assert.notInclude(rendered, "t3.codes");
+  assert.notInclude(rendered, "pingdotgg");
+  assert.include(rendered, "<id>com.t3tools.t3code</id>");
+});
+
+it("ships the MearCode icons exactly when the build has its own product name", () => {
+  const version = "0.1.13-nightly.20261127.14171";
+  assert.equal(resolveDesktopWebAssetBrand(version, "MearCode"), "fork");
+  assert.equal(resolveDesktopWebAssetBrand(version), "nightly");
+  assert.include(resolveDesktopBuildIconAssets(version, "MearCode").macIconPng, "assets/mearcode/");
+  assert.include(resolveDesktopBuildIconAssets(version).macIconPng, "assets/nightly/");
+});
+
+const forkEnv =
+  (env: Record<string, string>) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provide(
+        Layer.mergeAll(ConfigProvider.layer(ConfigProvider.fromEnv({ env })), NodeServices.layer),
+      ),
+    );
+const NAMED = { T3CODE_DESKTOP_PRODUCT_NAME: "MearCode" };
+const VERSION = "0.1.13-nightly.20261127.14171";
+
+it.effect("refuses a Linux build with its own product name and no maintainer", () =>
+  Effect.gen(function* () {
+    const failure = yield* Effect.flip(
+      createBuildConfig("linux", "AppImage", VERSION, false, false, undefined, undefined),
+    );
+    assert.equal(failure._tag, "DesktopMaintainerMissingError");
+  }).pipe(forkEnv({ ...NAMED, GITHUB_REPOSITORY: "owner/fork" })),
+);
+
+it.effect("refuses a build with its own product name and no repository", () =>
+  Effect.gen(function* () {
+    const failure = yield* Effect.flip(
+      createBuildConfig("mac", "dmg", VERSION, false, false, undefined, undefined),
+    );
+    assert.equal(failure._tag, "DesktopRepositoryMissingError");
+  }).pipe(forkEnv({ ...NAMED, T3CODE_DESKTOP_MAINTAINER: "Jo <jo@example.com>" })),
+);
+
+it.effect(
+  "refuses a build with its own product name that releases from upstream's repository",
+  () =>
+    Effect.gen(function* () {
+      const failure = yield* Effect.flip(
+        createBuildConfig("mac", "dmg", VERSION, false, false, undefined, undefined),
+      );
+      assert.equal(failure._tag, "DesktopRepositoryIsUpstreamError");
+    }).pipe(
+      forkEnv({
+        ...NAMED,
+        GITHUB_REPOSITORY: "pingdotgg/t3code",
+        T3CODE_DESKTOP_MAINTAINER: "Jo <jo@example.com>",
+      }),
+    ),
+);

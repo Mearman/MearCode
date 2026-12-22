@@ -26,7 +26,6 @@ import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { releaseRepositoryDefine } from "../../scripts/lib/release-repository";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
-import type { MeshResponderOptions, MeshResponderProbe } from "./test/meshChannelResponder.ts";
 import { desktopFrontendPlugin } from "./vite/desktopFrontend";
 import { tailwindPlugins } from "./vite/tailwind";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
@@ -208,17 +207,6 @@ const browserTestProject = {
         pointerUp: async ({ page }) => {
           await page.mouse.up();
         },
-        // Imported on use, so loading this config never loads the mesh responder.
-        startMeshResponder: async (_context, options?: MeshResponderOptions) =>
-          (await import("./test/meshChannelResponder.ts")).startMeshResponder(options),
-        stopMeshResponder: async (_context, id: string) =>
-          (await import("./test/meshChannelResponder.ts")).stopMeshResponder(id),
-        meshResponderCloseCodes: async (_context, id: string) =>
-          (await import("./test/meshChannelResponder.ts")).meshResponderCloseCodes(id),
-        meshResponderOfferedProtocols: async (_context, id: string) =>
-          (await import("./test/meshChannelResponder.ts")).meshResponderOfferedProtocols(id),
-        probeMeshResponder: async (_context, id: string, probe: MeshResponderProbe) =>
-          (await import("./test/meshChannelResponder.ts")).probeMeshResponder(id, probe),
       },
     },
   },
@@ -557,10 +545,7 @@ export default defineConfig(({ command, mode }) => {
                   // Keep the client's Host: OAuth metadata, cookie Origin checks and DPoP proofs
                   // all compare against the URL the client used.
                   changeOrigin: false,
-                  // `/.well-known` carries the mesh channel's WebSocket for browsers.
-                  ...(prefix === "/ws" || prefix === "/api" || prefix === "/.well-known"
-                    ? { ws: true }
-                    : {}),
+                  ...(prefix === "/ws" || prefix === "/api" ? { ws: true } : {}),
                 },
               ]),
             ),
