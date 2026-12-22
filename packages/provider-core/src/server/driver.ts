@@ -13,7 +13,6 @@ import type {
   ServerProviderWorkspaceSnapshot,
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
-import type * as Option from "effect/Option";
 import type * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
@@ -81,7 +80,6 @@ export interface ProviderInstance {
   /** Its text generation can investigate a checkout read-only, which review guides need. */
   readonly investigatesCheckout?: boolean;
   readonly auth?: ProviderAuthController;
-  readonly nativeThreadStore?: ProviderNativeThreadStore;
   /** When the login's allowance is narrower than the session credential binding. */
   readonly usageLimitKey?: string;
   readonly acpSessionManagement?: {
@@ -107,26 +105,6 @@ export interface ProviderInstance {
       readonly providerId: string;
     }) => Effect.Effect<void, AcpRegistryOperationError>;
   };
-}
-
-/** Where an instance keeps its native threads, for moving one between instances. */
-export interface ProviderNativeThreadStore {
-  /** The directory the native threads live under. */
-  readonly root: string;
-  /** Whether this instance can resume `nativeId` from its own store. */
-  readonly hasNativeThread: (nativeId: string) => Effect.Effect<boolean>;
-  /** Fails when a process outside T3 Code holds `nativeId`, so it must not be written. */
-  readonly checkNativeThreadFree: (input: {
-    readonly providerThreadId: ProviderAdapter.ProviderAdapterThreadInUseError["providerThreadId"];
-    readonly nativeId: string;
-  }) => Effect.Effect<void, ProviderAdapter.ProviderAdapterThreadInUseError>;
-  /** Fails while any process, T3 Code's own included, still holds `nativeId`. */
-  readonly checkNativeThreadReleased: ProviderNativeThreadStore["checkNativeThreadFree"];
-  /** Runs `effect` while T3 Code may start no process on `nativeId`; none if one is starting. */
-  readonly whileNativeThreadFenced: <A, E, R>(
-    nativeId: string,
-    effect: Effect.Effect<A, E, R>,
-  ) => Effect.Effect<Option.Option<A>, E, R>;
 }
 
 export interface ProviderContinuationIdentity {

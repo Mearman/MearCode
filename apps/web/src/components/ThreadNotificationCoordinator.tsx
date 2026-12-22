@@ -41,7 +41,6 @@ import {
 } from "@t3tools/client-runtime/state/thread-status";
 import {
   createThreadNotificationGate,
-  needsNotificationAttention,
   isSnoozedForNotification,
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
@@ -337,8 +336,13 @@ export function startThreadNotifications(
       const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
       let status = resolveThreadListStatus(thread);
       if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
-      const external = rawThread.latestRunNativeOrigin === true;
-      const needsAttention = needsNotificationAttention(status, external);
+      const needsAttention =
+        status === "input" ||
+        status === "action" ||
+        status === "request" ||
+        status === "approval" ||
+        status === "failed" ||
+        status === "limited";
       const requestId = needsAttention ? resolveBackgroundThreadRequest(thread).requestId : null;
       // Queued messages become the latest run while a request stays pending, so a request
       // with an id is keyed by that id alone and announces once.
@@ -361,7 +365,6 @@ export function startThreadNotifications(
         settled,
         completedAt: settled ? completedAt : null,
         backgroundWake: rawThread.latestRunBackgroundWake === true,
-        external,
       };
       next.set(thread.id, state);
       changed.push([prior, state]);

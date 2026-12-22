@@ -22,7 +22,6 @@ import { mergeOlderHistoryIntoProjection } from "../state/threadHistoryMerge.ts"
 import { summarizeToolGroup } from "./presentation.ts";
 import { getQuestionAnswerHistory } from "./userInput.ts";
 import * as DateTime from "effect/DateTime";
-import { mSource, type M } from "gt-i18n";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -59,48 +58,6 @@ it.each(["info", "warning", "error", undefined] as const)(
     )[0];
     expect(activity?.icon).toBe(level === "info" ? "zap" : "warning");
     expect(activity?.summary).toBe(item.message);
-  },
-);
-
-it.each([
-  ["running", "Loading this session's history"],
-  ["completed", "History loaded"],
-] as const)(
-  "words a %s Claude session history notice in the client's own text",
-  (status, label) => {
-    const item = {
-      ...base("x:session:history", "2026-08-29T00:00:00.000Z", 1),
-      status,
-      type: "system_notice" as const,
-      message: "English from the server.",
-    };
-    const activity = buildThreadFeed([projected(item, 0)]).flatMap((entry) =>
-      entry.type === "activity-group" ? entry.activities : [],
-    )[0];
-    expect(activity?.summary).toBe(label);
-    expect(workEntryRowLabel(activity!.workEntry)).toBe(label);
-  },
-);
-
-it.each(["running", "completed"] as const)(
-  "resolves a %s history notice's summary and row label through the feed's resolver",
-  (status) => {
-    // The marker proves the resolver the feed was given reached the notice, not the default one.
-    const resolve: M = (message, options) => {
-      const english = mSource(message, options);
-      return `[xx] ${english}` as typeof english;
-    };
-    const item = {
-      ...base("x:session:history", "2026-08-29T00:00:00.000Z", 1),
-      status,
-      type: "system_notice" as const,
-      message: "English from the server.",
-    };
-    const activity = buildThreadFeed([projected(item, 0)], { resolve }).flatMap((entry) =>
-      entry.type === "activity-group" ? entry.activities : [],
-    )[0];
-    expect(activity?.summary).toContain("[xx] ");
-    expect(workEntryRowLabel(activity!.workEntry, false, resolve)).toContain("[xx] ");
   },
 );
 

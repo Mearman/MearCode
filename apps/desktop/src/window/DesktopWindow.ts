@@ -1318,8 +1318,6 @@ export const make = Effect.gen(function* () {
         isDevelopment: environment.isDevelopment,
       },
     );
-    // A closed window's page is gone; the next window's preload starts its own.
-    const endMainPage = () => runFork(Ref.update(desktopState.mainPage, DesktopState.nextMainPage));
     loadApplication();
     if (environment.isDevelopment) {
       window.webContents.openDevTools({ mode: "detach" });
@@ -1328,7 +1326,6 @@ export const make = Effect.gen(function* () {
     window.on("closed", () => {
       closeThreadPopouts();
       if (!backendHasStarted) mainClosedDuringStartup = true;
-      endMainPage();
       clearDevelopmentLoadRetry();
       clearBoundsPersist();
       if (remoteRequestHeaderOwner === window) {

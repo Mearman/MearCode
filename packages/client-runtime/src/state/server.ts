@@ -1615,22 +1615,6 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:provider:auth-logout",
       tag: WS_METHODS.providerAuthLogout,
     }),
-    createClaudeAccount: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:provider:claude-account-create",
-      tag: WS_METHODS.claudeAccountCreate,
-    }),
-    moveClaudeThreads: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:provider:claude-thread-move",
-      tag: WS_METHODS.claudeThreadMove,
-    }),
-    listClaudeThreadsToMove: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:provider:claude-thread-move-list",
-      tag: WS_METHODS.claudeThreadMoveList,
-    }),
-    confirmClaudeThreadAccount: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:provider:claude-thread-account-confirm",
-      tag: WS_METHODS.claudeThreadAccountConfirm,
-    }),
     providerInstallState: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:provider:install-state",
       tag: WS_METHODS.providerInstallSubscribe,
@@ -2242,6 +2226,14 @@ export function createServerEnvironmentAtoms<R, E>(
     checkOtlpEndpoint: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:check-otlp-endpoint",
       tag: WS_METHODS.serverCheckOtlpEndpoint,
+    }),
+    setTelemetryTier: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:set-telemetry-tier",
+      tag: WS_METHODS.serverSetTelemetryTier,
+    }),
+    reportClientError: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:report-client-error",
+      tag: WS_METHODS.serverReportClientError,
     }),
     checkSecretSource: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:check-secret-source",

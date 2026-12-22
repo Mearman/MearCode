@@ -1,8 +1,4 @@
-import {
-  DESKTOP_PRIMARY_ADDRESS_SAFETY_CAP_MS,
-  PRIMARY_LOCAL_ENVIRONMENT_ID,
-  type DesktopEnvironmentBootstrap,
-} from "@t3tools/contracts";
+import { PRIMARY_LOCAL_ENVIRONMENT_ID, type DesktopEnvironmentBootstrap } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
@@ -78,46 +74,6 @@ export class PrimaryEnvironmentDisabledError extends Schema.TaggedError<PrimaryE
   }
 }
 
-export class DesktopPrimaryEnvironmentPendingError extends Schema.TaggedError<DesktopPrimaryEnvironmentPendingError>()(
-  "DesktopPrimaryEnvironmentPendingError",
-  {},
-) {
-  override get message(): string {
-    return "The desktop app has not published the local environment's address yet.";
-  }
-}
-
-export class DesktopPrimaryEnvironmentUnavailableError extends Schema.TaggedError<DesktopPrimaryEnvironmentUnavailableError>()(
-  "DesktopPrimaryEnvironmentUnavailableError",
-  {
-    elapsedMs: Schema.Number,
-    reportedFailing: Schema.Boolean,
-    attached: Schema.Boolean,
-  },
-) {
-  override get message(): string {
-    return markedTextEnglish(this.i18nMessage);
-  }
-
-  get i18nMessage(): MarkedText {
-    // Restarting the app would attach to the same server again, so name the server instead.
-    return this.attached
-      ? [
-          msg(
-            "The T3 server this app is attached to did not answer in time. Restart that server (the background service or `t3 serve`), then try again.",
-          ),
-        ]
-      : [
-          msg(
-            "The local server did not become ready in time. Try again, or restart the app if this keeps happening.",
-          ),
-        ];
-  }
-}
-
-const isDesktopPrimaryEnvironmentPendingError = Schema.is(DesktopPrimaryEnvironmentPendingError);
-const DESKTOP_PRIMARY_ENVIRONMENT_POLL_MS = 250;
-
 export interface PrimaryEnvironmentTarget {
   readonly source: PrimaryEnvironmentTargetSource;
   readonly target: {
@@ -131,11 +87,6 @@ const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
 function getDesktopLocalEnvironmentBootstrap(): DesktopEnvironmentBootstrap | null {
   const bootstraps = window.desktopBridge?.getLocalEnvironmentBootstraps() ?? [];
   return bootstraps.find((entry) => entry.id === PRIMARY_LOCAL_ENVIRONMENT_ID) ?? null;
-}
-
-/** Whether this desktop app uses a server that already owned its T3 home instead of its own. */
-export function isDesktopPrimaryAttached(): boolean {
-  return typeof window !== "undefined" && getDesktopLocalEnvironmentBootstrap()?.attached === true;
 }
 
 function parseTargetUrl(input: {
@@ -345,48 +296,16 @@ export function resolvePrimaryEnvironmentHttpUrl(
   return url.toString();
 }
 
-/**
- * Null only for desktop with its local environment disabled; other hosts fall back to page origin.
- * Throws DesktopPrimaryEnvironmentPendingError while a desktop window has no address to use yet.
- */
+/** Null only for desktop with its local environment disabled; other hosts fall back to page origin. */
 export function readPrimaryEnvironmentTarget(
   desktopBootstrap?: DesktopEnvironmentBootstrap | null,
 ): PrimaryEnvironmentTarget | null {
   if (isLocalEnvironmentDisabled()) {
     return null;
   }
-  const target = resolveDesktopPrimaryTarget(desktopBootstrap) ?? resolveConfiguredPrimaryTarget();
-  if (target) return target;
-  const protocol = window.location.protocol;
-  // A desktop window's custom-scheme origin never serves the app: its server is still starting.
-  if (window.desktopBridge !== undefined && protocol !== "http:" && protocol !== "https:") {
-    throw new DesktopPrimaryEnvironmentPendingError();
-  }
-  return resolveWindowOriginPrimaryTarget();
-}
-
-/**
- * Reads the primary target, waiting while a desktop app has not yet published its address.
- * Rejects with DesktopPrimaryEnvironmentUnavailableError once the main process reports the primary
- * failing, or after DESKTOP_PRIMARY_ADDRESS_SAFETY_CAP_MS if it never does.
- */
-export async function waitForPrimaryEnvironmentTarget(): Promise<PrimaryEnvironmentTarget | null> {
-  const startedAt = Date.now();
-  while (true) {
-    try {
-      return readPrimaryEnvironmentTarget();
-    } catch (error) {
-      if (!isDesktopPrimaryEnvironmentPendingError(error)) throw error;
-      const elapsedMs = Date.now() - startedAt;
-      const reportedFailing = window.desktopBridge?.getPrimaryStartupFailing() === true;
-      if (reportedFailing || elapsedMs >= DESKTOP_PRIMARY_ADDRESS_SAFETY_CAP_MS) {
-        throw new DesktopPrimaryEnvironmentUnavailableError({
-          elapsedMs,
-          reportedFailing,
-          attached: isDesktopPrimaryAttached(),
-        });
-      }
-      await new Promise((resolve) => setTimeout(resolve, DESKTOP_PRIMARY_ENVIRONMENT_POLL_MS));
-    }
-  }
+  return (
+    resolveDesktopPrimaryTarget(desktopBootstrap) ??
+    resolveConfiguredPrimaryTarget() ??
+    resolveWindowOriginPrimaryTarget()
+  );
 }

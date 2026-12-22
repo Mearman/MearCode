@@ -17,20 +17,6 @@
     "branchNameInstructions": { "value": "", "locked": true },
     "branchNamePrefix": { "value": "corp", "locked": false },
     "branchNamingMode": { "value": "static", "locked": true },
-    "claudeSessionSync": {
-      "value": {
-        "enabled": true,
-        "backgroundFill": false,
-        "hydrateRecentDays": 0,
-        "minFreeDiskGiB": 20,
-        "additionalHomes": [],
-        "excludedCwdGlobs": [],
-        "restoreSessionIds": [],
-        "heldSessionSend": null,
-        "compactBeforeAccountMove": true
-      },
-      "locked": true
-    },
     "cloudSpeechCredentials": {
       "value": { "openai": "", "xai": "", "openrouter": "", "elevenlabs": "" },
       "locked": true
@@ -77,7 +63,6 @@
     "keepAwakeWhileAgentsWork": { "value": true, "locked": true },
     "mcpGatewayEnabled": { "value": false, "locked": true },
     "mcpServers": { "value": {}, "locked": true },
-    "meshDiscoveryEnabled": { "value": false, "locked": true },
     "newWorktreesStartFromOrigin": { "value": true, "locked": true },
     "offeredSourceControlProviders": { "value": {}, "locked": true },
     "previousWorktreesDirectories": { "value": [], "locked": true },

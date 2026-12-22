@@ -19,13 +19,13 @@ import {
   ForwardCompatibleNullable,
   CliArgsString,
   ForwardCompatibleOptional,
+  IsoDateTime,
   OmittedWhenNull,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
-import { ClaudeHeldSessionSend } from "./claudeSessions.ts";
 import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
@@ -433,6 +433,36 @@ export const VoiceTranscriptionDestination = Schema.Union([
 ]);
 export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination.Type;
 
+export const TelemetryTier = Schema.Literals(["off", "minimal", "full"]);
+export type TelemetryTier = typeof TelemetryTier.Type;
+export const isTelemetryTier = Schema.is(TelemetryTier);
+export const DEFAULT_TELEMETRY_TIER: TelemetryTier = "minimal";
+
+const TELEMETRY_TIER_RANK = { off: 0, minimal: 1, full: 2 } as const satisfies Record<
+  TelemetryTier,
+  number
+>;
+/** The tier that collects less. */
+export const lowerTelemetryTier = (a: TelemetryTier, b: TelemetryTier): TelemetryTier =>
+  TELEMETRY_TIER_RANK[a] <= TELEMETRY_TIER_RANK[b] ? a : b;
+export const isTelemetryTierBelow = (a: TelemetryTier, b: TelemetryTier): boolean =>
+  TELEMETRY_TIER_RANK[a] < TELEMETRY_TIER_RANK[b];
+
+/**
+ * A saved tier. Only a missing key reads the default. A value this build cannot read may be a
+ * newer or hand-edited opt-out, so it decodes as `off`.
+ */
+const SavedTelemetryTier = Schema.Unknown.pipe(
+  Schema.decodeTo(
+    TelemetryTier,
+    SchemaTransformation.transform({
+      decode: (value): TelemetryTier => (isTelemetryTier(value) ? value : "off"),
+      encode: (tier) => tier,
+    }),
+  ),
+  Schema.withDecodingDefault(Effect.succeed(DEFAULT_TELEMETRY_TIER)),
+);
+
 export const ClientSettingsSchema = Schema.Struct({
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
@@ -669,8 +699,20 @@ export const ClientSettingsSchema = Schema.Struct({
   // Opt-in TeX typesetting in rendered Markdown. Off keeps math parsing and
   // KaTeX out of the render path entirely.
   mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** This device's telemetry choice. Unreadable values decode as `off`, never as the default. */
+  telemetryTier: SavedTelemetryTier,
+  /** When the user made the choice, so a newer choice on a host is not lowered by an older one. */
+  telemetryTierUpdatedAt: Schema.optionalKey(IsoDateTime),
 });
 export type ClientSettings = typeof ClientSettingsSchema.Type;
+
+/** Labs toggles saved on the client. Full telemetry reports the names of those that are on. */
+export const CLIENT_LABS_SETTING_KEYS = [
+  "boringSidebarEnabled",
+  "boringSidebarMultilineRows",
+  "sidebarThreadGroupTint",
+  "threadPopoutWindowsEnabled",
+] as const satisfies ReadonlyArray<keyof ClientSettings>;
 export type ClientSettingsPatch = Partial<ClientSettings>;
 
 export const DEFAULT_CLIENT_SETTINGS: ClientSettings = Schema.decodeSync(ClientSettingsSchema)({});
@@ -1134,46 +1176,6 @@ export const ObservabilitySettings = Schema.Struct({
 });
 export type ObservabilitySettings = typeof ObservabilitySettings.Type;
 
-const ClaudeSessionNonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-
-/** Showing every Claude Code session from the configured Claude homes as a thread. */
-export const ClaudeSessionSyncSettings = Schema.Struct({
-  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  /**
-   * Reads the full history of sessions nobody has opened, newest first, while the machine is idle. Off, a session's history is read when it is opened, followed live while a terminal holds it, and followed in full once T3 Code drives it.
-   */
-  backgroundFill: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  /** With the background fill on, sessions changed within this many days are filled first. */
-  hydrateRecentDays: ClaudeSessionNonNegativeInt.pipe(
-    Schema.withDecodingDefault(Effect.succeed(0)),
-  ),
-  /** No history is read while the disk holding T3 Code's data has less than this many GB free. */
-  minFreeDiskGiB: ClaudeSessionNonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(20))),
-  /** Further Claude homes whose sessions are shown, beside those of the Claude instances. */
-  additionalHomes: Schema.Array(TrimmedNonEmptyString).pipe(
-    Schema.withDecodingDefault(Effect.succeed([])),
-  ),
-  /** Sessions whose working directory matches one of these globs have their threads archived and are not followed (`*`, `?`, `**`, `~`). */
-  excludedCwdGlobs: Schema.Array(TrimmedNonEmptyString).pipe(
-    Schema.withDecodingDefault(Effect.succeed([])),
-  ),
-  /** Session ids of deleted Claude session threads to show again; each is cleared once restored. */
-  restoreSessionIds: Schema.Array(TrimmedNonEmptyString).pipe(
-    Schema.withDecodingDefault(Effect.succeed([])),
-  ),
-  /**
-   * What a person's send to a session another process holds does when the send names no choice;
-   * null takes `defaultClaudeHeldSessionSend`: `adopt` where the bridge mod is attached and the
-   * sender may use terminals, else `ask`.
-   */
-  heldSessionSend: ForwardCompatibleNullable(ClaudeHeldSessionSend).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
-  /** Moving a thread to another account compacts it under the old one first; skippable per move. */
-  compactBeforeAccountMove: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-});
-export type ClaudeSessionSyncSettings = typeof ClaudeSessionSyncSettings.Type;
-
 export const SourceControlWritingStyleMode = Schema.Literals([
   "repo_conventions",
   "conventional_commits",
@@ -1549,6 +1551,9 @@ export const ServerSettings = Schema.Struct({
       Schema.withDecodingDefaultKey(Effect.succeed("on-request" as const)),
     ),
   }).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  /** This host's telemetry choice. Set it through `server.setTelemetryTier`, which checks locks. */
+  telemetryTier: SavedTelemetryTier,
+  telemetryTierUpdatedAt: Schema.optionalKey(IsoDateTime),
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   autoUpdateProviders: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   continueThreadsAfterServerUpdate: Schema.Boolean.pipe(
@@ -1652,11 +1657,6 @@ export const ServerSettings = Schema.Struct({
   hideTaggedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Beta: guest links for this machine's threads. Off refuses new links and pauses existing ones. */
   guestSharingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  /**
-   * Beta: announce this machine (name, id, addresses) on the networks it is on and list the ones
-   * it hears. Needs linked environments too; off, nothing is sent or listened for.
-   */
-  meshDiscoveryEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /**
    * Beta: thread groups, for this machine's threads on every client and for its agents. Off hides
    * groups and refuses agent edits; threads keep their group.
@@ -1781,7 +1781,6 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
   observability: ObservabilitySettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
-  claudeSessionSync: ClaudeSessionSyncSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   sourceControlHosts: Schema.Record(Schema.String, SourceControlHostSettings).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -2133,22 +2132,6 @@ export const resolveProjectProviderInstanceEnabled = (
 };
 
 /**
- * Why a project may not run an instance: `disabled` when the machine or the project switched it off, `unconfigured` when neither says anything and the server has no instance of that id. `undefined` when it may run, exactly as `resolveProjectProviderInstanceEnabled` reads it.
- */
-export const projectProviderInstanceRefusal = (
-  settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">,
-  projectId: ProjectId,
-  instanceId: ProviderInstanceId,
-): "disabled" | "unconfigured" | undefined => {
-  if (resolveProjectProviderInstanceEnabled(settings, projectId, instanceId)) return undefined;
-  const override =
-    settings.projectSettingsOverrides[projectId]?.providerInstances?.[instanceId]?.enabled;
-  return override === undefined && !Object.hasOwn(settings.providerInstances, instanceId)
-    ? "unconfigured"
-    : "disabled";
-};
-
-/**
  * A provider snapshot the connected server is actually running.
  * `availability` is absent on snapshots from before that field existed.
  */
@@ -2391,6 +2374,8 @@ export const ServerSettingsPatch = Schema.Struct({
   fastWorktreeCheckout: Schema.optionalKey(Schema.Boolean),
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   agentFeedback: Schema.optionalKey(Schema.Struct({ mode: AgentFeedbackMode })),
+  telemetryTier: Schema.optionalKey(TelemetryTier),
+  telemetryTierUpdatedAt: Schema.optionalKey(IsoDateTime),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   autoUpdateProviders: Schema.optionalKey(Schema.Boolean),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
@@ -2458,7 +2443,6 @@ export const ServerSettingsPatch = Schema.Struct({
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
-  meshDiscoveryEnabled: Schema.optionalKey(Schema.Boolean),
   threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
@@ -2518,19 +2502,6 @@ export const ServerSettingsPatch = Schema.Struct({
   reviewGuideModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   reviewGuideInstructions: Schema.optionalKey(TrimmedString),
   pullRequestMergeMethod: Schema.optionalKey(Schema.NullOr(PullRequestMergeMethod)),
-  claudeSessionSync: Schema.optionalKey(
-    Schema.Struct({
-      enabled: Schema.optionalKey(Schema.Boolean),
-      backgroundFill: Schema.optionalKey(Schema.Boolean),
-      hydrateRecentDays: Schema.optionalKey(ClaudeSessionNonNegativeInt),
-      minFreeDiskGiB: Schema.optionalKey(ClaudeSessionNonNegativeInt),
-      additionalHomes: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
-      excludedCwdGlobs: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
-      restoreSessionIds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
-      heldSessionSend: Schema.optionalKey(Schema.NullOr(ClaudeHeldSessionSend)),
-      compactBeforeAccountMove: Schema.optionalKey(Schema.Boolean),
-    }),
-  ),
   observability: Schema.optionalKey(
     Schema.Struct({
       otlpTracesUrl: Schema.optionalKey(TrimmedString),
@@ -2580,10 +2551,15 @@ export const ServerSettingsPatch = Schema.Struct({
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
-/** Clients choose approvals through the request that offered them. Theme tools validate their defaults. */
+/**
+ * Clients choose approvals through the request that offered them. Theme tools validate their
+ * defaults. Only server.setTelemetryTier checks locks and clears the queue.
+ */
 export const ClientServerSettingsPatch = ServerSettingsPatch.mapFields(
   Struct.omit([
     "rememberCodexMcpToolApproval",
+    "telemetryTier",
+    "telemetryTierUpdatedAt",
     "defaultTheme",
     "defaultThemeSetAt",
     "defaultAppearance",

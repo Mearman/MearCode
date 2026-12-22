@@ -74,7 +74,6 @@ vi.mock("../state/entities", () => ({
     lineage: { relationshipToParent: null },
     runtime: null,
     latestRun: state.latestRun,
-    modelSelection: { instanceId: "claudeAgent", model: "default" },
   }),
   readProjects: () => [{ id: "project", environmentId: "secondary" }],
 }));
@@ -147,7 +146,6 @@ vi.mock("./useSettings", () => ({
     }),
 }));
 vi.mock("./useThreadActions", () => ({
-  canMoveThreadAccount: () => false,
   canTurnThreadIntoProject: () => false,
   useThreadActions: () =>
     Object.fromEntries(

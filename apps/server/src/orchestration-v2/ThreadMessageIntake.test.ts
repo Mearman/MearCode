@@ -45,10 +45,8 @@ import {
 } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
-const dispatchCommand = (
-  command: OrchestrationV2Command,
-  sender = { managesProviders: true, operatesTerminal: true },
-) => ThreadMessageIntake.dispatchCommand(command, sender);
+const dispatchCommand = (command: OrchestrationV2Command, sender = { managesProviders: true }) =>
+  ThreadMessageIntake.dispatchCommand(command, sender);
 
 const layerIntakeTest = ServerConfig.layerTest(process.cwd(), {
   prefix: "t3-question-intake-",
@@ -356,7 +354,7 @@ it.effect("a queued /logout edit without provider management must keep an attach
             runId: RunId.make(run),
             text: " /LOGOUT ",
           },
-          { managesProviders, operatesTerminal: false },
+          { managesProviders },
         ).pipe(Effect.flip);
 
       expect((yield* edit("bare", false))._tag).toBe("EnvironmentAuthorizationError");
@@ -375,115 +373,6 @@ it.effect("a queued /logout edit without provider management must keep an attach
       expect(captured[1]).not.toHaveProperty("attachments");
       expect(captured[2]).not.toHaveProperty("attachments");
     }).pipe(Effect.provide(makeIntakeRuntime(captured)));
-  }).pipe(Effect.provide(layerIntakeTest)),
-);
-
-it.effect(
-  "records terminal access on a message from the session's scopes, never the client's",
-  () =>
-    Effect.gen(function* () {
-      const captured: Array<OrchestrationV2ServerCommand> = [];
-      const send = (operatesTerminal: boolean, claimed: boolean) =>
-        dispatchCommand(
-          {
-            type: "message.dispatch",
-            commandId: CommandId.make(`send-${operatesTerminal}-${claimed}`),
-            threadId: ThreadId.make("thread-terminal-access"),
-            messageId: MessageId.make(`message-${operatesTerminal}-${claimed}`),
-            text: "hello",
-            attachments: [],
-            heldSessionSend: "takeOver",
-            ...(claimed ? { heldSessionTerminalAccess: true as const } : {}),
-            dispatchMode: { type: "start_immediately" },
-            createdBy: "user",
-            creationSource: "web",
-          },
-          { managesProviders: false, operatesTerminal },
-        ).pipe(Effect.result);
-
-      yield* Effect.gen(function* () {
-        yield* send(true, false);
-        yield* send(false, true);
-      }).pipe(Effect.provide(makeIntakeRuntime(captured)));
-
-      expect(
-        captured.map((command) =>
-          command.type === "message.dispatch" ? command.heldSessionTerminalAccess : "other",
-        ),
-      ).toEqual([true, undefined]);
-    }).pipe(Effect.provide(layerIntakeTest)),
-);
-
-it.effect("records terminal access on a queued edit from the editor's scopes alone", () =>
-  Effect.gen(function* () {
-    const captured: Array<OrchestrationV2ServerCommand> = [];
-    const editAs = (operatesTerminal: boolean, claimed: boolean) =>
-      dispatchCommand(
-        {
-          type: "queued-run.edit",
-          commandId: CommandId.make(`edit-access-${operatesTerminal}-${claimed}`),
-          threadId: ThreadId.make("thread-edit-access"),
-          runId: RunId.make("run-edit-access"),
-          text: "edited",
-          ...(claimed ? { heldSessionTerminalAccess: true as const } : {}),
-        },
-        { managesProviders: true, operatesTerminal },
-      ).pipe(Effect.result);
-
-    yield* Effect.gen(function* () {
-      yield* editAs(true, false);
-      yield* editAs(false, true);
-    }).pipe(Effect.provide(makeIntakeRuntime(captured)));
-
-    expect(
-      captured.map((command) =>
-        command.type === "queued-run.edit" ? command.heldSessionTerminalAccess : "other",
-      ),
-    ).toEqual([true, undefined]);
-  }).pipe(Effect.provide(layerIntakeTest)),
-);
-
-it.effect("marks a queued edit from a client as a person's words", () =>
-  Effect.gen(function* () {
-    const captured: Array<OrchestrationV2ServerCommand> = [];
-    yield* dispatchCommand(
-      {
-        type: "queued-run.edit",
-        commandId: CommandId.make("edit-by-person"),
-        threadId: ThreadId.make("thread-edit-by-person"),
-        runId: RunId.make("run-edit-by-person"),
-        text: "edited",
-      },
-      { managesProviders: true, operatesTerminal: false },
-    ).pipe(Effect.result, Effect.provide(makeIntakeRuntime(captured)));
-
-    expect(
-      captured.map((command) =>
-        command.type === "queued-run.edit" ? command.editedByPerson : "other",
-      ),
-    ).toEqual([true]);
-  }).pipe(Effect.provide(layerIntakeTest)),
-);
-
-it.effect("marks an answer to a pending question from a client as a person's", () =>
-  Effect.gen(function* () {
-    const captured: Array<OrchestrationV2ServerCommand> = [];
-    yield* dispatchCommand(
-      {
-        type: "runtime-request.respond",
-        commandId: CommandId.make("respond-by-person"),
-        threadId: ThreadId.make("thread-respond-by-person"),
-        requestId: RuntimeRequestId.make("request-respond-by-person"),
-        answers: { color: "Blue" },
-      },
-      { managesProviders: true, operatesTerminal: false },
-    ).pipe(Effect.result, Effect.provide(makeIntakeRuntime(captured)));
-
-    expect(
-      captured.map((command) =>
-        command.type === "runtime-request.respond" ? command.respondedByPerson : "other",
-      ),
-    ).toEqual([true]);
   }).pipe(Effect.provide(layerIntakeTest)),
 );
 

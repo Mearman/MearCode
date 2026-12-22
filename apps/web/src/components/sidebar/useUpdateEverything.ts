@@ -8,7 +8,6 @@ import { Atom } from "effect/reactivity";
 import { APP_VERSION } from "~/branding";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { isElectron } from "~/env";
-import { isDesktopPrimaryAttached } from "~/environments/primary/target";
 import { useEnvironments } from "~/state/environments";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { npmReleaseAtom } from "~/state/npmRelease";
@@ -53,8 +52,7 @@ export function isHostedByThisApp(
 ) {
   return (
     isElectron &&
-    // An attached primary is a service or `t3 serve` that updates itself, not with this app.
-    ((environment.entry.target._tag === "PrimaryConnectionTarget" && !isDesktopPrimaryAttached()) ||
+    (environment.entry.target._tag === "PrimaryConnectionTarget" ||
       isDesktopLocalConnectionTarget(environment.entry.target))
   );
 }

@@ -24,10 +24,6 @@ import {
 } from "@t3tools/shared/remote";
 
 import { PrimaryEnvironmentHttpClient } from "./httpClient";
-import {
-  DesktopPrimaryEnvironmentUnavailableError,
-  waitForPrimaryEnvironmentTarget,
-} from "./target";
 import { runPrimaryHttp } from "../../lib/runtime";
 import { getMessages, msg } from "gt-react";
 
@@ -337,7 +333,6 @@ function isTransportError(error: unknown): boolean {
 }
 
 async function bootstrapServerAuth(urlCredential: string | null): Promise<ServerAuthGateState> {
-  await waitForPrimaryEnvironmentTarget();
   const currentSession = await fetchSessionState();
   if (currentSession.authenticated && !urlCredential) {
     return { status: "authenticated" };
@@ -382,16 +377,6 @@ export async function submitServerAuthCredential(credential: string): Promise<vo
   stripPairingTokenFromUrl();
 }
 
-const isDesktopPrimaryEnvironmentUnavailableError = Schema.is(
-  DesktopPrimaryEnvironmentUnavailableError,
-);
-
-// Lets the desktop app reload a window that shows the local server unavailable once it is ready.
-function reportPrimaryUnavailableShown(shown: boolean): void {
-  const bridge = window.desktopBridge;
-  if (bridge !== undefined) void bridge.setPrimaryUnavailableShown(shown);
-}
-
 export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGateState> {
   // Preserve explicit grant replacement across the auth-gate reload triggered by token removal.
   if (window.location.pathname.replace(/\/+$/, "") !== "/pair") {
@@ -428,16 +413,6 @@ export async function resolveInitialServerAuthGateState(): Promise<ServerAuthGat
     : bootstrapServerAuth(urlCredential);
   bootstrapPromise = nextPromise;
   return nextPromise
-    .then(
-      (result) => {
-        reportPrimaryUnavailableShown(false);
-        return result;
-      },
-      (error: unknown) => {
-        reportPrimaryUnavailableShown(isDesktopPrimaryEnvironmentUnavailableError(error));
-        throw error;
-      },
-    )
     .then((result) => {
       if (bootstrapPromise === nextPromise && result.status === "authenticated") {
         resolvedAuthenticatedGateState = result;

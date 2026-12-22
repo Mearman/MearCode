@@ -24,7 +24,7 @@ Install the `t3` CLI first ([Command line](./install.md#command-line)), then run
 
 With T3 Connect on, your signed-in desktop and mobile apps connect directly over your LAN or Tailscale when they can reach the host there, and through T3 Connect otherwise. There is nothing to turn on. Direct connections use plain HTTP, so on a network you don't trust, add `T3CODE_HOST=127.0.0.1` to `service.env` to keep every connection inside T3 Connect. Hosted `app.t3.codes` always uses T3 Connect.
 
-Without T3 Connect, new services bind to localhost only. To pair devices over your LAN or tailnet without T3 Connect, run `t3 up --lan` (sets `T3CODE_LAN=true` in `service.env`), or `t3 up --no-lan` to stop. Anyone on that network can reach the port (gated by pairing). With network access on, the service also listens on IPv6 only when an interface has a stable private (unique-local) IPv6 address when it starts; it decides once and logs why, so after such an address first appears on a network, run `t3 service restart`. `T3CODE_HOST` overrides `T3CODE_LAN`.
+To pair devices over your LAN or tailnet without T3 Connect, run `t3 up --lan` (sets `T3CODE_LAN=true` in `service.env`), or `t3 up --no-lan` to stop. `T3CODE_HOST` overrides `T3CODE_LAN`.
 
 ## Configure the service environment
 
@@ -45,12 +45,6 @@ T3CODE_HOST=127.0.0.1
 - **Windows**: Runs windowless via Task Scheduler (`t3code-<domain>-<user>`) while signed in and auto-restarts on exit. Lock the screen instead of signing out for unattended access.
 
 > Note: Signing out of T3 Connect does not stop or uninstall the background service.
-
-## Use the desktop app with the service
-
-When the service, or a `t3 serve` you started, already uses the desktop app's T3 home, the desktop app opens on that server instead of starting its own. No pairing is needed. Quitting or updating the desktop app leaves the server and its agents running, and the app reconnects while the service restarts or updates. Change the server's network access where it was started, for example with `t3 up`; Settings > Connections says when the app is using it. Updating everything from the desktop app updates the service as it does any other server.
-
-The desktop app instead explains why and quits when it cannot use that server: the server is too old or too new for the app (its protocol differs, or its database lacks changes this app's release needs, as right after the app updates ahead of the service), so update whichever is older; it is a development server; it listens only on an address other than this machine's loopback; another program answers on its port; or it comes from a release before MearCode checked who owns a T3 home (for a service, `t3 update` or `t3 service uninstall` fixes that; stop a server you started by hand). A server on a different version that is otherwise compatible is used as it is.
 
 ## Keep the server responsive under memory pressure (Linux)
 

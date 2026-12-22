@@ -35,7 +35,6 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import type * as SqlClient from "effect/sql/SqlClient";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
@@ -60,7 +59,6 @@ import {
   PEER_LINK_PAIRING_SUBJECT_PREFIX,
 } from "../persistence/AuthPairingLinks.ts";
 import { requestUrl } from "../requestUrl.ts";
-import { noteMeshStreamAuthenticated } from "./utils.ts";
 
 const DEFAULT_SESSION_SUBJECT = "cli-issued-session";
 export const INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT = "administrative-bootstrap";
@@ -871,16 +869,6 @@ function isBrowserOriginAllowed(
   );
 }
 
-/** The browser origins this server trusts as its own app: the desktop renderer, and development's. */
-export const trustedBrowserOrigins = (
-  config: Pick<ServerConfig.ServerConfig["Service"], "devUrl" | "devAllowedOrigins">,
-): ReadonlySet<string> =>
-  new Set([
-    ...(config.devUrl ? [config.devUrl.origin] : []),
-    ...DESKTOP_RENDERER_ORIGINS,
-    ...config.devAllowedOrigins,
-  ]);
-
 /** @public */
 export const make = Effect.gen(function* () {
   const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;
@@ -938,7 +926,11 @@ export const make = Effect.gen(function* () {
   };
 
   // Cookies span ports; reject cookie-authenticated requests and sockets from other same-site origins.
-  const browserOrigins = trustedBrowserOrigins(config);
+  const trustedBrowserOrigins = new Set<string>([
+    ...(config.devUrl ? [config.devUrl.origin] : []),
+    ...DESKTOP_RENDERER_ORIGINS,
+    ...config.devAllowedOrigins,
+  ]);
 
   const authenticateRequest = (
     request: HttpServerRequest.HttpServerRequest,
@@ -950,7 +942,7 @@ export const make = Effect.gen(function* () {
     }
     if (
       isBrowserCookieCredential(credential.source) &&
-      !isBrowserOriginAllowed(request, browserOrigins)
+      !isBrowserOriginAllowed(request, trustedBrowserOrigins)
     ) {
       return Effect.fail(
         new ServerAuthInvalidCredentialError({
@@ -989,7 +981,6 @@ export const make = Effect.gen(function* () {
         }
         return Effect.succeed(session);
       }),
-      Effect.tap(() => Effect.sync(() => noteMeshStreamAuthenticated(request))),
     );
   };
 
@@ -1764,7 +1755,6 @@ export const make = Effect.gen(function* () {
           } satisfies McpClientSession;
         }),
       ),
-      Effect.tap(() => Effect.sync(() => noteMeshStreamAuthenticated(request))),
       Effect.withSpan("EnvironmentAuth.authenticateMcpClient"),
     );
   };
@@ -1947,12 +1937,10 @@ export const layer = Layer.effect(EnvironmentAuth, make).pipe(
   Layer.provideMerge(EnvironmentAuthPolicy.layer),
 );
 
-/** The CLI's auth runtime over `database`, one of the persistence layer's CLI configurations. */
-export const layerRuntimeWith = <E, R>(database: Layer.Layer<SqlClient.SqlClient, E, R>) =>
-  layer.pipe(
-    Layer.provideMerge(ManagedPolicy.layer),
-    Layer.provideMerge(Layer.mergeAll(ServerSecretStore.layer, database)),
-    Layer.provideMerge(ServerEnvironment.layerIdentity),
-  );
+const layerStorage = Layer.mergeAll(ServerSecretStore.layer, SqlitePersistence.layerCliConfig);
 
-export const layerRuntime = layerRuntimeWith(SqlitePersistence.layerCliConfig);
+export const layerRuntime = layer.pipe(
+  Layer.provideMerge(ManagedPolicy.layer),
+  Layer.provideMerge(layerStorage),
+  Layer.provideMerge(ServerEnvironment.layerIdentity),
+);

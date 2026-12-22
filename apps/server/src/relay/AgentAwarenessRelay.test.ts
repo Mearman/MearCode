@@ -7,7 +7,6 @@ import {
   MessageId,
   NodeId,
   type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
   type Project,
   ProjectId,
@@ -42,8 +41,6 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
 
 const THREAD_ID = ThreadId.make("relay-thread");
@@ -845,32 +842,6 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
-  it.effect("clears a working card once T3's hold ends behind a transcript run", () =>
-    Effect.gen(function* () {
-      const { relay, currentShell, publications } = yield* makeTestRelay();
-      yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      // T3's background work held the card; it ends with a transcript run as the latest.
-      yield* Ref.set(
-        currentShell,
-        shell({
-          status: "completed",
-          latestRunId: RunId.make("run:transcript-after-hold"),
-          latestRunNativeOrigin: true,
-        }),
-      );
-      yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-
-      assert.deepEqual(
-        publications.map((publication) => publication.state?.phase ?? null),
-        ["running", null],
-      );
-    }),
-  );
-
   it.effect("retries a failed completion even after the thread settles", () =>
     Effect.gen(function* () {
       const { relay, currentShell, publications } = yield* makeTestRelay({
@@ -991,164 +962,6 @@ describe("AgentAwarenessRelay", () => {
         updatedAt: DateTime.formatIso(next),
       });
     }),
-  );
-
-  const transcriptHarness = Effect.fnUntraced(function* () {
-    const store = yield* ProjectionStore.ProjectionStoreV2;
-    const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
-    const pulls = yield* Queue.unbounded<void>();
-    const { relay, publications, shellReads } = yield* makeTestRelay({
-      readShell: (threadId) => store.getThreadShell(threadId).pipe(Effect.orDie),
-      domainEvents: Stream.fromEffectRepeat(
-        Queue.offer(pulls, undefined).pipe(Effect.andThen(Queue.take(events))),
-      ),
-    });
-    yield* relay.start();
-    yield* Queue.take(pulls);
-    const deliver = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
-      yield* store.apply(event);
-      yield* Queue.offer(events, event);
-      yield* Queue.take(pulls);
-      yield* relay.drain;
-    });
-    const now = yield* DateTime.now;
-    const run = (id: string, ordinal: number): OrchestrationV2Run => ({
-      id: RunId.make(id),
-      threadId: THREAD_ID,
-      ordinal,
-      providerInstanceId: ProviderInstanceId.make("codex"),
-      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test-model" },
-      providerThreadId: null,
-      userMessageId: MessageId.make(`message:${id}`),
-      rootNodeId: null,
-      activeAttemptId: null,
-      status: "running" as const,
-      requestedAt: now,
-      startedAt: now,
-      completedAt: null,
-      checkpointId: null,
-      contextHandoffId: null,
-    });
-    const transcriptRun = (id: string, ordinal: number): OrchestrationV2Run => ({
-      ...run(id, ordinal),
-      status: "completed",
-      completedAt: now,
-      nativeOrigin: {
-        kind: "claude_transcript",
-        nativeSessionId: "session-1",
-        promptUuid: `prompt:${id}`,
-      },
-    });
-    const runEvent = (
-      type: "run.created" | "run.updated",
-      payload: OrchestrationV2Run,
-    ): OrchestrationV2DomainEvent => {
-      const base = {
-        id: EventId.make(`event:${type}:${payload.id}:${payload.status}`),
-        threadId: THREAD_ID,
-        runId: payload.id,
-        occurredAt: now,
-        payload,
-      };
-      return type === "run.created"
-        ? { ...base, type: "run.created" }
-        : { ...base, type: "run.updated" };
-    };
-    yield* deliver({
-      id: EventId.make("event:transcript:thread"),
-      type: "thread.created",
-      threadId: THREAD_ID,
-      occurredAt: now,
-      payload: {
-        createdBy: "user",
-        creationSource: "web",
-        id: THREAD_ID,
-        projectId: PROJECT_ID,
-        title: "Thread",
-        providerInstanceId: ProviderInstanceId.make("codex"),
-        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test-model" },
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
-        lineage: { rootThreadId: THREAD_ID, parentThreadId: null, relationshipToParent: null },
-        forkedFrom: null,
-        createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      },
-    });
-    return { relay, deliver, publications, shellReads, run, transcriptRun, runEvent, now };
-  });
-
-  it.effect("publishes nothing for a thread whose only runs came from a transcript", () =>
-    Effect.gen(function* () {
-      const { relay, deliver, publications, shellReads, transcriptRun, runEvent } =
-        yield* transcriptHarness();
-      const readsBefore = shellReads.length;
-      yield* deliver(runEvent("run.created", transcriptRun("run:transcript-only", 1)));
-      // Its run events are filtered before any read; the read guard is not what keeps this quiet.
-      assert.equal(shellReads.length, readsBefore);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-
-      assert.deepEqual(publications, []);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        ProjectionStore.layer.pipe(
-          Layer.provide(SqlitePersistence.layerMemory),
-          Layer.provide(NodeCrypto.layer),
-        ),
-      ),
-    ),
-  );
-
-  it.effect("still alerts a T3 completion when a transcript run lands during its hold", () =>
-    Effect.gen(function* () {
-      const { relay, deliver, publications, run, transcriptRun, runEvent, now } =
-        yield* transcriptHarness();
-      const appRun = run("run:app", 1);
-      yield* deliver(runEvent("run.created", appRun));
-      yield* deliver(runEvent("run.updated", { ...appRun, status: "completed", completedAt: now }));
-      // The session goes on outside T3 and fails there while T3's completion is held.
-      yield* deliver(
-        runEvent("run.created", { ...transcriptRun("run:transcript", 2), status: "failed" }),
-      );
-      yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      assert.deepEqual(
-        publications.map((publication) => publication.state?.phase ?? null),
-        ["running", "completed"],
-      );
-
-      // With the card live and nothing held, a later transcript ending still alerts nothing.
-      yield* deliver(
-        runEvent("run.created", { ...transcriptRun("run:transcript-2", 3), status: "failed" }),
-      );
-      // Its items' events still publish the thread; this stands in for one.
-      yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      assert.deepEqual(
-        publications.map((publication) => publication.state?.phase ?? null),
-        ["running", "completed"],
-      );
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        ProjectionStore.layer.pipe(
-          Layer.provide(SqlitePersistence.layerMemory),
-          Layer.provide(NodeCrypto.layer),
-        ),
-      ),
-    ),
   );
 });
 

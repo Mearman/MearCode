@@ -5,7 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as ServerConfig from "../config.ts";
-import { resolveConfiguredLocalOrigin } from "../startupAccess.ts";
+import { resolveLocalOrigin } from "../startupAccess.ts";
 import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { resolveSelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
@@ -34,14 +34,6 @@ const managedCodexLaunchArgs = (command: string, args: ReadonlyArray<string>) =>
     .map((value) => `-c ${JSON.stringify(value)}`)
     .join(" ");
 
-/** Where the browser returns after a Codex sign-in: the dev URL, else the server's local origin. */
-export const codexDefaultReturnUrl = (config: {
-  readonly devUrl: URL | undefined;
-  readonly host: string | undefined;
-  readonly port: number;
-  readonly privateNetworkOnly?: boolean | undefined;
-}): string => new URL("/welcome", config.devUrl ?? resolveConfiguredLocalOrigin(config)).toString();
-
 export const makeCodexManagedRuntime = Effect.fn("makeCodexManagedRuntime")(function* (options: {
   readonly instanceId: ProviderInstanceId;
   readonly enabled: boolean;
@@ -58,7 +50,10 @@ export const makeCodexManagedRuntime = Effect.fn("makeCodexManagedRuntime")(func
   const invocation = yield* resolveSelfInvocation();
   const auth = yield* makeCodexChatGptAuth({
     instanceId: options.instanceId,
-    defaultReturnUrl: codexDefaultReturnUrl(config),
+    defaultReturnUrl: new URL(
+      "/welcome",
+      config.devUrl ?? resolveLocalOrigin(config.host, config.port),
+    ).toString(),
   });
   const homeLayout = yield* resolveManagedCodexHomeLayout(
     config.stateDir,

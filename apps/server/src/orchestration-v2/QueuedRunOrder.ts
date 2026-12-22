@@ -1,4 +1,3 @@
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 import type {
   MessageId,
   OrchestrationV2ConversationMessage,
@@ -31,8 +30,7 @@ export function isAutomaticCompletionRun(
 export function queuedRunsInDeliveryOrder(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
 ): ReadonlyArray<OrchestrationV2Run> {
-  // A transcript run is never queued for T3 to deliver.
-  const queued = runsByOrigin(projection.runs, "t3").filter((run) => run.status === "queued");
+  const queued = projection.runs.filter((run) => run.status === "queued");
   if (queued.length < 2) return queued;
 
   const queuedIds = new Set(queued.map((run) => run.userMessageId));

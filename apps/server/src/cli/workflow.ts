@@ -148,7 +148,6 @@ const listCommand = Command.make("list", {
           },
           RunsResult,
         );
-        // oxlint-disable-next-line t3code/explicit-run-origin -- workflow runs, not thread runs: none is read back from a provider transcript.
         const last = runs.at(-1);
         if (more === true && last !== undefined) {
           yield* Console.error(`More runs follow: pass --before ${last.runId} for the next page.`);

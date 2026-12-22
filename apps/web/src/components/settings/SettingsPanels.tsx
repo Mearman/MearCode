@@ -3,6 +3,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
+import { TelemetrySettings } from "./TelemetrySettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import {
@@ -78,7 +79,6 @@ import { scopedIdleCompaction } from "./scopedSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
-import { ClaudeSessionSyncSettings } from "./ClaudeSessionSyncSettings";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { managedTelemetryOffMessage, usePrimaryManagedPolicy } from "../../state/managedPolicy";
 import {
@@ -1322,6 +1322,10 @@ export function GeneralSettingsPanel() {
           }
         />
       </SettingsSection>
+
+      <SettingsSection id="privacy" title={gt`Privacy & telemetry`}>
+        <TelemetrySettings />
+      </SettingsSection>
     </SettingsPageContainer>
   );
 }
@@ -2213,8 +2217,6 @@ export function ThreadsSettingsPanel() {
           <SnoozePresetsRow />
         </SettingsSection>
       ) : null}
-
-      {!isProjectScope ? <ClaudeSessionSyncSettings /> : null}
 
       <SettingsSection id="usage-limits" title={gt`Usage limits`}>
         <SettingsRow

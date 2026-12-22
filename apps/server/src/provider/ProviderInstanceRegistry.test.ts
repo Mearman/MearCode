@@ -10,19 +10,16 @@ import {
   type ClaudeSettings,
   type CodexSettings,
   ProviderDriverKind,
-  type OrchestrationV2ProviderThread,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
   type ResolvedProviderInstanceEnvironment,
   ProviderInstanceId,
   ProviderSessionId,
-  ProviderThreadId,
+  ThreadId,
   SecretProviderId,
   SettingsSecretValue,
-  ThreadId,
   type SecretReference,
 } from "@t3tools/contracts";
-import { enrichProviderSnapshotWithVersionAdvisory } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -39,20 +36,10 @@ import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import * as ChildProcess from "effect/process/ChildProcess";
-import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { parseClaudeProcessTable } from "../claudeSessions/ClaudeProcessTable.ts";
-import { ClaudeSessionRegistryEntry } from "../claudeSessions/ClaudeSessionRegistry.ts";
-import {
-  ClaudeSpawnedProcesses,
-  makeClaudeSpawnedProcesses,
-} from "../claudeSessions/ClaudeSpawnedProcesses.ts";
-import * as ProcessRunner from "../processRunner.ts";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -120,8 +107,6 @@ const makeCodexConfig = (overrides: Partial<CodexSettings>): CodexSettings => ({
   ...overrides,
 });
 
-const encodeRegistryEntry = Schema.encodeEffect(Schema.fromJsonString(ClaudeSessionRegistryEntry));
-
 const makeClaudeConfig = (overrides: Partial<ClaudeSettings>): ClaudeSettings => ({
   enabled: false,
   binaryPath: "claude",
@@ -132,37 +117,6 @@ const makeClaudeConfig = (overrides: Partial<ClaudeSettings>): ClaudeSettings =>
   idleCompaction: "default",
   ...overrides,
 });
-
-const claudeProviderThread = (
-  providerInstanceId: ProviderInstanceId,
-  providerSessionId: ProviderSessionId,
-  appThreadId: ThreadId,
-  nativeId: string,
-  now: DateTime.Utc,
-): OrchestrationV2ProviderThread => {
-  const driver = ProviderDriverKind.make("claudeAgent");
-  return {
-    id: ProviderThreadId.make(`provider-thread:${nativeId}`),
-    driver,
-    providerInstanceId,
-    providerSessionId,
-    appThreadId,
-    ownerNodeId: null,
-    nativeThreadRef: { driver, nativeId, strength: "strong" },
-    nativeConversationHeadRef: null,
-    status: "idle",
-    firstRunOrdinal: null,
-    lastRunOrdinal: null,
-    handoffIds: [],
-    forkedFrom: null,
-    pendingBackgroundTasks: [],
-    contextUsage: null,
-    nativeMetadata: null,
-    goal: null,
-    createdAt: now,
-    updatedAt: now,
-  };
-};
 
 const makeTildeProviderFixtures = Effect.fn(
   "ProviderInstanceRegistry.test.makeTildeProviderFixtures",
@@ -564,16 +518,10 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         },
       };
 
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const spawned: Array<string> = [];
-      const recordingSpawner = ChildProcessSpawner.make((command) => {
-        if (ChildProcess.isStandardCommand(command)) spawned.push(command.command);
-        return spawner.spawn(command);
-      });
       const { registry } = yield* makeProviderInstanceRegistry<CodexDriverEnv | ClaudeDriverEnv>({
         drivers: [CodexDriver, ClaudeDriver],
         configMap,
-      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, recordingSpawner));
+      });
       const codex = yield* registry.getInstance(codexId);
       const claude = yield* registry.getInstance(claudeId);
       expect(codex).toBeDefined();
@@ -589,169 +537,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         installed: true,
         version: "2.1.219",
       });
-
-      // A refresh leaves the version advisory to a background fiber, so await the same call here.
-      // A real `npm view` reaches the registry and writes into the cache while teardown removes it.
-      const path = yield* Path.Path;
-      const settings = yield* (yield* ServerSettings.ServerSettingsService).getSettings;
-      for (const [instance, snapshot] of [
-        [codex!, codexSnapshot],
-        [claude!, claudeSnapshot],
-      ] as const) {
-        const maintenance = yield* instance.snapshot.resolveMaintenance();
-        yield* enrichProviderSnapshotWithVersionAdvisory(snapshot, maintenance, settings);
-      }
-      expect(spawned.map((command) => path.basename(command))).not.toContain("npm");
     }).pipe(Effect.provide(layerTest)),
-  );
-
-  it.live("refuses to send into a Claude session another process holds", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        if (yield* HostProcess.isWindows) return;
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const fixtures = yield* makeTildeProviderFixtures();
-        // pid 1 is outside the server's process tree and outlives the test.
-        const procStart = yield* (yield* ProcessRunner.make())
-          .run({
-            command: "ps",
-            args: ["-o", "lstart=", "-p", "1"],
-            env: { LC_ALL: "C", TZ: "UTC0" },
-          })
-          .pipe(Effect.map((result) => result.stdout.trim()));
-        expect(procStart).not.toBe("");
-        const sessionsDir = path.join(fixtures.claudeHomePath, "sessions");
-        yield* fileSystem.makeDirectory(sessionsDir);
-        yield* fileSystem.writeFileString(
-          path.join(sessionsDir, "1.json"),
-          yield* encodeRegistryEntry({ pid: 1, sessionId: "held-by-init", cwd: "/", procStart }),
-        );
-        const claudeId = ProviderInstanceId.make("claude_send_gate");
-        const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
-          drivers: [ClaudeDriver],
-          configMap: {
-            [claudeId]: {
-              driver: ProviderDriverKind.make("claudeAgent"),
-              enabled: true,
-              config: makeClaudeConfig({
-                enabled: true,
-                binaryPath: fixtures.claudeBinaryPath,
-                homePath: fixtures.claudeHomePath,
-              }),
-            },
-          },
-        });
-        const claude = yield* registry.getInstance(claudeId);
-        const threadId = ThreadId.make("thread:send-gate");
-        const providerSessionId = ProviderSessionId.make("session:send-gate");
-        const runtime = yield* claude!.orchestrationAdapter.openSession({
-          threadId,
-          providerSessionId,
-          modelSelection: { instanceId: claudeId, model: "claude-opus-5" },
-          runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            cwd: fixtures.claudeHomePath,
-          }),
-        });
-        const now = yield* DateTime.now;
-
-        const refusal = yield* Effect.flip(
-          runtime.resumeThread({
-            providerThread: claudeProviderThread(
-              claudeId,
-              providerSessionId,
-              threadId,
-              "held-by-init",
-              now,
-            ),
-          }),
-        );
-
-        // Fails if the driver exposes the adapter without the send gate, or stops confirming the
-        // holder by its procStart, which would refuse without offering a fork.
-        expect(refusal._tag).toBe("ProviderAdapterThreadInUseError");
-        expect(refusal.message).toContain("pid 1");
-        expect(refusal.message).toContain("Fork this conversation");
-        expect(
-          refusal._tag === "ProviderAdapterThreadInUseError" ? refusal.holderObserved : undefined,
-        ).toBe(true);
-      }),
-    ).pipe(Effect.provide(layerTest)),
-  );
-
-  it.live("counts a claude run under another Claude home's CLI as another writer", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        if (yield* HostProcess.isWindows) return;
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const fixtures = yield* makeTildeProviderFixtures();
-        const sessionsDir = path.join(fixtures.claudeHomePath, "sessions");
-        yield* fileSystem.makeDirectory(sessionsDir);
-        const procStart = "Thu Jan  1 00:00:00 2026";
-        // 101 is a CLI of another home, and its agent ran 102 against this one. 201 is this home's.
-        const processes = parseClaudeProcessTable(
-          [
-            `  ${process.pid}     1   100 ${procStart}`,
-            `  101   ${process.pid}   101 ${procStart}`,
-            `  102   101   101 ${procStart}`,
-            `  201   ${process.pid}   201 ${procStart}`,
-          ].join("\n"),
-        );
-        const spawned = makeClaudeSpawnedProcesses(Effect.succeed(processes), fileSystem.realPath);
-        spawned.register(101, path.join(fixtures.claudeHomePath, "other-home", "sessions"));
-        spawned.register(201, sessionsDir);
-        for (const [pid, sessionId] of [
-          [102, "nested"],
-          [201, "own"],
-        ] as const) {
-          yield* fileSystem.writeFileString(
-            path.join(sessionsDir, `${pid}.json`),
-            yield* encodeRegistryEntry({ pid, sessionId, cwd: "/", procStart }),
-          );
-        }
-        const claudeId = ProviderInstanceId.make("claude_two_homes");
-        const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
-          drivers: [ClaudeDriver],
-          configMap: {
-            [claudeId]: {
-              driver: ProviderDriverKind.make("claudeAgent"),
-              enabled: true,
-              config: makeClaudeConfig({
-                enabled: true,
-                binaryPath: fixtures.claudeBinaryPath,
-                homePath: fixtures.claudeHomePath,
-              }),
-            },
-          },
-        }).pipe(Effect.provideService(ClaudeSpawnedProcesses, spawned));
-        const claude = yield* registry.getInstance(claudeId);
-        const threadId = ThreadId.make("thread:two-homes");
-        const providerSessionId = ProviderSessionId.make("session:two-homes");
-        const runtime = yield* claude!.orchestrationAdapter.openSession({
-          threadId,
-          providerSessionId,
-          modelSelection: { instanceId: claudeId, model: "claude-opus-5" },
-          runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            cwd: fixtures.claudeHomePath,
-          }),
-        });
-        const now = yield* DateTime.now;
-        const check = (nativeId: string) =>
-          runtime.checkNativeThreadFree!(
-            claudeProviderThread(claudeId, providerSessionId, threadId, nativeId, now),
-          );
-
-        yield* check("own");
-        const refusal = yield* Effect.flip(check("nested"));
-
-        expect(refusal.message).toContain("pid 102");
-      }),
-    ).pipe(Effect.provide(layerTest)),
   );
 
   it.live("keeps usage and uncapped efforts when the CLI rejects get_settings", () =>

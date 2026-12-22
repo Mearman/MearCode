@@ -1,6 +1,5 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { LocalThreadMessage } from "@t3tools/client-runtime/work-log/thread-feed";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { pendingThreadCreationShell as sharedPendingThreadCreationShell } from "@t3tools/client-runtime/state/thread-outbox";
@@ -69,7 +68,7 @@ export function resolvePendingThreadCreation(input: {
   }
   if (creation.outcome?.kind === "failed") return creation;
   const detail = input.detail;
-  const latestRun = detail === null ? undefined : runsByOrigin(detail.runs, "t3").at(-1);
+  const latestRun = detail?.runs.at(-1);
   const terminalStatus = latestRun?.status;
   if (
     terminalStatus === "failed" ||

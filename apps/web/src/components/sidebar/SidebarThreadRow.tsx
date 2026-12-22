@@ -155,7 +155,6 @@ import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import { InlineButton } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
-import { Badge } from "../ui/badge";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   SidebarThreadHostPressureIcon,
@@ -1483,20 +1482,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         }}
       />
     ) : null;
-  // A thread whose latest run came from Claude Code in a terminal says so beside the terminals item.
-  const terminalOriginBadge =
-    thread.latestRun?.external === true ? (
-      <SharedTooltipTrigger
-        render={<Badge variant="outline" size="sm" />}
-        label={
-          <>
-            <T>The latest activity in this thread came from Claude Code in a terminal.</T>
-          </>
-        }
-      >
-        <T>Terminal</T>
-      </SharedTooltipTrigger>
-    ) : null;
   const terminalStatusIcon = (
     <ThreadTerminalStatusButton
       threadRef={threadRef}
@@ -1710,13 +1695,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </span>
         );
       case "terminals":
-        if (runningTerminalIds.length === 0 && terminalOriginBadge === null) return null;
-        return (
-          <>
-            {terminalOriginBadge}
-            {runningTerminalIds.length > 0 ? terminalStatusIcon : null}
-          </>
-        );
+        return runningTerminalIds.length > 0 ? terminalStatusIcon : null;
       case "subagents":
         return subagentsBadge;
       case "pullRequest":

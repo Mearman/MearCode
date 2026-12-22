@@ -17,7 +17,7 @@ it.effect("hydrates PATH when the desktop handoff is absent", () =>
     let calls = 0;
     const env: NodeJS.ProcessEnv = { SHELL: "/bin/bash", PATH: "/usr/bin" };
 
-    const unread = yield* fixPath().pipe(
+    yield* fixPath().pipe(
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(HostProcess.Environment, env),
       Effect.provideService(PosixShellProbeExecFile, () => {
@@ -27,7 +27,6 @@ it.effect("hydrates PATH when the desktop handoff is absent", () =>
       Effect.provide(NodeServices.layer),
     );
 
-    assert.equal(unread, false);
     assert.equal(calls, 1);
     assert.equal(env.PATH, "/opt/tools/bin:/usr/bin");
   }),
@@ -72,15 +71,13 @@ it.effect("falls back to existing CLI dirs when probes return no PATH", () =>
         PATH: testCase.inherited(home),
       };
 
-      const unread = yield* fixPath().pipe(
+      yield* fixPath().pipe(
         Effect.provideService(HostProcess.Platform, "darwin"),
         Effect.provideService(HostProcess.Environment, env),
         Effect.provideService(PosixShellProbeExecFile, () => testCase.probe),
       );
 
       assert.equal(env.PATH, testCase.expected(home));
-      // Fallback CLI directories are not the shell's PATH, so startup keeps asking the shell.
-      assert.equal(unread, testCase.probe === "");
     }
   }).pipe(Effect.provide(NodeServices.layer)),
 );

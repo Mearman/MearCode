@@ -66,12 +66,7 @@ import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
-import {
-  canMoveThreadAccount,
-  canTurnThreadIntoProject,
-  useThreadActions,
-} from "./useThreadActions";
-import { openClaudeMoveDialog } from "../components/settings/claudeMoveDialogState";
+import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
 function failureToast(title: string, error: unknown, m: M) {
   toastManager.add(
@@ -180,7 +175,6 @@ export function useThreadActionMenu(input: {
         canContinueElsewhere:
           threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
-        canMoveAccount: canMoveThreadAccount(threadRef, thread.modelSelection.instanceId),
         ...(shortcutLabel ? { shortcutLabel } : {}),
       },
       m,
@@ -347,13 +341,6 @@ export function useThreadActionMenu(input: {
           return;
         case "share-guest":
           openGuestShareDialog(threadRef);
-          return;
-        case "move-account":
-          openClaudeMoveDialog({
-            environmentId: threadRef.environmentId,
-            sourceInstanceId: thread.modelSelection.instanceId,
-            threadId: threadRef.threadId,
-          });
           return;
         case "turn-into-project": {
           const result = await turnThreadIntoProject(threadRef);

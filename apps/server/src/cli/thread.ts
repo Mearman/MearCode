@@ -1,7 +1,6 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import {
-  ClaudeHeldSessionAgentSend,
   ModelSelection,
   NonNegativeInt,
   OrchestratorMcpFailure,
@@ -23,7 +22,6 @@ import {
   type OrchestratorMcpThreadTimelineItem,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -776,8 +774,7 @@ const runsAfter = Effect.fn("cli.thread.runsAfter")(function* (
   );
   const own = recentRuns.find((run) => run.runId === runId);
   if (own === undefined) return { later: [], sent: true };
-  // A turn sent from the CLI's own session is another request too.
-  const later = runsByOrigin(recentRuns, "any").filter((run) => run.ordinal > own.ordinal);
+  const later = recentRuns.filter((run) => run.ordinal > own.ordinal);
   if (later.length === 0) return { later, sent: false };
   const { items } = yield* readTimeline(tools, threadId, "messages");
   const sent = items.some(
@@ -1281,12 +1278,6 @@ const threadSendCommand = Command.make("send", {
   ...projectLocationFlags,
   thread: threadArgument,
   message: messageArgument,
-  heldSession: Flag.Literals("held-session", ClaudeHeldSessionAgentSend.literals).pipe(
-    Flag.withDescription(
-      "What to do if a terminal has this Claude thread's session open: ask (send nothing) or fork. Defaults to ask.",
-    ),
-    Flag.optional,
-  ),
   outputSchema: outputSchemaFlag,
   wait: waitFlag,
   json: jsonFlag,
@@ -1323,14 +1314,7 @@ const threadSendCommand = Command.make("send", {
           }
           const sent = yield* tools.call(
             "t3_thread_send",
-            {
-              threadId,
-              message,
-              mode: "queue",
-              ...output,
-              // `ask` is what an agent's send does when it names nothing.
-              ...(Option.getOrUndefined(flags.heldSession) === "fork" ? { forkIfHeld: true } : {}),
-            },
+            { threadId, message, mode: "queue", ...output },
             OrchestratorMcpThreadSendResult,
           );
           if (flags.wait) {

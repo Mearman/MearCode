@@ -72,13 +72,10 @@ export function useWorktreeSetup(input: {
   const target = started ? startedSetup : routeThreadRef;
   const runPreparing = activityRun?.status === "preparing";
   const retryableRunIdsKey = [
-    ...(serverProjection === null
-      ? []
-      : workspacePreparationRetryRunIds(
-          serverProjection.runs,
-          serverProjection.turnItems,
-          serverProjection.thread.modelSelection.instanceId,
-        )),
+    ...workspacePreparationRetryRunIds(
+      serverProjection?.runs ?? [],
+      serverProjection?.turnItems ?? [],
+    ),
   ].join("\n");
   // Stop settles the run before checkout cleanup publishes the final setup snapshot.
   const snapshotQuery = useEnvironmentQuery(

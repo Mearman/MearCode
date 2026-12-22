@@ -27,7 +27,6 @@ export type ThreadActionMenuId =
   | "organize"
   | "hand-off"
   | "share-guest"
-  | "move-account"
   | "move-workspace"
   | "continue-elsewhere"
   | "copy"
@@ -141,8 +140,6 @@ export interface ThreadActionMenuState {
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
-  /** A Claude thread on a server that moves threads, with another Claude account to move to. */
-  readonly canMoveAccount?: boolean;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
   readonly shortcutLabel?: (command: KeybindingCommand) => string | null;
 }
@@ -630,16 +627,6 @@ export function buildThreadActionMenuItems(
       : []),
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest")), icon: "user-plus" }]
-      : []),
-    ...(state.canMoveAccount
-      ? [
-          {
-            id: "move-account" as const,
-            label: resolve(msg("Move to another Claude account…")),
-            icon: "arrow-left-right",
-            disabled: state.isRunning,
-          },
-        ]
       : []),
     ...(state.canMoveWorkspace
       ? [

@@ -474,7 +474,6 @@ export const layerExecutor: Layer.Layer<
                                 messageId: message.id,
                                 projectId: disabledError.projectId,
                                 instanceId: disabledError.instanceId,
-                                reason: disabledError.reason,
                               },
                             ),
                         }),

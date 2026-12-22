@@ -38,7 +38,6 @@ import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ServerHttp from "../../http.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
-import * as MeshChannels from "../../mesh/MeshChannels.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
@@ -262,9 +261,7 @@ const serveBox = (
     });
     const layerBoxPeerLinks = PeerMcpClient.layer.pipe(
       Layer.provideMerge(PeerLinks.layer),
-      // Links dial through the mesh channels' client, as the server's do.
-      Layer.provide(MeshChannels.layerHttpClient),
-      Layer.provide(MeshChannels.layer),
+      Layer.provide(FetchHttpClient.layer),
     );
     const layerBoxSupport = McpToolkitSupport.layerMcpToolkitSupport.pipe(
       Layer.provideMerge(seedProjects(projects)),

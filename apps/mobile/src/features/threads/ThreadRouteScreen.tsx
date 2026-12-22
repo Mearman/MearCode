@@ -52,7 +52,6 @@ import {
   projectScriptTerminalInput,
   resolveProjectScripts,
 } from "@t3tools/shared/projectScripts";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useConnectionsReady, workspaceConnections } from "../../state/workspace";
 import { useEnvironmentShellReadiness, useShellRemovedThread } from "../../state/shell";
@@ -1318,11 +1317,8 @@ function ThreadRouteContent(
     hasWorktree: selectedThread?.worktreePath != null,
     retryablePreparation:
       selectedThreadDetail !== null &&
-      workspacePreparationRetryRunIds(
-        selectedThreadDetail.runs,
-        selectedThreadDetail.turnItems,
-        selectedThreadDetail.thread.modelSelection.instanceId,
-      ).size > 0,
+      workspacePreparationRetryRunIds(selectedThreadDetail.runs, selectedThreadDetail.turnItems)
+        .size > 0,
     runs: selectedThreadDetail?.runs ?? [],
     userMessages: [
       ...(selectedThreadDetail?.messages ?? []).flatMap((message) =>
@@ -1607,9 +1603,8 @@ function ThreadRouteContent(
   const requiresWorktreePath =
     selectedThreadDetail === null ||
     selectedThreadCreation?.message.creation?.workspaceMode === "worktree" ||
-    runsByOrigin(selectedThreadDetail.runs, "t3").findLast(
-      (run) => run.workspacePreparation !== undefined,
-    )?.workspacePreparation?.type === "worktree";
+    selectedThreadDetail.runs.findLast((run) => run.workspacePreparation !== undefined)
+      ?.workspacePreparation?.type === "worktree";
   const serverConfig = routeEnvironmentRuntime?.serverConfig ?? null;
   return (
     <>

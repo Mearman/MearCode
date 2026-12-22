@@ -6,14 +6,13 @@ import {
   type AuthMcpClientAccess,
   type ExecutionEnvironmentDescriptor,
 } from "@t3tools/contracts";
-import { generateMeshIdentityKeyPair } from "@t3tools/shared/mesh/keys.testkit";
-import { meshIdentityFingerprint, type MeshIdentityKeyPair } from "@t3tools/shared/mesh/identity";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -32,9 +31,6 @@ import * as ServerHttp from "../http.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
-import * as MeshHttp from "../mesh/http.ts";
-import * as MeshChannels from "../mesh/MeshChannels.ts";
-import * as MeshIdentity from "../mesh/MeshIdentity.ts";
 import * as PeerHttp from "./http.ts";
 import * as PeerClientPairing from "./PeerClientPairing.ts";
 import * as PeerLinks from "./PeerLinks.ts";
@@ -44,7 +40,6 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
 class PeerTestApi extends HttpApi.make("environment")
   .add(EnvironmentHttpApi.groups.metadata)
-  .add(EnvironmentHttpApi.groups.meshIdentity)
   .add(EnvironmentHttpApi.groups.mcpOAuth)
   .add(EnvironmentHttpApi.groups.peerLink) {}
 
@@ -89,8 +84,6 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
   tools: Layer.Layer<never, E, R>,
   /** More of its HTTP routes, whose handlers get the same auth and settings. */
   routes: Layer.Layer<never, E2, R2> = Layer.empty,
-  /** The mesh identity it holds; one of its own otherwise, whatever its descriptor names. */
-  meshIdentity: MeshIdentityKeyPair = generateMeshIdentityKeyPair(),
 ) =>
   Effect.gen(function* () {
     const descriptor = yield* Ref.make(initial);
@@ -133,16 +126,6 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
         ),
         Layer.provide(PeerHttp.layer.pipe(Layer.provide(PeerClientPairing.layerIssuer))),
         Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
-        Layer.provide(
-          MeshHttp.layer.pipe(
-            Layer.provide(
-              Layer.succeed(MeshIdentity.MeshIdentity, {
-                ...meshIdentity,
-                fingerprint: meshIdentityFingerprint(meshIdentity.publicKey),
-              }),
-            ),
-          ),
-        ),
         Layer.provide(AuthHttp.layerAuthenticatedAuth),
       ),
       McpHttpServer.layerMcpTransport(tools).pipe(
@@ -208,13 +191,10 @@ export const layerLinkingEnvironment = <E = never>(
 ) =>
   PeerMcpClient.layer.pipe(
     Layer.provideMerge(PeerLinks.layer),
-    // The HTTP client links dial with, routed by the channels as the server's is; not exported, so
-    // a caller that provides its own client keeps it.
-    Layer.provide(MeshChannels.layerHttpClient),
-    Layer.provideMerge(MeshChannels.layer),
     Layer.provideMerge(settings),
     Layer.provideMerge(database),
     Layer.provideMerge(secrets),
+    Layer.provide(FetchHttpClient.layer),
     // Peers here are served on 127.0.0.1, so only `localhost` stands for this machine.
     Layer.provide(Layer.succeed(PeerLinks.LoopbackHost, (host) => host === "localhost")),
     // Services that act for this environment, such as delegation, name it too.

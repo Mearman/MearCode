@@ -45,6 +45,7 @@ import {
   type ThreadFeedCache,
   deriveThreadFeedPresentation,
   failedFeedRunIds,
+  isAsyncFeedMessage,
   isContextCompactionActivityGroup,
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
@@ -60,7 +61,6 @@ import {
 } from "@t3tools/contracts";
 import { imageMimeType } from "@t3tools/shared/image";
 import { formatModelSlugName } from "@t3tools/shared/model";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { videoMimeType } from "@t3tools/shared/video";
 import * as DateTime from "effect/DateTime";
@@ -671,7 +671,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const requiresWorktreePath = useMemo(
     () =>
       projection === null ||
-      runsByOrigin(projection.runs, "t3").findLast((run) => run.workspacePreparation !== undefined)
+      projection.runs.findLast((run) => run.workspacePreparation !== undefined)
         ?.workspacePreparation?.type === "worktree",
     [projection],
   );
@@ -1617,11 +1617,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const retryablePreparation = useMemo(
     () =>
       projection !== null &&
-      workspacePreparationRetryRunIds(
-        projection.runs,
-        projection.turnItems,
-        projection.thread.modelSelection.instanceId,
-      ).size > 0,
+      workspacePreparationRetryRunIds(projection.runs, projection.turnItems).size > 0,
     [projection],
   );
   const { visible: worktreeSetupSnapshot } = useWorktreeSetup({
@@ -1702,7 +1698,12 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     const failedRunIds = failedFeedRunIds(feed, latestRun, feedCache);
     const lastAnswerByRun = new Map<RunId, string>();
     for (const entry of feed) {
-      if (entry.type === "message" && entry.message.role === "assistant" && entry.message.runId)
+      if (
+        entry.type === "message" &&
+        entry.message.role === "assistant" &&
+        entry.message.runId &&
+        !isAsyncFeedMessage(entry.message)
+      )
         lastAnswerByRun.set(entry.message.runId, entry.message.id);
     }
     const terminalAnswers = new Set(lastAnswerByRun.values());

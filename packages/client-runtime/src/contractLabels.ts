@@ -4,7 +4,6 @@
  */
 import {
   type BrowserImportFailureReason,
-  type ClaudeHeldSessionSend,
   isRuntimeModeAbove,
   managedCapabilityDenial as contractsManagedCapabilityDenial,
   managedUpdatesDenial as contractsManagedUpdatesDenial,
@@ -210,23 +209,6 @@ export function idleCompactionModeLabel(
   resolve: M = mSource,
 ): string {
   return resolve(IDLE_COMPACTION_MODE_LABELS[mode]);
-}
-
-const CLAUDE_HELD_SESSION_SEND_LABELS: Record<ClaudeHeldSessionSend | "default", string | Msg> = {
-  default: msg({ context: "held Claude session send" })`Use default`,
-  ask: msg("Ask each time"),
-  adopt: msg("Hand to the terminal"),
-  fork: msg("Continue in a fork"),
-  send: msg("Send anyway"),
-  takeOver: msg("Take over when idle"),
-};
-
-/** @public Labels for `ClaudeHeldSessionSend` values, plus "default" for no setting. */
-export function claudeHeldSessionSendLabel(
-  choice: ClaudeHeldSessionSend | "default",
-  resolve: M = mSource,
-): string {
-  return resolve(CLAUDE_HELD_SESSION_SEND_LABELS[choice]);
 }
 
 const BROWSER_IMPORT_FAILURE_MESSAGES: Record<BrowserImportFailureReason, string> = {

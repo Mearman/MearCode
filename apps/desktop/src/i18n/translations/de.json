@@ -1,95 +1,18 @@
 {
   "eb8939d7f18bd058": "T3 Code konnte nicht gestartet werden",
-  "235797f13642b975": [
-    "Ein inoffizieller Fork auf Basis des Quellcodes von ",
-    ["upstream"],
-    ". Nicht mit T3 Tools, Inc. verbunden und weder von T3 Tools, Inc. unterstützt noch gepflegt."
-  ],
   "eb7a98801da6a8d7": "Dieses T3-Home ist nicht verfügbar",
-  "d9f57a8bfdc94317": "Für dieses T3-Home ist ein älterer T3-Code-Hintergrunddienst eingerichtet, der möglicherweise noch eine Version ohne Besitzsperre ausführt. Aktualisiere ihn mit `t3 update` oder entferne ihn mit `t3 service uninstall` und übergib dabei `--base-dir` mit diesem T3-Home. Verwende `npx t3@latest`, wenn `t3` fehlt oder veraltet ist. Öffne T3 Code dann erneut.",
-  "b374ba7debe63beb": "Ein anderer T3-Code-Server belegt dieses T3-Home, antwortet aber nicht. Wenn er gerade startet oder aktualisiert wird, warte darauf und öffne T3 Code erneut. Andernfalls stoppe ihn und öffne T3 Code dann erneut.",
-  "372ad65d2ed4863b": [
-    "Ein anderer T3-Code-Server (PID ",
-    ["pid"],
-    ", Port ",
-    ["port"],
-    ") belegt dieses T3-Home, antwortet aber nicht. Wenn er gerade startet oder aktualisiert wird, warte darauf und öffne T3 Code erneut. Andernfalls stoppe ihn und öffne T3 Code dann erneut."
-  ],
-  "b85103ca3e075e6e": [
-    "Ein T3-Code-Server aus einer älteren Version (PID ",
-    ["pid"],
-    ", Port ",
-    ["port"],
-    ") verwendet dieses T3-Home. Er stammt aus der Zeit vor der Besitzsperre, daher kann T3 Code sich nicht mit ihm verbinden. Stoppe diesen Prozess und öffne T3 Code dann erneut."
-  ],
-  "0a28ec2c8d98a273": [
-    "Ein T3-Code-Entwicklungsserver (PID ",
-    ["pid"],
-    ", Port ",
-    ["port"],
-    ") verwendet dieses T3-Home. Stoppe ihn oder gib ihm ein separates T3CODE_HOME und öffne T3 Code dann erneut."
-  ],
-  "1ac5a18908c22a06": [
-    "Der T3-Code-Server, der dieses T3-Home verwendet (PID ",
-    ["pid"],
-    "), lauscht nur auf ",
-    ["origin"],
-    ", daher kann T3 Code sich auf diesem Rechner nicht mit ihm verbinden. Starte ihn ohne bestimmten Host neu und öffne T3 Code dann erneut."
-  ],
-  "53c53c05353be1c9": [
-    "Auf Port ",
-    ["port"],
-    ", wo der T3-Code-Server dieses T3-Homes (PID ",
-    ["pid"],
-    ") sein sollte, hat eine andere Umgebung geantwortet. Stoppe, was sonst auf diesem Port lauscht, und öffne T3 Code dann erneut."
-  ],
-  "f2df5b4834b1d0fa": [
-    "Der T3-Code-Server, der dieses T3-Home verwendet (PID ",
-    ["pid"],
-    ", Version ",
-    ["version"],
-    "), ist für diese App zu alt. Aktualisiere ihn mit `t3 update` und übergib dabei `--base-dir` mit diesem T3-Home. Öffne T3 Code dann erneut."
-  ],
-  "b4e5ff8227a45e2c": [
-    "Der T3-Code-Server, der dieses T3-Home verwendet (PID ",
-    ["pid"],
-    ", Version ",
-    ["version"],
-    "), ist neuer als diese App. Aktualisiere T3 Code und öffne es dann erneut."
-  ],
-  "bb6c549f802f7ad5": [
-    "T3 Code konnte sich nicht beim T3-Code-Server anmelden, der dieses T3-Home verwendet (PID ",
-    ["pid"],
-    ", Version ",
-    ["version"],
-    "). Wenn diese Version von der dieser App abweicht, aktualisiere die ältere der beiden und öffne T3 Code dann erneut."
-  ],
   "a296e790f9a214aa": ["Zu ", ["requestedApp"], " wechseln?"],
-  "0ce4afa127b42905": [
-    "Beim Wechsel wird ",
-    ["runningApp"],
-    " geschlossen. Befehle in lokalen Terminals werden beendet, und laufende Agenten können unterbrochen werden."
-  ],
+  "0ce4afa127b42905": ["Beim Wechsel wird ", ["runningApp"], " geschlossen. Befehle in lokalen Terminals werden beendet, und laufende Agenten können unterbrochen werden."],
   "ca6445ddae9080f7": ["Zu ", ["requestedApp"], " wechseln"],
   "a1f25b9eb19f653d": ["Wechsel zu ", ["requestedApp"], " nicht möglich"],
   "e596d72661bcd5cc": "Prüfe, ob die App noch installiert ist und du sie öffnen darfst.",
-  "bc6141a0927f0417": [
-    "Nach dieser Meldung wird ",
-    ["runningApp"],
-    " geschlossen. Öffne ",
-    ["requestedApp"],
-    " selbst, um fortzufahren."
-  ],
+  "bc6141a0927f0417": ["Nach dieser Meldung wird ", ["runningApp"], " geschlossen. Öffne ", ["requestedApp"], " selbst, um fortzufahren."],
   "64e0499bb84f2dbc": "Gib die Basis-URL eines laufenden T3 Code-Entwicklungsservers auf diesem Gerät, im LAN oder im Tailnet ein.",
   "be9c862bf6362cf6": "Gib den vollständigen Pfad zu einem Build-Ordner mit index.html ein.",
   "2fcf62b16083c240": "Die Frontend-Einstellung konnte nicht gespeichert werden",
   "e65bbe9fcd576a10": "OK",
   "0d4569fb5cff90e0": "Nach einer neueren Version wird gesucht…",
-  "be924a534cb8ecc5": [
-    "Version ",
-    ["version"],
-    " ist verfügbar. Sie enthält möglicherweise eine Korrektur."
-  ],
+  "be924a534cb8ecc5": ["Version ", ["version"], " ist verfügbar. Sie enthält möglicherweise eine Korrektur."],
   "72dea87608e4858d": ["Auf ", ["version"], " aktualisieren"],
   "6c20f0e321c37953": [["version"], " wird heruntergeladen."],
   "c94fd55a1205c79a": [["version"], " wird heruntergeladen (", ["percent"], " %)."],
@@ -102,12 +25,7 @@
   "36376190a4b2e0fa": "Beenden",
   "8ac85f6f6b935f15": "Der Server hat keine Ausgabe geschrieben.",
   "4b99117c06a10209": ["Version ", ["version"], ". Logs: ", ["logDir"]],
-  "c7854618856ecd2f": [
-    "Version ",
-    ["version"],
-    ". T3 Code versucht es im Hintergrund erneut. Logs: ",
-    ["logDir"]
-  ],
+  "c7854618856ecd2f": ["Version ", ["version"], ". T3 Code versucht es im Hintergrund erneut. Logs: ", ["logDir"]],
   "4f12f349194f1c68": "Das WSL-Backend ist weiterhin nicht verfügbar",
   "1f0546c43b56fda7": "T3 Code verwendet für diesen Start das Windows-Backend und versucht es beim nächsten App-Start erneut mit WSL.",
   "1d2cdba7f33a334f": "Das WSL-Backend konnte nicht starten",
@@ -117,6 +35,24 @@
     "Ein anderer T3-Code-Server, etwa der Hintergrunddienst, verwendet dieses Datenverzeichnis, oder ein älterer Hintergrunddienst ist dafür eingerichtet. Stoppe diesen Server oder versuche `t3 update`. Wenn der ältere Launcher sich nicht aktualisieren kann, führe `t3 service uninstall` aus und installiere ihn optional mit `t3 service install` aus einer aktuellen CLI neu. Verwende `npx t3@latest`, wenn `t3` fehlt oder veraltet ist, und übergib jedem Befehl `",
     ["flag"],
     "`. Öffne T3 Code dann erneut. Du kannst auch ein separates T3CODE_HOME setzen und mit dem laufenden Server koppeln."
+  ],
+  "da633553704329ef": ["Der T3-Code-Hintergrunddienst verwendet dieses T3-Home (PID ", ["pid"], ", Port ", ["port"], ", Version ", ["version"], "). Stoppe ihn mit `", ["command"], "` und öffne T3 Code dann erneut. Du kannst auch ein separates T3CODE_HOME setzen und mit dem laufenden Server koppeln."],
+  "8d2a42527fff502b": ["Der T3-Code-Hintergrunddienst verwendet dieses T3-Home (PID ", ["pid"], ", Port ", ["port"], "). Stoppe ihn mit `", ["command"], "` und öffne T3 Code dann erneut. Du kannst auch ein separates T3CODE_HOME setzen und mit dem laufenden Server koppeln."],
+  "57a607f86f2e172e": [
+    "Ein anderer T3-Code-Server (zum Beispiel `t3 serve` oder einer, der über SSH gestartet wurde) verwendet dieses T3-Home (PID ",
+    ["pid"],
+    ", Port ",
+    ["port"],
+    ", Version ",
+    ["version"],
+    "). Wenn eine T3-Code-App auf einem anderen Rechner ihn über SSH gestartet hat, startet diese App ihn neu: Entferne oder trenne dort diese SSH-Umgebung oder beende diese App. Stoppe dann den Server und öffne T3 Code erneut. Du kannst auch ein separates T3CODE_HOME setzen und mit dem laufenden Server koppeln."
+  ],
+  "ced465c680b76749": [
+    "Ein anderer T3-Code-Server (zum Beispiel `t3 serve` oder einer, der über SSH gestartet wurde) verwendet dieses T3-Home (PID ",
+    ["pid"],
+    ", Port ",
+    ["port"],
+    "). Wenn eine T3-Code-App auf einem anderen Rechner ihn über SSH gestartet hat, startet diese App ihn neu: Entferne oder trenne dort diese SSH-Umgebung oder beende diese App. Stoppe dann den Server und öffne T3 Code erneut. Du kannst auch ein separates T3CODE_HOME setzen und mit dem laufenden Server koppeln."
   ],
   "8d0e24a49eef1cd1": "Prüfe den Entwicklungsserver und versuche es erneut.",
   "84da4a267b180590": "Baue die Web-App in diesen Ordner. Das Fenster lädt neu, sobald index.html erscheint.",
@@ -185,17 +121,7 @@
   "2a756fa33474e953": "Neu starten",
   "ff98238d55935e08": "Suche nach Updates fehlgeschlagen",
   "fd5639b545281ae6": "Es konnte nicht nach Updates gesucht werden.",
-  "e370358afa225f8f": [
-    "Dieser ",
-    ["build"],
-    "-Build kann sich über den Kanal ",
-    ["saved"],
-    " nicht selbst aktualisieren. Stelle den Update-Kanal wieder auf ",
-    ["build"],
-    " um oder nutze Review neben Update-Kanal, um den Wechsel zu ",
-    ["saved"],
-    " erneut zu versuchen."
-  ],
+  "e370358afa225f8f": ["Dieser ", ["build"], "-Build kann sich über den Kanal ", ["saved"], " nicht selbst aktualisieren. Stelle den Update-Kanal wieder auf ", ["build"], " um oder nutze Review neben Update-Kanal, um den Wechsel zu ", ["saved"], " erneut zu versuchen."],
   "1f5f812f6dfbddce": "Ein unbekannter Fehler ist aufgetreten. Bitte versuche es später erneut.",
   "21f3082feec7a4a3": "Updates nicht verfügbar",
   "f50c240922fc42a6": "Automatische Updates sind derzeit nicht verfügbar.",
@@ -263,5 +189,6 @@
   "4188ef53a7b02ef1": "Bilder",
   "c38ec1ad5100c82e": "Manuelles Update erforderlich",
   "50423d47fe8e463f": "Diese Kopie kann keine Updates installieren. Starte das AppImage direkt oder installiere unter Ubuntu oder Debian das .deb-Paket.",
-  "9836bb67559ddebc": "Downloads öffnen"
+  "9836bb67559ddebc": "Downloads öffnen",
+  "235797f13642b975": ["Ein inoffizieller Fork auf Basis des Quellcodes von ", ["upstream"], ". Nicht mit T3 Tools, Inc. verbunden und weder von T3 Tools, Inc. unterstützt noch gepflegt."]
 }

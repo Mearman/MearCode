@@ -5,15 +5,12 @@ import {
   EnvironmentHttpApi,
   EnvironmentId,
   type ExecutionEnvironmentCapabilities,
-  type ExecutionEnvironmentDescriptor,
   managedCapabilityDenial,
   MCP_PEER_LINK_SOFTWARE_ID,
   type PeerLink,
   type PeerLinkCreateInput,
   PeerLinkError,
   type PeerLinkName,
-  containsControlCharacters,
-  printableText,
   type PeerLinkSummary,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -41,27 +38,15 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassification";
-import { meshOriginFingerprint, meshOriginFor } from "@t3tools/shared/mesh/origin";
-import * as MeshChannels from "../mesh/MeshChannels.ts";
-import type { MeshRouteEntry } from "../mesh/MeshChannels.ts";
-import {
-  decodeMeshIdentityKey,
-  MESH_IDENTITY_PROOF_NONCE_BYTES,
-  meshIdentityFingerprint,
-  meshIdentityFingerprintMatches,
-  verifyMeshIdentityProof,
-} from "@t3tools/shared/mesh/identity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { PRODUCT_NAME, UPSTREAM_PRODUCT_NAME } from "@t3tools/shared/productName";
 import * as PeerNameLookup from "./PeerNameLookup.ts";
 
 const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
   .add(EnvironmentHttpApi.groups.metadata)
-  .add(EnvironmentHttpApi.groups.meshIdentity)
   .add(EnvironmentHttpApi.groups.mcpOAuth)
   .annotateMerge(EnvironmentHttpApi.annotations);
 
@@ -103,60 +88,8 @@ export interface ResolvedPeerLink {
   readonly capabilities: ExecutionEnvironmentCapabilities;
 }
 
-/** A stored link, or a row with any column that does not decode, named by its raw id and label. */
-export type StoredPeerLink =
-  | { readonly _tag: "readable"; readonly link: PeerLink }
-  | { readonly _tag: "unreadable"; readonly environmentId: string; readonly label: string };
-
-/** A link resolved at the mesh origin of the identity its machine proved. */
-export interface MeshResolvedPeerLink extends ResolvedPeerLink {
-  readonly identity: MeshIdentity;
-  /** Where its token is kept: a new link in the meantime keeps its token under another name. */
-  readonly secretName: string;
-}
-
-/** A stored mesh identity key and what derives from it; undefined when it does not decode. */
-export const meshIdentityOf = (encoded: string) => {
-  const key = decodeMeshIdentityKey(encoded);
-  if (key === undefined) return undefined;
-  const fingerprint = meshIdentityFingerprint(key);
-  return { encoded, key, fingerprint, origin: meshOriginFor(fingerprint) };
-};
-export type MeshIdentity = NonNullable<ReturnType<typeof meshIdentityOf>>;
-
-/**
- * A link's addresses split into tunnels (loopback ones, forwarded to the machine) and the rest;
- * undefined when a stored address does not parse.
- */
-export const linkAddresses = (urls: ReadonlyArray<string>) => {
-  const tunnels: Array<string> = [];
-  const others: Array<string> = [];
-  for (const url of urls) {
-    const parsed = URL.parse(url);
-    if (parsed === null) return undefined;
-    (isLocalLoopbackHost(parsed.hostname) ? tunnels : others).push(url);
-  }
-  return { tunnels, others };
-};
-
-/** Where a link reaches its machine once on the mesh: its mesh origin, then every non-tunnel. */
-const meshRouteUrls = (
-  addresses: NonNullable<ReturnType<typeof linkAddresses>>,
-  origin: string,
-) => [origin, ...addresses.others.filter((url) => url !== origin)];
-
 /** What a link's session is called in the peer's Connections, before this environment's label. */
-export const LINK_CLIENT_NAME_PREFIX = `${PRODUCT_NAME} · `;
-// A peer built under upstream's name still labels its links this way.
-const UPSTREAM_LINK_CLIENT_NAME_PREFIX = `${UPSTREAM_PRODUCT_NAME} · `;
-
-/** A link session's label without the prefix either side's build puts before the label. */
-export function linkClientVia(label: string): string {
-  for (const prefix of [LINK_CLIENT_NAME_PREFIX, UPSTREAM_LINK_CLIENT_NAME_PREFIX]) {
-    if (label.startsWith(prefix)) return label.slice(prefix.length);
-  }
-  return label;
-}
+export const LINK_CLIENT_NAME_PREFIX = "T3 Code · ";
 
 /**
  * Links from this environment to others. Linking signs this environment in to
@@ -180,11 +113,6 @@ export class PeerLinks extends Context.Service<
     readonly list: Effect.Effect<ReadonlyArray<PeerLinkSummary>, PeerLinkError>;
     /** The unexpired links' names, from what is stored, without asking any peer. */
     readonly names: Effect.Effect<ReadonlyArray<PeerLinkName>, PeerLinkError>;
-    /**
-     * Every stored link, expired ones too, without asking any machine. A row with any column that
-     * does not decode is listed by its raw id and label alone, so one bad row hides no other link.
-     */
-    readonly stored: Effect.Effect<ReadonlyArray<StoredPeerLink>, PeerLinkError>;
     /** The stored link, without asking the peer whether it answers. */
     readonly get: (
       environmentId: EnvironmentId,
@@ -202,34 +130,6 @@ export class PeerLinks extends Context.Service<
       environmentId: EnvironmentId,
       outcome: { readonly error: string | null },
     ) => Effect.Effect<void>;
-    /**
-     * Keeps where discovery heard a linked machine with its approved key, so its link reaches it
-     * there through the mesh channel even once discovery is off or no longer hears it.
-     */
-    readonly recordMeshAddresses: (route: MeshRouteEntry) => Effect.Effect<void>;
-    /**
-     * The mesh identity key of the linked machine: the one stored on its link, or else the one the
-     * machine proves now over the link's loopback tunnel addresses, never its others, which anyone
-     * on that network could answer at. No credential is sent for it.
-     */
-    readonly linkIdentity: (environmentId: EnvironmentId) => Effect.Effect<string, PeerLinkError>;
-    /**
-     * The link ready to call at the mesh origin of `identityKey`, from `linkIdentity`, once the
-     * machine answered there as itself. Nothing about the link is changed.
-     */
-    readonly resolveAtMesh: (
-      environmentId: EnvironmentId,
-      identity: MeshIdentity,
-    ) => Effect.Effect<MeshResolvedPeerLink, PeerLinkError>;
-    /**
-     * Moves a link resolved by `resolveAtMesh` onto its mesh origin, dropping its tunnel addresses
-     * and keeping its token, access and dates. Refused with `unknown_link` if the link was changed,
-     * linked again, unlinked or pinned to another key since it was resolved, or its stored addresses
-     * do not parse; `storage` if the write failed.
-     */
-    readonly adoptMeshRoute: (
-      resolved: MeshResolvedPeerLink,
-    ) => Effect.Effect<PeerLink, PeerLinkError>;
     /** Records a later end the peer gives the link's session: using a link renews it there. */
     readonly recordExpiry: (
       environmentId: EnvironmentId,
@@ -239,8 +139,7 @@ export class PeerLinks extends Context.Service<
 >()("t3/peer/PeerLinks") {}
 
 interface PeerLinkRow {
-  /** The table's text primary key allows NULL, which only damage puts there. */
-  readonly environment_id: string | null;
+  readonly environment_id: string;
   readonly secret_name: string;
   readonly label: string;
   readonly urls_json: string;
@@ -250,23 +149,11 @@ interface PeerLinkRow {
   readonly last_reached_at: string | null;
   readonly last_error: string | null;
   readonly fenced: number;
-  readonly mesh_identity_key: string | null;
-  readonly mesh_urls_json: string | null;
 }
 
 const decodeUrls = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeUrls = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const decodeAccess = Schema.decodeUnknownEffect(AuthMcpClientAccess);
-const decodeStoredId = Schema.decodeUnknownEffect(
-  Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty()),
-);
-/** A stored environment id exactly as its row holds it, failing as a typed error on one that is NULL, blank or padded: decoding a padded id would trim it into the name of a row that does not exist. */
-const decodeStoredEnvironmentId = (stored: string | null) =>
-  decodeStoredId(stored).pipe(Effect.map((id) => EnvironmentId.make(id)));
-/** What a link whose row holds no id at all is called. */
-const UNNAMED_LINK_ID = "(no environment id)";
-/** A stored timestamp, failing as a typed error rather than throwing when it does not parse. */
-const decodeDate = (text: string) => Effect.fromOption(DateTime.make(text));
 
 /** Fails with a fixed storage error that keeps its cause; the log gets the details. */
 const failStorage = (cause: unknown) =>
@@ -286,11 +173,9 @@ const failStorage = (cause: unknown) =>
 /**
  * The base URL a peer is reached at, normalised to its origin. The pairing
  * code and then the link's token travel to it, so plain http is accepted only
- * where the network already encrypts: this machine, a Tailscale address, or a
- * mesh origin, which only the encrypted channel to its identity reaches.
+ * where the network already encrypts: this machine, or a Tailscale address.
  */
 const peerOrigin = (url: string) => {
-  if (meshOriginFingerprint(url) !== undefined) return Effect.succeed(new URL(url).origin);
   const parsed = URL.parse(url);
   if (parsed === null || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) {
     return Effect.fail(
@@ -304,7 +189,6 @@ const peerOrigin = (url: string) => {
   if (
     parsed.protocol === "http:" &&
     !isLocalLoopbackHost(parsed.hostname) &&
-    // Kept while machines that are never heard cannot link through the channel (issue 89).
     !isTailnetHost(parsed.hostname)
   ) {
     return Effect.fail(
@@ -349,34 +233,11 @@ const probeFailure = (
   });
 };
 
-const normalisedFingerprint = (fingerprint: string) =>
-  fingerprint.replace(/[\s-]/gu, "").toUpperCase();
-
 /** Whether a host is this machine's own loopback. Tests serve their peers there, so they narrow it. */
 export const LoopbackHost = Context.Reference<(host: string) => boolean>(
   "t3/peer/PeerLinks/LoopbackHost",
   { defaultValue: () => isLocalLoopbackHost },
 );
-
-/** The mesh identity key a descriptor names, when its fingerprint is the one the user approved. */
-const approvedIdentityKey = (
-  peer: { readonly capabilities: ExecutionEnvironmentCapabilities },
-  fingerprint: string,
-) => {
-  const encoded = peer.capabilities.meshIdentityKey;
-  const key = encoded === undefined ? undefined : decodeMeshIdentityKey(encoded);
-  return key !== undefined && meshIdentityFingerprintMatches(key, fingerprint) ? key : undefined;
-};
-
-const identityRefused = (origin: string, label: string) =>
-  new PeerLinkError({
-    reason: "unreachable",
-    message: `${origin} answered as ${printableText(label)}, but not with the identity you approved, so nothing was sent there.`,
-  });
-
-/** The fingerprint of a stored key, for messages; the key's own text when it does not decode. */
-const fingerprintOf = (encoded: string) =>
-  meshIdentityOf(encoded)?.fingerprint ?? printableText(encoded);
 
 /** Whether a peer holds a linked agent to its limits and keeps its work within its link. */
 const linkLimitsHold = (peer: { readonly capabilities: ExecutionEnvironmentCapabilities }) =>
@@ -391,7 +252,6 @@ const make = Effect.gen(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const isOwnLoopback = yield* LoopbackHost;
-  const channels = yield* MeshChannels.MeshChannels;
   const disabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
 
   /** A fresh name for one link's token; the row records it. */
@@ -438,8 +298,7 @@ const make = Effect.gen(function* () {
     const timeout = probeTimeout(origin);
     return clientFor(origin).pipe(
       Effect.flatMap((client) => client.metadata.descriptor()),
-      // A brief network drop must not list a live peer as down; the timeout still bounds both
-      // tries.
+      // A brief network drop must not list a live peer as down; the timeout still bounds both tries.
       Effect.retry({
         times: 1,
         schedule: Schedule.spaced("1 second"),
@@ -448,51 +307,8 @@ const make = Effect.gen(function* () {
       Effect.timeout(timeout),
       // No cause: a decode error can carry the response body to the client.
       Effect.mapError((error) => probeFailure(origin, error, timeout)),
-      // Its name is printed in terminals and messages here, so one that could act on them is
-      // refused.
-      Effect.filterOrFail(
-        (descriptor) => !containsControlCharacters(descriptor.label),
-        () =>
-          new PeerLinkError({
-            reason: "not_a_t3_environment",
-            message: `${origin} answered with a name holding control characters, so it is not used.`,
-          }),
-      ),
     );
   };
-
-  /**
-   * The approved identity key, once the server at `origin` has signed a fresh nonce with its
-   * private half. A descriptor's key is public, so naming it proves nothing on its own.
-   */
-  const provenIdentity = Effect.fn("PeerLinks.provenIdentity")(function* (
-    origin: string,
-    peer: ExecutionEnvironmentDescriptor,
-    fingerprint: string,
-  ) {
-    const refused = identityRefused(origin, peer.label);
-    const key = approvedIdentityKey(peer, fingerprint);
-    if (key === undefined) return yield* refused;
-    const nonce = yield* random.randomBytes(MESH_IDENTITY_PROOF_NONCE_BYTES).pipe(Effect.orDie);
-    const proof = yield* clientFor(origin).pipe(
-      Effect.flatMap((client) =>
-        client.meshIdentity.proof({ payload: { nonce: Base64Url.encode(nonce), origin } }),
-      ),
-      Effect.timeout(probeTimeout(origin)),
-      Effect.mapError(() => refused),
-    );
-    const proven =
-      proof.environmentId === peer.environmentId &&
-      verifyMeshIdentityProof({
-        identityPublicKey: key,
-        environmentId: peer.environmentId,
-        nonce,
-        origin,
-        signature: proof.signature,
-      });
-    if (!proven) return yield* refused;
-    return Base64Url.encode(key);
-  });
 
   /** Whether `url` answers as `environmentId`, counting any failure as no. */
   const answersAs = Effect.fn("PeerLinks.answersAs")(function* (
@@ -503,54 +319,28 @@ const make = Effect.gen(function* () {
     return Option.filter(found, (peer) => peer.environmentId === environmentId);
   });
 
-  /** Gives the channels the route a mesh link keeps, whether or not discovery hears it. */
-  const rememberRoute = Effect.fn("PeerLinks.rememberRoute")(function* (
-    environmentId: string | null,
-    identityKey: string | null,
-    urlsJson: string | null,
-  ) {
-    if (identityKey === null || urlsJson === null) return;
-    const urls = yield* decodeUrls(urlsJson);
-    if (urls.length === 0) return;
-    yield* channels.remember({
-      environmentId: yield* decodeStoredEnvironmentId(environmentId),
-      identityKey,
-      urls,
-    });
-  }, Effect.catch(failStorage));
-
   const toLink = Effect.fn("PeerLinks.toLink")(function* (row: PeerLinkRow) {
-    yield* rememberRoute(row.environment_id, row.mesh_identity_key, row.mesh_urls_json);
     return {
-      environmentId: yield* decodeStoredEnvironmentId(row.environment_id),
+      environmentId: EnvironmentId.make(row.environment_id),
       label: row.label,
       urls: yield* decodeUrls(row.urls_json),
       access: yield* decodeAccess(row.access),
-      linkedAt: yield* decodeDate(row.linked_at),
+      linkedAt: DateTime.makeUnsafe(row.linked_at),
       // Its token predates link fencing, so the peer would not fence its work:
       // like an expired link, only a new pairing code brings it back.
-      expiresAt: yield* decodeDate(row.fenced === 1 ? row.expires_at : row.linked_at),
-      lastReachedAt: row.last_reached_at === null ? null : yield* decodeDate(row.last_reached_at),
+      expiresAt: DateTime.makeUnsafe(row.fenced === 1 ? row.expires_at : row.linked_at),
+      lastReachedAt: row.last_reached_at === null ? null : DateTime.makeUnsafe(row.last_reached_at),
       lastError: row.last_error,
-      ...(row.mesh_identity_key === null ? {} : { meshIdentityKey: row.mesh_identity_key }),
     } satisfies PeerLink;
   }, Effect.catch(failStorage));
 
-  // The approved key lives in the fork's own table, so an upstream rebuild of the link table keeps
-  // it.
   const readRows = sql<PeerLinkRow>`
-    SELECT link.*, identity.mesh_identity_key, identity.mesh_urls_json
-    FROM peer_environment_links AS link
-    LEFT JOIN fork_peer_link_mesh_identity AS identity USING (environment_id)
-    ORDER BY link.label, link.environment_id
+    SELECT * FROM peer_environment_links ORDER BY label, environment_id
   `.pipe(NodeSqliteClient.readOnly, Effect.catch(failStorage));
 
   const readRow = (environmentId: EnvironmentId) =>
     sql<PeerLinkRow>`
-      SELECT link.*, identity.mesh_identity_key, identity.mesh_urls_json
-      FROM peer_environment_links AS link
-      LEFT JOIN fork_peer_link_mesh_identity AS identity USING (environment_id)
-      WHERE link.environment_id = ${environmentId}
+      SELECT * FROM peer_environment_links WHERE environment_id = ${environmentId}
     `.pipe(
       NodeSqliteClient.readOnly,
       Effect.catch(failStorage),
@@ -685,7 +475,6 @@ const make = Effect.gen(function* () {
     urls: ReadonlyArray<string>,
     environmentId: EnvironmentId,
     name: string,
-    fingerprint: string | undefined,
   ) {
     const checked = yield* Effect.forEach(
       urls,
@@ -703,15 +492,11 @@ const make = Effect.gen(function* () {
           if (descriptor.environmentId !== environmentId) {
             return yield* new PeerLinkError({
               reason: "unreachable",
-              message: `${origin} answered as another environment, ${printableText(descriptor.label)}.`,
+              message: `${origin} answered as another environment, ${descriptor.label}.`,
               answeredAs: descriptor.label,
             });
           }
-          const identityKey =
-            fingerprint === undefined
-              ? undefined
-              : yield* provenIdentity(origin, descriptor, fingerprint);
-          return { origin, descriptor, identityKey };
+          return { origin, descriptor };
         }).pipe(Effect.result),
       { concurrency: "unbounded" },
     );
@@ -732,25 +517,14 @@ const make = Effect.gen(function* () {
     }
     // Each address is kept once, even when two spellings share an origin.
     const origins = [...new Set(matching.map((found) => found.origin))];
-    return {
-      primary: first.origin,
-      peer: first.descriptor,
-      origins,
-      identityKey: first.identityKey,
-    };
+    return { primary: first.origin, peer: first.descriptor, origins };
   });
 
   /** The peer at `url`, with every address checked for credentials first. */
-  const answeringAt = Effect.fn("PeerLinks.answeringAt")(function* (
-    urls: ReadonlyArray<string>,
-    fingerprint: string | undefined,
-  ) {
+  const answeringAt = Effect.fn("PeerLinks.answeringAt")(function* (urls: ReadonlyArray<string>) {
     const origins = yield* Effect.forEach(urls, peerOrigin);
     const primary = origins[0]!;
-    const peer = yield* probe(primary);
-    const identityKey =
-      fingerprint === undefined ? undefined : yield* provenIdentity(primary, peer, fingerprint);
-    return { primary, peer, origins, identityKey };
+    return { primary, peer: yield* probe(primary), origins };
   });
 
   const linkWith = Effect.fn("PeerLinks.link")(function* (
@@ -761,33 +535,15 @@ const make = Effect.gen(function* () {
       return yield* new PeerLinkError({ reason: "disabled", message: disabled });
     }
     const urls = [input.url, ...(input.alternateUrls ?? [])];
-    // A mesh origin names its identity, so it links only at that identity: never at an approved
-    // fingerprint the channel did not reach, where a relay could answer the proof for it.
-    const unpinned = urls.some((url) => {
-      const named = meshOriginFingerprint(url);
-      return (
-        named !== undefined &&
-        (input.expectedFingerprint === undefined ||
-          normalisedFingerprint(input.expectedFingerprint) !== normalisedFingerprint(named))
-      );
-    });
-    if (unpinned) {
-      return yield* new PeerLinkError({
-        reason: "pairing_rejected",
-        message:
-          "A mesh address is linked only at the identity it names; trust the discovered machine instead.",
-      });
-    }
     // The user picked a machine: link through the addresses that answer as
     // it, so one that now answers as another never receives the pairing code.
-    const { primary, peer, origins, identityKey } =
+    const { primary, peer, origins } =
       input.expectedEnvironmentId === undefined
-        ? yield* answeringAt(urls, input.expectedFingerprint)
+        ? yield* answeringAt(urls)
         : yield* answeringAs(
             urls,
             input.expectedEnvironmentId,
             input.expectedLabel ?? input.expectedEnvironmentId,
-            input.expectedFingerprint,
           );
     const row = yield* readRow(peer.environmentId);
     const stored = Option.isSome(row) ? yield* toLink(row.value) : undefined;
@@ -821,25 +577,8 @@ const make = Effect.gen(function* () {
         message: `${peer.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
       });
     }
-    // A new key for a machine already approved is surfaced, never taken: unlinking and linking
-    // again is how the user accepts it. Checked before the pairing code is sent.
-    const approvedKey = stored?.meshIdentityKey;
-    if (identityKey !== undefined && approvedKey !== undefined && identityKey !== approvedKey) {
-      return yield* new PeerLinkError({
-        reason: "identity_changed",
-        message: `${printableText(peer.label)} now proves the identity ${fingerprintOf(identityKey)}, not ${fingerprintOf(approvedKey)} approved for its link, so nothing was sent. If it was reinstalled, forget its link and trust it again.`,
-      });
-    }
     const issued = yield* signIn(primary, input, `${LINK_CLIENT_NAME_PREFIX}${self.label}`);
-    // A link through the channel keeps every address known for its machine when it links, heard or
-    // remembered, not only the one that answered: each is in the machine's own signed statement,
-    // and one that failed now is how the link recovers after the network changes.
-    const meshFingerprint = meshOriginFingerprint(primary);
-    const meshUrls =
-      meshFingerprint === undefined ? [] : yield* channels.addressesOf(meshFingerprint);
-    const meshUrlsJson = yield* encodeUrls(meshUrls).pipe(Effect.catch(failStorage));
     const now = yield* DateTime.now;
-    const pinnedKey = identityKey ?? approvedKey;
     const linked: PeerLink = {
       environmentId: peer.environmentId,
       label: peer.label,
@@ -849,7 +588,6 @@ const make = Effect.gen(function* () {
       expiresAt: DateTime.add(now, { seconds: issued.expires_in }),
       lastReachedAt: now,
       lastError: null,
-      ...(pinnedKey === undefined ? {} : { meshIdentityKey: pinnedKey }),
     };
     // The token goes under a name of its own before the row points at it,
     // so the row and its token are replaced together.
@@ -857,8 +595,7 @@ const make = Effect.gen(function* () {
     yield* secrets
       .set(secretName, new TextEncoder().encode(issued.access_token))
       .pipe(Effect.catch(failStorage));
-    // A token no row names could never be removed. The link row and its approved key commit
-    // together, so a failure leaves neither; the token is then removed and its session ended.
+    // A token no row names could never be removed.
     const previous = yield* Effect.gen(function* () {
       const urlsJson = yield* encodeUrls(origins).pipe(Effect.catch(failStorage));
       const previous = yield* readRow(peer.environmentId);
@@ -882,34 +619,8 @@ const make = Effect.gen(function* () {
           last_reached_at = excluded.last_reached_at,
           last_error = NULL
       `.pipe(Effect.catch(failStorage));
-      // A renewal at a known address proves no key, so it leaves the approved one as it is.
-      if (identityKey !== undefined) {
-        yield* sql`
-          INSERT INTO fork_peer_link_mesh_identity (environment_id, mesh_identity_key, mesh_urls_json)
-          VALUES (${linked.environmentId}, ${identityKey}, ${meshUrlsJson})
-          ON CONFLICT (environment_id) DO UPDATE SET
-            mesh_identity_key = excluded.mesh_identity_key,
-            mesh_urls_json = excluded.mesh_urls_json
-        `.pipe(Effect.catch(failStorage));
-      }
       return previous;
-    }).pipe(
-      sql.withTransaction,
-      Effect.catchTags({ SqlError: failStorage }),
-      Effect.onError(() =>
-        secrets.remove(secretName).pipe(
-          Effect.ignore,
-          Effect.andThen(
-            encodeUrls(origins).pipe(
-              Effect.flatMap((urlsJson) =>
-                revokeAtPeer(peer.environmentId, urlsJson, issued.access_token),
-              ),
-              Effect.ignore,
-            ),
-          ),
-        ),
-      ),
-    );
+    }).pipe(Effect.onError(() => secrets.remove(secretName).pipe(Effect.ignore)));
     // Linking again replaces the old token and ends its session there, as unlinking does.
     // A racing link may leave its own behind; it is unused either way.
     if (Option.isSome(previous) && previous.value.secret_name !== secretName) {
@@ -973,23 +684,6 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const stored: PeerLinks["Service"]["stored"] = Effect.suspend(() => readRows).pipe(
-    Effect.flatMap((rows) =>
-      Effect.forEach(rows, (row) =>
-        toLink(row).pipe(
-          Effect.match({
-            onSuccess: (link): StoredPeerLink => ({ _tag: "readable", link }),
-            onFailure: (): StoredPeerLink => ({
-              _tag: "unreadable",
-              environmentId: row.environment_id ?? UNNAMED_LINK_ID,
-              label: row.label,
-            }),
-          }),
-        ),
-      ),
-    ),
-  );
-
   const names: PeerLinks["Service"]["names"] = Effect.gen(function* () {
     const links = yield* Effect.forEach(yield* readRows, toLink);
     const now = yield* DateTime.now;
@@ -1041,25 +735,12 @@ const make = Effect.gen(function* () {
 
   const unlink: PeerLinks["Service"]["unlink"] = Effect.fn("PeerLinks.unlink")(
     function* (environmentId) {
-      // The row and its approved key go together, so a failure keeps the link whole.
-      const deleted = yield* Effect.gen(function* () {
-        const rows = yield* sql<{ secret_name: string; urls_json: string }>`
-          DELETE FROM peer_environment_links WHERE environment_id = ${environmentId}
-          RETURNING secret_name, urls_json
-        `;
-        const identities = yield* sql<{ mesh_identity_key: string; mesh_urls_json: string }>`
-          DELETE FROM fork_peer_link_mesh_identity WHERE environment_id = ${environmentId}
-          RETURNING mesh_identity_key, mesh_urls_json
-        `;
-        return { rows, identity: identities[0] };
-      }).pipe(sql.withTransaction, Effect.catch(failStorage));
-      // A mesh link's session is ended through the channel, so its route lasts until then.
-      const identity = deleted.identity;
-      if (identity !== undefined) {
-        yield* rememberRoute(environmentId, identity.mesh_identity_key, identity.mesh_urls_json);
-      }
+      const deleted = yield* sql<{ secret_name: string; urls_json: string }>`
+        DELETE FROM peer_environment_links WHERE environment_id = ${environmentId}
+        RETURNING secret_name, urls_json
+      `.pipe(Effect.catch(failStorage));
       let endedThere = false;
-      for (const row of deleted.rows) {
+      for (const row of deleted) {
         // Unreadable only skips the revocation; the secret is still removed below.
         const token = yield* secrets
           .get(row.secret_name)
@@ -1079,69 +760,52 @@ const make = Effect.gen(function* () {
           );
         }
       }
-      if (identity !== undefined) yield* channels.forget(identity.mesh_identity_key);
-      return { removed: deleted.rows.length > 0, endedThere };
+      return { removed: deleted.length > 0, endedThere };
     },
   );
 
-  /**
-   * A stored link that has not expired, with its token; `notLinked` says why when it is gone. Fails
-   * `disabled` while a managed policy switches links off.
-   */
-  const usableLink = Effect.fn("PeerLinks.usableLink")(function* (
-    environmentId: EnvironmentId,
-    notLinked = `This environment is not linked to ${environmentId}.`,
-  ) {
-    if (disabled !== undefined) {
-      return yield* new PeerLinkError({ reason: "disabled", message: disabled });
-    }
-    const gone = new PeerLinkError({ reason: "unknown_link", message: notLinked });
-    let row = yield* readRow(environmentId);
-    if (Option.isNone(row)) return yield* gone;
-    let link = yield* toLink(row.value);
-    let stored: Option.Option<Uint8Array> = Option.none();
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)) {
-        return yield* new PeerLinkError({
-          reason: "expired",
-          message: `The link to ${link.label} expired. Link it again with a new pairing code from ${link.label}.`,
-        });
-      }
-      stored = yield* secrets.get(row.value.secret_name).pipe(Effect.catch(failStorage));
-      if (Option.isSome(stored)) break;
-      const latest = yield* readRow(environmentId);
-      // An unlink between the two reads removes the row before its secret.
-      if (Option.isNone(latest)) return yield* gone;
-      // A concurrent link renewal rotates the secret_name and removes the previous secret.
-      if (latest.value.secret_name !== row.value.secret_name) {
-        row = latest;
-        link = yield* toLink(row.value);
-        continue;
-      }
-      return yield* new PeerLinkError({
-        reason: "unknown_link",
-        message: `The link to ${link.label} lost its credential. Link it again.`,
-      });
-    }
-    if (Option.isNone(stored)) {
-      return yield* new PeerLinkError({
-        reason: "unknown_link",
-        message: `The link to ${link.label} lost its credential. Link it again.`,
-      });
-    }
-    return {
-      link,
-      token: new TextDecoder().decode(stored.value),
-      secretName: row.value.secret_name,
-    };
-  });
-
   const resolve: PeerLinks["Service"]["resolve"] = Effect.fn("PeerLinks.resolve")(
     function* (environmentId) {
-      const { link, token } = yield* usableLink(
-        environmentId,
-        `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`,
-      );
+      if (disabled !== undefined) {
+        return yield* new PeerLinkError({ reason: "disabled", message: disabled });
+      }
+      const notLinked = new PeerLinkError({
+        reason: "unknown_link",
+        message: `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`,
+      });
+      let row = yield* readRow(environmentId);
+      if (Option.isNone(row)) return yield* notLinked;
+      let link = yield* toLink(row.value);
+      let stored: Option.Option<Uint8Array> = Option.none();
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)) {
+          return yield* new PeerLinkError({
+            reason: "expired",
+            message: `The link to ${link.label} expired. Link it again with a new pairing code from ${link.label}.`,
+          });
+        }
+        stored = yield* secrets.get(row.value.secret_name).pipe(Effect.catch(failStorage));
+        if (Option.isSome(stored)) break;
+        const latest = yield* readRow(environmentId);
+        // An unlink between the two reads removes the row before its secret.
+        if (Option.isNone(latest)) return yield* notLinked;
+        // A concurrent link renewal rotates the secret_name and removes the previous secret.
+        if (latest.value.secret_name !== row.value.secret_name) {
+          row = latest;
+          link = yield* toLink(row.value);
+          continue;
+        }
+        return yield* new PeerLinkError({
+          reason: "unknown_link",
+          message: `The link to ${link.label} lost its credential. Link it again.`,
+        });
+      }
+      if (Option.isNone(stored)) {
+        return yield* new PeerLinkError({
+          reason: "unknown_link",
+          message: `The link to ${link.label} lost its credential. Link it again.`,
+        });
+      }
       // The token goes only to an address that still answers as this peer,
       // so one that now answers as another machine never receives it. The
       // addresses race, so a silent one never delays one that answers.
@@ -1174,99 +838,11 @@ const make = Effect.gen(function* () {
       return {
         link: yield* withLabel(link, peer.label),
         url,
-        token,
+        token: new TextDecoder().decode(stored.value),
         capabilities: peer.capabilities,
       };
     },
   );
-
-  const linkIdentity: PeerLinks["Service"]["linkIdentity"] = Effect.fn("PeerLinks.linkIdentity")(
-    function* (environmentId) {
-      const { link } = yield* usableLink(environmentId);
-      if (link.meshIdentityKey !== undefined) return link.meshIdentityKey;
-      const unproven = new PeerLinkError({
-        reason: "unreachable",
-        message: `${printableText(link.label)} did not prove a mesh identity at its tunnel address.`,
-      });
-      // Only a tunnel is this machine's own route to the linked one; a race over none never settles.
-      const addresses = linkAddresses(link.urls);
-      if (addresses === undefined || addresses.tunnels.length === 0) return yield* unproven;
-      const origins = addresses.tunnels.map((url) => new URL(url).origin);
-      return yield* Effect.raceAll(
-        origins.map((origin) =>
-          Effect.gen(function* () {
-            const peer = yield* probe(origin);
-            const named = peer.capabilities.meshIdentityKey;
-            const key = named === undefined ? undefined : decodeMeshIdentityKey(named);
-            if (peer.environmentId !== environmentId || key === undefined) return yield* unproven;
-            return yield* provenIdentity(origin, peer, meshIdentityFingerprint(key));
-          }),
-        ),
-      ).pipe(Effect.mapError(() => unproven));
-    },
-  );
-
-  const resolveAtMesh: PeerLinks["Service"]["resolveAtMesh"] = Effect.fn("PeerLinks.resolveAtMesh")(
-    function* (environmentId, identity) {
-      const { link, token, secretName } = yield* usableLink(environmentId);
-      const { fingerprint, origin } = identity;
-      const peer = yield* probe(origin);
-      if (peer.environmentId !== environmentId) {
-        return yield* new PeerLinkError({
-          reason: "unreachable",
-          message: `The identity ${fingerprint} answered as another environment, ${printableText(peer.label)}.`,
-        });
-      }
-      // No second proof: a mesh origin is reached only through a channel that ends at that key.
-      if (!linkLimitsHold(peer)) {
-        return yield* new PeerLinkError({
-          reason: "incompatible",
-          message: `${link.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
-        });
-      }
-      return { link, url: origin, token, capabilities: peer.capabilities, identity, secretName };
-    },
-  );
-
-  const adoptMeshRoute: PeerLinks["Service"]["adoptMeshRoute"] = Effect.fn(
-    "PeerLinks.adoptMeshRoute",
-  )(function* (resolved) {
-    const { link, identity } = resolved;
-    const identityKey = identity.encoded;
-    const changed = new PeerLinkError({
-      reason: "unknown_link",
-      message: `The link to ${printableText(link.label)} was changed, linked again or unlinked while it was being checked, so this run did not move it.`,
-    });
-    const addresses = linkAddresses(link.urls);
-    if (addresses === undefined) return yield* changed;
-    const routeUrls = meshRouteUrls(addresses, identity.origin);
-    const expectedJson = yield* encodeUrls(link.urls).pipe(Effect.catch(failStorage));
-    const urlsJson = yield* encodeUrls(routeUrls).pipe(Effect.catch(failStorage));
-    const meshUrls = yield* channels.addressesOf(identity.fingerprint);
-    const meshUrlsJson = yield* encodeUrls(meshUrls).pipe(Effect.catch(failStorage));
-    // Both rows change together or not at all, so a failure keeps the tunnel link whole.
-    yield* Effect.gen(function* () {
-      const moved = yield* sql<{ environment_id: string }>`
-        UPDATE peer_environment_links SET urls_json = ${urlsJson}
-        WHERE environment_id = ${link.environmentId}
-          AND urls_json = ${expectedJson}
-          AND linked_at = ${DateTime.formatIso(link.linkedAt)}
-          AND secret_name = ${resolved.secretName}
-          AND NOT EXISTS (
-            SELECT 1 FROM fork_peer_link_mesh_identity
-            WHERE environment_id = ${link.environmentId} AND mesh_identity_key != ${identityKey}
-          )
-        RETURNING environment_id
-      `;
-      if (moved.length === 0) return yield* changed;
-      yield* sql`
-        INSERT INTO fork_peer_link_mesh_identity (environment_id, mesh_identity_key, mesh_urls_json)
-        VALUES (${link.environmentId}, ${identityKey}, ${meshUrlsJson})
-        ON CONFLICT (environment_id) DO UPDATE SET mesh_urls_json = excluded.mesh_urls_json
-      `;
-    }).pipe(sql.withTransaction, Effect.catchTags({ SqlError: failStorage }));
-    return { ...link, urls: routeUrls, meshIdentityKey: identityKey } satisfies PeerLink;
-  });
 
   const recordOutcome: PeerLinks["Service"]["recordOutcome"] = (environmentId, outcome) =>
     DateTime.now.pipe(
@@ -1292,30 +868,8 @@ const make = Effect.gen(function* () {
       WHERE environment_id = ${environmentId} AND expires_at < ${DateTime.formatIso(expiresAt)}
     `.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
 
-  const recordMeshAddresses: PeerLinks["Service"]["recordMeshAddresses"] = Effect.fn(
-    "PeerLinks.recordMeshAddresses",
-  )(
-    function* (route) {
-      const urlsJson = yield* encodeUrls(route.urls);
-      const updated = yield* sql<{ environment_id: string }>`
-        UPDATE fork_peer_link_mesh_identity SET mesh_urls_json = ${urlsJson}
-        WHERE environment_id = ${route.environmentId}
-          AND mesh_identity_key = ${route.identityKey}
-          AND mesh_urls_json != ${urlsJson}
-        RETURNING environment_id
-      `;
-      if (updated.length > 0) yield* channels.remember(route);
-    },
-    Effect.ignoreCause({ log: true }),
-  );
-
   return PeerLinks.of({
     disabled,
-    recordMeshAddresses,
-    stored,
-    linkIdentity,
-    resolveAtMesh,
-    adoptMeshRoute,
     link,
     linkUnlessLinked,
     list,

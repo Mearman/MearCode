@@ -628,11 +628,6 @@ const makeLinkedProbeServer = () => {
         Schema.decodeEffect(input.success)({
           ran: `${input.tool} in ${input.environmentId}`,
         }).pipe(Effect.orDie),
-      callAt: (resolved, input) =>
-        // oxlint-disable-next-line t3code/no-inline-schema-compile -- each tool call carries its own response schema
-        Schema.decodeEffect(input.success)({
-          ran: `${input.tool} in ${resolved.link.environmentId}`,
-        }).pipe(Effect.orDie),
     }),
   );
   const layerPeerForwarding = PeerForwarding.layer.pipe(

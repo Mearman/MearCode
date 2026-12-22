@@ -87,24 +87,6 @@ export const isTailnetHost = (host: string): boolean => {
   return ipv6 !== null && ipv6PrefixMatches(ipv6, [0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 0], 48);
 };
 
-/** The eight hextets of an IPv6 address, ignoring any zone, or null. */
-const ipv6Hextets = (host: string): readonly number[] | null => {
-  const [bare] = host.split("%");
-  return bare === undefined ? null : parseIpv6Address(bare);
-};
-
-/** A unique-local IPv6 address (fc00::/7), in any spelling and with or without a zone. */
-export const isUniqueLocalIpv6 = (host: string): boolean => {
-  const first = ipv6Hextets(host)?.[0];
-  return first !== undefined && (first & 0xfe00) === 0xfc00;
-};
-
-/** An IPv6 address as eight lower-case hextets, whatever its spelling, or null. */
-export const canonicalIpv6 = (host: string): string | null =>
-  ipv6Hextets(host)
-    ?.map((part) => part.toString(16))
-    .join(":") ?? null;
-
 export const isSharedAddressSpaceHost = (host: string): boolean => {
   const parts = parseIpv4Address(host);
   return parts !== null && parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127;
@@ -200,37 +182,12 @@ export const isPublicFaviconHost = (host: string): boolean => {
   return true;
 };
 
-/** The IPv6 unspecified address in any spelling (`::`, `::0`, `[::]`, all eight hextets zero). */
-export const isIpv6WildcardHost = (host: string | undefined): boolean => {
-  if (host === undefined) return false;
-  const parts = parseIpv6Address(host);
-  return parts !== null && parts.every((part) => part === 0);
-};
-
-/** The unspecified address of either family, with the IPv4-mapped spelling of the IPv4 one. */
-export const isWildcardHost = (host: string | undefined): boolean => {
-  if (host === undefined) return false;
-  const normalized = normalizeHostname(host);
-  return (
-    normalized === "0.0.0.0" ||
-    normalized === "::ffff:0.0.0.0" ||
-    normalized === "::ffff:0:0" ||
-    isIpv6WildcardHost(normalized)
-  );
-};
-
-/** An IPv6 address in fe80::/10, which names no network without a zone. */
-export const isLinkLocalIpv6 = (host: string): boolean => {
-  const first = ipv6Hextets(host)?.[0];
-  return first !== undefined && (first & 0xffc0) === 0xfe80;
-};
+export const isWildcardHost = (host: string | undefined): boolean =>
+  host === "0.0.0.0" || host === "::" || host === "[::]";
 
 /** An unset, loopback, or wildcard bind host shares the port that `localhost` clients reach. */
 export const listensOnLoopback = (host: string | undefined): boolean =>
   host === undefined || host === "" || isWildcardHost(host) || isLocalLoopbackHost(host);
 
-/** A host as a URL names it: IPv6 in brackets, without a zone, which a URL cannot carry. */
-export const formatHostForUrl = (host: string): string => {
-  if (!host.includes(":") || host.startsWith("[")) return host;
-  return `[${host.split("%")[0]}]`;
-};
+export const formatHostForUrl = (host: string): string =>
+  host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;

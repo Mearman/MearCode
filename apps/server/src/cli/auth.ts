@@ -22,7 +22,6 @@ import {
   formatSessionList,
 } from "../cliAuthFormat.ts";
 import * as ServerConfig from "../config.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { authScopesFlag } from "./authScopes.ts";
 import {
   authLocationFlags,
@@ -32,24 +31,11 @@ import {
 } from "./config.ts";
 import * as RunningServer from "./runningServer.ts";
 
-type CliDatabaseLayer =
-  | typeof SqlitePersistence.layerCliConfig
-  | typeof SqlitePersistence.layerCliConfigCurrentSchema;
-type CliDatabase = Layer.Layer<
-  Layer.Success<CliDatabaseLayer>,
-  Layer.Error<CliDatabaseLayer>,
-  Layer.Services<CliDatabaseLayer>
->;
-const layerDatabase: CliDatabase = SqlitePersistence.layerCliConfig;
-// A client of a running server must never change that server's schema.
-const layerDatabaseCurrentSchema: CliDatabase = SqlitePersistence.layerCliConfigCurrentSchema;
-
 const runWithEnvironmentAuth = Effect.fn("auth.runWithEnvironmentAuth")(function* <A, E, R>(
   flags: CliAuthLocationFlags,
   run: (environmentAuth: EnvironmentAuth.EnvironmentAuth["Service"]) => Effect.Effect<A, E, R>,
   options?: {
     readonly quietLogs?: boolean;
-    readonly requireCurrentSchema?: boolean;
   },
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
@@ -60,9 +46,7 @@ const runWithEnvironmentAuth = Effect.fn("auth.runWithEnvironmentAuth")(function
     return yield* run(environmentAuth);
   }).pipe(
     Effect.provide(
-      EnvironmentAuth.layerRuntimeWith(
-        options?.requireCurrentSchema ? layerDatabaseCurrentSchema : layerDatabase,
-      ).pipe(
+      EnvironmentAuth.layerRuntime.pipe(
         Layer.provideMerge(ServerConfig.layer(config)),
         Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
       ),
@@ -306,13 +290,6 @@ const connectDeviceCommand = Command.make("connect-device").pipe(
   ]),
 );
 
-const requireCurrentSchemaFlag = Flag.Boolean("require-current-schema").pipe(
-  Flag.withDescription(
-    "Fail instead of migrating a database that is behind this CLI, even with no server running.",
-  ),
-  Flag.withDefault(false),
-);
-
 const sessionIssueCommand = Command.make("issue", {
   ...authLocationFlags,
   scopes: authScopesFlag(AuthStandardClientScopes),
@@ -321,7 +298,6 @@ const sessionIssueCommand = Command.make("issue", {
   subject: subjectFlag,
   tokenOnly: tokenOnlyFlag,
   json: jsonFlag,
-  requireCurrentSchema: requireCurrentSchemaFlag,
 }).pipe(
   Command.withDescription("Issue a scoped bearer access token for headless or remote clients."),
   Command.withHandler((flags) =>
@@ -344,7 +320,6 @@ const sessionIssueCommand = Command.make("issue", {
         }),
       {
         quietLogs: flags.json || flags.tokenOnly,
-        requireCurrentSchema: flags.requireCurrentSchema,
       },
     ),
   ),
@@ -353,7 +328,6 @@ const sessionIssueCommand = Command.make("issue", {
 const sessionListCommand = Command.make("list", {
   ...authLocationFlags,
   json: jsonFlag,
-  requireCurrentSchema: requireCurrentSchemaFlag,
 }).pipe(
   Command.withDescription("List active sessions without revealing bearer tokens."),
   Command.withHandler((flags) =>
@@ -366,7 +340,6 @@ const sessionListCommand = Command.make("list", {
         }),
       {
         quietLogs: flags.json,
-        requireCurrentSchema: flags.requireCurrentSchema,
       },
     ),
   ),

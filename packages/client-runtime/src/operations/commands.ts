@@ -1,4 +1,3 @@
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
@@ -11,7 +10,6 @@ import {
   OrchestrationV2CheckpointUnavailableError,
   WS_METHODS,
   type ChatAttachment,
-  type ClaudeHeldSessionSend,
   MessageId,
   type ModelSelection,
   type NodeId,
@@ -98,17 +96,6 @@ export interface DeleteProjectInput extends CommandMetadata {
   readonly force?: boolean;
   readonly expectedThreadIds?: ReadonlyArray<ThreadId>;
   readonly snapshotSequence?: number;
-}
-
-export interface CreateThreadInput extends CommandMetadata {
-  readonly threadId: ThreadId;
-  readonly projectId: ProjectId;
-  readonly title: string;
-  readonly modelSelection: ModelSelection;
-  readonly runtimeMode: RuntimeMode;
-  readonly interactionMode: ProviderInteractionMode;
-  readonly branch: string | null;
-  readonly worktreePath: string | null;
 }
 
 export interface ThreadCommandInput extends CommandMetadata {
@@ -240,8 +227,6 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "start";
   /** Start a new provider session; needs the server's `freshContext` capability. */
   readonly freshContext?: boolean;
-  /** What the send does if another Claude Code process holds the thread's session. */
-  readonly heldSessionSend?: ClaudeHeldSessionSend;
   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
   readonly resendAfterSocketLoss?: boolean;
   /**
@@ -608,25 +593,6 @@ export const deleteProject = Effect.fn("EnvironmentCommands.deleteProject")(func
       ? {}
       : { expectedThreadIds: input.expectedThreadIds }),
     ...(input.snapshotSequence === undefined ? {} : { snapshotSequence: input.snapshotSequence }),
-  });
-});
-
-export const createThread = Effect.fn("EnvironmentCommands.createThread")(function* (
-  input: CreateThreadInput,
-) {
-  return yield* dispatch({
-    type: "thread.create",
-    commandId: yield* allocateCommandId(input),
-    createdBy: "user",
-    creationSource: input.creationSource ?? "web",
-    threadId: input.threadId,
-    projectId: input.projectId,
-    title: input.title,
-    modelSelection: input.modelSelection,
-    runtimeMode: input.runtimeMode,
-    interactionMode: input.interactionMode,
-    branch: input.branch,
-    worktreePath: input.worktreePath,
   });
 });
 
@@ -1024,7 +990,6 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
           ? {}
           : { sourcePlanRef: input.sourceProposedPlan }),
         ...(input.freshContext ? { freshContext: true } : {}),
-        ...(input.heldSessionSend === undefined ? {} : { heldSessionSend: input.heldSessionSend }),
         dispatchMode: { type: "start_immediately" },
       },
       resend,
@@ -1114,8 +1079,7 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
     const projection = yield* getProjection(threadId, {
       fields: ["runs", "providerThreads", "turnItems"],
     });
-    // Stop acts on T3's own turns; a transcript run ended outside T3.
-    runId = runsByOrigin(projection.runs, "t3").findLast(
+    runId = projection.runs.findLast(
       (run) =>
         run.status === "preparing" ||
         run.status === "starting" ||
@@ -1123,7 +1087,7 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
         run.status === "waiting",
     )?.id;
     if (runId === undefined) {
-      const latestRun = runsByOrigin(projection.runs, "t3").at(-1);
+      const latestRun = projection.runs.at(-1);
       if (
         derivePendingBackgroundWork({
           latestRun,

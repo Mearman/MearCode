@@ -19,11 +19,6 @@ export const PeerLink = Schema.Struct({
   expiresAt: Schema.DateTimeUtc,
   lastReachedAt: Schema.NullOr(Schema.DateTimeUtc),
   lastError: Schema.NullOr(Schema.String),
-  /**
-   * The peer's mesh identity key (raw Ed25519, base64url) that the user approved and the peer
-   * proved it holds, for a link made from a discovered environment.
-   */
-  meshIdentityKey: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type PeerLink = typeof PeerLink.Type;
 
@@ -62,11 +57,6 @@ export const PeerLinkCreateInput = Schema.Struct({
   expectedEnvironmentId: Schema.optionalKey(EnvironmentId),
   /** What the user calls that environment, to name it when it cannot be reached. */
   expectedLabel: Schema.optionalKey(TrimmedNonEmptyString),
-  /**
-   * The mesh identity fingerprint the user approved. An address is used only once its server
-   * signs a fresh nonce with the key of that fingerprint; no pairing code goes anywhere else.
-   */
-  expectedFingerprint: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type PeerLinkCreateInput = typeof PeerLinkCreateInput.Type;
 
@@ -92,13 +82,6 @@ export class PeerLinkError extends Schema.TaggedError<PeerLinkError>()("PeerLink
     "unknown_link",
     "storage",
     "disabled",
-    /**
-     * The machine offers no encrypted mesh channel, as an older or upstream server: it announces
-     * only plain-http addresses, to which no pairing code is sent.
-     */
-    "needs_encrypted_channel",
-    /** The machine proved an identity other than the one approved for its link. */
-    "identity_changed",
   ]),
   message: Schema.String,
   /** The environment that answered at the addresses of the one the user picked, when one did. */

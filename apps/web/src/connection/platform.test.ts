@@ -1,21 +1,14 @@
 import {
   AuthStandardClientScopes,
   EnvironmentId,
-  PRIMARY_LOCAL_ENVIRONMENT_ID,
   type DesktopBridge,
-  type DesktopEnvironmentBootstrap,
   type DesktopSshEnvironmentBootstrap,
   type DesktopSshEnvironmentTarget,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
-import * as Logger from "effect/Logger";
-import * as Stream from "effect/Stream";
-import * as TestClock from "effect/testing/TestClock";
 import { afterEach, vi } from "vite-plus/test";
-import { PlatformConnectionSource } from "@t3tools/client-runtime/platform";
 import {
   ConnectionBlockedError,
   ConnectionTransientError,
@@ -25,7 +18,6 @@ import {
   canRetainCachedPlatformRegistrationAfterRefreshFailure,
   canReuseCachedPlatformRegistration,
   isRejectedSecondaryBootstrap,
-  layer,
   nextRejectedSecondaryBootstrap,
   prepareDesktopSshEnvironment,
   provisionDesktopSshEnvironment,
@@ -421,63 +413,4 @@ describe("desktop-local bearer cache across token changes", () => {
     ).toBe(true);
     expect(canReuseCachedPlatformRegistration(cached, "http://b|ws://b", 10_000)).toBe(false);
   });
-});
-
-const TOPOLOGY_WARNING = "Could not read the primary environment topology.";
-
-describe("desktop primary topology polling", () => {
-  // Polls the platform source three times against a desktop bridge with these bootstraps.
-  const pollDesktopTopology = (bootstraps: ReadonlyArray<DesktopEnvironmentBootstrap>) =>
-    Effect.gen(function* () {
-      const location = new URL("t3code://app/");
-      // Electron gives its registered app scheme a real origin; Node's URL reports "null" for it.
-      Object.defineProperty(location, "origin", { value: "t3code://app" });
-      vi.stubGlobal("window", {
-        location,
-        desktopBridge: {
-          getClientPlatform: () => "darwin",
-          getLocalEnvironmentEnabled: () => true,
-          getLocalEnvironmentBootstraps: () => bootstraps,
-        },
-      });
-      const logs: unknown[] = [];
-      const polls = yield* PlatformConnectionSource.PlatformConnectionSource.pipe(
-        Effect.flatMap((source) => Stream.runCollect(Stream.take(source.registrations, 3))),
-        Effect.provide(
-          Layer.merge(
-            layer,
-            Logger.layer([Logger.make(({ message }) => logs.push(message))], {
-              mergeWithExisting: false,
-            }),
-          ),
-        ),
-        Effect.forkChild,
-      );
-      yield* TestClock.adjust("10 seconds");
-      return { registrations: yield* Fiber.join(polls), logs };
-    });
-
-  it.effect("waits for a desktop primary's address without a warning on every poll", () =>
-    Effect.gen(function* () {
-      const { registrations, logs } = yield* pollDesktopTopology([]);
-
-      expect(registrations).toEqual([[], [], []]);
-      expect(logs).toEqual([]);
-    }),
-  );
-
-  it.effect("still warns on every poll when the desktop primary's bootstrap is broken", () =>
-    Effect.gen(function* () {
-      const { logs } = yield* pollDesktopTopology([
-        {
-          id: PRIMARY_LOCAL_ENVIRONMENT_ID,
-          label: "Local",
-          httpBaseUrl: "http://127.0.0.1:3773/",
-          wsBaseUrl: null,
-        },
-      ]);
-
-      expect(logs.flat().filter((message) => message === TOPOLOGY_WARNING)).toHaveLength(3);
-    }),
-  );
 });

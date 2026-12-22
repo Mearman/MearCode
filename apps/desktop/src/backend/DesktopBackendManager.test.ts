@@ -48,7 +48,6 @@ const encodeDesktopTelemetryControl = Schema.encodeSync(
 );
 
 const baseConfig: DesktopBackendManager.DesktopBackendStartConfig = {
-  _tag: "Spawn",
   executablePath: "/electron",
   args: ["/server/bin.mjs", "--bootstrap-fd", "3"],
   entryPath: "/server/bin.mjs",
@@ -91,32 +90,6 @@ const pollingConfig: DesktopBackendManager.DesktopBackendStartConfig = {
   bootstrap: pollingBootstrap,
   bootstrapDelivery: "stdin",
 };
-
-const attachedServer = (ownerId: string): DesktopBackendManager.AttachedServer => ({
-  httpBaseUrl: new URL("http://127.0.0.1:4888"),
-  pid: 4321,
-  ownerId,
-  serviceManaged: true,
-  serverVersion: "1.2.3",
-});
-
-const attachConfig = (
-  probe: Effect.Effect<DesktopBackendManager.AttachedServerProbe>,
-  ensureSession: Effect.Effect<DesktopBackendManager.AttachedSessionState> = Effect.succeed(
-    "ready",
-  ),
-): DesktopBackendManager.DesktopBackendAttachConfig => ({
-  _tag: "Attach",
-  probe,
-  server: Option.none(),
-  bearerToken: Effect.succeed("attached-token"),
-  ensureSession: () => ensureSession,
-});
-
-const layerNoSpawn = Layer.succeed(
-  ChildProcessSpawner.ChildProcessSpawner,
-  ChildProcessSpawner.make(() => Effect.die("an attached run must not spawn a backend")),
-);
 
 function makeProcess(options?: {
   readonly stdout?: Stream.Stream<Uint8Array, PlatformError.PlatformError>;
@@ -175,7 +148,6 @@ interface MakeInstanceInput {
   readonly onReady?: Effect.Effect<void>;
   readonly onShutdown?: Effect.Effect<void>;
   readonly onStateDirOwned?: Effect.Effect<void>;
-  readonly onSessionRenewed?: Effect.Effect<void>;
   readonly onMigrationProgress?: (
     progress: { current: number; total: number } | null,
   ) => Effect.Effect<void>;
@@ -187,7 +159,7 @@ interface MakeInstanceInput {
   ) => Effect.Effect<boolean>;
   readonly config?: DesktopBackendManager.DesktopBackendStartConfig;
   readonly configResolve?: Effect.Effect<
-    DesktopBackendManager.DesktopBackendRunConfig,
+    DesktopBackendManager.DesktopBackendStartConfig,
     PlatformError.PlatformError
   >;
   readonly desktopTelemetryStream?: Stream.Stream<Uint8Array>;
@@ -241,7 +213,6 @@ function makeTestInstance(input: MakeInstanceInput) {
     ...(input.onReady ? { onReady: () => input.onReady! } : {}),
     ...(input.onShutdown ? { onShutdown: () => input.onShutdown! } : {}),
     ...(input.onStateDirOwned ? { onStateDirOwned: () => input.onStateDirOwned! } : {}),
-    ...(input.onSessionRenewed ? { onSessionRenewed: () => input.onSessionRenewed! } : {}),
     ...(input.onPreflightFailed ? { onPreflightFailed: input.onPreflightFailed } : {}),
     ...(input.onStartupFailure ? { onStartupFailure: input.onStartupFailure } : {}),
     ...(input.onMigrationProgress ? { onMigrationProgress: input.onMigrationProgress } : {}),
@@ -825,195 +796,6 @@ describe("DesktopBackendManager", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect("attaches to the server owning the home without spawning or stopping it", () =>
-    Effect.gen(function* () {
-      const probes = yield* Queue.unbounded<DesktopBackendManager.AttachedServerProbe>();
-      const ready = yield* Deferred.make<void>();
-      const instance = yield* makeTestInstance({
-        configResolve: Effect.succeed(attachConfig(Queue.take(probes))),
-        spawnerLayer: layerNoSpawn,
-        onReady: Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
-      });
-      yield* Queue.offer(probes, { _tag: "Ready", server: attachedServer("owner-1") });
-      yield* instance.start;
-      yield* Deferred.await(ready);
-      const config = Option.getOrThrow(yield* instance.currentConfig);
-      assert.equal(config._tag, "Attach");
-      if (config._tag === "Attach") {
-        assert.equal(Option.getOrThrow(config.server).httpBaseUrl.href, "http://127.0.0.1:4888/");
-      }
-      const snapshot = yield* instance.snapshot;
-      assert.isTrue(snapshot.ready);
-      assert.isTrue(Option.isNone(snapshot.activePid));
-      yield* instance.stop();
-      assert.isFalse((yield* instance.snapshot).ready);
-      assert.isFalse((yield* instance.snapshot).restartScheduled);
-    }).pipe(Effect.provide(TestClock.layer())),
-  );
-
-  it.effect("stays attached while the owner restarts, ready only while it answers", () =>
-    Effect.gen(function* () {
-      const probes = yield* Queue.unbounded<DesktopBackendManager.AttachedServerProbe>();
-      const events = yield* Queue.unbounded<"ready" | "shutdown">();
-      let resolves = 0;
-      const instance = yield* makeTestInstance({
-        configResolve: Effect.sync(() => {
-          resolves += 1;
-          return attachConfig(Queue.take(probes));
-        }),
-        spawnerLayer: layerNoSpawn,
-        onReady: Queue.offer(events, "ready").pipe(Effect.asVoid),
-        onShutdown: Queue.offer(events, "shutdown").pipe(Effect.asVoid),
-      });
-      yield* Queue.offer(probes, { _tag: "Ready", server: attachedServer("owner-1") });
-      yield* instance.start;
-      assert.equal(yield* Queue.take(events), "ready");
-      yield* Queue.offer(probes, { _tag: "Waiting" });
-      yield* TestClock.adjust(Duration.seconds(2));
-      assert.equal(yield* Queue.take(events), "shutdown");
-      assert.isFalse((yield* instance.snapshot).ready);
-      yield* Queue.offer(probes, { _tag: "Ready", server: attachedServer("owner-2") });
-      yield* TestClock.adjust(Duration.seconds(2));
-      assert.equal(yield* Queue.take(events), "ready");
-      const config = Option.getOrThrow(yield* instance.currentConfig);
-      assert.equal(
-        config._tag === "Attach" ? Option.getOrThrow(config.server).ownerId : null,
-        "owner-2",
-      );
-      assert.equal(resolves, 1);
-    }).pipe(Effect.provide(TestClock.layer())),
-  );
-
-  it.effect("re-resolves the home once its server is gone, then starts its own", () =>
-    Effect.gen(function* () {
-      const probes = yield* Queue.unbounded<DesktopBackendManager.AttachedServerProbe>();
-      const spawned = yield* Deferred.make<void>();
-      const attached = yield* Deferred.make<void>();
-      const gone = yield* Deferred.make<void>();
-      const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
-      let resolves = 0;
-      const instance = yield* makeTestInstance({
-        configResolve: Effect.sync(() => {
-          resolves += 1;
-          return resolves === 1 ? attachConfig(Queue.take(probes)) : baseConfig;
-        }),
-        spawnerLayer: Layer.succeed(
-          ChildProcessSpawner.ChildProcessSpawner,
-          ChildProcessSpawner.make(() =>
-            Deferred.succeed(spawned, undefined).pipe(
-              Effect.andThen(
-                Effect.acquireRelease(
-                  Effect.succeed(makeProcess({ exitCode: Deferred.await(exit) })),
-                  () => Deferred.succeed(exit, ChildProcessSpawner.ExitCode(0)),
-                ),
-              ),
-            ),
-          ),
-        ),
-        onReady: Deferred.succeed(attached, undefined).pipe(Effect.asVoid),
-        onShutdown: Deferred.succeed(gone, undefined).pipe(Effect.asVoid),
-      });
-      yield* Queue.offer(probes, { _tag: "Ready", server: attachedServer("owner-1") });
-      yield* instance.start;
-      yield* Deferred.await(attached);
-      yield* Queue.offer(probes, { _tag: "Gone" });
-      yield* TestClock.adjust(Duration.seconds(2));
-      yield* Deferred.await(gone);
-      yield* TestClock.adjust(Duration.minutes(1));
-      yield* Deferred.await(spawned);
-      assert.equal(resolves, 2);
-      yield* instance.stop();
-    }).pipe(Effect.provide(TestClock.layer())),
-  );
-
-  it.effect("reports a home that now belongs to an unusable server without retrying", () =>
-    Effect.gen(function* () {
-      let resolves = 0;
-      const refused = yield* Deferred.make<void>();
-      const instance = yield* makeTestInstance({
-        configResolve: Effect.sync(() => {
-          resolves += 1;
-          return attachConfig(Effect.succeed({ _tag: "Refused" }));
-        }),
-        spawnerLayer: layerNoSpawn,
-        onStateDirOwned: Deferred.succeed(refused, undefined).pipe(Effect.asVoid),
-      });
-      yield* instance.start;
-      yield* Deferred.await(refused);
-      const snapshot = yield* instance.snapshot;
-      assert.isFalse(snapshot.desiredRunning);
-      assert.isFalse(snapshot.restartScheduled);
-      yield* TestClock.adjust(Duration.minutes(1));
-      assert.equal(resolves, 1);
-    }).pipe(Effect.provide(TestClock.layer())),
-  );
-
-  it.effect("is never ready on a server where no session can be issued, and stops there", () =>
-    Effect.gen(function* () {
-      let resolves = 0;
-      let issues = 0;
-      let readied = false;
-      const refused = yield* Deferred.make<void>();
-      const instance = yield* makeTestInstance({
-        configResolve: Effect.sync(() => {
-          resolves += 1;
-          return attachConfig(
-            Effect.succeed({ _tag: "Ready", server: attachedServer("owner-1") }),
-            Effect.sync(() => {
-              issues += 1;
-              return "refused" as const;
-            }),
-          );
-        }),
-        spawnerLayer: layerNoSpawn,
-        onReady: Effect.sync(() => {
-          readied = true;
-        }),
-        onStateDirOwned: Deferred.succeed(refused, undefined).pipe(Effect.asVoid),
-      });
-      yield* instance.start;
-      yield* Deferred.await(refused);
-      yield* TestClock.adjust(Duration.minutes(1));
-      assert.isFalse(readied);
-      assert.isFalse((yield* instance.snapshot).desiredRunning);
-      assert.equal(resolves, 1);
-      assert.equal(issues, 1);
-    }).pipe(Effect.provide(TestClock.layer())),
-  );
-
-  it.effect("waits while the session is pending and reloads once it is renewed", () =>
-    Effect.gen(function* () {
-      const sessions = yield* Queue.unbounded<DesktopBackendManager.AttachedSessionState>();
-      const events = yield* Queue.unbounded<"ready" | "renewed">();
-      const instance = yield* makeTestInstance({
-        configResolve: Effect.succeed(
-          attachConfig(
-            Effect.succeed({ _tag: "Ready", server: attachedServer("owner-1") }),
-            Queue.take(sessions),
-          ),
-        ),
-        spawnerLayer: layerNoSpawn,
-        onReady: Queue.offer(events, "ready").pipe(Effect.asVoid),
-        onSessionRenewed: Queue.offer(events, "renewed").pipe(Effect.asVoid),
-      });
-      yield* Queue.offer(sessions, "pending");
-      yield* instance.start;
-      // The watcher takes the next answer only after the pending one has been handled.
-      yield* Queue.offer(sessions, "pending");
-      yield* TestClock.adjust(Duration.seconds(2));
-      yield* Queue.offer(sessions, "ready");
-      assert.equal(yield* Queue.size(events), 0);
-      assert.isFalse((yield* instance.snapshot).ready);
-      yield* TestClock.adjust(Duration.seconds(2));
-      assert.equal(yield* Queue.take(events), "ready");
-      yield* Queue.offer(sessions, "renewed");
-      yield* TestClock.adjust(Duration.seconds(2));
-      assert.equal(yield* Queue.take(events), "renewed");
-      assert.isTrue((yield* instance.snapshot).ready);
-    }).pipe(Effect.provide(TestClock.layer())),
-  );
-
-  // A policy refusal is reported on the first exit, since retrying cannot fix it.
   it.effect.each([
     { code: 1, exits: 3, kind: "generic", retry: true },
     { code: SERVER_EXIT_CODE_MANAGED_POLICY, exits: 1, kind: "managed-policy", retry: true },

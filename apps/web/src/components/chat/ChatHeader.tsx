@@ -18,7 +18,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratch-project-title";
-import { ChevronDownIcon, TerminalIcon } from "lucide-react";
+import { ChevronDownIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -62,11 +62,13 @@ interface ChatHeaderProps {
   activeThreadId: ThreadId;
   activeThreadTitle: string;
   activeThreadLinkOrigin?: string | null | undefined;
-  activeThreadFromTerminal?: boolean | undefined;
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
-  parentThreadLink: { threadId: ThreadId; title: string } | null;
-  onOpenThread: (threadId: ThreadId) => void;
+  /** Where the thread came from: its parent, the thread it was forked from or that launched it. */
+  originTitle: string | null;
+  /** How it came from there, for the link's tooltip and accessible name. */
+  originDescription: string | null;
+  onOpenOrigin: () => void;
   rightPanelOpen: boolean;
   /** Omitted where the project is a plain label: a thread pop-out starts no threads. */
   onNewThreadInProject?: (() => void) | undefined;
@@ -89,11 +91,11 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadId,
   activeThreadTitle,
   activeThreadLinkOrigin,
-  activeThreadFromTerminal,
   isServerThread,
   activeProject,
-  parentThreadLink,
-  onOpenThread,
+  originTitle,
+  originDescription,
+  onOpenOrigin,
   rightPanelOpen,
   onNewThreadInProject,
   onOpenProjectSettings,
@@ -145,7 +147,7 @@ export const ChatHeader = memo(function ChatHeader({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the breadcrumb list DOM via ResizeObserver, a frame and font loads to collapse the parent title
   useEffect(() => {
     const list = breadcrumbContainerRef.current?.querySelector("ol");
-    if (!list || !parentThreadLink) return;
+    if (!list || originTitle === null) return;
     const measure = () => {
       const gap = Number.parseFloat(getComputedStyle(list).columnGap) || 0;
       const width = Array.from(list.children).reduce(
@@ -178,7 +180,7 @@ export const ChatHeader = memo(function ChatHeader({
     // Title, font and rename changes resize the breadcrumb text without resizing the list, so it re-measures.
     activeProjectName,
     activeThreadTitle,
-    parentThreadLink,
+    originTitle,
     interfaceFont,
     isRenamingTitle,
   ]);
@@ -310,7 +312,7 @@ export const ChatHeader = memo(function ChatHeader({
       >
         {activeProject ? (
           <>
-            <WorkspaceBreadcrumbItem className="shrink max-sm:max-w-[30%]">
+            <WorkspaceBreadcrumbItem className="shrink">
               {onNewThreadInProject === undefined ? (
                 <SharedTooltipTrigger
                   render={
@@ -347,25 +349,26 @@ export const ChatHeader = memo(function ChatHeader({
             </WorkspaceBreadcrumbSeparator>
           </>
         ) : null}
-        {parentThreadLink ? (
+        {originTitle !== null ? (
           <>
             <WorkspaceBreadcrumbItem>
               <SharedTooltipTrigger
                 render={
                   <button
                     type="button"
-                    aria-label={gt`Open parent thread: ${{ title: parentThreadLink.title }}`}
-                    onClick={() => onOpenThread(parentThreadLink.threadId)}
+                    aria-label={originDescription ?? originTitle}
+                    onClick={onOpenOrigin}
                     className="inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   />
                 }
-                label={parentThreadLink.title}
+                label={originDescription ?? originTitle}
               >
                 <WorkspaceBreadcrumbText
                   aria-hidden
+                  dir={textDirection(originTitle)}
                   className={collapseParentTitle ? "w-0" : undefined}
                 >
-                  {parentThreadLink.title}
+                  {originTitle}
                 </WorkspaceBreadcrumbText>
                 {collapseParentTitle ? (
                   <span aria-hidden data-parent-breadcrumb-ellipsis>
@@ -379,7 +382,7 @@ export const ChatHeader = memo(function ChatHeader({
             </WorkspaceBreadcrumbSeparator>
           </>
         ) : null}
-        <WorkspaceBreadcrumbItem current className="min-w-10 flex-1 gap-2 pe-2">
+        <WorkspaceBreadcrumbItem current className="min-w-10 flex-1">
           {renamingTitle !== null ? (
             <input
               autoFocus
@@ -454,21 +457,6 @@ export const ChatHeader = memo(function ChatHeader({
               <T>
                 From <Var>{activeThreadLinkOrigin}</Var>
               </T>
-            </SharedTooltipTrigger>
-          ) : null}
-          {renamingTitle === null && activeThreadFromTerminal === true ? (
-            <SharedTooltipTrigger
-              render={<Badge variant="outline" size="sm" />}
-              label={
-                <>
-                  <T>The latest activity in this thread came from Claude Code in a terminal.</T>
-                </>
-              }
-            >
-              <TerminalIcon aria-hidden className="sm:hidden" />
-              <span className="max-sm:sr-only">
-                <T>Terminal</T>
-              </span>
             </SharedTooltipTrigger>
           ) : null}
         </WorkspaceBreadcrumbItem>

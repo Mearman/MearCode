@@ -1,5 +1,5 @@
 import type { OrchestrationV2Run, OrchestrationV2RunStatus, RunId } from "@t3tools/contracts";
-import { latestT3ExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -86,20 +86,14 @@ export function isDetailBehindShell(detailRun: RunState | null, shellRun: RunSta
 /**
  * A queued message cancelled before it started keeps its place in line, so it
  * shows up as the thread's latest run. It never ran, so the turn ended however
- * the last run that did ran. A run read back from a provider transcript happened
- * outside T3, so the announcer keeps following the last run T3 executed.
+ * the last run that did ran.
  */
 export function announcedRun(
   activityRun: (RunState & { readonly startedAt: string | null }) | null,
   runs: ReadonlyArray<OrchestrationV2Run>,
 ): RunState | null {
-  const cancelledBeforeStart =
-    activityRun?.status === "cancelled" && activityRun.startedAt === null;
-  const external = runs.some(
-    (run) => run.id === activityRun?.runId && run.nativeOrigin !== undefined,
-  );
-  if (!cancelledBeforeStart && !external) return activityRun;
-  const run = latestT3ExecutedRun(runs);
+  if (activityRun?.status !== "cancelled" || activityRun.startedAt !== null) return activityRun;
+  const run = latestExecutedRun(runs);
   return run === null ? null : { runId: run.id, status: run.status };
 }
 
@@ -198,7 +192,7 @@ export function offeredPromptSuggestion<Suggestion extends { readonly runId: Run
   runs: ReadonlyArray<OrchestrationV2Run>,
 ): Suggestion | null {
   const latestExecutedKeptRun = () => {
-    const run = latestT3ExecutedRun(runs.filter((candidate) => candidate.status !== "rolled_back"));
+    const run = latestExecutedRun(runs.filter((candidate) => candidate.status !== "rolled_back"));
     return run === null ? null : { runId: run.id, status: run.status };
   };
   const announced = announcedRun(latestRun ?? null, runs);

@@ -5,7 +5,6 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -37,7 +36,7 @@ const make = Effect.gen(function* () {
     function* (threadId: ThreadId, server: string, requested?: boolean) {
       if (!requested && (yield* ServerSettings.mcpSignInNoticeDismissed(settings, server))) return;
       const records = yield* projections.getThreadRecords(threadId, ["runs"]);
-      const run = runsByOrigin(records.runs, "t3").findLast(
+      const run = records.runs.findLast(
         (candidate) =>
           (candidate.status === "running" || candidate.status === "waiting") &&
           candidate.providerThreadId !== null,

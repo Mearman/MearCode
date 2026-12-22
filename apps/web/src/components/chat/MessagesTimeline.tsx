@@ -26,7 +26,7 @@ import { MarkdownFindContext } from "./markdownFindContext";
 import { ChatCanvasTimelineContext } from "./ChatCanvasContext";
 import { WorkLogBlock, WorkLogRow } from "./WorkLog";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
-import type { ClaudeHeldSessionSend, WorktreeSetupSnapshot } from "@t3tools/contracts";
+import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
 import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
 import {
   type AssistantCitation,
@@ -345,14 +345,6 @@ interface MessagesTimelineProps {
     readonly sourceThreadId: ThreadId;
     readonly runId: RunId;
   }) => Promise<void>;
-  /** Required so every timeline decides whether a held session's refusal offers a fork. */
-  heldSessionRefusedRuns: ReadonlySet<RunId>;
-  onForkHeldSession:
-    | ((input: { readonly sourceThreadId: ThreadId; readonly runId: RunId }) => Promise<void>)
-    | null;
-  /** The refused run a send choice can resend, and how; see `heldSessionResendRunId`. */
-  heldSessionResendRunId: RunId | null;
-  onResendHeldSession: ((runId: RunId, choice: ClaudeHeldSessionSend) => Promise<void>) | null;
   supportsConversationRollback: boolean;
   threadStartCheckpointAvailable?: boolean;
   availableRevertTurnCounts?: ReadonlyMap<RunId | null, number> | undefined;
@@ -476,10 +468,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   parentThreadLink = null,
   workflowOpening = null,
   onForkFromRun,
-  heldSessionRefusedRuns,
-  onForkHeldSession,
-  heldSessionResendRunId,
-  onResendHeldSession,
   supportsConversationRollback,
   threadStartCheckpointAvailable = false,
   availableRevertTurnCounts,
@@ -1556,10 +1544,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
     turnItemSource,
     workflowOpening,
     onForkFromRun,
-    heldSessionRefusedRuns,
-    onForkHeldSession,
-    heldSessionResendRunId,
-    onResendHeldSession,
     onToggleTurnFold,
     onToggleAttemptFold,
     onToggleWorkGroup,

@@ -1,5 +1,4 @@
 import type {
-  AccountInfo as ClaudeAccountInfo,
   CanUseTool,
   ElicitationRequest,
   ElicitationResult,
@@ -507,8 +506,6 @@ export interface FakeClaudeQueryOptions {
   readonly onRenameSession?: QueryHook<string>;
   readonly onStopTask?: QueryHook<string>;
   readonly onBackgroundTasks?: QueryHook<string, boolean>;
-  /** The account each process reports; without it a read of the account dies. */
-  readonly onAccountInfo?: QueryHook<void, ClaudeAccountInfo>;
   readonly onForkSession?: ClaudeAdapter.ClaudeAgentSdkQueryRunnerShape["forkSession"];
   readonly hasListeningServer?: ClaudeAdapter.ClaudeAgentSdkQuerySession["hasListeningServer"];
   readonly mcp?: Partial<
@@ -948,11 +945,6 @@ export const makeFakeClaudeQueryRunner = Effect.fn("ClaudeQueryFake.make")(funct
         ...(options.mcp?.unavailableMcpServers === undefined
           ? {}
           : { unavailableMcpServers: options.mcp.unavailableMcpServers }),
-        accountInfo: Effect.suspend(
-          () =>
-            options.onAccountInfo?.(undefined, controller, processIndex) ??
-            Effect.die("ClaudeQueryFake: unexpected accountInfo"),
-        ),
         interrupt: Effect.suspend(() => {
           interruptCount += 1;
           return options.onInterrupt?.(controller, processIndex) ?? Effect.void;

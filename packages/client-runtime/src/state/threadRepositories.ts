@@ -10,7 +10,6 @@ import type {
   OrchestrationV2Checkpoint,
   OrchestrationV2CheckpointFileTotals,
   OrchestrationV2CheckpointScope,
-  OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
   RunId,
   ThreadTurnRepositoryDiff,
@@ -19,7 +18,6 @@ import type {
 } from "@t3tools/contracts";
 import { quoteGitPatchPath, unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { fileBasename, isAbsolutePath } from "@t3tools/shared/path";
-import { hasTranscriptRunAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 
 type ChangedFiles = OrchestrationV2Checkpoint["files"];
 
@@ -103,9 +101,7 @@ export function repositoryCheckpointScopeIds(
  * The server refuses a file rewind this does not offer.
  */
 export function rewindFileRestore(input: {
-  readonly projection: Pick<OrchestrationV2ThreadProjection, "checkpoints" | "checkpointScopes"> & {
-    readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "ordinal" | "status" | "nativeOrigin">>;
-  };
+  readonly projection: Pick<OrchestrationV2ThreadProjection, "checkpoints" | "checkpointScopes">;
   readonly checkpoint:
     | Pick<OrchestrationV2Checkpoint, "status" | "appRunOrdinal" | "conversationOnly">
     | undefined;
@@ -113,8 +109,6 @@ export function rewindFileRestore(input: {
 }): "files" | "repositories" | null {
   const { checkpoint, projection } = input;
   if (checkpoint === undefined || checkpoint.conversationOnly) return null;
-  // The server refuses to restore files over turns that ran outside T3.
-  if (hasTranscriptRunAfter(projection.runs, checkpoint.appRunOrdinal ?? 0)) return null;
   if (checkpoint.status === "ready") return "files";
   if (checkpoint.status !== "missing" || input.taskFolder?.projectIsWorktree !== false) return null;
   const targetOrdinal = checkpoint.appRunOrdinal ?? 0;

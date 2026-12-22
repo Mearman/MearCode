@@ -175,17 +175,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadPullRequestWatch: Schema.optionalKey(Schema.Boolean),
   pullRequestStackActions: Schema.optionalKey(Schema.Boolean),
   serverSelfUpdate: Schema.optionalKey(ServerSelfUpdateCapability),
-  /** Serves `provider.claude.account.create`; offer only existing config folders where absent. */
-  claudeManagedAccounts: Schema.optionalKey(Schema.Boolean),
-  /** Serves `provider.claude.thread-account.confirm` and refuses sends on a changed account. */
-  claudeThreadAccounts: Schema.optionalKey(Schema.Boolean),
-  /** Serves `provider.claude.thread.move`; hide Move to account where it is absent. */
-  claudeAccountMoves: Schema.optionalKey(Schema.Boolean),
-  /** Moves go only between accounts that share history (no symbolic links on the host). */
-  claudeAccountMovesSharedHistoryOnly: Schema.optionalKey(Schema.Boolean),
   /** The repository whose releases this server updates from; absent on older servers. */
   serverReleaseRepository: Schema.optionalKey(ReleaseRepository),
-  /** Server answers server.getNpmRelease using its configured npm registry. */
+  /** Answers server.getNpmRelease using its configured npm registry. */
   npmReleaseLookup: Schema.optionalKey(Schema.Boolean),
   /** Manual commands must update this install, not the host's default global prefix. */
   serverInstallation: ForwardCompatibleOptional(ServerInstallation),
@@ -279,17 +271,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   linkedThreadRefreshes: Schema.optionalKey(Schema.Boolean),
   /** Honors the `agentFeedback` setting; older servers drop it, so hide its switch where absent. */
   agentFeedback: Schema.optionalKey(Schema.Boolean),
-  /**
-   * The environment's mesh identity key (raw Ed25519, base64url), whose fingerprint it announces.
-   */
-  meshIdentityKey: ForwardCompatibleOptional(TrimmedNonEmptyString),
-  /**
-   * Can discover: honours `meshDiscoveryEnabled` and serves `peerLinks.discovered` and
-   * `trustDiscovered`. Whether it is on is that setting, so a client can offer the switch.
-   */
-  meshDiscovery: Schema.optionalKey(Schema.Boolean),
-  /** Serves the encrypted mesh channel, so a discovered machine can be trusted without https. */
-  meshChannel: Schema.optionalKey(Schema.Boolean),
+  /** Honors the saved `telemetryTier` and serves `server.setTelemetryTier`. */
+  telemetryTiers: Schema.optionalKey(Schema.Boolean),
   /** Answers `issues.linkedThreads`, the threads an issue is linked to. */
   issueLinkedThreads: Schema.optionalKey(Schema.Boolean),
   /** `review.getDiffPreview` answers a group of `files`; older servers ignore the list. */

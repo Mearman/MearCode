@@ -1,5 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { assert, describe, expect, it } from "@effect/vitest";
+import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
   EventId,
@@ -1130,28 +1130,3 @@ it.effect(
     );
   },
 );
-
-describe("toSignInError", () => {
-  const generic = "Couldn't start the sign-in to linear.";
-  const detailOf = (cause: unknown) =>
-    Effect.flip(
-      McpSignIn.toSignInError(
-        { threadId: ThreadId.make("thread"), server: McpServerName.make("linear") },
-        generic,
-      )(cause),
-    ).pipe(Effect.map((error) => error.detail));
-
-  it.effect("says why a held session refused the sign-in, and keeps other failures generic", () =>
-    Effect.gen(function* () {
-      expect(
-        yield* detailOf({ _tag: "ProviderAdapterThreadInUseError", holderObserved: true }),
-      ).toBe(
-        "Another Claude Code process has this thread's session open, so the sign-in to linear was not sent. Close that process and try again.",
-      );
-      expect(yield* detailOf({ _tag: "ProviderAdapterThreadInUseError" })).toContain(
-        "could not check whether another Claude Code process",
-      );
-      expect(yield* detailOf({ _tag: "ProviderAdapterEventStreamError" })).toBe(generic);
-    }),
-  );
-});

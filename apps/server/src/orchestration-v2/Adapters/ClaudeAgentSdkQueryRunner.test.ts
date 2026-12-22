@@ -18,20 +18,13 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { vi } from "vite-plus/test";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { ProviderEventLoggers } from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
-import { makeClaudeProcessTableReader } from "../../claudeSessions/ClaudeProcessTable.ts";
-import {
-  ClaudeSpawnedProcesses,
-  makeClaudeSpawnedProcesses,
-} from "../../claudeSessions/ClaudeSpawnedProcesses.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
-import * as SpawnWorker from "../../process/SpawnWorker.ts";
 import { FetchHttpClient } from "effect/http";
 import * as Gateway from "../../mcp/McpGateway.ts";
 import * as McpClientOAuth from "../../mcp/McpClientOAuth.ts";
@@ -48,9 +41,6 @@ import {
   selectMarkedMacOsDescendants,
   spawnClaudeProcessGroup,
 } from "./ClaudeAdapter.ts";
-
-// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the Windows spawn case asserts the runner went through the worker and waits for the worker child's pid, which only a spy on the module export can observe.
-vi.mock("../../process/SpawnWorker.ts", { spy: true });
 
 const FORK_SESSION_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -86,76 +76,12 @@ const writeClaudeSession = Effect.fnUntraced(function* (
   return projectDir;
 });
 
-// The runner records the CLIs it spawns in a registry built beside it, as the server's adapter layer does.
-const layerSpawnedProcesses = Layer.effect(
-  ClaudeSpawnedProcesses,
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const readProcesses = yield* makeClaudeProcessTableReader(yield* HostProcess.Platform);
-    return makeClaudeSpawnedProcesses(readProcesses, fileSystem.realPath);
-  }),
-);
-
 const makeTestQueryRunner = (sdk: ClaudeAgentSdkBindings = {}) =>
   makeLayerQueryRunner(sdk).pipe(
-    Layer.provideMerge(layerSpawnedProcesses),
     Layer.provide(PortScanner.layerTest),
     Layer.provide(Layer.succeed(ProviderEventLoggers, { native: undefined, canonical: undefined })),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
-
-it.effect("reads a subagent stored under the instance's own CLAUDE_CONFIG_DIR", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const configDir = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-claude-subagent-",
-      });
-      const projectDir = yield* writeClaudeSession(configDir);
-      const agentId = "a0123456789abcdef";
-      const subagents = path.join(projectDir, FORK_SESSION_ID, "subagents");
-      yield* fileSystem.makeDirectory(subagents, { recursive: true });
-      const subagentEntry = (uuid: string, parentUuid: string | null, message: unknown) => ({
-        ...sessionEntry(uuid, parentUuid, message),
-        isSidechain: true,
-        agentId,
-      });
-      yield* fileSystem.writeFileString(
-        path.join(subagents, `agent-${agentId}.jsonl`),
-        [
-          subagentEntry("bbbbbbbb-0000-4000-8000-000000000001", null, {
-            role: "user",
-            content: "look",
-          }),
-          subagentEntry(
-            "bbbbbbbb-0000-4000-8000-000000000002",
-            "bbbbbbbb-0000-4000-8000-000000000001",
-            {
-              role: "assistant",
-              model: "claude-test-model",
-              content: [{ type: "text", text: "ok" }],
-            },
-          ),
-        ]
-          .map((line) => JSON.stringify(line))
-          .join("\n"),
-      );
-      const runner = yield* ClaudeAgentSdkQueryRunner;
-
-      const model = yield* runner.subagentModel({
-        sessionId: FORK_SESSION_ID,
-        agentId,
-        dir: null,
-        environment: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
-        threadId: ThreadId.make("thread-claude-subagent-home"),
-        providerSessionId: ProviderSessionId.make("provider-session-claude-subagent-home"),
-      });
-
-      assert.equal(model, "claude-test-model");
-    }).pipe(Effect.provide(makeTestQueryRunner())),
-  ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
 
 it.effect("forks a session stored under the instance's own CLAUDE_CONFIG_DIR", () =>
   Effect.scoped(
@@ -617,7 +543,7 @@ function fakeClaudeCli(script: string): string {
   return cli;
 }
 
-const openFakeCli = (cli: string, env?: NodeJS.ProcessEnv) =>
+const openFakeCli = (cli: string) =>
   Effect.gen(function* () {
     const runner = yield* ClaudeAgentSdkQueryRunner;
     return yield* runner.open({
@@ -629,54 +555,11 @@ const openFakeCli = (cli: string, env?: NodeJS.ProcessEnv) =>
         tools: [],
         permissionMode: "default",
         pathToClaudeCodeExecutable: cli,
-        ...(env === undefined ? {} : { env: { ...process.env, ...env } }),
       },
     });
   });
 
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI process", () => {
-  // The runner spawns through a worker on Windows, whose branch this host can run too.
-  it.effect.each([HostProcess.Platform.defaultValue(), "win32" as const])(
-    "counts a spawned CLI as T3 Code's own while it runs (%s)",
-    (platform) =>
-      Effect.gen(function* () {
-        const cli = fakeClaudeCli(
-          ['dir=$(dirname "$0")', 'echo $$ > "$dir/pid"', "cat > /dev/null"].join("\n"),
-        );
-        const dir = NodePath.dirname(cli);
-        NodeChildProcess.execFileSync("mkfifo", [NodePath.join(dir, "pid")]);
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true })),
-        );
-        // The FIFO's read finishes once the CLI has written its pid, so no polling is needed.
-        const reported = Effect.promise(() =>
-          NodeFS.promises.readFile(NodePath.join(dir, "pid"), "utf8"),
-        );
-        const spawned = yield* ClaudeSpawnedProcesses;
-        const workerSpawn = vi.mocked(SpawnWorker.spawnPiped);
-        workerSpawn.mockClear();
-
-        const session = yield* openFakeCli(cli, { CLAUDE_CONFIG_DIR: dir });
-        const pid = Number((yield* reported).trim());
-        // A worker reports its child's pid in a later message than the child can write in.
-        const worker = workerSpawn.mock.results[0]?.value;
-        if (worker !== undefined && worker.pid === undefined) {
-          yield* Effect.promise(() => new Promise((resolve) => worker.once("spawn", resolve)));
-        }
-        const whileRunning = yield* spawned.pids(NodePath.join(dir, "sessions"));
-        const otherHome = yield* spawned.pids(NodePath.join(dir, "other", "sessions"));
-        yield* session.close;
-
-        assert.equal(workerSpawn.mock.calls.length, platform === "win32" ? 1 : 0);
-        assert.include(whileRunning, pid);
-        assert.notInclude(otherHome, pid);
-      }).pipe(
-        Effect.provide(
-          realQueryRunner.pipe(Layer.provide(Layer.succeed(HostProcess.Platform, platform))),
-        ),
-      ),
-  );
-
   const scopes = HostProcess.Platform.defaultValue() === "linux" ? [false, true] : [false];
   it.effect.each(scopes)("stops detached MCP helpers (scope missing: %s)", (missingScope) =>
     Effect.gen(function* () {
@@ -1233,7 +1116,6 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     let releaseAgent!: () => void;
     const agentReleased = new Promise<void>((resolve) => (releaseAgent = resolve));
     const runner = layerQueryRunner.pipe(
-      Layer.provide(layerSpawnedProcesses),
       Layer.provide(
         Layer.effect(
           PortScanner.PortDiscovery,

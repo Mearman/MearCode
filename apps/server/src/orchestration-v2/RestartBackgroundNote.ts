@@ -1,7 +1,6 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import {
   isDeliveredProviderTurn,
-  isNativeOriginRun,
   latestProviderTurnForAttempt,
   type MessageId,
   type NodeId,
@@ -22,11 +21,7 @@ import {
 import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
-import {
-  latestRootProviderFailure,
-  runRanAfter,
-  runsByOrigin,
-} from "@t3tools/shared/orchestrationV2ThreadError";
+import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 
 type Work = OrchestrationV2RestartCancelledBackgroundWork;
 type Attempt = Pick<OrchestrationV2RunAttempt, "id" | "runId">;
@@ -208,8 +203,6 @@ function lastCompletedTurnRequestMs(input: {
     if (
       run.providerThreadId === input.providerThreadId &&
       run.status !== "rolled_back" &&
-      // A transcript turn on the same provider thread never carried T3's note.
-      !isNativeOriginRun(run) &&
       !input.compactionMessageIds.has(run.userMessageId) &&
       completedRunIds.has(run.id)
     ) {
@@ -385,12 +378,12 @@ export function runOutcome(
     : run.status;
 }
 
-/** The run whose continuation carries a provider thread's lost background work; never a transcript run. */
+/** The run whose continuation carries a provider thread's lost background work. */
 export function latestStartedRun(
   runs: ReadonlyArray<OrchestrationV2Run>,
   providerThreadId: OrchestrationV2Run["providerThreadId"],
 ): OrchestrationV2Run | undefined {
-  return runsByOrigin(runs, "t3").reduce<OrchestrationV2Run | undefined>(
+  return runs.reduce<OrchestrationV2Run | undefined>(
     (latest, run) =>
       run.providerThreadId === providerThreadId &&
       run.status !== "queued" &&
@@ -483,7 +476,7 @@ export function delegatedTaskAwaitsWork(
 export function delegatedTaskResultRun(
   runs: ReadonlyArray<OrchestrationV2Run>,
 ): OrchestrationV2Run | undefined {
-  const taskRuns = runsByOrigin(runs, "t3").toSorted((a, b) => b.ordinal - a.ordinal);
+  const taskRuns = runs.toSorted((a, b) => b.ordinal - a.ordinal);
   const awaited = taskRuns.filter(
     (run) => !cancelledBeforeStart(run) && !(run.status === "queued" && run.queueHeld === true),
   );
@@ -600,8 +593,7 @@ export function delegatedDeliveryStartRetry(
     }
   }
   const failedStartsByTaskId = new Map<NodeId, number>();
-  // Only T3 starts a delivery run, so only its runs failed to start one.
-  for (const candidate of runsByOrigin(projection.runs, "t3")) {
+  for (const candidate of projection.runs) {
     if (
       candidate.ordinal > deliveryRun.ordinal ||
       !delegatedDeliveryFailedBeforePrompt(candidate, projection.providerTurns)
@@ -652,7 +644,10 @@ export function restartContinuationBlockReason(
       >
     >;
     readonly providerTurns: ReadonlyArray<
-      Pick<OrchestrationV2ProviderTurn, "id" | "runAttemptId" | "ordinal" | "status">
+      Pick<
+        OrchestrationV2ProviderTurn,
+        "id" | "runAttemptId" | "ordinal" | "status" | "promptDropped"
+      >
     >;
     readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
   },
@@ -670,6 +665,7 @@ export function restartContinuationBlockReason(
   if (
     !settled &&
     turn !== undefined &&
+    isDeliveredProviderTurn(turn) &&
     (turn.status === "completed" || turn.status === "failed" || turn.status === "interrupted")
   )
     return "provider-turn-ended";
@@ -808,10 +804,7 @@ export function pendingRestartCancelledBackgroundWork(input: {
   if (input.run.providerThreadId === null || input.run.restartContinuationOfRunId !== undefined)
     return [];
   const providerThreadId = input.run.providerThreadId;
-  // A transcript turn on the same provider thread never carried the note or lost the work.
-  const sameThread = runsByOrigin(input.runs, "t3").filter(
-    (run) => run.providerThreadId === providerThreadId,
-  );
+  const sameThread = input.runs.filter((run) => run.providerThreadId === providerThreadId);
   const sources = sameThread.filter(
     (source) =>
       (source.restartCancelledBackgroundWork?.length ?? 0) > 0 && runRanAfter(input.run, source),

@@ -9,7 +9,6 @@ import * as Effect from "effect/Effect";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 
 describe("Spec: Steering & Completion Races", () => {
   const story = Story.make({ name: "steering-completion" });
@@ -206,39 +205,6 @@ describe("Spec: Steering & Completion Races", () => {
         Story.runs(t1, ["running", "queued"]),
 
         // Once turn 1 finishes, the queued steer starts automatically.
-        Story.emit(Provider.turnCompleted(t1)),
-        Story.turnStarts(t1, "second"),
-        Story.runs(t1, ["completed", "running"]),
-      );
-    },
-  );
-
-  it.effect(
-    "queues a steer like a declined one, without retries, when another process holds the session",
-    () => {
-      const t1 = Thread.ref("steer-held-session");
-      return story(
-        Story.runningTurn(t1, "first"),
-
-        Story.when(Thread.steer(t1, "second")),
-        Story.call(Provider.steerTurn, { threadId: t1, text: "second" }),
-        Story.fail(
-          Provider.steerTurn,
-          (call) =>
-            new ProviderAdapter.ProviderAdapterThreadInUseError({
-              driver: call.driver,
-              providerThreadId: call.providerThreadId,
-              detail: "Another Claude Code process has this session open.",
-              cause: "held",
-              holderObserved: true,
-            }),
-        ),
-        Story.runs(t1, ["running", "queued"]),
-
-        // No steer retry reaches the provider; an unanswered one would fail the story.
-        Story.advance("30 seconds"),
-        Story.runs(t1, ["running", "queued"]),
-
         Story.emit(Provider.turnCompleted(t1)),
         Story.turnStarts(t1, "second"),
         Story.runs(t1, ["completed", "running"]),
@@ -958,7 +924,7 @@ describe("Regressions: Steering & Stop Safety", () => {
         Story.emit(Provider.turnCompleted(t1)),
         Story.turnStarts(t1, "before"),
         Story.projection(t1, (p) => {
-          const queued = runsByOrigin(p.runs, "t3")
+          const queued = p.runs
             .filter((run) => run.status === "queued")
             .toSorted(
               (left, right) =>
@@ -1082,7 +1048,7 @@ describe("Regressions: Steering & Stop Safety", () => {
         Story.call(Provider.interruptTurn, { threadId: t1 }),
         Story.succeed(Provider.interruptTurn),
         Story.projection(t1, (p) => {
-          const queued = runsByOrigin(p.runs, "t3")
+          const queued = p.runs
             .filter((run) => run.status === "queued")
             .toSorted(
               (left, right) =>

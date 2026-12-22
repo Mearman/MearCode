@@ -1,6 +1,5 @@
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as DatabaseMigrationProgress from "./persistence/DatabaseMigrationProgress.ts";
-import type { RelayManagedEndpointRuntimeConfig } from "@t3tools/contracts/relay";
 import * as Random from "effect/Random";
 import * as EnvironmentKeys from "./cloud/environmentKeys.ts";
 import * as AssetSigner from "./assets/AssetSigner.ts";
@@ -9,10 +8,6 @@ import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
-import * as ClaudeBridge from "./claudeSessions/ClaudeBridge.ts";
-import * as ClaudeBridgeHttp from "./claudeSessions/ClaudeBridgeHttp.ts";
-import * as ClaudeHeldSessionReactor from "./claudeSessions/ClaudeHeldSessionReactor.ts";
-import * as ClaudeSecondWriterRuns from "./claudeSessions/ClaudeSecondWriterRuns.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
@@ -36,9 +31,8 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
-import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
-import { HttpRouter, HttpServer } from "effect/http";
+import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
@@ -56,7 +50,7 @@ import {
 } from "./httpResponseErrorGuard.ts";
 import { pointServicePathAtRuntime, resolveLauncherPath } from "./cloud/pinnedRuntime.ts";
 import { claimLoopback, needsLoopbackClaim } from "./loopbackClaim.ts";
-import { fixPath, LoginShellPathUnread } from "./os-jank.ts";
+import { fixPath } from "./os-jank.ts";
 import * as Ws from "./ws.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -115,7 +109,6 @@ import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
-import * as ProviderOrchestrationAdapterInfrastructure from "./provider/ProviderOrchestrationAdapterInfrastructure.ts";
 import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts";
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
@@ -129,15 +122,6 @@ import * as HandoffGit from "./peer/handoff/HandoffGit.ts";
 import * as HandoffImport from "./peer/handoff/HandoffImport.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
-import * as MeshDiscovery from "./mesh/MeshDiscovery.ts";
-import * as MeshDiscoveryTransport from "./mesh/MeshDiscoveryTransport.ts";
-import * as MeshHttp from "./mesh/http.ts";
-import * as MeshChannelKey from "./mesh/MeshChannelKey.ts";
-import * as MeshChannelOrigins from "./mesh/MeshChannelOrigins.ts";
-import * as MeshChannelRoute from "./mesh/MeshChannelRoute.ts";
-import * as MeshHostGuard from "./mesh/MeshHostGuard.ts";
-import * as MeshChannels from "./mesh/MeshChannels.ts";
-import * as MeshIdentity from "./mesh/MeshIdentity.ts";
 import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
@@ -212,6 +196,7 @@ import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as Observability from "./observability/Observability.ts";
 import * as HeapSnapshot from "./observability/HeapSnapshot.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
+import * as HealthTelemetry from "./telemetry/HealthTelemetry.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as PrivateNetworkListener from "./environment/PrivateNetworkListener.ts";
@@ -278,14 +263,6 @@ import * as CursorUsageAccounts from "@t3tools/provider-cursor/server/CursorUsag
 import * as UsageService from "./usage/UsageService.ts";
 import * as CodexUsageHistory from "./usage/CodexUsageHistory.ts";
 import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
-import * as ClaudeSessionProjects from "./claudeSessions/ClaudeSessionProjects.ts";
-import * as ClaudeSessionSync from "./claudeSessions/ClaudeSessionSync.ts";
-import * as ClaudeThreadAccounts from "./claudeSessions/ClaudeThreadAccounts.ts";
-import * as ClaudeSyncCapacity from "./claudeSessions/ClaudeSyncCapacity.ts";
-import * as ClaudeLiveSessions from "./claudeSessions/ClaudeLiveSessions.ts";
-import * as ClaudeSessionSyncState from "./persistence/ClaudeSessionSyncState.ts";
-import * as ProviderSessionRuntime from "./persistence/ProviderSessionRuntime.ts";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as WorkflowForge from "./workflows/WorkflowForge.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -300,6 +277,7 @@ import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as RunFinalizationService from "./orchestration-v2/RunFinalizationService.ts";
 import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
 import { closeNonPrivateNetworkConnections, loopbackUrlHostForAddress } from "./startupAccess.ts";
 import * as OrchestrationHttp from "./orchestration-v2/http.ts";
@@ -308,7 +286,6 @@ import * as NetService from "@t3tools/shared/Net";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import { manageTailscaleServe } from "@t3tools/tailscale";
 import * as ServerActivation from "./serverActivation.ts";
-import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 
 // Escaped MCP handoff provenance can exceed find-my-way's 100-character segment default.
 const HTTP_ROUTER_CONFIG = {
@@ -318,8 +295,7 @@ const HTTP_ROUTER_CONFIG = {
 // Skip Effect's default 20 s grace; WebSocket scope finalizers already close connections gracefully.
 const HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS = 0;
 const layerResourceAttribution = ResourceAttribution.layer;
-const layerApplicationObservability = EventLoopMonitor.layer.pipe(
-  Layer.provideMerge(Observability.layer),
+const layerApplicationObservability = Observability.layer.pipe(
   Layer.provideMerge(layerResourceAttribution),
 );
 
@@ -761,58 +737,9 @@ const layerThreadSettlementWorker = Layer.effectDiscard(
   ThreadSettlementService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(layerPullRequestService), Layer.provide(ProjectionStoreV2.layer));
 
-const layerClaudeSessionSyncWorker = Layer.effectDiscard(
-  ClaudeSessionSync.ClaudeSessionSync.use((service) => service.start()),
-).pipe(
-  Layer.provide(
-    ClaudeSessionSync.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          ClaudeSessionProjects.layer.pipe(Layer.provide(RuntimeLayer.layerProjectService)),
-          ClaudeSessionSyncState.layer,
-          ClaudeSyncCapacity.layer,
-          // The send gate's own record of spawned CLIs: the same layer reference, so one instance.
-          ClaudeLiveSessions.layer.pipe(
-            Layer.provide(ProviderOrchestrationAdapterInfrastructure.layer),
-          ),
-          RuntimeLayer.layerEventSink,
-          ProjectionStoreV2.layer,
-          IdAllocator.layer,
-          ProviderSessionRuntime.layer,
-          ThreadCommandExecutor.layer,
-        ),
-      ),
-    ),
-  ),
-);
-
 const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
-
-const layerClaudeThreadAccountPruner = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const { stateDir } = yield* ServerConfig.ServerConfig;
-    const path = yield* Path.Path;
-    const store = yield* ClaudeThreadAccounts.makeClaudeThreadAccountStore(
-      ClaudeThreadAccounts.claudeThreadAccountsFile(path, stateDir),
-    );
-    yield* ServerActivation.forkParked(
-      ClaudeThreadAccounts.pruneDeletedClaudeThreadAccounts({
-        store,
-        deletedThreads: orchestrator.streamDomainEvents.pipe(
-          Stream.filter((event) => event.type === "thread.deleted"),
-          Stream.map((event) => event.threadId),
-        ),
-        threadExists: (threadId) =>
-          orchestrator
-            .getThreadShell(threadId)
-            .pipe(Effect.map((shell) => shell !== null && shell.deletedAt === null)),
-      }),
-    );
-  }),
-);
 
 const layerBackgroundCompactionWorker = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -878,8 +805,6 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
-  layerClaudeSessionSyncWorker,
-  layerClaudeThreadAccountPruner,
   StorageCleanup.layer.pipe(
     Layer.provide(Layer.merge(ProjectionStoreV2.layer, ThreadCommandExecutor.layer)),
   ),
@@ -916,23 +841,6 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* service.start();
     }),
   ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
-  Layer.effectDiscard(
-    Effect.gen(function* () {
-      yield* (yield* ClaudeHeldSessionReactor.ClaudeHeldSessionReactor).start();
-    }),
-  ).pipe(
-    Layer.provide(ClaudeHeldSessionReactor.layer),
-    Layer.provide(
-      Layer.mergeAll(
-        ProjectionStoreV2.layer,
-        RuntimeLayer.layerEventSink,
-        IdAllocator.layer,
-        // The layers the drivers' infrastructure merges, so the gate and this share one of each.
-        ClaudeSecondWriterRuns.layer,
-        ClaudeBridge.layer,
-      ),
-    ),
-  ),
   Layer.effectDiscard(
     Effect.gen(function* () {
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();
@@ -1068,7 +976,23 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provideMerge(TraceDiagnostics.layer),
   Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),
   // Layers memoize by reference, so this is the same policy the settings layer reads.
-  Layer.provideMerge(AnalyticsService.layer.pipe(Layer.provide(ManagedPolicy.layer))),
+  // The event loop monitor reports stalls to analytics, so it is built over it.
+  Layer.provideMerge(
+    Layer.merge(
+      EventLoopMonitor.layer,
+      // The receiver is the one the other layers share: a layer is built once per reference.
+      HealthTelemetry.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
+    ).pipe(
+      Layer.provideMerge(
+        // The secret store lets analytics read the linked account again after an opt-in.
+        AnalyticsService.layer.pipe(
+          Layer.provide(ManagedPolicy.layer),
+          Layer.provide(layerServerSettings),
+          Layer.provide(ServerSecretStore.layer),
+        ),
+      ),
+    ),
+  ),
   Layer.provideMerge(layerExternalLauncher),
   Layer.provideMerge(RemoteOpenTargets.layer.pipe(Layer.provide(ProcessRunner.layer))),
   Layer.provideMerge(
@@ -1105,7 +1029,6 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(ProjectHttp.layer),
       Layer.provide(speechHttpApiLayer),
       Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
-      Layer.provide(MeshHttp.layer.pipe(Layer.provide(MeshIdentity.layer))),
       Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
       Layer.provide(ServerHttp.layerApiBodyLimit),
@@ -1115,15 +1038,10 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
     GuestHttp.layer,
-    ClaudeBridgeHttp.layer,
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
-    MeshChannelRoute.layer.pipe(
-      Layer.provide(MeshChannelKey.layer.pipe(Layer.provide(MeshIdentity.layer))),
-      Layer.provide(MeshChannelOrigins.layer),
-    ),
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
@@ -1185,13 +1103,10 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(PreviewBrowser.layer),
   // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
   Layer.provide(
-    Layer.mergeAll(
-      PeerForwarding.layer,
-      PeerThreadRelay.layer,
-      PeerClientPairing.layer,
-      // Announces this environment and lists the ones it hears, untrusted until linked.
-      MeshDiscovery.layer.pipe(Layer.provide(MeshDiscoveryTransport.layerUdp())),
-    ).pipe(Layer.provideMerge(PeerMcpClient.layer), Layer.provideMerge(PeerLinks.layer)),
+    Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
+      Layer.provideMerge(PeerMcpClient.layer),
+      Layer.provideMerge(PeerLinks.layer),
+    ),
   ),
   // Grouped because `.pipe` is only typed up to 20 steps.
   Layer.provide(
@@ -1223,7 +1138,6 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   Layer.provide(ProviderMaintenanceRunner.layer),
   Layer.provide(layerCommandReadiness),
-  Layer.provide(MeshHostGuard.layer),
   Layer.provide(ServerHttp.layerBrowserApiCors),
   Layer.provide(ServerHttp.layerHttpCompression),
 );
@@ -1248,9 +1162,7 @@ const layerMakeServer = Layer.unwrap(
     const invokedAs = (yield* resolveLauncherPath) ?? (yield* HostProcess.InvokedAs);
     // Before fixPath: its login shell probe inherits PATH.
     yield* pointServicePathAtRuntime(config.baseDir, packageJson.version);
-    const loginShellPathUnread = yield* fixPath({
-      shellEnvironmentPrepared: config.shellEnvironmentPrepared,
-    });
+    yield* fixPath({ shellEnvironmentPrepared: config.shellEnvironmentPrepared });
 
     const layerHttpListening = Layer.effectDiscard(
       Effect.gen(function* () {
@@ -1382,8 +1294,10 @@ const layerMakeServer = Layer.unwrap(
                 CloudLink.shouldRetryCloudLink(error) &&
                 error._tag !== "CloudLinkEndpointUnavailableError",
             });
-            const recoverManagedTunnel = (config: RelayManagedEndpointRuntimeConfig) =>
-              runManagedTunnelRecovery(config).pipe(
+            const recoverManagedTunnel = (
+              request: CloudManagedEndpointRuntime.CloudManagedEndpointRecoveryRequest,
+            ) =>
+              runManagedTunnelRecovery(request.config, request).pipe(
                 Effect.tap((recovered) =>
                   recovered ? Effect.logInfo("T3 Connect managed tunnel recovered") : Effect.void,
                 ),
@@ -1578,23 +1492,10 @@ const layerMakeServer = Layer.unwrap(
       withRootRequestSpans,
       Layer.tap(() => Deferred.succeed(routesReady, undefined).pipe(Effect.orDie)),
     );
-    // The bridge mod finds this server through a file in each Claude home, once it listens.
-    const layerClaudeBridgeOrigin = Layer.effectDiscard(
-      ServerActivation.forkParked(
-        Effect.gen(function* () {
-          const server = yield* HttpServer.HttpServer;
-          const address = server.address;
-          if (typeof address === "string" || !("port" in address)) return;
-          const bridge = yield* ClaudeBridge.ClaudeBridge;
-          yield* bridge.serveAt(`http://${loopbackUrlHostForAddress(address)}:${address.port}`);
-        }),
-      ),
-    );
     const layerServerApplication = Layer.mergeAll(
       // Discard unused forks before runtime shutdown closes the provider connections.
       layerBackgroundCompactionWorker,
       layerRoutes,
-      layerClaudeBridgeOrigin,
       layerHttpListening,
       layerDesktopReadySignal,
       layerRuntimeState.pipe(Layer.provide(layerLauncher)),
@@ -1602,44 +1503,39 @@ const layerMakeServer = Layer.unwrap(
       HeapSnapshot.layer,
     );
 
-    return layerServerApplication
-      .pipe(
-        Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
-        Layer.provideMerge(layerRuntimeServices),
-        // The layer the drivers' infrastructure merges, so routes and send gates share one bridge.
-        Layer.provideMerge(ClaudeBridge.layer),
-        // Serve and session recovery can shut down together while the HTTP listener still owns its port.
-        Layer.merge(layerTailscaleServe),
-        // One gateway for the sessions that route through it and the /mcp/up route that serves them.
-        Layer.provideMerge(
-          McpGateway.layer.pipe(
-            Layer.provideMerge(McpClientOAuth.layer.pipe(Layer.provide(ServerSecretStore.layer))),
-          ),
+    return layerServerApplication.pipe(
+      Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
+      Layer.provideMerge(layerRuntimeServices),
+      // Serve and session recovery can shut down together while the HTTP listener still owns its port.
+      Layer.merge(layerTailscaleServe),
+      // One gateway for the sessions that route through it and the /mcp/up route that serves them.
+      Layer.provideMerge(
+        McpGateway.layer.pipe(
+          Layer.provideMerge(McpClientOAuth.layer.pipe(Layer.provide(ServerSecretStore.layer))),
         ),
-        Layer.provideMerge(AgentMcpServers.layer.pipe(Layer.provide(layerServerSettings))),
-        Layer.provideMerge(McpServerIcons.layer),
-        Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
-        Layer.provide(layerActivation),
-        Layer.provide(Layer.succeed(LoginShellPathUnread, loginShellPathUnread)),
-        Layer.provideMerge(
-          RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
+      ),
+      Layer.provideMerge(AgentMcpServers.layer.pipe(Layer.provide(layerServerSettings))),
+      Layer.provideMerge(McpServerIcons.layer),
+      Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
+      Layer.provide(layerActivation),
+      Layer.provideMerge(
+        RelayTracing.layerServerRelayBroker.pipe(
+          Layer.provide(ManagedPolicy.layer),
+          Layer.provide(layerServerSettings),
         ),
-        Layer.provideMerge(
-          Layer.merge(layerHttpServer, ServiceLauncherClient.layerReportTrialMigrations),
-        ),
-        Layer.provide(DatabaseMigrationProgress.layer),
-        Layer.provide(layerApplicationObservability),
-      )
-      .pipe(
-        // Every HTTP client here sends mesh origins through the encrypted channel.
-        Layer.provideMerge(MeshChannels.layerHttpClient),
-        Layer.provideMerge(MeshChannels.layer),
-        Layer.provide(VcsProcess.layer),
-        Layer.provideMerge(AgentScopeLive.layer),
-        Layer.provideMerge(layerPlatformServices),
-        Layer.provideMerge(FeatureFlags.layer),
-        Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),
-      );
+      ),
+      Layer.provideMerge(
+        Layer.merge(layerHttpServer, ServiceLauncherClient.layerReportTrialMigrations),
+      ),
+      Layer.provide(DatabaseMigrationProgress.layer),
+      Layer.provide(layerApplicationObservability),
+      Layer.provideMerge(FetchHttpClient.layer),
+      Layer.provide(VcsProcess.layer),
+      Layer.provideMerge(AgentScopeLive.layer),
+      Layer.provideMerge(layerPlatformServices),
+      Layer.provideMerge(FeatureFlags.layer),
+      Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),
+    );
   }),
 ).pipe(Layer.provide(ProcessRunner.layer));
 

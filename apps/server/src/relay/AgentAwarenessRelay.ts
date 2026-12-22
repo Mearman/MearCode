@@ -82,17 +82,6 @@ function shouldPublishAgentAwarenessEvent(
   if (event.type === "thread.created" && event.payload.historyOrigin === "v1_import") {
     return false;
   }
-  // A transcript run's own events publish nothing; its items' events still reach the publish,
-  // where the shell's latestRunNativeOrigin keeps that run's ending from alerting.
-  if (
-    (event.type === "run.created" || event.type === "run.updated") &&
-    typeof event.payload === "object" &&
-    event.payload !== null &&
-    "nativeOrigin" in event.payload &&
-    event.payload.nativeOrigin !== undefined
-  ) {
-    return false;
-  }
   switch (event.type) {
     case "thread.created":
     case "thread.archived":
@@ -479,8 +468,6 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   const catchUpRequests = yield* Queue.dropping<void>(1);
   const catchUpIdle = yield* Latch.make(true);
   const publishedStateByThreadRef = yield* Ref.make(new Map<ThreadId, string>());
-  // The phase of each thread's live card, null for a tombstone; read when a transcript run ends.
-  const publishedPhaseByThread = new Map<ThreadId, RelayAgentActivityState["phase"] | null>();
   // Threads last published as starting or running, the only ones the heartbeat renews. True once
   // the sweep owes one a re-publish, and until that publish succeeds, so a failed one is retried.
   const heartbeatDueByWorkingThread = new Map<ThreadId, boolean>();
@@ -565,9 +552,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
 
   // Confirm through the same worker so tombstones cannot race live updates; recovery clears the deadline.
   const publishConfirmDeadlines = new Map<ThreadId, number>();
-  // Threads whose confirmation holds a completion, and that completion, so a thread that settles
-  // or whose transcript moves on during the hold still alerts it.
-  const heldCompletions = new Map<ThreadId, RelayAgentActivityState>();
+  // Threads whose confirmation holds a completion, so a thread that settles during the hold still alerts.
+  const heldCompletions = new Set<ThreadId>();
   let schedulePublishConfirm: (threadId: ThreadId) => Effect.Effect<void> = () => Effect.void;
   // Bumped when the link is forgotten, so nothing armed or in flight under it reaches the next.
   let linkGeneration = 0;
@@ -622,7 +608,6 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     heartbeatDueByWorkingThread.clear();
     publishedWaitByThread.clear();
     yield* Ref.set(publishedStateByThreadRef, new Map());
-    publishedPhaseByThread.clear();
   });
 
   // Everything published or owed belongs to the link, so the next link must not replay it. This
@@ -748,23 +733,12 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     const project = Option.isSome(thread)
       ? yield* projects.getById(thread.value.projectId)
       : Option.none<Project>();
-    const projected = resolveAgentAwarenessRelayPublishSnapshot({
+    const snapshot = resolveAgentAwarenessRelayPublishSnapshot({
       environmentId,
       thread,
       project,
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
     });
-    // A run read back from a provider transcript ended outside T3, so its ending is never news. A
-    // completion T3 holds keeps its alert; a card T3's work held live is cleared without alerting.
-    const externalEnd =
-      Option.isSome(thread) &&
-      thread.value.latestRunNativeOrigin === true &&
-      (projected.state?.phase === "completed" || projected.state?.phase === "failed");
-    const heldCompletion = heldCompletions.get(threadId);
-    const livePhase = publishedPhaseByThread.get(threadId);
-    const liveWorkCard = livePhase != null && livePhase !== "completed" && livePhase !== "failed";
-    if (externalEnd && heldCompletion === undefined && !liveWorkCard) return;
-    const snapshot = !externalEnd ? projected : { ...projected, state: heldCompletion ?? null };
     const publishIdentity = agentAwarenessPublishIdentity(
       snapshot.state,
       snapshot.waitRequestId,
@@ -775,17 +749,6 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       !relayMayHoldRow
     ) {
       if (Option.isNone(thread) || !terminalWorkSinceStart(thread.value, startedAt)) return;
-    }
-    // A thread with no card that T3 never ran, or whose latest run was outside T3, has nothing to
-    // clear; transcript backfill creates many of them.
-    if (
-      snapshot.state === null &&
-      Option.isSome(thread) &&
-      ((thread.value.status === "idle" && thread.value.latestRunId === null) ||
-        thread.value.latestRunNativeOrigin === true) &&
-      !relayMayHoldRow
-    ) {
-      return;
     }
     const heartbeatDue =
       heartbeatDueByWorkingThread.get(threadId) === true &&
@@ -819,7 +782,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     const requiresConfirmation = snapshot.state === null || snapshot.state?.phase === "completed";
     if (isTerminalOrRemoved && relayMayHoldRow) yield* setPendingRemoval(threadId, true);
     if (requiresConfirmation) {
-      if (snapshot.state?.phase === "completed") heldCompletions.set(threadId, snapshot.state);
+      if (snapshot.state?.phase === "completed") heldCompletions.add(threadId);
       const nowMs = (yield* DateTime.now).epochMilliseconds;
       const deadline = publishConfirmDeadlines.get(threadId);
       if (deadline === undefined) {
@@ -875,7 +838,6 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
             agentAwarenessPublishIdentity(completion, null, threadShell?.latestRunId),
           ),
         );
-        publishedPhaseByThread.set(threadId, completion.phase);
         yield* schedulePublishConfirm(threadId);
         return;
       }
@@ -941,7 +903,6 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
       new Map(publishedStates).set(threadId, publishIdentity),
     );
-    publishedPhaseByThread.set(threadId, state?.phase ?? null);
     yield* setPendingRemoval(threadId, false);
   });
 

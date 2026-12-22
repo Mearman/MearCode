@@ -13,7 +13,6 @@ import {
   getProviderOptionCurrentValue,
 } from "@t3tools/shared/model";
 
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 import { isReasoningSelect } from "./modelTraits.ts";
 import { resolveModelShortName } from "./providerClients.ts";
 import type { ThreadStructure } from "./state/models.ts";
@@ -39,9 +38,7 @@ export function resolvePendingHandoff(
   // A fresh session starts without the earlier conversation, so nothing is handed off to it,
   // from `/clear` until its run starts. A fresh run cancelled before starting no longer counts,
   // and a scheduled task's fresh run is a side conversation that leaves the thread's in place.
-  const latest = runsByOrigin(projection.runs, "any").findLast(
-    (run) => run.status !== "rolled_back",
-  );
+  const latest = projection.runs.findLast((run) => run.status !== "rolled_back");
   if (
     latest?.freshContext === true &&
     latest.startedAt === null &&
@@ -57,7 +54,7 @@ export function resolvePendingHandoff(
   }
   // The handoff row is committed before the provider starts. Use its destination
   // during startup so the footer does not duplicate the committed handoff.
-  const from = runsByOrigin(projection.runs, "any").findLast(
+  const from = projection.runs.findLast(
     (run) =>
       run.status !== "rolled_back" &&
       (run.startedAt !== null || (run.status === "starting" && run.contextHandoffId !== null)),
@@ -105,7 +102,7 @@ function latestRunModelBefore(
   beforeOrdinal: number | undefined,
 ): string | undefined {
   let latest: HandoffTimelineRun | undefined;
-  for (const run of runsByOrigin(runs, "any")) {
+  for (const run of runs) {
     if (run.providerInstanceId !== instanceId) continue;
     if (beforeOrdinal !== undefined && run.ordinal >= beforeOrdinal) continue;
     if (latest === undefined || run.ordinal > latest.ordinal) latest = run;

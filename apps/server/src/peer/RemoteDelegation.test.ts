@@ -56,7 +56,6 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
-import * as MeshChannels from "../mesh/MeshChannels.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -770,9 +769,7 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
   });
   const layerBoxPeerLinks = PeerMcpClient.layer.pipe(
     Layer.provideMerge(PeerLinks.layer),
-    // Links dial through the mesh channels' client, as the server's do.
-    Layer.provide(MeshChannels.layerHttpClient),
-    Layer.provide(MeshChannels.layer),
+    Layer.provide(FetchHttpClient.layer),
   );
   const layerBoxSupport = McpToolkitSupport.layerMcpToolkitSupport.pipe(
     Layer.provide(layerBoxPeerLinks),

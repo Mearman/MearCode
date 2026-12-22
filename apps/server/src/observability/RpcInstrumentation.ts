@@ -60,10 +60,6 @@ const RPC_AGGREGATES = {
   [WS_METHODS.providerAuthCancel]: "provider",
   [WS_METHODS.providerAuthRemoveMethod]: "provider",
   [WS_METHODS.providerAuthLogout]: "provider",
-  [WS_METHODS.claudeAccountCreate]: "provider",
-  [WS_METHODS.claudeThreadAccountConfirm]: "provider",
-  [WS_METHODS.claudeThreadMove]: "provider",
-  [WS_METHODS.claudeThreadMoveList]: "provider",
   [WS_METHODS.providerAuthSubscribe]: "provider",
   [WS_METHODS.providerInstallStart]: "provider",
   [WS_METHODS.providerInstallCancel]: "provider",
@@ -88,9 +84,6 @@ const RPC_AGGREGATES = {
   [WS_METHODS.peerLinksThreadItem]: "peerLinks",
   [WS_METHODS.peerLinksPairClient]: "peerLinks",
   [WS_METHODS.peerLinksPairLink]: "peerLinks",
-  [WS_METHODS.peerLinksDiscovered]: "peerLinks",
-  [WS_METHODS.peerLinksTrustDiscovered]: "peerLinks",
-  [WS_METHODS.peerLinksMigrateToMesh]: "peerLinks",
   [WS_METHODS.serverGetSettings]: "server",
   [WS_METHODS.threadHandoffOptions]: "threadHandoff",
   [WS_METHODS.threadHandoffStart]: "threadHandoff",
@@ -118,6 +111,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverGetResourceTelemetryHistory]: "server",
   [WS_METHODS.serverRetryResourceTelemetry]: "server",
   [WS_METHODS.serverCheckOtlpEndpoint]: "server",
+  [WS_METHODS.serverSetTelemetryTier]: "server",
+  [WS_METHODS.serverReportClientError]: "server",
   [WS_METHODS.serverListTextGeneratorModels]: "server",
   [WS_METHODS.serverPrepareTriage]: "server",
   [WS_METHODS.serverGetUsageSummary]: "server",
@@ -301,6 +296,9 @@ const RPC_AGGREGATES = {
   [WS_METHODS.subscribeServerLifecycle]: "server",
   [WS_METHODS.subscribeAuthAccess]: "auth",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
+
+/** Every RPC method name. A method tag outside this set is not a name from the code. */
+export const RPC_METHOD_NAMES: ReadonlySet<string> = new Set(Object.keys(RPC_AGGREGATES));
 
 const RPC_SPAN_PREFIX = "ws.rpc";
 const DEFAULT_RPC_SPAN_ATTRIBUTES = {

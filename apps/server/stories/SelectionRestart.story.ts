@@ -3,7 +3,6 @@ import { ProviderInstanceId, TurnItemId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 
 describe("Spec: Selection Restart & Account Switches", () => {
   const primaryId = ProviderInstanceId.make("codex_primary");
@@ -63,7 +62,7 @@ describe("Spec: Selection Restart & Account Switches", () => {
             (item) => item.type === "run_interrupt_request" || item.type === "run_interrupt_result",
           ),
         );
-        assert.equal(runsByOrigin(p.runs, "t3").at(-1)?.modelSelection.model, modelB.model);
+        assert.equal(p.runs.at(-1)?.modelSelection.model, modelB.model);
         assert.deepEqual(
           p.turnItems.flatMap((item) =>
             item.type === "user_message" && item.modelSwitch !== undefined

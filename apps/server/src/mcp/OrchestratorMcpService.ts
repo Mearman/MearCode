@@ -80,7 +80,7 @@ import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCi
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { foldSearchText } from "@t3tools/shared/path";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { runRanAfter, runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
+import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -117,12 +117,9 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
-import {
-  PRESENTED_RUN_RECORD_FIELDS,
-  PRESENTED_RUN_RECORD_FILTER,
-  presentedShellRun,
-  type ProjectionRecordField,
-  type ProjectionRecordFilter,
+import type {
+  ProjectionRecordField,
+  ProjectionRecordFilter,
 } from "../orchestration-v2/ProjectionStore.ts";
 import {
   delegatedTaskAwaitsWork,
@@ -143,6 +140,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
+  callerThread,
   clientModeCeiling,
   type McpInvocationScope,
   type McpThreadInvocationScope,
@@ -689,7 +687,7 @@ function hasPendingChildRuns(
   childProjection: Pick<OrchestrationV2ThreadProjection, "runs">,
   delegatedRun: OrchestrationV2Run | undefined,
 ): boolean {
-  return runsByOrigin(childProjection.runs, "t3").some(
+  return childProjection.runs.some(
     (run) =>
       !ThreadManagementService.isTerminalRunStatus(run.status) &&
       !(run.status === "queued" && run.queueHeld === true) &&
@@ -871,7 +869,7 @@ function pageIncludesTerminalTaskResult(input: {
   );
 }
 
-export function latestTerminalResultRun(
+function latestTerminalResultRun(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs">,
   delegatedRun: OrchestrationV2Run | undefined,
   awaitingContinuationRun: OrchestrationV2Run | undefined,
@@ -896,8 +894,7 @@ export function latestTerminalResultRun(
     )
       supersede(run.restartContinuationOfRunId);
   }
-  // A task's result is T3's work, as delegatedTaskProgress reads it, never a transcript turn.
-  return runsByOrigin(projection.runs, "t3")
+  return projection.runs
     .filter(
       (run) =>
         ThreadManagementService.isTerminalRunStatus(run.status) &&
@@ -1151,7 +1148,7 @@ function detailActiveRunId(
   if (shell.activityRunStatus !== "waiting") return null;
   if (shell.status === "waiting") return shell.latestRunId;
   return (
-    runsByOrigin(projection.runs, "any")
+    projection.runs
       .filter((run) => run.status === "waiting")
       .toSorted((left, right) => right.ordinal - left.ordinal)[0]?.id ?? null
   );
@@ -1794,8 +1791,7 @@ const make = Effect.gen(function* () {
   };
 
   // A background subagent keeps calling tools after the run that started it settles. Its
-  // delegations join T3's latest run, whose completion cohort wakes the thread once they finish;
-  // the shell's latest run can be a transcript turn that run never sent.
+  // delegations join that latest run, whose completion cohort wakes the thread once they finish.
   const backgroundSubagentRun = Effect.fn("OrchestratorMcpService.backgroundSubagentRun")(
     function* (scope: McpInvocationScope, threadId: ThreadId) {
       const shell = yield* threadManagement
@@ -1803,16 +1799,15 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError(threadManagementFailure));
       if (
         shell?.activeRunId !== null ||
+        shell.latestRunId === null ||
         !isLiveCallerShell(shell, scope.thread?.providerInstanceId)
       ) {
         return undefined;
       }
-      const records = yield* loadThreadRecords(
-        threadId,
-        PRESENTED_RUN_RECORD_FIELDS,
-        PRESENTED_RUN_RECORD_FILTER,
-      );
-      return presentedShellRun(records, "t3") ?? undefined;
+      const { runs } = yield* loadThreadRecords(threadId, ["runs"], {
+        runIds: [shell.latestRunId],
+      });
+      return runs[0];
     },
   );
 
@@ -2792,6 +2787,7 @@ const make = Effect.gen(function* () {
               requestKey: input.clientRequestId,
               operation: "schedule-task",
             });
+      const createdFrom = callerThread(scope);
       const upsertInput: ScheduledTaskUpsertInput = {
         title,
         prompt: input.prompt,
@@ -2811,6 +2807,7 @@ const make = Effect.gen(function* () {
         ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
         createdBy: "agent",
         creationSource: "mcp",
+        ...(createdFrom === undefined ? {} : { createdFrom }),
         ...(commandId === undefined ? {} : { commandId }),
       };
       // A replayed key rewrites the task it created, which its user may since have raised or
@@ -3627,6 +3624,7 @@ const make = Effect.gen(function* () {
           threadId: childThreadId,
           stopDelegatedTasks: false,
           reason,
+          stoppedBy: { threadId: scope.thread.threadId },
         };
         yield* threadManagement
           .cancelDelegatedTask({
@@ -3638,6 +3636,7 @@ const make = Effect.gen(function* () {
                 threadId: childThreadId,
                 commandId,
                 reason,
+                stoppedBy: command.stoppedBy,
                 remoteDispatch,
               }),
           })
@@ -3871,6 +3870,7 @@ const make = Effect.gen(function* () {
                   ...(parent.thread.linkOrigin === undefined
                     ? {}
                     : { linkOrigin: parent.thread.linkOrigin }),
+                  launchedFrom: { threadId: scope.thread.threadId },
                   ...(initialMessage === undefined ? {} : { initialMessage }),
                 })
                 .pipe(
@@ -3939,7 +3939,7 @@ const make = Effect.gen(function* () {
                   );
               }
               const projection = yield* loadThreadRecords(threadId, ["runs"]);
-              const run = runsByOrigin(projection.runs, "t3").at(-1);
+              const run = projection.runs.at(-1);
               yield* threadManagement
                 .dispatch({
                   type: "thread.created.record",
@@ -4034,7 +4034,8 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(listFailure));
       const nowMs = yield* Clock.currentTimeMillis;
-      const titleContains = input.titleContains?.normalize("NFC").toLocaleLowerCase();
+      const titleContains =
+        input.titleContains === undefined ? undefined : foldSearchText(input.titleContains);
       const candidates = projectThreads
         .filter(
           (thread) =>
@@ -4042,8 +4043,7 @@ const make = Effect.gen(function* () {
         )
         .filter(
           (thread) =>
-            titleContains === undefined ||
-            thread.title.normalize("NFC").toLocaleLowerCase().includes(titleContains),
+            titleContains === undefined || foldSearchText(thread.title).includes(titleContains),
         )
         // Only a snooze that ends later can hold, so the rest skip building a shell.
         .filter(
@@ -4163,11 +4163,10 @@ const make = Effect.gen(function* () {
         firstPage,
       );
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
-      // Lists transcript runs too, so a thread read shows what the provider ran outside T3.
       const recentRuns =
         effectiveRunLimit === 0
           ? []
-          : runsByOrigin(target.runs, "any")
+          : target.runs
               .toSorted((left, right) => right.ordinal - left.ordinal)
               .slice(0, effectiveRunLimit)
               .map((run) => threadRun(target, run));
@@ -4285,7 +4284,6 @@ const make = Effect.gen(function* () {
           mode,
           ...(input.freshContext ? { freshContext: true } : {}),
           ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
-          ...(input.forkIfHeld === true ? { heldSessionSend: "fork" as const } : {}),
           createdBy: "agent",
           creationSource: "mcp",
         })
@@ -4400,6 +4398,7 @@ const make = Effect.gen(function* () {
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       const key = yield* requestKey(input.clientRequestId);
+      const stoppedBy = callerThread(scope);
       // A peer from before `stop` drops it when decoding, so it interrupts
       // the run instead, as this call did then.
       if (input.stop === true) {
@@ -4426,12 +4425,14 @@ const make = Effect.gen(function* () {
             // Descendants are stopped below, under the same mode limit, not by the orchestrator.
             stopDelegatedTasks: false,
             reason,
+            ...(stoppedBy === undefined ? {} : { stoppedBy }),
           });
           // A retry with the same clientRequestId repeats only the stops that failed.
           yield* threadManagement.stopDelegatedTasks({
             threadId: input.threadId,
             commandId,
             reason,
+            stoppedBy,
           });
           return stopped;
         }).pipe(
@@ -4479,6 +4480,7 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
           ...(input.runId === undefined ? {} : { runId: input.runId }),
           reason: agentStopReason(input.reason),
+          ...(stoppedBy === undefined ? {} : { stoppedBy }),
         })
         .pipe(
           Effect.mapError((error) =>

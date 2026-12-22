@@ -1,5 +1,4 @@
 import type {
-  AccountInfo as ClaudeAccountInfo,
   ForkSessionOptions,
   ForkSessionResult,
   McpServerStatus as ClaudeMcpServerStatus,
@@ -42,7 +41,6 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type * as Stream from "effect/Stream";
 
-import type { ClaudeSpawnedProcesses } from "../../claudeSessions/ClaudeSpawnedProcesses.ts";
 import * as ServerConfig from "../../config.ts";
 import { isProcessAlive } from "../../serverRuntimeState.ts";
 import type * as PortScanner from "../../preview/PortScanner.ts";
@@ -253,8 +251,6 @@ export interface ClaudeAgentSdkQuerySession {
     ClaudeAgentSdkQueryRunnerError
   >;
   readonly interrupt: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
-  /** The account this process signed in as, from its own initialisation. */
-  readonly accountInfo: Effect.Effect<ClaudeAccountInfo, ClaudeAgentSdkQueryRunnerError>;
   readonly close: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   /** Completes once the CLI process has exited, after its last transcript write. */
   readonly exited?: Effect.Effect<void>;
@@ -336,7 +332,6 @@ export class ClaudeAgentSdkQueryRunner extends Context.Service<
 
 export type ClaudeQueryRunnerLayerEnv =
   | ChildProcessSpawner.ChildProcessSpawner
-  | ClaudeSpawnedProcesses
   | FileSystem.FileSystem
   | SecureRandom.SecureRandom
   | Path.Path

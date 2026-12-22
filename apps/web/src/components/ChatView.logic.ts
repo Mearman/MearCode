@@ -15,7 +15,6 @@ import {
 import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { turnChanges } from "@t3tools/client-runtime/state/thread-repositories";
 import { COMPACT_COMMAND_PATTERN } from "@t3tools/client-runtime/state/context-window";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Option from "effect/Option";
 import type { SetStateAction } from "react";
 import {
@@ -1050,9 +1049,7 @@ export async function waitForRevertedMessage(
   );
   const initialProviderThreadIds = new Set(initial?.providerThreads.map((thread) => thread.id));
   // Paging can omit the source run. Rollback commits the entire settled suffix atomically.
-  // Rollback marks every later run, transcript turns included.
-  const initialRuns = initial == null ? undefined : runsByOrigin(initial.runs, "any");
-  const witness = initialRuns?.reduce<(typeof initialRuns)[number] | undefined>((latest, run) => {
+  const witness = initial?.runs.reduce<(typeof initial.runs)[number] | undefined>((latest, run) => {
     if (
       run.ordinal <= turnCount ||
       (run.status !== "completed" &&

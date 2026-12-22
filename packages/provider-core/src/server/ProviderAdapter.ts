@@ -11,7 +11,6 @@ import {
   NodeId,
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
-  OrchestrationV2Run,
   OrchestrationV2ExecutionNode,
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderSession,
@@ -119,13 +118,6 @@ export const ProviderAdapterTurnMessage = Schema.Struct({
   creationSource: OrchestrationV2ConversationMessage.fields.creationSource,
   scheduledTaskId: OrchestrationV2ConversationMessage.fields.scheduledTaskId,
   senderThreadId: OrchestrationV2ConversationMessage.fields.senderThreadId,
-  heldSessionSend: OrchestrationV2Run.fields.heldSessionSend,
-  /** The send resends a message refused for a holder, after a person or the server chose. */
-  resendsHeldRefusal: Schema.optional(Schema.Literal(true)),
-  /** A person chose `adopt` for this send, so the bridge may submit it as their own words. */
-  adoptAsUser: Schema.optional(Schema.Literal(true)),
-  /** The sender held `terminal:operate`; without it nothing reaches a terminal's claude. */
-  heldSessionTerminalAccess: OrchestrationV2Run.fields.heldSessionTerminalAccess,
   /** Pending steers included in this prompt, in delivery order. */
   carriedSteerMessageIds: Schema.optional(Schema.Array(MessageId)),
 });
@@ -378,12 +370,6 @@ export class ProviderAdapterThreadInUseError extends Schema.TaggedError<Provider
     providerThreadId: ProviderThreadId,
     detail: Schema.String,
     cause: Schema.Defect(),
-    /** Another process was seen holding the thread; unset when it may, or may not, be held. */
-    holderObserved: Schema.optional(Schema.Literal(true)),
-    /** What the server does once the refusal is recorded: fork, or resend beside the holder. */
-    continueAs: Schema.optional(Schema.Literals(["fork", "send"])),
-    /** The prompt was handed to the holder through the T3 bridge mod instead. */
-    adopted: Schema.optional(Schema.Literal(true)),
   },
 ) {
   override get message(): string {
@@ -905,6 +891,12 @@ export interface ProviderAdapterSessionRuntime {
    * must keep Waiting.
    */
   readonly backgroundTasksEndWithProcess?: true;
+  /**
+   * Whether a network change may now end an idle session before its timeout, or unload the idle
+   * thread of a shared one. Set it only if that closes the connection to the model, the agent can
+   * resume the conversation, and T3 sees the background work and dev servers it started.
+   */
+  readonly releaseOnNetworkChange?: Effect.Effect<boolean>;
   readonly getModelContextWindow?: (
     modelSelection: ModelSelection,
     cwd?: string | null,
@@ -933,15 +925,6 @@ export interface ProviderAdapterSessionRuntime {
     /** The run this load is for, when it continues a run a server restart cut off. */
     readonly restartContinuationRunId?: RunId;
   }) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterError>;
-  /**
-   * Fails with `ProviderAdapterThreadInUseError` when another process holds the native thread.
-   * Checked before the native thread is replaced with a fresh one, which would split it.
-   */
-  readonly checkNativeThreadFree?: (
-    providerThread: OrchestrationV2ProviderThread,
-  ) => Effect.Effect<void, ProviderAdapterError>;
-  /** The native thread id this session's own process has open, if any. */
-  readonly liveNativeThreadId?: Effect.Effect<string | undefined>;
   /**
    * Stops what a restart load keeps running for `runId`, once that run ended for good before
    * its turn started. A load for another run is left alone.

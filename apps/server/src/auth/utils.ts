@@ -3,7 +3,6 @@ import type {
   AuthClientMetadataDeviceType,
   AuthClientPresentationMetadata,
 } from "@t3tools/contracts";
-import * as Predicate from "effect/Predicate";
 import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Digest is effectful; the cookie name stays a plain function.
 import * as NodeCrypto from "node:crypto";
@@ -177,69 +176,10 @@ function readRemoteAddressFromSource(source: unknown): string | undefined {
 const isLoopbackIpAddress = (address: string): boolean =>
   (NodeNet.isIPv4(address) && address.startsWith("127.")) || address === "::1";
 
-function readLocalAddressFromSource(source: unknown): string | undefined {
-  if (!source || typeof source !== "object") return undefined;
-  const candidate = source as { readonly socket?: { readonly localAddress?: string | null } };
-  return normalizeIpAddress(candidate.socket?.localAddress);
-}
-
-/** Whether a request's source is a stream inside a mesh channel, whose initiator wrote every header. */
-export const isMeshStreamRequest = (source: unknown) =>
-  Predicate.hasProperty(source, "socket") &&
-  Predicate.hasProperty(source.socket, "meshStream") &&
-  source.socket.meshStream === true;
-
-/**
- * Tells the mesh channel a request travelled on that it presented a credential this machine
- * issued, so the channel counts as a trusted machine's. Does nothing for any other request.
- */
-export function noteMeshStreamAuthenticated(request: HttpServerRequest.HttpServerRequest) {
-  const source: unknown = request.source;
-  if (!isMeshStreamRequest(source) || !Predicate.hasProperty(source, "socket")) return;
-  const socket = source.socket;
-  if (
-    Predicate.hasProperty(socket, "onAuthenticated") &&
-    Predicate.isFunction(socket.onAuthenticated)
-  ) {
-    socket.onAuthenticated();
-  }
-}
-
-/**
- * Whether the request came straight from this host, not through a proxy or a browser: a loopback
- * peer, or one whose address is the address it reached, as when the server binds a single
- * non-loopback address; no forwarding header; no `Origin`; and a `Host` naming that address. A
- * request inside a mesh channel came from another machine, so it never is.
- */
-export function isDirectSameHostRequest(request: HttpServerRequest.HttpServerRequest): boolean {
-  if (isMeshStreamRequest(request.source)) return false;
+// A loopback peer is a local reverse proxy (Tailscale Serve); trust only the entry it appended.
+function resolveClientIpAddress(request: HttpServerRequest.HttpServerRequest): string | undefined {
   const peer = readRemoteAddressFromSource(request.source);
-  const local = readLocalAddressFromSource(request.source);
-  if (peer === undefined) return false;
-  if (!isLoopbackIpAddress(peer) && peer !== local) return false;
-  if (
-    request.headers["x-forwarded-for"] !== undefined ||
-    request.headers["forwarded"] !== undefined ||
-    request.headers["origin"] !== undefined
-  ) {
-    return false;
-  }
-  const rawHost = request.headers["host"];
-  if (rawHost === undefined) return false;
-  const host = normalizeHostname(rawHost.replace(/:\d+$/u, ""));
-  return host === "localhost" || isLoopbackIpAddress(host) || host === local;
-}
-
-/**
- * The client's address. A loopback peer is a local reverse proxy (Tailscale Serve), so only the
- * entry it appended is trusted; inside a mesh channel no forwarding header is, since the initiator
- * wrote it, and the stream already carries the outer connection's client address.
- */
-export function resolveClientIpAddress(
-  request: HttpServerRequest.HttpServerRequest,
-): string | undefined {
-  const peer = readRemoteAddressFromSource(request.source);
-  if (!peer || !isLoopbackIpAddress(peer) || isMeshStreamRequest(request.source)) {
+  if (!peer || !isLoopbackIpAddress(peer)) {
     return peer;
   }
   const forwarded = normalizeIpAddress(request.headers["x-forwarded-for"]?.split(",").at(-1));

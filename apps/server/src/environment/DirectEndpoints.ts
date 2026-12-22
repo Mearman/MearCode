@@ -21,11 +21,8 @@ import * as NodeOS from "node:os";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
-  canonicalIpv6,
   formatHostForUrl,
-  isIpv6WildcardHost,
   isTailnetHost,
-  isUniqueLocalIpv6,
   isWildcardHost,
 } from "@t3tools/shared/hostClassification";
 
@@ -34,13 +31,11 @@ import * as ServerConfig from "../config.ts";
 import * as PrivateNetworkListener from "./PrivateNetworkListener.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 import {
-  isTunnelInterface,
-  type LinuxBridges,
-  readLinuxBridges,
-  readUnstableIpv6,
-  realInterfaceGroups,
-} from "../hostNetworkInterfaces.ts";
-import { isLoopbackHost, isPrivateNetworkAddress } from "../startupAccess.ts";
+  isLoopbackHost,
+  isPrivateNetworkAddress,
+  isVirtualInterface,
+  WINDOWS_HOST_ADAPTER_MAC,
+} from "../startupAccess.ts";
 
 type NetworkInterfacesMap = ReturnType<typeof NodeOS.networkInterfaces>;
 
@@ -56,28 +51,17 @@ export class DirectEndpoints extends Context.Service<
 >()("t3/environment/DirectEndpoints") {}
 
 // Credentials travel over HTTP; public IPs leak them and hostnames can resolve differently per client.
+// Wildcard binds stay IPv4: the private-network listener check accepts only IPv4 peers.
 const isAdvertisableAddress = (address: string): boolean =>
   NodeNet.isIPv4(address) && !address.startsWith("127.") && isPrivateNetworkAddress(address);
 
-/**
- * A unique-local IPv6 address (fc00::/7): private like an IPv4 LAN address. Global addresses are
- * never advertised, as public IPv4 ones are not, and a link-local one needs a zone no client has.
- */
-const isAdvertisableIpv6Address = (address: string): boolean =>
-  NodeNet.isIPv6(address) && isUniqueLocalIpv6(address);
-
-/**
- * Tailscale's interface: a tunnel that holds a tailnet address. Any host on a link can advertise
- * Tailscale's IPv6 range in a router advertisement, so the range alone never makes a LAN
- * interface one. macOS names it `utun`, so its IPv6 range is what tells it from other tunnels.
- */
+// macOS utun names need Tailscale's IPv6 range to identify them; WARP shares its IPv4 range.
 const isTailscaleInterface = (
   name: string,
   entries: ReadonlyArray<NodeOS.NetworkInterfaceInfo>,
 ): boolean =>
-  isTunnelInterface(name, entries) &&
-  (/^tailscale/i.test(name) ||
-    entries.some((entry) => entry.family === "IPv6" && isTailnetHost(entry.address)));
+  /^tailscale/i.test(name) ||
+  entries.some((entry) => entry.family === "IPv6" && isTailnetHost(entry.address));
 
 export function resolveBoundEndpoints(input: {
   readonly platform: NodeJS.Platform;
@@ -86,71 +70,82 @@ export function resolveBoundEndpoints(input: {
   readonly interfaces: NetworkInterfacesMap;
   /** A cloud VM's private network is its provider's, which no client shares. */
   readonly onCloudVm?: boolean;
-  readonly bridges?: LinuxBridges;
-  /** Canonical IPv6 addresses that are temporary or deprecated, which are never listed. */
-  readonly unstableIpv6?: ReadonlySet<string>;
+  readonly isolatedBridges?: ReadonlySet<string>;
 }): ReadonlyArray<ServerDirectEndpoint> {
   if (isLoopbackHost(input.host)) return [];
-  // Compared in canonical form, so a bind spelt in upper case is still the tailnet route.
-  const spelling = (address: string) => canonicalIpv6(address) ?? address;
   const tailscaleAddresses = new Set(
     Object.entries(input.interfaces).flatMap(([name, entries = []]) =>
-      isTailscaleInterface(name, entries) ? entries.map((entry) => spelling(entry.address)) : [],
+      isTailscaleInterface(name, entries) ? entries.map((entry) => entry.address) : [],
     ),
   );
-  const eligible = realInterfaceGroups(input.interfaces, input.platform, input.bridges);
-  const usable = (entry: NodeOS.NetworkInterfaceInfo) => !entry.internal;
-  // A tunnel has no link: only its IPv4 address (a tailnet) is advertised, never its IPv6 ones.
-  const isUnstable = (address: string) => {
-    const canonical = canonicalIpv6(address);
-    return canonical !== null && input.unstableIpv6?.has(canonical) === true;
-  };
-  const ipv6Held = eligible.flatMap(({ entries, tunnel }) =>
-    tunnel
-      ? []
-      : entries.filter(
-          (entry) =>
-            entry.family === "IPv6" &&
-            usable(entry) &&
-            isAdvertisableIpv6Address(entry.address) &&
-            !isUnstable(entry.address),
-        ),
-  );
-  const listensOnIpv6 = isIpv6WildcardHost(input.host);
-  const explicit = input.host === undefined ? null : canonicalIpv6(input.host);
   const addresses = isWildcardHost(input.host)
-    ? [
-        ...eligible
-          .flatMap(({ entries }) => entries)
-          .filter(
-            (entry) =>
-              entry.family === "IPv4" && usable(entry) && isAdvertisableAddress(entry.address),
-          ),
-        // An IPv4 wildcard socket takes no IPv6 connection, so only a `::` bind lists them.
-        ...(listensOnIpv6 ? ipv6Held : []),
-      ].map((entry) => entry.address)
-    : [
-        ...[input.host!]
-          .filter(
-            (address) =>
-              isAdvertisableAddress(address) || (NodeNet.isIPv6(address) && isTailnetHost(address)),
-          )
-          .map((address) => (NodeNet.isIPv6(address) ? address.toLowerCase() : address)),
-        // An explicit IPv4 bind is listed as asked, even on an isolated bridge, as it was before
-        // IPv6: the owner chose that address. An IPv6 unique-local bind is new, so it is listed
-        // only while a real interface holds the address.
-        // Whatever the bind is spelt like, it is listed as the interface spells the address.
-        ...ipv6Held
-          .filter((entry) => canonicalIpv6(entry.address) === explicit)
-          .map((entry) => entry.address),
-      ];
+    ? Object.entries(input.interfaces)
+        .flatMap(([name, entries]) =>
+          isVirtualInterface(name, input.platform) || input.isolatedBridges?.has(name)
+            ? []
+            : (entries ?? []),
+        )
+        .filter(
+          (entry) =>
+            !entry.internal &&
+            entry.family === "IPv4" &&
+            isAdvertisableAddress(entry.address) &&
+            !(input.platform === "win32" && WINDOWS_HOST_ADAPTER_MAC.test(entry.mac)),
+        )
+        .map((entry) => entry.address)
+    : [input.host!].filter(
+        (address) =>
+          isAdvertisableAddress(address) || (NodeNet.isIPv6(address) && isTailnetHost(address)),
+      );
   return [...new Set(addresses)]
-    .filter((address) => !input.onCloudVm || tailscaleAddresses.has(spelling(address)))
+    .filter((address) => !input.onCloudVm || tailscaleAddresses.has(address))
     .map((address) => ({
-      kind: tailscaleAddresses.has(spelling(address)) ? "tailnet" : "lan",
+      kind: tailscaleAddresses.has(address) ? "tailnet" : "lan",
       httpBaseUrl: `http://${formatHostForUrl(address)}:${input.port}/`,
     }));
 }
+
+const SYSFS_NET = "/sys/class/net";
+
+/**
+ * Linux bridges with no port leading to a NIC, such as a container network
+ * under any name. A host bridge like `br0` enslaves the NIC, directly or
+ * through a bond or VLAN, and stays listed.
+ */
+const readIsolatedLinuxBridges = Effect.fn("DirectEndpoints.readIsolatedLinuxBridges")(function* (
+  names: ReadonlyArray<string>,
+  root = SYSFS_NET,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const exists = (path: string) => fs.exists(path).pipe(Effect.orElseSucceed(() => false));
+  const list = (path: string) =>
+    fs.readDirectory(path).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+  const reachesHardware: (name: string, depth: number) => Effect.Effect<boolean> =
+    Effect.fnUntraced(function* (name: string, depth: number) {
+      if (yield* exists(`${root}/${name}/device`)) return true;
+      if (depth === 0) return false;
+      const lowers = (yield* list(`${root}/${name}`)).flatMap((entry) =>
+        entry.startsWith("lower_") ? [entry.slice("lower_".length)] : [],
+      );
+      for (const lower of lowers) {
+        if (yield* reachesHardware(lower, depth - 1)) return true;
+      }
+      return false;
+    });
+  const isolated = new Set<string>();
+  for (const name of names) {
+    if (!(yield* exists(`${root}/${name}/bridge`))) continue;
+    let uplinked = false;
+    for (const port of yield* list(`${root}/${name}/brif`)) {
+      if (yield* reachesHardware(port, 3)) {
+        uplinked = true;
+        break;
+      }
+    }
+    if (!uplinked) isolated.add(name);
+  }
+  return isolated;
+});
 
 /**
  * Most clouds serve instance metadata here. A raw socket skips HTTP proxies
@@ -185,7 +180,7 @@ export const probeCloudMetadata = (host = CLOUD_METADATA_ADDRESS, port = 80) =>
     return Effect.sync(() => socket.destroy());
   });
 
-/** Whether this machine is a cloud VM. A test replaces it, since a CI runner is often one. */
+/** Whether this machine answers as a cloud VM. A test replaces it, since CI runners are cloud VMs. */
 export const CloudMetadataProbe = Context.Reference<Effect.Effect<boolean>>(
   "t3/environment/DirectEndpoints/CloudMetadataProbe",
   { defaultValue: () => probeCloudMetadata() },
@@ -222,23 +217,19 @@ export const make = Effect.gen(function* () {
     const isCloudVm = isLoopbackHost(host) ? false : yield* onCloudVm;
     const captureSeq = ++boundCaptureSeq;
     const interfaces = networkInterfaces();
-    const linux = platform === "linux";
-    const bridges = linux
-      ? yield* readLinuxBridges(Object.keys(interfaces)).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-        )
-      : undefined;
-    const unstableIpv6 = linux
-      ? yield* readUnstableIpv6().pipe(Effect.provideService(FileSystem.FileSystem, fileSystem))
-      : undefined;
+    const isolatedBridges =
+      platform === "linux" && isWildcardHost(host)
+        ? yield* readIsolatedLinuxBridges(Object.keys(interfaces)).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+          )
+        : undefined;
     const bound = resolveBoundEndpoints({
       platform,
       host,
       port: config.port,
       interfaces,
       onCloudVm: isCloudVm,
-      ...(bridges === undefined ? {} : { bridges }),
-      ...(unstableIpv6 === undefined ? {} : { unstableIpv6 }),
+      ...(isolatedBridges === undefined ? {} : { isolatedBridges }),
     });
     // Order by interface capture time so a slower bridge check cannot regress a newer sample.
     return latestBoundCapture !== null && captureSeq < latestBoundCapture.seq

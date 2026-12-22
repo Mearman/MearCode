@@ -29,10 +29,9 @@ export function missingDatabaseError(databasePath: string) {
   });
 }
 
-/** Read the history startup will see in `ledger`, read-only. An unreadable history is unknown. */
+/** Read the history startup will see. An unreadable history is unknown. */
 export function recordedMigrations(
   databasePath: string,
-  ledger: "effect_sql_migrations" | "fork_migrations" = "effect_sql_migrations",
 ): ReadonlyArray<{ readonly id: number; readonly name: string }> | Migrator.MigrationError | null {
   let db: NodeSqlite.DatabaseSync;
   try {
@@ -43,16 +42,18 @@ export function recordedMigrations(
     if (error) return error;
     // The first V2 start imports this file before running migrations.
     return NodePath.basename(databasePath) === "statev2.sqlite"
-      ? recordedMigrations(NodePath.join(NodePath.dirname(databasePath), "state.sqlite"), ledger)
+      ? recordedMigrations(NodePath.join(NodePath.dirname(databasePath), "state.sqlite"))
       : [];
   }
   try {
     const hasTable = db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
-      .get(ledger);
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'",
+      )
+      .get();
     if (hasTable === undefined) return [];
     return db
-      .prepare(`SELECT migration_id, name FROM ${ledger} ORDER BY migration_id`)
+      .prepare("SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id")
       .all()
       .map((row) => ({ id: Number(row.migration_id), name: String(row.name) }));
   } catch {

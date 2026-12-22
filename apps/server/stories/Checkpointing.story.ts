@@ -3,7 +3,6 @@ import { ProviderSessionId } from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
-import { transcriptRun } from "../testkit/story/TranscriptRuns.ts";
 
 describe("Spec: Checkpoint Rollback & Conversation Rewind", () => {
   const story = Story.make({ name: "checkpoint-rollback" });
@@ -192,46 +191,6 @@ describe("Spec: Checkpoint Rollback & Conversation Rewind", () => {
         const checkpoint = p.checkpoints.find((cp) => cp.id === run?.checkpointId);
         assert.equal(checkpoint?.status, "missing");
       }),
-    );
-  });
-
-  // A turn someone ran in the session's terminal has no snapshot, so restoring files over it
-  // would discard its changes; rewinding the conversation alone still works.
-  it.effect("restores no files over turns that ran outside T3, but still rewinds", () => {
-    const t1 = Thread.ref("rollback-transcript-turn");
-    const claudeStory = Story.make({
-      name: "rollback-transcript-turn",
-      providers: { claude: { driver: "claudeAgent" } },
-    });
-    return claudeStory(
-      Story.runningTurn(t1, "turn 1"),
-      Story.emit(Provider.turnCompleted(t1)),
-      Story.when(Thread.send(t1, "turn 2")),
-      Story.turnStarts(t1, "turn 2"),
-      Story.emit(Provider.turnCompleted(t1)),
-      Story.advance("1 minute"),
-      transcriptRun(t1, { turnId: "terminal-turn", prompt: "edit the config in the terminal" }),
-      Story.projection(t1, ({ checkpoints, runs }) => {
-        assert.deepEqual(
-          runs.map((run) => run.nativeOrigin?.kind ?? "t3"),
-          ["t3", "t3", "claude_transcript"],
-        );
-        // A ready snapshot passes target validation; the message below tells the transcript
-        // refusal apart from the shared-workspace one that would follow it.
-        assert.equal(
-          checkpoints.find((checkpoint) => checkpoint.ordinalWithinScope === 2)?.status,
-          "ready",
-        );
-      }),
-
-      Story.when(Thread.rollback(t1, 2)),
-      Story.rejected("OrchestratorDispatchError", /turns that ran outside T3 Code/),
-      Story.runs(t1, ["completed", "completed", "completed"]),
-
-      Story.when(Thread.rollback(t1, 2, { restoreFiles: false })),
-      Story.call(Provider.rollbackThread, { threadId: t1 }),
-      Story.succeed(Provider.rollbackThread),
-      Story.runs(t1, ["completed", "completed", "rolled_back"]),
     );
   });
 });

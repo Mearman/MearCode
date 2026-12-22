@@ -425,6 +425,14 @@ export default defineConfig({
           trailingComma: "none",
         },
       },
+      {
+        // Short messages on one line. Collapsing also undoes the indentation `gt generate` writes.
+        files: ["apps/*/src/i18n/translations/*.json"],
+        options: {
+          printWidth: 320,
+          objectWrap: "collapse",
+        },
+      },
     ],
   },
   lint: {
@@ -520,15 +528,11 @@ export default defineConfig({
         "error",
         { paths: [...RESTRICTED_IMPORT_PATHS, RESTRICTED_PULL_REQUEST_GLYPH_IMPORTS] },
       ],
-      "t3code/explicit-run-origin": "error",
       ...EFFECT_RULES,
       "t3code/no-global-process-runtime": "error",
       "t3code/no-inline-schema-compile": "error",
       "t3code/no-low-value-comments": "error",
       "t3code/no-manual-effect-runtime-in-tests": "error",
-      // Mesh key code only (both rules check the filename).
-      "t3code/mesh-noble-allowance": "error",
-      "t3code/no-mesh-testkit-import": "error",
       "t3code/no-native-title-tooltip": "error",
       // Test files only (the rule checks the filename).
       "t3code/no-polling-loop-in-tests": "error",
@@ -744,6 +748,26 @@ export default defineConfig({
         },
       },
       {
+        // The Worker evaluates everything it imports at startup, under Cloudflare's CPU limit.
+        files: ["infra/relay/src/**"],
+        rules: {
+          "eslint/no-restricted-imports": [
+            "error",
+            {
+              paths: [
+                ...RESTRICTED_IMPORT_PATHS,
+                RESTRICTED_PULL_REQUEST_GLYPH_IMPORTS,
+                {
+                  name: "@t3tools/contracts",
+                  message:
+                    "The full contracts package slows Worker startup; import a subpath such as @t3tools/contracts/relay.",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
         files: ["apps/server/src/**", "packages/source-control-*/src/server/**"],
         rules: {
           "eslint/no-restricted-imports": [
@@ -814,6 +838,7 @@ export default defineConfig({
           "**/*.{test,spec,story}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
           "**/testkit/**",
           "**/_generated/**",
+          // Real user quotes stay verbatim.
         ],
         rules: { "t3code/no-em-dash-copy": "error" },
       },

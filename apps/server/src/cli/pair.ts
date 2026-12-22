@@ -44,7 +44,6 @@ import {
   buildPairingUrl,
   isLoopbackHost,
   renderTerminalQrCode,
-  readHostNetworkFacts,
   resolveHeadlessConnectionString,
 } from "../startupAccess.ts";
 import { authScopesFlag } from "./authScopes.ts";
@@ -173,12 +172,12 @@ export class ServePortOccupiedError extends Schema.TaggedError<ServePortOccupied
 
 const resolveDirectPairingBaseUrl = (
   state: PersistedServerRuntimeState,
-  facts: Effect.Success<ReturnType<typeof readHostNetworkFacts>>,
+  platform: NodeJS.Platform,
 ): string =>
   state.devUrl ??
   resolveHeadlessConnectionString(state.host, state.port, {
     privateNetworkOnly: state.privateNetworkOnly,
-    ...facts,
+    platform,
   });
 
 export class DevServerNotProxiableError extends Schema.TaggedError<DevServerNotProxiableError>()(
@@ -582,7 +581,7 @@ export const pairCommand = Command.make("pair", {
         pairingBaseUrl = resolved.baseUrl;
         notes.push(...resolved.notes);
       } else {
-        pairingBaseUrl = resolveDirectPairingBaseUrl(target.state, yield* readHostNetworkFacts());
+        pairingBaseUrl = resolveDirectPairingBaseUrl(target.state, yield* HostProcess.Platform);
         if (isLoopbackHost(new URL(pairingBaseUrl).hostname)) {
           const upCommand = yield* resolveHostCliHint(
             "up",

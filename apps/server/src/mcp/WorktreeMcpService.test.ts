@@ -42,7 +42,6 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as MeshChannels from "../mesh/MeshChannels.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -218,9 +217,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
   );
   const layerPeers = PeerMcpClient.layer.pipe(
     Layer.provideMerge(PeerLinks.layer),
-    // Links dial through the mesh channels' client, as the server's do.
-    Layer.provide(MeshChannels.layerHttpClient),
-    Layer.provideMerge(MeshChannels.layer),
+    Layer.provide(FetchHttpClient.layer),
   );
   const layerSupport = McpToolkitSupport.layerMcpToolkitSupport.pipe(
     Layer.provideMerge(layerPeers),

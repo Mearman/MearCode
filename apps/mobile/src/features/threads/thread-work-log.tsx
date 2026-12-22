@@ -64,9 +64,6 @@ import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/t
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { heldSessionForkRunId } from "@t3tools/client-runtime/state/thread-workflows";
-import { HeldSessionForkButton } from "./HeldSessionForkButton";
-import { ThreadAccountConfirmButton } from "./ThreadAccountConfirmButton";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { commandNotificationLabel } from "@t3tools/shared/toolActivity";
 import { toolActivityFaviconUrl } from "@t3tools/shared/favicon";
@@ -898,11 +895,7 @@ function WorkspacePreparationRetryButton(props: {
       return (
         projection !== undefined &&
         run !== undefined &&
-        workspacePreparationRetryRunIds(
-          [run],
-          projection.turnItems,
-          projection.thread.modelSelection.instanceId,
-        ).has(run.id)
+        workspacePreparationRetryRunIds([run], projection.turnItems).has(run.id)
       );
     },
   );
@@ -1129,10 +1122,6 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const failureItem = row.projectedItem.item;
   if (failureItem.type === "error" && failureItem.status === "failed") {
     const warning = failureItem.failure.class === "usage_limit";
-    const forkRunId = heldSessionForkRunId({
-      visibility: row.projectedItem.visibility,
-      item: failureItem,
-    });
     const timestamp = new Date(row.createdAt);
     const resetAt = failureItem.failure.resetAt;
     // The reset time is the viewer's local time; naming the zone keeps it unambiguous.
@@ -1198,17 +1187,6 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             <Text selectable className="ml-7 text-sm text-foreground">
               {failureItem.failure.message}
             </Text>
-          ) : null}
-          <ThreadAccountConfirmButton
-            environmentId={props.environmentId}
-            row={{ visibility: row.projectedItem.visibility, item: failureItem }}
-          />
-          {forkRunId !== undefined ? (
-            <HeldSessionForkButton
-              environmentId={props.environmentId}
-              threadId={failureItem.threadId}
-              refusedRunId={forkRunId}
-            />
           ) : null}
           {failureItem.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE &&
           failureItem.runId !== null ? (

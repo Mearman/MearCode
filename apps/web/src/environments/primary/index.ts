@@ -13,11 +13,8 @@ export {
 
 export {
   DesktopEnvironmentBootstrapIncompleteError,
-  DesktopPrimaryEnvironmentPendingError,
-  DesktopPrimaryEnvironmentUnavailableError,
   PrimaryEnvironmentProtocolUnsupportedError,
   PrimaryEnvironmentUrlInvalidError,
   resolvePrimaryEnvironmentHttpUrl,
-  waitForPrimaryEnvironmentTarget,
   type PrimaryEnvironmentTarget,
 } from "./target";

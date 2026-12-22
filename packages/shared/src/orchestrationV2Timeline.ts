@@ -6,8 +6,6 @@ import type {
   OrchestrationV2UserMessageInputIntent,
 } from "@t3tools/contracts";
 
-import { runsByOrigin } from "./orchestrationV2ThreadError.ts";
-
 export function withPreviousProviderTurnUsage(
   turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
   next: OrchestrationV2ProviderTurn,
@@ -75,10 +73,7 @@ export function isOrchestrationV2TurnItemVisible(input: {
 }): boolean {
   const { item } = input;
   // Runs are in ordinal order, so a streaming item's run is usually the last one.
-  const run =
-    item.runId === null
-      ? undefined
-      : runsByOrigin(input.runs, "any").findLast(({ id }) => id === item.runId);
+  const run = item.runId === null ? undefined : input.runs.findLast(({ id }) => id === item.runId);
   if (run?.status === "rolled_back") return false;
 
   // A steer can return to the queue before delivery. Keep its retained item out

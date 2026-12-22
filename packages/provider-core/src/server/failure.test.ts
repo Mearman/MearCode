@@ -24,12 +24,6 @@ import {
   ContextHandoffBudgetError,
   ContextHandoffBackgroundWorkError,
 } from "./failure.ts";
-import {
-  PROVIDER_THREAD_IN_USE_ADOPTED_FAILURE_CODE,
-  PROVIDER_THREAD_IN_USE_FAILURE_CODE,
-  PROVIDER_THREAD_IN_USE_FORK_FAILURE_CODE,
-  PROVIDER_THREAD_IN_USE_SEND_FAILURE_CODE,
-} from "../client.ts";
 import * as IdAllocator from "./IdAllocator.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -218,100 +212,6 @@ it("surfaces Codex managed requirements rejections for simple and compound polic
 
   assert.isUndefined(
     knownProviderFailureMessage(codexRejection("unrelated internal codex error with secret=xyz")),
-  );
-});
-
-it("explains a native thread another client is writing to", () => {
-  const inUse = new ProviderAdapter.ProviderAdapterThreadInUseError({
-    driver: ProviderDriverKind.make("codex"),
-    providerThreadId: ProviderThreadId.make("provider-thread:in-use"),
-    detail: "This conversation is open in another Codex client.",
-    cause: new Error("thread provider-thread:in-use already has an active writer"),
-  });
-  const cause = new ProviderAdapter.ProviderAdapterTurnStartError({
-    driver: ProviderDriverKind.make("codex"),
-    threadId: ThreadId.make("thread:in-use"),
-    providerThreadId: ProviderThreadId.make("provider-thread:in-use"),
-    runId: RunId.make("run:in-use"),
-    cause: inUse,
-  });
-  const failure = makeProviderFailure({ cause: Cause.fail(cause) });
-  assert.equal(failure.message, inUse.message);
-  // Clients offer a fork on this code, so only a holder that was seen gets it.
-  assert.equal(failure.code, null);
-  const observed = new ProviderAdapter.ProviderAdapterThreadInUseError({
-    driver: inUse.driver,
-    providerThreadId: inUse.providerThreadId,
-    detail: inUse.detail,
-    cause: inUse.cause,
-    holderObserved: true,
-  });
-  assert.equal(
-    makeProviderFailure({ cause: Cause.fail(observed) }).code,
-    PROVIDER_THREAD_IN_USE_FAILURE_CODE,
-  );
-  // The server acts on these codes, so they never stand for a holder only possibly there.
-  const continuedCode = (continueAs: "fork" | "send", holderObserved: boolean) =>
-    makeProviderFailure({
-      cause: Cause.fail(
-        new ProviderAdapter.ProviderAdapterThreadInUseError({
-          driver: inUse.driver,
-          providerThreadId: inUse.providerThreadId,
-          detail: inUse.detail,
-          cause: inUse.cause,
-          continueAs,
-          ...(holderObserved ? { holderObserved: true } : {}),
-        }),
-      ),
-    }).code;
-  assert.equal(continuedCode("fork", true), PROVIDER_THREAD_IN_USE_FORK_FAILURE_CODE);
-  assert.equal(continuedCode("send", true), PROVIDER_THREAD_IN_USE_SEND_FAILURE_CODE);
-  assert.equal(continuedCode("fork", false), null);
-  assert.equal(continuedCode("send", false), null);
-  // A prompt the bridge took is no refusal to act on: clients show it, and nobody forks.
-  assert.equal(
-    makeProviderFailure({
-      cause: Cause.fail(
-        new ProviderAdapter.ProviderAdapterThreadInUseError({
-          driver: inUse.driver,
-          providerThreadId: inUse.providerThreadId,
-          detail: inUse.detail,
-          cause: inUse.cause,
-          holderObserved: true,
-          adopted: true,
-        }),
-      ),
-    }).code,
-    PROVIDER_THREAD_IN_USE_ADOPTED_FAILURE_CODE,
-  );
-});
-
-it("keeps every curated message without a failure code", () => {
-  const curated = [
-    "AcpModelSelectionError",
-    "ClaudeBackgroundWorkBlocksQueryReplacementError",
-    "ClaudeAppendSystemPromptFileError",
-    "ClaudeAppendSystemPromptMissingValueError",
-    "ClaudeSettingsLaunchArgError",
-    "ClaudeMcpRegistrationTimeoutError",
-    "ClaudeCodeRootRefusalError",
-    "ClaudeCodeStartupExitError",
-    "ClaudeConversationNotFoundError",
-    "CursorModelUnavailableError",
-    "CodexGoalObjectiveTooLongError",
-    "CodexAppServerUnresponsiveError",
-    "CodexAppServerRetiredError",
-    "ProviderSetupError",
-    "ProviderCompactionUnsupportedError",
-  ];
-  assert.deepEqual(
-    curated.map((tag) => makeProviderFailure({ cause: { _tag: tag, message: `${tag} text` } })),
-    curated.map((tag) => ({
-      class: "unknown" as const,
-      message: `${tag} text`,
-      code: null,
-      retryable: null,
-    })),
   );
 });
 

@@ -67,12 +67,6 @@ const CLAUDE_HOST_SESSION_VARIABLES = [
 ];
 
 /**
- * The `CLAUDE_CODE_ENTRYPOINT` of T3 Code's own Claude processes, which Claude Code records in its
- * session registry.
- */
-export const T3_CODE_ENTRYPOINT = "t3-code";
-
-/**
  * Base env for the Claude processes T3 Code runs, before `makeClaudeEnvironment`.
  * Claude Code reads its entrypoint from the process env, not its settings `env`, so T3 Code applies that override itself.
  */
@@ -83,7 +77,7 @@ export const mergeClaudeProcessEnvironment = Effect.fn("mergeClaudeProcessEnviro
 ) {
   const baseEnvironment: NodeJS.ProcessEnv = {
     ...hostEnvironment,
-    CLAUDE_CODE_ENTRYPOINT: T3_CODE_ENTRYPOINT,
+    CLAUDE_CODE_ENTRYPOINT: "t3-code",
   };
   for (const name of CLAUDE_HOST_SESSION_VARIABLES) delete baseEnvironment[name];
   // The desktop runs the server as Node through Electron. Commands Claude runs inherit its env, so
@@ -163,16 +157,13 @@ export const makeClaudeContinuationGroupKey = Effect.fn("makeClaudeContinuationG
     environment?: NodeJS.ProcessEnv,
   ): Effect.fn.Return<string, never, Path.Path | FileSystem.FileSystem> {
     const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
     const resolvedHomePath = yield* resolveClaudeHomePath(config, environment);
-    // Homes whose `projects` resolve to one directory share sessions, so a thread resumes across
-    // them; a managed account links its `projects` to another home's. Only the key uses real
-    // paths: the spawn keeps the literal home, which names the Keychain login.
+    // Two instances that reach one Claude home through a symlink share sessions, so they can resume.
+    // Only the key uses the real path: the spawn keeps the literal path, which names the Keychain login.
     const canonicalHomePath = yield* fileSystem
       .realPath(resolvedHomePath)
       .pipe(Effect.orElseSucceed(() => resolvedHomePath));
-    const projects = path.join(canonicalHomePath, "projects");
-    return `claude:store:${yield* fileSystem.realPath(projects).pipe(Effect.orElseSucceed(() => projects))}`;
+    return `claude:home:${canonicalHomePath}`;
   },
 );
 

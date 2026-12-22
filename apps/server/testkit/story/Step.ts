@@ -69,14 +69,6 @@ export type Step =
   | { readonly _tag: "ResumeQueuedRuns" }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
-      readonly _tag: "Record";
-      readonly threadId: ThreadId;
-      readonly label: string;
-      readonly build: (
-        projection: OrchestrationV2ThreadProjection,
-      ) => Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, StepFailed>;
-    }
-  | {
       readonly _tag: "Reconcile";
       readonly trigger: "startup" | "shutdown";
       readonly abortInFlightCalls: boolean;
@@ -172,19 +164,6 @@ export const browserFocus = (threadId: ThreadId, expected: boolean): Step => ({
 export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
-
-/**
- * Writes domain events straight to the event store, as a server process other than the
- * orchestrator does (such as the Claude session sync reading a transcript), then settles.
- * `build` reads the thread's projection as it stands before the write.
- */
-export const record = (
-  threadId: ThreadId,
-  label: string,
-  build: (
-    projection: OrchestrationV2ThreadProjection,
-  ) => Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, StepFailed>,
-): Step => ({ _tag: "Record", threadId, label, build });
 
 /** `abortInFlightCalls` models a process death: in-flight provider calls never return. */
 export const reconcile = (

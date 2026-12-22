@@ -16,17 +16,6 @@ import { HttpClient } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 
-import { claudeProcessTableRequirement } from "../../claudeSessions/ClaudeProcessTable.ts";
-import { ClaudeSecondWriterRuns } from "../../claudeSessions/ClaudeSecondWriterRuns.ts";
-import { ClaudeBridge } from "../../claudeSessions/ClaudeBridge.ts";
-import { ClaudeSpawnedProcesses } from "../../claudeSessions/ClaudeSpawnedProcesses.ts";
-import {
-  ClaudeTakeOverSignalError,
-  gateHeldClaudeSessions,
-  probeClaudeSessionHold,
-  refuseHeldClaudeSession,
-} from "../../claudeSessions/ClaudeSessionSendGate.ts";
-import { locateClaudeTranscript } from "../../claudeSessions/ClaudeSessionFiles.ts";
 import { makeClaudeTextGeneration } from "../../textGeneration/ClaudeTextGeneration.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -52,11 +41,6 @@ import {
   probeClaudeWorkspaceSnapshot,
   type ClaudeCapabilitiesProbe,
 } from "../ClaudeProvider.ts";
-import {
-  claudeAccountIdentity,
-  claudeThreadAccountsFile,
-  makeClaudeThreadAccountStore,
-} from "../../claudeSessions/ClaudeThreadAccounts.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import {
@@ -93,8 +77,6 @@ const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
 const CAPABILITIES_PROBE_TTL = Duration.minutes(5);
-// A take-over reads the registry and process table this often while it waits for the holder.
-const TAKE_OVER_CHECK_INTERVAL = Duration.seconds(1);
 
 const withoutUsage = (capabilities: ClaudeCapabilitiesProbe): ClaudeCapabilitiesProbe => {
   const result = { ...capabilities };
@@ -104,9 +86,6 @@ const withoutUsage = (capabilities: ClaudeCapabilitiesProbe): ClaudeCapabilities
 
 export type ClaudeDriverEnv =
   | ClaudeAdapterDriverEnv
-  | ClaudeSecondWriterRuns
-  | ClaudeBridge
-  | ClaudeSpawnedProcesses
   | ProviderHost.ProviderHost
   | ChildProcessSpawner.ChildProcessSpawner
   | ResetCreditCoordinator.ResetCreditCoordinator
@@ -218,12 +197,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     // Retain reports until the registry subscribes; end its listener on teardown.
     const workspaceRescans = yield* Queue.unbounded<string, Cause.Done>();
     yield* Effect.addFinalizer(() => Queue.end(workspaceRescans));
-    const threadAccounts = yield* makeClaudeThreadAccountStore(
-      claudeThreadAccountsFile(path, stateDir),
-    ).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
-    );
     const orchestrationAdapter = yield* makeLazyProviderAdapter({
       instanceId,
       driver: DRIVER_KIND,
@@ -231,8 +204,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       getCapabilities: () => Effect.succeed(ClaudeProviderCapabilities),
       planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
       loadModule: () => import("../../orchestration-v2/Adapters/ClaudeAdapter.ts"),
-      // The refusal class comes from the loaded module, so the adapter still loads on first use.
-      create: ({ createClaudeAdapter, ClaudeQueryAccountRefusal }) =>
+      create: ({ createClaudeAdapter }) =>
         createClaudeAdapter(
           {
             instanceId,
@@ -245,78 +217,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           {
             scopedLimitNames,
             onUsageLimits: (update) => snapshot.applyUsageLimits(update),
-            // The account comes from the process that sends, before its first prompt.
-            checkQueryAccount: ({ threadId, account }) =>
-              threadAccounts
-                .check(threadId, claudeAccountIdentity(account))
-                .pipe(Effect.mapError((cause) => new ClaudeQueryAccountRefusal({ cause }))),
             onSessionInit: (cwd) => Queue.offer(workspaceRescans, cwd).pipe(Effect.asVoid),
             modelCatalog,
             routeModelCatalog: modelRoutes.route,
           },
         ),
     });
-    const spawnedProcesses = yield* ClaudeSpawnedProcesses;
-    const secondWriters = yield* ClaudeSecondWriterRuns;
-    const bridge = yield* ClaudeBridge;
-    yield* bridge.registerHome(configDir);
-    const platform = yield* HostProcess.Platform;
-    const sessionsDir = path.join(configDir, "sessions");
-    const probeHold = (sessionId: string, ownRootPids: Effect.Effect<ReadonlyArray<number>>) =>
-      probeClaudeSessionHold({
-        sessionsDir,
-        sessionId,
-        ownRootPids,
-        readProcesses: spawnedProcesses.readProcesses,
-        // Windows has no `ps lstart` to match `procStart` against; `startedAt` is checked instead.
-        matchStartTime: platform !== "win32",
-      }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-      );
-    const holdProbe = (sessionId: string) =>
-      probeHold(sessionId, spawnedProcesses.pids(sessionsDir));
-    // Counting no CLI as T3 Code's own also sees one of its own that has not exited yet.
-    const anyHolderProbe = (sessionId: string) => probeHold(sessionId, Effect.succeed([]));
-    const sendGatedAdapter = gateHeldClaudeSessions(
-      orchestrationAdapter,
-      holdProbe,
-      claudeProcessTableRequirement(platform),
-      {
-        terminate: (pid) =>
-          Effect.try({
-            try: () => process.kill(pid, "SIGTERM"),
-            catch: (cause) => new ClaudeTakeOverSignalError({ pid, cause }),
-          }),
-        pause: Effect.sleep(TAKE_OVER_CHECK_INTERVAL),
-        running: (pid) =>
-          Effect.map(spawnedProcesses.readProcesses, (rows) => rows.some((row) => row.pid === pid)),
-      },
-      secondWriters,
-      bridge,
-      spawnedProcesses.moveFence,
-    );
-    const nativeThreadStore = {
-      root: configDir,
-      hasNativeThread: (nativeId: string) =>
-        locateClaudeTranscript(configDir, nativeId).pipe(
-          Effect.map((projectDir) => projectDir !== undefined),
-          Effect.orElseSucceed(() => false),
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path),
-        ),
-      checkNativeThreadFree: refuseHeldClaudeSession(
-        DRIVER_KIND,
-        holdProbe,
-        claudeProcessTableRequirement(platform),
-      ),
-      checkNativeThreadReleased: refuseHeldClaudeSession(
-        DRIVER_KIND,
-        anyHolderProbe,
-        claudeProcessTableRequirement(platform),
-      ),
-      whileNativeThreadFenced: spawnedProcesses.moveFence.whileMoving,
-    };
     const textGeneration = yield* makeClaudeTextGeneration(
       effectiveConfig,
       processEnv,
@@ -667,12 +573,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
         ),
-      orchestrationAdapter: sendGatedAdapter,
+      orchestrationAdapter,
       textGeneration,
       investigatesCheckout: true,
       consumeResetCredit,
       auth,
-      nativeThreadStore,
     } satisfies ProviderInstance;
   }),
 };

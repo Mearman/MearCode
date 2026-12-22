@@ -134,31 +134,30 @@ import {
 } from "./threadGroupActions";
 import type { BulkThreadListHandlers } from "./ThreadListSelectionBar";
 import {
+  layoutThreadListRowMenuActions,
+  resolveThreadListProviderStack,
+  resolveThreadListRowStatus,
+  resolveThreadListSnoozeGateExpiryMs,
+  resolveThreadListSnoozeMenuSelection,
+  resolveThreadListSnoozePresets,
+  resolveThreadListStatus,
   resolveThreadListSwipeActions,
   resolveThreadSwipeButtons,
+  THREAD_LIST_SETTLED_PAGE_COUNT,
+  threadHasUnseenCompletion,
+  threadListMinute,
+  type ThreadListStatus,
   type ThreadSwipePreferences,
 } from "@t3tools/client-runtime/state/thread-list";
 import { threadGroupPinnable } from "@t3tools/client-runtime/state/thread-groups";
 import { threadCanArchive } from "../home/threadArchive";
-import { useClaudeAccountMove } from "../settings/useClaudeAccountMove";
 import {
   threadCanChangeProject,
   threadCanStartHandoff,
 } from "@t3tools/client-runtime/state/peerLinks";
 import {
-  THREAD_LIST_SETTLED_PAGE_COUNT,
-  threadListShowMoreAccessibilityLabel,
-  resolveThreadListSnoozeGateExpiryMs,
-  resolveThreadListSnoozeMenuSelection,
-  resolveThreadListSnoozePresets,
-  threadHasUnseenCompletion,
-  resolveThreadListRowStatus,
-  resolveThreadListStatus,
-  resolveThreadListProviderStack,
-  layoutThreadListRowMenuActions,
-  threadListMinute,
   threadListRowAccessibilityLabel,
-  type ThreadListStatus,
+  threadListShowMoreAccessibilityLabel,
 } from "./threadList";
 import { QueuedMessageIcon } from "./queued-message-icon";
 import { shouldFadeThreadRow } from "./thread-row-emphasis";
@@ -886,15 +885,13 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
       setCustomSnoozeOpen(true);
       return;
     }
-    const selection = resolveThreadListSnoozeMenuSelection(
-      {
-        event,
-        displayedPresets: props.snoozePresets ?? [],
-        now: new Date(),
-        presets: props.snoozePresetSettings,
-      },
-      m,
-    );
+    const selection = resolveThreadListSnoozeMenuSelection({
+      event,
+      displayedPresets: props.snoozePresets ?? [],
+      now: new Date(),
+      presets: props.snoozePresetSettings,
+      resolve: m,
+    });
     if (selection._tag === "selected") run({ snoozedUntil: selection.preset.snoozedUntil });
     else if (selection._tag === "expired") {
       Dialog.alert(
@@ -1564,7 +1561,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         showBadge: providerInstance.showBadge,
       })
     : null;
-  const fromTerminal = thread.latestRun?.external === true;
   const livePr = useThreadPr(props.preview ? null : thread);
   const pr = props.preview ? presentThreadLinkedPullRequests(thread.pullRequests, m) : livePr;
   const prBadgeLabel = pr ? resolveThreadPrBadgeAction(pr, m).accessibilityLabel : null;
@@ -1577,19 +1573,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const selected = props.selected === true;
   const grouped = props.outline !== undefined;
   const rowAppearance = getThreadListRowAppearance(theme, sidebarPane, selected);
-  const terminalBadge = fromTerminal ? (
-    <Text
-      className={cn(
-        "shrink-0 text-xs",
-        selected
-          ? selectedThreadRowColors.mutedForegroundClassName
-          : rowAppearance.tertiaryForegroundClassName,
-      )}
-      numberOfLines={1}
-    >
-      {gt({ context: "badge: the thread's latest run came from a terminal" })`Terminal`}
-    </Text>
-  ) : null;
 
   const swipeContainerStyle =
     grouped && rowAppearance.swipeContainerStyle
@@ -1657,7 +1640,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       timeLabel,
       snoozeWakeLabel: snoozedRow && !pendingSync ? snoozeWakeLabelText : undefined,
       providerNameLabel,
-      fromTerminal,
       hasQueuedMessages: props.hasQueuedMessages === true,
       regeneratingTitle: isRegeneratingTitle,
     },
@@ -1701,14 +1683,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const handleDelete = useCallback(() => onDeleteThread(thread), [onDeleteThread, thread]);
   const handleRename = useCallback(() => onRenameThread(thread), [onRenameThread, thread]);
   const { canOperateThread, triageOnly, canShareWithGuest } = props;
-  const accountMove = useClaudeAccountMove(thread.environmentId);
-  const moveAccount = props.preview
-    ? undefined
-    : accountMove.menuAction(thread.modelSelection.instanceId, {
-        title: gt`Move to another Claude account…`,
-        image: "arrow.left.arrow.right",
-        attributes: { disabled: !threadCanArchive(thread.runtime) },
-      });
   const canContinueElsewhere = props.canMoveThreads && threadCanStartHandoff(thread.handoff);
   const canMoveWorkspace =
     useCanMoveThreadWorkspace(thread.environmentId) &&
@@ -2003,7 +1977,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       ...(canShareWithGuest
         ? [{ id: "share-guest", title: gt`Share with guest`, image: "person.badge.plus" }]
         : []),
-      ...(moveAccount === undefined ? [] : [moveAccount]),
     ];
     const copyActions: MenuAction[] = [
       { id: "copy-thread", title: gt`Copy thread`, image: "text.bubble" },
@@ -2082,7 +2055,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     );
   }, [
     autoSettleMenuItems,
-    moveAccount,
     canShareWithGuest,
     canContinueElsewhere,
     canMoveWorkspace,
@@ -2157,7 +2129,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       if (nativeEvent.event === "copy-thread-id") {
         copyTextWithHaptic(thread.id, { target: "thread-id" });
       }
-      accountMove.handleMenuAction(nativeEvent.event, thread.modelSelection.instanceId, thread.id);
       if (nativeEvent.event === "share-guest") {
         navigation.navigate("ThreadGuestShare", {
           environmentId: thread.environmentId,
@@ -2182,15 +2153,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         setCustomSnoozeOpen(true);
         return;
       }
-      const snoozeSelection = resolveThreadListSnoozeMenuSelection(
-        {
-          event: nativeEvent.event,
-          displayedPresets: snoozePresets,
-          now: new Date(),
-          presets: props.snoozePresets,
-        },
-        m,
-      );
+      const snoozeSelection = resolveThreadListSnoozeMenuSelection({
+        event: nativeEvent.event,
+        displayedPresets: snoozePresets,
+        now: new Date(),
+        presets: props.snoozePresets,
+        resolve: m,
+      });
       if (snoozeSelection._tag === "selected") {
         handleSnooze(snoozeSelection.preset.snoozedUntil);
       } else if (snoozeSelection._tag === "expired") {
@@ -2201,7 +2170,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       }
     },
     [
-      accountMove,
       gt,
       m,
       onNewThreadOnBranch,
@@ -2400,9 +2368,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   };
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
-  const hasTopTrailing = Boolean(
-    props.hasQueuedMessages || pinnedRow || hostPressure || fromTerminal,
-  );
+  const hasTopTrailing = Boolean(props.hasQueuedMessages || pinnedRow || hostPressure);
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
   ) : showsWoke ? (
@@ -2491,7 +2457,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       topTrailing={
         hasTopTrailing ? (
           <>
-            {terminalBadge}
             {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
             {pinnedRow ? (
               <SymbolView
@@ -2760,7 +2725,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
                 {providerNameLabel}
               </Text>
             ) : null}
-            {terminalBadge}
             {props.searchMatch ? (
               <ThreadSearchMatchExcerpt
                 sidebar={sidebarPane}

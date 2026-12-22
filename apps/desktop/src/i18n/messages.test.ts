@@ -34,17 +34,12 @@ it("keeps upstream's name in a fork build's unofficial-fork notice", async () =>
 it("finds a translation of a message with values under the key GT hashes it to", async () => {
   vi.stubGlobal("__T3CODE_DESKTOP_PRODUCT_NAME__", "MearCode");
   const { unofficialForkNotice } = await import("../app/DesktopAppIdentity.ts");
-  const { homeUnavailableMessage } = await import("../backend/DesktopHomeOwner.ts");
   const { setLocale } = await import("gt-i18n");
   await setLocale("de");
   try {
     assert.include(
       unofficialForkNotice("MearCode"),
       "Ein inoffizieller Fork auf Basis des Quellcodes von T3 Code.",
-    );
-    assert.include(
-      homeUnavailableMessage({ reason: "pre-lock-server", owner: { pid: 4242, port: 3773 } }),
-      "Ein MearCode-Server aus einer älteren Version (PID 4242, Port 3773)",
     );
   } finally {
     await setLocale("en");

@@ -83,11 +83,6 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as TestClock from "effect/testing/TestClock";
 
 import { attachmentRelativePath } from "../../attachmentStore.ts";
-import { makeClaudeProcessTableReader } from "../../claudeSessions/ClaudeProcessTable.ts";
-import {
-  ClaudeSpawnedProcesses,
-  makeClaudeSpawnedProcesses,
-} from "../../claudeSessions/ClaudeSpawnedProcesses.ts";
 import { agentTools } from "../../mcp/resolveAgentTools.ts";
 import { StdioRoutes } from "../../mcp/StdioMcp.ts";
 import { prepareClaudeStdio } from "./ClaudeStdio.ts";
@@ -129,16 +124,6 @@ import {
 } from "./claudePreparedCompaction.ts";
 
 const layerAdapterTest = AdapterHarness.testLayer();
-
-// The real query runner records the CLIs it spawns in a registry built beside it, as the server's adapter layer does.
-const layerSpawnedProcesses = Layer.effect(
-  ClaudeSpawnedProcesses,
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const readProcesses = yield* makeClaudeProcessTableReader(yield* HostProcess.Platform);
-    return makeClaudeSpawnedProcesses(readProcesses, fileSystem.realPath);
-  }),
-);
 
 const DEFAULT_CLAUDE_SETTINGS = Schema.decodeSync(ClaudeSettings)({});
 const AUTO_COMPACT_CLAUDE_SETTINGS = Schema.decodeSync(ClaudeSettings)({
@@ -205,7 +190,6 @@ interface ClaudeHarnessOptions {
   readonly modelCatalog?: Effect.Effect<ClaudeModelCatalog>;
   readonly routeModelCatalog?: ClaudeAdapter.ClaudeAdapterOptions["routeModelCatalog"];
   readonly onSessionInit?: ClaudeAdapter.ClaudeAdapterOptions["onSessionInit"];
-  readonly checkQueryAccount?: ClaudeAdapter.ClaudeAdapterOptions["checkQueryAccount"];
   readonly installationGate?: ProviderInstallationGate.ProviderInstallationGate["Service"];
   readonly resolveSettings?: typeof ClaudeSdk.resolveSettings;
   readonly fileSystem?: FileSystem.FileSystem;
@@ -285,9 +269,6 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
       ? {}
       : { routeModelCatalog: options.routeModelCatalog }),
     ...(options.onSessionInit === undefined ? {} : { onSessionInit: options.onSessionInit }),
-    ...(options.checkQueryAccount === undefined
-      ? {}
-      : { checkQueryAccount: options.checkQueryAccount }),
     ...(options.installationGate === undefined
       ? {}
       : { installationGate: options.installationGate }),
@@ -1373,61 +1354,6 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  const runAccountCheck = (refuse: boolean) =>
-    Effect.gen(function* () {
-      const log: Array<string> = [];
-      const h = yield* makeClaudeHarness({
-        checkQueryAccount: ({ account }) =>
-          Effect.sync(() => log.push(`check ${account.email}`)).pipe(
-            Effect.andThen(
-              refuse
-                ? Effect.fail(new ClaudeAdapter.ClaudeQueryAccountRefusal({ cause: "changed" }))
-                : Effect.void,
-            ),
-          ),
-        query: {
-          onOpen: () => Effect.sync(() => void log.push("open query")),
-          onAccountInfo: () =>
-            Effect.sync(() => {
-              log.push("read account");
-              return { email: "work@example.com" };
-            }),
-          onOffer: () => Effect.sync(() => void log.push("prompt")),
-          onClose: () => Effect.sync(() => void log.push("close")),
-        },
-      });
-      const started = yield* h.startTurn("Hello").pipe(Effect.result);
-      return { log, started };
-    });
-
-  it.effect("reads the account from the process that sends, before its first prompt", () =>
-    Effect.gen(function* () {
-      const { log, started } = yield* runAccountCheck(false);
-      assert.strictEqual(started._tag, "Success");
-      assert.deepStrictEqual(log.slice(0, 4), [
-        "open query",
-        "read account",
-        "check work@example.com",
-        "prompt",
-      ]);
-    }).pipe(Effect.provide(layerAdapterTest)),
-  );
-
-  it.effect("refuses before any prompt and closes the process when the check fails", () =>
-    Effect.gen(function* () {
-      const { log, started } = yield* runAccountCheck(true);
-      assert.strictEqual(started._tag, "Failure");
-      if (started._tag !== "Failure") return;
-      assert.strictEqual(started.failure._tag, "ProviderAdapterTurnStartError");
-      assert.isTrue(
-        started.failure._tag === "ProviderAdapterTurnStartError" &&
-          started.failure.refusedBeforePrompt === true,
-      );
-      assert.notInclude(log, "prompt");
-      assert.include(log, "close");
-    }).pipe(Effect.provide(layerAdapterTest)),
-  );
-
   it.effect("sends MCP servers over stdin and title via initialize, not argv or env", () =>
     Effect.gen(function* () {
       const spawns: Array<SpawnOptions> = [];
@@ -1520,12 +1446,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       assert.notInclude(spawned, "dummy-mcp-credential");
       assert.notInclude(spawned, "dummy-tracker-key");
     }).pipe(
-      Effect.provide(
-        ClaudeAdapter.layerQueryRunner.pipe(
-          Layer.provide(layerSpawnedProcesses),
-          Layer.provide(PortScanner.layerTest),
-        ),
-      ),
+      Effect.provide(ClaudeAdapter.layerQueryRunner.pipe(Layer.provide(PortScanner.layerTest))),
       Effect.provideService(
         ProviderEventLoggers.ProviderEventLoggers,
         ProviderEventLoggers.NoOpProviderEventLoggers,
@@ -3247,7 +3168,6 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
       const realRunner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner.pipe(
         Effect.provide(
           ClaudeAdapter.layerQueryRunner.pipe(
-            Layer.provide(layerSpawnedProcesses),
             Layer.provide(PortScanner.layerTest),
             Layer.provide(
               Layer.succeed(
@@ -3605,7 +3525,6 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
         const realRunner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner.pipe(
           Effect.provide(
             ClaudeAdapter.layerQueryRunner.pipe(
-              Layer.provide(layerSpawnedProcesses),
               Layer.provide(PortScanner.layerTest),
               Layer.provide(
                 Layer.succeed(
@@ -3982,7 +3901,6 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
       const realRunner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner.pipe(
         Effect.provide(
           ClaudeAdapter.layerQueryRunner.pipe(
-            Layer.provide(layerSpawnedProcesses),
             Layer.provide(PortScanner.layerTest),
             Layer.provide(
               Layer.succeed(
@@ -4095,7 +4013,6 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
       const realRunner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner.pipe(
         Effect.provide(
           ClaudeAdapter.layerQueryRunner.pipe(
-            Layer.provide(layerSpawnedProcesses),
             Layer.provide(PortScanner.layerTest),
             Layer.provide(
               Layer.succeed(
@@ -8796,8 +8713,10 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         yield* TestClock.adjust(firedAfter);
         yield* h.claude.emitAndWait(wakeTurnInit);
         yield* h.awaitContinuation(1);
+        assert.isFalse(yield* h.runtime.releaseOnNetworkChange!);
         const now = yield* DateTime.now;
         yield* h.startWakeTurn("say WOKE", { providerTurnOrdinal: 4 });
+        assert.isTrue(yield* h.runtime.releaseOnNetworkChange!);
         if (rescheduled) {
           for (const frame of scheduleWakeupFrames({
             toolUseId: "toolu_schedule_wakeup_2",
@@ -8865,26 +8784,37 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect(
-    "owes a wake turn when a task finishes during the last model request, not before the next tool round",
-    () =>
+  it.effect.each(["local_bash", "local_agent"] as const)(
+    "owes a wake turn when a %s task finishes during the last model request, not before the next tool round",
+    (taskType) =>
       Effect.gen(function* () {
+        const isCommand = taskType === "local_bash";
+        const taskStarted = (taskId: string, toolUseId: string) =>
+          F.taskStarted({
+            taskId,
+            toolUseId,
+            description: WAKE_TASK_DESCRIPTION,
+            isBackgrounded: true,
+            taskType,
+          });
+        const firstStarted = taskStarted(WAKE_TASK_ID, WAKE_TOOL_USE_ID);
         // Finishes during last model request -> wake owed
         yield* Effect.scoped(
           Effect.gen(function* () {
             const h = yield* makeClaudeHarness();
             yield* h.startTurn("Run sleep in background, then reply.");
             yield* h.claude.emitAll([
-              wakeTaskStarted,
+              firstStarted,
               wakeNotification,
               F.assistantText("one\ntwo\nthree"),
               turnOneResult,
             ]);
             yield* h.awaitTerminal(1);
-            assert.isTrue(yield* h.hasPendingBackgroundWork);
+            assert.equal(yield* h.hasPendingBackgroundWork, isCommand);
+            assert.isFalse(yield* h.runtime.releaseOnNetworkChange!);
             assert.deepStrictEqual(
               h.publishedRoster().map((t) => t.taskId),
-              [WAKE_TASK_ID],
+              isCommand ? [WAKE_TASK_ID] : [],
             );
 
             yield* h.claude.emitAndWait(wakeTurnInit);
@@ -8894,6 +8824,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             yield* h.claude.emitAndWait(wakeResult);
             yield* h.awaitTerminal(2);
             assert.isFalse(yield* h.hasPendingBackgroundWork);
+            assert.isTrue(yield* h.runtime.releaseOnNetworkChange!);
             assert.deepStrictEqual(h.publishedRoster(), []);
           }),
         );
@@ -8904,7 +8835,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             const h = yield* makeClaudeHarness();
             yield* h.startTurn("Run sleep in background, then read the file.");
             yield* h.claude.emitAll([
-              wakeTaskStarted,
+              firstStarted,
               wakeNotification,
               F.assistantToolUse({ id: "toolu_read_after_notice", name: "Read", input: {} }),
               F.toolResult({ toolUseId: "toolu_read_after_notice", content: "one" }),
@@ -8912,7 +8843,44 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             ]);
             yield* h.awaitTerminal(1);
             assert.isFalse(yield* h.hasPendingBackgroundWork);
+            assert.isTrue(yield* h.runtime.releaseOnNetworkChange!);
             assert.deepStrictEqual(h.publishedRoster(), []);
+          }),
+        );
+
+        // Finishes while Claude reports another one -> the wake owes a wake
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const h = yield* makeClaudeHarness();
+            const second = {
+              taskId: "second-last-request",
+              toolUseId: "toolu_second_last_request",
+            };
+            yield* h.startTurn("Run both in background.");
+            yield* h.claude.emitAll([
+              firstStarted,
+              taskStarted(second.taskId, second.toolUseId),
+              turnOneResult,
+            ]);
+            yield* h.awaitTerminal(1);
+            yield* h.claude.emitAndWait(wakeNotification);
+            yield* h.claude.emitAndWait(wakeTurnInit);
+            yield* h.awaitContinuation(1);
+            yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
+            yield* h.claude.emitAll([
+              F.taskNotification({ ...second, summary: WAKE_SUMMARY }),
+              wakeAssistant,
+              wakeResult,
+            ]);
+            yield* h.awaitTerminal(2);
+            assert.isFalse(yield* h.runtime.releaseOnNetworkChange!);
+
+            yield* h.claude.emitAndWait(F.init());
+            yield* h.awaitContinuation(2);
+            yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 3 });
+            yield* h.claude.emitAll([F.assistantText("Second done."), wakeResult]);
+            yield* h.awaitTerminal(3);
+            assert.isTrue(yield* h.runtime.releaseOnNetworkChange!);
           }),
         );
       }).pipe(Effect.provide(layerAdapterTest)),
@@ -9617,10 +9585,12 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
 
         if (emptyLevel === "before" || emptyLevel === "sibling") {
           yield* h.claude.emitAndWait(F.bgTasksChanged([]));
+          assert.isFalse(yield* h.runtime.releaseOnNetworkChange!);
         }
         yield* h.claude.emitAndWait(wakeNotification);
         if (emptyLevel === "after") yield* h.claude.emitAndWait(F.bgTasksChanged([]));
         assert.isFalse(yield* h.hasPendingBackgroundWork);
+        assert.isFalse(yield* h.runtime.releaseOnNetworkChange!);
 
         yield* h.claude.emitAndWait(wakeTurnInit);
         yield* h.startWakeTurn("Background task completed.", {
@@ -9662,6 +9632,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           rosters.at(-1)?.taskIds,
           emptyLevel === "sibling" ? [[secondTaskId, true]] : [],
         );
+        assert.equal(yield* h.runtime.releaseOnNetworkChange!, emptyLevel !== "sibling");
 
         if (emptyLevel === "sibling") {
           assert.isTrue(rosters.at(-1)?.pendingWork);
@@ -9929,6 +9900,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
                 e.message.text === WAKE_ASSISTANT_TEXT,
             ),
         );
+        assert.isTrue(yield* h.runtime.releaseOnNetworkChange!);
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 });

@@ -4,6 +4,7 @@ import { EnvironmentId, OrchestratorMcpFailure, TrimmedNonEmptyString } from "@t
 import { assert, it } from "@effect/vitest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -11,7 +12,6 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as MeshChannels from "../mesh/MeshChannels.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as PeerNameLookup from "../peer/PeerNameLookup.ts";
@@ -60,9 +60,7 @@ const peerLinksLayer = (disabledByOrg?: string) => {
     Layer.provide(settings),
     Layer.provide(SqlitePersistence.layerMemory),
     Layer.provide(secrets),
-    // Links dial through the mesh channels' client, as the server's do.
-    Layer.provide(MeshChannels.layerHttpClient),
-    Layer.provide(MeshChannels.layer),
+    Layer.provide(FetchHttpClient.layer),
     Layer.provide(environment),
     Layer.provide(node),
     Layer.orDie,
@@ -91,7 +89,6 @@ const peer = (answers: Record<string, ReadonlyArray<unknown>>, disabledByOrg?: s
             const answer = left.get(input.tool)?.shift();
             return isFailure(answer) ? Effect.fail(answer) : decodeAnswer(input.success, answer);
           }),
-        callAt: () => Effect.die("workflows call linked environments by id"),
       }),
     ),
     peerLinksLayer(disabledByOrg),

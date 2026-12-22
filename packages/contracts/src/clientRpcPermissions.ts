@@ -1,6 +1,4 @@
-import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
-import { CLAUDE_HELD_SESSION_TERMINAL_CHOICES, ClaudeHeldSessionSend } from "./claudeSessions.ts";
 import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
 import {
   AuthAccessWriteScope,
@@ -22,11 +20,6 @@ import { WS_METHODS } from "./rpc.ts";
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
-  [WS_METHODS.claudeAccountCreate]: AuthProvidersManageScope,
-  [WS_METHODS.claudeThreadAccountConfirm]: AuthOrchestrationOperateScope,
-  // A move hands a thread's history to another account, as a sign-in hands it an account.
-  [WS_METHODS.claudeThreadMove]: AuthProvidersManageScope,
-  [WS_METHODS.claudeThreadMoveList]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,
   [WS_METHODS.mcpGatewaySignInStart]: AuthProvidersManageScope,
@@ -40,6 +33,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Restarts the server, as an update does.
   [WS_METHODS.serverReclaimDatabaseSpace]: AuthEnvironmentMaintainScope,
   [WS_METHODS.serverCheckOtlpEndpoint]: AuthSettingsWriteScope,
+  [WS_METHODS.serverSetTelemetryTier]: AuthSettingsWriteScope,
   [WS_METHODS.serverCheckSecretSource]: AuthSettingsWriteScope,
   // The agent's commands can read the stored key, as they can read what a sent message names.
   [WS_METHODS.secretsStorePasted]: AuthOrchestrationOperateScope,
@@ -118,10 +112,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.peerLinksAnswerRequest]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksPairClient]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksPairLink]: AuthAccessWriteScope,
-  // Trusting a discovered machine is linking it, with the same bar.
-  [WS_METHODS.peerLinksTrustDiscovered]: AuthAccessWriteScope,
-  // Moving a link changes where its token goes, with the same bar.
-  [WS_METHODS.peerLinksMigrateToMesh]: AuthAccessWriteScope,
   // Moving a thread ends its work here and starts it on the linked environment.
   [WS_METHODS.threadHandoffStart]: AuthOrchestrationOperateScope,
   [WS_METHODS.threadHandoffCancel]: AuthOrchestrationOperateScope,
@@ -134,7 +124,6 @@ export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
 const decodeLinkPairing = Schema.decodeUnknownSync(PeerLinkLinkPairingInput);
-const isHeldSessionSend = Schema.is(ClaudeHeldSessionSend);
 
 export function clientRpcRequiredScopes(
   method: string,
@@ -157,15 +146,6 @@ export function clientRpcRequiredScopes(
   if (method === WS_METHODS.peerLinksPairLink && input !== undefined) {
     const held = mcpClientScopes(decodeLinkPairing(input).access);
     return [AuthAccessWriteScope, ...held];
-  }
-  // A send that stops or writes to a terminal's claude acts on that terminal.
-  if (
-    method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand &&
-    Predicate.hasProperty(input, "heldSessionSend") &&
-    isHeldSessionSend(input.heldSessionSend) &&
-    CLAUDE_HELD_SESSION_TERMINAL_CHOICES.has(input.heldSessionSend)
-  ) {
-    return [AuthOrchestrationOperateScope, AuthTerminalOperateScope];
   }
   if (method === WS_METHODS.guestShareCreate) {
     return [AuthAccessWriteScope, AuthOrchestrationReadScope];

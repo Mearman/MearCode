@@ -66,15 +66,7 @@ function deadSessionRecord(
 }
 
 function layerTest(
-  metadata: Readonly<
-    Record<
-      string,
-      {
-        continuationKey: string;
-        hasNativeThread?: (nativeId: string) => Effect.Effect<boolean>;
-      }
-    >
-  >,
+  metadata: Readonly<Record<string, { continuationKey: string }>>,
   planSelectionTransition: ProviderAdapter.ProviderAdapter["Service"]["planSelectionTransition"] = () =>
     Effect.succeed({ type: "restart_session" }),
 ) {
@@ -89,26 +81,9 @@ function layerTest(
   const continuationKeys = Object.fromEntries(
     Object.entries(metadata).map(([id, value]) => [id, value.continuationKey]),
   );
-  // An instance's `hasNativeThread` stands in for the native thread store a real instance reports.
-  const registry = Layer.effect(
-    ProviderAdapterRegistry.ProviderAdapterRegistryV2,
-    Effect.gen(function* () {
-      const base = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
-      const baseMetadata = base.getMetadata;
-      if (baseMetadata === undefined) return base;
-      return ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
-        ...base,
-        getMetadata: (instanceId) =>
-          baseMetadata(instanceId).pipe(
-            Effect.map((value) => {
-              const hasNativeThread = metadata[instanceId]?.hasNativeThread;
-              return hasNativeThread === undefined ? value : { ...value, hasNativeThread };
-            }),
-          ),
-      });
-    }),
-  ).pipe(Layer.provide(ProviderAdapterRegistry.layerFromAdapters(adapters, { continuationKeys })));
-  return ProviderSwitch.layer.pipe(Layer.provide(registry));
+  return ProviderSwitch.layer.pipe(
+    Layer.provide(ProviderAdapterRegistry.layerFromAdapters(adapters, { continuationKeys })),
+  );
 }
 
 it.effect("releases the newest live session, not the newest record overall", () =>
@@ -223,34 +198,4 @@ it.effect(
         ),
       ),
     ),
-);
-
-it.effect("resumes natively on another store only when that store holds the native thread", () =>
-  Effect.gen(function* () {
-    const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
-    const plan = (instanceId: string) =>
-      service.plan({
-        projection: deadNativeThreadProjection("stopped"),
-        targetModelSelection: {
-          instanceId: ProviderInstanceId.make(instanceId),
-          model: "gpt-5.1-codex",
-        },
-      });
-    assert.equal((yield* plan("codex_holding")).transition.type, "restart_and_resume");
-    assert.equal((yield* plan("codex_missing")).transition.type, "create_with_handoff");
-  }).pipe(
-    Effect.provide(
-      layerTest({
-        [currentInstanceId]: { continuationKey: "codex:account:primary" },
-        codex_holding: {
-          continuationKey: "codex:account:holding",
-          hasNativeThread: (nativeId) => Effect.succeed(nativeId === "native-thread:abc"),
-        },
-        codex_missing: {
-          continuationKey: "codex:account:missing",
-          hasNativeThread: () => Effect.succeed(false),
-        },
-      }),
-    ),
-  ),
 );

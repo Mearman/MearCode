@@ -230,7 +230,6 @@ function heldForLimitRecovery(
   const recovery = thread.limitRecovery;
   // A refused continuation's armed retry stands in for a missing or expired reset.
   const resetAt = usageLimitNoticeResetAt({
-    // oxlint-disable-next-line t3code/explicit-run-origin -- a transcript run presented after the limited run releases the hold, as limit recovery stands down
     runId: thread.latestRunId,
     resetAt: thread.usageLimitResetAt,
     stoppedAtMs,
@@ -240,7 +239,6 @@ function heldForLimitRecovery(
   });
   if (!resetAt) return false;
   const resetMs = Date.parse(resetAt);
-  // oxlint-disable-next-line t3code/explicit-run-origin -- a transcript run presented after the limited run releases the hold, as limit recovery stands down
   if (recovery?.runId === thread.latestRunId && recovery.resetAt === resetAt)
     // An auto-resume holds until its continuation replaces the failed run.
     return recovery.autoResume || (recovery.snooze === true && resetMs > now);

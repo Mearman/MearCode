@@ -20,7 +20,6 @@ import {
   delegatedDeliveryFailedBeforePrompt,
   delegatedDeliveryStartRetry,
   isRestartNoteContinuation,
-  latestStartedRun,
   pendingRestartCancelledBackgroundWork,
   pendingStoppedDelegatedTasks,
   pendingStoppedPullRequestWatches,
@@ -33,11 +32,6 @@ import {
 const claudeThread = ProviderThreadId.make("provider-thread:claude");
 const codexThread = ProviderThreadId.make("provider-thread:codex");
 const lost = [{ kind: "subagent" as const, label: "Background subagent test" }];
-const nativeOrigin = {
-  kind: "claude_transcript" as const,
-  nativeSessionId: "session-1",
-  promptUuid: "prompt-1",
-};
 
 function run(
   ordinal: number,
@@ -78,26 +72,6 @@ it("keeps the note for the provider thread that lost the work across a provider 
   assert.deepEqual(pending(backOnClaude, [root, onCodex, backOnClaude]), lost);
   const later = run(4, claudeThread);
   assert.deepEqual(pending(later, [root, onCodex, backOnClaude, later]), []);
-});
-
-it("still tells T3's next turn about lost work after the session went on outside T3", () => {
-  const root = run(1, claudeThread, { restartCancelledBackgroundWork: lost });
-  const transcriptTurn = run(2, claudeThread, { nativeOrigin });
-  const next = run(3, claudeThread);
-  const runs = [root, transcriptTurn, next];
-  assert.deepEqual(
-    pendingRestartCancelledBackgroundWork({
-      runs,
-      providerTurns: [root, transcriptTurn].map(turnFor),
-      compactionMessageIds: () => new Set(),
-      run: next,
-      attempts: [
-        { id: transcriptTurn.activeAttemptId!, runId: transcriptTurn.id },
-        { id: next.activeAttemptId!, runId: next.id },
-      ],
-    }),
-    lost,
-  );
 });
 
 it("lists each native child once across unfinished restarts, including pre-upgrade runs", () => {
@@ -252,9 +226,6 @@ it("tells the next completed turn about delegated tasks its Stop interrupted, on
   assert.deepEqual(pending([spawning, racing, run(3, claudeThread, { requestedAt: at(2) })]), []);
   // A fresh-context turn on another provider thread never carried the note.
   assert.deepEqual(pending([spawning, run(3, codexThread, { requestedAt: at(2) })]), [stopped]);
-  // Nor did a turn read back from the session's transcript, which T3 never sent.
-  const transcriptTurn = run(3, claudeThread, { requestedAt: at(2), nativeOrigin });
-  assert.deepEqual(pending([spawning, transcriptTurn]), [stopped]);
   // Rolling back the turn that delivered the note must not suppress re-delivery.
   assert.deepEqual(
     pending([spawning, run(3, claudeThread, { requestedAt: at(2), status: "rolled_back" })]),
@@ -533,17 +504,4 @@ it("computes per-task bounded backoff for delegated completion wakes that fail b
     }),
     { retryTaskIds: new Set([taskB, taskC]), delayMs: 30_000 },
   );
-});
-
-it("never carries lost background work into a transcript run", () => {
-  const root = run(1, claudeThread, {
-    startedAt: DateTime.makeUnsafe("2026-10-03T10:00:00.000Z"),
-    completedAt: DateTime.makeUnsafe("2026-10-03T10:00:30.000Z"),
-  });
-  const transcriptTurn = run(2, claudeThread, {
-    startedAt: DateTime.makeUnsafe("2026-10-03T10:01:00.000Z"),
-    completedAt: DateTime.makeUnsafe("2026-10-03T10:02:00.000Z"),
-    nativeOrigin,
-  });
-  assert.equal(latestStartedRun([root, transcriptTurn], claudeThread)?.id, root.id);
 });

@@ -111,6 +111,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { getProviderSummary } from "../settings/providerStatus";
 import { AddProviderInstanceDialog } from "../settings/AddProviderInstanceDialog";
 import { useDesktopCliCommand } from "../settings/CliCommandSettingsRow";
+import { useTelemetryLockedOffMessage } from "../settings/TelemetrySettings";
 import { TerminalViewport } from "../ThreadTerminalDrawer";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import {
@@ -131,21 +132,12 @@ import { toastManager } from "../ui/toast";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { cn } from "../../lib/utils";
 import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
-import type { MessageResolver } from "../../i18n/messages";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const AGENT_ONBOARDING_THREAD_ID = ThreadId.make("onboarding-agent-setup");
 const SCAN_LIMIT_MESSAGE = msg(
   "Scan limit reached. Some projects or conversations may be missing.",
 );
-const UNANSWERED_FOLDER_MESSAGE = msg(
-  "A folder did not answer, so some projects or conversations may be missing. If macOS is asking for access, answer the prompt and check again.",
-);
-
-// An unanswered folder is the one the user can fix, so its notice replaces the scan limit one.
-function scanNotice(result: { readonly unanswered?: boolean | undefined }, m: MessageResolver) {
-  return m(result.unanswered === true ? UNANSWERED_FOLDER_MESSAGE : SCAN_LIMIT_MESSAGE);
-}
 
 /**
  * First-run page for one computer: its agents, the projects found in agent history, and the
@@ -456,7 +448,9 @@ function WelcomeHeadline({
 
 function TelemetryNotice({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const messages = useMessages();
-  const telemetryOff = managedTelemetryOffMessage(useManagedPolicy(environmentId), messages);
+  const lockedOff = useTelemetryLockedOffMessage();
+  const telemetryOff =
+    managedTelemetryOffMessage(useManagedPolicy(environmentId), messages) ?? lockedOff;
   return (
     <p className="mt-auto pt-12 text-2xs leading-relaxed text-muted-foreground/70">
       {telemetryOff === undefined && !IS_PROVABLY_UPSTREAM_BUILD ? (
@@ -475,7 +469,8 @@ function TelemetryNotice({ environmentId }: { readonly environmentId: Environmen
         </T>
       ) : telemetryOff === undefined ? (
         <T>
-          T3 Code collects pseudonymous product usage data to improve the app. To opt out, see the{" "}
+          T3 Code collects pseudonymous product usage data to improve the app. To change the level
+          or turn it off, open Settings. For details, see the{" "}
           <a
             className="underline decoration-current/40 underline-offset-2 hover:text-muted-foreground"
             href={PRIVACY_POLICY_URL}
@@ -1123,10 +1118,10 @@ function ProjectsSection({
     );
   }
   if (candidates.length === 0) {
-    return scan.data?.truncated === true || scan.data?.unanswered === true ? (
+    return scan.data?.truncated ? (
       <WelcomeSection title={gt`Projects`}>
         <p className="text-xs leading-10 text-muted-foreground" role="status">
-          {scanNotice(scan.data, m)}
+          {m(SCAN_LIMIT_MESSAGE)}
         </p>
       </WelcomeSection>
     ) : null;
@@ -1238,9 +1233,9 @@ function ProjectsSection({
           </ScrollArea>
         </fieldset>
       ) : null}
-      {scan.data?.truncated === true || scan.data?.unanswered === true ? (
+      {scan.data?.truncated ? (
         <p className="pl-8 text-xs text-muted-foreground" role="status">
-          {scanNotice(scan.data, m)}
+          {m(SCAN_LIMIT_MESSAGE)}
         </p>
       ) : null}
       {scan.error !== null ? (
@@ -1812,7 +1807,6 @@ function useProjectImport({
         ? selection.filter((candidate) => importedProjects.has(candidate.key)).length
         : 0;
     let skippedThreadCount = 0;
-    let unansweredImports = 0;
     const refreshEnvironments = new Set<EnvironmentId>();
     // Resolves false when the run stopped early: a newer run, an unmount, or lost access.
     const importEach = async () => {
@@ -1872,17 +1866,13 @@ function useProjectImport({
             (importedThreads.get(candidate.key) ?? 0) + threadImportResult.value.importedCount,
           );
           skippedThreadCount += threadImportResult.value.skippedCount;
-          if (threadImportResult.value.unanswered === true) unansweredImports += 1;
           if (threadImportResult.value.importedCount > 0) {
             projectsWithImportedHistoryRef.current.set(
               candidate.key,
               scopeProjectRef(environmentId, projectId),
             );
           }
-          if (
-            threadImportResult.value.skippedCount === 0 &&
-            threadImportResult.value.unanswered !== true
-          ) {
+          if (threadImportResult.value.skippedCount === 0) {
             importedProjectsCount += 1;
             importedProjects.set(candidate.key, scopeProjectRef(environmentId, projectId));
           }
@@ -1936,9 +1926,6 @@ function useProjectImport({
         )}`;
       } else {
         importWarningRef.current = gt`Could not import thread history.`;
-      }
-      if (unansweredImports > 0) {
-        importWarningRef.current = `${importWarningRef.current} ${gt`A folder did not answer, so some threads may be missing. If macOS is asking for access, answer the prompt and import again.`}`;
       }
     }
     finishAfterImport();

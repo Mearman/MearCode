@@ -1,7 +1,6 @@
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { userEvent } from "vite-plus/test/browser";
 
 const persisted = vi.hoisted(() => ({ title: "" }));
 const openMenu = vi.hoisted(() => vi.fn());
@@ -22,37 +21,21 @@ vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
   useThreadActionMenu: () => ({ openMenu, closeMenu: () => {}, readMenu: () => null }),
 }));
 
-import "../../index.css";
 import { render } from "../../../test/render";
 import { ChatHeader } from "./ChatHeader";
 
-const project: EnvironmentProject = {
-  environmentId: EnvironmentId.make("environment"),
-  id: ProjectId.make("project"),
-  title: "Claude sessions",
-  workspaceRoot: "/work/claude-sessions",
-  defaultModelSelection: null,
-  scripts: [],
-  createdAt: "2026-11-26T10:00:00.000Z",
-  updatedAt: "2026-11-26T10:00:00.000Z",
-};
-
-function header(
-  title: string,
-  fromTerminal = false,
-  activeProject: EnvironmentProject | null = null,
-) {
+function header(title: string) {
   return (
     <>
       <ChatHeader
         activeThreadEnvironmentId={EnvironmentId.make("environment")}
         activeThreadId={ThreadId.make("thread")}
         activeThreadTitle={title}
-        activeThreadFromTerminal={fromTerminal}
         isServerThread
-        activeProject={activeProject}
-        parentThreadLink={null}
-        onOpenThread={() => {}}
+        activeProject={null}
+        originTitle={null}
+        originDescription={null}
+        onOpenOrigin={() => {}}
         rightPanelOpen={false}
         onNewThreadInProject={() => {}}
       />
@@ -103,73 +86,3 @@ it.each(["blur", "Enter"] as const)(
     expect(persisted.title).toBe("My edited title");
   },
 );
-
-it("marks a thread whose latest run came from a terminal, and no other", async () => {
-  await using screen = await render(header("Synced session", true));
-  await expect.element(screen.getByText("Terminal", { exact: true })).toBeInTheDocument();
-  await screen.rerender(header("Synced session", false));
-  await expect.element(screen.getByText("Terminal", { exact: true })).not.toBeInTheDocument();
-});
-
-function terminalBadge(screen: Awaited<ReturnType<typeof render>>) {
-  const label = screen.getByText("Terminal", { exact: true }).element();
-  const badge = label.parentElement;
-  if (!(badge instanceof HTMLElement)) throw new Error("The terminal label has no badge.");
-  return { label, badge, icon: badge.querySelector("svg") };
-}
-
-it("keeps space around the terminal badge on both sides when the title fills the row", async () => {
-  const longTitle = "Refactor the config parser to return a result instead of throwing ".repeat(8);
-  await using screen = await render(header(longTitle, true));
-  const title = screen.getByRole("button", { name: `Thread actions for ${longTitle}` }).element();
-  const { badge } = terminalBadge(screen);
-  const item = badge.parentElement;
-  expect(badge.getBoundingClientRect().left - title.getBoundingClientRect().right).toBeGreaterThan(
-    0,
-  );
-  expect(
-    (item?.getBoundingClientRect().right ?? 0) - badge.getBoundingClientRect().right,
-  ).toBeGreaterThan(0);
-});
-
-it("shows the terminal badge as an icon on a narrow screen, with its label for screen readers", async () => {
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await page.viewport(390, 800);
-  await using _viewport = {
-    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
-  };
-  await using screen = await render(header("Refactor the config parser", true));
-  const { label, icon } = terminalBadge(screen);
-  expect(icon).not.toBeNull();
-  expect(icon?.getBoundingClientRect().width).toBeGreaterThan(0);
-  // Visually hidden, yet still the badge's accessible text.
-  expect(label.getBoundingClientRect().width).toBeLessThanOrEqual(1);
-  expect(label.textContent).toBe("Terminal");
-});
-
-it("shows the terminal badge as its label on a wide screen", async () => {
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await page.viewport(1280, 800);
-  await using _viewport = {
-    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
-  };
-  await using screen = await render(header("Refactor the config parser", true));
-  const { label, icon } = terminalBadge(screen);
-  expect(label.getBoundingClientRect().width).toBeGreaterThan(1);
-  expect(icon === null || icon.getBoundingClientRect().width === 0).toBe(true);
-});
-
-it("leaves the title more room than the project crumb on a narrow screen", async () => {
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await page.viewport(390, 800);
-  await using _viewport = {
-    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
-  };
-  const title = "Refactor the config parser to return a result instead of throwing";
-  await using screen = await render(header(title, true, project));
-  const crumb = screen.getByRole("button", { name: "New thread in Claude sessions" }).element();
-  const heading = screen.getByRole("button", { name: `Thread actions for ${title}` }).element();
-  expect(heading.getBoundingClientRect().width).toBeGreaterThan(
-    crumb.getBoundingClientRect().width,
-  );
-});

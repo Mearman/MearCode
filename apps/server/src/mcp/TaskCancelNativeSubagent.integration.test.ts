@@ -3,13 +3,11 @@ import { assert, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
-  EventId,
   MessageId,
   NodeId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  RunId,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
@@ -71,13 +69,7 @@ const cancelBackgroundOnlyTask = (
     remote = false,
   }: {
     readonly remote?: boolean;
-    readonly cancelAt?:
-      | "settled"
-      | "checkpoint"
-      | "recorded"
-      | "delegate"
-      | "delegate-after-transcript"
-      | "delegate-under-limit";
+    readonly cancelAt?: "settled" | "checkpoint" | "recorded" | "delegate";
   } = {},
 ) =>
   Effect.scoped(
@@ -373,142 +365,14 @@ const cancelBackgroundOnlyTask = (
           capabilities: new Set(["orchestration"]),
           issuedAt: 1,
         };
-        if (
-          cancelAt === "delegate" ||
-          cancelAt === "delegate-after-transcript" ||
-          cancelAt === "delegate-under-limit"
-        ) {
+        if (cancelAt === "delegate") {
           // The child's run settled while its native subagent still runs, and that subagent delegates.
           const childScope: McpInvocationScope = {
             ...scope,
             thread: { ...scope.thread!, threadId: task.childThreadId! },
           };
-          const t3Run = (yield* orchestrator.getThreadProjection(task.childThreadId!)).runs.find(
-            (run) => run.id === child.turn.runId,
-          )!;
-          if (cancelAt === "delegate-after-transcript") {
-            // The session went on in a terminal; the sync read that turn back as a later run.
-            const transcriptRun = {
-              ...t3Run,
-              id: RunId.make("run:child-transcript-turn"),
-              ordinal: t3Run.ordinal + 1,
-              userMessageId: MessageId.make("message:child-transcript-turn"),
-              activeAttemptId: null,
-              status: "completed" as const,
-              nativeOrigin: {
-                kind: "claude_transcript" as const,
-                nativeSessionId: "session-1",
-                promptUuid: "prompt-1",
-              },
-            };
-            const at = yield* DateTime.now;
-            // A held follow-up never ran, so it is not the run the subagent belongs to either.
-            const heldFollowUp = {
-              ...t3Run,
-              id: RunId.make("run:child-held-follow-up"),
-              ordinal: t3Run.ordinal + 2,
-              userMessageId: MessageId.make("message:child-held-follow-up"),
-              activeAttemptId: null,
-              status: "queued" as const,
-              queueHeld: true,
-              startedAt: null,
-              completedAt: null,
-            };
-            yield* eventSink.write({
-              events: [
-                {
-                  id: EventId.make("event:child-transcript-turn"),
-                  type: "run.created",
-                  threadId: task.childThreadId!,
-                  runId: transcriptRun.id,
-                  occurredAt: at,
-                  payload: { ...transcriptRun, requestedAt: at, startedAt: at, completedAt: at },
-                },
-                {
-                  id: EventId.make("event:child-held-follow-up"),
-                  type: "run.created",
-                  threadId: task.childThreadId!,
-                  runId: heldFollowUp.id,
-                  occurredAt: at,
-                  payload: { ...heldFollowUp, requestedAt: at },
-                },
-              ],
-            });
-          }
-          if (cancelAt === "delegate-under-limit") {
-            // T3's run hit a usage limit with a follow-up queued behind it. The limit leaves the
-            // follow-up queued and unheld, and the thread presents the limited run.
-            const at = yield* DateTime.now;
-            const followUp = {
-              ...t3Run,
-              id: RunId.make("run:child-queued-after-limit"),
-              ordinal: t3Run.ordinal + 1,
-              userMessageId: MessageId.make("message:child-queued-after-limit"),
-              activeAttemptId: null,
-              status: "queued" as const,
-              requestedAt: at,
-              startedAt: null,
-              completedAt: null,
-            };
-            yield* eventSink.write({
-              events: [
-                {
-                  id: EventId.make("event:child-queued-after-limit"),
-                  type: "run.created",
-                  threadId: task.childThreadId!,
-                  runId: followUp.id,
-                  occurredAt: at,
-                  payload: followUp,
-                },
-                {
-                  id: EventId.make("event:child-usage-limit"),
-                  type: "turn-item.updated",
-                  threadId: task.childThreadId!,
-                  runId: t3Run.id,
-                  occurredAt: at,
-                  payload: {
-                    id: TurnItemId.make("item:child-usage-limit"),
-                    threadId: task.childThreadId!,
-                    runId: t3Run.id,
-                    nodeId: t3Run.rootNodeId,
-                    providerThreadId: null,
-                    providerTurnId: null,
-                    nativeItemRef: null,
-                    parentItemId: null,
-                    ordinal: 99,
-                    status: "failed",
-                    title: "Usage limit reached",
-                    startedAt: at,
-                    completedAt: at,
-                    updatedAt: at,
-                    type: "error",
-                    failure: {
-                      class: "usage_limit",
-                      message: "Plan limit reached.",
-                      resetAt: "2099-01-01T00:00:00.000Z",
-                      code: "usageLimitExceeded",
-                      retryable: null,
-                    },
-                  },
-                },
-                {
-                  id: EventId.make("event:child-run-limited"),
-                  type: "run.updated",
-                  threadId: task.childThreadId!,
-                  runId: t3Run.id,
-                  occurredAt: at,
-                  payload: { ...t3Run, status: "failed" },
-                },
-              ],
-            });
-          }
           const delegated = yield* service.delegateTask(childScope, { task: "Reply OK." });
           assert.equal(delegated.status, "starting");
-          // The delegation joins T3's run, whose completion cohort wakes the thread.
-          const childTask = (yield* orchestrator.getThreadProjection(
-            task.childThreadId!,
-          )).subagents.find((entry) => entry.origin === "app_owned");
-          assert.equal(childTask?.runId, t3Run.id);
           return undefined;
         }
         const before = yield* service.taskStatus(scope, task.id);
@@ -660,12 +524,4 @@ it.effect("task_cancel stops a remote descendant without reacquiring its parent 
 
 it.effect("a native background subagent delegates after its parent's run completes", () =>
   cancelBackgroundOnlyTask("subagent", { cancelAt: "delegate" }),
-);
-
-it.effect("a native background subagent delegates into T3's run, not a later transcript turn", () =>
-  cancelBackgroundOnlyTask("subagent", { cancelAt: "delegate-after-transcript" }),
-);
-
-it.effect("a native background subagent delegates into its usage-limited run, not the queue", () =>
-  cancelBackgroundOnlyTask("subagent", { cancelAt: "delegate-under-limit" }),
 );

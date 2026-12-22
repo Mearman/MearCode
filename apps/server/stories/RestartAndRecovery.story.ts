@@ -1,9 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { OrchestrationV2PendingBackgroundTask, RunId } from "@t3tools/contracts";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
-
-import { Provider, Story, type StoryProviderConfig, Thread } from "../testkit/story/Story.ts";
-import { transcriptRun } from "../testkit/story/TranscriptRuns.ts";
+import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Server Restart Continuation & Recovery", () => {
   const autoContinueStory = Story.make({
@@ -29,6 +25,31 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
         Story.emit(Provider.turnCompleted(t1)),
 
         Story.runs(t1, ["cancelled", "completed"]),
+      );
+    },
+  );
+
+  // regression: #63041 the scheduled retry was refused because the dropped turn had ended
+  it.effect(
+    "starts a continuation again after its provider turn failed with a dropped prompt",
+    () => {
+      const t1 = Thread.ref("restart-dropped-prompt");
+      return autoContinueStory(
+        Story.runningTurn(t1, "refactor parser"),
+        Story.reconcile("startup"),
+        Story.turnStarts(t1),
+        Story.emit(
+          Provider.turnFailed(t1, {
+            message: "The provider timed out.",
+            class: "transport_error",
+            promptDropped: true,
+          }),
+        ),
+        Story.runs(t1, ["cancelled", "failed"]),
+
+        Story.advance("61 seconds"),
+        Story.turnStarts(t1),
+        Story.runs(t1, ["cancelled", "failed", "running"]),
       );
     },
   );
@@ -368,87 +389,4 @@ describe("Regressions: Restart Continuation", () => {
       );
     },
   );
-});
-
-describe("Spec: Restart continuation past turns that ran outside T3", () => {
-  // Claude sessions record turns someone ran in a terminal, which the session sync reads back.
-  const claudeStory = (name: string, config: StoryProviderConfig = {}) =>
-    Story.make({
-      name,
-      continueThreadsAfterServerUpdate: true,
-      providers: { claude: { driver: "claudeAgent", ...config } },
-    });
-  const watch: OrchestrationV2PendingBackgroundTask = {
-    taskId: "watch-ci",
-    kind: "monitor",
-    description: "Watch CI run 42",
-    awaited: true,
-  };
-
-  it.effect("continues T3's settled run, not a transcript turn read back after it", () => {
-    const t1 = Thread.ref("restart-past-transcript-turn");
-    let t3RunId: RunId | undefined;
-    return claudeStory("restart-past-transcript-turn")(
-      Story.runningTurn(t1, "Watch the CI run and report back"),
-      Story.emit(Provider.backgroundTasks(t1, [watch])),
-      Story.emit(Provider.turnCompleted(t1)),
-      Story.projection(t1, ({ runs }) => {
-        t3RunId = runs[0]?.id;
-      }),
-
-      // The session went on in a terminal after T3's run settled; the sync reads that turn back.
-      Story.advance("1 minute"),
-      transcriptRun(t1, { turnId: "terminal-turn", prompt: "check the logs" }),
-      Story.projection(t1, ({ runs }) => {
-        assert.deepEqual(
-          runs.map((run) => run.nativeOrigin?.kind ?? "t3"),
-          ["t3", "claude_transcript"],
-        );
-      }),
-
-      Story.reconcile("startup"),
-      ...Story.turnStarts(t1, /Watch CI run 42/),
-      Story.projection(t1, ({ messages, runs }) => {
-        const continuation = runsByOrigin(runs, "t3").at(-1);
-        assert.isDefined(t3RunId);
-        assert.equal(continuation?.restartContinuationOfRunId, t3RunId);
-        assert.isTrue(
-          messages.some((message) => message.id === `message:restart-continuation:${t3RunId}`),
-        );
-      }),
-    );
-  });
-
-  it.effect("still continues a run whose session went on outside T3 after it", () => {
-    const t1 = Thread.ref("exit-past-transcript-turn");
-    let t3RunId: RunId | undefined;
-    return claudeStory("exit-past-transcript-turn", { backgroundTasksEndWithProcess: true })(
-      Story.runningTurn(t1, "Watch the CI run and report back"),
-      Story.emit(Provider.backgroundTasks(t1, [watch])),
-      Story.emit(Provider.turnCompleted(t1)),
-      Story.projection(t1, ({ runs }) => {
-        t3RunId = runs[0]?.id;
-      }),
-
-      Story.advance("1 minute"),
-      transcriptRun(t1, { turnId: "terminal-turn", prompt: "check the logs" }),
-
-      // The process exits and takes the monitor with it; T3's run, not the transcript turn after
-      // it, is continued with the work it lost.
-      Story.emit(Provider.streamEnded(t1)),
-      ...Story.turnStarts(t1, /Watch CI run 42/),
-      Story.emit(Provider.turnCompleted(t1)),
-      Story.projection(t1, ({ runs }) => {
-        const [t3Run, transcript, continuation] = runs;
-        assert.equal(t3Run?.id, t3RunId);
-        assert.deepEqual(
-          t3Run?.restartCancelledBackgroundWork?.map((work) => work.id),
-          [watch.taskId],
-        );
-        assert.equal(transcript?.nativeOrigin?.kind, "claude_transcript");
-        assert.equal(continuation?.restartContinuationOfRunId, t3RunId);
-        assert.equal(continuation?.status, "completed");
-      }),
-    );
-  });
 });

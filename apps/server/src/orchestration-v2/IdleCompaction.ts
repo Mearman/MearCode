@@ -1,9 +1,4 @@
-import {
-  isListedThreadLineage,
-  isNativeOriginRun,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
+import { isListedThreadLineage, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import { COMPACTION_SUGGESTION_MIN_TOKENS } from "@t3tools/shared/claudeCompaction";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
@@ -57,16 +52,13 @@ export function idleCompactionWindow(
     return null;
   if (!isListedThreadLineage(thread.lineage)) return null;
   // A removed or steered queued message leaves a cancelled run that never started.
-  // Every run: a transcript run as the latest is what stops the compaction below.
-  const latestRun = runsByOrigin(runs, "any")
+  const latestRun = runs
     .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
     .reduce<(typeof runs)[number] | null>(
       (latest, run) => (latest === null || run.ordinal > latest.ordinal ? run : latest),
       null,
     );
   if (latestRun?.status !== "completed" || latestRun.completedAt === null) return null;
-  // A transcript-read run means the session is driven outside T3; a /compact would land in it.
-  if (isNativeOriginRun(latestRun)) return null;
   const message = messages.find((candidate) => candidate.id === latestRun.userMessageId);
   // Never compact a compaction, so one idle spell compacts at most once.
   if (message === undefined || message.text.trim().toLowerCase() === "/compact") return null;

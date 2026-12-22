@@ -31,11 +31,6 @@ import {
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivity";
 import { toolOutputIndicatesFailure } from "@t3tools/shared/toolOutput";
-import {
-  isClaudeBridgeFailureNoticeId,
-  isClaudeHistoryNoticeId,
-  isClaudeSecondWriterNoticeId,
-} from "@t3tools/shared/claudeSyncNotice";
 
 import {
   summarizeT3ToolCalls,
@@ -105,63 +100,6 @@ export function contextCompactionLabel(
         msg`Context compacted ${{ before: tokens.before }} → ${{ after: tokens.after }} tokens`,
       )
     : resolve(msg("Context compacted"));
-}
-
-type SystemNoticeItem = Extract<OrchestrationV2TurnItem, { type: "system_notice" }>;
-type SystemNoticeLabelItem = Pick<SystemNoticeItem, "id" | "status" | "message"> &
-  Partial<Pick<SystemNoticeItem, "title">>;
-
-// The title is the reason's code (`ClaudeBridgeFailureReason`); one this build does not know
-// keeps the server's English text.
-function bridgeFailureLabel(item: SystemNoticeLabelItem, resolve: M): string {
-  switch (item.title) {
-    case "expired":
-      return resolve(
-        msg(
-          "The message handed to the terminal's claude did not reach it: the terminal's claude did not take it in time. Send it again, or fork.",
-        ),
-      );
-    case "released":
-      return resolve(
-        msg(
-          "The message handed to the terminal's claude did not reach it: the terminal released the session. Send it again, or fork.",
-        ),
-      );
-    case "anotherConversation":
-      return resolve(
-        msg(
-          "The message handed to the terminal's claude did not reach it: the terminal started another conversation. Send it again, or fork.",
-        ),
-      );
-    case "refused":
-      return resolve(
-        msg(
-          "The message handed to the terminal's claude did not reach it: the terminal's claude refused it. Send it again, or fork.",
-        ),
-      );
-    default:
-      return item.message;
-  }
-}
-
-/**
- * The text a system notice shows. The Claude session sync words its history notice in English
- * on the server, so clients show their own wording for the two states it reports; a failed load
- * keeps the server's reason, which names the disk floor.
- */
-export function systemNoticeLabel(item: SystemNoticeLabelItem, resolve: M = mSource): string {
-  if (isClaudeBridgeFailureNoticeId(item.id)) return bridgeFailureLabel(item, resolve);
-  if (isClaudeSecondWriterNoticeId(item.id)) {
-    return resolve(
-      msg(
-        "Sent beside another Claude Code process that has this session open. Its next prompt continues from before this reply, so `claude --resume` follows one side of the branch; fork or take over to keep one line.",
-      ),
-    );
-  }
-  if (!isClaudeHistoryNoticeId(item.id)) return item.message;
-  if (item.status === "running") return resolve(msg("Loading this session's history"));
-  if (item.status === "completed") return resolve(msg("History loaded"));
-  return item.message;
 }
 
 export function providerErrorPresentation(

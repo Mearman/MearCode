@@ -1,4 +1,4 @@
-import { runRanAfter, runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
+import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -140,8 +140,7 @@ export function restartContinuationRun(
   >,
   now: DateTime.Utc,
 ): OrchestrationV2Run | undefined {
-  // A transcript turn carries no lost work; T3 continues its own run.
-  const run = runsByOrigin(projection.runs, "t3").reduce<OrchestrationV2Run | undefined>(
+  const run = projection.runs.reduce<OrchestrationV2Run | undefined>(
     (latest, candidate) =>
       candidate.status !== "queued" &&
       !neverStarted(candidate) &&
@@ -240,9 +239,8 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       isRestartNoteSource(source, projection.providerTurns),
     );
     if (reason) return yield* skip(reason);
-    // Only T3's own later work supersedes the continuation; a transcript turn does not.
     if (
-      runsByOrigin(projection.runs, "t3").some(
+      projection.runs.some(
         (run) =>
           run.id !== source.id &&
           run.status !== "queued" &&
@@ -342,9 +340,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         // Disabled instances, and threads above a policy ceiling, cannot resume; still run success
         // cleanup so delegated children recover without futile retries.
         Effect.catchTags({
-          // An unconfigured instance and a disabled one need different fixes, so the reason says which.
-          ThreadManagementProviderInstanceDisabledError: (error) =>
-            skip(error.reason === "unconfigured" ? "instance-unconfigured" : "instance-disabled"),
+          ThreadManagementProviderInstanceDisabledError: () => skip("instance-disabled"),
           OrchestratorRuntimeModeAboveCeilingError: () => skip("above-ceiling"),
         }),
       );

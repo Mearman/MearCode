@@ -265,7 +265,7 @@ describe("threadRepositorySections", () => {
 });
 
 describe("rewindFileRestore", () => {
-  const projection = { checkpointScopes: scopes, checkpoints, runs: [] };
+  const projection = { checkpointScopes: scopes, checkpoints };
   const missingRoot = (appRunOrdinal: number | null) =>
     ({ status: "missing", appRunOrdinal }) as const;
   const linkedProjectFolder = { projectIsWorktree: false };
@@ -303,27 +303,6 @@ describe("rewindFileRestore", () => {
     },
   ])("$why", ({ checkpoint: target, taskFolder, restores }) => {
     expect(rewindFileRestore({ projection, checkpoint: target, taskFolder })).toBe(restores);
-  });
-
-  it("offers no file restore over a turn that ran outside T3", () => {
-    const transcriptRun = (ordinal: number, status: "completed" | "rolled_back") => ({
-      ordinal,
-      status,
-      nativeOrigin: { kind: "claude_transcript" as const, nativeSessionId: "s", promptUuid: "p" },
-    });
-    const ready = { status: "ready", appRunOrdinal: 1 } as const;
-    const withRuns = (runs: ReadonlyArray<ReturnType<typeof transcriptRun>>) =>
-      rewindFileRestore({
-        projection: { ...projection, runs },
-        checkpoint: ready,
-        taskFolder: null,
-      });
-    expect(withRuns([])).toBe("files");
-    expect(withRuns([transcriptRun(2, "completed")])).toBeNull();
-    // One already rewound away no longer stands after the target, nor does one before it.
-    expect(withRuns([transcriptRun(2, "rolled_back"), transcriptRun(1, "completed")])).toBe(
-      "files",
-    );
   });
 });
 

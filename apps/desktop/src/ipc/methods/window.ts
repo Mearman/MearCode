@@ -26,9 +26,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Ref from "effect/Ref";
-import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as DesktopState from "../../app/DesktopState.ts";
-import * as DesktopWindow from "../../window/DesktopWindow.ts";
 
 import * as DesktopBackendConfiguration from "../../backend/DesktopBackendConfiguration.ts";
 import * as DesktopBackendManager from "../../backend/DesktopBackendManager.ts";
@@ -51,6 +49,7 @@ import * as ElectronShell from "../../electron/ElectronShell.ts";
 import * as ElectronTheme from "../../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as WslImagePaste from "../../window/WslImagePaste.ts";
+import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 import * as MacPermissions from "../../permissions/MacPermissions.ts";
@@ -202,59 +201,6 @@ export const getWindowFullscreenState = DesktopIpc.makeSyncIpcMethod({
   }),
 });
 
-export const getPrimaryStartupFailing = DesktopIpc.makeSyncIpcMethod({
-  channel: IpcChannels.GET_PRIMARY_STARTUP_FAILING_CHANNEL,
-  result: Schema.Boolean,
-  handler: Effect.fn("desktop.ipc.window.getPrimaryStartupFailing")(function* () {
-    const { primaryBackendStartup } = yield* DesktopState.DesktopState;
-    return (yield* SubscriptionRef.get(primaryBackendStartup))._tag === "Failing";
-  }),
-});
-
-// The main window's preload calls this once per document, so the page changes only when a
-// document actually loads, never for a navigation that is cancelled or does not commit.
-export const startMainPage = DesktopIpc.makeSyncIpcMethod({
-  channel: IpcChannels.START_MAIN_PAGE_CHANNEL,
-  result: Schema.Number,
-  handler: Effect.fn("desktop.ipc.window.startMainPage")(function* () {
-    const { mainPage } = yield* DesktopState.DesktopState;
-    return (yield* Ref.updateAndGet(mainPage, DesktopState.nextMainPage)).load;
-  }),
-});
-
-// Only the main window's main frame may call this, so the report always describes the main window.
-export const setPrimaryUnavailableShown = DesktopIpc.makeIpcMethod({
-  channel: IpcChannels.SET_PRIMARY_UNAVAILABLE_SHOWN_CHANNEL,
-  payload: Schema.Struct({ load: Schema.Number, shown: Schema.Boolean }),
-  result: Schema.Void,
-  handler: Effect.fn("desktop.ipc.window.setPrimaryUnavailableShown")(function* ({ load, shown }) {
-    const { mainPage, primaryUnavailableReloadAvailable } = yield* DesktopState.DesktopState;
-    const current = yield* Ref.updateAndGet(mainPage, (page) =>
-      page.load === load ? { ...page, showsPrimaryUnavailable: shown } : page,
-    );
-    if (current.load !== load || !shown) return;
-    // A primary that became ready before this report arrived already passed its reload check.
-    const primary = yield* (yield* DesktopBackendPool.DesktopBackendPool).primary;
-    if (!(yield* primary.snapshot).ready) return;
-    // One reload per readiness: a page that fails again while the primary stays ready keeps it.
-    if (!(yield* Ref.getAndSet(primaryUnavailableReloadAvailable, false))) return;
-    yield* DesktopBackendPool.reloadMainOncePerPageLoad(
-      mainPage,
-      yield* DesktopWindow.DesktopWindow,
-    );
-  }),
-});
-
-/** Registers the IPC the main window's renderer uses to report its view of the primary. */
-export const installPrimaryStartupIpc = Effect.fn("desktop.ipc.window.installPrimaryStartup")(
-  function* () {
-    const ipc = yield* DesktopIpc.DesktopIpc;
-    yield* ipc.handleSync(getPrimaryStartupFailing);
-    yield* ipc.handleSync(startMainPage);
-    yield* ipc.handle(setPrimaryUnavailableShown);
-  },
-);
-
 export const getLocalEnvironmentBootstraps = DesktopIpc.makeSyncIpcMethod({
   channel: IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_CHANNEL,
   result: Schema.Array(DesktopEnvironmentBootstrapSchema),
@@ -267,27 +213,8 @@ export const getLocalEnvironmentBootstraps = DesktopIpc.makeSyncIpcMethod({
     const bootstraps: DesktopEnvironmentBootstrap[] = [];
     for (const instance of instances) {
       const isPrimary = instance.id === PRIMARY_LOCAL_ENVIRONMENT_ID;
-      const runConfig = yield* instance.currentConfig;
+      const config = yield* instance.currentConfig;
       const snapshot = yield* instance.snapshot;
-      if (Option.isSome(runConfig) && runConfig.value._tag === "Attach") {
-        // The renderer authenticates with the attached server's bearer session, never a launch token.
-        const httpBaseUrl = Option.getOrNull(
-          Option.map(runConfig.value.server, (server) => server.httpBaseUrl),
-        );
-        bootstraps.push({
-          id: instance.id,
-          label: yield* instance.label,
-          runningDistro: null,
-          httpBaseUrl: httpBaseUrl?.href ?? null,
-          wsBaseUrl: httpBaseUrl === null ? null : toWebSocketBaseUrl(httpBaseUrl),
-          attached: true,
-        });
-        continue;
-      }
-      const config = Option.filter(
-        runConfig,
-        (value): value is DesktopBackendManager.DesktopBackendStartConfig => value._tag === "Spawn",
-      );
       if (Option.isNone(config) || Option.isSome(config.value.preflightFailure)) {
         const fatalPreflight =
           Option.isSome(config) &&
@@ -376,9 +303,7 @@ const targetRunningDistro = Effect.fn("desktop.ipc.window.targetRunningDistro")(
       : Option.none();
   if (Option.isNone(instance)) return undefined;
   const config = yield* instance.value.currentConfig;
-  // An attached server runs on this machine, never inside a WSL distro.
-  if (Option.isNone(config) || config.value._tag === "Attach") return undefined;
-  if (Option.isSome(config.value.preflightFailure)) return undefined;
+  if (Option.isNone(config) || Option.isSome(config.value.preflightFailure)) return undefined;
   return config.value.runningDistro;
 });
 
@@ -453,10 +378,7 @@ export const toLocalBackendPath = DesktopIpc.makeIpcMethod({
     const instance = yield* pool.get(DesktopBackendManager.BackendInstanceId(backendId));
     if (Option.isNone(instance)) return null;
     const config = yield* instance.value.currentConfig;
-    if (Option.isNone(config)) return null;
-    // An attached server runs on this machine, where paths need no translation.
-    if (config.value._tag === "Attach") return path;
-    if (Option.isSome(config.value.preflightFailure)) return null;
+    if (Option.isNone(config) || Option.isSome(config.value.preflightFailure)) return null;
     const { runningDistro } = config.value;
     if (runningDistro === undefined) return path;
     const uncDistro = extractDistroFromUncPath(path);

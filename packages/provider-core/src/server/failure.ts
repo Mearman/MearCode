@@ -1,7 +1,6 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import {
-  ClaudeAccountChange,
   GoogleAccountVerificationUrl,
   type NodeId,
   type OrchestrationV2ProviderFailure,
@@ -18,15 +17,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
 
-import {
-  PROVIDER_THREAD_IN_USE_ADOPTED_FAILURE_CODE,
-  PROVIDER_THREAD_IN_USE_FAILURE_CODE,
-  PROVIDER_THREAD_IN_USE_FORK_FAILURE_CODE,
-  PROVIDER_THREAD_IN_USE_SEND_FAILURE_CODE,
-  CLAUDE_THREAD_ACCOUNT_CHANGED_FAILURE_CODE,
-} from "../client.ts";
 import * as IdAllocator from "./IdAllocator.ts";
 import type { ProviderAdapterFailureReason } from "./ProviderAdapter.ts";
 import * as Schema from "effect/Schema";
@@ -115,7 +106,15 @@ const PROVIDER_FAILURE_REASONS: Record<ProviderAdapterFailureReason, string> = {
   attachment_unreadable: "an attachment could not be read",
 };
 
-const decodeAccountChange = Schema.decodeUnknownOption(ClaudeAccountChange);
+/**
+ * Failure codes of a provider process that ended by itself. The Claude SDK names the first two;
+ * `makeProviderFailure` gives the last to an ACP or Codex process exit that has no code.
+ */
+export const PROVIDER_PROCESS_EXIT_CODES: ReadonlySet<string> = new Set([
+  "process_killed_by_signal",
+  "process_exited_nonzero",
+  "process_exited",
+]);
 
 /**
  * Walks a cause chain for curated text without reading arbitrary provider
@@ -125,8 +124,7 @@ const decodeAccountChange = Schema.decodeUnknownOption(ClaudeAccountChange);
 function curatedCauseMessages(cause: unknown): {
   readonly known: string | undefined;
   readonly category: string | undefined;
-  readonly code?: string;
-  readonly accountChange?: ClaudeAccountChange;
+  readonly processExited?: true;
 } {
   const seen = new Set<unknown>();
   let category: (typeof PROVIDER_FAILURE_CATEGORIES)[string];
@@ -168,41 +166,9 @@ function curatedCauseMessages(cause: unknown): {
         case "CodexAppServerUnresponsiveError":
         case "CodexAppServerRetiredError":
         case "ProviderSetupError":
+        case "ProviderAdapterThreadInUseError":
         case "ProviderCompactionUnsupportedError":
           return { known: stringField(cause, "message"), category: categoryMessage() };
-        case "ClaudeThreadAccountChangedError": {
-          const change = decodeAccountChange(cause);
-          return {
-            known: stringField(cause, "message"),
-            category: categoryMessage(),
-            code: CLAUDE_THREAD_ACCOUNT_CHANGED_FAILURE_CODE,
-            ...(Option.isSome(change) ? { accountChange: change.value } : {}),
-          };
-        }
-        case "ProviderAdapterThreadInUseError": {
-          const known = stringField(cause, "message");
-          // Clients offer a fork only where a holder was seen, not where one is only possible.
-          if (!Predicate.hasProperty(cause, "holderObserved") || cause.holderObserved !== true) {
-            return { known, category: categoryMessage() };
-          }
-          if (Predicate.hasProperty(cause, "adopted") && cause.adopted === true) {
-            return {
-              known,
-              category: categoryMessage(),
-              code: PROVIDER_THREAD_IN_USE_ADOPTED_FAILURE_CODE,
-            };
-          }
-          const continueAs = Predicate.hasProperty(cause, "continueAs")
-            ? cause.continueAs
-            : undefined;
-          const code =
-            continueAs === "fork"
-              ? PROVIDER_THREAD_IN_USE_FORK_FAILURE_CODE
-              : continueAs === "send"
-                ? PROVIDER_THREAD_IN_USE_SEND_FAILURE_CODE
-                : PROVIDER_THREAD_IN_USE_FAILURE_CODE;
-          return { known, category: categoryMessage(), code };
-        }
         case "CodexAppServerRequestError": {
           // Only Codex's fixed-shape goal validation and managed-requirements
           // text is actionable and safe to show; other request error text stays hidden.
@@ -257,6 +223,7 @@ function curatedCauseMessages(cause: unknown): {
           return {
             known: `${stage}. ${guidance}`,
             category: categoryMessage(),
+            processExited: true,
           };
         }
         // ACP reserves -32000 for auth_required; the agent's own text is not shown.
@@ -397,7 +364,10 @@ export function makeProviderFailure(input: {
     ? REQUEST_TOO_LARGE_MESSAGE
     : (input.message ?? curated.known ?? curated.category ?? DEFAULT_PROVIDER_FAILURE_MESSAGE);
   const message = boundedText(rawMessage, MAX_PROVIDER_FAILURE_MESSAGE_LENGTH);
-  const rawCode = input.code ?? stringField(input.cause, "code") ?? curated.code ?? null;
+  const rawCode =
+    input.code ??
+    stringField(input.cause, "code") ??
+    (curated.processExited ? "process_exited" : null);
   const code =
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
   const verificationUrl = Option.getOrUndefined(decodeVerificationUrl(input.verificationUrl));
@@ -413,7 +383,6 @@ export function makeProviderFailure(input: {
       ? { resetAt: DateTime.formatIso(DateTime.makeUnsafe(input.resetAt)) }
       : {}),
     ...(verificationUrl === undefined ? {} : { verificationUrl }),
-    ...(curated.accountChange === undefined ? {} : { accountChange: curated.accountChange }),
   };
 }
 

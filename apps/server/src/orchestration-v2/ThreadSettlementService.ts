@@ -411,9 +411,7 @@ export const make = Effect.gen(function* () {
     if (threadId !== undefined) completedRunIds.delete(threadId);
     const settlesWithoutTimer = (thread: ProjectionStore.ProjectionSettlementCandidate) =>
       isDelegatedAppThread(thread) ||
-      (thread.latestRunQuiet === true &&
-        // oxlint-disable-next-line t3code/explicit-run-origin -- latestRunQuiet describes the presented run, so this must be the same run; only a scheduled T3 run can be quiet, so a transcript run never settles here
-        thread.latestRunId === completedRunId);
+      (thread.latestRunQuiet === true && thread.latestRunId === completedRunId);
     // A thread that is not a candidate now (still running) must not keep a merged PR's quiet entry.
     if (mergedPullRequest !== null) yield* pauseQuietReads();
     const settings = yield* settingsService.getSettings;

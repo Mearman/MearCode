@@ -60,51 +60,6 @@ export function threadErrorSummary(
   };
 }
 
-/**
- * Which runs a selection reads. `"t3"` is the runs T3 executed, for every decision T3 acts on
- * (queue holds and starts, usage limits, resume, Stop, restart continuations, results). `"any"`
- * adds the runs read back from a provider transcript (`nativeOrigin`), for what a thread shows.
- */
-export type RunOrigin = "t3" | "any";
-
-/**
- * The runs `origin` reads, in their original order. The `t3code/explicit-run-origin` lint rule
- * requires every run collection that is ordered or searched for a latest run to pass through here.
- */
-export function runsByOrigin<Run extends object>(
-  runs: ReadonlyArray<Run>,
-  origin: RunOrigin,
-): ReadonlyArray<Run> {
-  // Read at run time, so a run type that omits the field still drops a transcript run's object.
-  return origin === "any"
-    ? runs
-    : runs.filter((run) => !("nativeOrigin" in run) || run.nativeOrigin === undefined);
-}
-
-/**
- * The run T3 last executed: the latest executed run, ignoring runs read back from a provider
- * transcript. Every decision T3 acts on reads this; presentation reads `latestExecutedRun`.
- */
-export function latestT3ExecutedRun(
-  runs: ReadonlyArray<OrchestrationV2Run>,
-): OrchestrationV2Run | null {
-  return latestExecutedRun(runsByOrigin(runs, "t3"));
-}
-
-/**
- * Whether a run read back from a provider transcript stands after run ordinal `appRunOrdinal`. T3
- * has no snapshot of what such a turn changed, so a rewind past it can rewind only the conversation.
- */
-export function hasTranscriptRunAfter(
-  runs: ReadonlyArray<Pick<OrchestrationV2Run, "nativeOrigin" | "ordinal" | "status">>,
-  appRunOrdinal: number,
-): boolean {
-  return runs.some(
-    (run) =>
-      run.ordinal > appRunOrdinal && run.status !== "rolled_back" && run.nativeOrigin !== undefined,
-  );
-}
-
 export function latestExecutedRun(
   runs: ReadonlyArray<OrchestrationV2Run>,
 ): OrchestrationV2Run | null {
@@ -126,7 +81,7 @@ export function orchestrationV2WorktreePending(
   worktreePath: string | null,
   runs: ReadonlyArray<OrchestrationV2Run>,
 ): boolean {
-  const latest = latestT3ExecutedRun(runs);
+  const latest = latestExecutedRun(runs);
   return (
     worktreePath === null &&
     (latest?.status === "preparing" ||
@@ -154,7 +109,7 @@ export function usageLimitBlockedRun(
   turnItems: ReadonlyArray<FailureScanTurnItem>,
   sessionError: string | null,
 ): OrchestrationV2Run | null {
-  const executed = latestT3ExecutedRun(runs);
+  const executed = latestExecutedRun(runs);
   if (executed?.status !== "failed") return null;
   const summary = threadErrorSummary(latestRootProviderFailure(executed, turnItems), sessionError);
   return summary.lastErrorClass === "usage_limit" ? executed : null;
@@ -249,19 +204,14 @@ export function usageLimitNoticeResetAt(input: {
   return armed && retryMs > stoppedAtMs ? recovery.resetAt : (resetAt ?? null);
 }
 
-/**
- * Retains a limited run's outcome when higher-ordinal runs never started. A transcript run after
- * it shows the session went on outside T3, so the limit is no longer the thread's latest news.
- */
+/** Retains a limited run's outcome when higher-ordinal runs never started. */
 export function usageLimitRunPresentedAsLatest(
   runs: ReadonlyArray<OrchestrationV2Run>,
   turnItems: ReadonlyArray<FailureScanTurnItem>,
   sessionError: string | null,
 ): OrchestrationV2Run | null {
   const blocked = usageLimitBlockedRun(runs, turnItems, sessionError);
-  if (blocked === null) return null;
-  const later = runs.filter((run) => run.ordinal > blocked.ordinal);
-  return later.length > 0 && later.every((run) => run.nativeOrigin === undefined) ? blocked : null;
+  return blocked !== null && runs.some((run) => run.ordinal > blocked.ordinal) ? blocked : null;
 }
 
 export function latestUnheldRun(

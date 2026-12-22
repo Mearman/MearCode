@@ -42,7 +42,6 @@ import * as HandoffImport from "../src/peer/handoff/HandoffImport.ts";
 import * as ThreadHandoff from "../src/peer/handoff/ThreadHandoff.ts";
 import * as PeerForwarding from "../src/peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../src/peer/PeerLinkRequests.ts";
-import * as MeshChannels from "../src/mesh/MeshChannels.ts";
 import * as PeerLinks from "../src/peer/PeerLinks.ts";
 import * as PeerMcpClient from "../src/peer/PeerMcpClient.ts";
 import * as RemoteDelegation from "../src/peer/RemoteDelegation.ts";
@@ -80,6 +79,7 @@ import * as TaskFolders from "../src/workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
+import { makeProviderSession, makeProviderThread } from "./PersistenceFixtures.ts";
 
 const layerTerminalManager = Layer.effect(
   TerminalManager.TerminalManager,
@@ -242,9 +242,7 @@ export const makeMcpTestBaseLayer = (options?: {
   );
   const layerPeerLinks = PeerMcpClient.layer.pipe(
     Layer.provideMerge(PeerLinks.layer),
-    // Links dial through the mesh channels' client, as the server's do.
-    Layer.provide(MeshChannels.layerHttpClient),
-    Layer.provideMerge(MeshChannels.layer),
+    Layer.provide(FetchHttpClient.layer),
   );
   const layerBase = layerMcpToolkitSupport.pipe(
     Layer.provideMerge(layerPeerLinks),
@@ -289,41 +287,31 @@ export const makeScriptedProviderAdapter = (options: {
         instanceId: options.instanceId,
         driver: options.driver,
         providerSessionId: input.providerSessionId,
-        providerSession: {
-          id: input.providerSessionId,
+        providerSession: makeProviderSession(input.providerSessionId, now, {
           driver: options.driver,
           providerInstanceId: options.instanceId,
-          status: "ready",
           cwd: options.cwd,
           model: options.model,
           capabilities: options.capabilities,
-          createdAt: now,
-          updatedAt: now,
-          lastError: null,
-        },
+        }),
         events: Stream.fromQueue(events),
-        ensureThread: ({ threadId }) =>
-          Effect.succeed({
-            id: ProviderThreadId.make(`provider-thread:${threadId}`),
-            driver: options.driver,
-            providerInstanceId: options.instanceId,
-            providerSessionId: input.providerSessionId,
-            appThreadId: threadId,
-            ownerNodeId: null,
-            nativeThreadRef: {
+        ensureThread: ({ threadId }) => {
+          const id = ProviderThreadId.make(`provider-thread:${threadId}`);
+          return Effect.succeed(
+            makeProviderThread(threadId, id, now, {
               driver: options.driver,
-              nativeId: `native:${threadId}`,
-              strength: "strong",
-            },
-            nativeConversationHeadRef: null,
-            status: "idle",
-            firstRunOrdinal: null,
-            lastRunOrdinal: null,
-            handoffIds: [],
-            forkedFrom: null,
-            createdAt: now,
-            updatedAt: now,
-          }),
+              providerInstanceId: options.instanceId,
+              providerSessionId: input.providerSessionId,
+              nativeThreadRef: {
+                driver: options.driver,
+                nativeId: `native:${threadId}`,
+                strength: "strong",
+              },
+              firstRunOrdinal: null,
+              lastRunOrdinal: null,
+            }),
+          );
+        },
         resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
         startTurn: (turn) =>
           Effect.gen(function* () {

@@ -72,13 +72,10 @@ export class McpAppRequestError extends Schema.TaggedError<McpAppRequestError>()
   {
     threadId: ThreadId,
     reason: McpAppRequestErrorReason,
-    /** Fixed server text in place of the reason's own; older clients ignore it. */
-    detail: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
-    if (this.detail !== undefined) return this.detail;
     switch (this.reason) {
       case "not-an-app":
         return "This tool call has no MCP app.";

@@ -61,8 +61,6 @@ import { AcpRegistrySearchStep, useAcpRegistrySearch } from "./AcpRegistrySearch
 import { ProviderWizardAuthenticationStep } from "./ProviderWizardAuthenticationStep";
 import { resolveOfficialAcpRegistryIconUrl } from "./AcpRegistryIcon";
 import { AddManagedCodexAccountDialog } from "./CodexSetupSection";
-import { AddClaudeAccountDialog } from "./AddClaudeAccountDialog";
-import { useServerConfigs } from "../../state/entities";
 import { MultipleAccountsNote } from "./MultipleAccountsNote";
 import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
@@ -176,9 +174,6 @@ export function AddProviderInstanceDialog({
 
   const [wizardStep, setWizardStep] = useState(0);
   const [addingChatGptAccount, setAddingChatGptAccount] = useState(false);
-  const [addingClaudeAccount, setAddingClaudeAccount] = useState(false);
-  const managesClaudeAccounts =
-    useServerConfigs().get(environmentId)?.environment.capabilities.claudeManagedAccounts === true;
   // Drivers the administrator's policy leaves out are not offered at all.
   const managedPolicy = useManagedPolicy(environmentId);
   const featuredDriverOptions = FEATURED_DRIVER_OPTIONS.filter((option) =>
@@ -452,19 +447,6 @@ export function AddProviderInstanceDialog({
     else navigateToStep(wizardStep + 1);
   };
 
-  if (addingClaudeAccount) {
-    return (
-      <AddClaudeAccountDialog
-        environmentId={environmentId}
-        environmentLabel={environmentLabel}
-        onClose={() => onOpenChange(false)}
-        onAccountCreated={(instanceId) =>
-          onCreated?.(instanceId, ProviderDriverKind.make("claudeAgent"))
-        }
-      />
-    );
-  }
-
   if (addingChatGptAccount) {
     return (
       <AddManagedCodexAccountDialog
@@ -603,7 +585,6 @@ export function AddProviderInstanceDialog({
                               definition={driverOption}
                               value={configDraft}
                               idPrefix="add-provider-acpRegistry-manual"
-                              variant="settings"
                               onChange={setConfigDraft}
                               environmentId={environmentId}
                             />
@@ -771,7 +752,6 @@ export function AddProviderInstanceDialog({
                     definition={driverOption}
                     value={configDraft}
                     idPrefix={`add-provider-${driver}`}
-                    variant="settings"
                     onChange={setConfigDraft}
                     managed={
                       driverLocks && { keys: driverLocks.configKeys, reason: driverLocks.reason }
@@ -814,15 +794,6 @@ export function AddProviderInstanceDialog({
                     onClick={() => void handleSave({ signIn: true })}
                   >
                     {isSaving ? gt`Adding...` : gt`Sign in to Codex`}
-                  </Button>
-                </>
-              ) : wizardStep === 0 && driver === "claudeAgent" && managesClaudeAccounts ? (
-                <>
-                  <Button variant="outline" size="sm" onClick={() => navigateToStep(1)}>
-                    <T>Use an existing config folder</T>
-                  </Button>
-                  <Button size="sm" onClick={() => setAddingClaudeAccount(true)}>
-                    <T>Add Claude account</T>
                   </Button>
                 </>
               ) : wizardStep < (isAcpRegistry ? 1 : 2) ? (

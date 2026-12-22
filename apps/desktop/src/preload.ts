@@ -72,8 +72,6 @@ const syncHtmlFullscreen = () => {
 syncHtmlFullscreen();
 document.addEventListener("fullscreenchange", syncHtmlFullscreen);
 
-// Each document starts its own page in main, so its later reports name this document.
-const mainPageLoad: unknown = ipcRenderer.sendSync(IpcChannels.START_MAIN_PAGE_CHANNEL);
 let primaryPasteEnabled = true;
 try {
   primaryPasteEnabled =
@@ -174,13 +172,6 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     }
     return result as ReturnType<DesktopBridge["getLocalEnvironmentBootstraps"]>;
   },
-  getPrimaryStartupFailing: () =>
-    ipcRenderer.sendSync(IpcChannels.GET_PRIMARY_STARTUP_FAILING_CHANNEL) === true,
-  setPrimaryUnavailableShown: (shown) =>
-    ipcRenderer.invoke(IpcChannels.SET_PRIMARY_UNAVAILABLE_SHOWN_CHANNEL, {
-      load: mainPageLoad,
-      shown,
-    }),
   getLocalEnvironmentBearerToken: () =>
     ipcRenderer.invoke(IpcChannels.GET_LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANNEL),
   getLocalEnvironmentEnabled: () => {

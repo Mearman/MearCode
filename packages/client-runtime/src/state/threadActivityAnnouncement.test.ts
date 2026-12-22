@@ -1,15 +1,8 @@
-import {
-  MessageId,
-  type OrchestrationV2Run,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { RunId, type OrchestrationV2Run } from "@t3tools/contracts";
 import { DateTime } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  announcedRun,
   nextThreadAnnouncement,
   offeredPromptSuggestion,
   type ThreadActivitySnapshot,
@@ -51,48 +44,6 @@ describe("nextThreadAnnouncement", () => {
   it("stays silent when a thread opens mid-turn or after one", () => {
     expect(speak([idle(firstRun, "completed"), idle(firstRun, "completed")])).toEqual([]);
     expect(speak([busy(), busy()])).toEqual([]);
-  });
-
-  it("keeps following T3's run when a transcript run becomes the thread's latest", () => {
-    const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
-    const t3Run: OrchestrationV2Run = {
-      id: firstRun,
-      threadId: ThreadId.make("thread-1"),
-      ordinal: 1,
-      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-      modelSelection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "opus" },
-      providerThreadId: null,
-      userMessageId: MessageId.make("message-1"),
-      rootNodeId: null,
-      activeAttemptId: null,
-      status: "completed",
-      requestedAt: now,
-      startedAt: now,
-      completedAt: now,
-      checkpointId: null,
-      contextHandoffId: null,
-    };
-    const transcriptRun: OrchestrationV2Run = {
-      ...t3Run,
-      id: secondRun,
-      ordinal: 2,
-      userMessageId: MessageId.make("message-2"),
-      status: "failed",
-      nativeOrigin: { kind: "claude_transcript", nativeSessionId: "s-1", promptUuid: "p-1" },
-    };
-    const announced = announcedRun({ runId: secondRun, status: "failed", startedAt: null }, [
-      t3Run,
-      transcriptRun,
-    ]);
-    expect(announced).toEqual({ runId: firstRun, status: "completed" });
-    // A send that becomes unknown work, then the transcript run lands: nothing claims it.
-    expect(
-      speak([
-        idle(firstRun, "completed"),
-        busy("working", null, null),
-        idle(announced?.runId ?? null, announced?.status ?? null),
-      ]),
-    ).toEqual(["Working"]);
   });
 
   it("announces each request once without repeating that work resumed", () => {

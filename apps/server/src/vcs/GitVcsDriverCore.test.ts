@@ -14,7 +14,6 @@ import { afterAll, vi } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
-import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -55,7 +54,6 @@ import {
 } from "./GitVcsDriverCore.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
-import { unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
 
 const encodeGitCommandError = Schema.encodeEffect(Schema.fromJsonString(GitCommandError));
 const decodeVcsRef = Schema.decodeUnknownSync(VcsRef);
@@ -8676,313 +8674,6 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           );
         }),
     );
-    // Makes checkouts share a second with their index: on the driver's first read of an index, its
-    // files and the index move to the second `offset` from then, and `edit` changes a file without
-    // changing its stat. `lagProbe` reports the first re-probe as still in that second.
-    const sharedSecondFixture = Effect.fnUntraced(function* (options: {
-      readonly offset: number;
-      readonly edit?: string;
-      readonly lagProbe?: boolean;
-    }) {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const layerGit = yield* GitVcsDriver.GitVcsDriver;
-      const liveClock = Clock.Clock.defaultValue();
-      const waits: Array<number> = [];
-      const seconds = new Map<string, number>();
-      let probes = 0;
-      const stampInSecond = (indexPath: string) =>
-        Effect.gen(function* () {
-          const second = Math.floor(liveClock.currentTimeMillisUnsafe() / 1000) + options.offset;
-          seconds.set(indexPath, second);
-          const worktreePath = (yield* fs.readFileString(
-            path.join(path.dirname(indexPath), "gitdir"),
-          ))
-            .trim()
-            .replace(/[/\\]\.git$/u, "");
-          const files = (yield* git(worktreePath, ["ls-files", "-z"]))
-            .split("\0")
-            .filter((file) => file.length > 0);
-          const stamp = (file: string) => fs.utimes(path.join(worktreePath, file), second, second);
-          yield* Effect.forEach(files, stamp, { discard: true });
-          // Each entry now records `second`, so an edit stamped in it shows no change in stat.
-          yield* git(worktreePath, ["update-index", "-q", "--refresh"]);
-          if (options.edit !== undefined) {
-            yield* git(worktreePath, ["config", "core.trustctime", "false"]);
-            const before = yield* fs.readFileString(path.join(worktreePath, options.edit));
-            yield* fs.writeFileString(
-              path.join(worktreePath, options.edit),
-              before.replace(/./u, (first) => (first === "x" ? "y" : "x")),
-            );
-            yield* stamp(options.edit);
-          }
-          yield* fs.utimes(indexPath, second, second);
-        }).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, layerGit));
-      const fixtureFs = FileSystem.FileSystem.of({
-        ...fs,
-        stat: (file) => {
-          const isNewIndex =
-            path.basename(file) === "index" &&
-            path.basename(path.dirname(path.dirname(file))) === "worktrees" &&
-            !seconds.has(file);
-          const probeOf = file.lastIndexOf(".t3-probe-");
-          const lagged =
-            options.lagProbe === true && probeOf !== -1 && ++probes === 2
-              ? seconds.get(file.slice(0, probeOf))
-              : undefined;
-          return (isNewIndex ? stampInSecond(file).pipe(Effect.orDie) : Effect.void).pipe(
-            Effect.andThen(fs.stat(file)),
-            Effect.map((info) =>
-              lagged === undefined
-                ? info
-                : {
-                    ...info,
-                    mtime: Option.some(
-                      DateTime.toDateUtc(DateTime.makeUnsafe(lagged * 1000 + 999)),
-                    ),
-                  },
-            ),
-          );
-        },
-      });
-      const fixtureClock: Clock.Clock = {
-        ...liveClock,
-        sleep: (duration) =>
-          Effect.sync(() => waits.push(Duration.toMillis(duration))).pipe(
-            Effect.andThen(liveClock.sleep(duration)),
-          ),
-      };
-      const driver = yield* makeGitVcsDriverCore().pipe(
-        Effect.provideService(FileSystem.FileSystem, fixtureFs),
-        Effect.provideService(GitVcsDriver.FileTimestampClock, fixtureClock),
-      );
-      return { waits, driver };
-    });
-    const racyEntries = (worktreePath: string) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const indexPath = path.resolve(
-          worktreePath,
-          yield* git(worktreePath, ["rev-parse", "--git-path", "index"]),
-        );
-        const indexMtime = Option.getOrThrow((yield* fs.stat(indexPath)).mtime);
-        const indexSecond = Math.floor(indexMtime.getTime() / 1000);
-        const entrySeconds = Array.from(
-          (yield* git(worktreePath, ["ls-files", "--debug"])).matchAll(/^ {2}mtime: (\d+):/gm),
-          ([, seconds]) => Number(seconds),
-        );
-        const tracked = (yield* git(worktreePath, ["ls-files", "-z"]))
-          .split("\0")
-          .filter((file) => file.length > 0);
-        assert.equal(entrySeconds.length, tracked.length);
-        assert.isNotEmpty(entrySeconds);
-        // Git re-reads every entry stamped in the index's own second or later.
-        return entrySeconds.filter((seconds) => seconds >= indexSecond);
-      });
-    const gitDirEntries = (worktreePath: string) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const indexPath = path.resolve(
-          worktreePath,
-          yield* git(worktreePath, ["rev-parse", "--git-path", "index"]),
-        );
-        return (yield* fs.readDirectory(path.dirname(indexPath))).filter((name) =>
-          name.startsWith("index"),
-        );
-      });
-
-    it.effect("returns a new worktree whose checkout shared a second with no racy entries", () =>
-      Effect.gen(function* () {
-        const fixture = yield* sharedSecondFixture({ offset: 1 });
-        const cwd = yield* makeTmpDir();
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        const path = yield* Path.Path;
-        const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "shared");
-
-        yield* fixture.driver.createWorktree({
-          cwd,
-          path: worktreePath,
-          refName: initialBranch,
-          newRefName: "t3/shared",
-        });
-
-        assert.deepStrictEqual(yield* racyEntries(worktreePath), []);
-        assert.deepStrictEqual(yield* gitDirEntries(worktreePath), ["index"]);
-        // Waited out the rest of the shared second, which began within two seconds of the stamp.
-        assert.isNotEmpty(fixture.waits);
-        assert.isAtMost(
-          fixture.waits.reduce((total, wait) => total + wait, 0),
-          2_000,
-        );
-        // Nothing else holds the index: Git run by T3 and by anyone else stages at once.
-        yield* writeTextFile(worktreePath, "ours.txt", "ours\n");
-        yield* fixture.driver.execute({
-          operation: "GitVcsDriver.test.git",
-          cwd: worktreePath,
-          args: ["add", "ours.txt"],
-        });
-        yield* writeTextFile(worktreePath, "theirs.txt", "theirs\n");
-        NodeChildProcess.execFileSync("git", ["-C", worktreePath, "add", "theirs.txt"]);
-        assert.equal(
-          yield* git(worktreePath, ["diff", "--cached", "--name-only"]),
-          "ours.txt\ntheirs.txt",
-        );
-      }),
-    );
-    it.effect("still reports an edit made in a new worktree's shared second", () =>
-      Effect.gen(function* () {
-        const fixture = yield* sharedSecondFixture({ offset: 1, edit: "README.md" });
-        const cwd = yield* makeTmpDir();
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        const path = yield* Path.Path;
-        const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "edited");
-
-        yield* fixture.driver.createWorktree({
-          cwd,
-          path: worktreePath,
-          refName: initialBranch,
-          newRefName: "t3/edited",
-        });
-
-        assert.equal(yield* git(worktreePath, ["diff", "--name-only"]), "README.md");
-        assert.deepStrictEqual(yield* racyEntries(worktreePath), []);
-      }),
-    );
-    it.effect("does not wait when a new worktree's checkout second is already over", () =>
-      Effect.gen(function* () {
-        const fixture = yield* sharedSecondFixture({ offset: -60 });
-        const cwd = yield* makeTmpDir();
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        const path = yield* Path.Path;
-        const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "past");
-
-        yield* fixture.driver.createWorktree({
-          cwd,
-          path: worktreePath,
-          refName: initialBranch,
-          newRefName: "t3/past",
-        });
-
-        assert.deepStrictEqual(fixture.waits, []);
-        assert.deepStrictEqual(yield* racyEntries(worktreePath), []);
-      }),
-    );
-    it.effect("refreshes a worktree created inside another before returning either", () =>
-      Effect.gen(function* () {
-        const fixture = yield* sharedSecondFixture({ offset: 1 });
-        const path = yield* Path.Path;
-        const outerRepo = yield* makeTmpDir();
-        const innerRepo = yield* makeTmpDir();
-        const { initialBranch: outerBranch } = yield* initRepoWithCommit(outerRepo);
-        const { initialBranch: innerBranch } = yield* initRepoWithCommit(innerRepo);
-        const outer = path.join(yield* makeTmpDir("git-worktrees-"), "outer");
-        const inner = path.join(outer, "web");
-
-        yield* fixture.driver.createWorktree({
-          cwd: outerRepo,
-          path: outer,
-          refName: outerBranch,
-          newRefName: "t3/outer",
-        });
-        const outerWaits = fixture.waits.length;
-        yield* fixture.driver.createWorktree({
-          cwd: innerRepo,
-          path: inner,
-          refName: innerBranch,
-          newRefName: "t3/inner",
-        });
-
-        // Each checkout shared a second of its own, and each waited it out.
-        assert.isAbove(outerWaits, 0);
-        assert.isAbove(fixture.waits.length, outerWaits);
-
-        for (const worktreePath of [outer, inner]) {
-          assert.deepStrictEqual(yield* racyEntries(worktreePath), []);
-          assert.deepStrictEqual(yield* gitDirEntries(worktreePath), ["index"]);
-          yield* writeTextFile(worktreePath, "staged.txt", "staged\n");
-          NodeChildProcess.execFileSync("git", ["-C", worktreePath, "add", "staged.txt"]);
-        }
-        // The inner checkout is the outer worktree's only untracked content.
-        assert.equal(
-          yield* git(outer, ["status", "--porcelain", "--untracked-files=normal"]),
-          "A  staged.txt\n?? web/",
-        );
-      }),
-    );
-    it.effect(
-      "probes again when the filesystem still stamps the checkout second after a wait",
-      () =>
-        Effect.gen(function* () {
-          const fixture = yield* sharedSecondFixture({ offset: 1, lagProbe: true });
-          const cwd = yield* makeTmpDir();
-          const { initialBranch } = yield* initRepoWithCommit(cwd);
-          const path = yield* Path.Path;
-          const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "lagging");
-
-          yield* fixture.driver.createWorktree({
-            cwd,
-            path: worktreePath,
-            refName: initialBranch,
-            newRefName: "t3/lagging",
-          });
-
-          // The lagging probe asked for one more millisecond; later probes read the real stamp.
-          assert.isAtLeast(fixture.waits.length, 2);
-          assert.equal(fixture.waits[1], 1);
-          assert.deepStrictEqual(yield* racyEntries(worktreePath), []);
-        }),
-    );
-    it.effect("stops waiting after two seconds when the checkout second is further away", () =>
-      Effect.gen(function* () {
-        const fixture = yield* sharedSecondFixture({ offset: 5 });
-        const cwd = yield* makeTmpDir();
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        const path = yield* Path.Path;
-        const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "ahead");
-
-        yield* fixture.driver.createWorktree({
-          cwd,
-          path: worktreePath,
-          refName: initialBranch,
-          newRefName: "t3/ahead",
-        });
-
-        assert.deepStrictEqual(fixture.waits, [2_000]);
-      }),
-    );
-    it.effect("returns the worktree when its index refresh fails", () =>
-      Effect.gen(function* () {
-        const cwd = yield* makeTmpDir();
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const driver = yield* GitVcsDriver.GitVcsDriver;
-        // Something else takes the new worktree's index lock as soon as its checkout ends.
-        yield* writeTextFile(
-          cwd,
-          ".git/hooks/post-checkout",
-          '#!/bin/sh\ntouch "$(git rev-parse --git-path index).lock"\n',
-        );
-        yield* fs.chmod(path.join(cwd, ".git/hooks/post-checkout"), 0o755);
-        const worktreePath = path.join(yield* makeTmpDir("git-worktrees-"), "locked");
-
-        const created = yield* driver.createWorktree({
-          cwd,
-          path: worktreePath,
-          refName: initialBranch,
-          newRefName: "feature/locked",
-        });
-
-        assert.equal(created.worktree.path, worktreePath);
-        const indexPath = path.resolve(
-          worktreePath,
-          yield* git(worktreePath, ["rev-parse", "--git-path", "index"]),
-        );
-        assert.isTrue(yield* fs.exists(`${indexPath}.lock`));
-      }),
-    );
     it.effect.each(["commit"] as const)(
       "creates a worktree from a %s without recording it as a PR base",
       (kind) =>
@@ -10817,24 +10508,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
-    const commitWithHooks = (
-      hooks: Record<string, string>,
-      options: {
-        concurrent?: "add" | "commit";
-        splitIndex?: boolean;
-        truncate?: "committed" | "staged";
-      } = {},
-    ) =>
+    const commitWithHooks = (hooks: Record<string, string>) =>
       Effect.gen(function* () {
-        const { concurrent, splitIndex, truncate } = options;
         const cwd = yield* makeTmpDir();
         yield* writeTextFile(cwd, "format[1].txt", "original\n");
         yield* initRepoWithCommit(cwd);
-        if (splitIndex) {
-          yield* git(cwd, ["config", "core.splitIndex", "true"]);
-          yield* git(cwd, ["config", "splitIndex.maxPercentChange", "0"]);
-          yield* git(cwd, ["config", "splitIndex.sharedIndexExpire", "never"]);
-        }
         const head = yield* git(cwd, ["rev-parse", "HEAD"]);
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -10847,66 +10525,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* git(cwd, ["add", "README.md"]);
         yield* writeTextFile(cwd, "README.md", "working copy\n");
         const events: string[] = [];
-        const concurrentExit = yield* Ref.make<number | null>(null);
-        const platform = yield* HostProcess.Platform;
-        const env = { ...process.env, ...unsetInheritedRepositoryEnv(process.env, platform) };
-        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const spawner = ChildProcessSpawner.make((command) =>
-          Effect.gen(function* () {
-            const handle = yield* delegate.spawn(command);
-            if (!ChildProcess.isStandardCommand(command)) return handle;
-            if (
-              truncate &&
-              command.args.includes("--name-only") &&
-              command.args.includes("-z") &&
-              command.args.includes("--cached") === (truncate === "staged")
-            ) {
-              const padding = new Uint8Array(16 * 1024 * 1024 + 1).fill(0x20);
-              return ChildProcessSpawner.makeHandle({
-                ...handle,
-                stdout: Stream.concat(Stream.make(padding), handle.stdout),
-              });
-            }
-            if (!concurrent) return handle;
-            const after =
-              concurrent === "add"
-                ? ["--cached", "--name-only", head]
-                : ["rev-list", "--parents", "-1"];
-            if (!after.every((arg) => command.args.includes(arg))) return handle;
-            return ChildProcessSpawner.makeHandle({
-              ...handle,
-              exitCode: handle.exitCode.pipe(
-                Effect.tap(() =>
-                  Effect.gen(function* () {
-                    const file = concurrent === "add" ? "format[1].txt" : "a.txt";
-                    yield* fs.writeFileString(path.join(cwd, file), "concurrent edit\n");
-                    const args =
-                      concurrent === "add"
-                        ? ["--literal-pathspecs", "add", "--", file]
-                        : [
-                            "-c",
-                            "core.hooksPath=.git/no-hooks",
-                            "commit",
-                            "--only",
-                            "-m",
-                            "Concurrent commit",
-                            "--",
-                            file,
-                          ];
-                    yield* Ref.set(
-                      concurrentExit,
-                      NodeChildProcess.spawnSync("git", args, { cwd, env }).status,
-                    );
-                  }).pipe(Effect.orDie),
-                ),
-              ),
-            });
-          }),
-        );
-        const driver = yield* makeGitVcsDriverCore().pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.provide(layerServerConfig),
-        );
+        const driver = yield* GitVcsDriver.GitVcsDriver;
         const result = yield* driver
           .commit(cwd, "Add a", "", {
             stage: { filePaths: ["a.txt"] },
@@ -10917,14 +10536,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             },
           })
           .pipe(Effect.result);
-        return {
-          cwd,
-          head,
-          events,
-          committed: Result.isSuccess(result),
-          indexSyncFailed: Result.isSuccess(result) && result.success.indexSyncFailed,
-          concurrentExit: yield* Ref.get(concurrentExit),
-        };
+        return { cwd, head, events, committed: Result.isSuccess(result) };
       });
 
     const formatExcludedFiles =

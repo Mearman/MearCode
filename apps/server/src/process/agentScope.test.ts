@@ -220,8 +220,7 @@ const launchCodex = (
     }),
   );
 
-// The service drives systemd, so it has no Windows form to test.
-describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("AgentScope service", () => {
+describe("AgentScope service", () => {
   it.effect("labels a thread from its newest scope until its next session clears it", () =>
     withFakeSystemd(({ scope, units }) =>
       Effect.gen(function* () {

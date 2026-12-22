@@ -1,30 +1,6 @@
 import type { ProviderDriverKind } from "@t3tools/contracts";
 import type * as Schema from "effect/Schema";
 
-/** Failure code of a turn refused because another process holds the provider's native thread. */
-export const PROVIDER_THREAD_IN_USE_FAILURE_CODE = "provider_thread_in_use";
-
-/** The same refusal where the send chose to continue in a fork, which the server then makes. */
-export const PROVIDER_THREAD_IN_USE_FORK_FAILURE_CODE = "provider_thread_in_use_fork";
-
-/** Failure code of a Claude turn refused because the thread's account changed. */
-export const CLAUDE_THREAD_ACCOUNT_CHANGED_FAILURE_CODE = "claude_thread_account_changed";
-
-/** The same refusal where the send chose to go beside the holder, which the server resends. */
-export const PROVIDER_THREAD_IN_USE_SEND_FAILURE_CODE = "provider_thread_in_use_send";
-
-/** The prompt went to the holder through the T3 bridge mod; its reply follows as its own turn. */
-export const PROVIDER_THREAD_IN_USE_ADOPTED_FAILURE_CODE = "provider_thread_in_use_adopted";
-
-/** Whether a failure code is a refusal because another process was seen holding the session. */
-export function isHeldRefusalCode(code: string | null | undefined): boolean {
-  return (
-    code === PROVIDER_THREAD_IN_USE_FAILURE_CODE ||
-    code === PROVIDER_THREAD_IN_USE_FORK_FAILURE_CODE ||
-    code === PROVIDER_THREAD_IN_USE_SEND_FAILURE_CODE
-  );
-}
-
 export type ProviderSettingsSchema = {
   readonly fields: Readonly<Record<string, Schema.Top>>;
 } & Schema.Top;

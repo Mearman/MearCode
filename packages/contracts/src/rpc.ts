@@ -23,12 +23,6 @@ import {
   McpAppUpdateModelContextInput,
 } from "./mcpApps.ts";
 import {
-  DiscoveredEnvironment,
-  PeerLinkMigrateToMeshInput,
-  PeerLinkMigrateToMeshResult,
-  PeerLinkTrustDiscoveredInput,
-} from "./meshDiscovery.ts";
-import {
   PeerLink,
   PeerLinkClientPairingInput,
   PeerLinkLinkPairingInput,
@@ -48,14 +42,6 @@ import {
   PeerLinkThreadReadError,
 } from "./peerLink.ts";
 import {
-  ClaudeAccountCreateInput,
-  ClaudeAccountCreateResult,
-  ClaudeThreadAccountConfirmInput,
-  ClaudeThreadAccountConfirmResult,
-  ClaudeThreadMoveInput,
-  ClaudeThreadMoveListInput,
-  ClaudeThreadMoveListResult,
-  ClaudeThreadMoveResult,
   ChatGptReconnectProfileInput,
   ChatGptReconnectProfile,
   ChatGptImportProfileInput,
@@ -443,6 +429,10 @@ import {
   ServerProcessResourceHistoryResult,
   ServerSignalProcessInput,
   ServerSignalProcessResult,
+  ServerSetTelemetryTierInput,
+  ServerReportClientErrorInput,
+  ServerTelemetryStatus,
+  TelemetryLockedError,
   ServerUpsertKeybindingInput,
   ServerUpsertKeybindingResult,
 } from "./server.ts";
@@ -605,10 +595,6 @@ export const WS_METHODS = {
   providerAuthCancel: "provider.auth.cancel",
   providerAuthRemoveMethod: "provider.auth.removeMethod",
   providerAuthLogout: "provider.auth.logout",
-  claudeAccountCreate: "provider.claude.account.create",
-  claudeThreadAccountConfirm: "provider.claude.thread-account.confirm",
-  claudeThreadMove: "provider.claude.thread.move",
-  claudeThreadMoveList: "provider.claude.thread.move-list",
   providerAuthSubscribe: "provider.auth.subscribe",
   providerInstallStart: "provider.install.start",
   providerInstallCancel: "provider.install.cancel",
@@ -692,9 +678,6 @@ export const WS_METHODS = {
   peerLinksThreadItem: "peerLinks.threadItem",
   peerLinksPairClient: "peerLinks.pairClient",
   peerLinksPairLink: "peerLinks.pairLink",
-  peerLinksDiscovered: "peerLinks.discovered",
-  peerLinksTrustDiscovered: "peerLinks.trustDiscovered",
-  peerLinksMigrateToMesh: "peerLinks.migrateToMesh",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
@@ -717,6 +700,8 @@ export const WS_METHODS = {
   serverGetResourceTelemetryHistory: "server.getResourceTelemetryHistory",
   serverRetryResourceTelemetry: "server.retryResourceTelemetry",
   serverCheckOtlpEndpoint: "server.checkOtlpEndpoint",
+  serverSetTelemetryTier: "server.setTelemetryTier",
+  serverReportClientError: "server.reportClientError",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
   serverPrepareTriage: "server.prepareTriage",
   serverSignalProcess: "server.signalProcess",
@@ -987,30 +972,6 @@ const WsProviderAuthLogoutRpc = Rpc.make(WS_METHODS.providerAuthLogout, {
   error: ProviderSetupRpcError,
 });
 
-const WsClaudeAccountCreateRpc = Rpc.make(WS_METHODS.claudeAccountCreate, {
-  payload: ClaudeAccountCreateInput,
-  success: ClaudeAccountCreateResult,
-  error: ProviderSetupRpcError,
-});
-
-const WsClaudeThreadAccountConfirmRpc = Rpc.make(WS_METHODS.claudeThreadAccountConfirm, {
-  payload: ClaudeThreadAccountConfirmInput,
-  success: ClaudeThreadAccountConfirmResult,
-  error: EnvironmentAuthorizationError,
-});
-
-const WsClaudeThreadMoveListRpc = Rpc.make(WS_METHODS.claudeThreadMoveList, {
-  payload: ClaudeThreadMoveListInput,
-  success: ClaudeThreadMoveListResult,
-  error: ProviderSetupRpcError,
-});
-
-const WsClaudeThreadMoveRpc = Rpc.make(WS_METHODS.claudeThreadMove, {
-  payload: ClaudeThreadMoveInput,
-  success: ClaudeThreadMoveResult,
-  error: ProviderSetupRpcError,
-});
-
 const WsProviderAuthSubscribeRpc = Rpc.make(WS_METHODS.providerAuthSubscribe, {
   payload: ProviderSetupInput,
   success: ProviderAuthState,
@@ -1222,26 +1183,6 @@ const WsPeerLinksPairLinkRpc = Rpc.make(WS_METHODS.peerLinksPairLink, {
   error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
 });
 
-/** Environments heard on a shared network and not linked: listed, never trusted by being heard. */
-const WsPeerLinksDiscoveredRpc = Rpc.make(WS_METHODS.peerLinksDiscovered, {
-  payload: Schema.Struct({}),
-  success: Schema.Struct({ environments: Schema.Array(DiscoveredEnvironment) }),
-  error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
-});
-
-const WsPeerLinksTrustDiscoveredRpc = Rpc.make(WS_METHODS.peerLinksTrustDiscovered, {
-  payload: PeerLinkTrustDiscoveredInput,
-  success: PeerLink,
-  error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
-});
-
-/** Moves links made over a tunnel onto the mesh channel, keeping each link's credentials. */
-const WsPeerLinksMigrateToMeshRpc = Rpc.make(WS_METHODS.peerLinksMigrateToMesh, {
-  payload: PeerLinkMigrateToMeshInput,
-  success: PeerLinkMigrateToMeshResult,
-  error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
-});
-
 const WsPeerLinksAnswerRequestRpc = Rpc.make(WS_METHODS.peerLinksAnswerRequest, {
   payload: PeerLinkRequestAnswerInput,
   error: Schema.Union([PeerLinkRequestError, EnvironmentAuthorizationError]),
@@ -1393,6 +1334,19 @@ const WsServerRetryResourceTelemetryRpc = Rpc.make(WS_METHODS.serverRetryResourc
 const WsServerCheckOtlpEndpointRpc = Rpc.make(WS_METHODS.serverCheckOtlpEndpoint, {
   payload: OtlpEndpointCheckInput,
   success: OtlpEndpointCheckResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsServerSetTelemetryTierRpc = Rpc.make(WS_METHODS.serverSetTelemetryTier, {
+  payload: ServerSetTelemetryTierInput,
+  success: ServerTelemetryStatus,
+  error: Schema.Union([TelemetryLockedError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+/** Answers whether the report was queued; false below Full or when throttled. */
+const WsServerReportClientErrorRpc = Rpc.make(WS_METHODS.serverReportClientError, {
+  payload: ServerReportClientErrorInput,
+  success: Schema.Boolean,
   error: EnvironmentAuthorizationError,
 });
 
@@ -2874,10 +2828,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsProviderAuthCancelRpc,
   WsProviderAuthRemoveMethodRpc,
   WsProviderAuthLogoutRpc,
-  WsClaudeAccountCreateRpc,
-  WsClaudeThreadAccountConfirmRpc,
-  WsClaudeThreadMoveRpc,
-  WsClaudeThreadMoveListRpc,
   WsProviderAuthSubscribeRpc,
   WsProviderInstallStartRpc,
   WsProviderInstallCancelRpc,
@@ -2909,9 +2859,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsPeerLinksThreadItemRpc,
   WsPeerLinksPairClientRpc,
   WsPeerLinksPairLinkRpc,
-  WsPeerLinksDiscoveredRpc,
-  WsPeerLinksTrustDiscoveredRpc,
-  WsPeerLinksMigrateToMeshRpc,
   WsServerDiscoverSourceControlRpc,
   WsServerCheckSecretSourceRpc,
   WsServerSearchAcpRegistryRpc,
@@ -2933,6 +2880,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetResourceTelemetryHistoryRpc,
   WsServerRetryResourceTelemetryRpc,
   WsServerCheckOtlpEndpointRpc,
+  WsServerSetTelemetryTierRpc,
+  WsServerReportClientErrorRpc,
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,

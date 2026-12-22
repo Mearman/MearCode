@@ -1,6 +1,5 @@
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
-  ProviderInstanceId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -10,10 +9,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  workspacePreparationRetryRunIds,
-  canRetryWorkspacePreparation,
-} from "./turnItemPresentation.ts";
+import { workspacePreparationRetryRunIds } from "./turnItemPresentation.ts";
 
 function command(input: string): OrchestrationV2TurnItem {
   const now = DateTime.makeUnsafe("2026-08-03T00:00:00.000Z");
@@ -60,18 +56,13 @@ function preparationFailure(
 }
 
 const worktree = { type: "worktree", baseRef: "main" } as const;
-const instance = ProviderInstanceId.make("claudeAgent");
 function run(
   status: OrchestrationV2Run["status"],
   workspacePreparation?: typeof worktree,
-): Pick<
-  OrchestrationV2Run,
-  "id" | "status" | "startedAt" | "workspacePreparation" | "providerInstanceId"
-> {
+): Pick<OrchestrationV2Run, "id" | "status" | "startedAt" | "workspacePreparation"> {
   return {
     id: RunId.make("run-1"),
     status,
-    providerInstanceId: instance,
     startedAt: null,
     ...(workspacePreparation === undefined ? {} : { workspacePreparation }),
   };
@@ -80,27 +71,16 @@ function run(
 describe("workspacePreparationRetryRunIds", () => {
   it("offers a retry while the run still ends in its failed preparation", () => {
     const failure = [preparationFailure("failed")];
-    expect([
-      ...workspacePreparationRetryRunIds([run("failed", worktree)], failure, instance),
-    ]).toEqual([RunId.make("run-1")]);
-    expect(
-      workspacePreparationRetryRunIds([run("preparing", worktree)], failure, instance).size,
-    ).toBe(0);
-    expect(workspacePreparationRetryRunIds([run("failed")], failure, instance).size).toBe(0);
+    expect([...workspacePreparationRetryRunIds([run("failed", worktree)], failure)]).toEqual([
+      RunId.make("run-1"),
+    ]);
+    expect(workspacePreparationRetryRunIds([run("preparing", worktree)], failure).size).toBe(0);
+    expect(workspacePreparationRetryRunIds([run("failed")], failure).size).toBe(0);
     expect(
       workspacePreparationRetryRunIds(
         [run("failed", worktree)],
         [preparationFailure("failed", "provider_crashed")],
-        instance,
       ).size,
     ).toBe(0);
-  });
-
-  it("offers no retry once the thread uses another provider instance", () => {
-    const failure = [preparationFailure("failed")];
-    const moved = ProviderInstanceId.make("claudeAgent_work");
-    expect(workspacePreparationRetryRunIds([run("failed", worktree)], failure, moved).size).toBe(0);
-    expect(canRetryWorkspacePreparation(run("failed", worktree), moved)).toBe(false);
-    expect(canRetryWorkspacePreparation(run("failed", worktree), instance)).toBe(true);
   });
 });

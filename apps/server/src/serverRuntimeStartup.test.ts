@@ -42,7 +42,6 @@ import * as EnvironmentKeys from "./cloud/environmentKeys.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "./cloud/serviceProtocol.ts";
 import * as ServerConfig from "./config.ts";
-import { resolveConfiguredLocalOrigin } from "./startupAccess.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
@@ -77,7 +76,7 @@ import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
-import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
+import { layerTestAnalytics } from "../testkit/AnalyticsFixtures.ts";
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
@@ -402,7 +401,6 @@ const layerStartupDependencies = (options: {
               new ThreadManagement.ThreadManagementProviderInstanceDisabledError({
                 projectId: input.projectId,
                 instanceId: input.modelSelection.instanceId,
-                reason: "disabled",
               }),
             )),
         checkWorktreeBase: () => Effect.void,
@@ -414,7 +412,6 @@ const layerStartupDependencies = (options: {
             new ThreadManagement.ThreadManagementProviderInstanceDisabledError({
               projectId: ProjectId.make("bootstrap-project"),
               instanceId: ProviderInstanceId.make("codex"),
-              reason: "disabled",
             }),
           ),
         prepareRun: () => Effect.void,
@@ -430,16 +427,7 @@ const layerStartupDependencies = (options: {
           prepareTrial: () => Effect.undefined,
         }),
     ),
-    AnalyticsService.layer.pipe(
-      Layer.provide(
-        ManagedPolicy.layerTest({
-          schemaVersion: 1,
-          organization: "Test",
-          limits: { telemetry: false },
-        }),
-      ),
-      Layer.provide(layerCoreBase),
-    ),
+    layerTestAnalytics,
     ExternalLauncher.layer.pipe(Layer.provide(layerCoreBase)),
     Layer.succeed(
       HttpServer.HttpServer,
@@ -520,7 +508,6 @@ it.effect.each([
               new ThreadManagement.ThreadManagementProviderInstanceDisabledError({
                 projectId: input.projectId,
                 instanceId,
-                reason: "disabled",
               }),
             );
       },
@@ -881,12 +868,3 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
     assert.deepStrictEqual(pulled, ["/inherited"]);
   }),
 );
-
-it("opens the IPv4 loopback for a service started on ::, and the bound IPv6 loopback otherwise", () => {
-  // `openStartupBrowser` opens this origin when no dev URL is set.
-  assert.equal(
-    resolveConfiguredLocalOrigin({ host: "::", port: 3773, privateNetworkOnly: true }),
-    "http://127.0.0.1:3773",
-  );
-  assert.equal(resolveConfiguredLocalOrigin({ host: "::", port: 3773 }), "http://[::1]:3773");
-});

@@ -30,7 +30,6 @@ import {
   commandlessCommandLabel,
   workEntryCommandDescription,
   contextCompactionLabel,
-  systemNoticeLabel,
   isCommandCompletion,
   providerErrorPresentation,
   liveThoughtLine,
@@ -733,7 +732,7 @@ function itemSummary(
   locale?: string,
 ): string {
   if (item.type === "notification") return item.summary;
-  if (item.type === "system_notice") return systemNoticeLabel(item, resolve);
+  if (item.type === "system_notice") return item.message;
   if (item.type === "compaction") return contextCompactionLabel(item, resolve, locale);
   if (item.type === "error") return providerErrorPresentation(item, resolve, locale).label;
   const title =
@@ -853,7 +852,7 @@ function itemPreview(item: OrchestrationV2TurnItem, resolve: M, locale?: string)
     case "run_interrupt_result":
       return item.message ? runStopReasonLabel(item.message, resolve) : null;
     case "system_notice":
-      return systemNoticeLabel(item, resolve) || null;
+      return item.message || null;
     case "error":
       return providerErrorPresentation(item, resolve, locale).detail;
     case "compaction":
@@ -1717,14 +1716,16 @@ function deriveFeedFoldRetainedAssistantIds(
   return retained;
 }
 
-function isTerminalFeedMessage(entry: ThreadFeedEntry): boolean {
+/** A note the agent sent alongside its turn, which is never the turn's answer. */
+export function isAsyncFeedMessage(message: ThreadFeedMessage): boolean {
   return (
-    entry.type === "message" &&
-    !(
-      entry.message.projectedItem?.item.type === "assistant_message" &&
-      entry.message.projectedItem.item.delivery === "async"
-    )
+    message.projectedItem?.item.type === "assistant_message" &&
+    message.projectedItem.item.delivery === "async"
   );
+}
+
+function isTerminalFeedMessage(entry: ThreadFeedEntry): boolean {
+  return entry.type === "message" && !isAsyncFeedMessage(entry.message);
 }
 
 function deriveThreadFeedRunFolds(
@@ -2208,10 +2209,7 @@ function zenAnswerMessageIds(
       awaitingReply = isSteerMessage(entry.message);
     } else if (reply !== null) {
       replies.push({ message: reply, index });
-      const isAsync =
-        reply.projectedItem?.item.type === "assistant_message" &&
-        reply.projectedItem.item.delivery === "async";
-      if (!isAsync) {
+      if (!isAsyncFeedMessage(reply)) {
         lastReplyByResponse.set(reply.runId ?? `runless:${userMessages}`, reply.id);
         if (awaitingReply) {
           candidate = reply.id;

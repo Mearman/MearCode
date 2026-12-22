@@ -6,7 +6,12 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { ProviderInstanceId, ProviderSessionId, ThreadId } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
+} from "@t3tools/contracts";
 import type { OpenCodeSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
@@ -215,10 +220,7 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
         }).pipe(
           Effect.provide(
             TestProviderHost.layer({
-              settings: {
-                ...TestProviderHost.TEST_SERVER_SETTINGS,
-                backgroundCompactionEnabled: enabled,
-              },
+              settings: { ...DEFAULT_SERVER_SETTINGS, backgroundCompactionEnabled: enabled },
             }),
           ),
           Effect.provideService(HttpClient.HttpClient, noHttp),

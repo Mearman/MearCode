@@ -21,7 +21,7 @@ import type {
   TurnItemId,
 } from "@t3tools/contracts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { runRanAfter, runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
+import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Struct from "effect/Struct";
@@ -58,10 +58,11 @@ export function makeSubagentChildThread(input: {
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
 }): OrchestrationV2AppThread {
-  // The remote parent delegated the parent thread, not its subagents.
+  // The remote parent delegated the parent thread, and an agent launched it, not its subagents.
   // Nor does a subagent take part in its parent's move, or join its group.
   const {
     delegatedFrom: _delegatedFrom,
+    launchedFrom: _launchedFrom,
     handoff: _handoff,
     group: _group,
     ...inherited
@@ -291,8 +292,7 @@ export function delegatedTaskReportRuns(
 ): ReadonlyArray<OrchestrationV2Run> {
   if (run.status !== "completed") return [];
   const monitorRuns = monitorUpdateRunIds(projection.messages, projection.runs);
-  // A delegated report is T3's work; a transcript turn is not part of it.
-  const earlier = runsByOrigin(projection.runs, "t3")
+  const earlier = projection.runs
     .filter(
       (candidate) =>
         candidate.id !== run.id &&
@@ -451,8 +451,7 @@ export function delegatedTaskProgress(
       ? projection.runs.filter((run) => run.status === "queued")
       : projection.runs,
   );
-  // A run read back from the child's transcript happened outside T3; it is not the task's result.
-  const workRuns = runsByOrigin(projection.runs, "t3").filter(
+  const workRuns = projection.runs.filter(
     (run) => !monitorRuns.has(run.id) && run.status !== "rolled_back",
   );
   const held = (run: OrchestrationV2Run) => run.status === "queued" && run.queueHeld === true;

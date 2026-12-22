@@ -420,17 +420,6 @@ const run = Effect.fn("Story.run")(function* (
         yield* TestClock.adjust(step.by);
         return yield* settle;
       }
-      case "Record": {
-        const threadId = resolve(step.threadId);
-        touched.add(threadId);
-        const events = yield* step.build(yield* projectionOf(orchestrator, threadId));
-        yield* eventSink
-          .write({ events })
-          .pipe(
-            Effect.mapError((cause) => new StepFailed({ message: cause.message, label: threadId })),
-          );
-        return yield* settle;
-      }
       case "Reconcile": {
         if (step.abortInFlightCalls) {
           const unchecked = calls.pending().filter((pending) => !pending.checked);

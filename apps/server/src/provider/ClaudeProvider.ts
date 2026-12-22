@@ -209,7 +209,11 @@ function claudeAuthMetadata(input: {
 function apiProviderAuthMetadata(
   apiProvider: string | undefined,
 ): { readonly type: string; readonly label: string } | undefined {
-  return apiProvider === "bedrock" ? { type: "bedrock", label: "Amazon Bedrock" } : undefined;
+  if (apiProvider === undefined || apiProvider === "firstParty") return undefined;
+  // Any API provider that is not Anthropic's own is a cloud deployment with its own model names.
+  return apiProvider === "bedrock"
+    ? { type: "bedrock", label: "Amazon Bedrock" }
+    : { type: "cloudProvider", label: "Cloud provider" };
 }
 
 /** Probe completion only proves Claude started. Only tokenSource: "none" disproves auth. */
@@ -712,7 +716,6 @@ const probeClaudeCapabilities = (
 
 type ClaudeCapabilitiesProbeError = Effect.Error<ReturnType<typeof probeClaudeCapabilities>>;
 
-/** Runs the Claude CLI with an instance's environment and collects its output. */
 const runClaudeCommand = Effect.fn("runClaudeCommand")(function* (
   claudeSettings: ClaudeSettings,
   args: ReadonlyArray<string>,

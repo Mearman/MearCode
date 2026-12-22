@@ -41,7 +41,6 @@ import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
-import { claudeNativeIdIndex } from "../persistence/ForkIndexes.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -289,28 +288,6 @@ export interface EventSinkV2Shape {
     readonly commandId: CommandId;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;
 }
-
-/**
- * The provider thread, other than the importing one, that already holds a native session in its instance. For Claude it repeats the fork's native id index condition, so SQLite seeks that index; other drivers repeat the `CASE` expression of upstream's `orchestration_v2_projection_provider_threads_native_id_idx` (migration 164), so SQLite answers from that covering index alone. Either way it never scans the instance's threads.
- */
-export const nativeThreadOwnerQuery = (
-  sql: SqlClient.SqlClient,
-  imported: Pick<OrchestrationV2ProviderThread, "driver" | "providerInstanceId" | "appThreadId"> & {
-    readonly nativeId: string | null;
-  },
-) => sql`
-  SELECT 1
-  FROM orchestration_v2_projection_provider_threads
-  WHERE driver = ${imported.driver}
-    AND provider_instance_id = ${imported.providerInstanceId}
-    AND thread_id IS NOT ${imported.appThreadId}
-    AND ${
-      imported.driver === claudeNativeIdIndex.driver
-        ? sql`json_extract(payload_json, '$.nativeThreadRef.nativeId') = ${imported.nativeId} AND ${claudeNativeIdIndex.predicate(sql)}`
-        : sql`(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId') END) = ${imported.nativeId}`
-    }
-  LIMIT 1
-`;
 
 /**
  * `withTurnItems` drops message and node streaming updates; `lifecycle` also drops
@@ -861,10 +838,19 @@ const layerBase: Layer.Layer<
           // Check ownership in the same transaction that claims the native session.
           const imported = input.unlessNativeThreadOwned;
           if (imported?.nativeThreadRef != null) {
-            const owners = yield* nativeThreadOwnerQuery(sql, {
-              ...imported,
-              nativeId: imported.nativeThreadRef.nativeId,
-            });
+            const owners = yield* sql`
+              SELECT 1
+              FROM orchestration_v2_projection_provider_threads
+              WHERE driver = ${imported.driver}
+                AND provider_instance_id = ${imported.providerInstanceId}
+                AND thread_id IS NOT ${imported.appThreadId}
+                AND (
+                  CASE
+                    WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId')
+                  END
+                ) = ${imported.nativeThreadRef.nativeId}
+              LIMIT 1
+            `;
             if (owners.length > 0) return { committed: [], outcomes: [] };
           }
           // Checkpoint capture can finish after a cohort writer reads its parent run.

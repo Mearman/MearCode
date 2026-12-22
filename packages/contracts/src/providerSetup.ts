@@ -5,10 +5,8 @@ import {
   ForwardCompatibleArray,
   ForwardCompatibleOptional,
   IsoDateTime,
-  ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { ClaudeAccountIdentity } from "./claudeAccount.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
 export const ProviderSetupInput = Schema.Struct({
@@ -42,8 +40,6 @@ export const ProviderAuthInteraction = Schema.Union([
     acceptsCallback: Schema.optionalKey(Schema.Boolean),
     // What the user pastes back: the final redirect URL (the default) or a one-time code.
     callbackKind: Schema.optionalKey(Schema.Literals(["url", "code"])),
-    /** The page that shows that code; clients that read it open it instead of `url`. */
-    codeUrl: Schema.optionalKey(SignInUrl),
   }),
   Schema.Struct({
     type: Schema.Literal("deviceCode"),
@@ -148,77 +144,6 @@ export const ProviderAuthCompleteInput = Schema.Struct({
   callbackUrl: TrimmedNonEmptyString.check(Schema.isMaxLength(16_384)),
 });
 export type ProviderAuthCompleteInput = typeof ProviderAuthCompleteInput.Type;
-
-/** Adds a Claude instance on a config directory the server creates, which signs in on its own. */
-export const ClaudeAccountCreateInput = Schema.Struct({
-  displayName: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
-  // The new home links this instance's projects, sessions, file-history and tasks directories.
-  shareHistoryWith: Schema.optionalKey(ProviderInstanceId),
-});
-export type ClaudeAccountCreateInput = typeof ClaudeAccountCreateInput.Type;
-export const ClaudeAccountCreateResult = Schema.Struct({ instanceId: ProviderInstanceId });
-export type ClaudeAccountCreateResult = typeof ClaudeAccountCreateResult.Type;
-
-/**
- * Lets a thread send as `account`, the account the refused send showed the user. It applies only
- * while that is still the account the thread's last refusal found.
- */
-export const ClaudeThreadAccountConfirmInput = Schema.Struct({
-  threadId: ThreadId,
-  account: ClaudeAccountIdentity,
-});
-export const ClaudeThreadAccountConfirmResult = Schema.Struct({
-  /**
-   * `confirmed`; `stale` when a later refusal found a different account, which the user has not
-   * seen; `none` when the thread has no refused account.
-   */
-  outcome: Schema.Literals(["confirmed", "stale", "none"]),
-});
-
-/** The top-level threads, active or archived, a whole-account move takes from one account. */
-export const ClaudeThreadMoveListInput = Schema.Struct({ instanceId: ProviderInstanceId });
-export type ClaudeThreadMoveListInput = typeof ClaudeThreadMoveListInput.Type;
-export const ClaudeThreadMoveListResult = Schema.Struct({ threadIds: Schema.Array(ThreadId) });
-export type ClaudeThreadMoveListResult = typeof ClaudeThreadMoveListResult.Type;
-
-/**
- * Moves threads to another Claude account; the client has named both accounts to the user. A
- * whole-account move sends one thread at a time, so the client can show each one finish.
- */
-export const ClaudeThreadMoveInput = Schema.Struct({
-  threadIds: Schema.Array(ThreadId).check(Schema.isMinLength(1), Schema.isMaxLength(500)),
-  targetInstanceId: ProviderInstanceId,
-  /** Compact under the old account first; a failed compaction then moves nothing. */
-  compact: Schema.Boolean,
-});
-export type ClaudeThreadMoveInput = typeof ClaudeThreadMoveInput.Type;
-
-export const ClaudeThreadMoveStatus = Schema.Literals([
-  "moved",
-  "unchanged",
-  "unsupported",
-  "busy",
-  "held",
-  "compactionFailed",
-  "missing",
-  "copyFailed",
-  "failed",
-]);
-export type ClaudeThreadMoveStatus = typeof ClaudeThreadMoveStatus.Type;
-
-export const ClaudeThreadMoveOutcome = Schema.Struct({
-  threadId: ThreadId,
-  status: ClaudeThreadMoveStatus,
-  /** Why it did not move, for the user. */
-  detail: Schema.optionalKey(Schema.String),
-  /** Moved by copying to the other account's history, rather than within a shared one. */
-  copied: Schema.optionalKey(Schema.Boolean),
-});
-export type ClaudeThreadMoveOutcome = typeof ClaudeThreadMoveOutcome.Type;
-export const ClaudeThreadMoveResult = Schema.Struct({
-  outcomes: Schema.Array(ClaudeThreadMoveOutcome),
-});
-export type ClaudeThreadMoveResult = typeof ClaudeThreadMoveResult.Type;
 
 export const ProviderAuthCancelInput = Schema.Struct({
   instanceId: ProviderInstanceId,

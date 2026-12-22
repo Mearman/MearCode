@@ -387,38 +387,6 @@ export const DesktopUpdateCheckResultSchema = Schema.Struct({
 
 export const PRIMARY_LOCAL_ENVIRONMENT_ID = "primary";
 
-/** How long the desktop app waits for its local server to answer before calling startup failed. */
-export const DESKTOP_BACKEND_READINESS_TIMEOUT_MS = 180_000;
-
-/** How often the desktop app probes a server that already owns its T3 home. */
-export const DESKTOP_ATTACHED_SERVER_PROBE_INTERVAL_MS = 2_000;
-
-/** How long the desktop app waits for the owner's environment descriptor in one probe. */
-export const DESKTOP_HOME_OWNER_PROBE_TIMEOUT_MS = 2_000;
-
-/** How long a desktop session check or revoke request to an attached server may take. */
-export const DESKTOP_ATTACHED_SERVER_REQUEST_TIMEOUT_MS = 5_000;
-
-/** How long one bundled CLI run that issues or lists attached-server sessions may take. */
-export const DESKTOP_ATTACHED_SESSION_CLI_TIMEOUT_MS = 30_000;
-
-// One attached-server probe cycle with one stale session to revoke: five owner checks, the session
-// CLI run to issue and to list, and three requests (cached token, new token, revoke).
-const DESKTOP_ATTACHED_PROBE_CYCLE_MAX_MS =
-  5 * DESKTOP_HOME_OWNER_PROBE_TIMEOUT_MS +
-  2 * DESKTOP_ATTACHED_SESSION_CLI_TIMEOUT_MS +
-  3 * DESKTOP_ATTACHED_SERVER_REQUEST_TIMEOUT_MS;
-
-/**
- * The longest a desktop window waits for the local environment's address if main never reports it
- * failing. Main's clock starts after its first unready cycle and is read after each, so its last
- * cycle can begin one interval past the bound; revoking more sessions can take longer.
- */
-export const DESKTOP_PRIMARY_ADDRESS_SAFETY_CAP_MS =
-  DESKTOP_BACKEND_READINESS_TIMEOUT_MS +
-  DESKTOP_ATTACHED_SERVER_PROBE_INTERVAL_MS +
-  2 * DESKTOP_ATTACHED_PROBE_CYCLE_MAX_MS;
-
 export interface DesktopEnvironmentBootstrap {
   // Stable backend identity used to reopen routed projects.
   id: string;
@@ -428,8 +396,6 @@ export interface DesktopEnvironmentBootstrap {
   httpBaseUrl: string | null;
   wsBaseUrl: string | null;
   bootstrapToken?: string;
-  /** The app uses a server that already owned its T3 home (a background service or `t3 serve`). */
-  attached?: boolean;
 }
 
 export const DesktopEnvironmentBootstrapSchema = Schema.Struct({
@@ -439,7 +405,6 @@ export const DesktopEnvironmentBootstrapSchema = Schema.Struct({
   httpBaseUrl: Schema.NullOr(Schema.String),
   wsBaseUrl: Schema.NullOr(Schema.String),
   bootstrapToken: Schema.optionalKey(Schema.String),
-  attached: Schema.optionalKey(Schema.Boolean),
 });
 
 export const DesktopSshEnvironmentTargetSchema = Schema.Struct({
@@ -1207,10 +1172,6 @@ export interface DesktopBridge {
   /** False when the OS turned off middle-click PRIMARY paste (`gtk-enable-primary-paste`). */
   getPrimaryPasteEnabled?: () => boolean;
   getLocalEnvironmentBootstraps: () => readonly DesktopEnvironmentBootstrap[];
-  /** True while the main process reports the primary local backend's startup as failing. */
-  getPrimaryStartupFailing: () => boolean;
-  /** Tells the main process whether this window shows the local environment as unavailable. */
-  setPrimaryUnavailableShown: (shown: boolean) => Promise<void>;
   getLocalEnvironmentEnabled: () => boolean;
   setLocalEnvironmentEnabled: (enabled: boolean) => Promise<void>;
   /** The environment ID recorded in this app's T3 home, such as its own machine's background service. */

@@ -504,17 +504,12 @@ function clearThread(
 const readClearFork = Effect.fn(function* (
   sourceRuns: ReadonlyArray<ReturnType<typeof clearRun>>,
   sourceItems: ReadonlyArray<OrchestrationV2TurnItem>,
-  sourceIsSideChat = false,
-  sourceHandoffs: ReadonlyArray<unknown> = [],
 ) {
-  const forkedSource = clearThread(clearSourceId, {
+  const sourceThread = clearThread(clearSourceId, {
     type: "run",
     threadId: clearAncestorId,
     runId: clearAncestorRunId,
   });
-  const sourceThread = sourceIsSideChat
-    ? { ...forkedSource, lineage: { ...forkedSource.lineage, sideChat: true } }
-    : forkedSource;
   const fork = clearThread(ThreadId.make("thread:clear-fork"), {
     type: "run",
     threadId: clearSourceId,
@@ -543,7 +538,6 @@ const readClearFork = Effect.fn(function* (
               thread: sourceThread,
               runs: sourceRuns,
               attempts: [],
-              contextHandoffs: sourceHandoffs,
             }) as never,
       ),
   };
@@ -568,36 +562,5 @@ it.effect("portable fork history stops at /clear (freshContext) and drops ancest
       ],
     );
     assert.deepEqual(texts, ["after clear"]);
-  }),
-);
-
-it.effect("portable fork of a side chat carries the parent history it was opened from", () =>
-  Effect.gen(function* () {
-    const asked = RunId.make("run:side-chat-1");
-    const header = "Main thread activity since this side chat's starting point:";
-    const sideChatHandoff = (id: string, line: string, delivered: boolean) => ({
-      id,
-      transferId: `transfer:${id}`,
-      strategy: "manual_context",
-      targetRunId: asked,
-      createdAt: clearNow,
-      summaryText: ["framing", `${header}\n${line}`, "footer"].join("\n\n"),
-      ...(delivered ? { delivery: { status: "inline" } } : {}),
-    });
-    const texts = yield* readClearFork(
-      [clearRun(asked, clearSourceId, 1)],
-      [clearUserItem("side", clearSourceId, asked, "side question", 1)],
-      true,
-      // The side chat's session read the delivered block, not one still waiting.
-      [
-        sideChatHandoff("waiting", "- User: never sent", false),
-        sideChatHandoff("sent", "- User: parent work", true),
-      ],
-    );
-    assert.deepEqual(texts, [
-      "ancestor history",
-      `${header}\n- User: parent work`,
-      "side question",
-    ]);
   }),
 );

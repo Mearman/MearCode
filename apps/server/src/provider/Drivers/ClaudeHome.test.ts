@@ -24,9 +24,7 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
 
         expect(yield* resolveClaudeHomePath({ homePath })).toBe(resolved);
         expect((yield* makeClaudeEnvironment({ homePath })).CLAUDE_CONFIG_DIR).toBe(resolved);
-        expect(yield* makeClaudeContinuationGroupKey({ homePath })).toBe(
-          `claude:store:${path.join(resolved, "projects")}`,
-        );
+        expect(yield* makeClaudeContinuationGroupKey({ homePath })).toBe(`claude:home:${resolved}`);
         expect(yield* makeClaudeCapabilitiesCacheKey({ binaryPath: "claude", homePath })).toBe(
           `claude\0${resolved}\0`,
         );
@@ -41,7 +39,7 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
 
         expect(yield* resolveClaudeHomePath({ homePath: "" }, environment)).toBe(inherited);
         expect(yield* makeClaudeContinuationGroupKey({ homePath: "" }, environment)).toBe(
-          `claude:store:${path.join(inherited, "projects")}`,
+          `claude:home:${inherited}`,
         );
 
         const explicit = path.resolve(NodeOS.homedir(), ".claude-work");
@@ -49,25 +47,6 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
           explicit,
         );
       }),
-    );
-
-    it.effect("lets accounts that share one session store continue each other's threads", () =>
-      Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const root = yield* fileSystem.realPath(yield* fileSystem.makeTempDirectoryScoped());
-        const personal = path.join(root, ".claude");
-        const work = path.join(root, "managed", "home");
-        const other = path.join(root, ".claude-other");
-        yield* fileSystem.makeDirectory(path.join(personal, "projects"), { recursive: true });
-        yield* fileSystem.makeDirectory(work, { recursive: true });
-        yield* fileSystem.makeDirectory(path.join(other, "projects"), { recursive: true });
-        yield* fileSystem.symlink(path.join(personal, "projects"), path.join(work, "projects"));
-
-        const shared = yield* makeClaudeContinuationGroupKey({ homePath: personal });
-        expect(yield* makeClaudeContinuationGroupKey({ homePath: work })).toBe(shared);
-        expect(yield* makeClaudeContinuationGroupKey({ homePath: other })).not.toBe(shared);
-      }).pipe(Effect.scoped),
     );
   });
 

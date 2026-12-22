@@ -6,9 +6,7 @@ import {
 import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
-import * as ProviderAuthTerminal from "@t3tools/provider-core/server/providerAuthTerminal";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -48,14 +46,6 @@ const CLAUDE_AUTH_METHODS: ReadonlyArray<ProviderAuthMethod> = [
     type: "agent",
   },
 ];
-
-/** Runs the CLI's own `claude auth login` in a terminal the user drives; offered where a PTY exists. */
-const CLAUDE_TERMINAL_METHOD: ProviderAuthMethod = {
-  id: "terminal",
-  name: "Terminal",
-  description: "Runs claude auth login on this environment.",
-  type: "terminal",
-};
 
 const STATUS_TIMEOUT = "30 seconds";
 const OPENED_URL_FALLBACK_GRACE = "1 second";
@@ -127,7 +117,6 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
   const home = yield* HostProcess.HomeDirectory;
-  const pty = yield* Effect.serviceOption(PtyAdapter.PtyAdapter);
   const failure = (operation: string, detail: string, cause?: unknown) =>
     new ProviderSetupError({
       instanceId: options.instanceId,
@@ -180,40 +169,10 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
     Effect.orElseSucceed(() => false),
   );
 
-  /** Signs in through `claude auth login` in a terminal the user drives, then checks the result. */
-  const authenticateInTerminal = Effect.fn("ClaudeAuth.authenticateInTerminal")(function* (
-    context: ProviderAuthFlow.ProviderAuthFlowContext,
-  ) {
-    if (Option.isNone(pty)) {
-      return yield* failure("start", "Interactive sign-in is unavailable on this environment.");
-    }
-    // The CLI can save an account even when the terminal is closed early.
-    yield* Effect.addFinalizer(() => options.onChanged);
-    yield* ProviderAuthTerminal.runProviderAuthTerminal({
-      instanceId: options.instanceId,
-      pty: pty.value,
-      spawn: {
-        shell: options.binaryPath,
-        args: ["auth", "login", "--claudeai"],
-        cwd: home,
-        env: options.environment,
-      },
-      context,
-    });
-    yield* context.verifying;
-    if (!(yield* isSignedIn)) {
-      return yield* failure(
-        "start",
-        "Claude Code did not report a signed-in account. Start sign-in again.",
-      );
-    }
-  });
-
   const authenticate = Effect.fn("ClaudeAuth.authenticate")(function* (
     methodId: string,
     context: ProviderAuthFlow.ProviderAuthFlowContext,
   ) {
-    if (methodId === CLAUDE_TERMINAL_METHOD.id) return yield* authenticateInTerminal(context);
     // "server": the client's browser runs on this machine, so the CLI's localhost callback works.
     // Anything else gets claude.ai's code page, and the client pastes the code back.
     const sameMachine = context.callbackMode === "server";
@@ -419,9 +378,7 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
   const controller: ProviderAuthController = yield* ProviderAuthFlow.make({
     instanceId: options.instanceId,
     credentialBinding: { owner: "provider", key: options.credentialKey },
-    methods: Effect.succeed(
-      Option.isSome(pty) ? [...CLAUDE_AUTH_METHODS, CLAUDE_TERMINAL_METHOD] : CLAUDE_AUTH_METHODS,
-    ),
+    methods: Effect.succeed(CLAUDE_AUTH_METHODS),
     defaultMethodId: "claudeai",
     authenticate,
     logout,

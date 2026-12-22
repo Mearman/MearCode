@@ -19,7 +19,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
-import { codexDefaultReturnUrl, makeCodexManagedRuntime } from "./CodexManagedRuntime.ts";
+import { makeCodexManagedRuntime } from "./CodexManagedRuntime.ts";
 import { TOKEN_RENEWAL_MARGIN_MS } from "./CodexManagedTokenProtocol.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderCredentialStore from "./ProviderCredentialStore.ts";
@@ -281,16 +281,3 @@ it.live.each([
       ),
     ),
 );
-
-it("returns from a Codex sign-in to the dev URL, else the IPv4 loopback of a service started on ::", () => {
-  const base = { devUrl: undefined, host: "::", port: 3773 };
-  assert.equal(
-    codexDefaultReturnUrl({ ...base, privateNetworkOnly: true }),
-    "http://127.0.0.1:3773/welcome",
-  );
-  assert.equal(codexDefaultReturnUrl(base), "http://[::1]:3773/welcome");
-  assert.equal(
-    codexDefaultReturnUrl({ ...base, devUrl: new URL("http://localhost:5733/") }),
-    "http://localhost:5733/welcome",
-  );
-});

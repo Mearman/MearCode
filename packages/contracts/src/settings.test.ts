@@ -12,7 +12,6 @@ import {
   ClientSettingsSchema,
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
-  projectProviderInstanceRefusal,
   requiredScopesForProjectMutation,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
@@ -350,43 +349,6 @@ describe("resolveProjectProviderInstanceEnabled", () => {
       },
     };
     expect(resolveProjectProviderInstanceEnabled(settings, projectId, instanceId)).toBe(false);
-  });
-});
-
-describe("projectProviderInstanceRefusal", () => {
-  const projectId = "project-a" as ProjectId;
-  const instanceId = ProviderInstanceId.make("codex_work");
-  const configured = (enabled: boolean): ServerSettings["providerInstances"] => ({
-    [instanceId]: { driver: ProviderDriverKind.make("codex"), enabled },
-  });
-  const override = (enabled: boolean): ServerSettings["projectSettingsOverrides"] => ({
-    [projectId]: { providerInstances: { [instanceId]: { enabled } } },
-  });
-
-  it.each([
-    ["an enabled instance", configured(true), {}, undefined],
-    ["an instance the machine disabled", configured(false), {}, "disabled"],
-    ["an instance the project disabled", configured(true), override(false), "disabled"],
-    ["an instance only the project enabled", configured(false), override(true), undefined],
-    ["an id the server has no instance of", {}, {}, "unconfigured"],
-    ["an unknown id the project disabled", {}, override(false), "disabled"],
-  ] as const)("reads %s", (_name, providerInstances, projectSettingsOverrides, refusal) => {
-    const settings: ServerSettings = {
-      ...DEFAULT_SERVER_SETTINGS,
-      providerInstances,
-      projectSettingsOverrides,
-    };
-    expect(projectProviderInstanceRefusal(settings, projectId, instanceId)).toBe(refusal);
-  });
-
-  it("lets a default-enabled default instance run without any configuration", () => {
-    expect(
-      projectProviderInstanceRefusal(
-        DEFAULT_SERVER_SETTINGS,
-        projectId,
-        ProviderInstanceId.make("claudeAgent"),
-      ),
-    ).toBeUndefined();
   });
 });
 

@@ -11,7 +11,7 @@ import * as PrimaryEnvironmentHttpLayer from "../environments/primary/httpLayer"
 import * as Dpop from "../cloud/dpop";
 import * as ManagedRelayLayer from "../cloud/managedRelayLayer";
 import {
-  relayTelemetryEnabled,
+  relayTracingConsent,
   resolveCloudPublicConfig,
   resolveRelayTracingConfig,
 } from "../cloud/publicConfig";
@@ -31,7 +31,7 @@ const layerRelayTracing = RelayTracing.layer(
     serviceInstanceId: ClientTracer.serviceInstanceId,
     client: typeof window !== "undefined" && window.desktopBridge ? "desktop" : "web",
   },
-  { isEnabled: () => relayTelemetryEnabled() === true },
+  { consent: relayTracingConsent },
 ).pipe(Layer.provide(layerHttpClient));
 
 type RuntimeLayerSource =
@@ -42,34 +42,16 @@ type RuntimeLayerSource =
   | typeof ClientTracer.layer
   | ReturnType<typeof ManagedRelayLayer.layer>;
 
+const primaryHttpRuntime = ManagedRuntime.make(
+  PrimaryEnvironmentHttpClient.layer.pipe(Layer.provide(PrimaryEnvironmentHttpLayer.layer)),
+);
+
 export type PrimaryHttpEffectRunner = <A, E>(
   effect: Effect.Effect<A, E, PrimaryEnvironmentHttpClient.PrimaryEnvironmentHttpClient>,
 ) => Promise<A>;
 
-/**
- * Runs effects against one primary client that `layer` builds on first use. A failed build is
- * dropped so the next call builds again, instead of ManagedRuntime replaying the cached failure.
- */
-export function makePrimaryHttpRunner<E>(
-  layer: Layer.Layer<PrimaryEnvironmentHttpClient.PrimaryEnvironmentHttpClient, E>,
-): PrimaryHttpEffectRunner {
-  let runtime = ManagedRuntime.make(layer);
-  return async (effect) => {
-    const current = runtime;
-    try {
-      await current.context();
-    } catch (error) {
-      if (runtime === current) runtime = ManagedRuntime.make(layer);
-      void current.dispose();
-      throw error;
-    }
-    return current.runPromise(effect);
-  };
-}
-
-const livePrimaryHttpRunner = makePrimaryHttpRunner(
-  PrimaryEnvironmentHttpClient.layer.pipe(Layer.provide(PrimaryEnvironmentHttpLayer.layer)),
-);
+const livePrimaryHttpRunner: PrimaryHttpEffectRunner = (effect) =>
+  primaryHttpRuntime.runPromise(effect);
 
 let primaryHttpRunner = livePrimaryHttpRunner;
 

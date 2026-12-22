@@ -13,7 +13,6 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import * as SubscriptionRef from "effect/SubscriptionRef";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 import { vi } from "vite-plus/test";
@@ -31,7 +30,6 @@ import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
 import * as DesktopBackendConfiguration from "./DesktopBackendConfiguration.ts";
 import * as DesktopBackendPool from "./DesktopBackendPool.ts";
-import { setPrimaryUnavailableShown } from "../ipc/methods/window.ts";
 import type { DesktopBackendStartConfig } from "./DesktopBackendManager.ts";
 
 // These backends use synthetic PIDs; never spawn the native recovery worker against them.
@@ -98,7 +96,6 @@ const makeFakeBackendProcess = Effect.fn("test.makeFakeBackendProcess")(function
 });
 
 const runningConfig = {
-  _tag: "Spawn",
   executablePath: "/electron",
   args: [],
   entryPath: "/server/bin.mjs",
@@ -134,20 +131,10 @@ function layerPool(
     readonly httpClient?: HttpClient.HttpClient;
     readonly onReady?: Effect.Effect<void>;
     readonly backend?: Effect.Success<ReturnType<typeof makeFakeBackendProcess>>;
-    // The recovery worker is a real process with wall-clock deadlines the test clock cannot move.
-    readonly withoutRecoveryWorker?: boolean;
     readonly onErrorBox?: (title: string, content: string) => Effect.Effect<void>;
   } = {},
-): Layer.Layer<
-  DesktopBackendPool.DesktopBackendPool | DesktopState.DesktopState | DesktopWindow.DesktopWindow
-> {
-  const poolLayer =
-    options.withoutRecoveryWorker === true
-      ? DesktopBackendPool.layerWithRecoveryWorker.pipe(
-          Layer.provide(Layer.succeed(DesktopBackendPool.DesktopBackendRecoveryWorker, undefined)),
-        )
-      : DesktopBackendPool.layer;
-  return poolLayer.pipe(
+): Layer.Layer<DesktopBackendPool.DesktopBackendPool> {
+  return DesktopBackendPool.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         DesktopEnvironment.layer({
@@ -270,7 +257,6 @@ const makeUpdateMarkerFixture = () =>
     const files = new Map([[markerPath, JSON.stringify({ startedAt: 0, expiresAt: 60_000 })]]);
     const removed: string[] = [];
     const config: DesktopBackendStartConfig = {
-      _tag: "Spawn",
       executablePath: "/electron",
       args: [],
       entryPath: "/server/bin.mjs",
@@ -471,359 +457,4 @@ describe("DesktopBackendPool", () => {
       assert.equal(Option.isNone(yield* pool.get(id)), true);
     }).pipe(Effect.provide(layerPool(Ref.makeUnsafe("Windows")))),
   );
-
-  it.effect("reloads a main window that read the WSL endpoint before the Windows fallback", () =>
-    Effect.gen(function* () {
-      const events: string[] = [];
-      let resolves = 0;
-      const resolvePrimary = Effect.sync(() =>
-        resolves++ === 0
-          ? {
-              ...runningConfig,
-              preflightFailure: Option.some({
-                reason: "WSL still unavailable",
-                fatal: false,
-                retryLimit: 1,
-              }),
-            }
-          : runningConfig,
-      );
-      const ready = yield* Deferred.make<void>();
-      yield* Effect.gen(function* () {
-        const primary = yield* (yield* DesktopBackendPool.DesktopBackendPool).primary;
-        yield* primary.start;
-        yield* TestClock.adjust(Duration.seconds(1));
-        yield* Deferred.await(ready);
-
-        assert.deepEqual(events, ["reload", "ready"]);
-      }).pipe(
-        Effect.provide(
-          layerPool(Ref.makeUnsafe("WSL"), {
-            resolvePrimary,
-            spawner: ChildProcessSpawner.make(() =>
-              Effect.gen(function* () {
-                const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
-                const exit = Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0)).pipe(
-                  Effect.asVoid,
-                );
-                yield* Effect.addFinalizer(() => exit);
-                return ChildProcessSpawner.makeHandle({
-                  pid: ChildProcessSpawner.ProcessId(123),
-                  stdout: Stream.empty,
-                  stderr: Stream.empty,
-                  all: Stream.empty,
-                  exitCode: Deferred.await(exited),
-                  exitStatus: Effect.map(Deferred.await(exited), (code) => ({
-                    _tag: "Exited",
-                    code,
-                  })),
-                  isRunning: Effect.succeed(true),
-                  kill: () => exit,
-                  stdin: Sink.drain,
-                  getInputFd: () => Sink.drain,
-                  getOutputFd: () => Stream.empty,
-                  unref: Effect.succeed(Effect.void),
-                });
-              }),
-            ),
-            httpClient: HttpClient.make((request) =>
-              Effect.succeed(
-                HttpClientResponse.fromWeb(request, new Response(null, { status: 200 })),
-              ),
-            ),
-            onMainContentsCommand: (command) => Effect.sync(() => void events.push(command)),
-            onReady: Effect.sync(() => void events.push("ready")).pipe(
-              Effect.andThen(Deferred.succeed(ready, undefined)),
-              Effect.asVoid,
-            ),
-          }),
-        ),
-      );
-    }),
-  );
-
-  describe("main window reload when the primary becomes ready", () => {
-    // Each spawned backend answers at once and runs until the test ends it.
-    const restartablePool = (events: string[], readyRuns: Queue.Queue<void>) => {
-      const exits: Array<Deferred.Deferred<ChildProcessSpawner.ExitCode>> = [];
-      const layer = layerPool(Ref.makeUnsafe("Local"), {
-        config: runningConfig,
-        // Only the server entry exists, so no update marker holds a restart back.
-        fileSystem: { exists: (path) => Effect.succeed(path === runningConfig.entryPath) },
-        withoutRecoveryWorker: true,
-        spawner: ChildProcessSpawner.make(() =>
-          Effect.gen(function* () {
-            const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
-            exits.push(exited);
-            const exit = Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0)).pipe(
-              Effect.asVoid,
-            );
-            yield* Effect.addFinalizer(() => exit);
-            return ChildProcessSpawner.makeHandle({
-              pid: ChildProcessSpawner.ProcessId(100 + exits.length),
-              stdout: Stream.empty,
-              stderr: Stream.empty,
-              all: Stream.empty,
-              exitCode: Deferred.await(exited),
-              exitStatus: Effect.map(Deferred.await(exited), (code) => ({ _tag: "Exited", code })),
-              isRunning: Effect.succeed(true),
-              kill: () => exit,
-              stdin: Sink.drain,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-              unref: Effect.succeed(Effect.void),
-            });
-          }),
-        ),
-        httpClient: HttpClient.make((request) =>
-          Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null, { status: 200 }))),
-        ),
-        onMainContentsCommand: (command) => Effect.sync(() => void events.push(command)),
-        onReady: Effect.sync(() => void events.push("ready")).pipe(
-          Effect.andThen(Queue.offer(readyRuns, undefined)),
-          Effect.asVoid,
-        ),
-      });
-      // The backend dies at the same address and the pool starts it again.
-      const crash = Effect.suspend(() => {
-        const current = exits.at(-1);
-        if (current === undefined) return Effect.die("no backend has started");
-        return Deferred.succeed(current, ChildProcessSpawner.ExitCode(1));
-      });
-      return { layer, crash };
-    };
-
-    const awaitReady = (readyRuns: Queue.Queue<void>) =>
-      Effect.gen(function* () {
-        for (let tick = 0; tick < 50; tick++) {
-          if (Option.isSome(yield* Queue.poll(readyRuns))) return;
-          yield* TestClock.adjust(Duration.millis(200));
-        }
-        return yield* Effect.die("the primary never became ready");
-      });
-
-    const markShownByRenderer = Effect.gen(function* () {
-      const { mainPage } = yield* DesktopState.DesktopState;
-      yield* Ref.update(mainPage, (page) => ({ ...page, showsPrimaryUnavailable: true }));
-    });
-
-    // What the main window does when its reload starts the next page.
-    const loadNextPage = Effect.gen(function* () {
-      const { mainPage } = yield* DesktopState.DesktopState;
-      yield* Ref.update(mainPage, DesktopState.nextMainPage);
-    });
-
-    const reportFailing = Effect.gen(function* () {
-      const { primaryBackendStartup } = yield* DesktopState.DesktopState;
-      yield* SubscriptionRef.set(primaryBackendStartup, {
-        _tag: "Failing",
-        reason: "The server using this T3 home is not answering.",
-        kind: "generic",
-        output: "",
-      });
-    });
-
-    it.effect("reloads a window that showed the primary unavailable before its first start", () =>
-      Effect.gen(function* () {
-        const events: string[] = [];
-        const readyRuns = yield* Queue.unbounded<void>();
-        const pool = restartablePool(events, readyRuns);
-        yield* Effect.gen(function* () {
-          yield* markShownByRenderer;
-          yield* (yield* (yield* DesktopBackendPool.DesktopBackendPool).primary).start;
-          yield* awaitReady(readyRuns);
-
-          assert.deepEqual(events, ["reload", "ready"]);
-        }).pipe(Effect.provide(pool.layer));
-      }),
-    );
-
-    it.effect("leaves a working window alone when the primary recovers at the same address", () =>
-      Effect.gen(function* () {
-        const events: string[] = [];
-        const readyRuns = yield* Queue.unbounded<void>();
-        const pool = restartablePool(events, readyRuns);
-        yield* Effect.gen(function* () {
-          yield* (yield* (yield* DesktopBackendPool.DesktopBackendPool).primary).start;
-          yield* awaitReady(readyRuns);
-          yield* pool.crash;
-          yield* awaitReady(readyRuns);
-
-          assert.deepEqual(events, ["ready", "ready"]);
-        }).pipe(Effect.provide(pool.layer));
-      }),
-    );
-
-    it.effect("leaves a working window alone when a primary reported failing recovers", () =>
-      Effect.gen(function* () {
-        const events: string[] = [];
-        const readyRuns = yield* Queue.unbounded<void>();
-        const pool = restartablePool(events, readyRuns);
-        yield* Effect.gen(function* () {
-          yield* (yield* (yield* DesktopBackendPool.DesktopBackendPool).primary).start;
-          yield* awaitReady(readyRuns);
-          yield* pool.crash;
-          yield* reportFailing;
-          yield* awaitReady(readyRuns);
-
-          assert.deepEqual(events, ["ready", "ready"]);
-        }).pipe(Effect.provide(pool.layer));
-      }),
-    );
-
-    it.effect("reloads a window once for one error page, not again after the next page loads", () =>
-      Effect.gen(function* () {
-        const events: string[] = [];
-        const readyRuns = yield* Queue.unbounded<void>();
-        const pool = restartablePool(events, readyRuns);
-        yield* Effect.gen(function* () {
-          yield* markShownByRenderer;
-          yield* (yield* (yield* DesktopBackendPool.DesktopBackendPool).primary).start;
-          yield* awaitReady(readyRuns);
-          yield* loadNextPage;
-          yield* pool.crash;
-          yield* awaitReady(readyRuns);
-
-          assert.deepEqual(events, ["reload", "ready", "ready"]);
-        }).pipe(Effect.provide(pool.layer));
-      }),
-    );
-
-    it.effect(
-      "reloads a window that gave up during an outage after the primary had been ready",
-      () =>
-        Effect.gen(function* () {
-          const events: string[] = [];
-          const readyRuns = yield* Queue.unbounded<void>();
-          const pool = restartablePool(events, readyRuns);
-          yield* Effect.gen(function* () {
-            yield* (yield* (yield* DesktopBackendPool.DesktopBackendPool).primary).start;
-            yield* awaitReady(readyRuns);
-            yield* pool.crash;
-            yield* markShownByRenderer;
-            yield* awaitReady(readyRuns);
-
-            assert.deepEqual(events, ["ready", "reload", "ready"]);
-          }).pipe(Effect.provide(pool.layer));
-        }),
-    );
-
-    it.effect("does not reload again for a page already being reloaded", () =>
-      Effect.gen(function* () {
-        const events: string[] = [];
-        const readyRuns = yield* Queue.unbounded<void>();
-        const pool = restartablePool(events, readyRuns);
-        yield* Effect.gen(function* () {
-          const { mainPage } = yield* DesktopState.DesktopState;
-          // The page reported the error page, and a reload of it was already requested.
-          yield* Ref.update(mainPage, (page) => ({
-            ...page,
-            showsPrimaryUnavailable: true,
-            reloadRequested: true,
-          }));
-          yield* (yield* (yield* DesktopBackendPool.DesktopBackendPool).primary).start;
-          yield* awaitReady(readyRuns);
-
-          assert.deepEqual(events, ["ready"]);
-        }).pipe(Effect.provide(pool.layer));
-      }),
-    );
-
-    it.effect("reloads once per recovery while every reloaded page reports the error page", () =>
-      Effect.gen(function* () {
-        const events: string[] = [];
-        const readyRuns = yield* Queue.unbounded<void>();
-        const pool = restartablePool(events, readyRuns);
-        yield* Effect.gen(function* () {
-          const { mainPage } = yield* DesktopState.DesktopState;
-          // What the main window's preload and renderer do for a page that shows the error page.
-          const failingPage = Effect.gen(function* () {
-            const { load } = yield* Ref.updateAndGet(mainPage, DesktopState.nextMainPage);
-            yield* setPrimaryUnavailableShown.handler({ load, shown: true });
-          });
-          yield* failingPage;
-          yield* (yield* (yield* DesktopBackendPool.DesktopBackendPool).primary).start;
-          yield* awaitReady(readyRuns);
-          for (let page = 0; page < 3; page++) yield* failingPage;
-          assert.deepEqual(events, ["reload", "ready"]);
-
-          yield* pool.crash;
-          yield* awaitReady(readyRuns);
-          for (let page = 0; page < 3; page++) yield* failingPage;
-          assert.deepEqual(events, ["reload", "ready", "reload", "ready"]);
-        }).pipe(Effect.provide(pool.layer));
-      }),
-    );
-
-    // What the main window's preload and renderer do for a page that shows the error page.
-    const reportFailingPage = Effect.gen(function* () {
-      const { mainPage } = yield* DesktopState.DesktopState;
-      const { load } = yield* Ref.updateAndGet(mainPage, DesktopState.nextMainPage);
-      yield* setPrimaryUnavailableShown.handler({ load, shown: true });
-    });
-    const reloadCount = (events: ReadonlyArray<string>) =>
-      events.filter((event) => event === "reload").length;
-
-    it.effect(
-      "reloads once per readiness when pages start failing after the primary is ready",
-      () =>
-        Effect.gen(function* () {
-          const events: string[] = [];
-          const readyRuns = yield* Queue.unbounded<void>();
-          const pool = restartablePool(events, readyRuns);
-          yield* Effect.gen(function* () {
-            yield* (yield* (yield* DesktopBackendPool.DesktopBackendPool).primary).start;
-            yield* awaitReady(readyRuns);
-            for (let page = 0; page < 3; page++) yield* reportFailingPage;
-            assert.equal(reloadCount(events), 1);
-
-            yield* pool.crash;
-            yield* awaitReady(readyRuns);
-            for (let page = 0; page < 3; page++) yield* reportFailingPage;
-            assert.equal(reloadCount(events), 2);
-          }).pipe(Effect.provide(pool.layer));
-        }),
-    );
-
-    it.effect("an unused readiness gives the next one no second reload", () =>
-      Effect.gen(function* () {
-        const events: string[] = [];
-        const readyRuns = yield* Queue.unbounded<void>();
-        const pool = restartablePool(events, readyRuns);
-        yield* Effect.gen(function* () {
-          yield* (yield* (yield* DesktopBackendPool.DesktopBackendPool).primary).start;
-          yield* awaitReady(readyRuns);
-          yield* pool.crash;
-          // Reported while the primary is down, so the next readiness reloads the window.
-          yield* reportFailingPage;
-          yield* awaitReady(readyRuns);
-          for (let page = 0; page < 3; page++) yield* reportFailingPage;
-
-          assert.equal(reloadCount(events), 1);
-        }).pipe(Effect.provide(pool.layer));
-      }),
-    );
-
-    it.effect("reloads the main window once per page, however many reasons arrive", () =>
-      Effect.gen(function* () {
-        const reloads: string[] = [];
-        const mainPage = yield* Ref.make<DesktopState.MainPageState>({
-          load: 0,
-          showsPrimaryUnavailable: true,
-          reloadRequested: false,
-        });
-        const reloadMain = DesktopBackendPool.reloadMainOncePerPageLoad(mainPage, {
-          runMainContentsCommand: (command) => Effect.sync(() => void reloads.push(command)),
-        });
-        // A recovered primary, then its renewed session, before the reload starts the next page.
-        yield* reloadMain;
-        yield* reloadMain;
-        assert.deepEqual(reloads, ["reload"]);
-        // A session renewed after the next page started still reaches that page.
-        yield* Ref.update(mainPage, DesktopState.nextMainPage);
-        yield* reloadMain;
-        assert.deepEqual(reloads, ["reload", "reload"]);
-      }),
-    );
-  });
 });

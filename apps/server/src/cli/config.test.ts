@@ -5,12 +5,11 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { afterEach, assert, expect, it, vi } from "@effect/vitest";
+import { assert, expect, it, vi } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
@@ -35,22 +34,8 @@ import {
 import { deriveServerPaths } from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
-import { Ipv6FlagsPath } from "../hostNetworkInterfaces.ts";
 import { resolveLocalOrigin } from "../startupAccess.ts";
-import { resolveCliAuthConfig, resolveServerConfig } from "./config.ts";
-
-const createdDirectories: Array<string> = [];
-/** A fresh temporary directory, removed after the test that made it. */
-const tempDir = (prefix: string) => {
-  const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), prefix));
-  createdDirectories.push(directory);
-  return directory;
-};
-afterEach(() => {
-  for (const directory of createdDirectories.splice(0)) {
-    NodeFS.rmSync(directory, { recursive: true, force: true });
-  }
-});
+import { resolveServerConfig } from "./config.ts";
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
   deriveServerPaths(baseDir, devUrl, { baseDirIsExplicit: true });
@@ -692,87 +677,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       }),
   );
 
-  it.effect("binds :: only for a stable unique-local address, by the kernel's address flags", () =>
-    Effect.gen(function* () {
-      const { join } = yield* Path.Path;
-      const baseDir = join(NodeOS.tmpdir(), "t3-cli-config-service-flags");
-      const ula = {
-        address: "fd00:1::10",
-        netmask: "ffff:ffff:ffff:ffff::",
-        family: "IPv6" as const,
-        mac: "aa:bb:cc:dd:ee:ff",
-        internal: false,
-        cidr: "fd00:1::10/64",
-        scopeid: 0,
-      };
-      const flagsFile = NodePath.join(tempDir("t3-flags-"), "if_inet6");
-      const hostWithFlags = (flags: string) =>
-        Effect.sync(() =>
-          NodeFS.writeFileSync(flagsFile, `fd000001000000000000000000000010 02 40 00 ${flags} en0`),
-        ).pipe(
-          Effect.andThen(
-            resolveServerConfig(minimalWebFlags(baseDir), Option.none()).pipe(
-              Effect.map(({ host }) => host),
-              Effect.provide(
-                Layer.mergeAll(
-                  ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_LAN: "true" } })),
-                  NetService.layer,
-                ),
-              ),
-              Effect.provideService(HostProcess.Platform, "linux"),
-              Effect.provideService(HostProcess.NetworkInterfaces, () => ({ en0: [ula] })),
-              Effect.provideService(Ipv6FlagsPath, flagsFile),
-            ),
-          ),
-        );
-      expect(yield* hostWithFlags("00")).toBe("::");
-      // Temporary and deprecated addresses are not stable.
-      expect(yield* hostWithFlags("01")).toBe("0.0.0.0");
-      expect(yield* hostWithFlags("20")).toBe("0.0.0.0");
-    }),
-  );
-
-  it.effect("chooses no listener, waits and logs nothing for a command that binds nothing", () =>
-    Effect.gen(function* () {
-      const messages: Array<string> = [];
-      const logger = Logger.make<unknown, void>(({ message }) => {
-        messages.push(JSON.stringify(message));
-      });
-      const flagsFile = NodePath.join(tempDir("t3-cli-auth-flags-"), "if_inet6");
-      // A unique-local address that never settles: serving would wait the full timeout.
-      NodeFS.writeFileSync(flagsFile, "fd000001000000000000000000000010 02 40 00 40 en0");
-      const config = yield* resolveCliAuthConfig(
-        { baseDir: Option.some(tempDir("t3-cli-auth-")) },
-        Option.none(),
-      ).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_LAN: "true" } })),
-            NetService.layer,
-            Logger.layer([logger]),
-          ),
-        ),
-        Effect.provideService(HostProcess.Platform, "linux"),
-        Effect.provideService(HostProcess.NetworkInterfaces, () => ({
-          en0: [
-            {
-              address: "fd00:1::10",
-              netmask: "ffff:ffff:ffff:ffff::",
-              family: "IPv6" as const,
-              mac: "aa:bb:cc:dd:ee:ff",
-              internal: false,
-              cidr: "fd00:1::10/64",
-              scopeid: 0,
-            },
-          ],
-        })),
-        Effect.provideService(Ipv6FlagsPath, flagsFile),
-      );
-      expect(config.privateNetworkOnly).toBe(true);
-      expect(messages.join()).not.toContain("Listening on every");
-    }),
-  );
-
   it.effect("listens on private networks per T3CODE_LAN, else under the service launcher", () =>
     Effect.gen(function* () {
       const { join } = yield* Path.Path;
@@ -780,7 +684,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       const resolveHost = (input: {
         readonly connected: boolean;
         readonly env?: Record<string, string>;
-        readonly ipv6?: boolean;
       }) =>
         resolveServerConfig(minimalWebFlags(baseDir), Option.none()).pipe(
           Effect.map(({ host, privateNetworkOnly, loopbackByDefault }) => ({
@@ -794,31 +697,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
               NetService.layer,
             ),
           ),
-          Effect.provideService(HostProcess.NetworkInterfaces, () => ({
-            en0: [
-              {
-                address: "192.168.1.10",
-                netmask: "255.255.255.0",
-                family: "IPv4",
-                mac: "aa:bb:cc:dd:ee:ff",
-                internal: false,
-                cidr: "192.168.1.10/24",
-              },
-              ...(input.ipv6 === true
-                ? [
-                    {
-                      address: "fd00:1::10",
-                      netmask: "ffff:ffff:ffff:ffff::",
-                      family: "IPv6" as const,
-                      mac: "aa:bb:cc:dd:ee:ff",
-                      internal: false,
-                      cidr: "fd00:1::10/64",
-                      scopeid: 0,
-                    },
-                  ]
-                : []),
-            ],
-          })),
           Effect.provideService(HostProcess.Environment, {
             [SERVICE_LAUNCHER_CONTEXT_ENV]: JSON.stringify({
               protocol: SERVICE_LAUNCHER_PROTOCOL,
@@ -838,11 +716,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         host: "0.0.0.0",
         privateNetworkOnly: true,
         loopbackByDefault: undefined,
-      });
-      // A host with IPv6 on a network also serves IPv6 peers.
-      expect(yield* resolveHost({ connected: true, ipv6: true })).toEqual({
-        host: "::",
-        privateNetworkOnly: true,
       });
       // `service.env` reaches the server as its environment.
       expect(yield* resolveHost({ connected: true, env: { T3CODE_HOST: "127.0.0.1" } })).toEqual({

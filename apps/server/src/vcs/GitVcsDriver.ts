@@ -1,7 +1,6 @@
 import * as NodeBuffer from "node:buffer";
 
 import * as Arr from "effect/Array";
-import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -435,14 +434,6 @@ export const RepositoryHooks = Context.Reference<RepositoryHooksPolicy>("t3/vcs/
 });
 
 export const BackgroundGitWork = VcsProcess.BackgroundGitWork;
-
-/**
- * The clock file timestamps follow. Waiting for the filesystem to stamp a later second takes real
- * time, so this stays live under a test clock. The driver reads it once, when it is made.
- */
-export const FileTimestampClock = Context.Reference<Clock.Clock>("t3/vcs/FileTimestampClock", {
-  defaultValue: () => Clock.Clock.defaultValue(),
-});
 
 export class GitVcsDriver extends Context.Service<
   GitVcsDriver,

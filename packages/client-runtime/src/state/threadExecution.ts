@@ -1,6 +1,5 @@
 import {
-  latestT3ExecutedRun,
-  runsByOrigin,
+  latestExecutedRun,
   latestRootProviderFailure,
   latestRootProviderFailureItem,
   latestUnheldRun,
@@ -128,9 +127,7 @@ function latestMatchingRun(
   projection: ThreadStructure,
   predicate: (run: OrchestrationV2ThreadProjection["runs"][number]) => boolean,
 ): OrchestrationV2ThreadProjection["runs"][number] | null {
-  return runsByOrigin(projection.runs, "any").reduce<
-    OrchestrationV2ThreadProjection["runs"][number] | null
-  >(
+  return projection.runs.reduce<OrchestrationV2ThreadProjection["runs"][number] | null>(
     (latest, candidate) =>
       predicate(candidate) && (latest === null || candidate.ordinal > latest.ordinal)
         ? candidate
@@ -259,7 +256,6 @@ function summarizeThreadRun(
           : providerStarting(run, session, phase, providers)
         : { turnEnded: true }),
     ...(run.sourcePlanRef === undefined ? {} : { sourcePlanRef: run.sourcePlanRef }),
-    ...(run.nativeOrigin === undefined ? {} : { external: true as const }),
   };
 }
 
@@ -468,7 +464,7 @@ export function deriveResumableRunId(
   >,
   runtime: Pick<ThreadStructureRuntime, "lastErrorClass"> | null,
 ): RunId | null {
-  const run = latestT3ExecutedRun(projection.runs);
+  const run = latestExecutedRun(projection.runs);
   const failure = latestRootProviderFailure(run, projection.turnItems);
   const resumable =
     run?.status === "interrupted" ||
@@ -554,11 +550,7 @@ export function deriveThreadStructureRuntime(
   if (latestRunProjection === null && !backgroundWorkHoldsRun) return null;
   const activeRunId =
     latestMatchingRun(projection, (run) => INTERRUPTIBLE_RUN_STATUSES.has(run.status))?.id ?? null;
-  // As the server's shells: a transcript run's failure is shown, but is not one T3 recovers from.
-  const failureItem =
-    latestRunProjection?.nativeOrigin === undefined
-      ? latestRootProviderFailureItem(latestRunProjection, projection.turnItems)
-      : null;
+  const failureItem = latestRootProviderFailureItem(latestRunProjection, projection.turnItems);
   const activityStatus = (liveActivityRun ?? latestRunProjection)?.status ?? "idle";
   return {
     status: usageLimitedRun
@@ -599,7 +591,7 @@ function threadErrorSource(
   }
   if (sessionError === null) return null;
   let ended: ThreadStructure["runs"][number] | null = null;
-  for (const run of runsByOrigin(projection.runs, "any")) {
+  for (const run of projection.runs) {
     if (run.status !== "failed" && run.status !== "completed") continue;
     if (ended === null || run.ordinal > ended.ordinal) ended = run;
   }
@@ -826,8 +818,7 @@ export function presentRunStop(
 ): RunStopPresentation | null {
   let active: ThreadStructure["runs"][number] | null = null;
   let latest: ThreadStructure["runs"][number] | null = null;
-  // As the server's Stop: a transcript run ended outside T3 and holds no Stop.
-  for (const candidate of runsByOrigin(projection.runs, "t3")) {
+  for (const candidate of projection.runs) {
     // Queued follow-ups never ran, so they hold no Stop of their own.
     if (candidate.status !== "queued" && candidate.ordinal > (latest?.ordinal ?? -1))
       latest = candidate;

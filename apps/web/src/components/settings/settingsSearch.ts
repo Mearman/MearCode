@@ -555,54 +555,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("usage quota rate limit reset recover continue")],
   },
   {
-    id: "claude-session-sync",
-    title: msg("Show Claude Code sessions"),
-    to: "/settings/threads",
-    searchTerms: [msg("claude code terminal sessions transcripts import sync history")],
-  },
-  {
-    id: "claude-session-background-fill",
-    title: msg("Read unopened sessions in the background"),
-    to: "/settings/threads",
-    searchTerms: [msg("claude code sessions history backfill fill idle")],
-  },
-  {
-    id: "claude-compact-before-account-move",
-    title: msg("Compact before moving to another account"),
-    to: "/settings/threads",
-    searchTerms: [msg("claude account move switch compact summary")],
-  },
-  {
-    id: "claude-session-free-disk",
-    title: msg("Minimum free disk (GB)"),
-    to: "/settings/threads",
-    searchTerms: [msg("claude code sessions disk space storage floor")],
-  },
-  {
-    id: "claude-session-additional-homes",
-    title: msg("Additional Claude homes"),
-    to: "/settings/threads",
-    searchTerms: [msg("claude code config dir home accounts sessions")],
-  },
-  {
-    id: "claude-session-excluded-folders",
-    title: msg("Excluded session folders"),
-    to: "/settings/threads",
-    searchTerms: [msg("claude code sessions exclude ignore folders directories")],
-  },
-  {
-    id: "claude-session-held-send",
-    title: msg("Sending to an open session"),
-    to: "/settings/threads",
-    searchTerms: [msg("claude code terminal held session send fork ask default")],
-  },
-  {
-    id: "claude-session-restore",
-    title: msg("Restore a deleted session"),
-    to: "/settings/threads",
-    searchTerms: [msg("claude code sessions undelete restore deleted thread")],
-  },
-  {
     id: "working-shelf",
     title: msg("Working section"),
     to: "/settings/general",
@@ -953,6 +905,16 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("In-app notifications"),
     to: "/settings/general",
     searchTerms: [msg("notification toast popup completion input approval failure")],
+  },
+  {
+    id: "telemetry",
+    title: msg("Telemetry"),
+    to: "/settings/general",
+    searchTerms: [
+      msg(
+        "privacy analytics usage data tracking opt out diagnostics crash reports off minimal full",
+      ),
+    ],
   },
   {
     id: "language",

@@ -2,16 +2,12 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   ChatAttachmentId,
   ChatFileAttachment,
-  ChatImageAttachment,
   ProviderDriverKind,
   ProviderInstanceId,
   ScheduledTaskId,
 } from "@t3tools/contracts";
-import { PROVIDER_THREAD_IN_USE_FAILURE_CODE } from "@t3tools/provider-core/client";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import * as Effect from "effect/Effect";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 
 describe("Spec: Provider Switch & Context Handoff", () => {
   const codexModel = {
@@ -432,6 +428,89 @@ describe("Spec: Provider Switch & Context Handoff", () => {
       );
     },
   );
+
+  it.effect(
+    "[#62929] the first message after a fresh scheduled run on a new provider gets the conversation",
+    () => {
+      const t = Thread.ref("scheduled-reply");
+      return story(
+        Story.runningTurn(t, "plan the release"),
+        Story.emit(Provider.assistantMessage(t, "CODEX_PLAN")),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.switchProvider(t, claudeModel)),
+        Story.when(
+          Thread.send(t, "daily check", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+        Story.call(codex.unloadThread, { threadId: t }),
+        Story.succeed(codex.unloadThread),
+        Story.turnStarts(t, /daily check/, { provider: claude }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.send(t, "first reply")),
+        Story.turnStarts(t, /CODEX_PLAN[\s\S]*first reply/, { provider: claude }),
+      );
+    },
+  );
+
+  it.effect(
+    "[#62929] a message queued behind a fresh scheduled run on a new provider gets the conversation",
+    () => {
+      const t = Thread.ref("queued-reply");
+      return story(
+        Story.runningTurn(t, "plan the release"),
+        Story.emit(Provider.assistantMessage(t, "CODEX_PLAN")),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.when(Thread.switchProvider(t, claudeModel)),
+        Story.when(
+          Thread.send(t, "daily check", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+        Story.call(codex.unloadThread, { threadId: t }),
+        Story.succeed(codex.unloadThread),
+        Story.turnStarts(t, /daily check/, { provider: claude }),
+        Story.when(Thread.queue(t, "queued reply")),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.turnStarts(t, /CODEX_PLAN[\s\S]*queued reply/, { provider: claude }),
+      );
+    },
+  );
+
+  it.effect(
+    "[#62929] queued messages that name their model do not follow a scheduled run queued ahead of them",
+    () => {
+      const t = Thread.ref("queued-behind-queued-schedule");
+      return story(
+        Story.runningTurn(t, "plan the release"),
+        Story.when(
+          Thread.queue(t, "daily check", {
+            modelSelection: claudeModel,
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+        Story.when(Thread.queue(t, "queued reply", { modelSelection: claudeModel })),
+        Story.when(Thread.queue(t, "second reply", { modelSelection: claudeModel })),
+        Story.emit(Provider.assistantMessage(t, "CODEX_PLAN")),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.call(codex.unloadThread, { threadId: t }),
+        Story.succeed(codex.unloadThread),
+        Story.turnStarts(t, /daily check/, { provider: claude }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.turnStarts(t, /CODEX_PLAN[\s\S]*queued reply/, { provider: claude }),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.turnStarts(t, "second reply", { provider: claude }),
+        Story.projection(t, (p) => {
+          const runs = p.runs.toSorted((a, b) => a.ordinal - b.ordinal);
+          assert.notEqual(runs[2]?.providerThreadId, runs[1]?.providerThreadId);
+          assert.equal(runs[3]?.providerThreadId, runs[2]?.providerThreadId);
+        }),
+      );
+    },
+  );
 });
 
 describe("Spec: Turn Lifecycle, Runtime Requests & Provider Switch", () => {
@@ -580,9 +659,7 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
         ),
         Story.emit(Provider.turnCompleted(t1)),
         Story.projection(t1, (p) => {
-          const runs = runsByOrigin(p.runs, "t3").toSorted(
-            (left, right) => left.ordinal - right.ordinal,
-          );
+          const runs = p.runs.toSorted((left, right) => left.ordinal - right.ordinal);
           assert.notEqual(runs[2]?.providerThreadId, runs[0]?.providerThreadId);
           assert.equal(p.contextHandoffs.at(-1)?.strategy, "full_thread_summary");
         }),
@@ -634,9 +711,7 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
         Story.turnStarts(t1, /back on codex/, { provider: codex }),
         Story.emit(Provider.turnCompleted(t1)),
         Story.projection(t1, (p) => {
-          const runs = runsByOrigin(p.runs, "t3").toSorted(
-            (left, right) => left.ordinal - right.ordinal,
-          );
+          const runs = p.runs.toSorted((left, right) => left.ordinal - right.ordinal);
           assert.equal(runs[3]?.providerThreadId, runs[0]?.providerThreadId);
         }),
       );
@@ -685,9 +760,7 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
         Story.turnStarts(t1, "what was the code", { provider: codex }),
         Story.emit(Provider.turnCompleted(t1)),
         Story.projection(t1, (p) => {
-          const runs = runsByOrigin(p.runs, "t3").toSorted(
-            (left, right) => left.ordinal - right.ordinal,
-          );
+          const runs = p.runs.toSorted((left, right) => left.ordinal - right.ordinal);
           assert.notEqual(runs[2]?.providerThreadId, runs[0]?.providerThreadId);
           assert.equal(runs[3]?.providerThreadId, runs[2]?.providerThreadId);
           assert.lengthOf(
@@ -898,156 +971,4 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
       );
     },
   );
-});
-
-describe("Spec: Provider sessions another process holds", () => {
-  const codexModel = {
-    instanceId: ProviderInstanceId.make("codex"),
-    model: "gpt-5.4",
-  };
-  const claudeModel = {
-    instanceId: ProviderInstanceId.make("claude"),
-    model: "claude-sonnet-4-6",
-  };
-
-  // Claude's native session has no room left for the Codex turn handed back to it, so the run
-  // would move the conversation to a fresh session; a held session must not be split that way.
-  // The free row is the control: it shows the story reaches that replacement.
-  it.effect.each(["held", "free"] as const)(
-    "refuses the budget replacement of a session another process holds: %s",
-    (holder) => {
-      let held: ReadonlySet<string> = new Set();
-      const story = Story.make({
-        name: `budget-replacement-${holder}`,
-        defaultModel: claudeModel,
-        providers: {
-          codex: { driver: "codex" },
-          claude: {
-            driver: "claudeAgent",
-            scriptEnsureThread: true,
-            modelContextWindow: 32_000,
-            heldNativeThreads: Effect.sync(() => held),
-          },
-        },
-      });
-      const { codex, claude } = story.providers;
-      const t1 = Thread.ref(`budget-replacement-${holder}`);
-      return story(
-        Story.when(Thread.create(t1)),
-        Story.when(Thread.send(t1, "Request 1")),
-        Story.call(claude.ensureThread, { threadId: t1 }),
-        Story.succeed(claude.ensureThread),
-        Story.turnStarts(t1, "Request 1", { provider: claude }),
-        Story.emit(Provider.contextUsage(t1, { usedTokens: 31_000, maxTokens: 32_000 })),
-        Story.emit(Provider.turnCompleted(t1)),
-
-        Story.when(Thread.switchProvider(t1, codexModel)),
-        Story.when(Thread.send(t1, "Request 2")),
-        Story.call(claude.unloadThread, { threadId: t1 }),
-        Story.succeed(claude.unloadThread),
-        Story.turnStarts(t1, /Request 2$/, { provider: codex }),
-        Story.emit(Provider.assistantMessage(t1, `Source work ${"s".repeat(12_000)}`)),
-        Story.emit(Provider.turnCompleted(t1)),
-        Story.projection(t1, ({ providerThreads }) => {
-          const nativeId = providerThreads.find((thread) => thread.driver === "claudeAgent")
-            ?.nativeThreadRef?.nativeId;
-          assert.isDefined(nativeId);
-          if (holder === "held" && nativeId != null) held = new Set([nativeId]);
-        }),
-
-        Story.when(Thread.switchProvider(t1, claudeModel)),
-        Story.when(Thread.send(t1, "Request 3")),
-        Story.call(codex.unloadThread, { threadId: t1 }),
-        Story.succeed(codex.unloadThread),
-        holder === "held"
-          ? [
-              // No replacement session: an `ensureThread` call would go unanswered.
-              Story.runs(t1, ["completed", "completed", "failed"]),
-              Story.projection(t1, ({ providerTurns, runs, turnItems }) => {
-                const run3 = runsByOrigin(runs, "t3").at(-1);
-                assert.isNull(run3?.startedAt);
-                assert.isTrue(
-                  turnItems.some(
-                    (item) =>
-                      item.type === "error" &&
-                      item.runId === run3?.id &&
-                      item.failure?.code === PROVIDER_THREAD_IN_USE_FAILURE_CODE,
-                  ),
-                );
-                assert.lengthOf(providerTurns, 2);
-              }),
-            ]
-          : [
-              Story.call(claude.ensureThread, { threadId: t1 }),
-              Story.succeed(claude.ensureThread),
-              ...Story.turnStarts(t1, /Request 3$/, { provider: claude }),
-              Story.runs(t1, ["completed", "completed", "running"]),
-            ],
-      );
-    },
-  );
-
-  // The Claude send gate refuses a held session before the prompt, so the image it carried was
-  // never delivered and rides on the next prompt that reaches the same native session.
-  it.effect("retains missed images after a Claude session another process holds", () => {
-    const story = Story.make({
-      name: "missed-image-held-session",
-      defaultModel: claudeModel,
-      providers: { claude: { driver: "claudeAgent" } },
-    });
-    const { claude } = story.providers;
-    const t1 = Thread.ref("missed-image-held-session");
-    const missedImage = ChatImageAttachment.make({
-      type: "image",
-      id: ChatAttachmentId.make("refused-start-image-12345678-1234-1234-1234-123456789abc"),
-      name: "screenshot.png",
-      mimeType: "image/png",
-      sizeBytes: 100_000,
-    });
-    const heldRefusal = Story.fail(claude.startTurn, (call) =>
-      Provider.startError(
-        new ProviderAdapter.ProviderAdapterThreadInUseError({
-          driver: call.driver,
-          providerThreadId: call.providerThreadId,
-          detail: "Another Claude Code process has this session open.",
-          cause: "held",
-        }),
-        { refusedBeforePrompt: true },
-      )(call),
-    );
-    let nativeId: string | null | undefined;
-    return story(
-      Story.runningTurn(t1, "Request 1"),
-      Story.emit(Provider.turnCompleted(t1)),
-      Story.projection(t1, ({ providerThreads }) => {
-        nativeId = providerThreads[0]?.nativeThreadRef?.nativeId;
-      }),
-
-      Story.when(Thread.send(t1, "Request 2", { attachments: [missedImage] })),
-      Story.call(claude.startTurn, { threadId: t1, attachments: ["screenshot.png"] }),
-      heldRefusal,
-      Story.when(Thread.send(t1, "Request 3")),
-      Story.call(claude.startTurn, { threadId: t1, attachments: ["screenshot.png"] }),
-      heldRefusal,
-      Story.runs(t1, ["completed", "failed", "failed"]),
-
-      Story.when(Thread.send(t1, "Request 4")),
-      Story.call(claude.startTurn, {
-        threadId: t1,
-        text: /Request 2[\s\S]*Request 3[\s\S]*Request 4$/,
-        attachments: ["screenshot.png"],
-      }),
-      Story.succeed(claude.startTurn),
-      Story.emit(Provider.turnRunning(t1)),
-      Story.emit(Provider.turnCompleted(t1)),
-      Story.runs(t1, ["completed", "failed", "failed", "completed"]),
-      Story.projection(t1, ({ providerThreads }) => {
-        assert.isDefined(nativeId);
-        assert.deepEqual(
-          providerThreads.map((thread) => thread.nativeThreadRef?.nativeId),
-          [nativeId],
-        );
-      }),
-    );
-  });
 });

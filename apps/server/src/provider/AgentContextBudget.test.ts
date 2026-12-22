@@ -50,7 +50,6 @@ import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
-import * as MeshChannels from "../mesh/MeshChannels.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
@@ -291,11 +290,7 @@ const layerVcsStatusAndTasks = Layer.mergeAll(
 const layerRuntime = RuntimeLayer.layerProduction.pipe(Layer.provideMerge(layerVcsStatusAndTasks));
 
 const layerPeerCore = Layer.mergeAll(PeerLinks.layer, HandoffGit.layer).pipe(
-  // Links dial through the mesh channels' client, as the server's do.
-  Layer.provide(MeshChannels.layerHttpClient),
   Layer.provideMerge(layerRuntime),
-  // One set of channels for the links and the runtime's own mesh clients.
-  Layer.provideMerge(MeshChannels.layer),
 );
 
 const layerPeerClients = PeerMcpClient.layer.pipe(Layer.provideMerge(layerPeerCore));

@@ -5,7 +5,6 @@ import {
   type BackgroundThreadMemory,
   type BackgroundThreadSnapshot,
   nextBackgroundThreadAnnouncement,
-  resolveBackgroundThreadRunStatus,
 } from "./backgroundThreadAnnouncement";
 
 const firstRun = RunId.make("run-1");
@@ -97,32 +96,6 @@ describe("nextBackgroundThreadAnnouncement", () => {
             docs({ runStatus: "completed" }),
           ],
         },
-      ]),
-    ).toEqual([]);
-  });
-});
-
-describe("resolveBackgroundThreadRunStatus", () => {
-  it("announces no ending of a run read back from a provider transcript", () => {
-    for (const status of ["completed", "failed", "interrupted"] as const) {
-      expect(
-        resolveBackgroundThreadRunStatus({
-          latestRun: { status, external: true },
-          pendingBackgroundTasks: [],
-          source: {
-            pendingBackgroundTasks: [],
-            latestRunBackgroundWake: false,
-            latestRunStopRequested: false,
-          },
-        }),
-      ).toBeNull();
-    }
-    // With no status, a backfilled transcript run never counts as an ending to announce.
-    expect(
-      speak([
-        { threads: [login({ runStatus: "completed" })] },
-        { threads: [login({ runId: secondRun, runStatus: null })] },
-        { threads: [login({ runId: RunId.make("run-3"), runStatus: null })] },
       ]),
     ).toEqual([]);
   });

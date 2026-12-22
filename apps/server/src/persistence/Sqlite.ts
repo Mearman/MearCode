@@ -1,26 +1,21 @@
-import { SERVER_EXIT_CODE_SCHEMA_BEHIND } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
-import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import {
-  hasPendingForkMigrations,
-  runForkMigrations,
-  runUpstreamThenForkMigrations,
-} from "./ForkMigrations.ts";
-import {
   BUILD_MIGRATION_HEAD,
   checkMigrations,
   checkDatabaseFile,
   isDatabaseBusy,
+  runMigrations,
 } from "./Migrations.ts";
 import { missingDatabaseError } from "./databaseMigrationHead.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
@@ -40,18 +35,6 @@ export class ServerOwnsDatabaseError extends Schema.TaggedError<ServerOwnsDataba
 ) {
   override get message(): string {
     return `Another T3 Code process, usually a running server, owns ${this.stateDir}, and this CLI would change its database schema. Use the \`t3\` that matches the running server, or stop that server, then retry. The database was not changed.`;
-  }
-}
-
-export class DatabaseSchemaBehindError extends Schema.TaggedError<DatabaseSchemaBehindError>()(
-  "DatabaseSchemaBehindError",
-  { dbPath: Schema.String },
-) {
-  // Lets a client tell "update the server that owns this home" from any other failure.
-  override readonly [Runtime.errorExitCode] = SERVER_EXIT_CODE_SCHEMA_BEHIND;
-
-  override get message(): string {
-    return `The database at ${this.dbPath} lacks migrations this T3 Code CLI expects, so the server that uses it is older than this CLI. Update that server, or use the \`t3\` that matches it, then retry. The database was not changed.`;
   }
 }
 
@@ -81,13 +64,6 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
     }),
   });
 
-// The fork's ledger runs after upstream's, which never reads it; either one pending means a start writes schema.
-const runAllMigrations = runUpstreamThenForkMigrations();
-const hasPendingSchemaChanges = Effect.gen(function* () {
-  const { latest, preview } = yield* checkMigrations();
-  return preview || latest < BUILD_MIGRATION_HEAD || (yield* hasPendingForkMigrations());
-});
-
 // CLI commands open the server's database from another process; migrating behind its owner changes the schema it runs on.
 const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")(function* () {
   const { serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
@@ -97,23 +73,23 @@ const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")
         Effect.fail(new ServerOwnsDatabaseError({ stateDir })),
     }),
   );
-  yield* runAllMigrations;
+  yield* runMigrations();
 }, Effect.scoped);
 
-// Never migrates, even with the home's lock free: a service restarting must find its own schema.
-const requireCurrentSchema = Effect.fn("SqlitePersistence.requireCurrentSchema")(function* () {
-  if (yield* hasPendingSchemaChanges) {
-    const { dbPath } = yield* ServerConfig.ServerConfig;
-    return yield* new DatabaseSchemaBehindError({ dbPath });
-  }
-  // With nothing pending, this only validates the recorded histories and writes nothing.
-  return yield* runAllMigrations;
-});
+/**
+ * The last database setup in this process: file check, open, pragmas and migrations. Full
+ * telemetry reports it with the startup event.
+ */
+export const lastSetup: { durationMs?: number; migrated?: boolean } = {};
+// Set when a database file starts to open, so the setup time includes the file check and the open.
+let openStartedAtMs: number | undefined;
 
 const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
+      const startedAtMs = openStartedAtMs ?? (yield* Clock.currentTimeMillis);
+      openStartedAtMs = undefined;
       // CLI and server write from separate processes; wait rather than fail with SQLITE_BUSY.
       yield* sql`PRAGMA busy_timeout = 5000;`;
       const { latest } = yield* checkMigrations();
@@ -131,13 +107,10 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
       yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
       // PASSIVE checkpoints retain peak WAL size until the last connection closes.
       yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
-      if (latest < BUILD_MIGRATION_HEAD || (yield* hasPendingForkMigrations())) {
+      if (latest < BUILD_MIGRATION_HEAD) {
         // Index builds sort the entire history. Let SQLite spill to disk on the writer worker.
         yield* sql`PRAGMA temp_store = FILE;`;
         yield* migrate;
-      } else {
-        // Nothing pending, so this only validates the fork's recorded history and writes nothing.
-        yield* runForkMigrations();
       }
       yield* sql`PRAGMA temp_store = MEMORY;`;
       // Collecting stats scans every page, and stale small-table stats cause scans after growth; use indexes by default.
@@ -147,16 +120,19 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
         yield* sql`DELETE FROM sqlite_stat1;`;
         yield* sql`ANALYZE sqlite_schema;`;
       }
+      lastSetup.durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAtMs);
+      lastSetup.migrated = latest < BUILD_MIGRATION_HEAD;
     }).pipe(Effect.withSpan("Sqlite.setup")),
   );
 
-const layerSetup = makeLayerSetup(runAllMigrations);
+const layerSetup = makeLayerSetup(runMigrations());
 
 const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<never, E, R>) =>
   Effect.fn("makeSqlitePersistenceLive")(function* (dbPath: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const sqliteClientLayer = yield* SqliteClientLayer;
+    openStartedAtMs = yield* Clock.currentTimeMillis;
     yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
 
     const openError = <A>(error: A) =>
@@ -223,9 +199,4 @@ export const layerConfig = makeLayerConfig(layerFromPath);
 /** For CLI commands: pending migrations run only while no server owns the T3 home. */
 export const layerCliConfig = makeLayerConfig(
   makeLayerFromPath(() => makeLayerSetup(runMigrationsAsOwner())),
-);
-
-/** For clients of a running server, such as the desktop app: fails rather than migrating. */
-export const layerCliConfigCurrentSchema = makeLayerConfig(
-  makeLayerFromPath(() => makeLayerSetup(requireCurrentSchema())),
 );

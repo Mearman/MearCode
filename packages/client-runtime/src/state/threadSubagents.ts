@@ -1,4 +1,3 @@
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import {
   isOrchestrationV2WorkActive,
@@ -107,9 +106,7 @@ export function deriveThreadTurnSubagents(
   );
   // Ordinal, not array position: a reordered queue can leave the projection's runs out of order.
   // Queued and never-started runs have not replaced anything yet.
-  const latestStartedRun = runsByOrigin(projection.runs, "any").reduce<
-    Projection["runs"][number] | null
-  >(
+  const latestStartedRun = projection.runs.reduce<Projection["runs"][number] | null>(
     (latest, run) =>
       run.startedAt !== null &&
       !rolledBackRunIds.has(run.id) &&
@@ -631,7 +628,7 @@ function resolveFocusSubagentRunId(
     return activeRun.id;
   }
   let latestStartedRun: Projection["runs"][number] | null = null;
-  for (const run of runsByOrigin(projection.runs, "any")) {
+  for (const run of projection.runs) {
     if (run.status === "rolled_back" || run.startedAt === null) continue;
     if (!eligibleRunIds.has(run.id)) continue;
     if (latestStartedRun === null || run.ordinal > latestStartedRun.ordinal) {

@@ -8,7 +8,19 @@ You need at least one installed, authenticated coding agent (provider) before st
 
 ## Command line
 
-Every MearCode release is on [GitHub Releases](https://github.com/Mearman/MearCode/releases). Each one carries an `install.sh` that installs the `t3` command from that repository's releases: download it and run `sh install.sh`. Upstream's installers and packages install T3 Code, not MearCode.
+Install the `t3` command to `~/.local/bin`:
+
+```bash
+# macOS / Linux
+curl -fsSL https://t3.codes/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://t3.codes/install.ps1 | iex
+```
+
+Set `T3CODE_CHANNEL=nightly` for nightly builds or `T3CODE_VERSION=<ver>` to pin a version. To try once without installing, run `npx t3@latest` (requires Node.js; always runs the latest stable release).
 
 | Task                          | Command                                                                 |
 | ----------------------------- | ----------------------------------------------------------------------- |
@@ -24,20 +36,32 @@ If `t3` reports a server is already running, connect with `t3 pair` or pass a se
 
 ### Intel Macs
 
-There is no standalone `t3` binary for Intel Macs. Use the desktop app, or build a server from source with `vp` ([development runbook](../operations/00_development.md#first-checkout)):
+There is no standalone `t3` binary for Intel Macs—use the desktop app, or build a server from source with `vp` ([development runbook](https://github.com/pingdotgg/t3code/blob/main/docs/operations/00_development.md#first-checkout)):
 
 ```bash
-git clone https://github.com/Mearman/MearCode
-cd MearCode && vp i && vp run build:desktop
+git clone https://github.com/pingdotgg/t3code
+cd t3code && vp i && vp run build:desktop
 node apps/server/dist/bin.mjs
 ```
 
 ## Desktop app
 
-Download from [GitHub Releases](https://github.com/Mearman/MearCode/releases).
+Choose your installer on the [download page](https://t3.codes/download) or install via a package manager:
 
-- **macOS:** the `MearCode-*.dmg` or `.zip` for your Mac's architecture. Builds are signed with a self-signed certificate, so macOS asks you to approve the first launch.
-- **Linux:** the `MearCode-*.AppImage` (`chmod +x` it, then run it) or the `MearCode-*.deb`, for x86_64 or ARM64. On Ubuntu or Debian, MearCode asks for your password when it installs a `.deb` update.
+| Platform                | Command                                                          |
+| ----------------------- | ---------------------------------------------------------------- |
+| macOS                   | `brew install --cask t3-code`                                    |
+| Windows                 | `winget install T3Tools.T3Code` or `scoop install extras/t3code` |
+| Debian / Ubuntu         | `sudo apt install ./MearCode-*.deb`                              |
+| Arch Linux              | `yay -S t3code-bin` (or `yay -S t3code-nightly-bin`)             |
+| Nix (flakes, Nix 2.30+) | `nix profile add github:NixOS/nixpkgs/nixos-unstable#t3code`     |
+
+If you haven't added the Extras bucket, run `scoop bucket add extras` before installing with Scoop.
+
+- **Ubuntu and Debian**: Install the `.deb` package. MearCode asks for your password when it installs an update.
+- **Linux AppImage**: Make the file executable and run it directly (`chmod +x ./MearCode-*.AppImage && ./MearCode-*.AppImage`). Extracted copies cannot update themselves. If you already extracted the app, point your shortcut to the original AppImage. On Ubuntu or Debian, you can also install the `.deb` and use its launcher.
+- **Arch Linux**: Update AUR packages with your AUR helper (`yay -Syu`).
+- **NixOS / Home Manager**: Add `pkgs.t3code` to `environment.systemPackages` or `home.packages` (`t3code-desktop` launches the app; `t3` is included). Update via Nix rather than the in-app updater.
 
 ### The `t3` command
 
@@ -51,8 +75,9 @@ Select a WSL distro in **Settings → Sharing & access** to run agents and proje
 
 ## Mobile app
 
-Android builds are on [GitHub Releases](https://github.com/Mearman/MearCode/releases). There is no iOS build. The mobile app connects to a server on another machine via [remote access](./remote-access.md).
+Install from the [App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824) or [Google Play](https://play.google.com/store/apps/details?id=com.t3tools.t3code) (QR codes are also in **Settings → About → Mobile app**). The mobile app connects to a server on another machine via [remote access](./remote-access.md).
 
+- Store builds work with both Stable and Nightly servers. Optional Android beta APKs are under [Android beta releases](https://github.com/pingdotgg/t3code/releases?q=android-beta-).
 - If the mobile app crashes on launch, open **Settings → Diagnostics** on the next launch to copy recent startup crash reports.
 
 ## Providers

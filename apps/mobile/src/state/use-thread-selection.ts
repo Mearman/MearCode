@@ -21,7 +21,6 @@ import {
   deriveLatestThreadRun,
   deriveThreadStructureRuntime,
 } from "@t3tools/client-runtime/state/thread-execution";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 import { Atom } from "effect/reactivity";
 
 import { scopedThreadKey } from "../lib/scopedEntities";
@@ -75,7 +74,7 @@ function threadDetailToShell(
   const runtime = deriveThreadStructureRuntime(projection);
   const pendingRequest =
     projection.runtimeRequests.find((request) => request.status === "pending") ?? null;
-  const latestRunRecord = runsByOrigin(projection.runs, "any").at(-1);
+  const latestRunRecord = projection.runs.at(-1);
   return presentThreadShell(environmentId, {
     id: thread.id,
     projectId: thread.projectId,

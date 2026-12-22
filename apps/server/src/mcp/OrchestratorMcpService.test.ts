@@ -88,7 +88,6 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
-import * as MeshChannels from "../mesh/MeshChannels.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
@@ -553,9 +552,7 @@ const layerIsolatedMcpEnvironment = (options: {
   });
   const layerPeerLinks = PeerMcpClient.layer.pipe(
     Layer.provideMerge(PeerLinks.layer),
-    // Links dial through the mesh channels' client, as the server's do.
-    Layer.provide(MeshChannels.layerHttpClient),
-    Layer.provideMerge(MeshChannels.layer),
+    Layer.provide(FetchHttpClient.layer),
   );
   const layerSupport = McpToolkitSupport.layerMcpToolkitSupport.pipe(
     Layer.provideMerge(layerPeerLinks),
@@ -3029,7 +3026,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                         new ThreadManagementService.ThreadManagementProviderInstanceDisabledError({
                           projectId,
                           instanceId,
-                          reason: "disabled",
                         }),
                       )
                     : Effect.void,
@@ -3228,6 +3224,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           assert.equal(started.threads[0]?.threadId, child.threadId);
           const before = yield* orchestrator.getThreadProjection(child.threadId);
           assert.deepEqual(before.runs[0]?.modelSelection, selection);
+          assert.deepEqual(before.thread.launchedFrom, { threadId: scope.thread!.threadId });
           assert.equal(before.messages.length, 1);
           const empty = yield* service.createThreads(scope, {
             ...request,
@@ -4557,49 +4554,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
     issuedAt: 1,
   };
 
-  it.effect("forks a held Claude session's send only when the agent asks to", () =>
-    Effect.gen(function* () {
-      const target = liveThreadShell(ThreadId.make("thread:held"));
-      const sendWith = (forkIfHeld: boolean | undefined) =>
-        Effect.gen(function* () {
-          const inputs: Array<ThreadManagementService.ThreadManagementSendInput> = [];
-          yield* Effect.gen(function* () {
-            const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
-            yield* mcp.sendToThread(client, {
-              threadId: target.id,
-              message: "hello",
-              ...(forkIfHeld === undefined ? {} : { forkIfHeld }),
-            });
-          }).pipe(
-            Effect.provide(
-              layerOrchestratorMcp({
-                wrapThreads: (real) =>
-                  ThreadManagementService.ThreadManagementService.of({
-                    ...real,
-                    getThreadShell: (threadId) =>
-                      Effect.succeed(threadId === target.id ? target : null),
-                    getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
-                    sendToThread: (input) => {
-                      inputs.push(input);
-                      return Effect.succeed({
-                        dispatch: emptyDispatchResult,
-                        run: { id: RunId.make("run:sent"), status: "running" },
-                        delivery: "started",
-                      } as never);
-                    },
-                  }),
-              }),
-            ),
-          );
-          return inputs[0]?.heldSessionSend;
-        });
-
-      assert.strictEqual(yield* sendWith(true), "fork");
-      assert.isUndefined(yield* sendWith(false));
-      assert.isUndefined(yield* sendWith(undefined));
-    }),
-  );
-
   it.effect("refuses waiting without orchestration capability before reading the target", () =>
     Effect.gen(function* () {
       const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -5107,7 +5061,13 @@ describe("OrchestratorMcpService thread stop", () => {
           const childThreadId = (yield* orchestrator.getThreadProjection(threadId)).subagents[0]!
             .childThreadId!;
 
-          const stopped = yield* service.interruptThread(client, {
+          const stopper = {
+            environmentId: EnvironmentId.make("environment:laptop"),
+            threadId: ThreadId.make("thread:laptop-stopper"),
+            title: "Laptop stopper",
+          };
+          const stopping = { ...client, client: { ...client.client!, senderThread: stopper } };
+          const stopped = yield* service.interruptThread(stopping, {
             threadId,
             stop: true,
             clientRequestId: "stop",
@@ -5119,19 +5079,19 @@ describe("OrchestratorMcpService thread stop", () => {
             status: "interrupt_requested",
           });
           // An agent's Stop must not read as the user's, on its thread or a task it delegated.
-          const interruptMessages = (id: ThreadId) =>
+          const interrupts = (id: ThreadId) =>
             orchestrator
               .getThreadProjection(id)
               .pipe(
                 Effect.map(({ turnItems }) =>
                   turnItems.flatMap((item) =>
-                    item.type === "run_interrupt_request" ? [item.message] : [],
+                    item.type === "run_interrupt_request" ? [[item.message, item.stoppedBy]] : [],
                   ),
                 ),
               );
-          const expectedMessage = "Stopped by an agent: Make room";
-          assert.deepEqual(yield* interruptMessages(threadId), [expectedMessage]);
-          assert.deepEqual(yield* interruptMessages(childThreadId), [expectedMessage]);
+          const expected = ["Stopped by an agent: Make room", stopper];
+          assert.deepEqual(yield* interrupts(threadId), [expected]);
+          assert.deepEqual(yield* interrupts(childThreadId), [expected]);
         }).pipe(Effect.provide(layerTest));
       }),
   );

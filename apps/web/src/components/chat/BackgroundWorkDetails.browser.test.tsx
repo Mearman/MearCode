@@ -37,8 +37,7 @@ vi.mock(import("../../state/orchestration"), async (importOriginal) => {
 });
 
 import { render } from "../../../test/render";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { backgroundWorkNowItems, childInputNowItem } from "./ThreadActivityBanners";
+import { backgroundWorkNowItems } from "./ThreadActivityBanners";
 import { ThreadNow } from "./ThreadNow";
 
 it("offers to open a subagent running in a linked environment", async () => {
@@ -180,56 +179,4 @@ it("offers Details for a task the line already shows only when the line is cut o
   await screen.getByRole("button", { name: "Details", exact: true }).click();
   await expect.element(details.getByText("Waiting")).toBeVisible();
   await expect.element(details.getByText("Command output stream")).toBeVisible();
-});
-
-it("points at a child's own line when it waits on the user rather than on a question", async () => {
-  using scroll = vi.spyOn(Element.prototype, "scrollIntoView");
-  const environmentId = EnvironmentId.make("test");
-  const threadId = ThreadId.make("child");
-  const task = {
-    taskId: "login",
-    kind: "command",
-    description: "Sign in to the registry",
-    needsUserAction: true,
-  } as const;
-  const child: Partial<EnvironmentThreadShell> = {
-    id: threadId,
-    environmentId,
-    title: "Child",
-    hasPendingApprovals: false,
-    hasPendingUserInput: true,
-    pendingBackgroundTasks: [task],
-    lineage: { sideChat: false } as EnvironmentThreadShell["lineage"],
-  };
-  await using screen = await render(
-    <ThreadNow
-      goal={null}
-      attention={childInputNowItem({
-        childThreadInputs: [child as EnvironmentThreadShell],
-        parentAwaitingUser: false,
-        onOpenThread: () => undefined,
-      })}
-      work={
-        backgroundWorkNowItems({
-          environmentId,
-          threadId,
-          locale: undefined,
-          tasks: [task],
-          turnItems: [],
-          stopDisabled: false,
-          stopping: false,
-          onStop: async () => undefined,
-          onOpenThread: () => undefined,
-        }).userAction
-      }
-    />,
-  );
-  const banner = screen.getByRole("alert");
-  await expect.element(banner).toMatchTextContent("Sign in to the registry");
-  expect(scroll).not.toHaveBeenCalled();
-  await banner.getByRole("button", { name: "Details", exact: true }).click();
-  await vi.waitFor(() => expect(scroll).toHaveBeenCalledOnce());
-  const [revealed] = scroll.mock.contexts;
-  expect(revealed).toHaveProperty("textContent", expect.stringContaining("Waiting on you"));
-  expect(revealed).not.toHaveProperty("textContent", expect.stringContaining("Child"));
 });

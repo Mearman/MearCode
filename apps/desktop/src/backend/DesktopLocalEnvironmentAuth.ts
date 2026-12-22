@@ -16,7 +16,6 @@ import * as Semaphore from "effect/Semaphore";
 import * as HttpClient from "effect/http/HttpClient";
 
 import * as DesktopBackendPool from "./DesktopBackendPool.ts";
-import { PRODUCT_NAME } from "@t3tools/shared/productName";
 
 // Each /oauth/token attempt may take 10 s, so a backend busy after ready needs several attempts.
 const BOOTSTRAP_TRANSIENT_RETRY_TIMEOUT = Duration.seconds(60);
@@ -77,15 +76,13 @@ export const make = Effect.gen(function* () {
   const getBearerToken = mutex
     .withPermits(1)(
       Effect.gen(function* () {
-        const instances = yield* pool.list;
-        const primary = instances.find((instance) => instance.id === PRIMARY_LOCAL_ENVIRONMENT_ID);
-        // A spawned backend's token outlives its restarts, so it is handed out without waiting.
         const cached = yield* Ref.get(tokenRef);
         if (Option.isSome(cached)) {
-          const current = primary === undefined ? Option.none() : yield* primary.currentConfig;
-          if (Option.isNone(current) || current.value._tag === "Spawn") return cached.value;
-          yield* Ref.set(tokenRef, Option.none());
+          return cached.value;
         }
+
+        const instances = yield* pool.list;
+        const primary = instances.find((instance) => instance.id === PRIMARY_LOCAL_ENVIRONMENT_ID);
         if (primary === undefined || !(yield* primary.waitForReady(Duration.infinity))) {
           return yield* new DesktopLocalEnvironmentAuthBackendNotConfiguredError();
         }
@@ -94,14 +91,6 @@ export const make = Effect.gen(function* () {
           return yield* new DesktopLocalEnvironmentAuthBackendNotConfiguredError();
         }
         const config = configOption.value;
-        // The attach config keeps and renews its own session; a spawned backend's token is kept here.
-        if (config._tag === "Attach") {
-          return yield* config.bearerToken.pipe(
-            Effect.mapError(
-              (cause) => new DesktopLocalEnvironmentAuthSessionBootstrapError({ cause }),
-            ),
-          );
-        }
         // Secret-authenticated backends accept the current window token; the launch token may be stale.
         const secret = config.bootstrap.desktopBootstrapSecret;
         const credential =
@@ -122,7 +111,7 @@ export const make = Effect.gen(function* () {
             httpBaseUrl: config.httpBaseUrl.href,
             credential,
             clientMetadata: {
-              label: `${PRODUCT_NAME} Desktop`,
+              label: "T3 Code Desktop",
               deviceType: "desktop",
             },
           }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));

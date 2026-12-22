@@ -8,7 +8,6 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -104,8 +103,7 @@ export const make = Effect.gen(function* () {
             // The latest run, active runs that hold background work, and rolled-back runs whose
             // items it ignores.
             runStatuses: ["preparing", "starting", "running", "rolled_back"],
-            // A transcript run as the latest is what tells idle compaction to stand down.
-            includeLatestRun: "any",
+            includeLatestRun: true,
             // Without an active provider thread there is no session to compact.
             providerThreadIds: activeProviderThreadIds,
             providerTurnThreadIds: activeProviderThreadIds,
@@ -125,7 +123,7 @@ export const make = Effect.gen(function* () {
           )
         )
           return;
-        const latestRun = runsByOrigin(records.runs, "any")
+        const latestRun = records.runs
           .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
           .reduce<(typeof records.runs)[number] | undefined>(
             (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),

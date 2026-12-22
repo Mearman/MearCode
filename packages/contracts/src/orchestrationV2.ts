@@ -1,4 +1,3 @@
-import { ClaudeAccountChange } from "./claudeAccount.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import { withCompactShellWire } from "./orchestrationV2ShellWire.ts";
@@ -29,7 +28,6 @@ import {
   MessageId,
   EnvironmentId,
   NodeId,
-  ForwardCompatibleOptional,
   ForwardCompatibleUnion,
   ForwardCompatibleUnionArray,
   hasUnknownUnionTag,
@@ -54,7 +52,6 @@ import {
 import { AuthMcpClientAccess } from "./auth.ts";
 import { AssetImageDimensions } from "./assets.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
-import { ClaudeHeldSessionSend } from "./claudeSessions.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
@@ -170,6 +167,17 @@ export const OrchestrationV2LinkedSender = Schema.Struct({
   title: Schema.String,
 });
 export type OrchestrationV2LinkedSender = typeof OrchestrationV2LinkedSender.Type;
+
+/**
+ * A thread that something came from or is about. `environmentId` is absent for a thread in this
+ * environment. `title` is its title then, for a client that cannot read the thread itself.
+ */
+export const OrchestrationV2ThreadReference = Schema.Struct({
+  threadId: ThreadId,
+  environmentId: Schema.optional(EnvironmentId),
+  title: Schema.optional(Schema.String),
+});
+export type OrchestrationV2ThreadReference = typeof OrchestrationV2ThreadReference.Type;
 
 /**
  * The workflow run a thread is an agent step of, with the step's name. `environmentId` is where
@@ -622,6 +630,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  /** The thread whose agent launched this one as a thread of its own. Not on shells. */
+  launchedFrom: Schema.optional(OrchestrationV2ThreadReference),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
   /** Local branches from a previous move. The original child threads stay on the source. */
@@ -956,21 +966,6 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
-/**
- * A run T3 did not execute: it was read back from a provider's own transcript. It is written already finished, so lifecycle consumers that would act on a run T3 sent must skip it.
- */
-const OrchestrationV2RunNativeOrigin = Schema.Struct({
-  kind: Schema.Literal("claude_transcript"),
-  nativeSessionId: TrimmedNonEmptyString,
-  /** The transcript uuid of the prompt line that opened this run; the run's idempotency key. */
-  promptUuid: TrimmedNonEmptyString,
-  /** Claude's own label for who sent the prompt, such as `human` or `task_notification`. */
-  turnOrigin: Schema.optional(TrimmedNonEmptyString),
-  /** The uuid the prompt continued from when it is not the previous run's last line. */
-  branchedFrom: Schema.optional(TrimmedNonEmptyString),
-});
-export type OrchestrationV2RunNativeOrigin = typeof OrchestrationV2RunNativeOrigin.Type;
-
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -1010,13 +1005,6 @@ export const OrchestrationV2Run = Schema.Struct({
   workspacePreparation: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
   /** Starts a new provider conversation; earlier runs stay visible but never reach the provider. */
   freshContext: Schema.optional(Schema.Boolean),
-  /**
-   * What the send chose to do if another Claude Code process holds the session. A choice this
-   * build does not know decodes as absent, so an older client still reads the run.
-   */
-  heldSessionSend: ForwardCompatibleOptional(ClaudeHeldSessionSend),
-  /** The sender held `terminal:operate`, so the run may act on a terminal's claude. */
-  heldSessionTerminalAccess: Schema.optional(Schema.Literal(true)),
   /** The JSON Schema of the result this run was asked to return as data. */
   outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
   /**
@@ -1024,13 +1012,8 @@ export const OrchestrationV2Run = Schema.Struct({
    * the turn started, and their updates must not put an unanswered run back.
    */
   output: Schema.optional(OrchestrationV2RunOutput),
-  nativeOrigin: Schema.optional(OrchestrationV2RunNativeOrigin),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
-
-/** Whether T3 executed this run, as opposed to reading it back from a provider transcript. */
-export const isNativeOriginRun = (run: Pick<OrchestrationV2Run, "nativeOrigin">): boolean =>
-  run.nativeOrigin !== undefined;
 
 export const OrchestrationV2RunOutputSubmitted = Schema.Struct({
   runId: RunId,
@@ -1586,10 +1569,6 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
   model: Schema.optional(TrimmedNonEmptyString),
   /** True when the provider dropped this turn's request before persisting it to native history. */
   promptDropped: Schema.optional(Schema.Literal(true)),
-  /**
-   * The uuids T3 Code gave the prompts it sent in this turn: the first from the turn's start, before it is sent, and steers by the turn's end. A transcript reader matches them against a prompt line's uuid and prompt id to recognise T3 Code's own turns.
-   */
-  nativePromptUuids: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
 });
 export type OrchestrationV2ProviderTurn = typeof OrchestrationV2ProviderTurn.Type;
 
@@ -1761,6 +1740,8 @@ export const OrchestrationV2Notification = Schema.Struct({
   outcome: OrchestrationV2NotificationOutcome,
   summary: TrimmedNonEmptyString,
   detail: Schema.optional(Schema.String),
+  /** The threads it is about, when `source` does not name one child thread here. */
+  threads: Schema.optional(Schema.Array(OrchestrationV2ThreadReference)),
 });
 export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Type;
 
@@ -1780,11 +1761,6 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),
-  /**
-   * Its words are an agent's, whoever `createdBy` names: an agent edited it while queued, or it is
-   * an agent's answer to a question, sent on as a message.
-   */
-  writtenByAgent: Schema.optional(Schema.Literal(true)),
   /** A message that named no model; it runs on the thread's selection at start. */
   followsThreadSelection: Schema.optional(Schema.Literal(true)),
   senderThreadId: Schema.optional(ThreadId),
@@ -2047,8 +2023,6 @@ export const OrchestrationV2ProviderFailure = Schema.Struct({
   retryable: Schema.NullOr(Schema.Boolean),
   resetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   verificationUrl: Schema.optionalKey(GoogleAccountVerificationUrl),
-  /** A Claude send refused for a changed account: the accounts, so a confirmation names one. */
-  accountChange: Schema.optionalKey(ClaudeAccountChange),
 });
 export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailure.Type;
 
@@ -2326,6 +2300,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       requestId: RuntimeRequestId,
       questions: Schema.Array(OrchestrationV2UserInputQuestion),
       questionAnswer: Schema.optional(UserInputAttachmentAnswerPayload),
+      /** The thread whose agent answered, when a person did not. */
+      answeredBy: Schema.optional(OrchestrationV2ThreadReference),
       responseMode: Schema.optional(Schema.Literal("message")),
     }),
     Schema.Struct({
@@ -2394,6 +2370,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       ...base,
       type: Schema.Literal("run_interrupt_request"),
       message: Schema.String,
+      /** The thread whose agent asked for the stop, when a person did not. */
+      stoppedBy: Schema.optional(OrchestrationV2ThreadReference),
       /** Set when the provider did not confirm the stop in time; clients then offer Force stop. */
       unresponsiveAt: Schema.optionalKey(timestamp),
     }),
@@ -2814,8 +2792,6 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunStopRequested: Schema.optional(Schema.Boolean),
   /** The latest run answers a background-work progress wake, like a Monitor line, not a terminal one. Absent from older servers. */
   latestRunBackgroundWake: Schema.optional(Schema.Boolean),
-  /** The latest run was read back from a provider transcript: shown, but nothing alerts on it. Absent otherwise and from older servers. */
-  latestRunNativeOrigin: Schema.optional(Schema.Literal(true)),
   /** The latest run is a completed scheduled task run with no reply. Absent from older servers. */
   latestRunQuiet: Schema.optional(Schema.Boolean),
   activeRunId: Schema.NullOr(RunId),
@@ -2915,7 +2891,6 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   latestRunCompletedAt: OrchestrationV2ThreadShell.fields.latestRunCompletedAt,
   latestRunStopRequested: OrchestrationV2ThreadShell.fields.latestRunStopRequested,
   latestRunBackgroundWake: OrchestrationV2ThreadShell.fields.latestRunBackgroundWake,
-  latestRunNativeOrigin: OrchestrationV2ThreadShell.fields.latestRunNativeOrigin,
   latestRunQuiet: OrchestrationV2ThreadShell.fields.latestRunQuiet,
   activeRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.activeRunId),
   activityRunStartedAt: OrchestrationV2ThreadShell.fields.activityRunStartedAt,
@@ -3613,6 +3588,7 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     reason: Schema.optional(Schema.String),
+    stoppedBy: Schema.optional(OrchestrationV2ThreadReference),
     /**
      * False when the caller stops the thread's delegated tasks itself, as the server's tree walks
      * do under their caller's dispatch limit. Otherwise Stop also stops every task under the thread.
@@ -3645,6 +3621,8 @@ export const OrchestrationV2Command = Schema.Union([
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
     /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+    /** Only the server sets this, for a thread another thread's agent launched. */
+    launchedFrom: Schema.optional(OrchestrationV2ThreadReference),
     /** Only the server sets this, for a thread that is a workflow run's agent step. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
     importedNativeThread: Schema.optional(
@@ -3954,12 +3932,6 @@ export const OrchestrationV2Command = Schema.Union([
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
     /** Start a new provider session without the thread's earlier context. Never steers. */
     freshContext: Schema.optional(Schema.Boolean),
-    /**
-     * A person's choice for a Claude session another process holds; see `ClaudeHeldSessionSend`.
-     */
-    heldSessionSend: Schema.optional(ClaudeHeldSessionSend),
-    /** Only the server sets this, when the sender holds `terminal:operate`. */
-    heldSessionTerminalAccess: Schema.optional(Schema.Literal(true)),
     /** Asks the run for a result as data matching this JSON Schema. Never steers. */
     outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
     commandId: CommandId,
@@ -4042,6 +4014,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     reason: Schema.optional(Schema.String),
+    stoppedBy: Schema.optional(OrchestrationV2ThreadReference),
     holdQueue: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
@@ -4087,10 +4060,6 @@ export const OrchestrationV2Command = Schema.Union([
     text: Schema.String,
     // Replaces all attachments; absent preserves them for older clients editing text.
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
-    /** Only the server sets this, when the editor holds `terminal:operate`; see the run's field. */
-    heldSessionTerminalAccess: Schema.optional(Schema.Literal(true)),
-    /** Only the server sets this, for an edit from a person's client; see the message's field. */
-    editedByPerson: Schema.optional(Schema.Literal(true)),
   }),
   Schema.Struct({
     type: Schema.Literal("runtime-request.respond"),
@@ -4103,14 +4072,10 @@ export const OrchestrationV2Command = Schema.Union([
     /** Applies only when a message-mode answer starts a turn on an idle thread. */
     modelSelection: Schema.optional(ModelSelection),
     attachmentsByQuestionId: Schema.optional(UserInputAttachments),
-    /**
-     * Only the server sets this, for an answer from a person's client. An answer sent on as a
-     * message is the person's words only then; otherwise its message is `writtenByAgent`.
-     */
-    respondedByPerson: Schema.optional(Schema.Literal(true)),
     /** Who answered, stamped by the server. Absent when the responder is unknown. */
     createdBy: Schema.optional(OrchestrationV2Actor),
     creationSource: Schema.optional(OrchestrationV2CreationSource),
+    answeredBy: Schema.optional(OrchestrationV2ThreadReference),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.user-input.dismiss"),

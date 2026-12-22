@@ -8,8 +8,6 @@ import * as Path from "effect/Path";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Ref from "effect/Ref";
-import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Stream from "effect/Stream";
 import { vi } from "vite-plus/test";
 import type * as Electron from "electron";
@@ -31,28 +29,21 @@ import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopShellEnvironment from "../../shell/DesktopShellEnvironment.ts";
 import * as DesktopManagedPolicy from "../../app/DesktopManagedPolicy.ts";
 import * as DesktopWslEnvironment from "../../wsl/DesktopWslEnvironment.ts";
-import * as DesktopState from "../../app/DesktopState.ts";
-import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import * as ElectronDialog from "../../electron/ElectronDialog.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import {
   getLocalEnvironmentBootstraps,
-  getPrimaryStartupFailing,
-  installPrimaryStartupIpc,
   installRelayTelemetryEnabled,
   pickFolder,
   probeRemoteEditors,
-  setPrimaryUnavailableShown,
-  startMainPage,
   readMedia,
   syncHtmlFullscreen,
   toLocalBackendPath,
 } from "./window.ts";
 
 const readyWslConfig: DesktopBackendManager.DesktopBackendStartConfig = {
-  _tag: "Spawn",
   executablePath: "wsl.exe",
   args: ["-d", "Ubuntu", "--", "node", "/app/bin.mjs"],
   entryPath: "/app/bin.mjs",
@@ -104,48 +95,7 @@ const backendConfigurationLayer = Layer.succeed(
 const bootstrapsLayer = (instances: ReadonlyArray<DesktopBackendManager.DesktopBackendInstance>) =>
   Layer.merge(DesktopBackendPool.layerTest([...instances]), backendConfigurationLayer);
 
-const attachedPrimaryConfig: DesktopBackendManager.DesktopBackendAttachConfig = {
-  _tag: "Attach",
-  probe: Effect.succeed({ _tag: "Waiting" }),
-  server: Option.some({
-    httpBaseUrl: new URL("http://127.0.0.1:4888"),
-    pid: 4321,
-    ownerId: "owner-1",
-    serviceManaged: true,
-    serverVersion: "1.2.3",
-  }),
-  bearerToken: Effect.die("the bootstrap must not issue a session"),
-  ensureSession: () => Effect.die("the bootstrap must not issue a session"),
-};
-
 describe("getLocalEnvironmentBootstraps", () => {
-  it.effect("marks an attached primary and hands out its address without a launch token", () =>
-    Effect.gen(function* () {
-      const result = yield* getLocalEnvironmentBootstraps.handler();
-      assert.deepEqual(result, [
-        {
-          id: "primary",
-          label: "Local environment",
-          runningDistro: null,
-          httpBaseUrl: "http://127.0.0.1:4888/",
-          wsBaseUrl: "ws://127.0.0.1:4888/",
-          attached: true,
-        },
-      ]);
-    }).pipe(
-      Effect.provide(
-        bootstrapsLayer([
-          {
-            ...defaultWslInstance,
-            id: DesktopBackendManager.PRIMARY_INSTANCE_ID,
-            label: Effect.succeed("Local environment"),
-            currentConfig: Effect.succeedSome(attachedPrimaryConfig),
-          },
-        ]),
-      ),
-    ),
-  );
-
   it.effect("hands out the current window's token to a backend launched with the secret", () =>
     Effect.gen(function* () {
       const result = yield* getLocalEnvironmentBootstraps.handler();
@@ -273,163 +223,6 @@ describe("pickFolder", () => {
       // WSL uninstalled while the picker still targets it: no dialog, and no wsl.exe behind it.
       assert.isNull(yield* pick("wsl:default", debian, { wslInstalled: false }));
     }),
-  );
-});
-
-describe("the main window's primary startup reports", () => {
-  // What the main window's preload does as each document loads.
-  const startPage = startMainPage.handler().pipe(
-    Effect.filterOrElse(
-      (load): load is number => typeof load === "number",
-      () => Effect.die("page load is not a number"),
-    ),
-  );
-
-  // What the backend pool does each time the primary becomes ready.
-  const primaryBecameReady = Effect.gen(function* () {
-    const { primaryUnavailableReloadAvailable } = yield* DesktopState.DesktopState;
-    yield* Ref.set(primaryUnavailableReloadAvailable, true);
-  });
-
-  const report = (load: number, shown: boolean) =>
-    setPrimaryUnavailableShown.handler({ load, shown });
-
-  const primaryLayer = (ready: boolean, reloads: string[]) =>
-    Layer.mergeAll(
-      DesktopState.layer,
-      DesktopBackendPool.layerTest([
-        {
-          ...defaultWslInstance,
-          id: DesktopBackendManager.PRIMARY_INSTANCE_ID,
-          snapshot: Effect.succeed({
-            desiredRunning: true,
-            ready,
-            activePid: Option.some(123),
-            restartAttempt: 0,
-            restartScheduled: false,
-          }),
-        },
-      ]),
-      Layer.mock(DesktopWindow.DesktopWindow)({
-        runMainContentsCommand: (command) => Effect.sync(() => void reloads.push(command)),
-      }),
-    );
-
-  it.effect("reports the primary failing only while main reports its startup failing", () =>
-    Effect.gen(function* () {
-      const { primaryBackendStartup } = yield* DesktopState.DesktopState;
-      const failing = [];
-      for (const startup of [
-        { _tag: "Starting" } as const,
-        { _tag: "Ready" } as const,
-        { _tag: "Failing", reason: "not answering", kind: "generic", output: "" } as const,
-      ]) {
-        yield* SubscriptionRef.set(primaryBackendStartup, startup);
-        failing.push(yield* getPrimaryStartupFailing.handler());
-      }
-      assert.deepEqual(failing, [false, false, true]);
-    }).pipe(Effect.provide(DesktopState.layer)),
-  );
-
-  it.effect("starts a page for each document and ignores a previous document's report", () =>
-    Effect.gen(function* () {
-      const { mainPage } = yield* DesktopState.DesktopState;
-      const first = yield* startPage;
-      const second = yield* startPage;
-      assert.equal(second, first + 1);
-
-      yield* report(second, true);
-      assert.isTrue((yield* Ref.get(mainPage)).showsPrimaryUnavailable);
-      yield* report(second, false);
-      assert.isFalse((yield* Ref.get(mainPage)).showsPrimaryUnavailable);
-      // A report the previous document sent before its reload arrives late.
-      yield* report(first, true);
-      assert.isFalse((yield* Ref.get(mainPage)).showsPrimaryUnavailable);
-    }).pipe(Effect.provide(primaryLayer(false, []))),
-  );
-
-  it.effect("reloads a page that reports the primary unavailable after it became ready", () => {
-    const reloads: string[] = [];
-    return Effect.gen(function* () {
-      yield* primaryBecameReady;
-      const load = yield* startPage;
-      yield* report(load, true);
-      yield* report(load, true);
-      assert.deepEqual(reloads, ["reload"]);
-    }).pipe(Effect.provide(primaryLayer(true, reloads)));
-  });
-
-  it.effect("reloads at most once per readiness however many pages report", () => {
-    const reloads: string[] = [];
-    return Effect.gen(function* () {
-      yield* primaryBecameReady;
-      // Each reloaded page still reports the error page while the primary stays ready.
-      for (let page = 0; page < 5; page++) yield* report(yield* startPage, true);
-      assert.deepEqual(reloads, ["reload"]);
-      // The next readiness may reload once more.
-      yield* primaryBecameReady;
-      for (let page = 0; page < 5; page++) yield* report(yield* startPage, true);
-      assert.deepEqual(reloads, ["reload", "reload"]);
-    }).pipe(Effect.provide(primaryLayer(true, reloads)));
-  });
-
-  it.effect("does not reload a page that is already being reloaded when it reports", () => {
-    const reloads: string[] = [];
-    return Effect.gen(function* () {
-      const { mainPage } = yield* DesktopState.DesktopState;
-      yield* primaryBecameReady;
-      const load = yield* startPage;
-      yield* Ref.update(mainPage, (page) => ({ ...page, reloadRequested: true }));
-      yield* report(load, true);
-      assert.deepEqual(reloads, []);
-    }).pipe(Effect.provide(primaryLayer(true, reloads)));
-  });
-
-  it.effect("never reloads for a healthy page's report or a previous page's", () => {
-    const reloads: string[] = [];
-    return Effect.gen(function* () {
-      yield* primaryBecameReady;
-      const previous = yield* startPage;
-      const current = yield* startPage;
-      yield* report(current, false);
-      yield* report(previous, true);
-      assert.deepEqual(reloads, []);
-      assert.isFalse(
-        (yield* Ref.get((yield* DesktopState.DesktopState).mainPage)).showsPrimaryUnavailable,
-      );
-    }).pipe(Effect.provide(primaryLayer(true, reloads)));
-  });
-
-  it.effect("leaves the reload to readiness while the primary is not ready yet", () => {
-    const reloads: string[] = [];
-    return Effect.gen(function* () {
-      yield* primaryBecameReady;
-      yield* report(yield* startPage, true);
-      assert.deepEqual(reloads, []);
-    }).pipe(Effect.provide(primaryLayer(false, reloads)));
-  });
-
-  it.effect("registers every primary startup channel for the main window", () =>
-    Effect.gen(function* () {
-      const invoke = new Map<string, DesktopIpc.DesktopIpcHandleListener>();
-      const sync = new Map<string, DesktopIpc.DesktopIpcSyncListener>();
-      yield* installPrimaryStartupIpc().pipe(
-        Effect.provide(
-          DesktopIpc.layerTest({
-            removeHandler: (channel) => void invoke.delete(channel),
-            handle: (channel, listener) => void invoke.set(channel, listener),
-            removeAllListeners: (channel) => void sync.delete(channel),
-            on: (channel, listener) => void sync.set(channel, listener),
-          }),
-        ),
-      );
-      const event = { sender: { id: 1 }, returnValue: undefined as unknown };
-      sync.get(IpcChannels.START_MAIN_PAGE_CHANNEL)?.(event);
-      assert.equal(event.returnValue, 1);
-      sync.get(IpcChannels.GET_PRIMARY_STARTUP_FAILING_CHANNEL)?.(event);
-      assert.equal(event.returnValue, false);
-      assert.isTrue(invoke.has(IpcChannels.SET_PRIMARY_UNAVAILABLE_SHOWN_CHANNEL));
-    }).pipe(Effect.scoped, Effect.provide(primaryLayer(false, []))),
   );
 });
 

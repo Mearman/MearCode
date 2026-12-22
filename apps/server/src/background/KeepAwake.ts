@@ -11,7 +11,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { isNativeOriginRun, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
@@ -259,14 +259,7 @@ export const activeWork = Effect.fn("KeepAwake.activeWork")(function* (
           // Filter before the live buffer so streaming message updates are never queued or sized.
           events.streamProjectedApplicationEvents({
             afterSequence,
-            filter: (stored) =>
-              "event" in stored &&
-              workEvents.has(stored.event.type) &&
-              // A run read back from a transcript is written finished, so it never holds work.
-              !(
-                (stored.event.type === "run.created" || stored.event.type === "run.updated") &&
-                isNativeOriginRun(stored.event.payload)
-              ),
+            filter: (stored) => "event" in stored && workEvents.has(stored.event.type),
             project: ({ sequence }) => ({ sequence }),
           }),
         ),

@@ -347,69 +347,6 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
       }),
   );
 
-  it.effect("does not capture a run read back from a Claude transcript", () =>
-    Effect.gen(function* () {
-      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
-      const now = yield* DateTime.now;
-      const nativeThreadId = ThreadId.make("thread:checkpoint-capture-native");
-      const nativeRunId = RunId.make("run:checkpoint-capture-native");
-      const nativeScopeId = CheckpointScopeId.make("scope:checkpoint-capture-native");
-      const nativeRootNodeId = NodeId.make("node:checkpoint-capture-native-root");
-      const nativeProviderThreadId = ProviderThreadId.make(
-        "provider-thread:checkpoint-capture-native",
-      );
-      yield* seedCaptureContext({
-        key: "native",
-        threadId: nativeThreadId,
-        run: makeRun(nativeThreadId, nativeRunId, now, {
-          providerThreadId: nativeProviderThreadId,
-          rootNodeId: nativeRootNodeId,
-          status: "completed",
-          nativeOrigin: {
-            kind: "claude_transcript",
-            nativeSessionId: "session-1",
-            promptUuid: "prompt-1",
-          },
-        }),
-        rootNodeId: nativeRootNodeId,
-        scopeId: nativeScopeId,
-        providerThreadId: nativeProviderThreadId,
-        now,
-      });
-
-      const realEventSink = yield* EventSink.EventSinkV2;
-      const committed = yield* Ref.make<ReadonlyArray<OrchestrationV2DomainEvent>>([]);
-      const layerCapture = Layer.fresh(CheckpointCaptureService.layer).pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            decoratedCheckpointServiceLayer({
-              repositoryScopes: () => Effect.succeed([]),
-              materializeBaselineCheckpoint: () => Effect.die("a transcript run has no baseline"),
-              capture: () => Effect.die("a transcript run must not be captured"),
-            }),
-            observeEventSink(realEventSink, (events) => Ref.set(committed, events)),
-          ),
-        ),
-      );
-
-      yield* CheckpointCaptureService.CheckpointCaptureServiceV2.pipe(
-        Effect.flatMap((service) =>
-          service.execute({ threadId: nativeThreadId, runId: nativeRunId, scopeId: nativeScopeId }),
-        ),
-        Effect.provide(layerCapture),
-      );
-
-      assert.deepEqual(yield* Ref.get(committed), []);
-      const projected = yield* projectionStore.getCheckpointCaptureContext(nativeThreadId, {
-        runId: nativeRunId,
-        scopeId: nativeScopeId,
-      });
-      assert.equal(projected.run?.status, "completed");
-      assert.isNull(projected.run?.checkpointId ?? null);
-    }),
-  );
-
   // Stop can be accepted while the provider's successful terminal is being written: the run is
   // then `waiting` with a stored request and no result, and capture is what settles it.
   it.effect("ends a waiting run as interrupted when Stop was accepted before capture", () =>

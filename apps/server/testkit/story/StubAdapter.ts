@@ -11,7 +11,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -20,6 +20,7 @@ import * as Stream from "effect/Stream";
 
 import { CodexProviderCapabilities } from "../../src/orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import type { Calls } from "./Calls.ts";
+import { makeProviderSession, makeProviderThread } from "../PersistenceFixtures.ts";
 
 export interface StoryProviderConfig {
   readonly driver?: string;
@@ -38,16 +39,6 @@ export interface StoryProviderConfig {
   readonly prefersMessageReferences?: boolean;
   readonly backgroundTasksEndWithProcess?: true;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
-  /** The session's own check before a native thread is written to or replaced; unset passes. */
-  readonly checkNativeThreadFree?: ProviderAdapter.ProviderAdapterSessionRuntime["checkNativeThreadFree"];
-  /**
-   * Native thread ids another process holds, read at each check, as the Claude send gate sees
-   * them: the session's `checkNativeThreadFree` refuses a held one with an in-use error marked
-   * `holderObserved`. It is checked before `checkNativeThreadFree`, which still runs for a free one.
-   */
-  readonly heldNativeThreads?: Effect.Effect<ReadonlySet<string>>;
-  /** What the session reports as every model's context window, in tokens. */
-  readonly modelContextWindow?: number;
   readonly continuationKey?: string;
   readonly planSelectionTransition?: ProviderAdapter.ProviderAdapter["Service"]["planSelectionTransition"];
   readonly needsOwnTurn?: ProviderAdapter.ProviderAdapter["Service"]["needsOwnTurn"];
@@ -100,24 +91,6 @@ export const make = (input: {
   const capabilities = capabilitiesOf(input.config);
   const providerThreadIdOf = (threadId: ThreadId) =>
     ProviderThreadId.make(`provider-thread:${instanceId}:${threadId}`);
-  const { heldNativeThreads, checkNativeThreadFree: ownCheck } = input.config;
-  const checkNativeThreadFree: ProviderAdapter.ProviderAdapterSessionRuntime["checkNativeThreadFree"] =
-    heldNativeThreads === undefined
-      ? ownCheck
-      : Effect.fn("Story.StubAdapter.checkNativeThreadFree")(function* (providerThread) {
-          const held = yield* heldNativeThreads;
-          const nativeId = providerThread.nativeThreadRef?.nativeId;
-          if (nativeId != null && held.has(nativeId)) {
-            return yield* new ProviderAdapter.ProviderAdapterThreadInUseError({
-              driver: providerThread.driver,
-              providerThreadId: providerThread.id,
-              detail: "Another process has this session open.",
-              cause: "held",
-              holderObserved: true,
-            });
-          }
-          if (ownCheck !== undefined) yield* ownCheck(providerThread);
-        });
 
   return {
     instanceId,
@@ -153,27 +126,20 @@ export const make = (input: {
         threadId: ThreadId,
         at: DateTime.Utc,
         forkedFrom: OrchestrationV2ProviderThread["forkedFrom"],
-      ): OrchestrationV2ProviderThread => ({
-        id: providerThreadIdOf(threadId),
-        driver,
-        providerInstanceId: instanceId,
-        providerSessionId: session.providerSessionId,
-        appThreadId: threadId,
-        ownerNodeId: null,
-        nativeThreadRef: {
+      ): OrchestrationV2ProviderThread =>
+        makeProviderThread(threadId, providerThreadIdOf(threadId), at, {
           driver,
-          nativeId: `native:${forkedFrom === null ? "" : "fork:"}${instanceId}:${threadId}`,
-          strength: "strong",
-        },
-        nativeConversationHeadRef: null,
-        status: "idle",
-        firstRunOrdinal: null,
-        lastRunOrdinal: null,
-        handoffIds: [],
-        forkedFrom,
-        createdAt: at,
-        updatedAt: at,
-      });
+          providerInstanceId: instanceId,
+          providerSessionId: session.providerSessionId,
+          nativeThreadRef: {
+            driver,
+            nativeId: `native:${forkedFrom === null ? "" : "fork:"}${instanceId}:${threadId}`,
+            strength: "strong",
+          },
+          firstRunOrdinal: null,
+          lastRunOrdinal: null,
+          forkedFrom,
+        });
 
       const rememberTurn = (
         turn:
@@ -206,18 +172,13 @@ export const make = (input: {
         instanceId,
         driver,
         providerSessionId: session.providerSessionId,
-        providerSession: {
-          id: session.providerSessionId,
+        providerSession: makeProviderSession(session.providerSessionId, now, {
           driver,
           providerInstanceId: instanceId,
-          status: "ready",
           cwd: session.runtimePolicy.cwd ?? "/story",
           model: session.modelSelection.model,
           capabilities,
-          createdAt: now,
-          updatedAt: now,
-          lastError: null,
-        },
+        }),
         prefersMessageReferences: input.config.prefersMessageReferences === true,
         supportsRestartSteerReceipts: () => driver === "codex",
         reportsSteerAcceptance: input.config.reportsSteerAcceptance === true,
@@ -227,10 +188,6 @@ export const make = (input: {
         ...(input.config.hasPendingBackgroundWork === undefined
           ? {}
           : { hasPendingBackgroundWork: input.config.hasPendingBackgroundWork }),
-        ...(checkNativeThreadFree === undefined ? {} : { checkNativeThreadFree }),
-        ...(input.config.modelContextWindow === undefined
-          ? {}
-          : { getModelContextWindow: () => input.config.modelContextWindow }),
         ...(input.config.prepareCompaction === true
           ? { prepareCompaction: () => Effect.die("unexpected prepareCompaction") }
           : {}),

@@ -1,23 +1,8 @@
 import {
-  type ClaudeHeldSessionSend,
   type ChatAttachment,
-  type ClaudeAccountIdentity,
   isCompactionCommandMessage,
-  type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ProviderCapabilities,
-  type OrchestrationV2ProviderFailure,
-  type RunId,
 } from "@t3tools/contracts";
-import {
-  isHeldRefusalCode,
-  PROVIDER_THREAD_IN_USE_FAILURE_CODE,
-  CLAUDE_THREAD_ACCOUNT_CHANGED_FAILURE_CODE,
-} from "@t3tools/provider-core/client";
-import {
-  latestRootProviderFailure,
-  latestT3ExecutedRun,
-  runsByOrigin,
-} from "@t3tools/shared/orchestrationV2ThreadError";
 import { copySorted } from "@t3tools/shared/Array";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { mSource, msg } from "gt-i18n";
@@ -72,10 +57,7 @@ export interface ThreadQueueWorkflowState {
 }
 
 export function resolveActiveThreadRun(projection: Pick<Projection, "runs">): Run | null {
-  return (
-    runsByOrigin(projection.runs, "t3").findLast((run) => ACTIVE_RUN_STATUSES.has(run.status)) ??
-    null
-  );
+  return projection.runs.findLast((run) => ACTIVE_RUN_STATUSES.has(run.status)) ?? null;
 }
 
 /**
@@ -84,9 +66,7 @@ export function resolveActiveThreadRun(projection: Pick<Projection, "runs">): Ru
  * instead of falling through to an older fully checkpointed run.
  */
 export function resolveLatestMergeBackRun(projection: Projection): Run | null {
-  // Merge-back carries the conversation back, transcript turns included.
-  const conversationRuns = runsByOrigin(projection.runs, "any");
-  const latestProviderFinishedRun = conversationRuns.reduce<Run | null>(
+  const latestProviderFinishedRun = projection.runs.reduce<Run | null>(
     (latest, run) =>
       MERGE_BACK_RUN_STATUSES.has(run.status) && (latest === null || run.ordinal > latest.ordinal)
         ? run
@@ -95,7 +75,7 @@ export function resolveLatestMergeBackRun(projection: Projection): Run | null {
   );
   if (latestProviderFinishedRun === null) return null;
 
-  const hasNewerActiveRun = conversationRuns.some(
+  const hasNewerActiveRun = projection.runs.some(
     (run) =>
       run.ordinal > latestProviderFinishedRun.ordinal &&
       MERGE_BACK_BLOCKING_RUN_STATUSES.has(run.status),
@@ -315,130 +295,6 @@ export function canForkProjectedAssistantItem(input: {
     capabilities.identity.nativeThreadIds === "strong";
   return canForkNatively || capabilities.context.supportsFullThreadHandoff;
 }
-
-/**
- * Whether a failure is a refusal because another process was seen holding the session, including
- * one the server continues in a fork or beside the holder; its fork button stays a way out.
- */
-export function isHeldSessionFailure(failure: Pick<OrchestrationV2ProviderFailure, "code">) {
-  return isHeldRefusalCode(failure.code);
-}
-
-/**
- * Whether this client can offer the confirm button: the server serves the confirm request and the
- * connection may operate threads. Without it, sending again is how the user confirms.
- */
-export function canConfirmThreadAccount(input: {
-  readonly serverConfirms: boolean;
-  readonly permitted: boolean;
-}) {
-  return input.serverConfirms && input.permitted;
-}
-
-/**
- * The account an error row offers to confirm, if any: only on the thread's own row, only for the
- * thread's latest run (a later run makes the row history), and only when the refusal named it.
- */
-export function threadAccountToConfirm(
-  row: {
-    readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
-    readonly item: {
-      readonly runId: RunId | null;
-      readonly failure: Pick<OrchestrationV2ProviderFailure, "code" | "accountChange">;
-    };
-  },
-  latestRunId: RunId | undefined,
-): ClaudeAccountIdentity | undefined {
-  return row.visibility === "local" &&
-    row.item.runId !== null &&
-    row.item.runId === latestRunId &&
-    row.item.failure.code === CLAUDE_THREAD_ACCOUNT_CHANGED_FAILURE_CODE
-    ? row.item.failure.accountChange?.current
-    : undefined;
-}
-
-/**
- * The thread's latest T3 run, the highest ordinal; undefined before its first run. A turn read
- * back from a terminal does not supersede a refusal, since it says nothing of the account.
- */
-export function latestRunId(
-  runs: ReadonlyArray<{ readonly id: RunId; readonly ordinal: number }>,
-): RunId | undefined {
-  return runsByOrigin(runs, "t3").reduce<
-    { readonly id: RunId; readonly ordinal: number } | undefined
-  >(
-    (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
-    undefined,
-  )?.id;
-}
-
-/**
- * The run an error row's held-session fork starts from: the row's own refused run, offered only
- * on a row of the thread itself, never one inherited from a fork source.
- */
-export function heldSessionForkRunId(row: {
-  readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
-  readonly item: {
-    readonly runId: RunId | null;
-    readonly failure: Pick<OrchestrationV2ProviderFailure, "code">;
-  };
-}): RunId | undefined {
-  return row.visibility === "local" &&
-    row.item.runId !== null &&
-    isHeldSessionFailure(row.item.failure)
-    ? row.item.runId
-    : undefined;
-}
-
-/**
- * This thread's runs refused because another process was seen holding its session, sorted. A
- * fork offered on one starts from it: a failed run is never forked natively, so the fork carries
- * what T3 Code recorded, the refused message included, and nothing only the other process wrote.
- */
-export function heldSessionRefusedRunIds(
-  projection: Pick<Projection, "thread" | "turnItems">,
-): ReadonlyArray<RunId> {
-  const refused = new Set<RunId>();
-  for (const item of projection.turnItems) {
-    if (
-      item.type === "error" &&
-      item.threadId === projection.thread.id &&
-      item.runId !== null &&
-      isHeldSessionFailure(item.failure)
-    ) {
-      refused.add(item.runId);
-    }
-  }
-  return [...refused].sort();
-}
-
-/**
- * The refused run a send choice can resend: the thread's latest run of its own, refused because a
- * holder was seen. The server resends only that run, and only once a choice is named.
- */
-export function heldSessionResendRunId(
-  projection: Pick<Projection, "runs" | "turnItems">,
-): RunId | undefined {
-  const run = latestT3ExecutedRun(projection.runs);
-  return run !== null &&
-    latestRootProviderFailure(run, projection.turnItems)?.code ===
-      PROVIDER_THREAD_IN_USE_FAILURE_CODE
-    ? run.id
-    : undefined;
-}
-
-/** Choices a held session's refused message offers besides a fork; each acts on the terminal. */
-export const HELD_SESSION_RESEND_CHOICES = [
-  "adopt",
-  "send",
-  "takeOver",
-] as const satisfies ReadonlyArray<ClaudeHeldSessionSend>;
-
-/** A send whose permission is the one those choices need: `terminal:operate` as well. */
-export const HELD_SESSION_TERMINAL_DISPATCH = {
-  type: "message.dispatch",
-  heldSessionSend: "takeOver",
-} as const;
 
 export function canDetachThreadProviderSession(projection: Projection): boolean {
   const session = resolveThreadProviderSession(projection);

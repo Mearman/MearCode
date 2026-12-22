@@ -2,7 +2,6 @@ import { FetchHttpClient } from "effect/http";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as MeshChannels from "../mesh/MeshChannels.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -90,7 +89,6 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import { TRANSCRIPT_WORK_RESTORE_MESSAGE } from "./CheckpointRestoreSafety.ts";
 import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -174,8 +172,6 @@ const modelSelection = {
   model: "gpt-5.4",
 } satisfies ModelSelection;
 const alternateInstanceId = ProviderInstanceId.make("codex_alternate");
-// A project whose settings turn the default test instance off.
-const questionDisabledProjectId = ProjectId.make("runtime-question-disabled-project");
 
 const layerVcsProcess = VcsProcess.layer.pipe(Layer.provide(NodeServices.layer));
 
@@ -417,15 +413,7 @@ const layerTest = Layer.mergeAll(
   Layer.provide(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
-  Layer.provideMerge(
-    ServerSettings.layerTest({
-      projectSettingsOverrides: {
-        [questionDisabledProjectId]: {
-          providerInstances: { [modelSelection.instanceId]: { enabled: false } },
-        },
-      },
-    }),
-  ),
+  Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provide(layerTestProviderInstanceRegistry),
   Layer.provide(layerPlatformTest),
 );
@@ -1764,124 +1752,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
-  it.effect("refuses to restore files over turns that ran outside T3", () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const eventSink = yield* EventSink.EventSinkV2;
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
-      const threadId = ThreadId.make("runtime-rollback-transcript");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-rollback-transcript-create"),
-        threadId,
-        projectId: ProjectId.make("runtime-rollback-transcript-project"),
-        title: "Rollback over a transcript run",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-rollback-transcript-message"),
-        threadId,
-        messageId: MessageId.make("runtime-rollback-transcript-message"),
-        text: "Create the provider thread and checkpoint scope.",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-      });
-      const projection = yield* orchestrator.getThreadProjection(threadId);
-      const scope = projection.checkpointScopes[0]!;
-      const run = projection.runs[0]!;
-      const now = yield* DateTime.now;
-      const checkpointId = CheckpointId.make("runtime-rollback-transcript-checkpoint");
-      const transcriptRunId = RunId.make("runtime-rollback-transcript-run");
-      yield* eventSink.write({
-        commandId: CommandId.make("runtime-rollback-transcript-seed"),
-        events: [
-          {
-            id: EventId.make("runtime-rollback-transcript-checkpoint"),
-            type: "checkpoint.captured",
-            threadId,
-            occurredAt: now,
-            payload: {
-              id: checkpointId,
-              threadId,
-              scopeId: scope.id,
-              runId: null,
-              nodeId: scope.nodeId,
-              parentCheckpointId: null,
-              ordinalWithinScope: 0,
-              appRunOrdinal: null,
-              ref: CheckpointRef.make("refs/t3/runtime-rollback-transcript"),
-              status: "ready",
-              files: [],
-              capturedAt: now,
-            },
-          },
-          {
-            id: EventId.make("runtime-rollback-transcript-run"),
-            type: "run.created",
-            threadId,
-            runId: transcriptRunId,
-            occurredAt: now,
-            payload: {
-              ...run,
-              id: transcriptRunId,
-              ordinal: Math.max(...projection.runs.map((candidate) => candidate.ordinal)) + 1,
-              userMessageId: MessageId.make("runtime-rollback-transcript-run-message"),
-              rootNodeId: null,
-              activeAttemptId: null,
-              status: "completed",
-              startedAt: now,
-              completedAt: now,
-              checkpointId: null,
-              nativeOrigin: {
-                kind: "claude_transcript",
-                nativeSessionId: "session-1",
-                promptUuid: "prompt-1",
-              },
-            },
-          },
-        ],
-      });
-      const commandId = CommandId.make("runtime-rollback-transcript-files");
-      const sequence = yield* orchestrator.getThreadEventSequence(threadId);
-
-      const refused = yield* orchestrator
-        .dispatch({
-          type: "checkpoint.rollback",
-          commandId,
-          threadId,
-          checkpointId,
-          scopeId: scope.id,
-        })
-        .pipe(Effect.flip);
-
-      assert.instanceOf(refused, Orchestrator.OrchestratorDispatchError);
-      assert.equal(refused.cause, TRANSCRIPT_WORK_RESTORE_MESSAGE);
-      assert.equal(yield* orchestrator.getThreadEventSequence(threadId), sequence);
-      assert.deepEqual(yield* outbox.listByCommandId(commandId), []);
-      const conversationOnly = yield* orchestrator.dispatch({
-        type: "checkpoint.rollback",
-        commandId: CommandId.make("runtime-rollback-transcript-conversation"),
-        threadId,
-        checkpointId,
-        scopeId: scope.id,
-        restoreFiles: false,
-      });
-      assert.include(
-        conversationOnly.storedEvents.map((stored) => stored.event.type),
-        "checkpoint.rollback-requested",
-      );
-    }).pipe(Effect.provide(Layer.fresh(layerTest))),
-  );
-
   it.effect("starts an idle thread's queued run while another thread's lock is busy", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -2490,56 +2360,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     return { requestId, nodeId, itemId };
   });
 
-  it.effect.each([
-    {
-      state: "disabled",
-      projectId: questionDisabledProjectId,
-      instanceId: modelSelection.instanceId,
-      cause: "The provider for this project is disabled.",
-    },
-    {
-      state: "unconfigured",
-      projectId: ProjectId.make("runtime-question-unconfigured-project"),
-      instanceId: alternateInstanceId,
-      cause: "The provider of this thread is not configured on this server.",
-    },
-  ])(
-    "refuses an answer on a thread whose provider is $state, saying which",
-    ({ state, projectId, instanceId, cause }) =>
-      Effect.gen(function* () {
-        const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const threadId = ThreadId.make(`runtime-question-${state}`);
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`${threadId}:create`),
-          createdBy: "user",
-          creationSource: "web",
-          threadId,
-          projectId,
-          title: "Question without a provider",
-          modelSelection: { ...modelSelection, instanceId },
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: process.cwd(),
-        });
-        const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
-
-        const refused = yield* Effect.flip(
-          orchestrator.dispatch({
-            type: "runtime-request.respond",
-            commandId: CommandId.make(`${threadId}:answer`),
-            threadId,
-            requestId,
-            answers: { color: "Blue", sizes: ["Small"] },
-          }),
-        );
-
-        assert.equal(refused._tag, "OrchestratorDispatchError");
-        assert.propertyVal(refused, "cause", cause);
-      }),
-  );
-
   it.effect("answers an async question after its provider exits and commits the answer once", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -2638,7 +2458,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         threadId,
         requestId,
         answers: { color: "  Blue  ", sizes: [], note: "" },
-        respondedByPerson: true as const,
       };
       const accepted = yield* orchestrator.dispatch(command);
       const repeated = yield* orchestrator.dispatch(command);
@@ -2665,7 +2484,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       assert.equal(answered.messages.length, 1);
       assert.equal(answered.messages[0]?.text, "Which color?\nBlue\n\nWhich sizes?\nNone selected");
       assert.equal(answered.messages[0]?.role, "user");
-      assert.isUndefined(answered.messages[0]?.writtenByAgent);
       assert.equal(answered.runs.length, 1);
       assert.deepEqual(
         (yield* outbox.listByCommandId(command.commandId)).map((effect) => effect.request.type),
@@ -4781,216 +4599,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
       }),
   );
-
-  it.effect("does not retry a failed setup on an account the thread has since left", () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const threadId = ThreadId.make("runtime-layer-retry-moved-thread");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("retry-moved-create"),
-        threadId,
-        projectId: ProjectId.make("retry-moved-project"),
-        title: "Retry after a move",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("retry-moved-message"),
-        threadId,
-        messageId: MessageId.make("retry-moved-message"),
-        text: "Prepare my workspace.",
-        attachments: [],
-        modelSelection,
-        dispatchMode: {
-          type: "defer_start",
-          workspaceStrategy: { type: "worktree", baseRef: "main" },
-        },
-      });
-      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
-      yield* orchestrator.dispatch({
-        type: "prepared-run.fail",
-        commandId: CommandId.make("retry-moved-fail"),
-        threadId,
-        runId: run.id,
-        failure: {
-          class: "validation_error",
-          message: "Worktree setup failed",
-          code: null,
-          retryable: true,
-        },
-      });
-      const retry = (id: string) =>
-        orchestrator.dispatch({
-          type: "prepared-run.retry",
-          commandId: CommandId.make(id),
-          threadId,
-          runId: run.id,
-        });
-      yield* orchestrator.dispatch({
-        type: "thread.model-selection.set",
-        commandId: CommandId.make("retry-moved-select"),
-        threadId,
-        modelSelection: { ...modelSelection, instanceId: alternateInstanceId },
-      });
-      const refused = yield* retry("retry-moved-retry").pipe(Effect.flip);
-      assert.equal(refused._tag, "OrchestratorDispatchError");
-      assert.include(String(refused.cause), "now uses another provider or account");
-      const after = yield* orchestrator.getThreadProjection(threadId);
-      assert.equal(after.runs.find((candidate) => candidate.id === run.id)?.status, "failed");
-
-      // Back on the run's own account, the same setup can be retried.
-      yield* orchestrator.dispatch({
-        type: "thread.model-selection.set",
-        commandId: CommandId.make("retry-moved-select-back"),
-        threadId,
-        modelSelection,
-      });
-      yield* retry("retry-moved-retry-back");
-      const retried = yield* orchestrator.getThreadProjection(threadId);
-      assert.notEqual(retried.runs.find((candidate) => candidate.id === run.id)?.status, "failed");
-    }),
-  );
-
-  it.effect("gives an edited queued run the editor's terminal access, not its sender's", () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const threadId = ThreadId.make("runtime-layer-queued-edit-access-thread");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-queued-edit-access-create"),
-        threadId,
-        projectId: ProjectId.make("runtime-layer-queued-edit-access-project"),
-        title: "Edit a held send",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: "/tmp/runtime-layer-queued-edit-access",
-      });
-      for (const [name, dispatchMode] of [
-        ["active", { type: "start_immediately" }],
-        ["queued", { type: "queue_after_active" }],
-      ] as const) {
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`runtime-layer-queued-edit-access-${name}`),
-          threadId,
-          messageId: MessageId.make(`runtime-layer-queued-edit-access-${name}`),
-          text: `The ${name} message.`,
-          attachments: [],
-          modelSelection,
-          heldSessionSend: "takeOver",
-          heldSessionTerminalAccess: true,
-          dispatchMode,
-        });
-      }
-      const queuedRunId = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
-        (run) => run.status === "queued",
-      )?.id;
-      assert.isDefined(queuedRunId);
-      const editAs = (name: string, operatesTerminal: boolean) =>
-        Effect.gen(function* () {
-          yield* orchestrator.dispatch({
-            type: "queued-run.edit",
-            commandId: CommandId.make(`runtime-layer-queued-edit-access-${name}`),
-            threadId,
-            runId: queuedRunId,
-            text: `Edited by ${name}.`,
-            ...(operatesTerminal ? { heldSessionTerminalAccess: true as const } : {}),
-          });
-          return (yield* orchestrator.getThreadProjection(threadId)).runs.find(
-            (run) => run.id === queuedRunId,
-          )?.heldSessionTerminalAccess;
-        });
-
-      assert.isUndefined(yield* editAs("operator", false));
-      assert.isTrue(yield* editAs("terminal-operator", true));
-    }),
-  );
-
-  it.effect("records that an agent's edit of a person's queued message makes it the agent's", () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const threadId = ThreadId.make("runtime-layer-queued-edit-author-thread");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make("runtime-layer-queued-edit-author-create"),
-        threadId,
-        projectId: ProjectId.make("runtime-layer-queued-edit-author-project"),
-        title: "Edit a person's queued message",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: "/tmp/runtime-layer-queued-edit-author",
-      });
-      for (const [name, dispatchMode] of [
-        ["active", { type: "start_immediately" }],
-        ["queued", { type: "queue_after_active" }],
-      ] as const) {
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`runtime-layer-queued-edit-author-${name}`),
-          threadId,
-          messageId: MessageId.make(`runtime-layer-queued-edit-author-${name}`),
-          text: `The ${name} message.`,
-          attachments: [],
-          modelSelection,
-          dispatchMode,
-        });
-      }
-      const queuedRun = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
-        (run) => run.status === "queued",
-      );
-      assert.isDefined(queuedRun);
-      const editAs = (name: string, byPerson: boolean) =>
-        Effect.gen(function* () {
-          yield* orchestrator.dispatch({
-            type: "queued-run.edit",
-            commandId: CommandId.make(`runtime-layer-queued-edit-author-${name}`),
-            threadId,
-            runId: queuedRun.id,
-            text: `Edited by ${name}.`,
-            ...(byPerson ? { editedByPerson: true as const } : {}),
-          });
-          const message = (yield* orchestrator.getThreadProjection(threadId)).messages.find(
-            (candidate) => candidate.id === queuedRun.userMessageId,
-          );
-          return [message?.createdBy, message?.writtenByAgent];
-        });
-
-      assert.deepStrictEqual(yield* editAs("agent", false), ["user", true]);
-      assert.deepStrictEqual(yield* editAs("person", true), ["user", undefined]);
-    }),
-  );
 });
 
 const layerWorkflowAgentThreadsDependencies = Layer.mergeAll(
   layerThreadLaunchBase,
   ThreadIssueService.layer,
-  PeerMcpClient.layer.pipe(
-    Layer.provideMerge(PeerLinks.layer),
-    // Links dial through the mesh channels' client, as the server's do.
-    Layer.provide(MeshChannels.layerHttpClient),
-    Layer.provideMerge(MeshChannels.layer),
-  ),
+  PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer)),
 ).pipe(
   Layer.provideMerge(
     Layer.mergeAll(

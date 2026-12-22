@@ -5,8 +5,6 @@ import "vite-plus/test/config";
 
 const reactTests = [
   "src/features/browser/LocalPreviewRouteScreen.test.tsx",
-  "src/features/threads/thread-list-terminal-badge.test.tsx",
-  "src/features/settings/useClaudeAccountMove.test.tsx",
   "src/features/settings/ReadAloudSection.test.tsx",
   "src/features/threads/ThreadGuestShareSheet.test.tsx",
   "src/features/threads/useSubmitAfterNativeImages.test.tsx",
@@ -54,7 +52,6 @@ const reactTests = [
   "src/features/terminal/useTerminalExitNavigation.test.tsx",
   "src/features/threads/use-composer-command-menu.select.test.tsx",
   "src/features/threads/ThreadScreenHost.test.tsx",
-  "src/features/threads/thread-work-log.test.tsx",
   "src/features/threads/useThreadList.test.tsx",
   "src/features/home/home-route-visibility.test.tsx",
   "src/features/connection/ConnectionsNewRouteScreen.test.tsx",

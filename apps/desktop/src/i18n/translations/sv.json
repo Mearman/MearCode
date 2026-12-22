@@ -1,95 +1,18 @@
 {
   "eb8939d7f18bd058": "T3 Code kunde inte starta",
-  "235797f13642b975": [
-    "En inofficiell fork baserad på källkoden för ",
-    ["upstream"],
-    ". Inte ansluten till, godkänd av eller underhållen av T3 Tools, Inc."
-  ],
   "eb7a98801da6a8d7": "Den här T3-hemkatalogen är inte tillgänglig",
-  "d9f57a8bfdc94317": "En äldre bakgrundstjänst för T3 Code är konfigurerad för den här T3-hemkatalogen och kan fortfarande köra en version utan ägarlåset. Uppdatera den med `t3 update` eller ta bort den med `t3 service uninstall`, med `--base-dir` satt till den här T3-hemkatalogen. Använd `npx t3@latest` om `t3` saknas eller är föråldrat. Öppna sedan T3 Code igen.",
-  "b374ba7debe63beb": "En annan T3 Code-server håller den här T3-hemkatalogen men svarar inte. Om den startar eller uppdateras, vänta på den och öppna T3 Code igen. Annars stoppar du den och öppnar sedan T3 Code igen.",
-  "372ad65d2ed4863b": [
-    "En annan T3 Code-server (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    ") håller den här T3-hemkatalogen men svarar inte. Om den startar eller uppdateras, vänta på den och öppna T3 Code igen. Annars stoppar du den och öppnar sedan T3 Code igen."
-  ],
-  "b85103ca3e075e6e": [
-    "En T3 Code-server från en äldre version (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    ") använder den här T3-hemkatalogen. Den är äldre än ägarlåset, så T3 Code kan inte ansluta till den. Stoppa den processen och öppna sedan T3 Code igen."
-  ],
-  "0a28ec2c8d98a273": [
-    "En utvecklingsserver för T3 Code (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    ") använder den här T3-hemkatalogen. Stoppa den eller ge den en separat T3CODE_HOME och öppna sedan T3 Code igen."
-  ],
-  "1ac5a18908c22a06": [
-    "T3 Code-servern som använder den här T3-hemkatalogen (PID ",
-    ["pid"],
-    ") lyssnar bara på ",
-    ["origin"],
-    ", så T3 Code kan inte ansluta till den på den här datorn. Starta om den utan en specifik värd och öppna sedan T3 Code igen."
-  ],
-  "53c53c05353be1c9": [
-    "En annan miljö svarade på port ",
-    ["port"],
-    ", där T3 Code-servern som använder den här T3-hemkatalogen (PID ",
-    ["pid"],
-    ") borde finnas. Stoppa det som annars lyssnar på den porten och öppna sedan T3 Code igen."
-  ],
-  "f2df5b4834b1d0fa": [
-    "T3 Code-servern som använder den här T3-hemkatalogen (PID ",
-    ["pid"],
-    ", version ",
-    ["version"],
-    ") är för gammal för den här appen. Uppdatera den med `t3 update`, med `--base-dir` satt till den här T3-hemkatalogen, och öppna sedan T3 Code igen."
-  ],
-  "b4e5ff8227a45e2c": [
-    "T3 Code-servern som använder den här T3-hemkatalogen (PID ",
-    ["pid"],
-    ", version ",
-    ["version"],
-    ") är nyare än den här appen. Uppdatera T3 Code och öppna det sedan igen."
-  ],
-  "bb6c549f802f7ad5": [
-    "T3 Code kunde inte logga in på T3 Code-servern som använder den här T3-hemkatalogen (PID ",
-    ["pid"],
-    ", version ",
-    ["version"],
-    "). Om den versionen skiljer sig från appens, uppdatera den äldre av dem och öppna sedan T3 Code igen."
-  ],
   "a296e790f9a214aa": ["Byt till ", ["requestedApp"], "?"],
-  "0ce4afa127b42905": [
-    "Vid bytet stängs ",
-    ["runningApp"],
-    ". Kommandon i lokala terminaler stoppas, och agenter som körs kan avbrytas."
-  ],
+  "0ce4afa127b42905": ["Vid bytet stängs ", ["runningApp"], ". Kommandon i lokala terminaler stoppas, och agenter som körs kan avbrytas."],
   "ca6445ddae9080f7": ["Byt till ", ["requestedApp"]],
   "a1f25b9eb19f653d": ["Det går inte att byta till ", ["requestedApp"]],
   "e596d72661bcd5cc": "Kontrollera att appen fortfarande är installerad och att du har behörighet att öppna den.",
-  "bc6141a0927f0417": [
-    "Efter det här meddelandet stängs ",
-    ["runningApp"],
-    ". Öppna ",
-    ["requestedApp"],
-    " själv för att fortsätta."
-  ],
+  "bc6141a0927f0417": ["Efter det här meddelandet stängs ", ["runningApp"], ". Öppna ", ["requestedApp"], " själv för att fortsätta."],
   "64e0499bb84f2dbc": "Ange rotadressen till en aktiv T3 Code-utvecklingsserver på den här enheten, i ditt lokala nätverk eller i ditt tailnet.",
   "be9c862bf6362cf6": "Ange hela sökvägen till en byggmapp med index.html.",
   "2fcf62b16083c240": "Det gick inte att spara valet av gränssnitt",
   "e65bbe9fcd576a10": "OK",
   "0d4569fb5cff90e0": "Söker efter en nyare version…",
-  "be924a534cb8ecc5": [
-    "Version ",
-    ["version"],
-    " är tillgänglig. Den kan innehålla en korrigering."
-  ],
+  "be924a534cb8ecc5": ["Version ", ["version"], " är tillgänglig. Den kan innehålla en korrigering."],
   "72dea87608e4858d": ["Uppdatera till ", ["version"]],
   "6c20f0e321c37953": ["Laddar ner ", ["version"], "."],
   "c94fd55a1205c79a": ["Laddar ner ", ["version"], " (", ["percent"], " %)."],
@@ -102,12 +25,7 @@
   "36376190a4b2e0fa": "Avsluta",
   "8ac85f6f6b935f15": "Servern skrev ingen utdata.",
   "4b99117c06a10209": ["Version ", ["version"], ". Loggar: ", ["logDir"]],
-  "c7854618856ecd2f": [
-    "Version ",
-    ["version"],
-    ". T3 Code försöker igen i bakgrunden. Loggar: ",
-    ["logDir"]
-  ],
+  "c7854618856ecd2f": ["Version ", ["version"], ". T3 Code försöker igen i bakgrunden. Loggar: ", ["logDir"]],
   "4f12f349194f1c68": "WSL-backend är fortfarande inte tillgänglig",
   "1f0546c43b56fda7": "T3 Code använder Windows-backend för den här starten och försöker med WSL igen nästa gång appen startar.",
   "1d2cdba7f33a334f": "WSL-backend kunde inte starta",
@@ -117,6 +35,24 @@
     "En annan T3 Code-server, till exempel bakgrundstjänsten, använder den här datakatalogen, eller så är en äldre bakgrundstjänst konfigurerad för den. Stoppa den servern eller prova `t3 update`. Om den äldre startaren inte kan uppdatera kör du `t3 service uninstall` och installerar eventuellt om med `t3 service install` från ett aktuellt CLI. Använd `npx t3@latest` om `t3` saknas eller är inaktuellt, och skicka med `",
     ["flag"],
     "` till varje kommando. Öppna sedan T3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."
+  ],
+  "da633553704329ef": ["T3 Codes bakgrundstjänst använder den här T3-hemkatalogen (PID ", ["pid"], ", port ", ["port"], ", version ", ["version"], "). Stoppa den med `", ["command"], "` och öppna T3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."],
+  "8d2a42527fff502b": ["T3 Codes bakgrundstjänst använder den här T3-hemkatalogen (PID ", ["pid"], ", port ", ["port"], "). Stoppa den med `", ["command"], "` och öppna T3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."],
+  "57a607f86f2e172e": [
+    "En annan T3 Code-server (till exempel `t3 serve` eller en som startats över SSH) använder den här T3-hemkatalogen (PID ",
+    ["pid"],
+    ", port ",
+    ["port"],
+    ", version ",
+    ["version"],
+    "). Om en T3 Code-app på en annan dator startade den över SSH startar den appen om den: ta bort eller koppla från SSH-miljön där, eller avsluta appen. Stoppa sedan servern och öppna T3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."
+  ],
+  "ced465c680b76749": [
+    "En annan T3 Code-server (till exempel `t3 serve` eller en som startats över SSH) använder den här T3-hemkatalogen (PID ",
+    ["pid"],
+    ", port ",
+    ["port"],
+    "). Om en T3 Code-app på en annan dator startade den över SSH startar den appen om den: ta bort eller koppla från SSH-miljön där, eller avsluta appen. Stoppa sedan servern och öppna T3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."
   ],
   "8d0e24a49eef1cd1": "Kontrollera utvecklingsservern och försök igen.",
   "84da4a267b180590": "Bygg webbappen till den här mappen. Fönstret laddas om när index.html dyker upp.",
@@ -185,17 +121,7 @@
   "2a756fa33474e953": "Starta om",
   "ff98238d55935e08": "Sökningen efter uppdateringar misslyckades",
   "fd5639b545281ae6": "Kunde inte söka efter uppdateringar.",
-  "e370358afa225f8f": [
-    "Den här ",
-    ["build"],
-    "-versionen kan inte uppdatera sig själv från spåret ",
-    ["saved"],
-    ". Byt tillbaka uppdateringsspåret till ",
-    ["build"],
-    ", eller använd Granska bredvid Uppdateringsspår för att försöka byta till ",
-    ["saved"],
-    " igen."
-  ],
+  "e370358afa225f8f": ["Den här ", ["build"], "-versionen kan inte uppdatera sig själv från spåret ", ["saved"], ". Byt tillbaka uppdateringsspåret till ", ["build"], ", eller använd Granska bredvid Uppdateringsspår för att försöka byta till ", ["saved"], " igen."],
   "1f5f812f6dfbddce": "Ett okänt fel inträffade. Försök igen senare.",
   "21f3082feec7a4a3": "Uppdateringar är inte tillgängliga",
   "f50c240922fc42a6": "Automatiska uppdateringar är inte tillgängliga just nu.",
@@ -263,5 +189,6 @@
   "4188ef53a7b02ef1": "Bilder",
   "c38ec1ad5100c82e": "Manuell uppdatering krävs",
   "50423d47fe8e463f": "Den här kopian kan inte installera uppdateringar. Kör AppImage-filen direkt eller installera .deb-paketet på Ubuntu eller Debian.",
-  "9836bb67559ddebc": "Öppna nedladdningssidan"
+  "9836bb67559ddebc": "Öppna nedladdningssidan",
+  "235797f13642b975": ["En inofficiell fork baserad på källkoden för ", ["upstream"], ". Inte ansluten till, godkänd av eller underhållen av T3 Tools, Inc."]
 }

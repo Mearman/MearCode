@@ -36,19 +36,6 @@ export interface TurnItemPositionStoreV2Shape {
   ) => Effect.Effect<OrchestrationV2TurnItem, TurnItemPositionStoreError>;
 }
 
-/** Item positions each run's range holds: a run's items take `ordinal * TURN_ITEM_POSITIONS_PER_RUN` onward. */
-export const TURN_ITEM_POSITIONS_PER_RUN = 1_000_000;
-
-/** The largest run ordinal whose item positions all stay safe integers, which SQLite reads back as numbers. */
-export const MAX_RUN_ORDINAL =
-  Math.floor((Number.MAX_SAFE_INTEGER + 1) / TURN_ITEM_POSITIONS_PER_RUN) - 1;
-
-/** Run ordinals kept free above every run read back from a transcript, for the runs T3 Code starts after them. */
-const RUN_ORDINAL_HEADROOM = 1_000_000;
-
-/** The largest ordinal a run read back from a transcript takes, leaving `RUN_ORDINAL_HEADROOM` above it. */
-export const MAX_NATIVE_RUN_ORDINAL = MAX_RUN_ORDINAL - RUN_ORDINAL_HEADROOM;
-
 export class TurnItemPositionStoreV2 extends Context.Service<
   TurnItemPositionStoreV2,
   TurnItemPositionStoreV2Shape
@@ -76,16 +63,13 @@ export function preparePosition(
     WHERE thread_id = ${threadId} AND status <> 'queued')`
         : sql`(SELECT ordinal FROM orchestration_v2_projection_runs
     WHERE thread_id = ${threadId} AND run_id = ${runId})`;
-  // Literals, not bound values, so each statement's text stays the same for SQLite's statement cache.
-  const perRun = sql.literal(String(TURN_ITEM_POSITIONS_PER_RUN));
-  const lastInRun = sql.literal(String(TURN_ITEM_POSITIONS_PER_RUN - 1));
-  const bounds = sql`WITH bounds AS (SELECT ${run} * ${perRun} AS base)`;
+  const bounds = sql`WITH bounds AS (SELECT ${run} * 1000000 AS base)`;
   const position = sql<{
     readonly ordinal: number;
   }>`SELECT ordinal FROM orchestration_v2_turn_item_positions
     WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}`;
   const lo = sql`(SELECT COALESCE(base,0) FROM bounds)`;
-  const range = sql`thread_id = ${threadId} AND ordinal BETWEEN ${lo} AND ${lo}+${lastInRun}`;
+  const range = sql`thread_id = ${threadId} AND ordinal BETWEEN ${lo} AND ${lo}+999999`;
   const last = sql`(SELECT MAX(ordinal) FROM orchestration_v2_turn_item_positions WHERE ${range})`;
   const next = sql`COALESCE(${last},${lo})+1`;
   const allocate =
@@ -100,7 +84,7 @@ export function preparePosition(
       WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId} AND ${
         moveToEnd
           ? sql`ordinal IS NOT ${last}`
-          : sql`ordinal NOT BETWEEN (SELECT base FROM bounds) AND (SELECT base+${lastInRun} FROM bounds)`
+          : sql`ordinal NOT BETWEEN (SELECT base FROM bounds) AND (SELECT base+999999 FROM bounds)`
       }`);
   }
   writes.push(sql`${bounds} INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)

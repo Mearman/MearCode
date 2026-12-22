@@ -49,7 +49,7 @@ Keep these parts of the web app intact when customizing it.
 
 ## Keep your fork up to date
 
-Bring your fork up to date whenever MearCode updates, or when you want upstream changes. Copy the version from **About MearCode** and paste this into an agent thread in your fork.
+Bring your fork up to date whenever T3 Code updates, or when you want upstream changes. Copy the version from **About T3 Code** and paste this into an agent thread in your fork.
 
 ```text
 Update my MearCode fork to match the desktop app I have installed,

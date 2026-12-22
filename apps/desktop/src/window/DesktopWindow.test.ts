@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Electron from "electron";
@@ -346,6 +347,7 @@ function layerTest(input: {
           register: () => Effect.void,
           recordMetrics: () => Effect.void,
           shutdown: Effect.void,
+          mainRendererGone: Stream.empty,
         }),
         input.platform === undefined
           ? layerDesktopEnvironment
@@ -534,42 +536,6 @@ describe("DesktopWindow", () => {
           ),
         );
       }),
-  );
-
-  it.effect("keeps the main page across navigations and ends it when the window closes", () =>
-    Effect.gen(function* () {
-      const fakeWindow = makeFakeBrowserWindow();
-      const layer = layerTest({
-        window: fakeWindow.window,
-        createCount: yield* Ref.make(0),
-        mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
-        createdWindowOptions: [],
-      });
-      yield* Effect.gen(function* () {
-        const { mainPage } = yield* DesktopState.DesktopState;
-        yield* (yield* DesktopWindow.DesktopWindow).createMain;
-        yield* Ref.update(mainPage, (page) => ({ ...page, showsPrimaryUnavailable: true }));
-        const shown = yield* Ref.get(mainPage);
-
-        // A navigation that is cancelled or never commits leaves the document, and its page, as is.
-        for (const eventName of ["did-start-navigation", "did-navigate", "did-frame-navigate"]) {
-          fakeWindow.webContentsListeners.get(eventName)?.({
-            isMainFrame: true,
-            isSameDocument: false,
-          });
-        }
-        yield* Effect.yieldNow;
-        assert.deepEqual(yield* Ref.get(mainPage), shown);
-
-        fakeWindow.windowListeners.get("closed")?.();
-        yield* Effect.yieldNow;
-        assert.deepEqual(yield* Ref.get(mainPage), {
-          load: shown.load + 1,
-          showsPrimaryUnavailable: false,
-          reloadRequested: false,
-        });
-      }).pipe(Effect.provide(layer));
-    }),
   );
 
   it.effect("leaves Cmd+W to the renderer and blocks repeated presses", () =>

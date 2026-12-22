@@ -33,7 +33,6 @@ import * as Stream from "effect/Stream";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
@@ -1494,7 +1493,7 @@ const make = Effect.gen(function* () {
           (handoff.acceptedAt === undefined
             ? undefined
             : Option.getOrUndefined(DateTime.make(handoff.acceptedAt))) ??
-          runsByOrigin(records.runs, "t3").at(-1)?.requestedAt;
+          records.runs.at(-1)?.requestedAt;
         const writtenSince = records.messages.some(
           (message) => asked !== undefined && DateTime.isGreaterThan(message.createdAt, asked),
         );

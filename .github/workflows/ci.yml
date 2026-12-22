@@ -133,7 +133,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # A fork builds under its own name, as mearcode-release.yml does, so its name check runs here.
+    # A fork builds under its own name, so its name check runs here.
     env:
       T3CODE_DESKTOP_PRODUCT_NAME: ${{ github.repository != 'pingdotgg/t3code' && 'MearCode' || '' }}
     steps:
@@ -570,20 +570,6 @@ jobs:
           --uncached apps/server/benchmarks/wireTransferBenchmark.integration.test.ts
           --verify-hits 1 apps/server
 
-      # The bridge mod runs inside claude, so it is tested by Claude Code's own mod kit. The pin
-      # is one Claude Code release at or above CLAUDE_BRIDGE_MIN_CLAUDE_VERSION; bump it with care.
-      - name: Test the Claude bridge mod in Claude Code
-        if: matrix.shard == 1 && steps.changes.outputs.test_server != 'false'
-        env:
-          CLAUDE_CONFIG_DIR: ${{ runner.temp }}/claude-bridge-home
-        run: |
-          mkdir -p "$CLAUDE_CONFIG_DIR"
-          # Its install script fetches the native binary the npm package wraps.
-          npm install --prefix "$RUNNER_TEMP/claude-code" --no-save --ignore-scripts=false \
-            @anthropic-ai/claude-code@2.1.329
-          CLAUDE_BIN="$RUNNER_TEMP/claude-code/node_modules/.bin/claude" \
-            node apps/server/scripts/test-claude-bridge-mod.ts
-
       - name: Save Vitest module cache
         if: github.event_name == 'push' && steps.changes.outputs.test_server != 'false'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -652,110 +638,6 @@ jobs:
           path: ${{ runner.temp }}/wire-transfer-benchmark.json
           if-no-files-found: ignore
           retention-days: 30
-
-  # The tests whose behaviour depends on the platform (directory junctions, Windows paths and
-  # spawning, the discovery sockets), run on a real Windows runner. The fleet does not serve
-  # Windows, so this job runs on a GitHub-hosted runner, as the repository's Windows support
-  # requires.
-  #
-  # The selection is a hybrid. Listed directories run whole, so a new test there runs and fails
-  # loudly. Server files outside the listed paths, and the other packages, never run on Windows
-  # until issues 92 and 93 close.
-  windows:
-    permissions:
-      contents: read
-    name: Windows
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.test_server != 'false' }}
-    runs-on: windows-2025
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    env:
-      # Vitest reads each positional argument as a substring filter, and one that matches nothing
-      # is no error while others match, so "Check the selection" fails on any stale path.
-      WINDOWS_SHARED_TESTS: >-
-        src/fileLinks.test.ts
-        src/markdownWindowsPaths.test.ts
-        src/nodeRuntime.test.ts
-        src/path.test.ts
-        src/shell.test.ts
-      WINDOWS_SERVER_TESTS: >-
-        src/directoryLink.test.ts
-        src/claudeSessions
-        src/project/AgentSessionScanner.test.ts
-        src/mesh
-        src/environment/DirectEndpoints.test.ts
-        src/startupAccess.test.ts
-        src/process
-        src/os-jank.test.ts
-        src/workspace
-      # Left out, not skipped inside the file: each fails on Windows today and issue 92 tracks it.
-      # src/startupAccess.test.ts and src/os-jank.test.ts join the excludes below: upstream's
-      # tests, new since this selection was made, never written for Windows (the pair-command
-      # test asserts POSIX single quotes while hostShellWord emits PowerShell double quotes on
-      # win32, and the CLI-dirs fallback hard-codes the upstream product data directory).
-      # Tracked with issues 92 and 93.
-      WINDOWS_SERVER_EXCLUDES: >-
-        src/process/externalLauncher.test.ts
-        src/workspace/TaskFolders.test.ts
-        src/workspace/WorkspaceFileSystem.test.ts
-        src/claudeSessions/ClaudeAccounts.test.ts
-        src/claudeSessions/ClaudeBridge.test.ts
-        src/claudeSessions/ClaudeLiveSessions.test.ts
-        src/claudeSessions/ClaudeSessionFiles.test.ts
-        src/claudeSessions/ClaudeSessionProjects.test.ts
-        src/startupAccess.test.ts
-        src/os-jank.test.ts
-    steps:
-      # The workspace has paths past the legacy 260-character limit.
-      - name: Enable long paths
-        shell: pwsh
-        run: git config --system core.longpaths true
-
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          sparse-checkout: |
-            /*
-            !/.repos/
-            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
-          sparse-checkout-cone-mode: false
-
-      - name: Check the selection
-        run: |
-          missing=0
-          for path in $WINDOWS_SERVER_TESTS $WINDOWS_SERVER_EXCLUDES; do
-            test -e "apps/server/$path" || { echo "::error::apps/server/$path does not exist"; missing=1; }
-          done
-          for path in $WINDOWS_SHARED_TESTS; do
-            test -e "packages/shared/$path" || { echo "::error::packages/shared/$path does not exist"; missing=1; }
-          done
-          exit "$missing"
-
-      - name: Setup Vite+
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          install-args: --filter=t3... --filter=@t3tools/scripts...
-
-      # atomicWrite.test.ts is left out: it expects a link target with forward slashes, which
-      # Windows reads back with backslashes (issue 92).
-      - name: Test shared
-        working-directory: packages/shared
-        run: |
-          read -ra files <<< "$WINDOWS_SHARED_TESTS"
-          vp test run --config ../../vite.config.ts --dir . "${files[@]}"
-
-      - name: Test server
-        if: ${{ !cancelled() }}
-        working-directory: apps/server
-        run: |
-          read -ra files <<< "$WINDOWS_SERVER_TESTS"
-          read -ra left_out <<< "$WINDOWS_SERVER_EXCLUDES"
-          excludes=()
-          for path in "${left_out[@]}"; do excludes+=(--exclude "$path"); done
-          vp test run "${files[@]}" "${excludes[@]}"
 
   # Split out of Check and Test: both paid ~7-9s to install a Rust toolchain
   # for checks that take under 3s, on the critical path of every PR.
@@ -866,7 +748,6 @@ jobs:
         test,
         test_web,
         test_server,
-        windows,
         rust,
         mobile_native_static_analysis,
         release_smoke,
@@ -880,10 +761,10 @@ jobs:
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           # A job may skip only when `changes` said every gate it represents was
-          # not needed. Gates are keyed by job name, except merged Build, the macOS
-          # lint and Windows (which runs with the server tests).
+          # not needed. Gates are keyed by job name, except merged Build and the
+          # macOS lint.
           echo "$RESULTS" | jq -e '.changes.outputs as $gates
-            | {build: ["build", "desktop_launch"], mobile_native_static_analysis: ["mobile_native"], windows: ["test_server"]} as $renamed
+            | {build: ["build", "desktop_launch"], mobile_native_static_analysis: ["mobile_native"]} as $renamed
             | all(to_entries[];
                 .value.result == "success"
                 or (.value.result == "skipped"

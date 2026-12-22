@@ -6,7 +6,6 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as HttpClient from "effect/http/HttpClient";
@@ -19,12 +18,10 @@ import {
 } from "@t3tools/shared/desktopBootstrapToken";
 import * as TestClock from "effect/testing/TestClock";
 
-import type * as DesktopBackendManager from "./DesktopBackendManager.ts";
 import * as DesktopBackendPool from "./DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "./DesktopLocalEnvironmentAuth.ts";
 
 const config = {
-  _tag: "Spawn",
   executablePath: "/electron",
   entryPath: "/server/bin.mjs",
   cwd: "/server",
@@ -44,107 +41,6 @@ const config = {
 };
 
 describe("DesktopLocalEnvironmentAuth", () => {
-  it.effect("hands out a spawned backend's cached token while it restarts", () =>
-    Effect.gen(function* () {
-      const restarting = yield* Ref.make(false);
-      const layerPool = Layer.succeed(DesktopBackendPool.DesktopBackendPool, {
-        list: Effect.succeed([
-          {
-            id: PRIMARY_LOCAL_ENVIRONMENT_ID,
-            label: Effect.succeed("Windows"),
-            currentConfig: Effect.succeedSome(config),
-            // A restarting backend is not ready; a cached token must not wait for it.
-            waitForReady: () =>
-              Ref.get(restarting).pipe(
-                Effect.flatMap((value) => (value ? Effect.never : Effect.succeed(true))),
-              ),
-          },
-        ]),
-      } as unknown as DesktopBackendPool.DesktopBackendPool["Service"]);
-      const tokens = yield* Effect.gen(function* () {
-        const auth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
-        const first = yield* auth.getBearerToken;
-        yield* Ref.set(restarting, true);
-        return [first, yield* auth.getBearerToken];
-      }).pipe(
-        Effect.provide(
-          DesktopLocalEnvironmentAuth.layer.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                layerPool,
-                Layer.succeed(
-                  HttpClient.HttpClient,
-                  HttpClient.make((request) =>
-                    Effect.succeed(
-                      HttpClientResponse.fromWeb(
-                        request,
-                        Response.json({
-                          access_token: "desktop-bearer-token",
-                          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-                          token_type: "Bearer",
-                          expires_in: 3600,
-                          scope: "orchestration:read",
-                        }),
-                      ),
-                    ),
-                  ),
-                ),
-                NodeCrypto.layerMac,
-              ),
-            ),
-          ),
-        ),
-      );
-      assert.deepStrictEqual(tokens, ["desktop-bearer-token", "desktop-bearer-token"]);
-    }),
-  );
-
-  it.effect("hands out the attached server's session without a desktop token exchange", () =>
-    Effect.gen(function* () {
-      const issued = yield* Ref.make(0);
-      const attached: DesktopBackendManager.DesktopBackendAttachConfig = {
-        _tag: "Attach",
-        probe: Effect.succeed({ _tag: "Waiting" }),
-        server: Option.none(),
-        bearerToken: Ref.updateAndGet(issued, (count) => count + 1).pipe(
-          Effect.map((count) => `attached-token-${count}`),
-        ),
-        ensureSession: () => Effect.succeed("ready"),
-      };
-      const layerPool = Layer.succeed(DesktopBackendPool.DesktopBackendPool, {
-        list: Effect.succeed([
-          {
-            id: PRIMARY_LOCAL_ENVIRONMENT_ID,
-            label: Effect.succeed("Local environment"),
-            currentConfig: Effect.succeedSome(attached),
-            waitForReady: () => Effect.succeed(true),
-          },
-        ]),
-      } as unknown as DesktopBackendPool.DesktopBackendPool["Service"]);
-      const tokens = yield* Effect.gen(function* () {
-        const auth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
-        return [yield* auth.getBearerToken, yield* auth.getBearerToken];
-      }).pipe(
-        Effect.provide(
-          DesktopLocalEnvironmentAuth.layer.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                layerPool,
-                Layer.succeed(
-                  HttpClient.HttpClient,
-                  HttpClient.make(() => Effect.die("an attached server needs no token exchange")),
-                ),
-                NodeCrypto.layerMac,
-              ),
-            ),
-          ),
-        ),
-      );
-      // Its own cache and renewal own the token, so a renewed session reaches the next reload.
-      assert.deepStrictEqual(tokens, ["attached-token-1", "attached-token-2"]);
-    }),
-  );
-
   it.effect("exchanges the desktop bootstrap credential only once", () =>
     Effect.gen(function* () {
       const requestCount = yield* Ref.make(0);

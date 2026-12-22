@@ -54,20 +54,6 @@ export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolea
   return completedAtMs > lastVisitedAtMs;
 }
 
-/** What the newest wait for the user is for, when its task says. */
-export function userActionLabel(
-  thread: Pick<ThreadListStatusInput, "pendingBackgroundTasks">,
-): string | null {
-  let newest: NonNullable<ThreadListStatusInput["pendingBackgroundTasks"]>[number] | null = null;
-  for (const task of thread.pendingBackgroundTasks ?? []) {
-    if (task.needsUserAction !== true) continue;
-    if (newest === null || (task.needsUserActionAt ?? "") >= (newest.needsUserActionAt ?? "")) {
-      newest = task;
-    }
-  }
-  return newest?.description?.trim() || null;
-}
-
 /** Input with no question to answer: the agent waits on work only the user can finish. */
 export function waitsOnlyOnUserAction(
   thread: Pick<

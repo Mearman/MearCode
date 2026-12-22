@@ -18,7 +18,7 @@ import { lazy, Suspense, useRef, useState } from "react";
 import { CopyIcon } from "lucide-react";
 
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
-import { isWebUrl } from "../../browser/webUrl";
+import { isWebUrl } from "@t3tools/shared/url";
 import { ensureLocalApi } from "../../localApi";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -111,12 +111,9 @@ export function ProviderAuthenticationSection({
   const draftId = `${auth?.flowId ?? ""}:${interaction?.id ?? ""}`;
   const values = draft.id === draftId ? draft.values : {};
   const url =
-    interaction?.type === "browser"
-      ? (interaction.codeUrl ?? interaction.url)
-      : interaction?.type === "deviceCode"
-        ? interaction.url
-        : auth?.authorizationUrl;
-  const pastesCode = interaction?.type === "browser" && interaction.callbackKind === "code";
+    interaction?.type === "browser" || interaction?.type === "deviceCode"
+      ? interaction.url
+      : auth?.authorizationUrl;
 
   async function run(command: () => Promise<AtomCommandResult<unknown, unknown>>) {
     if (pendingRef.current) return false;
@@ -460,17 +457,16 @@ export function ProviderAuthenticationSection({
               }}
             >
               <label className="grid gap-1">
-                {pastesCode ? (
-                  <T>After you sign in, paste the code the page shows here.</T>
+                {/* Claude Code's remote sign-in ends on claude.ai's code page, not a localhost URL. */}
+                {provider.driver === "claudeAgent" ? (
+                  gt`Paste the code`
                 ) : (
                   <T>If the final localhost page does not load, paste its full URL here.</T>
                 )}
                 <Input
                   size="sm"
                   id={`provider-callback-${instanceId}`}
-                  // A one-time code is a credential: masked, and never offered to spellcheck.
-                  type={pastesCode ? "password" : "url"}
-                  spellCheck={false}
+                  type={provider.driver === "claudeAgent" ? "password" : "url"}
                   autoComplete="off"
                   value={values.callback ?? ""}
                   disabled={disabled}

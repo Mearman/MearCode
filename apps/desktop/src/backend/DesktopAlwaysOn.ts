@@ -24,14 +24,8 @@ const make = Effect.gen(function* () {
       const primary = yield* pool.primary;
       const config = yield* primary.currentConfig;
       if (Option.isNone(config)) return false;
-      // An attached run has no address of its own until a server answers.
-      const httpBaseUrl =
-        config.value._tag === "Attach"
-          ? Option.map(config.value.server, (server) => server.httpBaseUrl)
-          : Option.some(config.value.httpBaseUrl);
-      if (Option.isNone(httpBaseUrl)) return false;
       const descriptor = yield* fetchRemoteEnvironmentDescriptor({
-        httpBaseUrl: httpBaseUrl.value.href,
+        httpBaseUrl: config.value.httpBaseUrl.href,
       });
       return descriptor.alwaysOn === true;
     },

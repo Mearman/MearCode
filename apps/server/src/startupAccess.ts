@@ -8,9 +8,6 @@ import {
   isBenchmarkingAddressHost,
   isPrivateNetworkHost,
   isSharedAddressSpaceHost,
-  isUniqueLocalIpv6,
-  isIpv6WildcardHost,
-  isLinkLocalIpv6,
   isWildcardHost,
 } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -19,21 +16,10 @@ import { buildPairingAppLink } from "@t3tools/shared/remote";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as ServerConfig from "./config.ts";
-import {
-  isStableUnique,
-  isVirtualInterface,
-  type LinuxBridges,
-  NO_LINUX_BRIDGES,
-  readLinuxBridges,
-  readUnstableIpv6,
-  realInterfaceGroups,
-  WINDOWS_HOST_ADAPTER_MAC,
-} from "./hostNetworkInterfaces.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { hostShellWord } from "./cli/invocation.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
@@ -62,6 +48,27 @@ export const isLoopbackHost = (host: string | undefined): boolean => {
 };
 
 /**
+ * Container, VM and Kubernetes networks have private addresses only this machine
+ * reaches. Docker bridges are `br-` plus 12 hex digits of the network ID; host
+ * bridges such as `br0`, `br-lan` or Proxmox's `vmbr0` carry the LAN address.
+ */
+const VIRTUAL_INTERFACE =
+  /^(docker|br-[0-9a-f]{12}$|veth|virbr|vmnet|vboxnet|vEthernet|podman|cni|flannel|cali|tunl|kube-ipvs|lxcbr|lxdbr|bridge[1-9]\d\d)/;
+
+// VirtualBox and VMware host-only adapters on Windows. Their names are mutable; Linux bridges can inherit these MACs.
+export const WINDOWS_HOST_ADAPTER_MAC = /^(0a:00:27|00:50:56:c0:00):/i;
+
+/**
+ * systemd-nspawn's `ve-*`/`vz-*` and NixOS containers' `vb-*` name host-side
+ * veths after the machine. Windows aliases are user-renameable, so these
+ * prefixes only apply to Linux interface discovery.
+ */
+const LINUX_CONTAINER_INTERFACE = /^(ve-|vb-|vz-)/;
+
+export const isVirtualInterface = (name: string, platform: NodeJS.Platform): boolean =>
+  VIRTUAL_INTERFACE.test(name) || (platform === "linux" && LINUX_CONTAINER_INTERFACE.test(name));
+
+/**
  * Loopback or private-range IPv4 (LAN, tailnet, CGNAT), not link-local, in
  * plain or IPv4-mapped IPv6 form.
  */
@@ -71,16 +78,8 @@ export const isPrivateNetworkAddress = (address: string): boolean => {
 };
 
 /**
- * An IPv6 loopback or unique-local address (fc00::/7), the IPv6 counterparts of the IPv4 private
- * ranges. Link-local and global addresses are not: a link-local one is excluded as 169.254 is, and
- * a global one is public. IPv4-mapped addresses are covered by `isPrivateNetworkAddress`.
- */
-const isPrivateIpv6Address = (address: string): boolean =>
-  NodeNet.isIPv6(address) && (address === "::1" || isUniqueLocalIpv6(address));
-
-/**
  * A private-network listener binds every interface but serves only
- * connections that stay on loopback, a LAN, or the tailnet, over IPv4 or IPv6. Both ends must be
+ * connections that stay on loopback, a LAN, or the tailnet. Both ends must be
  * private: a cloud VM or a router port forward hands public clients to a
  * private local address.
  */
@@ -89,8 +88,7 @@ export const acceptsPrivateNetworkConnection = (socket: {
   readonly remoteAddress?: string | undefined;
 }): boolean =>
   [socket.localAddress, socket.remoteAddress].every(
-    (address) =>
-      address !== undefined && (isPrivateNetworkAddress(address) || isPrivateIpv6Address(address)),
+    (address) => address !== undefined && isPrivateNetworkAddress(address),
   );
 
 const CLOSED_CONNECTION_LOG_INTERVAL_NANOS = 60_000_000_000n;
@@ -146,32 +144,17 @@ const isIpv6Family = (family: string | number): boolean => family === "IPv6" || 
 // A startup URL names the address the server bound; `localhost` can resolve to the other
 // address family, where this server is not listening.
 const loopbackAddressFor = (host: string | undefined): string =>
-  isIpv6WildcardHost(host) ? "::1" : "127.0.0.1";
+  host !== undefined && normalizeHost(host) === "::" ? "::1" : "127.0.0.1";
 
 /** The origin a browser on this machine uses to reach a server bound to `host`. */
-export const resolveLocalOrigin = (
-  host: string | undefined,
-  port: number,
-  privateNetworkOnly = false,
-): string =>
-  // The service's dual-stack `::` listener also takes 127.0.0.1, so its origin stays IPv4 and the
-  // browser state saved under it survives the default host change.
-  `http://${formatHostForUrl(privateNetworkOnly ? "127.0.0.1" : host && !isWildcardHost(host) ? normalizeHost(host) : loopbackAddressFor(host))}:${port}`;
-
-/** The origin a browser on this machine uses, from the configuration the server started with. */
-export const resolveConfiguredLocalOrigin = (config: {
-  readonly host: string | undefined;
-  readonly port: number;
-  readonly privateNetworkOnly?: boolean | undefined;
-}): string => resolveLocalOrigin(config.host, config.port, config.privateNetworkOnly === true);
+export const resolveLocalOrigin = (host: string | undefined, port: number): string =>
+  `http://${formatHostForUrl(host && !isWildcardHost(host) ? normalizeHost(host) : loopbackAddressFor(host))}:${port}`;
 
 const resolveHeadlessConnectionHost = (
   host: string | undefined,
   interfaces: NetworkInterfacesMap,
   privateNetworkOnly: boolean,
   platform: NodeJS.Platform,
-  unstable: ReadonlySet<string>,
-  bridges: LinuxBridges,
 ): string => {
   if (!host) {
     return loopbackAddressFor(host);
@@ -213,50 +196,14 @@ const resolveHeadlessConnectionHost = (
     return externalIpv4.address;
   }
   if (privateNetworkOnly) {
-    // Only a `::` listener takes IPv6 peers, so only then is an IPv6-only network's unique-local
-    // address a name the listener answers. The address is of a real, non-tunnel interface.
-    const privateIpv6 = isIpv6WildcardHost(host)
-      ? realInterfaceGroups(interfaces, platform, bridges)
-          .filter(({ tunnel }) => !tunnel)
-          .flatMap(({ entries }) => entries)
-          .find(
-            (entry) =>
-              isIpv6Family(entry.family) &&
-              !entry.internal &&
-              isUniqueLocalIpv6(entry.address) &&
-              isStableUnique(entry.address, unstable),
-          )
-      : undefined;
-    return privateIpv6 ? normalizeHost(privateIpv6.address) : loopbackAddressFor(host);
+    return loopbackAddressFor(host);
   }
 
-  // An IPv4 listener takes no IPv6 peer, and a link-local address names no network without a
-  // zone, so only a `::` listener is named by one of the host's other IPv6 addresses.
-  const externalIpv6 = isIpv6WildcardHost(host)
-    ? interfaceEntries.find(
-        (entry) => !entry.internal && isIpv6Family(entry.family) && !isLinkLocalIpv6(entry.address),
-      )
-    : undefined;
+  const externalIpv6 = interfaceEntries.find(
+    (entry) => !entry.internal && isIpv6Family(entry.family),
+  );
   return externalIpv6 ? normalizeHost(externalIpv6.address) : loopbackAddressFor(host);
 };
-
-/** The interfaces and Linux facts a connection string is worked out from, read now. */
-export const readHostNetworkFacts = Effect.fn("startupAccess.readHostNetworkFacts")(function* () {
-  const platform = yield* HostProcess.Platform;
-  const fs = yield* FileSystem.FileSystem;
-  const interfaces = (yield* HostProcess.NetworkInterfaces)();
-  const linux = platform === "linux";
-  return {
-    platform,
-    interfaces,
-    unstableIpv6: linux ? yield* readUnstableIpv6() : new Set<string>(),
-    bridges: linux
-      ? yield* readLinuxBridges(Object.keys(interfaces)).pipe(
-          Effect.provideService(FileSystem.FileSystem, fs),
-        )
-      : NO_LINUX_BRIDGES,
-  };
-});
 
 export const resolveHeadlessConnectionString = (
   host: string | undefined,
@@ -265,10 +212,6 @@ export const resolveHeadlessConnectionString = (
     readonly interfaces?: NetworkInterfacesMap;
     readonly privateNetworkOnly?: boolean | undefined;
     readonly platform: NodeJS.Platform;
-    /** Canonical IPv6 addresses the kernel flags as temporary or deprecated; see `readUnstableIpv6`. */
-    readonly unstableIpv6?: ReadonlySet<string>;
-    /** Linux bridge facts, so an isolated bridge or bridge port is not a network. */
-    readonly bridges?: LinuxBridges;
   },
 ): string => {
   const connectionHost = resolveHeadlessConnectionHost(
@@ -276,8 +219,6 @@ export const resolveHeadlessConnectionString = (
     options.interfaces ?? NodeOS.networkInterfaces(),
     options.privateNetworkOnly === true,
     options.platform,
-    options.unstableIpv6 ?? new Set(),
-    options.bridges ?? NO_LINUX_BRIDGES,
   );
   return `http://${formatHostForUrl(connectionHost)}:${port}`;
 };
@@ -347,13 +288,11 @@ const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo): string 
 const resolveServeConnectionString = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const httpServer = yield* HttpServer.HttpServer;
+  const platform = yield* HostProcess.Platform;
   return resolveHeadlessConnectionString(
     serverConfig.host,
     resolveListeningPort(httpServer.address, serverConfig.port),
-    {
-      privateNetworkOnly: serverConfig.privateNetworkOnly,
-      ...(yield* readHostNetworkFacts()),
-    },
+    { privateNetworkOnly: serverConfig.privateNetworkOnly, platform },
   );
 });
 

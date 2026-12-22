@@ -3,18 +3,11 @@ import {
   classifyCodexManagedError,
   isCodexRejectedAudioInput,
 } from "../provider/CodexManagedErrors.ts";
-import {
-  latestRootProviderFailure,
-  runsByOrigin,
-} from "@t3tools/shared/orchestrationV2ThreadError";
-import { isHeldRefusalCode } from "@t3tools/provider-core/client";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import {
   CommandId,
-  claudeBridgeSubmitsAsPerson,
-  resolveClaudeHeldSessionSend,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   findProviderHandoffAtRewindBoundary,
   latestProviderTurnForAttempt,
@@ -166,8 +159,7 @@ function abandonedProviderTurns(
 ) {
   const attemptsByRun = Map.groupBy(projection.attempts, (attempt) => attempt.runId);
   const abandonedRuns = new Map<string | null, OrchestrationV2Run>();
-  // The provider ran a transcript turn itself, so it never abandoned one.
-  for (const previous of runsByOrigin(projection.runs, "t3")) {
+  for (const previous of projection.runs) {
     if (
       previous.ordinal >= run.ordinal ||
       previous.providerThreadId !== providerThreadId ||
@@ -233,16 +225,10 @@ export const findBaselineSourceOrdinal = Effect.fn("findBaselineSourceOrdinal")(
   ) => Effect.Effect<Pick<OrchestrationV2ThreadProjection, "checkpoints">>,
 ) {
   const owners: Array<RunId | null> = [];
-  // T3 has no checkpoint of a transcript turn, so one between them breaks the chain.
-  const t3Runs = runsByOrigin(runs, "t3");
   // Runs come in ordinal order; a missing ordinal is a queued run that started late.
-  let index = t3Runs.findLastIndex((candidate) => candidate.ordinal < run.ordinal);
-  for (
-    let ordinal = run.ordinal - 1;
-    t3Runs[index]?.ordinal === ordinal;
-    ordinal -= 1, index -= 1
-  ) {
-    const previous = t3Runs[index]!;
+  let index = runs.findLastIndex((candidate) => candidate.ordinal < run.ordinal);
+  for (let ordinal = run.ordinal - 1; runs[index]?.ordinal === ordinal; ordinal -= 1, index -= 1) {
+    const previous = runs[index]!;
     const prompt =
       previous.status === "cancelled" && previous.checkpointId === null
         ? yield* readPrompt(previous.userMessageId)
@@ -280,8 +266,7 @@ function unsettledStoppedProviderTurn(
   run: Pick<OrchestrationV2Run, "ordinal">,
   providerThread: Pick<OrchestrationV2ProviderThread, "id" | "nativeThreadRef">,
 ) {
-  // Only T3 stops a turn; a transcript turn has no stopped provider turn to settle.
-  const previousRuns = runsByOrigin(projection.runs, "t3")
+  const previousRuns = projection.runs
     .filter(
       (candidate) =>
         candidate.ordinal < run.ordinal &&
@@ -349,13 +334,6 @@ const outcomeUnknown = (error: unknown): boolean =>
   OUTCOME_UNKNOWN_TAGS.some((tag) => Predicate.isTagged(error, tag)) ||
   (Predicate.hasProperty(error, "cause") && outcomeUnknown(error.cause));
 
-// A holder seen in another process stays until the user closes it; retrying cannot change that.
-// A failed check is retried, and so is an in-use error a provider raises without seeing one.
-const holderObserved = (error: unknown): boolean =>
-  (Predicate.isTagged(error, "ProviderAdapterThreadInUseError") &&
-    Predicate.hasProperty(error, "holderObserved") &&
-    error.holderObserved === true) ||
-  (Predicate.hasProperty(error, "cause") && holderObserved(error.cause));
 // An ACP agent that restarted under a loaded thread reloads its session when the turn starts, before
 // any prompt. A failed reload is a failed resume that surfaced after the run began.
 const NATIVE_SESSION_LOAD_METHODS: ReadonlySet<unknown> = new Set([
@@ -1060,9 +1038,8 @@ export const layer: Layer.Layer<
             .filter((attempt) => deliveredAttemptIds.has(attempt.id))
             .map((attempt) => attempt.runId),
         ));
-      // The native session holds a transcript turn too, so it counts as accepted history.
       const keptAcceptedRunsAfter = (ordinal: number) => {
-        return runsByOrigin(projection.runs, "any").filter(
+        return projection.runs.filter(
           (source) =>
             source.providerThreadId === run.providerThreadId &&
             source.ordinal > ordinal &&
@@ -1282,9 +1259,7 @@ export const layer: Layer.Layer<
             )
             .map((candidate) => [candidate.id, candidate]),
         );
-        const previousNativeRun = runsByOrigin(projection.runs, "any").reduce<
-          OrchestrationV2Run | undefined
-        >(
+        const previousNativeRun = projection.runs.reduce<OrchestrationV2Run | undefined>(
           (previous, candidate) =>
             candidate.ordinal < run.ordinal &&
             candidate.providerThreadId !== null &&
@@ -1866,11 +1841,7 @@ export const layer: Layer.Layer<
       ) {
         const loaded = yield* Effect.result(load);
         if (loaded._tag === "Success") return loaded.success;
-        if (
-          input.willRetry === true &&
-          !outcomeUnknown(loaded.failure) &&
-          !holderObserved(loaded.failure)
-        ) {
+        if (input.willRetry === true && !outcomeUnknown(loaded.failure)) {
           return yield* loaded.failure;
         }
         yield* settleStartFailure({
@@ -1922,10 +1893,7 @@ export const layer: Layer.Layer<
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
       // An undelivered send stays in the retry handoff until a prompt reaches the provider.
-      // T3's own sends and scheduled runs; a transcript turn between them breaks the ordinal chain.
-      const earlierRuns = runsByOrigin(projection.runs, "t3").filter(
-        (source) => source.ordinal < followUp.ordinal,
-      );
+      const earlierRuns = projection.runs.filter((source) => source.ordinal < followUp.ordinal);
       let firstSend = followUp;
       let previous = earlierRuns.pop();
       while (
@@ -2063,8 +2031,7 @@ export const layer: Layer.Layer<
         const measuredContext = latestNativeContextUsage(projection, providerThread);
         const previousSelection =
           measuredContext?.modelSelection ??
-          // The selection T3 last sent with; a transcript turn's selection is only reported.
-          runsByOrigin(projection.runs, "t3").findLast(
+          projection.runs.findLast(
             (source) =>
               source.ordinal < run.ordinal &&
               source.startedAt !== null &&
@@ -2198,8 +2165,7 @@ export const layer: Layer.Layer<
           ...loadedProviderThread,
           contextUsage: handoffUsage,
         };
-        // The provider ran a transcript turn itself, so it never missed one.
-        const missedRuns = runsByOrigin(projection.runs, "t3").filter(
+        const missedRuns = projection.runs.filter(
           (source) =>
             source.ordinal < run.ordinal &&
             source.providerThreadId === providerThread.id &&
@@ -2261,7 +2227,7 @@ export const layer: Layer.Layer<
                     toProviderInstanceId: run.providerInstanceId,
                     coveredRunOrdinals: {
                       from: missedRuns[0]!.ordinal,
-                      to: runsByOrigin(missedRuns, "t3").at(-1)!.ordinal,
+                      to: missedRuns.at(-1)!.ordinal,
                     },
                     strategy: "delta_since_target_last_seen",
                     items: historyWithPromptReference(missedItems),
@@ -2320,7 +2286,7 @@ export const layer: Layer.Layer<
             source.status !== "rolled_back";
           const includedRunIds = new Set<OrchestrationV2Run["id"]>();
           let to = from;
-          for (const source of runsByOrigin(runs, "any")) {
+          for (const source of runs) {
             if (!isIncludedRun(source)) continue;
             includedRunIds.add(source.id);
             to = Math.max(to, source.ordinal);
@@ -2388,7 +2354,7 @@ export const layer: Layer.Layer<
         const recovery = yield* recoveryHandoff;
         if (recovery === undefined) return { handoff: undefined, turnItem: undefined, events: [] };
         const { handoff, transferId, createdAt } = recovery;
-        const previousRun = runsByOrigin(projection.runs, "any").findLast(
+        const previousRun = projection.runs.findLast(
           (candidate) =>
             candidate.providerThreadId === providerThread.id &&
             candidate.ordinal < run.ordinal &&
@@ -2503,7 +2469,7 @@ export const layer: Layer.Layer<
             });
           }
           // The source may have started a turn after dispatch planned this fork.
-          const sourceBusy = runsByOrigin(sourceProjection.runs, "t3").some(
+          const sourceBusy = sourceProjection.runs.some(
             (candidate) => candidate.ordinal > sourceRun.ordinal && isActiveRun(candidate),
           );
           let nativeForkFailure: string | undefined;
@@ -2548,13 +2514,7 @@ export const layer: Layer.Layer<
               }),
             );
             if (forked._tag === "Success") return forked.success;
-            // A session in use (a move copying it) refuses the fork with its reason, which the
-            // user sees; a fresh fork would silently drop the native continuation instead.
-            if (
-              input.willRetry === true ||
-              forked.failure._tag === "ProviderAdapterThreadInUseError"
-            )
-              return yield* forked.failure;
+            if (input.willRetry === true) return yield* forked.failure;
             if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
             // Retries are spent (e.g. the source's native session is gone): start fresh with portable history.
             yield* Effect.logWarning("Starting a native fork in a fresh native session", {
@@ -2710,7 +2670,7 @@ export const layer: Layer.Layer<
         );
         const readRejectedHistory = Effect.gen(function* () {
           if (session.driver !== "codex") return false;
-          const previous = runsByOrigin(projection.runs, "any").findLast(
+          const previous = projection.runs.findLast(
             (source) =>
               source.providerThreadId === providerThread.id &&
               source.ordinal < run.ordinal &&
@@ -2899,11 +2859,6 @@ export const layer: Layer.Layer<
         ) {
           return yield* loadFromProvider(Effect.fail(resumed.failure));
         }
-        // Every way into a fresh session leaves this one behind, which another process may hold.
-        const free = yield* Effect.result(
-          session.checkNativeThreadFree?.(providerThread) ?? Effect.void,
-        );
-        if (free._tag === "Failure") return yield* loadFromProvider(Effect.fail(free.failure));
 
         yield* Effect.logWarning("Recovering provider context in a fresh native session", {
           driver: session.driver,
@@ -3011,15 +2966,6 @@ export const layer: Layer.Layer<
       });
       const loadedProviderThread = yield* loadProviderThread;
       if (loadedProviderThread === undefined) return;
-      // A loaded thread skips the resume and its check; another process may hold it since. A failed
-      // check fails here, before the run starts, so the effect worker retries it.
-      const writable = yield* loadFromProvider(
-        Effect.as(
-          session.checkNativeThreadFree?.(loadedProviderThread) ?? Effect.void,
-          loadedProviderThread,
-        ),
-      );
-      if (writable === undefined) return;
       if (!(yield* isCurrentAttemptInStatus("starting"))) {
         return;
       }
@@ -3041,8 +2987,7 @@ export const layer: Layer.Layer<
             return [];
           // Merge-back ranges number another thread's runs, so only this thread's provider
           // threads count. The destination's own answers still end what is owed.
-          // A handoff covers transcript turns too, and their answers end what is owed.
-          const covered = runsByOrigin(deliveryRuns, "any").filter(
+          const covered = deliveryRuns.filter(
             (source) =>
               source.ordinal >= handoff.coveredRunOrdinals.from &&
               source.ordinal <= handoff.coveredRunOrdinals.to &&
@@ -3650,27 +3595,6 @@ export const layer: Layer.Layer<
       const deliverySession = carriesPendingContext
         ? makeDeliverySession(session, startWithHandoffs)
         : session;
-      // An unreadable setting leaves the default, which sends nothing to a held session.
-      const configuredHeldSessionSend = yield* serverSettings.getSettings.pipe(
-        Effect.map((settings) => settings.claudeSessionSync.heldSessionSend),
-        Effect.catch((cause) =>
-          Effect.logWarning("Held-session send setting unreadable", { cause }).pipe(
-            Effect.as(null),
-          ),
-        ),
-      );
-      const continued = projection.runs.find(
-        (candidate) => candidate.id === run.manualContinuationOfRunId,
-      );
-      const resendsHeldRefusal =
-        continued !== undefined &&
-        isHeldRefusalCode(latestRootProviderFailure(continued, projection.turnItems)?.code);
-      const heldSessionSend = resolveClaudeHeldSessionSend({
-        chosen: run.heldSessionSend,
-        terminalAccess: run.heldSessionTerminalAccess === true,
-        sentByPerson: message.createdBy === "user",
-        configured: configuredHeldSessionSend,
-      });
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
@@ -3736,19 +3660,6 @@ export const layer: Layer.Layer<
           ...(message.senderThreadId === undefined
             ? {}
             : { senderThreadId: message.senderThreadId }),
-          ...(heldSessionSend === undefined ? {} : { heldSessionSend }),
-          ...(resendsHeldRefusal ? { resendsHeldRefusal: true as const } : {}),
-          ...(run.heldSessionTerminalAccess === true
-            ? { heldSessionTerminalAccess: true as const }
-            : {}),
-          // The words submitted are `providerMessage`'s, which a resend takes from the refused run.
-          ...(claudeBridgeSubmitsAsPerson({
-            choice: run.heldSessionSend,
-            terminalAccess: run.heldSessionTerminalAccess === true,
-            words: providerMessage,
-          })
-            ? { adoptAsUser: true as const }
-            : {}),
         },
         modelSelection: run.modelSelection,
         runtimePolicy: resolvedRuntimePolicy,

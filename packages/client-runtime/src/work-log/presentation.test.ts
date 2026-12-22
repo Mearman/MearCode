@@ -8,7 +8,6 @@ import {
   contextCompactionTokenCounts,
   liveThoughtLine,
   resolveWorkEntryToolPresentation,
-  systemNoticeLabel,
   summarizeToolGroup,
   toolItemForDisplay,
   type WorkLogPresentationEntry,
@@ -301,65 +300,5 @@ describe("summarizeToolGroup follow-on clauses", () => {
     expect(summarizeToolGroup(entries, resolve).summary).toBe(
       "1 Befehl ausgeführt and code 1-mal durchsucht",
     );
-  });
-});
-
-describe("systemNoticeLabel", () => {
-  it("shows the history notice of a synced session as its own wording per state", () => {
-    const id = TurnItemId.make("x:session:history");
-    const message = "English from the server.";
-    expect(systemNoticeLabel({ id, status: "running", message })).toBe(
-      "Loading this session's history",
-    );
-    expect(systemNoticeLabel({ id, status: "completed", message })).toBe("History loaded");
-  });
-
-  it("words the note on a send beside a holder itself, whatever the server wrote", () => {
-    expect(
-      systemNoticeLabel({
-        id: TurnItemId.make("x:held-send:run-1"),
-        status: "completed",
-        message: "English.",
-      }),
-    ).toContain("Its next prompt continues from before this reply");
-  });
-
-  it("words the bridge failure note itself from the reason's code, the reason included", () => {
-    const label = (title: string) =>
-      systemNoticeLabel({
-        id: TurnItemId.make("x:bridge-failed:run-1"),
-        status: "failed",
-        title,
-        message: "English.",
-      });
-    for (const [code, reason] of [
-      ["expired", "the terminal's claude did not take it in time"],
-      ["released", "the terminal released the session"],
-      ["anotherConversation", "the terminal started another conversation"],
-      ["refused", "the terminal's claude refused it"],
-    ] as const) {
-      expect(label(code)).toBe(
-        `The message handed to the terminal's claude did not reach it: ${reason}. Send it again, or fork.`,
-      );
-    }
-    expect(label("a reason from a later build")).toBe("English.");
-  });
-
-  it("keeps the reason a history load failed with, and the text of every other notice", () => {
-    const reason = "History not loaded: the disk is below the 10 GB the sync keeps free.";
-    expect(
-      systemNoticeLabel({
-        id: TurnItemId.make("x:session:history"),
-        status: "failed",
-        message: reason,
-      }),
-    ).toBe(reason);
-    expect(
-      systemNoticeLabel({
-        id: TurnItemId.make("x:session:disk"),
-        status: "completed",
-        message: "Following again.",
-      }),
-    ).toBe("Following again.");
   });
 });

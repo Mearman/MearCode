@@ -36,13 +36,8 @@ import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActi
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
-import {
-  AddClaudeAccount,
-  ClaudeAccount,
-  useClaudeAccountEditor,
-  type ClaudeAccountEditor,
-} from "./ClaudeAccounts";
-import { CLAUDE_DRIVER, providerAccountRows } from "./claude-accounts";
+import { AddClaudeAccount, ClaudeAccount } from "./ClaudeAccounts";
+import { CLAUDE_DRIVER } from "./claude-accounts";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 
 export function SettingsProviderAccountsRouteScreen() {
@@ -98,60 +93,41 @@ function EnvironmentProviders({
   readonly environment: SettingsTarget;
   readonly providers: ReadonlyArray<ServerProvider>;
 }) {
-  const rows = providerAccountRows(providers);
+  const accounts = providers.filter(canManageProvider);
+  // Claude on an older server has no in-app sign-in; each account is its own instance on a signed-in config folder.
+  const claudeAccounts = providers.filter(
+    (provider) => provider.driver === CLAUDE_DRIVER && !canManageProvider(provider),
+  );
   const canAddClaude = isManagedDriverAllowed(
     environment.serverConfig.managedPolicy,
     CLAUDE_DRIVER,
   );
   return (
     <>
-      {rows.map(({ provider, signIn, claudeFolder }, index) =>
-        !signIn ? (
-          <ClaudeAccount
-            key={provider.instanceId}
-            environment={environment}
-            provider={provider}
-            divider={index > 0}
-          />
-        ) : claudeFolder ? (
-          <ClaudeSignInAccount
-            key={provider.instanceId}
-            environment={environment}
-            provider={provider}
-            divider={index > 0}
-          />
-        ) : (
-          <ProviderAccount
-            key={provider.instanceId}
-            environment={environment}
-            provider={provider}
-            divider={index > 0}
-          />
-        ),
-      )}
-      {rows.every((row) => !row.signIn) ? (
+      {accounts.map((provider, index) => (
+        <ProviderAccount
+          key={provider.instanceId}
+          environment={environment}
+          provider={provider}
+          divider={index > 0}
+        />
+      ))}
+      {accounts.length === 0 && claudeAccounts.length === 0 ? (
         <Text className="p-4 text-foreground-muted">
           <T>Configure a provider with in-app sign-in in web or desktop Settings.</T>
         </Text>
       ) : null}
-      {canAddClaude ? (
-        <AddClaudeAccount
+      {claudeAccounts.map((provider, index) => (
+        <ClaudeAccount
+          key={provider.instanceId}
           environment={environment}
-          signsIn={rows.some((row) => row.claudeFolder && row.signIn)}
-          claudeInstances={rows.flatMap((row) => (row.claudeFolder ? [row.provider] : []))}
+          provider={provider}
+          divider={accounts.length + index > 0}
         />
-      ) : null}
+      ))}
+      {canAddClaude ? <AddClaudeAccount environment={environment} /> : null}
     </>
   );
-}
-
-function ClaudeSignInAccount(props: {
-  readonly environment: SettingsTarget;
-  readonly provider: ServerProvider;
-  readonly divider: boolean;
-}) {
-  const editor = useClaudeAccountEditor(props.environment, props.provider);
-  return <ProviderAccount {...props} editor={editor} />;
 }
 
 /** Providers the environment's managed policy allows; the rest cannot run or sign in. */
@@ -164,16 +140,20 @@ function managedProviders(
   );
 }
 
+function canManageProvider(provider: ServerProvider) {
+  return Boolean(
+    provider.setup?.canAuthenticate || (provider.driver === "acpRegistry" && provider.installed),
+  );
+}
+
 function ProviderAccount({
   environment,
   provider,
   divider,
-  editor,
 }: {
   readonly environment: SettingsTarget;
   readonly provider: ServerProvider;
   readonly divider: boolean;
-  readonly editor?: ClaudeAccountEditor;
 }) {
   const m = useMessages();
   const gt = useGT();
@@ -218,11 +198,9 @@ function ProviderAccount({
     (provider.setup?.canAuthenticate === false ||
       (provider.driver === "acpRegistry" && state?.methods?.length === 0));
   const url =
-    interaction?.type === "browser"
-      ? (interaction.codeUrl ?? interaction.url)
-      : interaction?.type === "deviceCode"
-        ? interaction.url
-        : state?.authorizationUrl;
+    interaction?.type === "browser" || interaction?.type === "deviceCode"
+      ? interaction.url
+      : state?.authorizationUrl;
   const disabled = pending || auth.error !== null || isDiscovering;
   async function run(command: () => Promise<AtomCommandResult<unknown, unknown>>) {
     if (pendingRef.current) return false;
@@ -309,14 +287,6 @@ function ProviderAccount({
                 : usesCredentials
                   ? gt`Connect to load models`
                   : gt`Not signed in`;
-  // A renamed account names its provider, except where the provider name is the account name or a registry entry.
-  const accountStatus =
-    name === providerName || provider.driver === "acpRegistry"
-      ? status
-      : [providerName, status].filter(Boolean).join(" · ");
-  const accountDetail = editor
-    ? [accountStatus, editor.detail].filter(Boolean).join(" · ")
-    : accountStatus;
   // A provider with several sign-in methods picks one from a menu on the same control.
   const methodActions: MenuAction[] = methods.map((method) => ({
     id: `method:${method.id}`,
@@ -357,7 +327,6 @@ function ProviderAccount({
     );
   }
   function onMenuAction(id: string) {
-    if (editor?.onAction(id)) return;
     if (id === "signOut") signOut();
     // iOS keeps a disabled submenu's children selectable, so sign-in guards here too.
     else if (signInDisabled) return;
@@ -399,25 +368,7 @@ function ProviderAccount({
           },
         ]
       : []),
-    ...(editor?.actions ?? []),
   ];
-  const editorMenu =
-    editor && editor.actions.length > 0 && !(signedIn && !active) ? (
-      <Menu
-        accessible
-        accessibilityRole="button"
-        accessibilityLabel={gt`${{ provider: name }} account options`}
-        title={name}
-        actions={[...editor.actions]}
-        onPressAction={({ nativeEvent }) => onMenuAction(nativeEvent.event)}
-      >
-        <ControlPill
-          icon="ellipsis"
-          accessibilityLabel={gt`${{ provider: name }} account options`}
-          disabled={editor.pending}
-        />
-      </Menu>
-    ) : null;
   const trailing = pending ? (
     <View className="h-11 w-11 items-center justify-center">
       <AppActivityIndicator colorClassName="accent-icon" />
@@ -492,12 +443,18 @@ function ProviderAccount({
       >
         <View className="min-w-0 shrink grow flex-row items-center gap-3">
           <ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={22} />
-          <ProviderAccountSummary key={email} name={name} status={accountDetail} email={email} />
+          <ProviderAccountSummary
+            key={email}
+            name={name}
+            status={
+              name === providerName || provider.driver === "acpRegistry"
+                ? status
+                : [providerName, status].filter(Boolean).join(" · ")
+            }
+            email={email}
+          />
         </View>
-        <View className="flex-row items-center gap-2">
-          {trailing}
-          {editorMenu}
-        </View>
+        {trailing}
       </View>
       {interaction?.type === "deviceCode" ||
       interaction?.type === "terminal" ||
@@ -580,7 +537,6 @@ function ProviderAccount({
           ) : null}
         </View>
       ) : null}
-      {editor?.panel}
       {url ? (
         <SettingsActionRow
           icon="globe"

@@ -31,7 +31,6 @@ import {
 } from "@t3tools/shared/toolOutput";
 import {
   contextCompactionLabel,
-  systemNoticeLabel,
   providerErrorPresentation,
   workEntryIndicatesToolFailure,
 } from "@t3tools/client-runtime/work-log/presentation";
@@ -462,7 +461,7 @@ function projectedWorkEntry(
     case "system_notice":
       return {
         ...common,
-        label: systemNoticeLabel(item, resolve),
+        label: item.message,
         ...(item.level === "info" ? {} : { sourceActivityKind: "runtime.warning" }),
       };
     case "error": {

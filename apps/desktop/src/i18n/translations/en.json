@@ -1,84 +1,12 @@
 {
   "eb8939d7f18bd058": "T3 Code failed to start",
-  "235797f13642b975": [
-    "An unofficial fork based on the ",
-    ["upstream"],
-    " source code. Not affiliated with, endorsed by or maintained by T3 Tools, Inc."
-  ],
   "eb7a98801da6a8d7": "This T3 home is unavailable",
-  "d9f57a8bfdc94317": "An older T3 Code background service is set up for this T3 home and may still run a release without the ownership lock. Update it with `t3 update`, or remove it with `t3 service uninstall`, passing `--base-dir` with this T3 home. Use `npx t3@latest` if `t3` is missing or outdated. Then reopen T3 Code.",
-  "b374ba7debe63beb": "Another T3 Code server holds this T3 home but is not answering. If it is starting or updating, wait for it and reopen T3 Code. Otherwise stop it, then reopen T3 Code.",
-  "372ad65d2ed4863b": [
-    "Another T3 Code server (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    ") holds this T3 home but is not answering. If it is starting or updating, wait for it and reopen T3 Code. Otherwise stop it, then reopen T3 Code."
-  ],
-  "b85103ca3e075e6e": [
-    "A T3 Code server from an older release (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    ") is using this T3 home. It predates the ownership lock, so T3 Code cannot connect to it. Stop that process, then reopen T3 Code."
-  ],
-  "0a28ec2c8d98a273": [
-    "A T3 Code development server (PID ",
-    ["pid"],
-    ", port ",
-    ["port"],
-    ") is using this T3 home. Stop it or give it a separate T3CODE_HOME, then reopen T3 Code."
-  ],
-  "1ac5a18908c22a06": [
-    "The T3 Code server using this T3 home (PID ",
-    ["pid"],
-    ") listens only on ",
-    ["origin"],
-    ", so T3 Code cannot connect to it on this machine. Restart it without a specific host, then reopen T3 Code."
-  ],
-  "53c53c05353be1c9": [
-    "Another environment answered on port ",
-    ["port"],
-    ", where the T3 Code server using this T3 home (PID ",
-    ["pid"],
-    ") should be. Stop whatever else listens on that port, then reopen T3 Code."
-  ],
-  "f2df5b4834b1d0fa": [
-    "The T3 Code server using this T3 home (PID ",
-    ["pid"],
-    ", version ",
-    ["version"],
-    ") is too old for this app. Update it with `t3 update`, passing `--base-dir` with this T3 home, then reopen T3 Code."
-  ],
-  "b4e5ff8227a45e2c": [
-    "The T3 Code server using this T3 home (PID ",
-    ["pid"],
-    ", version ",
-    ["version"],
-    ") is newer than this app. Update T3 Code, then reopen it."
-  ],
-  "bb6c549f802f7ad5": [
-    "T3 Code could not sign in to the T3 Code server using this T3 home (PID ",
-    ["pid"],
-    ", version ",
-    ["version"],
-    "). If that version differs from this app's, update whichever is older, then reopen T3 Code."
-  ],
   "a296e790f9a214aa": ["Switch to ", ["requestedApp"], "?"],
-  "0ce4afa127b42905": [
-    "Switching will close ",
-    ["runningApp"],
-    ". Commands in local terminals will stop, and running agents may be interrupted."
-  ],
+  "0ce4afa127b42905": ["Switching will close ", ["runningApp"], ". Commands in local terminals will stop, and running agents may be interrupted."],
   "ca6445ddae9080f7": ["Switch to ", ["requestedApp"]],
   "a1f25b9eb19f653d": ["Can't switch to ", ["requestedApp"]],
   "e596d72661bcd5cc": "Check that the app is still installed and you have permission to open it.",
-  "bc6141a0927f0417": [
-    ["runningApp"],
-    " will close after this message. Open ",
-    ["requestedApp"],
-    " yourself to continue."
-  ],
+  "bc6141a0927f0417": [["runningApp"], " will close after this message. Open ", ["requestedApp"], " yourself to continue."],
   "64e0499bb84f2dbc": "Enter the root URL of a running T3 Code development server on this device, your LAN or your tailnet.",
   "be9c862bf6362cf6": "Enter the full path to a build folder containing index.html.",
   "2fcf62b16083c240": "Could not save the frontend preference",
@@ -97,12 +25,7 @@
   "36376190a4b2e0fa": "Quit",
   "8ac85f6f6b935f15": "The server wrote no output.",
   "4b99117c06a10209": ["Version ", ["version"], ". Logs: ", ["logDir"]],
-  "c7854618856ecd2f": [
-    "Version ",
-    ["version"],
-    ". T3 Code tries again in the background. Logs: ",
-    ["logDir"]
-  ],
+  "c7854618856ecd2f": ["Version ", ["version"], ". T3 Code tries again in the background. Logs: ", ["logDir"]],
   "4f12f349194f1c68": "WSL backend is still unavailable",
   "1f0546c43b56fda7": "T3 Code will use the Windows backend for this launch and retry WSL the next time the app starts.",
   "1d2cdba7f33a334f": "WSL backend couldn't start",
@@ -112,6 +35,24 @@
     "Another T3 Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `t3 update`. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI. Use `npx t3@latest` if `t3` is missing or outdated, and pass `",
     ["flag"],
     "` to each command. Then reopen T3 Code. You can also set a separate T3CODE_HOME and pair with the running server."
+  ],
+  "da633553704329ef": ["The T3 Code background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], ", version ", ["version"], "). Stop it with `", ["command"], "` and reopen T3 Code. You can also set a separate T3CODE_HOME and pair with the running server."],
+  "8d2a42527fff502b": ["The T3 Code background service is using this T3 home (PID ", ["pid"], ", port ", ["port"], "). Stop it with `", ["command"], "` and reopen T3 Code. You can also set a separate T3CODE_HOME and pair with the running server."],
+  "57a607f86f2e172e": [
+    "Another T3 Code server (for example `t3 serve`, or one started over SSH) is using this T3 home (PID ",
+    ["pid"],
+    ", port ",
+    ["port"],
+    ", version ",
+    ["version"],
+    "). If a T3 Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen T3 Code. You can also set a separate T3CODE_HOME and pair with the running server."
+  ],
+  "ced465c680b76749": [
+    "Another T3 Code server (for example `t3 serve`, or one started over SSH) is using this T3 home (PID ",
+    ["pid"],
+    ", port ",
+    ["port"],
+    "). If a T3 Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen T3 Code. You can also set a separate T3CODE_HOME and pair with the running server."
   ],
   "8d0e24a49eef1cd1": "Check the dev server, then try again.",
   "84da4a267b180590": "Build the web app into this folder. The window reloads when index.html appears.",
@@ -180,17 +121,7 @@
   "2a756fa33474e953": "Restart",
   "ff98238d55935e08": "Update check failed",
   "fd5639b545281ae6": "Could not check for updates.",
-  "e370358afa225f8f": [
-    "This ",
-    ["build"],
-    " build can't update from the ",
-    ["saved"],
-    " track on its own. Switch the update track back to ",
-    ["build"],
-    ", or use Review beside Update track to retry the switch to ",
-    ["saved"],
-    "."
-  ],
+  "e370358afa225f8f": ["This ", ["build"], " build can't update from the ", ["saved"], " track on its own. Switch the update track back to ", ["build"], ", or use Review beside Update track to retry the switch to ", ["saved"], "."],
   "1f5f812f6dfbddce": "An unknown error occurred. Please try again later.",
   "21f3082feec7a4a3": "Updates unavailable",
   "f50c240922fc42a6": "Automatic updates are not available right now.",
@@ -258,5 +189,6 @@
   "4188ef53a7b02ef1": "Images",
   "c38ec1ad5100c82e": "Manual update required",
   "50423d47fe8e463f": "This copy can’t install updates. Run the AppImage directly or install the .deb on Ubuntu or Debian.",
-  "9836bb67559ddebc": "Open downloads"
+  "9836bb67559ddebc": "Open downloads",
+  "235797f13642b975": ["An unofficial fork based on the ", ["upstream"], " source code. Not affiliated with, endorsed by or maintained by T3 Tools, Inc."]
 }

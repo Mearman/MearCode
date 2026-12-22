@@ -23,7 +23,6 @@ import * as DateTime from "effect/DateTime";
 import * as NodeStream from "@effect/platform-node/NodeStream";
 import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -50,11 +49,6 @@ import { piHome, resolvePiSessionsDir } from "@t3tools/provider-pi/server/usage"
 import * as ServerSettings from "../serverSettings.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { parseGitfileTarget } from "./worktreeContainer.ts";
-import {
-  readUserPath,
-  trackUnavailableReads,
-  trackUnavailableReadsInStream,
-} from "../workspace/UserPathReads.ts";
 import {
   createTranscriptJsonReader,
   createTranscriptJsonSelector,
@@ -268,9 +262,7 @@ export type AgentSessionRecentThread =
     }
   | { readonly _tag: "AlreadyImported"; readonly source: AgentSessionImportSource }
   | { readonly _tag: "Duplicate"; readonly source: AgentSessionImportSource }
-  | { readonly _tag: "Skipped" }
-  /** Last item, when a folder did not answer and so some threads may be missing. */
-  | { readonly _tag: "Unanswered" };
+  | { readonly _tag: "Skipped" };
 
 export class AgentSessionScanner extends Context.Service<
   AgentSessionScanner,
@@ -353,7 +345,7 @@ function isTextContentBlock(block: typeof TranscriptContentBlock.Type): boolean 
 
 const trimBlankLines = (text: string) => text.replace(/^\s*\n/, "").trimEnd();
 
-export function extractText(
+function extractText(
   content: string | ReadonlyArray<typeof TranscriptContentBlock.Type> | undefined,
 ): string {
   if (typeof content === "string") return trimBlankLines(content);
@@ -479,7 +471,7 @@ function claudeUiOutputEnd(text: string): number {
 
 // Shell payloads can print closing tags verbatim, so a complete envelope is
 // judged by its outer tags; prose after a quoted block stays visible.
-export function isClaudeShellOutput(text: string): boolean {
+function isClaudeShellOutput(text: string): boolean {
   if (text.startsWith("<bash-stderr>")) return text.endsWith("</bash-stderr>");
   if (!text.startsWith("<bash-stdout>")) return false;
   return (
@@ -509,10 +501,7 @@ const CLAUDE_DESKTOP_SCRATCH_REMINDER =
   /^<system-reminder>\s*The user started this session without choosing a project folder, so your working directory is a scratch workspace the app created for it:[\s\S]*?<\/system-reminder>(?:\r?\n)?/;
 
 /** What a Claude user turn shows the user typed, and the part of it that may name the thread. */
-export function claudeUserText(text: string): {
-  readonly text: string;
-  readonly titleText: string;
-} {
+function claudeUserText(text: string): { readonly text: string; readonly titleText: string } {
   const reminder = CLAUDE_DESKTOP_SCRATCH_REMINDER.exec(text);
   if (reminder !== null) {
     const request = text.slice(reminder[0].length);
@@ -556,7 +545,7 @@ function claudeVisibleText(record: DecodedTranscriptRecord) {
 }
 
 /** Saved titles can be the raw markup of a user turn, such as the command that opened the session. */
-export function claudeTitle(title: string | undefined): string | undefined {
+function claudeTitle(title: string | undefined): string | undefined {
   const trimmed = title?.trim();
   if (!trimmed) return undefined;
   return claudeUserText(trimmed).text === trimmed ? trimmed : undefined;
@@ -603,7 +592,7 @@ function piRequestText(text: string): string {
 // recognizes it by the opening tag alone: the output may contain the closing one.
 const CODEX_SHELL_COMMAND = /^\s*<user_shell_command>/;
 
-export function deriveTitle(source: AgentSessionSource, text: string): string | undefined {
+function deriveTitle(source: AgentSessionSource, text: string): string | undefined {
   if (source === "codex" && CODEX_SHELL_COMMAND.test(text)) return undefined;
   const request = (
     source === "codex"
@@ -1112,6 +1101,13 @@ export const make = Effect.gen(function* () {
     baseDir: path.resolve(serverConfig.baseDir),
     worktreesDir: path.resolve(serverConfig.worktreesDir),
   };
+  // Resolved candidates are compared with T3's folders as resolved too, so a symlinked base still matches.
+  const realPathOf = (directory: string) =>
+    fileSystem.realPath(directory).pipe(Effect.orElseSucceed(() => directory));
+  const realT3Dirs = {
+    baseDir: yield* realPathOf(configuredT3Dirs.baseDir),
+    worktreesDir: yield* realPathOf(configuredT3Dirs.worktreesDir),
+  };
   const platform = yield* HostProcess.Platform;
   const isWindows = platform === "win32";
   const foldWorktreeCase = isWindows;
@@ -1127,40 +1123,6 @@ export const make = Effect.gen(function* () {
     path.join(homeDir, "Downloads"),
     path.join(homeDir, "Documents", "Codex"),
   ];
-  const readOption = <A, E>(target: string, read: Effect.Effect<A, E>) =>
-    Effect.map(readUserPath(target, read), (outcome) =>
-      outcome._tag === "Unavailable" ? Option.none<A>() : Exit.getSuccess(outcome),
-    );
-  const statUserPath = (target: string) => readOption(target, fileSystem.stat(target));
-  const realPathOf = (target: string) =>
-    Effect.map(
-      readOption(target, fileSystem.realPath(target)),
-      Option.getOrElse(() => target),
-    );
-  // Resolved candidates are compared with T3's folders as resolved too, so a symlinked base still
-  // matches. Resolved on first use, so building the scanner reads nothing, and kept only once both
-  // folders answered, so an unanswered read is retried instead of leaving the lexical spelling.
-  let resolvedT3Dirs: typeof configuredT3Dirs | undefined;
-  const realT3Dirs = Effect.suspend(() => {
-    if (resolvedT3Dirs !== undefined) return Effect.succeed(resolvedT3Dirs);
-    const resolve = (directory: string) =>
-      Effect.map(readUserPath(directory, fileSystem.realPath(directory)), (outcome) =>
-        outcome._tag === "Unavailable"
-          ? undefined
-          : Option.getOrElse(Exit.getSuccess(outcome), () => directory),
-      );
-    return Effect.map(
-      Effect.all({
-        baseDir: resolve(configuredT3Dirs.baseDir),
-        worktreesDir: resolve(configuredT3Dirs.worktreesDir),
-      }),
-      ({ baseDir, worktreesDir }) => {
-        if (baseDir === undefined || worktreesDir === undefined) return configuredT3Dirs;
-        resolvedT3Dirs = { baseDir, worktreesDir };
-        return resolvedT3Dirs;
-      },
-    );
-  });
 
   const isScratchPath = (candidatePath: string) =>
     excludedProjectRoots.has(normalizeProjectPathForComparison(candidatePath)) ||
@@ -1176,8 +1138,6 @@ export const make = Effect.gen(function* () {
   const isExcludedProjectPath = (candidatePath: string, t3Dirs = configuredT3Dirs) =>
     isScratchPath(candidatePath) || isT3OwnedPath(candidatePath, t3Dirs);
 
-  // Reads inside an agent home skip the lanes: the home itself is read through one first, and a
-  // home that does not answer is left out of that scan.
   const listDirectory = (directory: string, contents: "folders" | "files" | "pi" = "files") =>
     fileSystem.readDirectoryEntries(directory).pipe(
       Effect.map((entries) => {
@@ -1226,12 +1186,14 @@ export const make = Effect.gen(function* () {
     knownStats?: FileSystem.File.Info,
   ) {
     const resolved = path.resolve(target);
-    const stats =
-      knownStats === undefined ? yield* statUserPath(resolved) : Option.some(knownStats);
+    const stats = knownStats === undefined ? yield* statOption(resolved) : Option.some(knownStats);
     if (Option.isSome(stats) && Option.isSome(stats.value.ino) && stats.value.ino.value > 0n) {
       return `inode:${stats.value.dev}:${stats.value.ino.value}`;
     }
-    return `path:${normalizeProjectPathForComparison(yield* realPathOf(resolved))}`;
+    const realPath = yield* fileSystem
+      .realPath(resolved)
+      .pipe(Effect.orElseSucceed(() => resolved));
+    return `path:${normalizeProjectPathForComparison(realPath)}`;
   });
 
   /** Stats a directory that may be offered as a project, or none when it is missing or excluded. */
@@ -1239,11 +1201,13 @@ export const make = Effect.gen(function* () {
     directory: string,
   ) {
     if (isExcludedProjectPath(directory)) return Option.none<FileSystem.File.Info>();
-    const stats = yield* statUserPath(directory);
+    const stats = yield* statOption(directory);
     if (Option.isNone(stats) || stats.value.type !== "Directory") return Option.none();
-    const realPath = yield* realPathOf(directory);
+    const realPath = yield* fileSystem
+      .realPath(directory)
+      .pipe(Effect.orElseSucceed(() => directory));
     // Symlinks can disguise excluded worktree paths; re-check their targets.
-    return isExcludedProjectPath(realPath, yield* realT3Dirs) ? Option.none() : stats;
+    return isExcludedProjectPath(realPath, realT3Dirs) ? Option.none() : stats;
   });
 
   // Paths whose own read outlived the deadline, mapped to when they may be read
@@ -1251,10 +1215,7 @@ export const make = Effect.gen(function* () {
   // each phase that touches them.
   const blockedGitFilePaths = new Map<string, number>();
 
-  /**
-   * Reads small files, off the libuv pool except on Windows.
-   * "" when a file is missing, unreadable or blocked.
-   */
+  /** Reads small files without the libuv pool; "" when missing, unreadable or blocked. */
   const readGitFiles = Effect.fn("AgentSessionScanner.readGitFiles")(function* (
     filePaths: ReadonlyArray<string>,
   ) {
@@ -1263,12 +1224,9 @@ export const make = Effect.gen(function* () {
     const contents = yield* Effect.forEach(
       unique,
       (filePath) => {
+        // No privacy prompts or FIFOs to block open() here.
         if (isWindows) {
-          // A network share or mapped drive can hang here like any other user folder.
-          return readOption(
-            filePath,
-            fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => "")),
-          ).pipe(Effect.map(Option.getOrElse(() => "")));
+          return fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => ""));
         }
         if ((blockedGitFilePaths.get(filePath) ?? 0) > now) return Effect.succeed("");
         blockedGitFilePaths.delete(filePath);
@@ -1321,7 +1279,7 @@ export const make = Effect.gen(function* () {
     const pointers: Array<{ directory: string; gitPath: string }> = [];
     for (const directory of directories) {
       const gitPath = path.join(directory, ".git");
-      const gitStats = yield* statUserPath(gitPath);
+      const gitStats = yield* statOption(gitPath);
       if (Option.isNone(gitStats)) identities.set(directory, { _tag: "NotGit" });
       else if (gitStats.value.type === "Directory") {
         repositories.push({ directory, gitDir: gitPath, worktreeGitDir: null });
@@ -1898,10 +1856,9 @@ export const make = Effect.gen(function* () {
   ) {
     if (projectRoots === undefined) return cwd;
     const resolved = path.resolve(expandHomePath(cwd, homeDir));
-    // Decided from the path: reading inside a scratch folder such as ~/Documents/Codex
-    // raises a macOS privacy prompt just to exclude it.
     if (!isScratchPath(resolved) || isT3OwnedPath(resolved)) return cwd;
-    return isT3OwnedPath(resolved, yield* realT3Dirs) ? cwd : projectRoots[0]!;
+    const realCwd = yield* realPathOf(resolved);
+    return isT3OwnedPath(realCwd, realT3Dirs) ? cwd : projectRoots[0]!;
   });
 
   const discoverCodexTranscripts = Effect.fn("AgentSessionScanner.discoverCodexTranscripts")(
@@ -2185,12 +2142,7 @@ export const make = Effect.gen(function* () {
           homePath = layout.sharedHomePath;
         }
 
-        const homeStats = yield* readUserPath(homePath, fileSystem.stat(homePath));
-        if (homeStats._tag === "Unavailable") continue;
-        const homeKey = `${source}\0${yield* directoryIdentity(
-          homePath,
-          Option.getOrUndefined(Exit.getSuccess(homeStats)),
-        )}`;
+        const homeKey = `${source}\0${yield* directoryIdentity(homePath)}`;
         if (seenHomes.has(homeKey)) continue;
         seenHomes.add(homeKey);
         homes.push({ homePath, providerInstanceId: instanceId });
@@ -2303,22 +2255,9 @@ export const make = Effect.gen(function* () {
 
   let cachedCandidates: Effect.Success<ReturnType<typeof collectCandidates>> | null = null;
 
-  // A folder that did not answer leaves its projects out, so the result is marked unanswered and
-  // the candidates are not kept for imports, which collect them again. `truncated` is set too, so
-  // a client that predates `unanswered` still shows a notice.
   const scan: AgentSessionScanner["Service"]["scan"] = Effect.gen(function* () {
-    const [collected, collectedPartially] = yield* trackUnavailableReads(collectCandidates());
-    cachedCandidates = collectedPartially ? null : collected;
-    const [result, mergedPartially] = yield* trackUnavailableReads(mergeCandidates(collected));
-    return collectedPartially || mergedPartially
-      ? { ...result, truncated: true, unanswered: true }
-      : result;
-  });
-
-  const mergeCandidates = Effect.fnUntraced(function* (
-    collected: Effect.Success<ReturnType<typeof collectCandidates>>,
-  ) {
-    const { candidates: raw, truncated } = collected;
+    cachedCandidates = yield* collectCandidates();
+    const { candidates: raw, truncated } = cachedCandidates;
 
     const merged = new Map<
       string,
@@ -2417,7 +2356,7 @@ export const make = Effect.gen(function* () {
       candidates,
       scannedAt: DateTime.formatIso(yield* DateTime.now),
       ...(truncated ? { truncated: true } : {}),
-    } satisfies AgentSessionScanResult;
+    };
   });
 
   const prepareRecentThreads = Effect.fn("AgentSessionScanner.prepareRecentThreads")(function* (
@@ -2425,8 +2364,10 @@ export const make = Effect.gen(function* () {
     completedSources: ReadonlyArray<AgentSessionImportSource>,
   ) {
     const root = path.resolve(expandHomePath(workspaceRoot, homeDir));
-    if (isExcludedProjectPath(root)) return Stream.empty;
-    if (isExcludedProjectPath(yield* realPathOf(root), yield* realT3Dirs)) return Stream.empty;
+    const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
+    if (isExcludedProjectPath(root) || isExcludedProjectPath(realRoot, realT3Dirs)) {
+      return Stream.empty;
+    }
     const rootIdentity = yield* directoryIdentity(root);
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const cutoffMs = nowMs - RECENT_THREAD_WINDOW_MS;
@@ -2435,10 +2376,8 @@ export const make = Effect.gen(function* () {
     const cached = cachedCandidates;
     let candidates: RawCandidate[];
     if (cached === null || cached.metadataTruncated) {
-      // A collection a folder left partial is used once and not kept.
-      const [fresh, partial] = yield* trackUnavailableReads(collectCandidates());
-      cachedCandidates = partial ? null : fresh;
-      candidates = fresh.candidates;
+      cachedCandidates = yield* collectCandidates();
+      candidates = cachedCandidates.candidates;
     } else {
       const homes = yield* resolveHomes();
       candidates = cached.candidates.filter((candidate) =>
@@ -2769,11 +2708,7 @@ export const make = Effect.gen(function* () {
   const recentThreads: AgentSessionScanner["Service"]["recentThreads"] = (
     workspaceRoot,
     completedSources = [],
-  ) =>
-    trackUnavailableReadsInStream(
-      Stream.unwrap(prepareRecentThreads(workspaceRoot, completedSources)),
-      { _tag: "Unanswered" } as const,
-    );
+  ) => Stream.unwrap(prepareRecentThreads(workspaceRoot, completedSources));
 
   return AgentSessionScanner.of({ scan, recentThreads });
 });

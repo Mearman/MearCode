@@ -17,7 +17,6 @@ import {
   type OrchestrationV2TurnItemStatus,
   type ThreadId,
 } from "@t3tools/contracts";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 
 export type PanelSubagentStopTarget = OverviewSubagentStopTarget;
@@ -39,7 +38,7 @@ export function projectionToTimingSource(
 ): SubagentShellTimingSource | null {
   if (projection == null) return null;
   const liveRun = resolveActiveThreadRun(projection);
-  const latestRun = runsByOrigin(projection.runs, "any").reduce<OrchestrationV2Run | null>(
+  const latestRun = projection.runs.reduce<OrchestrationV2Run | null>(
     (best, run) => (best === null || run.ordinal >= best.ordinal ? run : best),
     null,
   );

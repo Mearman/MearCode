@@ -7,7 +7,6 @@ import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { recordedMigrations } from "../persistence/databaseMigrationHead.ts";
-import { FORK_MIGRATION_HEAD, skippedForkMigrations } from "../persistence/ForkMigrations.ts";
 import {
   BUILD_MIGRATION_HEAD,
   checkMigrationHistory,
@@ -98,8 +97,7 @@ export function runServicePreflight(input: {
   }
 
   const recorded = recordedMigrations(input.databasePath);
-  const recordedFork = recordedMigrations(input.databasePath, "fork_migrations");
-  if (recorded === null || recordedFork === null) {
+  if (recorded === null) {
     return {
       status: "blocked",
       version,
@@ -107,31 +105,8 @@ export function runServicePreflight(input: {
     };
   }
   if ("message" in recorded) return { status: "blocked", version, reason: recorded.message };
-  if ("message" in recordedFork) {
-    return { status: "blocked", version, reason: recordedFork.message };
-  }
   const { reason, latest = 0 } = checkMigrationHistory(recorded);
   if (reason) return { status: "blocked", version, reason };
-
-  // The fork keeps its own ledger, which upstream's history check does not read.
-  const newerFork = recordedFork
-    .filter(({ id }) => id > FORK_MIGRATION_HEAD)
-    .map(({ id, name }) => `${id}_${name} (fork)`);
-  if (newerFork.length > 0) {
-    return {
-      status: "blocked",
-      version,
-      reason: `This database has migrations that t3@${version} does not know: ${newerFork.join(", ")}. A newer build wrote them, and running t3@${version} on this database is not safe. Stay on the newer release, or wait for a release that includes these migrations.`,
-    };
-  }
-  const skippedFork = skippedForkMigrations(recordedFork);
-  if (skippedFork.length > 0) {
-    return {
-      status: "blocked",
-      version,
-      reason: `This database has incompatible migration history: ${skippedFork.map((skipped) => `fork ${skipped}`).join(", ")}. Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
-    };
-  }
 
   const { trial } = input;
   if (trial === undefined || latest >= BUILD_MIGRATION_HEAD) {

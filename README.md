@@ -7,7 +7,6 @@
 <p align="center">An unofficial fork based on the T3 Code source code. It is not affiliated with, endorsed by or maintained by T3 Tools, Inc.</p>
 
 <p align="center">
-  <a href="https://github.com/Mearman/MearCode/releases"><strong>Releases</strong></a> ·
   <a href="./docs/README.md">Docs</a>
 </p>
 
@@ -26,41 +25,9 @@ It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, M
 
 ## Install
 
-Every MearCode release is on [GitHub Releases](https://github.com/Mearman/MearCode/releases).
+MearCode has no releases yet, so build it from source: follow the [development runbook](docs/operations/00_development.md#first-checkout).
 
-### Desktop app
-
-- **macOS:** the `MearCode-*.dmg` or `.zip` for your Mac's architecture. Builds are signed with a self-signed certificate, so macOS asks you to approve the first launch.
-- **Linux:** the `MearCode-*.AppImage` (`chmod +x` it, then run it) or the `MearCode-*.deb`, for x86_64 or ARM64.
-
-### Command line
-
-Each release carries an `install.sh` that installs the `t3` command from that repository's releases. Run `sh install.sh` after downloading it, then run `t3` to start the server and open the web app.
-
-### Sign in to an agent
-
-MearCode needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`.
-
-[Provider setup](./docs/user/install.md#providers) has the steps for each agent.
-
-## Install
-
-Every MearCode release is on [GitHub Releases](https://github.com/Mearman/MearCode/releases).
-
-### Desktop app
-
-- **macOS:** the `MearCode-*.dmg` or `.zip` for your Mac's architecture. Builds are signed with a self-signed certificate, so macOS asks you to approve the first launch.
-- **Linux:** the `MearCode-*.AppImage` (`chmod +x` it, then run it) or the `MearCode-*.deb`, for x86_64 or ARM64.
-
-### Command line
-
-Each release carries an `install.sh` that installs the `t3` command from that repository's releases. Run `sh install.sh` after downloading it, then run `t3` to start the server and open the web app.
-
-### Sign in to an agent
-
-MearCode needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`.
-
-[Provider setup](./docs/user/install.md#providers) has the steps for each agent.
+MearCode needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`. [Provider setup](./docs/user/install.md#providers) has the steps for each agent.
 
 ## User documentation
 
@@ -217,6 +184,12 @@ A bug fix can merge into MearCode before upstream merges it. If upstream has the
 ### Taking part upstream
 
 Engage proactively with the discussions, issues and pull requests of pingdotgg/t3code. Search them before you start work; where one covers the same problem, test it and add what you found instead of opening a duplicate.
+
+### Adding to this fork
+
+The default branch is upstream's `main` plus MearCode's name, icons, documentation and CI. Add each feature as one standalone change that names the problem it solves, has a test that fails without it, and has been run in an isolated instance.
+
+An earlier fork's features are kept on the `backup/main-before-rebuild-20261222` branch as reference. Do not assume that code is correct. Merging that branch brings nothing back, because its history is already part of the default branch, so copy what you need into new commits.
 
 ### Following upstream
 

@@ -42,7 +42,6 @@ export interface UpdatesHarnessOptions {
   readonly env?: Record<string, string | undefined>;
   readonly platform?: NodeJS.Platform;
   readonly packageType?: string | undefined;
-  readonly appUpdateYml?: string | undefined;
   readonly extractedAppImage?: boolean;
   readonly installRecord?: string | undefined;
   readonly policy?: DesktopUpdatePolicy.UpdatePolicy;
@@ -285,26 +284,24 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
               pathOrDescriptor: path,
             }),
           ),
-    readFileString: Effect.fn("readFileString")(function* (path: string) {
+    readFileString: (path) => {
       const marker = updateMarkerContents.get(path);
-      if (marker !== undefined) return marker;
+      if (marker !== undefined) return Effect.succeed(marker);
       const installRecord = isInstallRecord(path)
         ? (installRecords.get(path) ?? previousInstallRecord)
         : undefined;
-      if (installRecord !== undefined) return installRecord;
-      if (path.endsWith("app-update.yml") && options.appUpdateYml !== undefined) {
-        return options.appUpdateYml;
-      }
-      if (path === "/missing/resources/package-type" && options.packageType !== undefined) {
-        return options.packageType;
-      }
-      return yield* PlatformError.systemError({
-        module: "FileSystem",
-        method: "readFileString",
-        _tag: "NotFound",
-        pathOrDescriptor: path,
-      });
-    }),
+      if (installRecord !== undefined) return Effect.succeed(installRecord);
+      return path === "/missing/resources/package-type" && options.packageType !== undefined
+        ? Effect.succeed(options.packageType)
+        : Effect.fail(
+            PlatformError.systemError({
+              module: "FileSystem",
+              method: "readFileString",
+              _tag: "NotFound",
+              pathOrDescriptor: path,
+            }),
+          );
+    },
     exists: (path) => Effect.succeed(!deletedFiles.has(path)),
     makeDirectory: () => Effect.void,
     writeFileString: (path, data) =>

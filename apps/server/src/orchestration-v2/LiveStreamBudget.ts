@@ -17,17 +17,6 @@ export class LiveStreamBufferError extends Schema.TaggedError<LiveStreamBufferEr
 ) {}
 
 export const LIVE_STREAM_MAX_ITEMS = 1_000;
-
-/** An open live subscriber: its retained share of its item budget, and how many items it has released (acknowledged) so far. */
-export interface LiveStreamProgress {
-  readonly fullness: () => number;
-  readonly released: () => number;
-}
-
-// Every open subscriber's progress, so a bulk writer can wait for the ones still reading.
-const openBudgets = new Set<LiveStreamProgress>();
-
-export const openLiveStreams = (): ReadonlyArray<LiveStreamProgress> => [...openBudgets];
 const LIVE_STREAM_MAX_SERIALIZED_BYTES = 8 * 1024 * 1024;
 
 export interface RetainedLiveItem<A> {
@@ -162,26 +151,18 @@ export const makeLiveStreamBudget = Effect.fn("makeLiveStreamBudget")(function* 
   const retained = new Set<RetainedLiveItem<unknown>>();
   let retainedSerializedBytes = 0;
 
-  let releasedItems = 0;
   const release = (items: Iterable<RetainedLiveItem<unknown>>) => {
     for (const item of items) {
       if (!retained.delete(item)) {
         continue;
       }
-      releasedItems += 1;
       retainedSerializedBytes -= item.serializedBytes;
     }
   };
-  const progress: LiveStreamProgress = {
-    fullness: () => retained.size / maxItems,
-    released: () => releasedItems,
-  };
-  openBudgets.add(progress);
   yield* Effect.addFinalizer(() =>
-    Effect.sync(() => {
-      openBudgets.delete(progress);
-      release(retained);
-    }).pipe(Effect.andThen(Deferred.succeed(cleanupComplete, undefined))),
+    Effect.sync(() => release(retained)).pipe(
+      Effect.andThen(Deferred.succeed(cleanupComplete, undefined)),
+    ),
   );
 
   const check = Effect.suspend(() => (failure ? Effect.fail(failure) : Effect.void));

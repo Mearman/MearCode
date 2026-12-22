@@ -1,20 +1,17 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
-import { SERVER_EXIT_CODE_SCHEMA_BEHIND } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as Runtime from "effect/Runtime";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
-import { hasPendingForkMigrations, runForkMigrations } from "./ForkMigrations.ts";
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
@@ -93,12 +90,10 @@ const ownT3Home = Effect.fn(function* () {
   );
 });
 
-// With no id, migrates as this build's server does: upstream's ledger, then the fork's.
 const migrateTo = (toMigrationInclusive?: number) =>
   Effect.gen(function* () {
     const { dbPath } = yield* ServerConfig.ServerConfig;
     yield* runMigrations({ toMigrationInclusive }).pipe(
-      Effect.andThen(toMigrationInclusive === undefined ? runForkMigrations() : Effect.void),
       Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
     );
   });
@@ -133,81 +128,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
       if (opened._tag === "Failure") {
         assert.instanceOf(opened.failure, SqlitePersistence.ServerOwnsDatabaseError);
       }
-    }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
-  );
-
-  it.effect("never migrates a database behind this build when asked for the current schema", () =>
-    Effect.gen(function* () {
-      const recorded = Math.max(...migrationManifest.map(([id]) => id)) - 1;
-      yield* migrateTo(recorded);
-
-      // No server holds the lock, as while a service restarts: the CLI must still not migrate.
-      const opened = yield* Effect.void.pipe(
-        Effect.provide(SqlitePersistence.layerCliConfigCurrentSchema),
-        Effect.result,
-      );
-
-      assert.equal(yield* latestRecordedMigrationId, recorded);
-      assert.equal(opened._tag, "Failure");
-      if (opened._tag === "Failure") {
-        assert.instanceOf(opened.failure, SqlitePersistence.DatabaseSchemaBehindError);
-        assert.equal(opened.failure[Runtime.errorExitCode], SERVER_EXIT_CODE_SCHEMA_BEHIND);
-      }
-    }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
-  );
-
-  it.effect("never runs fork migrations for a client that requires the current schema", () =>
-    Effect.gen(function* () {
-      const { dbPath } = yield* ServerConfig.ServerConfig;
-      // Upstream's ledger is current; only the fork's is missing.
-      yield* runMigrations().pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
-
-      const opened = yield* Effect.void.pipe(
-        Effect.provide(SqlitePersistence.layerCliConfigCurrentSchema),
-        Effect.result,
-      );
-
-      assert.equal(opened._tag, "Failure");
-      if (opened._tag === "Failure") {
-        assert.instanceOf(opened.failure, SqlitePersistence.DatabaseSchemaBehindError);
-      }
-      assert.isTrue(
-        yield* hasPendingForkMigrations().pipe(
-          Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
-        ),
-      );
-    }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
-  );
-
-  it.effect("opens a current database for a client that requires the current schema", () =>
-    Effect.gen(function* () {
-      yield* migrateTo();
-      yield* ownT3Home();
-
-      yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerCliConfigCurrentSchema));
-    }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
-  );
-
-  it.effect("does not run fork migrations behind a running server", () =>
-    Effect.gen(function* () {
-      const { dbPath } = yield* ServerConfig.ServerConfig;
-      yield* runMigrations().pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
-      yield* ownT3Home();
-
-      const opened = yield* Effect.void.pipe(
-        Effect.provide(SqlitePersistence.layerCliConfig),
-        Effect.result,
-      );
-
-      assert.equal(opened._tag, "Failure");
-      if (opened._tag === "Failure") {
-        assert.instanceOf(opened.failure, SqlitePersistence.ServerOwnsDatabaseError);
-      }
-      assert.isTrue(
-        yield* hasPendingForkMigrations().pipe(
-          Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
-        ),
-      );
     }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
   );
 

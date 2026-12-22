@@ -3,7 +3,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { type ProviderAuthState, ProviderInstanceId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -73,7 +72,6 @@ const makeHarness = Effect.fn("ClaudeAuth.test.makeHarness")(function* (
     readonly skipBrowser?: boolean;
     readonly browserFlags?: string;
     readonly printedLine?: string;
-    readonly pty?: PtyAdapter.PtyAdapter["Service"];
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -86,7 +84,7 @@ const makeHarness = Effect.fn("ClaudeAuth.test.makeHarness")(function* (
     { mode: 0o755 },
   );
   let changes = 0;
-  const made = makeClaudeAuth({
+  const controller = yield* makeClaudeAuth({
     instanceId: ProviderInstanceId.make("claudeAgent"),
     credentialKey: `claude:home:${dir}`,
     binaryPath,
@@ -95,9 +93,6 @@ const makeHarness = Effect.fn("ClaudeAuth.test.makeHarness")(function* (
       changes++;
     }),
   }).pipe(Effect.provideService(HostProcess.HomeDirectory, dir));
-  const controller = yield* options.pty === undefined
-    ? made
-    : made.pipe(Effect.provideService(PtyAdapter.PtyAdapter, options.pty));
   const waitFor = (predicate: (state: ProviderAuthState) => boolean) =>
     controller
       .subscribe(owner)
@@ -214,62 +209,6 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude Code si
       assert.throws(() => process.kill(pid, 0));
       // The stopped CLI may have saved an account, so the provider re-probes.
       assert.strictEqual(changes(), 1);
-    }).pipe(Effect.scoped, Effect.provide(testLayer)),
-  );
-
-  it.live("signs in through `claude auth login` in a terminal where a PTY exists", () =>
-    Effect.gen(function* () {
-      let exit: ((event: PtyAdapter.PtyExitEvent) => void) | undefined;
-      let spawned: PtyAdapter.PtySpawnInput | undefined;
-      const pty: PtyAdapter.PtyAdapter["Service"] = {
-        spawn: (input) =>
-          Effect.sync(() => {
-            spawned = input;
-            return {
-              pid: 1,
-              write: () => {},
-              resize: () => {},
-              kill: () => {},
-              onData: () => () => {},
-              onExit: (callback) => {
-                exit = callback;
-                return () => {};
-              },
-            };
-          }),
-      };
-      const { fs, dir, controller, waiting, finished, changes } = yield* makeHarness({ pty });
-      const methods = (yield* controller.subscribe(owner).pipe(
-        Stream.filter((state) => state.methods !== undefined),
-        Stream.runHead,
-        Effect.map(Option.getOrThrow),
-      )).methods!;
-      assert.deepEqual(
-        methods.map((method) => method.id),
-        ["claudeai", "console", "sso", "terminal"],
-      );
-      yield* controller.start(owner, Effect.void, "terminal", undefined, "client");
-      assert.strictEqual((yield* waiting).interaction?.type, "terminal");
-      assert.deepEqual(spawned?.args, ["auth", "login", "--claudeai"]);
-      yield* fs.writeFileString(`${dir}/signed-in`, "");
-      exit!({ exitCode: 0, signal: null });
-      assert.strictEqual((yield* finished).phase, "succeeded");
-      assert.strictEqual(changes(), 1);
-    }).pipe(Effect.scoped, Effect.provide(testLayer)),
-  );
-
-  it.live("offers no terminal sign-in without a PTY", () =>
-    Effect.gen(function* () {
-      const { controller } = yield* makeHarness();
-      const methods = (yield* controller.subscribe(owner).pipe(
-        Stream.filter((state) => state.methods !== undefined),
-        Stream.runHead,
-        Effect.map(Option.getOrThrow),
-      )).methods!;
-      assert.deepEqual(
-        methods.map((method) => method.id),
-        ["claudeai", "console", "sso"],
-      );
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 

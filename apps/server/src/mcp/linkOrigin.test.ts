@@ -49,7 +49,6 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ThreadForkService from "../orchestration-v2/ThreadForkService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import * as MeshChannels from "../mesh/MeshChannels.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -110,9 +109,7 @@ const makeTestLayer = () => {
   );
   const layerPeers = PeerMcpClient.layer.pipe(
     Layer.provideMerge(PeerLinks.layer),
-    // Links dial through the mesh channels' client, as the server's do.
-    Layer.provide(MeshChannels.layerHttpClient),
-    Layer.provideMerge(MeshChannels.layer),
+    Layer.provide(FetchHttpClient.layer),
   );
   const layerSupport = McpToolkitSupport.layerMcpToolkitSupport.pipe(
     Layer.provideMerge(layerPeers),
@@ -408,7 +405,11 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         message: "Do the work.",
       });
       const threads = yield* ThreadManagement.ThreadManagementService;
-      const [first] = (yield* threads.getThreadProjection(task)).messages;
+      const delegated = yield* threads.getThreadProjection(task);
+      assert.isUndefined(delegated.thread.launchedFrom);
+      const launched = yield* launch(delegating, "Launched on its own");
+      assert.deepEqual((yield* threads.getThreadProjection(launched)).thread.launchedFrom, sender);
+      const [first] = delegated.messages;
       assert.isDefined(first);
       assert.equal(
         withMessageSenderNote(first!, first!.text),
@@ -852,7 +853,13 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         },
       });
 
-      const answered = yield* call(trusted, "t3_pending_request", {
+      const sender = {
+        environmentId: EnvironmentId.make("environment-laptop"),
+        threadId: ThreadId.make("thread:laptop-asker"),
+        title: "Laptop asker",
+      };
+      const answering = { ...trusted, client: { ...trusted.client!, senderThread: sender } };
+      const answered = yield* call(answering, "t3_pending_request", {
         action: "respond",
         threadId,
         requestId,
@@ -860,9 +867,10 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       });
       assert.equal(answered.isError, false, JSON.stringify(answered.content));
 
-      const reply = (yield* projections.getThreadProjection(threadId)).messages.find(
-        (message) => message.role === "user",
-      );
+      const { messages, turnItems } = yield* projections.getThreadProjection(threadId);
+      const question = turnItems.find((item) => item.type === "user_input_request");
+      assert.deepEqual(question?.answeredBy, sender);
+      const reply = messages.find((message) => message.role === "user");
       assert.equal(reply?.text, "Which colour?\nGreen");
       assert.equal(reply?.createdBy, "agent");
       assert.equal(reply?.creationSource, "mcp");

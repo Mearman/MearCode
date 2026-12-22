@@ -35,11 +35,6 @@ import {
   type ServedPeer,
 } from "./PeerLinks.testkit.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
-import { generateMeshIdentityKeyPair } from "@t3tools/shared/mesh/keys.testkit";
-import { meshIdentityFingerprint } from "@t3tools/shared/mesh/identity";
-import * as Base64Url from "effect/encoding/Base64Url";
-
-import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import * as PeerNameLookup from "./PeerNameLookup.ts";
 
 /** What B's probe saw: the calling client and the modes it may start work with. */
@@ -120,45 +115,6 @@ const serveApart = (descriptor: ExecutionEnvironmentDescriptor) =>
   Layer.build(Layer.fresh(NodeHttpServer.layerTest)).pipe(
     Effect.flatMap((server) => serveB(descriptor).pipe(Effect.provideContext(server))),
   );
-
-it.effect("routes peer reads to readers and sees uncommitted link updates", () =>
-  Effect.gen(function* () {
-    const context = yield* layerLinkingEnvironment(
-      laptop,
-      ServerSecretStore.layer,
-      layerReaderDatabase,
-    ).pipe(Layer.build);
-    const links = Context.get(context, PeerLinks.PeerLinks);
-    const sql = Context.get(context, SqlClient.SqlClient);
-    yield* sql`
-      INSERT INTO peer_environment_links (
-        environment_id, secret_name, label, urls_json, access, linked_at, expires_at, fenced
-      ) VALUES (
-        ${box.environmentId}, 'test-secret', 'Box', '[]', 'auto',
-        '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z', 1
-      )
-    `;
-    const { queries, trace } = traceSqlRouting();
-    yield* links.list.pipe(trace);
-    expect(Option.getOrThrow(yield* links.get(box.environmentId).pipe(trace)).label).toBe("Box");
-    const reads = queries.filter(({ query }) =>
-      query.includes("FROM peer_environment_links AS link"),
-    );
-    expect(reads).toHaveLength(2);
-    expect(reads.map((row) => row.connection)).toEqual(["reader", "reader"]);
-    yield* sql.withTransaction(
-      Effect.gen(function* () {
-        yield* sql`UPDATE peer_environment_links SET label = 'Uncommitted box'`;
-        expect(Option.getOrThrow(yield* links.get(box.environmentId)).label).toBe(
-          "Uncommitted box",
-        );
-        expect((yield* links.list)[0]?.label).toBe("Uncommitted box");
-      }),
-    );
-    expect(yield* links.unlink(box.environmentId)).toEqual({ removed: true, endedThere: false });
-    expect(yield* links.list).toEqual([]);
-  }),
-);
 
 it.effect("links with a pairing code, and the peer holds its agents to the limits they carry", () =>
   Effect.scoped(
@@ -248,123 +204,6 @@ it.effect("the peer names a linked environment by its current name after it is r
 
       renamable.label = "Desk";
       expect((yield* probe(a)).caller).toBe("T3 Code · Desk");
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-/** Records the secret names this environment holds, as the store adds and removes them. */
-const notedSecrets = Effect.gen(function* () {
-  const held = yield* Ref.make<ReadonlySet<string>>(new Set());
-  const layer = Layer.effect(
-    ServerSecretStore.ServerSecretStore,
-    Effect.map(ServerSecretStore.make, (store) =>
-      ServerSecretStore.ServerSecretStore.of({
-        ...store,
-        set: (name, value) =>
-          store
-            .set(name, value)
-            .pipe(Effect.andThen(Ref.update(held, (names) => new Set([...names, name])))),
-        remove: (name) =>
-          store
-            .remove(name)
-            .pipe(
-              Effect.andThen(
-                Ref.update(held, (names) => new Set([...names].filter((at) => at !== name))),
-              ),
-            ),
-      }),
-    ),
-  );
-  return { held, layer };
-});
-
-/** B with a mesh identity it holds and names in its descriptor. */
-const serveIdentifiedB = () => {
-  const identity = generateMeshIdentityKeyPair();
-  const descriptor = {
-    ...box,
-    capabilities: { ...box.capabilities, meshIdentityKey: Base64Url.encode(identity.publicKey) },
-  };
-  return servePeer(
-    descriptor,
-    McpHttpServer.toolkitRegistration(ProbeToolkit, probeHandlers),
-    Layer.empty,
-    identity,
-  ).pipe(Effect.map((b) => ({ b, fingerprint: meshIdentityFingerprint(identity.publicKey) })));
-};
-
-const linkAt = (
-  a: Effect.Success<ReturnType<typeof makeA>>,
-  b: ServedPeer,
-  fingerprint: string | undefined,
-) =>
-  b.auth.issuePairingCredential().pipe(
-    Effect.flatMap((pairing) =>
-      a.links.link({
-        url: b.url,
-        pairingCode: pairing.credential,
-        access: "auto",
-        expectedEnvironmentId: box.environmentId,
-        ...(fingerprint === undefined ? {} : { expectedFingerprint: fingerprint }),
-      }),
-    ),
-  );
-
-it.effect("a link whose approved key cannot be stored keeps no row, no token and no session", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const { b, fingerprint } = yield* serveIdentifiedB();
-      const secrets = yield* notedSecrets;
-      const a = yield* makeA(laptop, secrets.layer);
-      yield* a.sql`
-        CREATE TRIGGER refuse_identity BEFORE INSERT ON fork_peer_link_mesh_identity
-        BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END
-      `;
-      const failed = yield* linkAt(a, b, fingerprint).pipe(Effect.flip);
-      expect(failed).toMatchObject({ _tag: "PeerLinkError", reason: "storage" });
-      // The row written before the key is rolled back with it, not left naming a removed token.
-      expect(Option.isNone(yield* a.links.get(box.environmentId))).toBe(true);
-      expect(yield* Ref.get(secrets.held)).toEqual(new Set());
-      expect(yield* linkedSessions(b)).toEqual([]);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("an unlink whose approved key cannot be removed keeps the link whole", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const { b, fingerprint } = yield* serveIdentifiedB();
-      const secrets = yield* notedSecrets;
-      const a = yield* makeA(laptop, secrets.layer);
-      const linked = yield* linkAt(a, b, fingerprint);
-      const heldBefore = yield* Ref.get(secrets.held);
-      yield* a.sql`
-        CREATE TRIGGER refuse_forget BEFORE DELETE ON fork_peer_link_mesh_identity
-        BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END
-      `;
-      const failed = yield* a.links.unlink(box.environmentId).pipe(Effect.flip);
-      expect(failed.reason).toBe("storage");
-      // The row's delete is rolled back with the key's, so the link still names its token.
-      expect(Option.getOrUndefined(yield* a.links.get(box.environmentId))?.meshIdentityKey).toBe(
-        linked.meshIdentityKey,
-      );
-      expect(yield* Ref.get(secrets.held)).toEqual(heldBefore);
-      expect((yield* linkedSessions(b)).length).toBe(1);
-      yield* probe(a);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("unlinking forgets the approved key, so a later plain link carries none", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const { b, fingerprint } = yield* serveIdentifiedB();
-      const a = yield* makeA(laptop);
-      expect((yield* linkAt(a, b, fingerprint)).meshIdentityKey).toBeDefined();
-      yield* a.links.unlink(box.environmentId);
-      yield* linkAt(a, b, undefined);
-      const relinked = Option.getOrThrow(yield* a.links.get(box.environmentId));
-      expect(relinked.meshIdentityKey).toBeUndefined();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -24,7 +24,6 @@ import * as FileSystem from "effect/FileSystem";
 import { HttpClient } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 
-import * as DesktopAttachedServer from "./DesktopAttachedServer.ts";
 import * as DesktopBackendConfiguration from "./DesktopBackendConfiguration.ts";
 import * as DesktopBackendManager from "./DesktopBackendManager.ts";
 import * as DesktopBackendRecoveryProcess from "./DesktopBackendRecoveryProcess.ts";
@@ -144,29 +143,7 @@ type UnregisterAction =
   | { readonly _tag: "Wait"; readonly done: Deferred.Deferred<void> }
   | { readonly _tag: "Close"; readonly entry: ActiveRegisteredInstance };
 
-/** The worker that recovers backends a previous desktop left, where the platform has one. */
-export class DesktopBackendRecoveryWorker extends Context.Service<
-  DesktopBackendRecoveryWorker,
-  Effect.Success<typeof makeRecovery>
->()("@t3tools/desktop/backend/DesktopBackendPool/DesktopBackendRecoveryWorker") {}
-
-/**
- * Reloads the main window at most once per page load: a reload already requested for the current
- * page covers a renewed session or a recovered primary too.
- */
-export const reloadMainOncePerPageLoad = Effect.fn("desktop.backendPool.reloadMain")(function* (
-  mainPage: Ref.Ref<DesktopState.MainPageState>,
-  desktopWindow: Pick<DesktopWindow.DesktopWindow["Service"], "runMainContentsCommand">,
-) {
-  const requested = yield* Ref.modify(mainPage, (page) => [
-    !page.reloadRequested,
-    { ...page, reloadRequested: true },
-  ]);
-  if (requested) yield* desktopWindow.runMainContentsCommand("reload");
-});
-
-/** The pool, using whatever recovery worker the context provides. */
-export const layerWithRecoveryWorker = Layer.effect(
+export const layer = Layer.effect(
   DesktopBackendPool,
   Effect.gen(function* () {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -176,35 +153,14 @@ export const layerWithRecoveryWorker = Layer.effect(
     const electronDialog = yield* ElectronDialog.ElectronDialog;
     const electronApp = yield* ElectronApp.ElectronApp;
     const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
-    const {
-      primaryBackendStartup,
-      databaseMigrationProgress,
-      mainPage,
-      primaryUnavailableReloadAvailable,
-    } = yield* DesktopState.DesktopState;
-    const recovery = yield* DesktopBackendRecoveryWorker;
+    const { primaryBackendStartup, databaseMigrationProgress } = yield* DesktopState.DesktopState;
+    const recovery = yield* makeRecovery;
     // Parent instance scopes to the pool so shutdown runs stop finalizers before the OS kills backends.
     const layerScope = yield* Scope.Scope;
     const factoryContext = yield* Effect.context<BackendInstanceFactoryRequirements>();
     const homeOwnerContext = yield* Effect.context<
-      | FileSystem.FileSystem
-      | Path.Path
-      | DesktopEnvironment.DesktopEnvironment
-      | HttpClient.HttpClient
-      | ChildProcessSpawner.ChildProcessSpawner
+      FileSystem.FileSystem | Path.Path | DesktopEnvironment.DesktopEnvironment
     >();
-    const attachConfig = yield* DesktopAttachedServer.makeAttachConfig();
-    const resolvePrimaryConfig = Effect.gen(function* () {
-      const settings = yield* appSettings.get;
-      // A WSL-only primary runs in the distro and never shares this home.
-      if (!(settings.wslOnly && settings.wslBackendEnabled)) {
-        const owner = yield* DesktopHomeOwner.resolveHomeOwner().pipe(
-          Effect.provideContext(homeOwnerContext),
-        );
-        if (owner._tag !== "Free") return attachConfig;
-      }
-      return yield* configuration.resolvePrimary;
-    });
 
     const updateMarkerPath = environment.path.join(
       environment.baseDir,
@@ -242,29 +198,21 @@ export const layerWithRecoveryWorker = Layer.effect(
     const updateMarkerWait = yield* FiberHandle.make<void>();
 
     // The main window loads during startup and reads the primary endpoint once; a Windows fallback
-    // before the first readiness, or a ready primary at a new address, replaces the one it read.
-    // A main window that gave up waiting for the primary loads again once it is ready.
-    let primaryReadyUrl: string | undefined;
+    // before the first readiness replaces the WSL endpoint it read.
+    let primaryWasReady = false;
     let reloadMainOnReady = false;
-    const reloadMain = reloadMainOncePerPageLoad(mainPage, desktopWindow);
-    const reloadStaleMain = Effect.fn("desktop.backendPool.reloadStaleMain")(function* (
-      httpBaseUrl: URL,
-    ) {
-      const showsUnavailable = (yield* Ref.get(mainPage)).showsPrimaryUnavailable;
-      // This readiness may reload a window that shows the primary unavailable once, here or later.
-      yield* Ref.set(primaryUnavailableReloadAvailable, !showsUnavailable);
-      const moved = primaryReadyUrl !== undefined && primaryReadyUrl !== httpBaseUrl.href;
-      primaryReadyUrl = httpBaseUrl.href;
-      if (!reloadMainOnReady && !moved && !showsUnavailable) return;
+    const reloadStaleMain = Effect.suspend(() => {
+      primaryWasReady = true;
+      if (!reloadMainOnReady) return Effect.void;
       reloadMainOnReady = false;
-      yield* reloadMain;
+      return desktopWindow.runMainContentsCommand("reload");
     });
 
     // Persist fatal Windows fallbacks; transient transport failures must preserve the user's WSL preference.
     const handlePrimaryPreflightFailure = Effect.fn("desktop.backendPool.primaryPreflightFailed")(
       function* (failure: DesktopBackendManager.PreflightFailure) {
         const { reason, fatal } = failure;
-        if (primaryReadyUrl === undefined) reloadMainOnReady = true;
+        if (!primaryWasReady) reloadMainOnReady = true;
         if (!fatal) {
           yield* logBackendPoolWarning(
             "primary WSL preflight retry window exhausted; using Windows for this launch",
@@ -301,89 +249,57 @@ export const layerWithRecoveryWorker = Layer.effect(
       },
     );
 
-    // Annotated: onStateDirOwned starts this instance again, which TypeScript cannot infer.
-    const primary: DesktopBackendManager.DesktopBackendInstance =
-      yield* DesktopBackendManager.makeBackendInstance({
-        id: DesktopBackendManager.PRIMARY_INSTANCE_ID,
-        // Resolve lazily: startup loads persisted settings after pool initialization.
-        label: configuration.resolvePrimaryLabel,
-        configResolve: resolvePrimaryConfig,
-        ...(recovery === undefined
-          ? {}
-          : {
-              trackProcess: (pid) =>
-                Effect.promise(() => recovery.track(pid)).pipe(
-                  Effect.map((forget) =>
-                    forget === undefined ? Effect.void : Effect.promise(forget),
-                  ),
+    const primary = yield* DesktopBackendManager.makeBackendInstance({
+      id: DesktopBackendManager.PRIMARY_INSTANCE_ID,
+      // Resolve lazily: startup loads persisted settings after pool initialization.
+      label: configuration.resolvePrimaryLabel,
+      configResolve: configuration.resolvePrimary,
+      ...(recovery === undefined
+        ? {}
+        : {
+            trackProcess: (pid) =>
+              Effect.promise(() => recovery.track(pid)).pipe(
+                Effect.map((forget) =>
+                  forget === undefined ? Effect.void : Effect.promise(forget),
                 ),
-            }),
-        // Absorb window errors so readiness can reset restartAttempt.
-        onReady: (httpBaseUrl, pid) =>
-          FiberHandle.run(updateMarkerWait, releaseUpdateMarker(httpBaseUrl, pid)).pipe(
-            Effect.andThen(reloadStaleMain(httpBaseUrl)),
-            Effect.andThen(desktopWindow.handleBackendReady(httpBaseUrl)),
-            // Only once the main window exists, so the recovery window never closes into nothing.
-            Effect.andThen(SubscriptionRef.set(primaryBackendStartup, { _tag: "Ready" })),
-            Effect.catch((error) =>
-              logBackendPoolWarning("failed to open main window after backend readiness", {
-                error: error.message,
-              }),
-            ),
-          ),
-        onStartupFailure: (failure) =>
-          SubscriptionRef.set(primaryBackendStartup, { _tag: "Failing", ...failure }),
-        onMigrationProgress: (progress) => Ref.set(databaseMigrationProgress, progress),
-        onShutdown: () =>
-          FiberHandle.clear(updateMarkerWait).pipe(
-            Effect.andThen(desktopWindow.handleBackendNotReady),
-          ),
-        onPreflightFailed: handlePrimaryPreflightFailure,
-        // Runs outside the instance's lock: waiting on the owner must not hold up a quit.
-        onStateDirOwned: (run) =>
-          // A WSL primary owns the distro's home, so the desktop home's owner says nothing about it.
-          run.runningDistro !== undefined
-            ? electronDialog
-                .showErrorBox(
-                  DesktopHomeOwner.homeUnavailableTitle(),
-                  DesktopHomeOwner.unknownHomeOwnerMessage(run.wslT3Home ?? null),
-                )
-                .pipe(Effect.andThen(electronApp.quit))
-            : attachConfig.refusal.pipe(
-                Effect.flatMap((refusal) =>
-                  Option.match(refusal, {
-                    onSome: (unavailable) =>
-                      Effect.succeed<DesktopHomeOwner.HomeOwnerState>({
-                        _tag: "Unavailable",
-                        unavailable,
-                      }),
-                    onNone: () =>
-                      DesktopHomeOwner.explainHomeRefusal().pipe(
-                        Effect.provideContext(homeOwnerContext),
-                        Effect.provideService(Scope.Scope, layerScope),
-                      ),
-                  }),
-                ),
-                Effect.flatMap((state) =>
-                  state._tag === "Unavailable"
-                    ? electronDialog
-                        .showErrorBox(
-                          DesktopHomeOwner.homeUnavailableTitle(),
-                          DesktopHomeOwner.homeUnavailableMessage(state.unavailable),
-                        )
-                        .pipe(Effect.andThen(electronApp.quit))
-                    : logBackendPoolInfo(
-                        state._tag === "Free"
-                          ? "starting on the T3 home taken from a server launched over SSH"
-                          : "attaching to the server that owns the T3 home",
-                      ).pipe(Effect.andThen(Effect.suspend(() => primary.start))),
-                ),
-                Effect.forkIn(layerScope),
-                Effect.asVoid,
               ),
-        // The renderer caches its token until it fails, so it loads again to take the new one.
-        onSessionRenewed: () => reloadMain,
-      });
+          }),
+      // Absorb window errors so readiness can reset restartAttempt.
+      onReady: (httpBaseUrl, pid) =>
+        FiberHandle.run(updateMarkerWait, releaseUpdateMarker(httpBaseUrl, pid)).pipe(
+          Effect.andThen(reloadStaleMain),
+          Effect.andThen(desktopWindow.handleBackendReady(httpBaseUrl)),
+          // Only once the main window exists, so the recovery window never closes into nothing.
+          Effect.andThen(SubscriptionRef.set(primaryBackendStartup, { _tag: "Ready" })),
+          Effect.catch((error) =>
+            logBackendPoolWarning("failed to open main window after backend readiness", {
+              error: error.message,
+            }),
+          ),
+        ),
+      onStartupFailure: (failure) =>
+        SubscriptionRef.set(primaryBackendStartup, { _tag: "Failing", ...failure }),
+      onMigrationProgress: (progress) => Ref.set(databaseMigrationProgress, progress),
+      onShutdown: () =>
+        FiberHandle.clear(updateMarkerWait).pipe(
+          Effect.andThen(desktopWindow.handleBackendNotReady),
+        ),
+      onPreflightFailed: handlePrimaryPreflightFailure,
+      onStateDirOwned: (run) =>
+        // A WSL primary owns the distro's home, so the desktop home's owner record says nothing about it.
+        (run.runningDistro === undefined
+          ? DesktopHomeOwner.readLiveHomeOwner().pipe(
+              Effect.map((owner) => DesktopHomeOwner.homeOwnedMessage(owner, environment.baseDir)),
+              Effect.provideContext(homeOwnerContext),
+            )
+          : Effect.succeed(DesktopHomeOwner.unknownHomeOwnerMessage(run.wslT3Home ?? null))
+        ).pipe(
+          Effect.flatMap((message) =>
+            electronDialog.showErrorBox(m(msg("This T3 home is unavailable")), message),
+          ),
+          Effect.andThen(electronApp.quit),
+        ),
+    });
 
     const instancesRef = yield* SynchronizedRef.make<
       ReadonlyMap<BackendInstanceId, RegisteredInstance>
@@ -521,10 +437,6 @@ export const layerWithRecoveryWorker = Layer.effect(
       unregister,
     });
   }),
-);
-
-export const layer = layerWithRecoveryWorker.pipe(
-  Layer.provide(Layer.effect(DesktopBackendRecoveryWorker, makeRecovery)),
 );
 
 export const layerTest = (

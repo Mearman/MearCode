@@ -29,7 +29,6 @@ import * as ServerConfig from "../config.ts";
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { isServerOwnershipHeld } from "../serverOwnership.ts";
-import { resolveDefaultPrivateNetworkHost } from "../hostNetworkInterfaces.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 import { baseDirFlag, devUrlFlag } from "./serverFlags.ts";
 export { baseDirFlag, sharedServerCommandFlags } from "./serverFlags.ts";
@@ -224,8 +223,6 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     readonly startupPresentation?: ServerConfig.StartupPresentation;
     readonly forceAutoBootstrapProjectFromCwd?: boolean;
     readonly rejectRunningServer?: boolean;
-    /** False for a command that binds nothing: it then skips the listener choice and its wait. */
-    readonly bindsListener?: boolean;
     readonly prepareDirectories?: boolean;
     readonly selectAutomaticPort?: (
       preferred: number,
@@ -404,15 +401,9 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
           Effect.map((launcher) => launcher.managed),
           Effect.orElseSucceed(() => false),
         ));
-  const host = Option.isSome(explicitHost)
-    ? explicitHost.value
-    : privateNetworkOnly
-      ? options?.bindsListener === false
-        ? "0.0.0.0"
-        : yield* resolveDefaultPrivateNetworkHost()
-      : mode === "desktop"
-        ? "127.0.0.1"
-        : undefined;
+  const host = Option.getOrElse(explicitHost, () =>
+    privateNetworkOnly ? "0.0.0.0" : mode === "desktop" ? "127.0.0.1" : undefined,
+  );
   const loopbackByDefault =
     Option.isNone(normalizedFlags.host) && env.host === undefined && !isRemoteReachableHost(host);
   const port = yield* Option.match(
@@ -544,7 +535,7 @@ export const resolveCliAuthConfig = (
       lan: Option.none(),
     },
     cliLogLevel,
-    { ...options, bindsListener: false },
+    options,
   );
   // Logs go to stdout, where --json and --token-only print, and resolving can
   // log, for example when it sweeps abandoned attachment uploads.

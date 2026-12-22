@@ -138,53 +138,18 @@ export const withQueuedAttachmentsOnSignOutText = Effect.fn(
 /**
  * `sender.managesProviders` is whether the caller holds `providers:manage`. RPC authorization
  * has already checked every command whose payload shows a provider sign-out; a queued edit
- * that keeps its attachments is the one case decided here. `sender.operatesTerminal` is
- * whether it holds `terminal:operate`, which a message records for a send to a held session.
+ * that keeps its attachments is the one case decided here.
  */
-// The client's own value is never trusted: only the session's scopes decide it.
-function withTerminalAccess(
-  command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
-  operatesTerminal: boolean,
-): typeof command {
-  const { heldSessionTerminalAccess: _claimed, ...rest } = command;
-  return operatesTerminal ? { ...rest, heldSessionTerminalAccess: true } : rest;
-}
-
-// An edit puts the editor's words in the run, so the editor's own scopes decide its access. A
-// client's session is a person's, so its edit keeps the words a person's.
-function editWithTerminalAccess(
-  command: Extract<OrchestrationV2Command, { readonly type: "queued-run.edit" }>,
-  operatesTerminal: boolean,
-): typeof command {
-  const { heldSessionTerminalAccess: _claimed, ...rest } = command;
-  const byPerson = { ...rest, editedByPerson: true as const };
-  return operatesTerminal ? { ...byPerson, heldSessionTerminalAccess: true } : byPerson;
-}
-
-// A client's session is a person's, so its answer is theirs; the client's own claim is not read.
-function respondByPerson(
-  command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
-): typeof command {
-  return { ...command, respondedByPerson: true };
-}
-
 export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(function* (
   incoming: OrchestrationV2Command,
-  sender: { readonly managesProviders: boolean; readonly operatesTerminal: boolean },
+  sender: { readonly managesProviders: boolean },
 ) {
   const command =
     incoming.type === "message.dispatch"
-      ? yield* withGuestAttachments(withTerminalAccess(incoming, sender.operatesTerminal))
-      : incoming.type === "queued-run.edit"
-        ? editWithTerminalAccess(
-            sender.managesProviders
-              ? incoming
-              : yield* withQueuedAttachmentsOnSignOutText(incoming),
-            sender.operatesTerminal,
-          )
-        : incoming.type === "runtime-request.respond"
-          ? respondByPerson(incoming)
-          : incoming;
+      ? yield* withGuestAttachments(incoming)
+      : incoming.type === "queued-run.edit" && !sender.managesProviders
+        ? yield* withQueuedAttachmentsOnSignOutText(incoming)
+        : incoming;
   const threads = yield* ThreadManagement.ThreadManagementService;
   if (command.type === "runtime-request.respond" && command.attachmentsByQuestionId) {
     const config = yield* ServerConfig.ServerConfig;

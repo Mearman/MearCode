@@ -10,7 +10,6 @@ import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Effect from "effect/Effect";
 import { CodexAppServerRequestError } from "effect-codex-app-server/errors";
 import { vi } from "vite-plus/test";
-import { runsByOrigin } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as McpAppModelContext from "../src/mcpApps/McpAppModelContext.ts";
 
 const messageText = (projection: OrchestrationV2ThreadProjection, id: string) =>
@@ -651,7 +650,7 @@ describe("Regressions: Run Execution", () => {
         // The first attempt reports late, after the replacement took over.
         Story.emit(Provider.noWait(Provider.fromPreviousTurn(Provider.turnCompleted(t1)))),
         Story.projection(t1, (p) => {
-          assert.equal(runsByOrigin(p.runs, "t3").at(-1)?.status, "running");
+          assert.equal(p.runs.at(-1)?.status, "running");
           assert.equal(p.subagents[0]?.status, "running");
           assert.equal(p.checkpoints.length, checkpointsBefore);
         }),
