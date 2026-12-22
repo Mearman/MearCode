@@ -4,6 +4,7 @@ import {
   CLI_RELEASES_PAGE_URL,
   cliArchiveTarCommand,
   cliInstallScriptUrl,
+  desktopDownloadPage,
   newestCliReleaseVersion,
   parseChecksums,
   projectNoreplyEmail,
@@ -34,6 +35,15 @@ describe("cliRelease", () => {
       "https://github.com/owner/fork/releases/download/v1.2.4-nightly.20261127.7/install.sh",
     );
     expect(cliInstallScriptUrl("1.2.3", "pingdotgg/t3code")).toBe("https://t3.codes/install.sh");
+  });
+
+  it("sends another repository's desktop downloads to its own releases page", () => {
+    expect(desktopDownloadPage("nightly", "owner/fork")).toBe(
+      "https://github.com/owner/fork/releases",
+    );
+    expect(desktopDownloadPage("nightly", "pingdotgg/t3code")).toBe(
+      "https://t3.codes/download?channel=nightly",
+    );
   });
 
   it("extracts with the System32 bsdtar on Windows and plain tar elsewhere", () => {

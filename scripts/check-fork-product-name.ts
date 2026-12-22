@@ -20,6 +20,7 @@ const SHARED_ADDRESSES: ReadonlySet<string> = new Set([
   "https://t3.codes/install.sh",
   "https://t3.codes/install.ps1",
   "https://t3.codes/download",
+  "https://t3.codes/download?channel=nightly",
   "https://t3.codes/mobile",
   "https://t3.codes/privacy-policy",
   "https://t3.codes/schema/t3.json",

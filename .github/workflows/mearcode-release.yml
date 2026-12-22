@@ -198,17 +198,10 @@ jobs:
       - name: Check the bundles' release repository
         run: bash scripts/check-release-repository-bundle.sh
 
-      # The desktop bundle, the web client and the server name the app MearCode
-      # (scripts/lib/product-name-define.ts), and the server and web client name upstream nowhere.
       - name: Check the bundles' product name
-        run: |
-          for dir in apps/desktop/dist-electron apps/server/dist/client; do
-            if ! grep -rqE --include='*.js' --include='*.cjs' --include='*.mjs' "[\"'\`]MearCode[\"'\`]" "$dir"; then
-              echo "::error::$dir does not name the app MearCode."
-              exit 1
-            fi
-          done
-          node scripts/check-fork-product-name.ts apps/server/dist
+        env:
+          T3CODE_DESKTOP_PRODUCT_NAME: MearCode
+        run: bash scripts/check-fork-bundle-product-name.sh
 
       - name: Stage web asset manifest
         run: |
