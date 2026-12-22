@@ -225,7 +225,8 @@ it("points at a child's own line when it waits on the user rather than on a ques
     />,
   );
   const banner = screen.getByRole("alert");
-  await expect.element(banner).toHaveTextContent("Sign in to the registry");
+  // A pattern, since a plain string must match the whole line.
+  await expect.element(banner).toHaveTextContent(/Sign in to the registry/);
   expect(scroll).not.toHaveBeenCalled();
   await banner.getByRole("button", { name: "Details", exact: true }).click();
   await vi.waitFor(() => expect(scroll).toHaveBeenCalledOnce());
