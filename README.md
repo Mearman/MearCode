@@ -204,8 +204,19 @@ MearCode is a fork of [pingdotgg/t3code](https://github.com/pingdotgg/t3code) th
 Build so that changes from either side are easy to adopt on the other.
 
 - Make each pull request standalone: one change that builds and passes without any other change that only this fork has.
+- Do not let a change here hide a contribution that could be made upstream. Keep anything upstream could use separate from changes that only this fork wants, so that it can be offered as it is.
 - Where possible, add files and use existing extension points instead of rewriting upstream's lines, and do not reformat or move upstream code. Every such edit is a future merge conflict.
-- To offer a change to upstream, apply it to a branch of Mearman/t3code that starts from upstream's `main`, follow upstream's [CONTRIBUTING.md](./CONTRIBUTING.md), and link the pull request here as the demonstration. Branding changes stay here.
+- To offer a change to upstream, apply it to a branch of Mearman/t3code that starts from upstream's `main`, follow upstream's [CONTRIBUTING.md](https://github.com/pingdotgg/t3code/blob/main/CONTRIBUTING.md), and link the pull request here as the demonstration. Branding changes stay here.
+
+### Fixing bugs
+
+When you diagnose and fix a bug, confirm whether it exists in T3 Code or only in MearCode: check upstream's `main`, which the `upstream` branch copies. Say which in the pull request.
+
+A bug fix can merge into MearCode before upstream merges it. If upstream has the bug too, offer the fix there as well.
+
+### Taking part upstream
+
+Engage proactively with the discussions, issues and pull requests of pingdotgg/t3code. Search them before you start work; where one covers the same problem, test it and add what you found instead of opening a duplicate.
 
 ### Following upstream
 
