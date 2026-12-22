@@ -2948,6 +2948,19 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
 
 const UPSTREAM_PRODUCT_NAME = "T3 Code";
 
+/**
+ * The staged package's name. The Windows installer names its install and updater cache folders
+ * after it, so a fork takes its own there and never shares upstream's.
+ */
+export function resolveStagePackageName(
+  platform: typeof BuildPlatform.Type,
+  forkProductName: string | undefined,
+): string {
+  return platform === "win" && forkProductName !== undefined
+    ? forkProductName.toLowerCase().replaceAll(" ", "-")
+    : "t3code";
+}
+
 interface DesktopListing {
   readonly appName: string;
   readonly description: string;
@@ -4400,7 +4413,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       : undefined;
   const stageListing = yield* readDesktopListing;
   const stagePackageJson: StagePackageJson = {
-    name: "t3code",
+    name: resolveStagePackageName(options.platform, forkProductName),
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,
