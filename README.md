@@ -25,7 +25,7 @@ It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, M
 
 ## Install
 
-MearCode has no releases yet, so build it from source: follow the [development runbook](docs/operations/00_development.md#first-checkout).
+MearCode has no releases yet, so build it from source: follow the [development runbook](docs/operations/00_development.md#first-checkout). From the first release, this repository is also MearCode's [Homebrew tap and Scoop bucket](docs/user/install.md#command-line).
 
 MearCode needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`. [Provider setup](./docs/user/install.md#providers) has the steps for each agent.
 
