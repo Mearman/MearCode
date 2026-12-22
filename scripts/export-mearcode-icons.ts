@@ -23,7 +23,7 @@ const renderSquare = (svg: Buffer, size: number) =>
 
 // Android draws MEARCODE_ICON_BACKGROUND_COLOR behind the adaptive foreground and masks the
 // central 72dp of 108dp, inside which the logo's mark already sits; the splash shows the whole
-// logo within the inner two thirds of its canvas (scripts/export-android-icons.ts).
+// logo within the inner two thirds of its canvas.
 const ANDROID_ADAPTIVE_CANVAS = 432;
 const ANDROID_SPLASH_CANVAS = 1152;
 const ANDROID_SPLASH_BODY = 576;
@@ -65,6 +65,145 @@ const renderMacOs = async (svg: Buffer) =>
     .png()
     .toBuffer();
 
+// The mark alone, as drawn in the logo, and the box that bounds it.
+const MARK_PATH = "M292 752V272H402L512 472L622 272H732V752H632V442L547 597H477L392 442V752H292Z";
+const MARK = { x: 292, y: 272, width: 440, height: 480 };
+
+// Variants keep the logo and differ only in background, so builds stay tellable apart.
+const VARIANT_BACKGROUND = {
+  dev: "#2F5BD0",
+  nightly: "#2A1B5E",
+  prod: MEARCODE_ICON_BACKGROUND_COLOR,
+} as const;
+type Variant = keyof typeof VARIANT_BACKGROUND;
+
+const markSvg = (
+  width: number,
+  height: number,
+  markHeight: number,
+  fill: string,
+  centreY = 0.5,
+) => {
+  const scale = markHeight / MARK.height;
+  const left = (width - MARK.width * scale) / 2 - MARK.x * scale;
+  const top = height * centreY - markHeight / 2 - MARK.y * scale;
+  return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path transform="translate(${left.toFixed(3)} ${top.toFixed(3)}) scale(${scale.toFixed(6)})" d="${MARK_PATH}" fill="${fill}"/>
+</svg>
+`;
+};
+
+const renderMark = (width: number, height: number, markHeight: number, fill: string) =>
+  sharp(Buffer.from(markSvg(width, height, markHeight, fill)))
+    .png()
+    .toBuffer();
+
+const renderSolid = (size: number, color: string) =>
+  sharp({ create: { width: size, height: size, channels: 4, background: color } })
+    .png()
+    .toBuffer();
+
+const renderSplash = (background: string, fill: string) =>
+  sharp(Buffer.from(markSvg(1920, 1140, 220, fill, 0.47)))
+    .flatten({ background })
+    .png()
+    .toBuffer();
+
+/**
+ * Upstream's brand asset paths, redrawn with MearCode's art. They keep upstream's names so that
+ * nothing which reads them changes, and a merge that restores upstream's art fails the check.
+ */
+async function renderReplacedIcons(logo: Buffer): Promise<ReadonlyArray<[string, Buffer]>> {
+  const background = `fill="${MEARCODE_ICON_BACKGROUND_COLOR}"`;
+  const variant = (name: Variant) =>
+    Buffer.from(logo.toString("utf8").replace(background, `fill="${VARIANT_BACKGROUND[name]}"`));
+  // iOS masks its own corners, so its icons fill the canvas.
+  const fullBleed = (name: Variant) =>
+    renderSquare(Buffer.from(variant(name).toString("utf8").replace(' rx="230"', "")), 1024);
+  const ico = async (name: Variant) =>
+    encodePngIco(
+      await Promise.all(
+        WINDOWS_ICON_SIZES.map(async (size) => ({
+          size,
+          contents: await renderSquare(variant(name), size),
+        })),
+      ),
+    );
+
+  const files: Array<[string, Buffer]> = [];
+  const sets = [
+    ["dev", "assets/dev/blueprint", "assets/dev/blueprint"],
+    ["nightly", "assets/nightly/nightly", "assets/nightly/nightly"],
+    ["prod", "assets/prod/black", "assets/prod/t3-black"],
+  ] as const;
+  for (const [name, app, web] of sets) {
+    files.push(
+      [`${app}-ios-1024.png`, await fullBleed(name)],
+      [`${app}-macos-1024.png`, await renderMacOs(variant(name))],
+      [`${app}-universal-1024.png`, await renderSquare(variant(name), 1024)],
+      [`${web}-web-apple-touch-180.png`, await renderSquare(variant(name), 180)],
+      [`${web}-web-favicon-16x16.png`, await renderSquare(variant(name), 16)],
+      [`${web}-web-favicon-32x32.png`, await renderSquare(variant(name), 32)],
+      [`${web}-web-favicon.ico`, await ico(name)],
+      [`${web}-web-icon-192x192.png`, await renderSquare(variant(name), 192)],
+      [`${web}-web-icon-512x512.png`, await renderSquare(variant(name), 512)],
+      [`${web}-windows.ico`, await ico(name)],
+    );
+  }
+  // The web client's public copies are the development set.
+  for (const [file, size] of [
+    ["apple-touch-icon.png", 180],
+    ["favicon-16x16.png", 16],
+    ["favicon-32x32.png", 32],
+    ["icon-192x192.png", 192],
+    ["icon-512x512.png", 512],
+  ] as const) {
+    files.push([`apps/web/public/${file}`, await renderSquare(variant("dev"), size)]);
+  }
+  files.push(
+    ["apps/web/public/favicon.ico", await ico("dev")],
+    ["apps/docs/public/favicon.ico", await ico("prod")],
+    ["apps/docs/public/apple-touch-icon.png", await renderSquare(variant("prod"), 180)],
+    ["apps/docs/public/logo.svg", logo],
+    ["assets/prod/logo.svg", logo],
+  );
+  const foreground = await renderSquare(withoutBackground(logo), ANDROID_ADAPTIVE_CANVAS);
+  files.push(
+    ["apps/mobile/assets/android-icon-foreground.png", foreground],
+    ["apps/mobile/assets/android-icon-mark.png", foreground],
+    [
+      "apps/mobile/assets/android-icon-background-dev.png",
+      await renderSolid(ANDROID_ADAPTIVE_CANVAS, VARIANT_BACKGROUND.dev),
+    ],
+    [
+      "apps/mobile/assets/android-icon-background-nightly.png",
+      await renderSolid(ANDROID_ADAPTIVE_CANVAS, VARIANT_BACKGROUND.nightly),
+    ],
+    ["apps/mobile/assets/android-notification-icon.png", await renderMark(96, 96, 56, "white")],
+    ["apps/mobile/assets/splash/welcome-dark.png", await renderSplash("#000000", "white")],
+    ["apps/mobile/assets/splash/welcome-light.png", await renderSplash("#FFFFFF", "#17171C")],
+    ["apps/mobile/assets/welcome-motion/mark.png", await renderMark(420, 324, 280, "#DCE9FF")],
+    [
+      "apps/mobile/assets/welcome-motion/light/mark.png",
+      await renderMark(420, 324, 280, "#17171C"),
+    ],
+  );
+  // The Icon Composer projects and the widget draw the mark from these.
+  const composerMark = Buffer.from(markSvg(128, 128, 57, "white", 65 / 128));
+  files.push(
+    ["assets/dev/app-icon.icon/Assets/text.svg", composerMark],
+    ["assets/nightly/app-icon.icon/Assets/text.svg", composerMark],
+    ["assets/prod/app-icon.icon/Assets/text.svg", composerMark],
+    ["apps/mobile-nitro/ios/ReactNitro/AppIcon.icon/Assets/text.svg", composerMark],
+    ["apps/mobile/assets/widget/T3Mark.svg", composerMark],
+    [
+      "apps/mobile-nitro/ios/ReactNitro/Assets.xcassets/T3Wordmark.imageset/wordmark.svg",
+      composerMark,
+    ],
+  );
+  return files;
+}
+
 /** Every MearCode icon, by repository-relative path, rendered from the logo SVG. */
 export async function renderMearcodeIcons(): Promise<ReadonlyMap<string, Buffer>> {
   const svg = NodeFS.readFileSync(NodePath.join(REPO_ROOT, MEARCODE_ICON_SOURCE_SVG));
@@ -91,6 +230,7 @@ export async function renderMearcodeIcons(): Promise<ReadonlyMap<string, Buffer>
       MEARCODE_ICON_PATHS.androidSplashPng,
       await renderCentred(svg, ANDROID_SPLASH_CANVAS, ANDROID_SPLASH_BODY),
     ],
+    ...(await renderReplacedIcons(svg)),
   ]);
 }
 
@@ -116,6 +256,7 @@ const icoRenditions = (ico: Buffer): ReadonlyArray<Buffer> =>
   });
 
 const matches = async (path: string, expected: Buffer, committed: Buffer) => {
+  if (path.endsWith(".svg")) return committed.equals(expected);
   if (!path.endsWith(".ico")) return samePixels(committed, expected);
   const [a, b] = [icoRenditions(committed), icoRenditions(expected)];
   if (a.length !== b.length) return false;

@@ -1,6 +1,6 @@
 # Product usage data and diagnostics
 
-Builds of T3 Code itself send lightweight product usage events and relay connection traces to keep the app reliable and fast. A build of a fork does not: see [Forks](#forks). Prompts, responses, file contents, and credentials are never included (unless you explicitly approve an [agent feedback](#agent-feedback) card with conversation text attached).
+Builds of MearCode itself send lightweight product usage events and relay connection traces to keep the app reliable and fast. A build of a fork does not: see [Forks](#forks). Prompts, responses, file contents, and credentials are never included (unless you explicitly approve an [agent feedback](#agent-feedback) card with conversation text attached).
 
 ## Product usage events
 
@@ -13,15 +13,15 @@ The server sends usage events to `ingest.t3.codes` (T3's own builds) under a has
 - **Server / CLI**: Set `T3CODE_TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1` before starting (`DO_NOT_TRACK=1` takes precedence). CI environments (`CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `JENKINS_URL`) disable telemetry by default unless `T3CODE_TELEMETRY_ENABLED=true`.
 - **Desktop app**: Export `T3CODE_TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1` in your shell profile (macOS/Linux) or user environment variables (Windows) and restart.
 - **Managed policy**: Administrators can set `"telemetry": false` in [managed policy](./managed-policy.md#other-capabilities) for servers and desktop apps.
-- **Mobile app**: Toggle **Send crash reports** and **Send connection traces** separately in **Settings → About T3 Code → Diagnostics**.
+- **Mobile app**: Toggle **Send crash reports** and **Send connection traces** separately in **Settings → About MearCode → Diagnostics**.
 
 ## Relay connection diagnostics
 
-In T3 Code's own builds, T3 Connect sends connection timings, request paths, environment/thread IDs, and error types (no addresses, logs, or stack frames) to Axiom. Disabled by the server telemetry opt-outs above or by `T3CODE_OTEL_SDK_DISABLED` / `OTEL_SDK_DISABLED`.
+In MearCode's own builds, T3 Connect sends connection timings, request paths, environment/thread IDs, and error types (no addresses, logs, or stack frames) to Axiom. Disabled by the server telemetry opt-outs above or by `T3CODE_OTEL_SDK_DISABLED` / `OTEL_SDK_DISABLED`.
 
 ## Forks
 
-Only a build that is provably T3 Code's own (built with T3's release repository and no product name of its own) defaults to T3's collector. Any other build, including one built outside CI where nothing says which it is, records and sends nothing, and `T3CODE_TELEMETRY_ENABLED=true` cannot change that. It sends usage events only to a collector of its own, set up in one of two ways:
+Only a build that is provably MearCode's own (built with T3's release repository and no product name of its own) defaults to T3's collector. Any other build, including one built outside CI where nothing says which it is, records and sends nothing, and `T3CODE_TELEMETRY_ENABLED=true` cannot change that. It sends usage events only to a collector of its own, set up in one of two ways:
 
 - At build time, with both `T3CODE_TELEMETRY_KEY` and `T3CODE_TELEMETRY_HOST` set for the build. The pair is baked into the server, which the desktop app and its WSL backend run, so they need no run-time setting.
 - At run time, with both variables in the environment of a server or CLI you start yourself. Each variable overrides the baked half it names, so setting both replaces a baked pair.
@@ -30,11 +30,11 @@ A key that is empty, or a host that is not an `http(s)` URL, is not a collector:
 
 ## Agent feedback
 
-Ask your agent to report a T3 Code bug or missing capability to the T3 team. Choose how reports are sent in **Settings → Maintenance → Agent feedback**.
+Ask your agent to report a MearCode bug or missing capability to the T3 team. Choose how reports are sent in **Settings → Maintenance → Agent feedback**.
 
 - **When I ask** (default) shows you a report when you ask for one. Nothing is sent until you approve it.
 - **Off** disables feedback tools and `t3 feedback`.
-- **Automatic** also lets agents report T3 Code problems on their own. These reports can include the problem kind, tool or command name, error code, provider, and model. They exclude report and conversation text. This mode enables `t3 feedback` CLI reporting (up to 10 reports per hour).
+- **Automatic** also lets agents report MearCode problems on their own. These reports can include the problem kind, tool or command name, error code, provider, and model. They exclude report and conversation text. This mode enables `t3 feedback` CLI reporting (up to 10 reports per hour).
 
 Approval cards show exact payloads (expected/actual/workaround, turn outline with no text, and optional **Include the conversation** up to 16 KB). File paths, usernames, hostnames, git remotes, and secret-like strings are scrubbed before saving, and reports use one-off random IDs. Inspect local reports with `t3 feedback list [--json]`.
 
