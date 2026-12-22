@@ -1,7 +1,5 @@
 <!--
-Read CONTRIBUTING.md before opening a PR. Review capacity is limited, and meeting
-the requirements does not guarantee review or merging. Solve one underlying problem.
-The same requirements apply to drafts. Draft status does not defer triage or closure.
+Read CONTRIBUTING.md before opening a PR. Solve one underlying problem, standalone.
 Use a conventional commit title in plain language, such as "fix(web): new threads no longer spike CPU".
 -->
 
@@ -29,11 +27,10 @@ Delete this section only when the PR touches no client, contract or user-trigger
 - Shared logic in `client-runtime`:
 - Agents (MCP tool):
 
-## Scope
+## Upstream
 
-<!-- We accept bug fixes, not features. Link the issue that shows the bug. For a
-small fix of an obvious bug, say why it needs no issue. If a maintainer asked for
-this PR, link the request. -->
+<!-- For a bug fix, say whether pingdotgg/t3code main has the same bug and how you checked. For
+anything else, say whether upstream could take the change, or that it is only for MearCode. -->
 
 ## Verification
 

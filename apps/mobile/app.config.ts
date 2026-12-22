@@ -6,6 +6,7 @@ import {
   MEARCODE_ICON_PATHS,
 } from "../../scripts/lib/brand-assets.ts";
 import { forkIdentity, provablyUpstream } from "../../scripts/lib/product-name-define.ts";
+import { renameProduct } from "@t3tools/shared/productName";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 import { resolveReleaseRepository } from "../../scripts/lib/release-repository.ts";
 
@@ -602,4 +603,16 @@ const config: ExpoConfig = {
   },
 };
 
-export default config;
+/** `value` with a fork's own name in every string, as the bundle's plugin does for source. */
+function brandStrings<Value>(value: Value, brand: (text: string) => string): Value {
+  if (typeof value === "string") return brand(value) as Value; // a string in, a string out
+  if (Array.isArray(value)) return value.map((entry) => brandStrings(entry, brand)) as Value;
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]) => [key, brandStrings(entry, brand)]),
+  ) as Value;
+}
+
+export default fork === undefined
+  ? config
+  : brandStrings(config, (text) => renameProduct(text, fork.name));
