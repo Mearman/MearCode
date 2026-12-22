@@ -28,7 +28,7 @@ jobs:
           ref: main
           fetch-depth: 0
           ssh-key: ${{ secrets.DEPLOY_KEY }}
-      - uses: ExaDev/sync-upstream@80d141e4a0b6e5690882191c82522bc46019abef
+      - uses: ExaDev/sync-upstream@ad8842db4f743fe80fc9d8eeca6d9378c02ac866
         with:
           trunk: main
           upstream-url: https://github.com/pingdotgg/t3code.git
