@@ -24,8 +24,10 @@ const MOBILE_SOURCE = /^apps\/mobile(-nitro)?\/.*\.(?:ts|tsx|js|json|swift|kt|xm
 const MOBILE_CATALOGS = "apps/mobile/src/i18n/translations";
 const VENDORED = /\/(?:Vendor|generated|node_modules)\//;
 const DOCUMENT = /\.mdx?$/;
-// Upstream's own policy and history, and vendored projects, keep their wording.
-const UNTOUCHED = /^(?:\.repos\/|\.macroscope\/|TRADEMARK\.md$)|CHANGELOG/;
+// Upstream's own policy and history, and vendored projects, keep their wording. So does the triage
+// playbook: it must stay byte-identical to the prompt in source, which a fork build renames itself.
+const UNTOUCHED =
+  /^(?:\.repos\/|\.macroscope\/|TRADEMARK\.md$|\.github\/triage\/PLAYBOOK\.md$)|CHANGELOG/;
 // A line that attributes, or talks about upstream, names it as a fact.
 const ATTRIBUTION =
   /unofficial|affiliated|based on the T3 Code|derived from|fork of|T3 Tools|pingdotgg|upstream|trademark/i;
