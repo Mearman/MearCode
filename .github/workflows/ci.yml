@@ -133,6 +133,9 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # A fork builds under its own name, as mearcode-release.yml does, so its name check runs here.
+    env:
+      T3CODE_DESKTOP_PRODUCT_NAME: ${{ github.repository != 'pingdotgg/t3code' && 'MearCode' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -204,6 +207,10 @@ jobs:
 
       - name: Check the bundles' release repository
         run: bash scripts/check-release-repository-bundle.sh
+
+      - name: Check the bundles' product name
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.repository != 'pingdotgg/t3code' }}
+        run: bash scripts/check-fork-bundle-product-name.sh
 
       - name: Verify preload bundle output
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

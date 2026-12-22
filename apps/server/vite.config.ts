@@ -13,7 +13,10 @@ import {
   productNameDefine,
   telemetryEndpointDefine,
 } from "../../scripts/lib/product-name-define.ts";
-import { productNameTransformPlugin } from "../../scripts/lib/product-name-transform.ts";
+import {
+  productNameTransformPlugin,
+  renameProductInSource,
+} from "../../scripts/lib/product-name-transform.ts";
 import { releaseRepositoryDefine } from "../../scripts/lib/release-repository.ts";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version.ts";
 import rootPackageJson from "../../package.json" with { type: "json" };
@@ -29,18 +32,20 @@ import {
 
 export { shouldBundleCliDependency };
 
+const repoEnv = loadRepoEnv();
+const productIdentity = forkIdentity(repoEnv);
+// The product-name plugin sees only modules, so text read here is renamed here.
+const shippedText = (text: string) =>
+  productIdentity === undefined ? text : renameProductInSource(text, productIdentity);
+const readShippedText = (path: string | URL) => shippedText(NodeFS.readFileSync(path, "utf8"));
+
 const sourceDir = NodePath.join(import.meta.dirname, "src");
 const serverAssets = Object.fromEntries(
   NodeFS.globSync("**/*.raw.{html,js,mjs,cjs}", { cwd: sourceDir })
     .sort()
-    .map((file) => [
-      file.replaceAll("\\", "/"),
-      NodeFS.readFileSync(NodePath.join(sourceDir, file), "utf8"),
-    ]),
+    .map((file) => [file.replaceAll("\\", "/"), readShippedText(NodePath.join(sourceDir, file))]),
 );
 
-const repoEnv = loadRepoEnv();
-const productIdentity = forkIdentity(repoEnv);
 const serverManifestPath = NodePath.join(import.meta.dirname, "package.json");
 // The desktop packager passes APP_VERSION; it can equal the manifest at a commit tagged otherwise.
 const buildVersion =
@@ -126,7 +131,7 @@ export default mergeConfig(
           load(id) {
             if (NodePath.resolve(id) !== serverManifestPath) return;
             return {
-              code: JSON.stringify({ ...packageJson, version: buildVersion }),
+              code: shippedText(JSON.stringify({ ...packageJson, version: buildVersion })),
               moduleType: "json",
             };
           },
@@ -203,9 +208,8 @@ export default mergeConfig(
       define: {
         __T3CODE_SERVER_ASSETS__: JSON.stringify(serverAssets),
         __T3CODE_PI_MCP_EXTENSION__: JSON.stringify(
-          NodeFS.readFileSync(
+          readShippedText(
             new URL("../../packages/provider-pi/src/server/mcpExtension.ts", import.meta.url),
-            "utf8",
           ),
         ),
         __T3CODE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),

@@ -66,6 +66,7 @@ it("finds upstream's repository and site outside the allowed quoted addresses", 
       "ok-constant.js": 'const r="pingdotgg/t3code";',
       "ok-schema.js": 'const s="https://t3.codes/schema/t3.json";',
       "ok-download.js": "const s=`https://t3.codes/download`;",
+      "ok-nightly.js": 'const s="https://t3.codes/download?channel=nightly";',
       "ok-hosted.js": 'const s="Remote: https://nightly.app.t3.codes/thread";',
     }),
   ).toEqual(["stray-api.js", "stray-link.js", "stray-path.js", "stray-prompt.js", "stray-site.js"]);

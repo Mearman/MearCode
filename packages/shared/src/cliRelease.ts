@@ -169,7 +169,12 @@ export function desktopUpdateChannelOf(version: string): "latest" | "nightly" {
   return cliReleaseChannelOf(version) === "nightly" ? "nightly" : "latest";
 }
 
-export function desktopDownloadPage(channel: "latest" | "nightly"): string {
+/** Where to download the desktop app by hand: upstream's site, or a fork's releases page. */
+export function desktopDownloadPage(
+  channel: "latest" | "nightly",
+  repository: string = CLI_RELEASE_REPOSITORY,
+): string {
+  if (!isUpstreamReleaseRepository(repository)) return cliReleasesPageUrl(repository);
   return channel === "nightly"
     ? "https://t3.codes/download?channel=nightly"
     : "https://t3.codes/download";

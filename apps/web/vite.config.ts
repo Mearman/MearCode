@@ -36,6 +36,14 @@ const repoEnv = loadRepoEnv();
 Object.assign(process.env, repoEnv);
 const productIdentity = forkIdentity(repoEnv);
 const productName = productIdentity?.name;
+const productNamePlugin = () =>
+  productIdentity === undefined
+    ? undefined
+    : productNameTransformPlugin({
+        identity: productIdentity,
+        repositoryRoot: NodeURL.fileURLToPath(new URL("../../", import.meta.url)),
+        hashSource: () => loadGtHashSource(import.meta.url),
+      });
 
 // Signal single-origin dev explicitly; loadRepoEnv can restore deleted URL keys from .env.
 const isSingleOriginDev = process.env.T3CODE_SINGLE_ORIGIN_DEV === "1";
@@ -444,13 +452,7 @@ export default defineConfig(({ command, mode }) => {
     },
     assetsInclude: ["**/*.wasm"],
     plugins: [
-      productIdentity === undefined
-        ? undefined
-        : productNameTransformPlugin({
-            identity: productIdentity,
-            repositoryRoot: NodeURL.fileURLToPath(new URL("../../", import.meta.url)),
-            hashSource: () => loadGtHashSource(import.meta.url),
-          }),
+      productNamePlugin(),
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
       desktopFrontendPlugin(),
@@ -596,7 +598,8 @@ export default defineConfig(({ command, mode }) => {
         },
       },
     },
-    worker: { format: "es", plugins: () => [wholeCjkFontsOnlyPlugin()] },
+    // Workers are bundled apart, with only the plugins listed here.
+    worker: { format: "es", plugins: () => [productNamePlugin(), wholeCjkFontsOnlyPlugin()] },
     test: {
       projects: [
         ...(namesUnitTest === false ? [] : [defineProject(unitTestProject)]),
