@@ -268,7 +268,9 @@ describe("runProcess", () => {
             : makeHandle({ stdout: "active" });
         }),
       );
-      const run = runWith(spawner);
+      // Windows resolves a command against the real filesystem first, which the test clock cannot drive.
+      const run = (input: ProcessRunner.ProcessRunInput) =>
+        runWith(spawner)(input).pipe(Effect.provideService(HostProcess.Platform, "linux"));
       const input = { command: "ps", args: [], pollSemaphore: yield* Semaphore.make(1) };
       const poll = yield* run(input).pipe(Effect.forkChild);
       yield* TestClock.adjust(0);
@@ -298,7 +300,9 @@ describe("runProcess", () => {
           );
         }),
       );
-      const run = runWith(spawner);
+      // Windows resolves a command against the real filesystem first, which the test clock cannot drive.
+      const run = (input: ProcessRunner.ProcessRunInput) =>
+        runWith(spawner)(input).pipe(Effect.provideService(HostProcess.Platform, "linux"));
       const poll = {
         command: "lsof",
         args: [],
