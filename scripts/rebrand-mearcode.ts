@@ -19,8 +19,9 @@ const PRODUCT = "MearCode";
 const REPO_ROOT = NodePath.resolve(import.meta.dirname, "..");
 
 const DOCUMENT = /\.mdx?$/;
-// Upstream's own policies and history, and vendored projects, keep their wording: putting MearCode's
-// name on upstream's contribution and security policies would misstate both. So does the triage
+// Upstream's trademark policy and history, and vendored projects, keep their wording. The contribution
+// and security policies are MearCode's own, written by hand: renaming upstream's text into them would
+// state upstream's rules as this fork's. So does the triage
 // playbook: it must stay byte-identical to the prompt in source, which a fork build renames itself.
 const UNTOUCHED =
   /^(?:\.repos\/|\.macroscope\/|(?:TRADEMARK|CONTRIBUTING|SECURITY)\.md$|\.github\/triage\/PLAYBOOK\.md$)|CHANGELOG/;

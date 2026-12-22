@@ -9,7 +9,7 @@ body:
     attributes:
       value: |
         Use this form for broken behavior, regressions, crashes, or reliability problems.
-        Feature requests belong in [Discussions](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
+        To suggest a feature, open a blank issue.
         Search existing issues first and keep the report focused on one problem.
 
   - type: checkboxes
@@ -21,6 +21,17 @@ body:
           required: true
         - label: I included enough detail to reproduce or investigate the problem.
           required: true
+
+  - type: dropdown
+    id: upstream
+    attributes:
+      label: Does upstream T3 Code have the same bug?
+      options:
+        - Not checked
+        - Yes
+        - No, only MearCode
+    validations:
+      required: true
 
   - type: dropdown
     id: area
