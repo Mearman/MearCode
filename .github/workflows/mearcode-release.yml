@@ -196,14 +196,7 @@ jobs:
 
       # The bundles must update from this repository (scripts/lib/release-repository.ts).
       - name: Check the bundles' release repository
-        run: |
-          set -euo pipefail
-          for dir in apps/server/dist apps/desktop/dist-electron; do
-            if ! grep -rqE "[\"'\`]$GITHUB_REPOSITORY[\"'\`]|github\.com/$GITHUB_REPOSITORY/releases" "$dir"; then
-              echo "::error::$dir does not update from $GITHUB_REPOSITORY."
-              exit 1
-            fi
-          done
+        run: bash scripts/check-release-repository-bundle.sh
 
       # The desktop bundle, the web client and the server name the app MearCode
       # (scripts/lib/product-name-define.ts), and the server and web client name upstream nowhere.
