@@ -1355,9 +1355,8 @@ const make = Effect.gen(function* () {
       let chain = runs;
       if (input.runId === undefined && found.status === "cancelled") {
         current =
-          latestUnheldRun(
-            runsByOrigin(runs, "t3").filter((run) => run.ordinal <= found.ordinal),
-          ) ?? found;
+          latestUnheldRun(runsByOrigin(runs, "t3").filter((run) => run.ordinal <= found.ordinal)) ??
+          found;
       } else if (found.status === "cancelled") {
         // Send now cancels the queued run. Its message can move again if the turn
         // declines it or ends without reading it, so follow the message on each read.

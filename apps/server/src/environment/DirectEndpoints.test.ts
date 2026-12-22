@@ -992,6 +992,7 @@ describe("DirectEndpoints over T3 Connect", () => {
               getEnvironmentId: Effect.succeed(EnvironmentId.make("connect-test")),
               getDescriptor: Effect.die("unused"),
             }),
+            Layer.succeed(DirectEndpoints.CloudMetadataProbe, Effect.succeed(false)),
             // Another process holds the port on the tailnet address.
             layerConnect(Stream.fromQueue(tunnelWanted), (addresses) =>
               Queue.offer(listened, addresses).pipe(
