@@ -923,6 +923,8 @@ jobs:
 
       - name: Verify packaged natives
         shell: bash
+        env:
+          T3CODE_DESKTOP_PRODUCT_NAME: ${{ inputs.product_name }}
         run: |
           set -euo pipefail
           tar -C verify -xf verify/unpacked.tar

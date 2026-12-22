@@ -30,7 +30,8 @@ const verifyWindowsDesktopArtifactCli = Command.make("verify-windows-desktop-art
     Effect.gen(function* () {
       yield* verifyWindowsPackagedRuntime({
         packagedAppDir: appDir,
-        appExecutableName: `${resolveDesktopProductName(buildVersion)}.exe`,
+        // A fork names its own executable.
+        appExecutableName: `${process.env.T3CODE_DESKTOP_PRODUCT_NAME || resolveDesktopProductName(buildVersion)}.exe`,
         targetArch: arch,
         verbose,
       });
