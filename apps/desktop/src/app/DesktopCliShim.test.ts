@@ -391,6 +391,31 @@ describe("renderCliShim", () => {
     },
   );
 
+  it.skipIf(!hasSetsid).each(STOP_SIGNALS)(
+    "leaves no mounter running after %s arrives before the mounter has its own session",
+    async (signal) => {
+      const fake = fakeAppImage();
+      const gate = makeGate(fake.root);
+      // `read` is built in: a `head` would outlive the killed shell and hold the pipes open.
+      editLauncher(fake.shim, (script) =>
+        script.replace(
+          "exec setsid",
+          () => `echo held >&3; read -r _ <'${fake.root}/gate'; exec setsid`,
+        ),
+      );
+      try {
+        await withLauncher(fake, async ({ child, events, closed }) => {
+          await events.until((line) => line === "held");
+          process.kill(child.pid!, signal);
+          // The gate stays shut: a mounter left running keeps the pipes open.
+          expect(await closed).toBe(130);
+        });
+      } finally {
+        NodeFS.closeSync(gate.fd);
+      }
+    },
+  );
+
   it.skipIf(!hasSetsid)("reads the mount path only once the mounter's output exists", async () => {
     const fake = fakeAppImage();
     const gate = holdLauncher(fake, (script, hold) =>
