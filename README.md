@@ -25,7 +25,7 @@ It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, M
 
 ## Install
 
-MearCode has no releases yet, so build it from source: follow the [development runbook](docs/operations/00_development.md#first-checkout). From the first release, this repository is also MearCode's [Homebrew tap and Scoop bucket](docs/user/install.md#command-line).
+Get the desktop installers and the standalone `t3` command from [GitHub Releases](https://github.com/Mearman/MearCode/releases), or use this repository as a [Homebrew tap and Scoop bucket](docs/user/install.md#command-line). To build from source, follow the [development runbook](docs/operations/00_development.md#first-checkout).
 
 MearCode needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`. [Provider setup](./docs/user/install.md#providers) has the steps for each agent.
 
@@ -197,7 +197,7 @@ The `upstream` branch is a copy of upstream's `main`, updated every hour by [the
 
 After merging upstream, run `vp run icons:export:mearcode` and `node scripts/rebrand-mearcode.ts`. Both have tests that fail while upstream's name or art is still present. The `upstream` branch cannot be committed to, so resolve a conflicting pull request on another branch that merges it.
 
-Every GitHub Actions workflow except CI and the sync is disabled in this repository, so nothing is released or deployed until a workflow is enabled.
+Upstream's release and deployment workflows are disabled in this repository. MearCode releases through [its own workflow](docs/operations/03_release.md#mearcode).
 
 ## Contributing
 

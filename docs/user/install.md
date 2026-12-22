@@ -8,9 +8,9 @@ You need at least one installed, authenticated coding agent (provider) before st
 
 ## Command line
 
-MearCode has no releases yet, so [build it from source](../operations/00_development.md#first-checkout). Upstream's installers and packages install T3 Code, not MearCode.
+Get MearCode from [GitHub Releases](https://github.com/Mearman/MearCode/releases) or the packages below. Upstream's installers and packages install T3 Code, not MearCode.
 
-This repository is MearCode's own Homebrew tap and Scoop bucket. They hold no packages until the first release, after which these install it. Both clone this whole repository, which is large.
+This repository is MearCode's own Homebrew tap and Scoop bucket. Both clone this whole repository, which is large.
 
 ```bash
 # macOS (Apple silicon) and Linux
