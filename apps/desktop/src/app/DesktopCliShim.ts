@@ -110,7 +110,9 @@ export const renderCliShim = (input: {
     "  trap '' INT TERM HUP",
     '  if [ -n "$mounter" ]; then',
     '    [ -z "$mount" ] || fusermount3 -uz "$mount" 2>/dev/null || fusermount -uz "$mount" 2>/dev/null',
-    '    kill -HUP -"$mounter" 2>/dev/null',
+    // Before `setsid` runs there is no group to signal and nothing is mounted, so the process
+    // itself is killed; left running it would mount after the launcher had gone.
+    '    kill -HUP -"$mounter" 2>/dev/null || kill -KILL "$mounter" 2>/dev/null',
     "    i=0",
     '    while [ "$i" -lt 20 ] && kill -0 -"$mounter" 2>/dev/null; do',
     '      [ "$i" -ne 6 ] || kill -KILL -"$mounter" 2>/dev/null',
