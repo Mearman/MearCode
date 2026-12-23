@@ -24,6 +24,7 @@ import type { SourcePaths } from "./sourcePaths.ts";
 export const CARRIED_TABLES: ReadonlySet<string> = new Set([
   "effect_sql_migrations",
   "cluster_migrations",
+  "home_import_native_sessions",
   "orchestration_events",
   "orchestration_v2_events",
   "projection_projects",
@@ -312,6 +313,25 @@ const closeOpenWork = Effect.fn("homeImport.closeOpenWork")(function* (now: stri
   return { runs, unreadableRows };
 });
 
+/**
+ * Keeps which native agent sessions the original holds, so importing sessions from a provider's own
+ * transcripts skips them after the references are gone, and after an imported thread is purged.
+ */
+const recordNativeSessions = Effect.fn("homeImport.recordNativeSessions")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  // Made here and not by a migration: upstream numbers those, and only an import needs the table.
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS home_import_native_sessions (
+      driver TEXT NOT NULL, native_id TEXT NOT NULL, PRIMARY KEY (driver, native_id))`;
+  yield* sql`
+    INSERT OR IGNORE INTO home_import_native_sessions (driver, native_id)
+    SELECT driver, json_extract(payload_json, '$.nativeThreadRef.nativeId')
+    FROM orchestration_v2_projection_provider_threads
+    WHERE CASE
+      WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId')
+    END IS NOT NULL`;
+});
+
 /** Forgets every native agent session, so nothing here can resume or fork one the original uses. */
 const forgetNativeSessions = Effect.fn("homeImport.forgetNativeSessions")(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -555,6 +575,7 @@ export const detachImportedDatabase = Effect.fn("homeImport.detachImportedDataba
       const scheduledTasks = yield* rowsIn("scheduled_tasks");
       const workflowRuns = yield* rowsIn("workflow_runs");
       const linkedEnvironments = yield* rowsIn("peer_environment_links");
+      yield* recordNativeSessions();
       yield* clearOtherTables();
       const deletedThreads = yield* purgeDeletedThreads();
       const unreadableBefore = new Set<string>(yield* projections.getUnreadableThreadIds());
