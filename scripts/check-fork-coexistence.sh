@@ -26,11 +26,13 @@ run() { env -i HOME="$work/home" PATH=/usr/bin:/bin DO_NOT_TRACK=1 "$@"; }
 # Sets `port` to the one the server with this pid listens on.
 listening_port() {
   for _ in $(seq 60); do
-    port=$(ss -ltnpH | grep "pid=$1," | awk '{print $4}' | sed 's/.*://' | head -1)
+    # Nothing matches until the server listens, which `set -e` would otherwise treat as fatal.
+    port=$(ss -ltnpH | grep "pid=$1," | awk '{print $4}' | sed 's/.*://' | head -1 || true)
     if [ -n "$port" ] && curl -fs -m 3 "http://127.0.0.1:$port/.well-known/t3/environment" >/dev/null; then return; fi
     kill -0 "$1"
     sleep 2
   done
+  echo "The server with pid $1 never answered." >&2
   return 1
 }
 
