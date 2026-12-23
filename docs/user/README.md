@@ -46,6 +46,7 @@ MearCode is an open-source control plane for coding agents. It gives the coding 
 - [Install MearCode](./install.md) — Desktop app, `mearcode` CLI, mobile app, WSL, and provider setup.
 - [Welcome page](./welcome-page.md) — First-run setup and importing existing Claude, Codex, and Pi sessions.
 - [FAQ](./faq.md) — Common questions on pricing, subscriptions, privacy, limits, and troubleshooting.
+- [Import from T3 Code](./import.md): Copying T3 Code's threads, projects, and settings to read them in MearCode. <!-- product-name: keep -->
 - [Threads from older MearCode versions](./thread-migration.md) — V1 → V2 database migration and recovery backups.
 
 ### Everyday workflow

@@ -46,6 +46,7 @@ See [Install MearCode](./install.md#command-line) for installation (Homebrew, Sc
 
 | Command                  | Description                                                                                                |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `mearcode import`        | Copy another product's threads and settings to read them here (`--from`). See [Import](./import.md).       |
 | `mearcode doctor`        | Inspect database size and reclaim disk space (`--dry-run`, `--fix`); names a settings file it cannot read. |
 | `mearcode browser setup` | One-time Linux host setup (AppArmor sandbox profile, libraries, fonts) for the headless preview browser.   |
 | `mearcode browser open`  | Open a URL in the thread's built-in browser or the default browser; Linux terminals use it as `BROWSER`.   |
