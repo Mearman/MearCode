@@ -4,7 +4,11 @@ import * as NodePath from "node:path";
 
 import * as Schema from "effect/Schema";
 
-import { renameProduct, UPSTREAM_PRODUCT_PATTERN } from "@t3tools/shared/productName";
+import {
+  renameCommand,
+  renameProduct,
+  UPSTREAM_PRODUCT_PATTERN,
+} from "@t3tools/shared/productName";
 
 /** A line carrying this marker names upstream on purpose and is never renamed. */
 export const KEEP_UPSTREAM_NAME_MARKER = "product-name: keep";
@@ -28,7 +32,7 @@ export function renameProductInSource(code: string, identity: ProductIdentity): 
     .map((line) =>
       line.includes(KEEP_UPSTREAM_NAME_MARKER)
         ? line
-        : line
+        : renameCommand(line, identity.name)
             .replace(UPSTREAM_PRODUCT_PATTERN, () => identity.name)
             .replace(UPSTREAM_REPOSITORY_PATTERN, () => identity.repository)
             .replace(UPSTREAM_SITE_PATTERN, () => `https://github.com/${identity.repository}`),

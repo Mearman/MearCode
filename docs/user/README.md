@@ -35,7 +35,7 @@ MearCode is an open-source control plane for coding agents. It gives the coding 
 1. **Install MearCode** on the machine where your agents will run ([Install MearCode](./install.md)).
 2. **Set up at least one agent** via the [Welcome page](./welcome-page.md) or **Settings → Providers** (for example, `claude auth login` or `codex login`).
 3. **Open or clone a project** and start a thread ([Working with threads](./thread-sidebar.md)).
-4. **Optional — connect your phone or another computer**: Run `t3 up` on the host or enable **T3 Connect** in **Settings → Sharing & access** ([Remote access](./remote-access.md)).
+4. **Optional — connect your phone or another computer**: Run `mearcode up` on the host or enable **T3 Connect** in **Settings → Sharing & access** ([Remote access](./remote-access.md)).
 
 ---
 
@@ -43,7 +43,7 @@ MearCode is an open-source control plane for coding agents. It gives the coding 
 
 ### Getting started
 
-- [Install MearCode](./install.md) — Desktop app, `t3` CLI, mobile app, WSL, and provider setup.
+- [Install MearCode](./install.md) — Desktop app, `mearcode` CLI, mobile app, WSL, and provider setup.
 - [Welcome page](./welcome-page.md) — First-run setup and importing existing Claude, Codex, and Pi sessions.
 - [FAQ](./faq.md) — Common questions on pricing, subscriptions, privacy, limits, and troubleshooting.
 - [Threads from older MearCode versions](./thread-migration.md) — V1 → V2 database migration and recovery backups.
@@ -105,18 +105,18 @@ MearCode is an open-source control plane for coding agents. It gives the coding 
 - [Mobile notifications](./mobile-notifications.md) — Push alerts, iOS Live Activities/widgets, and Android Live Updates.
 - [Home Screen widgets](./home-screen-widgets.md) — Phone widgets that agents build from your data, refreshed by scheduled tasks.
 - [Guest links](./guest-links.md) — Sharing a live thread with a teammate in their browser (no account needed).
-- [Outside agents](./outside-agents.md) — Connecting Claude Code, Codex, ChatGPT, or bots to MearCode over MCP, plus `t3 thread` host scripting.
+- [Outside agents](./outside-agents.md) — Connecting Claude Code, Codex, ChatGPT, or bots to MearCode over MCP, plus `mearcode thread` host scripting.
 - [Secrets](./secrets.md) — 1Password CLI references and private in-thread agent secret cards.
 - [1Password service account](./secrets-1password-service-account.md) — Headless 1Password setup with a service account token.
 - [1Password Connect](./secrets-1password-connect.md) — Headless 1Password setup with a Connect server.
 
 ### Operations, monitoring & admin
 
-- [Running MearCode in the background](./background-service.md) — Background user service, `service.env`, Linux OOM protection, and `t3 doctor`.
+- [Running MearCode in the background](./background-service.md) — Background user service, `service.env`, Linux OOM protection, and `mearcode doctor`.
 - [Updating MearCode](./updating.md) — Updating desktop, servers, providers, Stable/Nightly tracks, and restart continuation.
 - [Usage and limits](./usage.md) — Token/cost tracking, custom model pricing, pooled subscription quotas, CLIProxyAPI hubs, and HTTP quota sources.
-- [Maintenance, power, and diagnostics](./diagnostics.md) — Background activity profiles, keep awake, Diagnostics UI, and `t3 trace`.
-- [CLI reference (`t3`)](./cli.md) — Complete overview of `t3` subcommands.
+- [Maintenance, power, and diagnostics](./diagnostics.md) — Background activity profiles, keep awake, Diagnostics UI, and `mearcode trace`.
+- [CLI reference (`mearcode`)](./cli.md) — Complete overview of `mearcode` subcommands.
 - [Product usage data and diagnostics](./telemetry.md) — Telemetry opt-outs, agent feedback, mobile diagnostics, and OTLP export.
 - [Triage an issue](./triage.md) — Letting an agent investigate a MearCode bug and draft an issue.
 - [Managed policy](./managed-policy.md) — Machine-wide enterprise configuration via JSON, macOS profiles, and Windows GPO/registry.

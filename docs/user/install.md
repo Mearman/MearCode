@@ -25,23 +25,23 @@ scoop bucket add mearcode https://github.com/Mearman/MearCode
 scoop install mearcode/mearcode
 ```
 
-Update with `brew upgrade` or `scoop update`, not `t3 update`.
+Update with `brew upgrade` or `scoop update`, not `mearcode update`.
 
-| Task                          | Command                                                                 |
-| ----------------------------- | ----------------------------------------------------------------------- |
-| Start server and open web app | `t3` (or `t3 ./my-project`)                                             |
-| Start server without browser  | `t3 serve`                                                              |
-| Set up remote access          | `t3 up` ([Remote access](./remote-access.md))                           |
-| Run in the background         | `t3 service install` ([Background service](./background-service.md))    |
-| Update                        | `t3 update`                                                             |
-| Reclaim database space        | `t3 doctor` ([Details](./background-service.md#reclaim-database-space)) |
-| Uninstall                     | `t3 uninstall`                                                          |
+| Task                          | Command                                                                       |
+| ----------------------------- | ----------------------------------------------------------------------------- |
+| Start server and open web app | `mearcode` (or `mearcode ./my-project`)                                       |
+| Start server without browser  | `mearcode serve`                                                              |
+| Set up remote access          | `mearcode up` ([Remote access](./remote-access.md))                           |
+| Run in the background         | `mearcode service install` ([Background service](./background-service.md))    |
+| Update                        | `mearcode update`                                                             |
+| Reclaim database space        | `mearcode doctor` ([Details](./background-service.md#reclaim-database-space)) |
+| Uninstall                     | `mearcode uninstall`                                                          |
 
-If `t3` reports a server is already running, connect with `t3 pair` or pass a separate `--base-dir`. Run `t3 --help` for all commands.
+If `mearcode` reports a server is already running, connect with `mearcode pair` or pass a separate `--base-dir`. Run `mearcode --help` for all commands.
 
 ### Intel Macs
 
-There is no standalone `t3` binary for Intel Macs. Use the desktop app, or build a server from source with `vp` ([development runbook](../operations/00_development.md#first-checkout)):
+There is no standalone `mearcode` binary for Intel Macs. Use the desktop app, or build a server from source with `vp` ([development runbook](../operations/00_development.md#first-checkout)):
 
 ```bash
 git clone https://github.com/Mearman/MearCode
@@ -61,15 +61,15 @@ brew install --cask mearcode-app
 
 The macOS build is not notarised: after the first blocked launch, allow it in System Settings > Privacy & Security. It cannot update itself, so update it with `brew upgrade` or a new download. The Windows installer is unsigned, so SmartScreen asks before it runs.
 
-### The `t3` command
+### The `mearcode` command
 
-The desktop app bundles `t3` and sets it up on first launch (manage anytime under **Settings → About → t3 command**). Use **Add to PATH** if needed, then open a new terminal.
+The desktop app bundles `mearcode` and sets it up on first launch (manage anytime under **Settings → About → t3 command**). Use **Add to PATH** if needed, then open a new terminal.
 
-- **Open a folder in the running desktop app**: Run `t3 app` (or `t3 app ../my-project`) from a terminal, or drag folders from your file manager onto the desktop sidebar.
+- **Open a folder in the running desktop app**: Run `mearcode app` (or `mearcode app ../my-project`) from a terminal, or drag folders from your file manager onto the desktop sidebar.
 
 ### Windows Subsystem for Linux
 
-Select a WSL distro in **Settings → Sharing & access** to run agents and projects inside WSL (install provider CLIs inside that distro). MearCode manages its own server runtime inside WSL automatically. With **WSL only** on, the `t3` command installs inside that distro, where it uses the same server and data as the app.
+Select a WSL distro in **Settings → Sharing & access** to run agents and projects inside WSL (install provider CLIs inside that distro). MearCode manages its own server runtime inside WSL automatically. With **WSL only** on, the `mearcode` command installs inside that distro, where it uses the same server and data as the app.
 
 ## Mobile app
 
@@ -104,7 +104,7 @@ Open **Settings → Providers** (web or desktop), select the environment, and en
 If a working CLI times out during MearCode's readiness check, increase its probe deadline (in milliseconds) in the server's environment (or systemd override / `service.env`) and restart:
 
 ```bash
-T3CODE_CODEX_PROBE_TIMEOUT_MS=60000 T3CODE_CLAUDE_PROBE_TIMEOUT_MS=60000 t3 serve
+T3CODE_CODEX_PROBE_TIMEOUT_MS=60000 T3CODE_CLAUDE_PROBE_TIMEOUT_MS=60000 mearcode serve
 ```
 
 | Provider     | Environment variable                   |

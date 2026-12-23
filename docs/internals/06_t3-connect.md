@@ -51,7 +51,7 @@ Deployment and Clerk configuration live in the [Connect setup runbook](../operat
 
   Older builds never fetch manifests: from step 3 they reject every relay token, so T3 Connect
   stops working for them. Updating fixes that on its own, because the updated server follows the
-  manifests from the key it pinned. Otherwise the user must relink (`t3 connect link`), which pins
+  manifests from the key it pinned. Otherwise the user must relink (`mearcode connect link`), which pins
   the relay's current key. Relinking does not help once the relay signs only with a post-quantum
   key, since those builds can pin only an Ed25519 one, so they must update.
 
@@ -123,7 +123,7 @@ Deployment and Clerk configuration live in the [Connect setup runbook](../operat
 
 ## Host requests
 
-`t3 connect --for <email>` lets a host wait for approval after the CLI exits. The usual device
+`mearcode connect --for <email>` lets a host wait for approval after the CLI exits. The usual device
 grant expires too soon for unattended setup and would sign the host into the account.
 
 The relay matches a verified account address and binds approval to the host key the user saw.

@@ -101,8 +101,8 @@ Read the matching doc before changing code in that area; code review enforces th
 These are good defaults rather than hard rules, and the developer's preferences override them. Prefer ambitious ideas, simple systems and software that feels obvious: do not preserve complexity because it exists, do not add machinery because it looks impressive, and fight scope creep.
 
 - **Performance.** Regressions often come from sending too much data over websockets, CSS animations causing GPU spikes, and lists that are slow to render.
-- **Remote ready.** The websocket layer (`t3`) carries local network, Tailscale and T3 Connect access; support all of them in new features.
-- **Multi-surface.** Web (hosted and served by `t3`), desktop (Electron, bundling the server) and mobile all matter.
+- **Remote ready.** The websocket layer (`mearcode`) carries local network, Tailscale and T3 Connect access; support all of them in new features.
+- **Multi-surface.** Web (hosted and served by `mearcode`), desktop (Electron, bundling the server) and mobile all matter.
 
 Most contributions are made from the app itself, often controlled remotely, so take care with data and dev servers: the running instance is the contributor's own.
 
@@ -153,7 +153,7 @@ Most code changes do not need an internal documentation change. Agents can read 
 ## Non-obvious behaviour
 
 1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
-2. **Writing to the live install.** `~/.t3/userdata` is the developer's real MearCode database, in use while you work. Reading or copying from it is fine. Never start a server against it, never open it read-write, never clean it up.
+2. **Writing to the live install.** `~/.mearcode/userdata` and T3 Code's `~/.t3/userdata` are real databases, in use while you work. Reading or copying from it is fine. Never start a server against it, never open it read-write, never clean it up. <!-- product-name: keep -->
 3. **Baking in origins.** Never set `VITE_HTTP_URL` or `VITE_WS_URL` for dev. Dev is single-origin and Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known`. Setting them bakes localhost into the bundle and silently breaks every remote browser.
 
 ## Running beside T3 Code <!-- product-name: keep -->
