@@ -1,4 +1,5 @@
 import type { ClerkProviderProps } from "@clerk/react";
+import { IS_FORK_PRODUCT } from "@t3tools/shared/productName";
 
 // Scoped to auth flows: UserProfile reuses formButtonPrimary for destructive confirmations.
 const authFlowElements = {
@@ -42,6 +43,9 @@ export const clerkAppearance = {
     formFieldSuccessText: { color: "var(--success-foreground)" },
     otpCodeFieldErrorText: { color: "var(--error-foreground)" },
     otpCodeFieldSuccessText: { color: "var(--success-foreground)" },
+    // A provider sign-in returns to upstream's `t3code://` scheme, which a fork does not register,
+    // and passkeys need upstream's Apple signing. A fork offers the email code only.
+    ...(IS_FORK_PRODUCT ? { socialButtonsRoot: "hidden", dividerRow: "hidden" } : {}),
   },
   signIn: { elements: authFlowElements },
   signUp: { elements: authFlowElements },

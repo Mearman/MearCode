@@ -1,3 +1,4 @@
+import { IS_FORK_PRODUCT } from "@t3tools/shared/productName";
 import type { Clerk } from "@clerk/clerk-js";
 import { passkeys } from "@clerk/electron/passkeys";
 import { useAuth, useClerk } from "@clerk/react";
@@ -45,6 +46,8 @@ function availableMethods(clerk: object): SignInMethod[] {
     settings.attributes[attribute]?.enabled === true &&
     settings.attributes[attribute].used_for_first_factor;
   const methods: SignInMethod[] = [];
+  // A fork can finish neither a provider nor a passkey sign-in (clerkAppearance.ts says why).
+  if (IS_FORK_PRODUCT) return firstFactor("email_address") ? ["email"] : methods;
   if (social.includes("oauth_github")) methods.push("github");
   if (social.includes("oauth_google")) methods.push("google");
   if (firstFactor("email_address")) methods.push("email");
@@ -58,6 +61,7 @@ function availableMethods(clerk: object): SignInMethod[] {
  * can only go away when Clerk loads and Skip never moves down onto a sign-in row.
  */
 function likelyMethods(): SignInMethod[] {
+  if (IS_FORK_PRODUCT) return ["email"];
   return passkeys.isSupported()
     ? ["github", "google", "email", "passkey"]
     : ["github", "google", "email"];
