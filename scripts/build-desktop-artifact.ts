@@ -3030,7 +3030,7 @@ export function resolveDesktopListing(input: {
 }
 
 export function renderLinuxMetainfo(template: string, listing: DesktopListing): string {
-  const identity = productIdentity(listing.appName);
+  const identity = productIdentity(listing.appName, listing.appName !== UPSTREAM_PRODUCT_NAME);
   return template
     .replace("<id>com.t3tools.t3code</id>", `<id>${listing.developerId}.${identity.slug}</id>`)
     .replace(
@@ -3142,7 +3142,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     resolveDesktopProductName(version),
   );
   // Asset names drop the product name's spaces; upstream's stay "T3-Code" on every channel.
-  const names = productIdentity(productName);
+  const names = productIdentity(productName, Option.isSome(identity.productName));
   const artifactPrefix = Option.match(identity.productName, {
     onNone: () => "T3-Code",
     onSome: (name) => name.replaceAll(" ", "-"),
