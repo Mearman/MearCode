@@ -40,6 +40,7 @@ describe("the fork's bundle plugin", () => {
       "~/.t3/userdata",
       "systemctl status t3code.service",
       "npx t3 serve",
+      "sudo npx t3@1.2.3 browser setup",
       "com.t3tools.t3code.service",
     ]) {
       expect(brand(`const a = ${JSON.stringify(text)};`)).toContain(

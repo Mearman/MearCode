@@ -2,7 +2,7 @@
 
 The `mearcode` command runs and manages MearCode servers, background services, remote access, threads, workflows, and diagnostics. Run `mearcode --help` or `mearcode <command> --help` for full flags.
 
-See [Install MearCode](./install.md#command-line) for installation (`curl -fsSL https://t3.codes/install.sh | sh`, `irm https://t3.codes/install.ps1 | iex`, or `npx t3@latest`).
+See [Install MearCode](./install.md#command-line) for installation (Homebrew, Scoop, or `curl -fsSL https://github.com/Mearman/MearCode/releases/latest/download/install.sh | sh`).
 
 ## Running and connecting
 

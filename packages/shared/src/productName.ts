@@ -34,10 +34,23 @@ const UPSTREAM_COMMAND_PATTERN =
 /** Upstream's home folder and Linux service unit, as text shows them to people. Global, as above. */
 const UPSTREAM_DATA_PATTERN = /(?<=~\/\.)t3(?![\w-])|(?<![\w.])t3code(?=\.service\b)/g;
 
+/**
+ * A package runner fetching upstream's CLI, at any version. A fork publishes no package, so text
+ * names its installed command instead. Global, as above.
+ */
+const UPSTREAM_RUNNER_PATTERN =
+  /(sudo )?(?<![\w-])(?:(?:pnpm|yarn) dlx|npx|bunx) t3(?:@(?:\$\{[^}]*\}|<[^>]*>|[\w.-]+))?(?![\w-])/g;
+
 /** `code` with upstream's command, home folder and service unit replaced by those of `name`. */
 export function renameCommand(code: string, name: string): string {
   const command = name.replace(/[^A-Za-z0-9]+/g, "").toLowerCase();
-  return code.replace(UPSTREAM_COMMAND_PATTERN, command).replace(UPSTREAM_DATA_PATTERN, command);
+  // `sudo` searches its own PATH, which need not hold the folder an installed command is in.
+  return code
+    .replace(UPSTREAM_RUNNER_PATTERN, (_match, sudo) =>
+      sudo === undefined ? command : `sudo "$(command -v ${command})"`,
+    )
+    .replace(UPSTREAM_COMMAND_PATTERN, command)
+    .replace(UPSTREAM_DATA_PATTERN, command);
 }
 
 /** The product name this build shows: upstream's, or the fork build's own. */

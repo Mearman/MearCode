@@ -53,9 +53,17 @@ describe("a fork's command name", () => {
     expect(renameProduct("run \\`t3\\` now", "Example Fork")).toBe("run \\`examplefork\\` now");
   });
 
+  it("names the installed command where upstream runs its package", () => {
+    expect(renameProduct("npx t3 serve", "Example Fork")).toBe("examplefork serve");
+    expect(renameProduct("pnpm dlx t3@<version>", "Example Fork")).toBe("examplefork");
+    expect(renameProduct("npx t3@${version} pair", "Example Fork")).toBe("examplefork pair");
+    expect(renameProduct("sudo npx t3 browser setup", "Example Fork")).toBe(
+      'sudo "$(command -v examplefork)" browser setup',
+    );
+  });
+
   it("leaves the package, the service name and upstream's own unit alone", () => {
     for (const text of [
-      "npx t3 serve",
       'msg("t3 connect devices approve")',
       "add saved t3 connect",
       "com.t3tools.t3code.service",
