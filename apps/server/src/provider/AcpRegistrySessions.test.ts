@@ -8,6 +8,7 @@ import { fromRunner } from "@t3tools/provider-core/server/textGenerationOperatio
 import { assert, it } from "@effect/vitest";
 import {
   AcpRegistryOperationError,
+  IMPORTED_HOME_SESSIONS_MESSAGE,
   MessageId,
   ProjectId,
   ProviderDriverKind,
@@ -37,6 +38,7 @@ import {
   runEvent,
   threadCreatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
+import { markImportedHome } from "../homeImport/importedHome.ts";
 import * as AcpRegistrySessions from "./AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 
@@ -374,6 +376,26 @@ it.effect(
           { threadId: pending, workspaceRoot: "/workspace/acp" },
           { threadId: crossProject, workspaceRoot: "/workspace/acp" },
         ]);
+
+        // In a copied home any session may belong to the original, known at import time or not.
+        yield* markImportedHome();
+        const target = { instanceId: acpInstanceId, projectId: acpProjectId };
+        const refusals = [
+          yield* acpSessions.listSessions(target).pipe(Effect.flip),
+          yield* acpSessions
+            .importSession({ ...target, sessionId: "started-since" })
+            .pipe(Effect.flip),
+          yield* acpSessions.importSession({ ...target, sessionId: "pending" }).pipe(Effect.flip),
+          yield* acpSessions
+            .deleteSession({ ...target, sessionId: "started-since" })
+            .pipe(Effect.flip),
+        ];
+        assert.deepEqual(
+          refusals.map(({ message }) => message),
+          refusals.map(() => IMPORTED_HOME_SESSIONS_MESSAGE),
+        );
+        assert.deepEqual(deleted, ["new"]);
+        assert.strictEqual(repaired.length, 2);
       }).pipe(Effect.provide(testLayer));
     }).pipe(Effect.scoped),
 );

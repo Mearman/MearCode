@@ -678,14 +678,16 @@ describe("importHome", () => {
         expect(copy.providerThreads).toMatchObject([
           { status: "idle", nativeThreadRef: null, pendingBackgroundTasks: [], goal: null },
         ]);
-        // The original's sessions stay known, so importing transcripts cannot take them over.
+        // The copy is marked, so no agent session can be adopted or deleted from it.
         const database = new NodeSqlite.DatabaseSync(
           NodePath.join(destinationHome, "userdata", "statev2.sqlite"),
           { readOnly: true },
         );
-        const held = database.prepare("SELECT native_id FROM home_import_native_sessions").all();
+        const marker = database
+          .prepare("SELECT 1 FROM sqlite_master WHERE name = 'home_import_marker'")
+          .all();
         database.close();
-        expect(held.map((row) => row.native_id)).toContain("native-session");
+        expect(marker).toHaveLength(1);
         expect(copy.runtimeRequests).toMatchObject([
           { status: "cancelled", responseCapability: { type: "not_resumable" } },
         ]);

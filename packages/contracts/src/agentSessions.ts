@@ -72,6 +72,19 @@ export class AgentSessionImportProjectChangedError extends Schema.TaggedError<Ag
   }
 }
 
+/** What a home copied from another install says when asked to take over an agent's own session. */
+export const IMPORTED_HOME_SESSIONS_MESSAGE =
+  "This data folder is an imported copy, and the install it came from may still be using these agent sessions, so they cannot be listed, imported, or deleted here.";
+
+export class AgentSessionImportCopiedHomeError extends Schema.TaggedError<AgentSessionImportCopiedHomeError>()(
+  "AgentSessionImportCopiedHomeError",
+  { projectId: ProjectId },
+) {
+  override get message(): string {
+    return IMPORTED_HOME_SESSIONS_MESSAGE;
+  }
+}
+
 export const AgentSessionImportResult = Schema.Struct({
   importedCount: NonNegativeInt,
   skippedCount: NonNegativeInt,
