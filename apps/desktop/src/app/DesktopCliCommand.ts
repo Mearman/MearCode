@@ -29,6 +29,7 @@ import * as DesktopCliShim from "./DesktopCliShim.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
 import { PRODUCT_NAME } from "@t3tools/shared/productName";
+import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
 
 const { logInfo, logWarning } = makeComponentLogger("desktop-cli-command");
 
@@ -376,7 +377,7 @@ export const make = Effect.gen(function* () {
 
   const firstOnPath = Effect.gen(function* () {
     for (const directory of pathEntries(env.PATH, ":")) {
-      const candidate = path.join(directory, "t3");
+      const candidate = path.join(directory, PRODUCT_IDENTITY.command);
       if (yield* isExecutableFile(candidate)) return Option.some(candidate);
     }
     return Option.none<string>();
@@ -405,7 +406,7 @@ export const make = Effect.gen(function* () {
         : Option.none<string>();
     }
     for (const directory of knownLocations(environment.homeDirectory, environment.platform)) {
-      const link = path.join(directory, "t3");
+      const link = path.join(directory, PRODUCT_IDENTITY.command);
       if (yield* isOurLink(link)) return Option.some(link);
     }
     return Option.none<string>();
@@ -438,7 +439,7 @@ export const make = Effect.gen(function* () {
       pathEntries(env.PATH, ":").some((entry) => entry.replace(/\/+$/, "") === path.dirname(link)),
     );
 
-  // The same check the backend makes: in WSL-only mode `t3` must reach the server in the distro.
+  // The same check the backend makes: in WSL-only mode `${PRODUCT_IDENTITY.command}` must reach the server in the distro.
   const wslDistro = Effect.gen(function* () {
     if (!windows) return Option.none<string | null>();
     const current = yield* settings.get;
@@ -566,7 +567,8 @@ export const make = Effect.gen(function* () {
   );
 
   const install: DesktopCliCommand["Service"]["install"] = Effect.gen(function* () {
-    if (!environment.isPackaged) return yield* fail("The t3 command needs an installed app.");
+    if (!environment.isPackaged)
+      return yield* fail(`The ${PRODUCT_IDENTITY.command} command needs an installed app.`);
     const distro = yield* wslDistro;
     if (Option.isSome(distro)) return yield* runInWsl(distro.value, "install");
     yield* ensureLauncher;
@@ -584,7 +586,9 @@ export const make = Effect.gen(function* () {
           .writeFileString(pendingPathMarker, `${binDirectory}\n`)
           .pipe(
             Effect.mapError(() =>
-              fail("Could not record t3 on your PATH, so it was left unchanged."),
+              fail(
+                `Could not record ${PRODUCT_IDENTITY.command} on your PATH, so it was left unchanged.`,
+              ),
             ),
           );
         // PowerShell can fail after setting PATH (e.g. on the change notification), so the pending
@@ -607,7 +611,11 @@ export const make = Effect.gen(function* () {
       if (!present || (!(yield* exists(ownedPathMarker)) && (yield* exists(pendingPathMarker)))) {
         yield* fs
           .writeFileString(ownedPathMarker, `${binDirectory}\n`)
-          .pipe(Effect.mapError(() => fail("Added t3 to your PATH but could not record it.")));
+          .pipe(
+            Effect.mapError(() =>
+              fail(`Added ${PRODUCT_IDENTITY.command} to your PATH but could not record it.`),
+            ),
+          );
         yield* fs.remove(pendingPathMarker).pipe(Effect.ignore);
       }
       return yield* state;
@@ -622,7 +630,7 @@ export const make = Effect.gen(function* () {
     // Our own link into another T3 home runs first too; it is the one this install updates.
     if (Option.isSome(shadowedBy) && shadowedBy.value !== replaced) {
       return yield* fail(
-        `Another t3 at ${shadowedBy.value} runs first in a new terminal. Remove it, or run the launcher directly at ${launcher}.`,
+        `Another ${PRODUCT_IDENTITY.command} at ${shadowedBy.value} runs first in a new terminal. Remove it, or run the launcher directly at ${launcher}.`,
       );
     }
     // An old link of ours is updated where it is, so a t3 that works now keeps working. It is
@@ -633,7 +641,7 @@ export const make = Effect.gen(function* () {
       ...candidates.filter((candidate) => onPath.includes(candidate)),
       ...candidates.filter((candidate) => !onPath.includes(candidate)),
     ])) {
-      const link = path.join(directory, "t3");
+      const link = path.join(directory, PRODUCT_IDENTITY.command);
       const created = (yield* exists(directory))
         ? yield* writableDirectory(directory)
         : yield* fs.makeDirectory(directory, { recursive: true }).pipe(
@@ -666,7 +674,7 @@ export const make = Effect.gen(function* () {
       return yield* state;
     }
     return yield* fail(
-      `Another t3 command is already in ~/.local/bin and ~/bin, or neither is writable. Run the launcher directly at ${launcher}.`,
+      `Another ${PRODUCT_IDENTITY.command} command is already in ~/.local/bin and ~/bin, or neither is writable. Run the launcher directly at ${launcher}.`,
     );
   }).pipe(Effect.withSpan("desktop.cliCommand.install"));
 
@@ -686,7 +694,7 @@ export const make = Effect.gen(function* () {
       return yield* state;
     }
     for (const directory of knownLocations(environment.homeDirectory, environment.platform)) {
-      const link = path.join(directory, "t3");
+      const link = path.join(directory, PRODUCT_IDENTITY.command);
       if (yield* isOurLink(link)) {
         yield* fs.remove(link).pipe(Effect.mapError(() => fail(`Could not remove ${link}.`)));
       }
@@ -699,15 +707,17 @@ export const make = Effect.gen(function* () {
   const addToPath: DesktopCliCommand["Service"]["addToPath"] = Effect.gen(function* () {
     const installed = yield* installedAt;
     if (Option.isNone(installed) || !(yield* leadsHere(installed.value))) {
-      return yield* fail("Install the t3 command first.");
+      return yield* fail(`Install the ${PRODUCT_IDENTITY.command} command first.`);
     }
     const setup = startupLine(installed.value);
     if (setup === undefined)
-      return yield* fail(`${PRODUCT_NAME} cannot add t3 to this shell's PATH.`);
+      return yield* fail(
+        `${PRODUCT_NAME} cannot add ${PRODUCT_IDENTITY.command} to this shell's PATH.`,
+      );
     const shadowedBy = yield* foreignFirstOnPath;
     if (Option.isSome(shadowedBy)) {
       return yield* fail(
-        `Another t3 at ${shadowedBy.value} runs first; ${PRODUCT_NAME} leaves it in place.`,
+        `Another ${PRODUCT_IDENTITY.command} at ${shadowedBy.value} runs first; ${PRODUCT_NAME} leaves it in place.`,
       );
     }
     if (!(yield* folderOnPath(installed.value)) && !(yield* hasLine(setup))) {
@@ -717,7 +727,7 @@ export const make = Effect.gen(function* () {
             flag: "a",
           }),
         ),
-        Effect.mapError(() => fail(`Could not add t3 to ${setup.file}.`)),
+        Effect.mapError(() => fail(`Could not add ${PRODUCT_IDENTITY.command} to ${setup.file}.`)),
       );
     }
     return yield* state;
@@ -729,32 +739,42 @@ export const make = Effect.gen(function* () {
       // Mark first so a failed or removed install is never retried behind the user's back.
       yield* fs.writeFileString(firstLaunchMarker, "");
       if (!freshInstall) {
-        return yield* logInfo("left the t3 command to Settings on an existing install");
+        return yield* logInfo(
+          `left the ${PRODUCT_IDENTITY.command} command to Settings on an existing install`,
+        );
       }
       // Another T3 home's app owns the existing link; only Install in Settings may take it over.
       const existing = Option.getOrUndefined(yield* installedAt);
       if (existing !== undefined) {
         const target = yield* fs.readLink(existing).pipe(Effect.option);
         if (Option.getOrUndefined(target) !== launcher) {
-          return yield* logInfo("left another T3 Code app's t3 command in place", {
-            existing,
-          });
+          return yield* logInfo(
+            `left another T3 Code app's ${PRODUCT_IDENTITY.command} command in place`,
+            {
+              existing,
+            },
+          );
         }
       }
       // A t3 that is not ours in these folders, even off PATH, means the user has one already. On
       // Windows the app never writes there, so any t3 there is someone else's.
       for (const directory of userCandidates(environment.homeDirectory)) {
-        for (const name of windows ? ["t3.cmd", "t3.exe"] : ["t3"]) {
+        for (const name of windows
+          ? [`${PRODUCT_IDENTITY.command}.cmd`, `${PRODUCT_IDENTITY.command}.exe`]
+          : [PRODUCT_IDENTITY.command]) {
           const other = path.join(directory, name);
           const present =
             (yield* exists(other)) || Option.isSome(yield* fs.readLink(other).pipe(Effect.option));
           if (present && (windows || !(yield* isOurLink(other)))) {
-            return yield* logInfo("left the t3 command to Settings beside another t3", { other });
+            return yield* logInfo(
+              `left the ${PRODUCT_IDENTITY.command} command to Settings beside another t3`,
+              { other },
+            );
           }
         }
       }
       const installed = yield* install;
-      yield* logInfo("installed the t3 command on first launch", {
+      yield* logInfo(`installed the ${PRODUCT_IDENTITY.command} command on first launch`, {
         installedPath: installed.installedPath,
         onPath: installed.onPath,
       });
@@ -762,7 +782,7 @@ export const make = Effect.gen(function* () {
   ).pipe(
     // Our own messages are short and name only paths; anything else is logged as a category.
     Effect.catch((error) =>
-      logWarning("did not install the t3 command on first launch", {
+      logWarning(`did not install the ${PRODUCT_IDENTITY.command} command on first launch`, {
         reason: error._tag === "DesktopCliCommandError" ? error.message : "state-write-failed",
       }),
     ),

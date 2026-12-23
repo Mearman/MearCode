@@ -22,6 +22,7 @@ import { readPairingAppLink } from "@t3tools/shared/remote";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isExecutableFileWithNode } from "@t3tools/shared/shell";
 import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
+import { appLinkScheme } from "@t3tools/shared/productIdentity";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -311,13 +312,14 @@ export const make = Effect.gen(function* () {
       };
       const resumeProviderAuth = (value: string | undefined) => {
         const destination = providerAuthReturnUrl(value);
-        const expectedOrigin = `${ElectronProtocol.getDesktopScheme(environment.isDevelopment)}://app`;
-        if (!destination?.startsWith(`${expectedOrigin}/`)) return false;
+        const linkOrigin = `${appLinkScheme(environment.isDevelopment)}://app`;
+        if (!destination?.startsWith(`${linkOrigin}/`)) return false;
+        const windowUrl = `${ElectronProtocol.getDesktopOrigin(environment.isDevelopment)}${destination.slice(linkOrigin.length)}`;
         void runPromise(
           Effect.gen(function* () {
             const mainWindow = yield* electronWindow.currentMainOrFirst;
             if (Option.isNone(mainWindow)) return;
-            yield* Effect.promise(() => mainWindow.value.loadURL(destination));
+            yield* Effect.promise(() => mainWindow.value.loadURL(windowUrl));
             yield* electronWindow.reveal(mainWindow.value);
           }).pipe(
             Effect.catchCause((cause) =>
@@ -350,7 +352,7 @@ export const make = Effect.gen(function* () {
         void runPromise(webLinks.receive(NodeURL.pathToFileURL(file).href));
       };
       for (const file of pendingOpenFiles.splice(0)) handleOpenFile(file);
-      const appSchemePrefix = `${ElectronProtocol.getDesktopScheme(environment.isDevelopment)}://`;
+      const appSchemePrefix = `${appLinkScheme(environment.isDevelopment)}://`;
       let relaunchAfterQuit = false;
       handleSecondInstance = (argv, additionalData) => {
         // dev-electron.mjs tags its launches. One that lost the single-instance lock to a

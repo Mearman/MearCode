@@ -17,6 +17,7 @@ import {
   WindowsPathRegistry,
   WindowsShellEnvironment,
 } from "@t3tools/shared/shell";
+import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -346,7 +347,7 @@ export const expandHomePath = Effect.fn(function* (input: string) {
 export const resolveBaseDir = Effect.fn(function* (raw: string | undefined) {
   const { join, resolve } = yield* Path.Path;
   if (!raw || raw.trim().length === 0) {
-    return join(yield* HostProcess.HomeDirectory, ".t3");
+    return join(yield* HostProcess.HomeDirectory, PRODUCT_IDENTITY.homeDirName);
   }
   return resolve(yield* expandHomePath(raw.trim()));
 });

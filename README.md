@@ -25,7 +25,7 @@ It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, M
 
 ## Install
 
-Get the desktop installers and the standalone `t3` command from [GitHub Releases](https://github.com/Mearman/MearCode/releases), or use this repository as a [Homebrew tap and Scoop bucket](docs/user/install.md#command-line). To build from source, follow the [development runbook](docs/operations/00_development.md#first-checkout).
+Get the desktop installers and the standalone `mearcode` command from [GitHub Releases](https://github.com/Mearman/MearCode/releases), or use this repository as a [Homebrew tap and Scoop bucket](docs/user/install.md#command-line). To build from source, follow the [development runbook](docs/operations/00_development.md#first-checkout).
 
 MearCode needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`. [Provider setup](./docs/user/install.md#providers) has the steps for each agent.
 
@@ -155,6 +155,12 @@ Most code changes do not need an internal documentation change. Agents can read 
 1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
 2. **Writing to the live install.** `~/.t3/userdata` is the developer's real MearCode database, in use while you work. Reading or copying from it is fine. Never start a server against it, never open it read-write, never clean it up.
 3. **Baking in origins.** Never set `VITE_HTTP_URL` or `VITE_WS_URL` for dev. Dev is single-origin and Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known`. Setting them bakes localhost into the bundle and silently breaks every remote browser.
+
+## Running beside T3 Code
+
+MearCode claims none of the names T3 Code does: its data is in `~/.mearcode`, its command is `mearcode`, and its desktop profile, link scheme (`mearcode://`), background service and Linux package are its own, all derived in `packages/shared/src/productIdentity.ts`. The two connect to each other as any two environments do.
+
+Installs made while MearCode shared T3 Code's names kept their data in `~/.t3`. Nothing moves it; with T3 Code stopped, `T3CODE_HOME=~/.t3` still opens it. `T3CODE_HOME` overrides the data folder for both products, so unset it in a shell that T3 Code opened.
 
 ## MearCode and upstream
 

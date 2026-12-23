@@ -407,6 +407,8 @@ jobs:
           import sys
           source = open("scripts/install.sh").read()
           replacements = {
+              'command_name=t3\n': 'command_name=mearcode\n',
+              't3_home="${T3CODE_HOME:-$HOME/.t3}"\n': 't3_home="${T3CODE_HOME:-$HOME/.mearcode}"\n',
               'repo="${T3CODE_RELEASE_REPOSITORY:-pingdotgg/t3code}"\n':
                   'repo="${T3CODE_RELEASE_REPOSITORY:-' + sys.argv[1] + '}"\n',
               # T3's mark and name become MearCode's "E" and name.

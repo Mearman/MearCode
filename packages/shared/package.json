@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./productIdentity": {
+      "types": "./src/productIdentity.ts",
+      "import": "./src/productIdentity.ts"
+    },
     "./productName": {
       "types": "./src/productName.ts",
       "import": "./src/productName.ts"

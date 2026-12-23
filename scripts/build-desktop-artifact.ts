@@ -53,6 +53,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
 import { resolveEntryType } from "@t3tools/shared/directoryEntries";
+import { productIdentity } from "@t3tools/shared/productIdentity";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -3029,7 +3030,15 @@ export function resolveDesktopListing(input: {
 }
 
 export function renderLinuxMetainfo(template: string, listing: DesktopListing): string {
+  const identity = productIdentity(listing.appName);
   return template
+    .replace("<id>com.t3tools.t3code</id>", `<id>${listing.developerId}.${identity.slug}</id>`)
+    .replace(
+      '<launchable type="desktop-id">t3code.desktop',
+      `<launchable type="desktop-id">${identity.slug}.desktop`,
+    )
+    .replace('<icon type="stock">t3code</icon>', `<icon type="stock">${identity.slug}</icon>`)
+    .replace("<binary>t3code</binary>", `<binary>${identity.slug}</binary>`)
     .replace("<name>T3 Code</name>", `<name>${listing.appName}</name>`)
     .replace(
       /<developer id="com\.t3tools">\s*<name>T3 Tools Inc\.<\/name>\s*<\/developer>/,
@@ -3133,6 +3142,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     resolveDesktopProductName(version),
   );
   // Asset names drop the product name's spaces; upstream's stay "T3-Code" on every channel.
+  const names = productIdentity(productName);
   const artifactPrefix = Option.match(identity.productName, {
     onNone: () => "T3-Code",
     onSome: (name) => name.replaceAll(" ", "-"),
@@ -3234,7 +3244,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       protocols: [
         {
           name: listing.appName,
-          schemes: ["t3code", "t3code-dev"],
+          schemes: [names.linkScheme, `${names.linkScheme}-dev`],
         },
         {
           name: "Web site URL",
@@ -3277,7 +3287,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.afterPack = path.join(repoRoot, "scripts/linux-after-pack.ts");
     buildConfig.linux = {
       target: target === "AppImage" ? [target, "deb"] : [target],
-      executableName: "t3code",
+      executableName: names.slug,
       icon: "icons",
       category: "Development",
       synopsis: "Desktop GUI for coding agents",
@@ -3285,13 +3295,13 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       protocols: [
         {
           name: listing.appName,
-          schemes: ["t3code", "t3code-dev"],
+          schemes: [names.linkScheme, `${names.linkScheme}-dev`],
         },
       ],
       desktop: {
         entry: {
           // Match Electron's WM_CLASS from setDesktopName so docks use this launcher.
-          StartupWMClass: "com.t3tools.T3Code",
+          StartupWMClass: names.linuxDesktopEntry,
           // Electron's About panel shows no credits on Linux, so the launcher states it.
           ...(listing.unofficialStatement === undefined
             ? {}
@@ -3324,10 +3334,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       );
     }
     buildConfig.deb = {
+      // The package name would otherwise replace an installed upstream package.
+      packageName: names.slug,
       // FPM runs outside the staged app directory, so source paths must be absolute.
       fpm: [
-        `${metainfoPath}=/usr/share/metainfo/com.t3tools.t3code.metainfo.xml`,
-        `${path.join(repoRoot, "LICENSE")}=/usr/share/doc/t3code/copyright`,
+        `${metainfoPath}=/usr/share/metainfo/${names.linuxDesktopEntry}.metainfo.xml`,
+        `${path.join(repoRoot, "LICENSE")}=/usr/share/doc/${names.slug}/copyright`,
       ],
       // Debian 13 and Ubuntu 24.04 use 64-bit-time names; retain old-name fallbacks.
       depends: [
