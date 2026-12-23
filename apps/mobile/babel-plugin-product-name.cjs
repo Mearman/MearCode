@@ -4,10 +4,19 @@
 
 // The pattern of UPSTREAM_PRODUCT_PATTERN (packages/shared/src/productName.ts).
 const UPSTREAM_PRODUCT_PATTERN = /T3[ -]Code(?! for GitHub)/g; // product-name: keep
+// The patterns of the command and data names, from the same module.
+const UPSTREAM_COMMAND_PATTERN =
+  /(?<![\w./@-]|npx |bunx |dlx |watch |mailbox |saved )(?!t3 connect devices)t3(?= (?:app|auth|browser|connect|doctor|environment|feedback|help|install|mcp|pair|policy|project|serve|service|start|status|theme|thread|trace|triage|uninstall|up|update|usage|workflow|--help|--version)\b|(?<=`t3)(?:\\?`| [[./<]| command))/g;
+const UPSTREAM_DATA_PATTERN = /(?<=~\/\.)t3(?![\w-])|(?<![\w.])t3code(?=\.service\b)/g;
 const KEEP_UPSTREAM_NAME_MARKER = "product-name: keep";
 
 module.exports = function productName(_babel, { name }) {
-  const rename = (text) => text.replace(UPSTREAM_PRODUCT_PATTERN, () => name);
+  const command = name.replace(/[^A-Za-z0-9]+/g, "").toLowerCase();
+  const rename = (text) =>
+    text
+      .replace(UPSTREAM_PRODUCT_PATTERN, () => name)
+      .replace(UPSTREAM_COMMAND_PATTERN, command)
+      .replace(UPSTREAM_DATA_PATTERN, command);
   return {
     name: "t3code:product-name",
     visitor: {

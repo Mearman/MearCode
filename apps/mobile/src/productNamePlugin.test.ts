@@ -2,7 +2,7 @@ import * as NodeModule from "node:module";
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { UPSTREAM_PRODUCT_PATTERN } from "@t3tools/shared/productName";
+import { renameProduct, UPSTREAM_PRODUCT_PATTERN } from "@t3tools/shared/productName";
 
 const require = NodeModule.createRequire(import.meta.url);
 // Babel ships no types to this package; the plugin is CommonJS.
@@ -31,5 +31,20 @@ describe("the fork's bundle plugin", () => {
 
   it("leaves a line marked to keep upstream's name", () => {
     expect(brand(`const a = "${upstream}"; // product-name: keep`)).toContain(upstream);
+  });
+
+  it("renames commands and data names as the shared rename does", () => {
+    for (const text of [
+      "t3 pair",
+      "Run `t3` first",
+      "~/.t3/userdata",
+      "systemctl status t3code.service",
+      "npx t3 serve",
+      "com.t3tools.t3code.service",
+    ]) {
+      expect(brand(`const a = ${JSON.stringify(text)};`)).toContain(
+        JSON.stringify(renameProduct(text, "MearCode")),
+      );
+    }
   });
 });
