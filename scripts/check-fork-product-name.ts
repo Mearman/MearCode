@@ -27,6 +27,8 @@ const SHARED_ADDRESSES: ReadonlySet<string> = new Set([
   "noreply@t3.codes",
   // The collector is a quoted literal in every bundle, though only upstream's builds default to it.
   "https://ingest.t3.codes",
+  // T3 Connect's relay: a fork build uses the hosted service (mearcode-release.yml).
+  "https://relay.t3.codes",
 ]);
 // T3's hosted web app is a connection surface any server can use, so its hostnames stay.
 const HOSTED_APP = /(?<![\w.-])(?:https?:\/\/)?(?:[\w-]+\.)*app\.t3\.codes/g;

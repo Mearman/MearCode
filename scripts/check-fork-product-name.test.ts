@@ -68,6 +68,7 @@ it("finds upstream's repository and site outside the allowed quoted addresses", 
       "ok-download.js": "const s=`https://t3.codes/download`;",
       "ok-nightly.js": 'const s="https://t3.codes/download?channel=nightly";',
       "ok-hosted.js": 'const s="Remote: https://nightly.app.t3.codes/thread";',
+      "ok-relay.js": "const s=`https://relay.t3.codes`;",
     }),
   ).toEqual(["stray-api.js", "stray-link.js", "stray-path.js", "stray-prompt.js", "stray-site.js"]);
 });
