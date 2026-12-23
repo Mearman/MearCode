@@ -35,6 +35,35 @@ const isProcessAlive = (pid: number): boolean => {
 // Changing a mode that is already on needs a write, which the read-only source refuses.
 const snapshotWorkerSource = rawAsset("persistence/snapshot.raw.cjs");
 
+export class DatabaseSnapshotError extends Schema.TaggedError<DatabaseSnapshotError>()(
+  "DatabaseSnapshotError",
+  { sourcePath: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `Could not copy the database at '${this.sourcePath}'.`;
+  }
+}
+
+/**
+ * Writes a consistent, compacted copy of the database at `sourcePath`, committed WAL pages included,
+ * to `snapshotPath`, which must not exist. The source is only read; `sourcePath` may be a `file:` URI.
+ */
+export const snapshotDatabase = (workerData: {
+  readonly sourcePath: string;
+  readonly snapshotPath: string;
+}) =>
+  Effect.callback<void, DatabaseSnapshotError>((resume) => {
+    const fail = (cause: unknown) =>
+      resume(Effect.fail(new DatabaseSnapshotError({ sourcePath: workerData.sourcePath, cause })));
+    const worker = new NodeWorkerThreads.Worker(snapshotWorkerSource, { eval: true, workerData });
+    worker.once("error", fail);
+    worker.once("exit", (code) =>
+      code === 0 ? resume(Effect.void) : fail(new Error(`Snapshot worker exited with ${code}`)),
+    );
+    // Interruption waits for the worker to exit before the scope removes its directory.
+    return Effect.promise(() => worker.terminate());
+  });
+
 // Legacy names have no PID; newer copies stay while their process is alive.
 const removeAbandonedCopies = Effect.fn("removeAbandonedCopies")(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -71,20 +100,11 @@ export const initializeV2Database = Effect.fn("initializeV2Database")(function* 
       prefix: `.v2-import-${process.pid}-`,
     });
     const snapshotPath = path.join(temporaryDirectory, "snapshot.sqlite");
-    yield* Effect.callback<void, V2DatabaseImportError>((resume) => {
-      const fail = (cause: unknown) =>
-        resume(Effect.fail(new V2DatabaseImportError({ sourcePath, destinationPath, cause })));
-      const worker = new NodeWorkerThreads.Worker(snapshotWorkerSource, {
-        eval: true,
-        workerData: { sourcePath, snapshotPath },
-      });
-      worker.once("error", fail);
-      worker.once("exit", (code) =>
-        code === 0 ? resume(Effect.void) : fail(new Error(`Snapshot worker exited with ${code}`)),
-      );
-      // Interruption waits for the worker to exit before the scope removes its directory.
-      return Effect.promise(() => worker.terminate());
-    });
+    yield* snapshotDatabase({ sourcePath, snapshotPath }).pipe(
+      Effect.mapError(
+        ({ cause }) => new V2DatabaseImportError({ sourcePath, destinationPath, cause }),
+      ),
+    );
     // Check the exact snapshot before it can become the permanent V2 database.
     yield* checkDatabaseFile(snapshotPath);
     yield* fs.link(snapshotPath, destinationPath).pipe(
