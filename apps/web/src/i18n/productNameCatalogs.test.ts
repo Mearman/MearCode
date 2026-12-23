@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { UPSTREAM_PRODUCT_PATTERN } from "@t3tools/shared/productName";
+import { renameProduct } from "@t3tools/shared/productName";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { loadGtHashSource } from "../../../../scripts/lib/gt-hash.ts";
@@ -27,8 +27,12 @@ beforeAll(async () => {
   hashSource = await loadGtHashSource(import.meta.url);
 });
 
-const namesUpstream = (value: unknown) =>
-  JSON.stringify(value).replace(UPSTREAM_PRODUCT_PATTERN, "") !== JSON.stringify(value);
+// Every string in an entry, renamed as the build renames it: product name, command and data names.
+const renamedEntry = (value: unknown): string =>
+  JSON.stringify(value, (_key, part: unknown) =>
+    typeof part === "string" ? renameProduct(part, "MearCode") : part,
+  );
+const namesUpstream = (value: unknown) => renamedEntry(value) !== JSON.stringify(value);
 
 describe("renaming the product in the locale catalogues, with GT's own hash", () => {
   it("reproduces the committed key of every English entry that names the product", () => {
@@ -51,9 +55,7 @@ describe("renaming the product in the locale catalogues, with GT's own hash", ()
       expect(Object.keys(renamed)).toHaveLength(Object.keys(translated).length);
       for (const [key, source] of Object.entries(english)) {
         if (!namesUpstream(source) || translated[key] === undefined) continue;
-        const renamedSource = JSON.parse(
-          JSON.stringify(source).replace(UPSTREAM_PRODUCT_PATTERN, "MearCode"),
-        ) as string | ReadonlyArray<unknown>;
+        const renamedSource = JSON.parse(renamedEntry(source)) as string | ReadonlyArray<unknown>;
         const dataFormat = CATALOG_DATA_FORMATS.find(
           (format) => hashSource({ source, dataFormat: format }) === key,
         )!;
