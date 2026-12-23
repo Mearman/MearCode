@@ -22,6 +22,7 @@ it("renames the name and repository except on marked lines and in T3's GitHub Ap
     'const c = "Install T3 Code for GitHub";',
     "const d = `T3-Code's logs at https://github.com/pingdotgg/t3code/issues`;",
     'const e = "See https://t3.codes for more, or https://t3.codes/install.sh";',
+    "const f = <code>t3 pair</code>;",
   ].join("\n");
   expect(renameProductInSource(source, identity)).toBe(
     [
@@ -30,6 +31,7 @@ it("renames the name and repository except on marked lines and in T3's GitHub Ap
       'const c = "Install T3 Code for GitHub";',
       "const d = `MearCode's logs at https://github.com/owner/fork/issues`;",
       'const e = "See https://github.com/owner/fork for more, or https://t3.codes/install.sh";',
+      "const f = <code>mearcode pair</code>;",
     ].join("\n"),
   );
 });
@@ -55,7 +57,7 @@ it("re-keys an entry in the format it was keyed with, plain text or structured",
     [
       hashSource({ source: "Welcome to MearCode", dataFormat: "JSX" }),
       hashSource({
-        source: ["Get MearCode", { t: "code", i: 1, c: "t3 pair" }],
+        source: ["Get MearCode", { t: "code", i: 1, c: "mearcode pair" }],
         dataFormat: "JSX",
       }),
       hashSource({ source: "Close", dataFormat: "MESSAGE_TREE" }),
