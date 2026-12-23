@@ -30,6 +30,7 @@ import { vi } from "vite-plus/test";
 import {
   type ApplicationStoredEvent,
   CheckpointId,
+  CheckpointScopeId,
   CheckpointRef,
   CommandId,
   ComposerContextId,
@@ -95,6 +96,10 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as EventStore from "./EventStore.ts";
+import {
+  makeProviderThread,
+  providerThreadUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
@@ -926,6 +931,150 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           assert.isFalse(yield* fileSystem.exists(filePath(shared)));
         }
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "files an imported thread, refuses to continue or rewind it, and lets a fork go on",
+    () =>
+      Effect.gen(function* () {
+        const projects = yield* ProjectService.ProjectService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projectId = ProjectId.make("imported-project");
+        const threadId = ThreadId.make("imported-thread");
+        const forkId = ThreadId.make("imported-fork");
+        const runId = RunId.make("imported-run");
+        const messageId = MessageId.make("imported-message");
+        const providerThreadId = ProviderThreadId.make("imported-provider-thread");
+        const now = yield* DateTime.now;
+        yield* projects.create({
+          commandId: CommandId.make("imported-project-create"),
+          projectId,
+          title: "Imported",
+          workspaceRoot: "/work/imported",
+        });
+        const original = ThreadId.make("imported-original");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("imported-original-create"),
+          createdBy: "user",
+          creationSource: "web",
+          threadId: original,
+          projectId,
+          title: "Imported",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const { thread } = yield* orchestrator.getThreadProjection(original);
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("imported-thread-event"),
+              type: "thread.created",
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...thread,
+                id: threadId,
+                lineage: { ...thread.lineage, rootThreadId: threadId },
+                importedCopy: true,
+              },
+            },
+            {
+              id: EventId.make("imported-run-event"),
+              type: "run.created",
+              threadId,
+              runId,
+              occurredAt: now,
+              payload: {
+                id: runId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                providerThreadId,
+                userMessageId: messageId,
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+            // As the import leaves it: the agent session it ran in is the original's.
+            providerThreadUpdatedEvent(
+              "imported-provider-thread-event",
+              makeProviderThread(threadId, providerThreadId, now),
+            ),
+          ],
+        });
+        const send = (target: ThreadId) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`imported-send:${target}`),
+            createdBy: "user",
+            creationSource: "web",
+            threadId: target,
+            messageId: MessageId.make(`imported-send:${target}`),
+            text: "Carry on",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
+
+        for (const refused of [
+          send(threadId),
+          orchestrator.dispatch({
+            type: "checkpoint.rollback",
+            commandId: CommandId.make("imported-rollback"),
+            threadId,
+            scopeId: CheckpointScopeId.make("imported-scope"),
+            checkpointId: CheckpointId.make("imported-checkpoint"),
+          }),
+          orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make("imported-worktree"),
+            threadId,
+            worktreePath: "/original/worktrees/feature",
+          }),
+        ]) {
+          const error = yield* Effect.flip(refused);
+          assert.equal(error._tag, "OrchestratorImportedThreadReadOnlyError");
+        }
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("imported-rename"),
+          threadId,
+          title: "Renamed",
+        });
+        // The mark has to outlive every rewrite of the thread, or the refusals above end.
+        assert.isTrue((yield* orchestrator.getThreadProjection(threadId)).thread.importedCopy);
+
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make("imported-fork"),
+          sourceThreadId: threadId,
+          targetThreadId: forkId,
+          sourcePoint: { type: "run", runId },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* send(forkId);
+        const forked = yield* orchestrator.getThreadProjection(forkId);
+        assert.isUndefined(forked.thread.importedCopy);
+        assert.lengthOf(forked.runs, 1);
+        assert.deepEqual(
+          forked.contextTransfers.map(({ resolution }) => resolution?.strategy),
+          ["portable_context"],
+        );
+      }),
   );
 
   it.effect("waits for an in-flight thread update before planning deletion", () =>

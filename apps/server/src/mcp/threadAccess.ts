@@ -165,6 +165,7 @@ export const dispatchFailure = (
     ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
     : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
         error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
+        error._tag === "OrchestratorImportedThreadReadOnlyError" ||
         error._tag === "OrchestratorThreadMovedError"
       ? new OrchestratorMcpFailure({ code: "thread_not_sendable", message: error.message })
       : (error._tag === "OrchestratorDispatchError" ||

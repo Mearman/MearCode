@@ -628,6 +628,12 @@ export const OrchestrationV2AppThread = Schema.Struct({
   issues: Schema.optional(Schema.Array(ThreadIssueLink)),
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
+  /**
+   * Copied from another product's home, which still owns the original: both have this ID and name
+   * the same checkpoint refs. The copy is for reading, so it takes no turns and never deletes those
+   * refs. A fork of it is an ordinary thread.
+   */
+  importedCopy: Schema.optional(Schema.Literal(true)),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   /** The thread whose agent launched this one as a thread of its own. Not on shells. */
