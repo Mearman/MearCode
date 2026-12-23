@@ -560,7 +560,10 @@ export const make = Effect.gen(function* () {
     Effect.provideService(FileSystem.FileSystem, fs),
     Effect.flatMap(
       Option.match({
-        onNone: () => Effect.fail(fail(`Could not set up the t3 launcher at ${launcher}.`)),
+        onNone: () =>
+          Effect.fail(
+            fail(`Could not set up the ${PRODUCT_IDENTITY.command} launcher at ${launcher}.`),
+          ),
         onSome: () => Effect.void,
       }),
     ),

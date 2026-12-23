@@ -1422,9 +1422,9 @@ it.effect(
     ),
 );
 
-it("gives a fork's Windows installer its own folder name, and changes no other build", () => {
+it("gives a fork's package its own name, and changes no other build", () => {
   assert.strictEqual(resolveStagePackageName("win", "Example Fork"), "example-fork");
   assert.strictEqual(resolveStagePackageName("win", undefined), "t3code");
-  assert.strictEqual(resolveStagePackageName("linux", "Example Fork"), "t3code");
-  assert.strictEqual(resolveStagePackageName("mac", "Example Fork"), "t3code");
+  assert.strictEqual(resolveStagePackageName("linux", "Example Fork"), "example-fork");
+  assert.strictEqual(resolveStagePackageName("mac", "Example Fork"), "example-fork");
 });

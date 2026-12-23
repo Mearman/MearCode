@@ -2966,14 +2966,14 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
 const UPSTREAM_PRODUCT_NAME = "T3 Code";
 
 /**
- * The staged package's name. The Windows installer names its install and updater cache folders
- * after it, so a fork takes its own there and never shares upstream's.
+ * The staged package's name. Install and updater cache folders are named after it, so a fork takes
+ * its own and never shares upstream's.
  */
 export function resolveStagePackageName(
   platform: typeof BuildPlatform.Type,
   forkProductName: string | undefined,
 ): string {
-  return platform === "win" && forkProductName !== undefined
+  return forkProductName !== undefined
     ? forkProductName.toLowerCase().replaceAll(" ", "-")
     : "t3code";
 }
@@ -3338,7 +3338,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       packageName: names.slug,
       // FPM runs outside the staged app directory, so source paths must be absolute.
       fpm: [
-        `${metainfoPath}=/usr/share/metainfo/${names.linuxDesktopEntry}.metainfo.xml`,
+        `${metainfoPath}=/usr/share/metainfo/${Option.isSome(identity.productName) ? `${listing.developerId}.${names.slug}` : "com.t3tools.t3code"}.metainfo.xml`,
         `${path.join(repoRoot, "LICENSE")}=/usr/share/doc/${names.slug}/copyright`,
       ],
       // Debian 13 and Ubuntu 24.04 use 64-bit-time names; retain old-name fallbacks.
