@@ -3,6 +3,7 @@ import {
   relayClerkTokenOptions,
 } from "@t3tools/shared/relayAuth";
 import type { TelemetryTier } from "@t3tools/contracts";
+import { IS_FORK_PRODUCT } from "@t3tools/shared/productName";
 import { makeConsent } from "@t3tools/shared/relayTracing";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import * as Schema from "effect/Schema";
@@ -45,6 +46,12 @@ function normalizeSecureUrl(value: string): string | null {
 }
 
 function resolveConnectConfig() {
+  // Upstream's Clerk instance refuses a browser on any origin but its own, so a fork's web client
+  // can sign in only inside the desktop app.
+  if (IS_FORK_PRODUCT && typeof window !== "undefined" && !window.desktopBridge) {
+    return { clerkPublishableKey: null, clerkJwtTemplate: null, relayUrl: null };
+  }
+
   const clerkPublishableKey = trimNonEmpty(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY);
   const clerkJwtTemplate = trimNonEmpty(import.meta.env.VITE_CLERK_JWT_TEMPLATE);
   const relayUrl = trimNonEmpty(import.meta.env.VITE_T3CODE_RELAY_URL);

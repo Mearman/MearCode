@@ -45,11 +45,16 @@ jobs:
       publish: ${{ steps.version.outputs.publish }}
       ref: ${{ steps.version.outputs.ref }}
       version: ${{ steps.version.outputs.version }}
+      clerk_publishable_key: ${{ steps.connect.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ steps.connect.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ steps.connect.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ steps.connect.outputs.relay_url }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: main
+          # A dry run builds the dispatched branch; only main can publish.
+          ref: ${{ inputs.dry_run && github.ref || 'main' }}
           fetch-depth: 0
           sparse-checkout: |
             /*
@@ -107,9 +112,22 @@ jobs:
             echo "build=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # T3 Connect's public identifiers: the ones .env.example publishes for source builds.
+      - id: connect
+        name: Resolve T3 Connect public config
+        run: |
+          set -euo pipefail
+          for name in CLERK_PUBLISHABLE_KEY CLERK_JWT_TEMPLATE CLERK_CLI_OAUTH_CLIENT_ID RELAY_URL; do
+            value="$(sed -n "s|^T3CODE_$name=||p" .env.example)"
+            if [[ -z "$value" ]]; then
+              echo "::error::.env.example has no T3CODE_$name."
+              exit 1
+            fi
+            echo "${name,,}=$value" >> "$GITHUB_OUTPUT"
+          done
+
   # The platform-independent JS, built once for every package job: release.yml's build_bundle
-  # without the relay tracing config or npm launcher. Empty relay and Clerk values turn off
-  # T3 Connect.
+  # without the relay tracing config or npm launcher.
   build_bundle:
     name: Build JS bundle
     needs: [preflight]
@@ -148,6 +166,10 @@ jobs:
           T3CODE_DESKTOP_AD_HOC_SIGNED: "1"
           # The repository has Issues on, so the boot error may offer its report link.
           T3CODE_ISSUES_ENABLED: "1"
+          T3CODE_CLERK_PUBLISHABLE_KEY: ${{ needs.preflight.outputs.clerk_publishable_key }}
+          T3CODE_CLERK_JWT_TEMPLATE: ${{ needs.preflight.outputs.clerk_jwt_template }}
+          T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
+          T3CODE_RELAY_URL: ${{ needs.preflight.outputs.relay_url }}
         run: vp run build:desktop:bundle
 
       # The bundles must update from this repository (scripts/lib/release-repository.ts).
@@ -158,6 +180,12 @@ jobs:
         env:
           T3CODE_DESKTOP_PRODUCT_NAME: MearCode
         run: bash scripts/check-fork-bundle-product-name.sh
+
+      - name: Check the bundles' T3 Connect config
+        env:
+          T3CODE_CLERK_PUBLISHABLE_KEY: ${{ needs.preflight.outputs.clerk_publishable_key }}
+          T3CODE_RELAY_URL: ${{ needs.preflight.outputs.relay_url }}
+        run: bash scripts/check-fork-bundle-connect-config.sh
 
       - name: Stage web asset manifest
         run: |
@@ -188,10 +216,10 @@ jobs:
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: stable
       relay_client_tracing: false
-      clerk_publishable_key: ""
-      clerk_jwt_template: ""
-      clerk_cli_oauth_client_id: ""
-      relay_url: ""
+      clerk_publishable_key: ${{ needs.preflight.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.preflight.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.preflight.outputs.relay_url }}
       product_name: MearCode
       label: macOS arm64
       app_id: uk.mearman.mearcode
@@ -218,10 +246,10 @@ jobs:
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: stable
       relay_client_tracing: false
-      clerk_publishable_key: ""
-      clerk_jwt_template: ""
-      clerk_cli_oauth_client_id: ""
-      relay_url: ""
+      clerk_publishable_key: ${{ needs.preflight.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.preflight.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.preflight.outputs.relay_url }}
       product_name: MearCode
       label: macOS x64
       app_id: uk.mearman.mearcode
@@ -246,10 +274,10 @@ jobs:
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: stable
       relay_client_tracing: false
-      clerk_publishable_key: ""
-      clerk_jwt_template: ""
-      clerk_cli_oauth_client_id: ""
-      relay_url: ""
+      clerk_publishable_key: ${{ needs.preflight.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.preflight.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.preflight.outputs.relay_url }}
       product_name: MearCode
       label: Linux x64
       maintainer: Joseph Mearman <joseph@mearman.co.uk>
@@ -275,10 +303,10 @@ jobs:
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: stable
       relay_client_tracing: false
-      clerk_publishable_key: ""
-      clerk_jwt_template: ""
-      clerk_cli_oauth_client_id: ""
-      relay_url: ""
+      clerk_publishable_key: ${{ needs.preflight.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.preflight.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.preflight.outputs.relay_url }}
       product_name: MearCode
       label: Linux arm64
       maintainer: Joseph Mearman <joseph@mearman.co.uk>
@@ -304,10 +332,10 @@ jobs:
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: stable
       relay_client_tracing: false
-      clerk_publishable_key: ""
-      clerk_jwt_template: ""
-      clerk_cli_oauth_client_id: ""
-      relay_url: ""
+      clerk_publishable_key: ${{ needs.preflight.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.preflight.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.preflight.outputs.relay_url }}
       product_name: MearCode
       label: Windows x64
       app_id: uk.mearman.mearcode
@@ -332,10 +360,10 @@ jobs:
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: stable
       relay_client_tracing: false
-      clerk_publishable_key: ""
-      clerk_jwt_template: ""
-      clerk_cli_oauth_client_id: ""
-      relay_url: ""
+      clerk_publishable_key: ${{ needs.preflight.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.preflight.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.preflight.outputs.relay_url }}
       product_name: MearCode
       label: Windows arm64
       app_id: uk.mearman.mearcode
