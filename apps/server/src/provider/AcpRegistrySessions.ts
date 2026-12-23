@@ -1,6 +1,7 @@
 import {
   AcpRegistryOperationError,
   CommandId,
+  IMPORTED_HOME_SESSIONS_MESSAGE,
   ThreadId,
   type AcpRegistryDeleteSessionInput,
   type AcpRegistryDeleteSessionResult,
