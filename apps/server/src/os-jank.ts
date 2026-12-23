@@ -18,6 +18,7 @@ import {
   WindowsShellEnvironment,
 } from "@t3tools/shared/shell";
 import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
+import { assertOwnHome } from "@t3tools/shared/upstreamHome";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -346,8 +347,11 @@ export const expandHomePath = Effect.fn(function* (input: string) {
 
 export const resolveBaseDir = Effect.fn(function* (raw: string | undefined) {
   const { join, resolve } = yield* Path.Path;
-  if (!raw || raw.trim().length === 0) {
-    return join(yield* HostProcess.HomeDirectory, PRODUCT_IDENTITY.homeDirName);
-  }
-  return resolve(yield* expandHomePath(raw.trim()));
+  const home = yield* HostProcess.HomeDirectory;
+  const baseDir =
+    !raw || raw.trim().length === 0
+      ? join(home, PRODUCT_IDENTITY.homeDirName)
+      : resolve(yield* expandHomePath(raw.trim()));
+  yield* Effect.sync(() => assertOwnHome(baseDir, home));
+  return baseDir;
 });

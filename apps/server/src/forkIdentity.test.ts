@@ -28,4 +28,10 @@ describe("a fork beside upstream", () => {
     const { compileCacheDirectory } = await import("../../../scripts/lib/compile-cache.ts");
     expect(compileCacheDirectory("/cache")).toContain("examplefork");
   });
+
+  it("refuses upstream's data folder and takes its own", async () => {
+    const { assertOwnHome } = await import("@t3tools/shared/upstreamHome");
+    expect(() => assertOwnHome("/home/me/.t3", "/home/me")).toThrow("T3 Code");
+    expect(() => assertOwnHome("/home/me/.examplefork", "/home/me")).not.toThrow();
+  });
 });

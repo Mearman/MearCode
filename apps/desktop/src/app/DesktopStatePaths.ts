@@ -1,5 +1,6 @@
 import * as Option from "effect/Option";
 import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
+import { assertOwnHome } from "@t3tools/shared/upstreamHome";
 
 export type JoinPath = (first: string, ...segments: string[]) => string;
 
@@ -16,9 +17,12 @@ export function resolveDesktopBaseDir(input: {
   readonly joinPath: JoinPath;
   readonly t3Home: Option.Option<string>;
 }): string {
-  return Option.getOrElse(normalizeConfiguredBaseDir(input.t3Home), () =>
+  const baseDir = Option.getOrElse(normalizeConfiguredBaseDir(input.t3Home), () =>
     input.joinPath(input.homeDirectory, PRODUCT_IDENTITY.homeDirName),
   );
+  // The app writes settings and logs here before its server starts.
+  assertOwnHome(baseDir, input.homeDirectory);
+  return baseDir;
 }
 
 export function resolveDesktopStateDir(input: {
