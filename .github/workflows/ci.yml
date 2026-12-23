@@ -313,6 +313,14 @@ jobs:
           done
           exit "$failed"
 
+      # After the checks above, which build the CLI this runs.
+      - name: Check the fork runs beside T3 Code
+        if: ${{ !cancelled() && steps.verify_build.outcome == 'success' && github.repository != 'pingdotgg/t3code' }}
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check-fork-coexistence.sh
+
       # The launch check writes this directory only when it fails.
       - name: Upload desktop launch check
         if: ${{ failure() && steps.verify_build.outcome == 'failure' }}
