@@ -10,7 +10,6 @@ import {
   type CliReleaseChannel,
 } from "@t3tools/shared/cliRelease";
 import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
-import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
