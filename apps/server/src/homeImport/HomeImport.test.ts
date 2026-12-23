@@ -1,4 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- hashes whole files to prove they did not change.
+import * as NodeSqlite from "node:sqlite";
+import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 
 import * as EffectCrypto from "@effect/platform-node/NodeCrypto";
@@ -676,6 +678,14 @@ describe("importHome", () => {
         expect(copy.providerThreads).toMatchObject([
           { status: "idle", nativeThreadRef: null, pendingBackgroundTasks: [], goal: null },
         ]);
+        // The original's sessions stay known, so importing transcripts cannot take them over.
+        const database = new NodeSqlite.DatabaseSync(
+          NodePath.join(destinationHome, "userdata", "statev2.sqlite"),
+          { readOnly: true },
+        );
+        const held = database.prepare("SELECT native_id FROM home_import_native_sessions").all();
+        database.close();
+        expect(held.map((row) => row.native_id)).toContain("native-session");
         expect(copy.runtimeRequests).toMatchObject([
           { status: "cancelled", responseCapability: { type: "not_resumable" } },
         ]);

@@ -41,10 +41,16 @@ export function makeSourcePaths(input: {
     /^~(?=[\\/]|$)/.test(value) ? path.join(input.homeDirectory, value.slice(1)) : value;
   const within = (value: string, parent: string) => {
     const target = absolute(value);
-    return path.isAbsolute(target) ? pathWithin(target, parent) : undefined;
+    if (!path.isAbsolute(target)) return undefined;
+    // As written too: a symlinked folder inside the home is still reached through it.
+    const written = path.relative(parent, target);
+    return written.split(path.sep)[0] !== ".." && !path.isAbsolute(written)
+      ? written
+      : pathWithin(target, parent);
   };
-  const home = input.sourceHomes[0]!;
-  const insideHome = (value: string) => within(value, home) !== undefined;
+  const withinHome = (value: string) =>
+    input.sourceHomes.map((home) => within(value, home)).find((relative) => relative !== undefined);
+  const insideHome = (value: string) => withinHome(value) !== undefined;
   return {
     insideHome,
     inside: (value) =>
@@ -52,7 +58,7 @@ export function makeSourcePaths(input: {
       input.worktreeDirectories.some((directory) => within(value, directory) !== undefined),
     mentionsHome: (text) => mention.test(text) || insideHome(text),
     detach: (value) => {
-      const relative = within(value, home);
+      const relative = withinHome(value);
       return relative === undefined
         ? path.join(input.destinationHome, "worktrees", path.basename(value))
         : path.join(input.destinationHome, relative);

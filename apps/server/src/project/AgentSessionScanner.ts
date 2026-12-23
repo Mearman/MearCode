@@ -35,6 +35,8 @@ import * as Stream from "effect/Stream";
 import { isBareGitConfig, parseOriginUrlFromGitConfig } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isAbsolutePath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import { IS_FORK_PRODUCT } from "@t3tools/shared/productName";
+import { isWithinUpstreamHome } from "@t3tools/shared/upstreamHome";
 import { repositoryPathFromRemoteUrl } from "@t3tools/source-control-core/server/SourceControlProvider";
 
 import * as ServerConfig from "../config.ts";
@@ -1134,7 +1136,10 @@ export const make = Effect.gen(function* () {
   const isT3OwnedPath = (candidatePath: string, t3Dirs = configuredT3Dirs) =>
     normalizeForWorktreeMatch(candidatePath, foldWorktreeCase).startsWith(
       normalizeForWorktreeMatch(t3Dirs.baseDir, foldWorktreeCase),
-    ) || isT3ManagedWorktree(candidatePath, t3Dirs.worktreesDir, foldWorktreeCase);
+    ) ||
+    isT3ManagedWorktree(candidatePath, t3Dirs.worktreesDir, foldWorktreeCase) ||
+    // Upstream's worktrees are upstream's: a fork never runs a session in them.
+    (IS_FORK_PRODUCT && isWithinUpstreamHome(candidatePath, homeDir));
   const isExcludedProjectPath = (candidatePath: string, t3Dirs = configuredT3Dirs) =>
     isScratchPath(candidatePath) || isT3OwnedPath(candidatePath, t3Dirs);
 

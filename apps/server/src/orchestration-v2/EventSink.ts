@@ -841,6 +841,17 @@ const layerBase: Layer.Layer<
           // Check ownership in the same transaction that claims the native session.
           const imported = input.unlessNativeThreadOwned;
           if (imported?.nativeThreadRef != null) {
+            // A home copied from another install lists the sessions that install still holds.
+            const [record] = yield* sql`
+              SELECT 1 FROM sqlite_master WHERE name = 'home_import_native_sessions'`;
+            if (record !== undefined) {
+              const held = yield* sql`
+                SELECT 1 FROM home_import_native_sessions
+                WHERE driver = ${imported.driver}
+                  AND native_id = ${imported.nativeThreadRef.nativeId}
+                LIMIT 1`;
+              if (held.length > 0) return { committed: [], outcomes: [] };
+            }
             const owners = yield* sql`
               SELECT 1
               FROM orchestration_v2_projection_provider_threads
