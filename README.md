@@ -160,7 +160,9 @@ Most code changes do not need an internal documentation change. Agents can read 
 
 MearCode claims none of the names T3 Code does: its data is in `~/.mearcode`, its command is `mearcode`, and its desktop profile, link scheme (`mearcode://`), background service and Linux package are its own, all derived in `packages/shared/src/productIdentity.ts`. The two connect to each other as any two environments do.
 
-Installs made while MearCode shared T3 Code's names kept their data in `~/.t3`. Nothing moves it; with T3 Code stopped, `T3CODE_HOME=~/.t3` still opens it. `T3CODE_HOME` overrides the data folder for both products, so unset it in a shell that T3 Code opened.
+Installs made while MearCode shared T3 Code's names kept their data in `~/.t3`. Nothing moves it.
+
+Never point MearCode at T3 Code's data folder. MearCode applies database migrations that T3 Code's releases do not have yet, and T3 Code then refuses to start on that database. `T3CODE_HOME` overrides the data folder for both products, so unset it in a shell that T3 Code opened.
 
 ## MearCode and upstream
 
