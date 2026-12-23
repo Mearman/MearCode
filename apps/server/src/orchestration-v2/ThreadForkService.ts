@@ -105,7 +105,9 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       }
       // The remote parent delegated the source thread, and an agent launched it, not its forks.
       // Nor is a fork a step of the run its source was one of, or part of its move.
+      // It has its own ID, so nothing it owns belongs to the home its source was copied from.
       const {
+        importedCopy: _importedCopy,
         delegatedFrom: _delegatedFrom,
         launchedFrom: _launchedFrom,
         workflowRun: _workflowRun,

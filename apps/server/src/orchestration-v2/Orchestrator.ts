@@ -103,6 +103,7 @@ import {
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { UPSTREAM_PRODUCT_NAME } from "@t3tools/shared/productName";
 import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
@@ -380,6 +381,16 @@ export class OrchestratorSubagentThreadReadOnlyError extends Schema.TaggedError<
   }
 }
 
+/** The thread was copied from another product's home, which may still be running it. */
+export class OrchestratorImportedThreadReadOnlyError extends Schema.TaggedError<OrchestratorImportedThreadReadOnlyError>()(
+  "OrchestratorImportedThreadReadOnlyError",
+  { commandId: CommandId, threadId: ThreadId },
+) {
+  override get message(): string {
+    return `This thread was imported from ${UPSTREAM_PRODUCT_NAME} and is read-only here. Fork it to continue.`;
+  }
+}
+
 /** The thread is moving, or has moved, to a linked environment and takes no new turns here. */
 export class OrchestratorThreadMovedError extends Schema.TaggedError<OrchestratorThreadMovedError>()(
   "OrchestratorThreadMovedError",
@@ -494,6 +505,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorCommandPreviouslyRejectedError,
   OrchestratorCommandIdConflictError,
   OrchestratorSubagentThreadReadOnlyError,
+  OrchestratorImportedThreadReadOnlyError,
   OrchestratorThreadMovedError,
   OrchestratorThreadAboveModeLimitError,
   OrchestratorProviderSelectionBusyError,
@@ -888,6 +900,54 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.fork":
     case "thread.merge_back":
       return command.targetThreadId;
+  }
+}
+
+/**
+ * What an imported copy accepts: filing, labelling and removing it. Anything else could start a
+ * turn, or write checkpoints and files under names the original still uses, so a command is
+ * refused unless it is listed here.
+ */
+function isAllowedOnImportedThread(command: OrchestrationV2ServerCommand): boolean {
+  switch (command.type) {
+    case "thread.archive":
+    case "thread.unarchive":
+    case "thread.delete":
+    case "thread.settle":
+    case "thread.auto-settle":
+    case "thread.unsettle":
+    case "thread.snooze":
+    case "thread.unsnooze":
+    case "thread.auto-settle.set":
+    case "thread.pin":
+    case "thread.unpin":
+    case "thread.pin.reorder":
+    case "thread.active.reorder":
+    case "thread.tag.set":
+    case "thread.group.set":
+    case "thread.visit":
+    case "thread.mark-unread":
+    case "thread.pull-request.link":
+    case "thread.pull-request.unlink":
+    case "thread.pull-request-link.sync":
+    case "thread.pull-request.sync":
+    case "thread.issue.link":
+    case "thread.issue.unlink":
+    case "thread.title.regeneration.complete":
+    case "thread.stop":
+    // These name a thread that does not exist yet; a fork only reads its source.
+    case "thread.create":
+    case "thread.fork":
+      return true;
+    case "thread.metadata.update":
+      return (
+        command.branch === undefined &&
+        command.worktreePath === undefined &&
+        command.continuation === undefined &&
+        command.limitRecovery === undefined
+      );
+    default:
+      return false;
   }
 }
 
@@ -2373,6 +2433,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     projectionStore
       .findThread(threadId)
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+
+  const refuseImportedThread = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
+    if (isAllowedOnImportedThread(command)) return;
+    const threadId = commandThreadId(command);
+    if ((yield* findThread(threadId))?.importedCopy !== true) return;
+    return yield* new OrchestratorImportedThreadReadOnlyError({
+      commandId: command.commandId,
+      threadId,
+    });
+  });
 
   /** Side chats live inside their parent, so deleting or archiving the parent takes them too. */
   const liveSideChatIds = Effect.fn("Orchestrator.liveSideChatIds")(
@@ -19686,6 +19756,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     cancelledTask?: OrchestrationV2Subagent,
     pendingRestartStop?: PendingRestartStop,
   ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
+    // Ahead of the receipt, and of the queue that a message starts first.
+    yield* refuseImportedThread(command);
     // Invalidate before planning: a turn may start while this command holds the lock.
     if (
       command.type === "message.dispatch" ||

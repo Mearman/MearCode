@@ -758,7 +758,13 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
   })}`;
   const addThread = Effect.fn("test.addCheckpointThread")(function* (
     id: string,
-    options: { deleted?: boolean; archived?: boolean; source?: string; legacyOnly?: boolean } = {},
+    options: {
+      deleted?: boolean;
+      archived?: boolean;
+      source?: string;
+      legacyOnly?: boolean;
+      importedCopy?: true;
+    } = {},
   ) {
     const scopeId = CheckpointScopeId.make(`scope:${id}`);
     yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
@@ -775,6 +781,7 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
       payload_json: JSON.stringify({
         worktreePath: worktree,
         forkedFrom: options.source ? { type: "run", threadId: options.source } : null,
+        ...(options.importedCopy ? { importedCopy: true } : {}),
       }),
     })}`;
     if (!options.legacyOnly)
@@ -823,6 +830,8 @@ describe("checkpoint ref cleanup", () => {
         const retained = [
           ...active,
           ...(yield* addThread("archived", { archived: true })),
+          // The home it was copied from names its refs the same way and still uses them.
+          ...(yield* addThread("copied", { deleted: true, importedCopy: true })),
           legacyCheckpointRef("unknown-owner", 0),
         ];
         const fs = yield* FileSystem.FileSystem;

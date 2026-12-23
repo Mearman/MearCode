@@ -7400,6 +7400,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${refusedSourceOf("c2", "c1")}
           ${refusedSourceOf("c3", "c2")}
           WHERE t.deleted_at IS NULL
+            -- An imported copy takes no turns, so there is nothing to resume.
+            AND json_extract(t.payload_json, '$.importedCopy') IS NULL
             AND ${options.threadId === undefined ? sql`1` : sql`t.thread_id = ${options.threadId}`}
             AND t.provider_instance_id = r.provider_instance_id
             -- The sweep runs every scheduler tick. Without this list the latest-run
