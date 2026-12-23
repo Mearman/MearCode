@@ -27,6 +27,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { isImportedHome } from "../homeImport/importedHome.ts";
 import * as AgentSessionImporter from "../project/AgentSessionImporter.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
@@ -87,8 +88,29 @@ const make = Effect.gen(function* () {
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
   const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
-  const random = yield* SecureRandom.SecureRandom;
+
   const sql = yield* SqlClient.SqlClient;
+
+  /** Refuses in a copied home, where a session may belong to the install it was copied from. */
+  const refuseImportedHome = (
+    reason: "session_import_failed" | "session_delete_failed" | "session_list_unsupported",
+  ) =>
+    isImportedHome(sql).pipe(
+      Effect.mapError(
+        (cause) =>
+          new AcpRegistryOperationError({
+            reason,
+            message: "Could not check whether this data folder is an imported copy.",
+            cause,
+          }),
+      ),
+      Effect.filterOrFail(
+        (imported) => !imported,
+        () => new AcpRegistryOperationError({ reason, message: IMPORTED_HOME_SESSIONS_MESSAGE }),
+      ),
+      Effect.asVoid,
+    );
+  const random = yield* SecureRandom.SecureRandom;
 
   const findOwners = Effect.fn("AcpRegistrySessions.findOwners")(function* (input: {
     readonly driver: ProviderDriverKind;
@@ -181,6 +203,7 @@ const make = Effect.gen(function* () {
   const importSession = Effect.fn("AcpRegistrySessions.importSession")(function* (
     input: AcpRegistryImportSessionInput,
   ) {
+    yield* refuseImportedHome("session_import_failed");
     const { workspaceRoot } = yield* project(input.projectId);
     const { instance } = yield* sessionManager(input.instanceId);
     const providerSnapshot = yield* instance.snapshot.getSnapshot;
@@ -307,6 +330,7 @@ const make = Effect.gen(function* () {
   const listSessions = Effect.fn("AcpRegistrySessions.listSessions")(function* (
     input: AcpRegistryListSessionsInput,
   ) {
+    yield* refuseImportedHome("session_list_unsupported");
     const targetProject = yield* project(input.projectId);
     const { instance, manager } = yield* sessionManager(input.instanceId);
     // Only a probed agent advertises listing, so a read never installs or first-starts one.
@@ -375,6 +399,7 @@ const make = Effect.gen(function* () {
   const deleteSession = Effect.fn("AcpRegistrySessions.deleteSession")(function* (
     input: AcpRegistryDeleteSessionInput,
   ) {
+    yield* refuseImportedHome("session_delete_failed");
     const targetProject = yield* project(input.projectId);
     const { instance, manager } = yield* sessionManager(input.instanceId);
     const snapshot = yield* instance.snapshot.getSnapshot;

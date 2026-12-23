@@ -1,3 +1,4 @@
+import { markImportedHome } from "../homeImport/importedHome.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -512,6 +513,19 @@ it.effect(
         });
       }
     }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("imports nothing into a home copied from another install", () =>
+  Effect.gen(function* () {
+    const events = yield* EventStore.EventStoreV2;
+    const source = candidate(CODEX_MODEL_SELECTION, "started-since");
+    const importer = yield* makeImporter([source]);
+    yield* markImportedHome();
+
+    expect((yield* importer.run.pipe(Effect.flip))._tag).toBe("AgentSessionImportCopiedHomeError");
+    expect(yield* events.read({ threadId: importId(source) }).pipe(Stream.runCollect)).toEqual([]);
+    expect(importer.published).toEqual([]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
 it.effect(

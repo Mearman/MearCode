@@ -69,6 +69,7 @@ function formatHomeImportReport(report: HomeImportReport): ReadonlyArray<string>
       : ["", "Files left out:", ...report.skippedFiles.map((file) => `  ${file}`)]),
     "",
     `Imported threads are read-only. Fork one to continue it in ${PRODUCT_NAME}.`,
+    "Agent sessions started outside this data folder cannot be imported or deleted from it.",
     "Automatic settling, cleanup, pulling, resuming, provider updates, workflows and guest links are off until you turn them on in Settings.",
     `Start ${PRODUCT_NAME} with \`${PRODUCT_IDENTITY.command}\`.`,
   ];

@@ -24,6 +24,10 @@ To continue one, choose **Fork from this response** under a reply. The fork star
 
 A fork works in the project's folder, which both products share. Diffs of old turns stay readable while T3 Code keeps their checkpoints. <!-- product-name: keep -->
 
+## Agents' own sessions
+
+A folder you imported into cannot list, import, or delete sessions from the agents' own histories. That covers **Import recent agent threads** and the session list of an ACP agent, including for sessions you started in a terminal. T3 Code keeps starting sessions after the import, and MearCode cannot tell which of them are its own. New threads and forks work as usual. <!-- product-name: keep -->
+
 ## What is copied
 
 - **Copied**: projects, threads with their messages and activity, attachments, themes, keybindings, settings, and the API keys and tokens you entered for providers, MCP servers, and source control.
