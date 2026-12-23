@@ -18,7 +18,7 @@ module.exports = function productName(_babel, { name }) {
     text
       .replace(UPSTREAM_PRODUCT_PATTERN, () => name)
       .replace(UPSTREAM_RUNNER_PATTERN, (_match, sudo) =>
-        sudo === undefined ? command : `sudo "$(command -v ${command})"`,
+        sudo === undefined ? command : `sudo $(command -v ${command})`,
       )
       .replace(UPSTREAM_COMMAND_PATTERN, command)
       .replace(UPSTREAM_DATA_PATTERN, command);
