@@ -1,7 +1,6 @@
 import type { ServerSelfUpdateOutcome } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
-import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
