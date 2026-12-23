@@ -9,6 +9,8 @@ import {
   updateFeedFileName,
   type CliReleaseChannel,
 } from "@t3tools/shared/cliRelease";
+import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
+import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -90,7 +92,7 @@ const buildAuthenticatedUpdateCommand = (input: {
   readonly allowDowngrade?: boolean;
   readonly assumeYes?: boolean;
 }): string => {
-  const parts = ["t3", "update"];
+  const parts = [PRODUCT_IDENTITY.command, "update"];
   if (input.requestedVersion !== undefined) {
     parts.push(input.requestedVersion);
   } else if (input.channel !== undefined) {
@@ -301,7 +303,7 @@ const findWindowsShims = Effect.fn("cli.update.find_windows_shims")(function* (
   ]
     .filter((entry) => entry.trim().length > 0)
     .map((directory) => ({
-      shimPath: path.join(directory, "t3.cmd"),
+      shimPath: path.join(directory, `${PRODUCT_IDENTITY.command}.cmd`),
       parseTarget: windowsShimTarget,
     }));
   if (versionsDir !== undefined) {
@@ -309,7 +311,10 @@ const findWindowsShims = Effect.fn("cli.update.find_windows_shims")(function* (
       .readFileString(path.join(path.dirname(versionsDir), "launchers"))
       .pipe(Effect.orElseSucceed(() => ""));
     for (const shimPath of recorded.split(/\r?\n/)) {
-      if (path.isAbsolute(shimPath) && path.basename(shimPath).toLowerCase() === "t3.cmd") {
+      if (
+        path.isAbsolute(shimPath) &&
+        path.basename(shimPath).toLowerCase() === `${PRODUCT_IDENTITY.command}.cmd`
+      ) {
         candidates.push({ shimPath, parseTarget: generatedWindowsShimTarget });
       }
     }
@@ -421,7 +426,7 @@ const belongsToBootService = Effect.fn("cli.update.belongs_to_boot_service")(fun
   const runner = yield* ProcessRunner.ProcessRunner;
   if (platform === "linux") {
     const cgroup = yield* fs.readFileString(`/proc/${pid}/cgroup`).pipe(Effect.option);
-    return Option.isSome(cgroup) && cgroup.value.includes("/t3code.service");
+    return Option.isSome(cgroup) && cgroup.value.includes(`/${PRODUCT_IDENTITY.slug}.service`);
   }
   if (platform === "darwin") {
     const parent = yield* runner

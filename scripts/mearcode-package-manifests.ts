@@ -88,18 +88,22 @@ class Mearcode < Formula
   def install
     libexec.install Dir["*"]
     # By absolute path, not a symlink: t3 looks for its helpers beside the path it was run as.
-    bin.write_exec_script libexec/"t3"
+    (bin/"mearcode").write <<~SH
+      #!/bin/sh
+      exec "#{libexec}/t3" "$@"
+    SH
+    chmod 0755, bin/"mearcode"
   end
 
   def caveats
     <<~TEXT
       ${UNOFFICIAL}
-      The command is t3. Update it with brew upgrade, not t3 update.
+      The command is mearcode. Update it with brew upgrade, not mearcode update.
     TEXT
   end
 
   test do
-    assert_match version.to_s, shell_output("#{bin}/t3 --version")
+    assert_match version.to_s, shell_output("#{bin}/mearcode --version")
   end
 end
 `;
@@ -138,12 +142,10 @@ cask "mearcode-app" do
     skip "Written from each release"
   end
 
-  # No zap: MearCode shares its profile directory with T3 Code.
   caveats <<~TEXT
     ${UNOFFICIAL}
     The macOS build is signed ad hoc and is not notarised: after the first blocked launch, allow it
     in System Settings > Privacy & Security. It cannot update itself; use brew upgrade.
-    MearCode cannot run alongside T3 Code.
   TEXT
 end
 `;
@@ -154,7 +156,10 @@ end
     description: SUMMARY,
     homepage,
     license: "MIT",
-    notes: [UNOFFICIAL, "The command is t3. Update it with scoop update, not t3 update."],
+    notes: [
+      UNOFFICIAL,
+      "The command is mearcode. Update it with scoop update, not mearcode update.",
+    ],
     architecture: {
       "64bit": {
         url: cliUrl("win32-x64", "zip"),
@@ -167,7 +172,7 @@ end
         extract_dir: `t3-${version}-win32-arm64`,
       },
     },
-    bin: "t3.exe",
+    bin: [["t3.exe", "mearcode"]],
   };
 
   return new Map([

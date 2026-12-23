@@ -11,6 +11,7 @@ import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 import * as DesktopAssets from "./DesktopAssets.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
+import { appLinkScheme, PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
 
 // AppImage integrators choose the .desktop filename, so setDesktopName cannot identify it for protocol registration.
 const { logInfo, logWarning } = makeComponentLogger("desktop-linux-url-handler");
@@ -122,7 +123,8 @@ export const executableLinkPath = (
   applicationsDir: string,
   desktopEntryName: string,
   join: (...segments: ReadonlyArray<string>) => string,
-): string => join(applicationsDir, "..", desktopEntryName.replace(/\.desktop$/u, ""), "t3code");
+): string =>
+  join(applicationsDir, "..", desktopEntryName.replace(/\.desktop$/u, ""), PRODUCT_IDENTITY.slug);
 
 const shellWord = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`;
 
@@ -209,7 +211,7 @@ export const make = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const assets = yield* DesktopAssets.DesktopAssets;
 
-  const scheme = ElectronProtocol.getDesktopScheme(environment.isDevelopment);
+  const scheme = appLinkScheme(environment.isDevelopment);
   const desktopEntryPath = environment.path.join(
     environment.linuxApplicationsDir,
     environment.linuxDesktopEntryName,

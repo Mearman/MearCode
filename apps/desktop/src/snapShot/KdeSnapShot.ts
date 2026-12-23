@@ -13,10 +13,11 @@ import type { LinuxWindowSnapshot } from "./LinuxSnapShot.ts";
 import { CaptureSetupRequiredError, readPortalPng } from "./linuxCaptureSession.ts";
 import { startNativeCaptureFeedback } from "./NativeCaptureFeedback.ts";
 import { PRODUCT_NAME } from "@t3tools/shared/productName";
+import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
 export { isKdeCaptureSession } from "./linuxCaptureSession.ts";
 
 export const KDE_CAPTURE_EXECUTABLE = "t3-kde-snap-shot";
-const DESKTOP_FILE = "com.t3tools.T3Code.KdeCapture.desktop";
+const DESKTOP_FILE = `${PRODUCT_IDENTITY.linuxDesktopEntry}.KdeCapture.desktop`;
 const MARKER = "X-T3Code-Capture-Helper=true";
 const decodeCapabilities = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ feedbackAvailable: Schema.optional(Schema.Boolean) })),
@@ -25,7 +26,12 @@ export type KdeCapturePaths = { readonly bundle: string; readonly dataHome: stri
 
 function kdeCapturePaths(paths: KdeCapturePaths) {
   return {
-    executable: NodePath.join(paths.dataHome, "t3code", "kde-capture", KDE_CAPTURE_EXECUTABLE),
+    executable: NodePath.join(
+      paths.dataHome,
+      PRODUCT_IDENTITY.slug,
+      "kde-capture",
+      KDE_CAPTURE_EXECUTABLE,
+    ),
     desktop: NodePath.join(paths.dataHome, "applications", DESKTOP_FILE),
   };
 }

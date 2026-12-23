@@ -4,6 +4,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import { PRODUCT_NAME } from "@t3tools/shared/productName";
+import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
 
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
@@ -186,7 +187,7 @@ export const launcherPath = (environment: DesktopEnvironment.DesktopEnvironment[
   environment.path.join(
     environment.baseDir,
     "bin",
-    environment.platform === "win32" ? "t3.cmd" : "t3",
+    environment.platform === "win32" ? `${PRODUCT_IDENTITY.command}.cmd` : PRODUCT_IDENTITY.command,
   );
 
 export const install = Effect.gen(function* () {

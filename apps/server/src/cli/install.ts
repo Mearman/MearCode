@@ -6,6 +6,7 @@ import {
 } from "@t3tools/shared/cliRelease";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { pathSetupCommand, resolveCommandPath } from "@t3tools/shared/shell";
+import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -89,7 +90,7 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
   const binDir = path.resolve(
     environment.T3CODE_INSTALL_BIN_DIR?.trim() || path.join(home, ".local", "bin"),
   );
-  const name = windows ? "t3.cmd" : "t3";
+  const name = windows ? `${PRODUCT_IDENTITY.command}.cmd` : PRODUCT_IDENTITY.command;
   const link = path.join(binDir, name);
   const failed = (reason: string) => (cause: unknown) => new CliInstallError({ reason, cause });
 
@@ -217,7 +218,9 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
             ? undefined
             : path.resolve(cwd, entry);
       if (dir !== undefined && (isBinDir || detectCliRunner(`${dir}/`) === null)) {
-        const candidate = yield* resolveCommandPath(path.join(dir, "t3"), { env: environment });
+        const candidate = yield* resolveCommandPath(path.join(dir, PRODUCT_IDENTITY.command), {
+          env: environment,
+        });
         if (candidate !== null) {
           const resolved = yield* fs
             .realPath(candidate)
@@ -399,13 +402,19 @@ export const offerCliInstall = Effect.fn("cli.install.offer")(function* <E, R, E
   // Any t3 already installed means no prompt: ours (even when off PATH) or another on PATH.
   // Runners put their own cache's node_modules/.bin on PATH, so skip those.
   const windows = platform === "win32";
-  const names = windows ? ["t3.cmd", "t3.exe"] : ["t3"];
+  const names = windows
+    ? [`${PRODUCT_IDENTITY.command}.cmd`, `${PRODUCT_IDENTITY.command}.exe`]
+    : [PRODUCT_IDENTITY.command];
   const launchers = yield* fs
     .readFileString(path.join(runtimeDir, "launchers"))
     .pipe(Effect.orElseSucceed(() => ""));
   const candidates = [
     ...launchers.split(/\r?\n/).filter((launcher) => path.isAbsolute(launcher)),
-    path.join(path.dirname(runtimeDir), "bin", windows ? "t3.cmd" : "t3"),
+    path.join(
+      path.dirname(runtimeDir),
+      "bin",
+      windows ? `${PRODUCT_IDENTITY.command}.cmd` : PRODUCT_IDENTITY.command,
+    ),
     ...(environment.PATH ?? environment.Path ?? "")
       .split(windows ? ";" : ":")
       .filter(
