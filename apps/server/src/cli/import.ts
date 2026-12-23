@@ -17,7 +17,7 @@ const plural = (count: number, one: string, many = `${one}s`) =>
   `${count.toLocaleString("en-GB")} ${count === 1 ? one : many}`;
 
 /** What `importHome` did, as lines for a terminal. */
-export function formatHomeImportReport(report: HomeImportReport): ReadonlyArray<string> {
+function formatHomeImportReport(report: HomeImportReport): ReadonlyArray<string> {
   const left = [
     [report.closedRuns, plural(report.closedRuns, "running turn")],
     [report.queuedMessages, plural(report.queuedMessages, "queued message")],
