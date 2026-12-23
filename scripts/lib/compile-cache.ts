@@ -3,6 +3,17 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
+declare const __T3CODE_DESKTOP_PRODUCT_NAME__: string | undefined;
+
+/** The compile cache under `root`. Each product keeps, and prunes, only its own. */
+export function compileCacheDirectory(root: string): string {
+  const product =
+    typeof __T3CODE_DESKTOP_PRODUCT_NAME__ === "undefined"
+      ? "t3code"
+      : __T3CODE_DESKTOP_PRODUCT_NAME__.replace(/[^A-Za-z0-9]+/g, "").toLowerCase();
+  return NodePath.join(root, product, "compile-cache");
+}
+
 const maxIdleMs = 14 * 24 * 60 * 60 * 1_000;
 const engineDirectory = /^v\d+\.\d+\.\d+-\w+-[a-f0-9]+(?:-\d+)?$/;
 
