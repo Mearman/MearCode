@@ -23,4 +23,9 @@ describe("a fork beside upstream", () => {
     expect(script).toContain('".examplefork"');
     expect(script).not.toContain('".t3"');
   });
+
+  it("keeps its compile cache apart from upstream's", async () => {
+    const { compileCacheDirectory } = await import("../../../scripts/lib/compile-cache.ts");
+    expect(compileCacheDirectory("/cache")).toContain("examplefork");
+  });
 });
