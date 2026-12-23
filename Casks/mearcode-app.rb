@@ -1,10 +1,10 @@
 # Written by scripts/mearcode-package-manifests.ts; do not edit by hand.
 cask "mearcode-app" do
-  version "0.5.0"
-  sha256 arm:          "30c37a9c51c2e5950100834e8d16fcb9a232ec134ec7a90a754579f8caaef1ed",
-         intel:        "cde6ce0b9816050d862cd131ee5243e60b2a3f282579f3c03f7b5f02f256f5cf",
-         arm64_linux:  "f0c97c262615e691919bf836ec5bad8da27d05cf857b3c128566a16fa6302951",
-         x86_64_linux: "c90407e979e7f6bd78c161b39bcada6f8dc2be52846bd10fd8676c9c34d1c05f"
+  version "0.6.0"
+  sha256 arm:          "52fdb5df5ee8bb2f8a8334128e2a248ed278ef0390e9b534f1edaef57736f8db",
+         intel:        "f6fc941900ceed745107011f4f751af9da08ac1974f7a315867d294d1c3c4d27",
+         arm64_linux:  "0d63751fc946135cb986fc4a1d71e9acc4445a0c9f150df6ebac643dbadb34f3",
+         x86_64_linux: "21b478d8c5b6ea19b12e907f35843a37a67af36eff7de5db363db458f3371d08"
 
   on_macos do
     arch arm: "arm64", intel: "x64"
@@ -31,11 +31,9 @@ cask "mearcode-app" do
     skip "Written from each release"
   end
 
-  # No zap: MearCode shares its profile directory with T3 Code.
   caveats <<~TEXT
     MearCode is an unofficial fork based on the T3 Code source code, not affiliated with, endorsed by or maintained by T3 Tools, Inc.
     The macOS build is signed ad hoc and is not notarised: after the first blocked launch, allow it
     in System Settings > Privacy & Security. It cannot update itself; use brew upgrade.
-    MearCode cannot run alongside T3 Code.
   TEXT
 end
