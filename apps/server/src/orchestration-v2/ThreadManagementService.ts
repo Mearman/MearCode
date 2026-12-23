@@ -118,6 +118,8 @@ export function withCreationProvenance(
         initialMessage: _initialMessage,
         reviewPullRequest: _reviewPullRequest,
         workflowRun: _workflowRun,
+        // A client naming a session would bind a thread to one it was never offered.
+        importedNativeThread: _importedNativeThread,
         ...rest
       } = command;
       return { ...rest, ...provenance };

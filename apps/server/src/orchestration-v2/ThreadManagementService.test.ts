@@ -149,6 +149,9 @@ it("stamps authoritative provenance on commands that create threads or messages"
       workflow: "fix",
       step: "write",
     },
+    importedNativeThread: {
+      ref: { driver: ProviderDriverKind.make("codex"), nativeId: "forged", strength: "strong" },
+    },
   };
 
   const stamped = ThreadManagementService.withCreationProvenance(command, {
@@ -161,6 +164,7 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("delegatedFrom");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
+  expect(stamped).not.toHaveProperty("importedNativeThread");
 });
 
 it.effect(
