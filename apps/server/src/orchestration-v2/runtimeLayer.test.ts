@@ -1054,8 +1054,19 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           threadId,
           title: "Renamed",
         });
+        for (const type of ["thread.settle", "thread.archive", "thread.unarchive"] as const) {
+          yield* orchestrator.dispatch({
+            type,
+            commandId: CommandId.make(`imported-${type}`),
+            threadId,
+          });
+        }
+        const filed = (yield* orchestrator.getThreadProjection(threadId)).thread;
         // The mark has to outlive every rewrite of the thread, or the refusals above end.
-        assert.isTrue((yield* orchestrator.getThreadProjection(threadId)).thread.importedCopy);
+        assert.isTrue(filed.importedCopy);
+        assert.equal(filed.settledOverride, "settled");
+        // Settle scripts and worktree cleanup act only on a thread's worktree.
+        assert.isNull(filed.worktreePath);
 
         yield* orchestrator.dispatch({
           type: "thread.fork",
