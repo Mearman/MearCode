@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
+import { IS_FORK_PRODUCT, UPSTREAM_PRODUCT_NAME } from "@t3tools/shared/productName";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -24,6 +25,7 @@ import type { mcpCommand } from "./cli/connect.ts";
 import type { doctorCommand } from "./cli/doctor.ts";
 import type { environmentCommand } from "./cli/environment.ts";
 import type { feedbackCommand } from "./cli/feedback.ts";
+import type { importCommand } from "./cli/import.ts";
 import type { installCommand } from "./cli/install.ts";
 import type { pairCommand } from "./cli/pair.ts";
 import type { policyCommand } from "./cli/policy.ts";
@@ -139,6 +141,7 @@ type LoadedCliSubcommand =
   | typeof statusCommand
   | typeof serviceCommand
   | typeof updateCommand
+  | typeof importCommand
   | typeof installCommand
   | typeof uninstallCommand
   | typeof serviceLauncherCommand
@@ -274,6 +277,16 @@ function makeSubcommandEntries(
         "Download a newer t3 and switch this machine to it, including the background service when one is installed.",
       load: () => import("./cli/update.ts").then((m) => m.updateCommand),
     },
+    // Upstream has no other product's data to copy.
+    ...(IS_FORK_PRODUCT
+      ? [
+          {
+            name: "import",
+            description: `Copy ${UPSTREAM_PRODUCT_NAME}'s projects, threads and settings into this data folder to read them here. ${UPSTREAM_PRODUCT_NAME} keeps its own and may stay open.`,
+            load: () => import("./cli/import.ts").then((m) => m.importCommand),
+          },
+        ]
+      : []),
     {
       name: "install",
       description: "Install this version as the `t3` command.",

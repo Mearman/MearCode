@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 
 // A fork's names are read when a module loads, so the global goes in before the imports.
 beforeAll(() => {
@@ -34,4 +35,26 @@ describe("a fork beside upstream", () => {
     expect(() => assertOwnHome("/home/me/.t3", "/home/me")).toThrow("T3 Code");
     expect(() => assertOwnHome("/home/me/.examplefork", "/home/me")).not.toThrow();
   });
+
+  it.effect("alone has a command that copies upstream's data folder", () =>
+    Effect.gen(function* () {
+      const commandNames = Effect.gen(function* () {
+        const { makeCli } = yield* Effect.promise(() => import("./binCli.ts"));
+        const cli = yield* makeCli({ args: [] });
+        return cli.subcommands.flatMap((group) => group.commands).map(({ name }) => name);
+      });
+      expect(yield* commandNames).toContain("import");
+
+      vi.stubGlobal("__T3CODE_DESKTOP_PRODUCT_NAME__", undefined);
+      vi.resetModules();
+      expect(yield* commandNames).not.toContain("import");
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          vi.stubGlobal("__T3CODE_DESKTOP_PRODUCT_NAME__", "Example Fork");
+          vi.resetModules();
+        }),
+      ),
+    ),
+  );
 });

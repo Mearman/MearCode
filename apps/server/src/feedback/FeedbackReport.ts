@@ -202,6 +202,8 @@ export const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 service status",
   "t3 service protect",
   "t3 update",
+  // Only a fork's build has this one.
+  "t3 import",
   "t3 install",
   "t3 uninstall",
   "t3 theme",
