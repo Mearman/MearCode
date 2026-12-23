@@ -684,7 +684,7 @@ if [ -z "$T3_ARCHIVE_VERSION" ]; then
   printf 'No t3 release version was provided for the remote runtime.\\n' >&2
   exit 1
 fi
-T3_SYSTEM_EXECUTABLE="$(command -v t3 2>/dev/null || true)"
+T3_SYSTEM_EXECUTABLE="$(command -v ${PRODUCT_IDENTITY.command} 2>/dev/null || true)"
 if [ -n "$T3_SYSTEM_EXECUTABLE" ] && T3_SYSTEM_VERSION="$("$T3_SYSTEM_EXECUTABLE" --version 2>/dev/null)" && [ "$T3_SYSTEM_VERSION" = "t3 v$T3_ARCHIVE_VERSION" ]; then
   # A matching host-provided runtime supports platforms such as musl Linux,
   # where the portable release archive cannot run.
@@ -805,7 +805,7 @@ managed_server_running() {
 // NFS-shared homes can link ~/.t3 to a directory that does not exist yet, and
 // mkdir -p fails with EEXIST on a dangling symlink, so create its target first.
 const REMOTE_ENSURE_T3_HOME_SCRIPT = `if [ -L "$HOME/${PRODUCT_IDENTITY.homeDirName}" ] && [ ! -e "$HOME/${PRODUCT_IDENTITY.homeDirName}" ]; then
-  (cd "$HOME" && mkdir -p "$(readlink .t3)")
+  (cd "$HOME" && mkdir -p "$(readlink ${PRODUCT_IDENTITY.homeDirName})")
 fi`;
 
 // The desktop app on the host also takes .launch.lock while it takes the home back from a managed server (DesktopHomeOwner.ts).

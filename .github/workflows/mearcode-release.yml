@@ -425,6 +425,7 @@ jobs:
           if "T3 Code" not in source:
               sys.exit("scripts/install.sh no longer names T3 Code")
           source = source.replace("T3 Code", "MearCode")
+          source = source.replace("(default: ~/.t3)", "(default: ~/.mearcode)").replace("`t3` command", "`mearcode` command")
           # The download page, the usage line and the default repository named in the comments.
           source = source.replace("https://t3.codes/download", f"https://github.com/{sys.argv[1]}/releases")
           source = source.replace("curl -fsSL https://t3.codes/install.sh | sh", "sh install.sh")

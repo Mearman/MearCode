@@ -1,3 +1,4 @@
+import * as Electron from "electron";
 import { createClerkBridge } from "@clerk/electron";
 import * as NodeURL from "node:url";
 import { storage } from "@clerk/electron/storage";
@@ -18,6 +19,7 @@ import * as ElectronShell from "../electron/ElectronShell.ts";
 import { m } from "../i18n/messages.ts";
 import { providerAuthReturnUrl } from "@t3tools/shared/providerAuthReturnUrl";
 import { promptLinkAppPath } from "@t3tools/shared/promptLinks";
+import { IS_FORK_PRODUCT } from "@t3tools/shared/productName";
 import { readPairingAppLink } from "@t3tools/shared/remote";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isExecutableFileWithNode } from "@t3tools/shared/shell";
@@ -108,7 +110,22 @@ const decodeLaunchInstanceMetadata = Schema.decodeUnknownOption(
   }),
 );
 
+// The bridge asks the OS to route its window scheme to this app, and that scheme is upstream's. A
+// fork registers its own link scheme in its place, for as long as the bridge takes to start.
 function createDesktopClerkBridge(tokenDirectory: string, isDevelopment: boolean) {
+  if (!IS_FORK_PRODUCT) return startClerkBridge(tokenDirectory, isDevelopment);
+  const app = Electron.app;
+  const register = app.setAsDefaultProtocolClient;
+  app.setAsDefaultProtocolClient = (_scheme, path, args) =>
+    register.call(app, appLinkScheme(isDevelopment), path, args);
+  try {
+    return startClerkBridge(tokenDirectory, isDevelopment);
+  } finally {
+    app.setAsDefaultProtocolClient = register;
+  }
+}
+
+function startClerkBridge(tokenDirectory: string, isDevelopment: boolean) {
   return createClerkBridge({
     storage: storage({ path: tokenDirectory }),
     manageSingleInstanceLock: false,

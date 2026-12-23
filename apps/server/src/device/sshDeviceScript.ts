@@ -1,6 +1,7 @@
 import { deviceToolMaintenanceScript } from "./deviceToolMaintenance.ts";
 import { AGENT_DEVICE_VERSION, DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
 import { rawAsset } from "../rawAsset.ts";
+import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
 
 export const quoteRemoteArg = (value: string) => `'${value.replaceAll("'", "'\"'\"'")}'`;
 
@@ -19,7 +20,10 @@ fi
 if [ -n "$JAVA_HOME" ]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
 `;
 
-const sshDeviceSource = rawAsset("device/sshDevice.raw.cjs");
+const sshDeviceSource = rawAsset("device/sshDevice.raw.cjs").replace(
+  '".t3"',
+  JSON.stringify(PRODUCT_IDENTITY.homeDirName),
+);
 
 /** Runs on the host and returns host-local paths. */
 export const remoteDeviceScript = (
