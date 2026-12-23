@@ -58,7 +58,7 @@ describe("a fork's command name", () => {
     expect(renameProduct("pnpm dlx t3@<version>", "Example Fork")).toBe("examplefork");
     expect(renameProduct("npx t3@${version} pair", "Example Fork")).toBe("examplefork pair");
     expect(renameProduct("sudo npx t3 browser setup", "Example Fork")).toBe(
-      'sudo "$(command -v examplefork)" browser setup',
+      "sudo $(command -v examplefork) browser setup",
     );
   });
 

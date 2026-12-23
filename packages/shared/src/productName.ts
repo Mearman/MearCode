@@ -44,10 +44,11 @@ const UPSTREAM_RUNNER_PATTERN =
 /** `code` with upstream's command, home folder and service unit replaced by those of `name`. */
 export function renameCommand(code: string, name: string): string {
   const command = name.replace(/[^A-Za-z0-9]+/g, "").toLowerCase();
-  // `sudo` searches its own PATH, which need not hold the folder an installed command is in.
+  // `sudo` searches its own PATH, which need not hold the folder an installed command is in. No
+  // quotes: the text may be the inside of a string literal in source.
   return code
     .replace(UPSTREAM_RUNNER_PATTERN, (_match, sudo) =>
-      sudo === undefined ? command : `sudo "$(command -v ${command})"`,
+      sudo === undefined ? command : `sudo $(command -v ${command})`,
     )
     .replace(UPSTREAM_COMMAND_PATTERN, command)
     .replace(UPSTREAM_DATA_PATTERN, command);
