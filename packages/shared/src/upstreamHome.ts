@@ -16,13 +16,23 @@ function canonical(path: string): string {
   }
 }
 
-/** Whether `directory` is upstream's data folder under `homeDirectory`, or inside it. */
-export function isWithinUpstreamHome(directory: string, homeDirectory: string): boolean {
+/** Upstream's data folder under `homeDirectory`. */
+export const upstreamHome = (homeDirectory: string) => NodePath.join(homeDirectory, ".t3");
+
+/** The path of `directory` relative to `parent`, however each is named, or undefined when it is outside. */
+export function pathWithin(directory: string, parent: string): string | undefined {
   const relative = NodePath.relative(
-    canonical(NodePath.join(homeDirectory, ".t3")),
+    canonical(NodePath.resolve(parent)),
     canonical(NodePath.resolve(directory)),
   );
-  return !NodePath.isAbsolute(relative) && relative.split(NodePath.sep)[0] !== "..";
+  return !NodePath.isAbsolute(relative) && relative.split(NodePath.sep)[0] !== ".."
+    ? relative
+    : undefined;
+}
+
+/** Whether `directory` is upstream's data folder under `homeDirectory`, or inside it. */
+export function isWithinUpstreamHome(directory: string, homeDirectory: string): boolean {
+  return pathWithin(directory, upstreamHome(homeDirectory)) !== undefined;
 }
 
 /** Throws when this is a fork build and `baseDir` is upstream's data folder. */
