@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./upstreamHome": {
+      "types": "./src/upstreamHome.ts",
+      "import": "./src/upstreamHome.ts"
+    },
     "./productIdentity": {
       "types": "./src/productIdentity.ts",
       "import": "./src/productIdentity.ts"
