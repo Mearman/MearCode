@@ -400,6 +400,8 @@ export default defineConfig({
       "dist",
       "dist-electron",
       "node_modules",
+      // Written by the release job, which installs no formatter.
+      "bucket/*.json",
       "pnpm-lock.yaml",
       "*.tsbuildinfo",
       "**/routeTree.gen.ts",
