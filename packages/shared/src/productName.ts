@@ -23,6 +23,23 @@ export const UPSTREAM_PRODUCT_NAME = "T3 Code"; // product-name: keep
  */
 export const UPSTREAM_PRODUCT_PATTERN = /T3[ -]Code(?! for GitHub)/g; // product-name: keep
 
+/**
+ * Upstream's command where text tells someone to run it: before a subcommand, or alone or before an
+ * argument in inline code. A package runner's `npx t3` names the published package, and settings
+ * search terms name the T3 Connect service in lower case, so both stay. Global, as above.
+ */
+export const UPSTREAM_COMMAND_PATTERN =
+  /(?<![\w./@-]|npx |bunx |dlx |watch |mailbox |saved )(?!t3 connect devices)t3(?= (?:app|auth|browser|connect|doctor|environment|feedback|help|install|mcp|pair|policy|project|serve|service|start|status|theme|thread|trace|triage|uninstall|up|update|usage|workflow|--help|--version)\b|(?<=`t3)(?:\\?`| [[./<]| command))/g;
+
+/** Upstream's home folder and Linux service unit, as text shows them to people. Global, as above. */
+export const UPSTREAM_DATA_PATTERN = /(?<=~\/\.)t3(?![\w-])|(?<![\w.])t3code(?=\.service\b)/g;
+
+/** `code` with upstream's command, home folder and service unit replaced by those of `name`. */
+export function renameCommand(code: string, name: string): string {
+  const command = name.replace(/[^A-Za-z0-9]+/g, "").toLowerCase();
+  return code.replace(UPSTREAM_COMMAND_PATTERN, command).replace(UPSTREAM_DATA_PATTERN, command);
+}
+
 /** The product name this build shows: upstream's, or the fork build's own. */
 export const PRODUCT_NAME: string =
   typeof __T3CODE_DESKTOP_PRODUCT_NAME__ === "undefined"
@@ -32,9 +49,10 @@ export const PRODUCT_NAME: string =
 /** Whether this build is a fork under its own name, so T3's marks and channels are not shown. */
 export const IS_FORK_PRODUCT = PRODUCT_NAME !== UPSTREAM_PRODUCT_NAME;
 
-/** `text` with upstream's product name, hyphenated spellings included, replaced by `name`. */
+/** `text` with upstream's product name, command and data names replaced by those of `name`. */
 export function renameProduct(text: string, name: string): string {
-  return name === UPSTREAM_PRODUCT_NAME ? text : text.replace(UPSTREAM_PRODUCT_PATTERN, name);
+  if (name === UPSTREAM_PRODUCT_NAME) return text;
+  return renameCommand(text.replace(UPSTREAM_PRODUCT_PATTERN, name), name);
 }
 
 /** Names this build's own product wherever `text` names upstream's. */
