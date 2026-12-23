@@ -4,10 +4,12 @@
  * upstream's values exactly. Names both sides of a connection speak (`/.well-known/t3`, the
  * window origin `t3code://app`, `T3CODE_*` variables) are protocol, not identity, and do not move.
  */
-import { PRODUCT_NAME, UPSTREAM_PRODUCT_NAME } from "./productName.ts";
+import { IS_FORK_PRODUCT, PRODUCT_NAME } from "./productName.ts";
 
-export function productIdentity(productName: string) {
-  const upstream = productName === UPSTREAM_PRODUCT_NAME;
+// `fork` is a parameter so that this module never names upstream's product, which a fork's bundle
+// may name only once.
+export function productIdentity(productName: string, fork: boolean) {
+  const upstream = !fork;
   const compactName = productName.replace(/[^A-Za-z0-9]+/g, "");
   const slug = upstream ? "t3code" : compactName.toLowerCase();
   return {
@@ -29,7 +31,7 @@ export function productIdentity(productName: string) {
   } as const;
 }
 
-export const PRODUCT_IDENTITY = productIdentity(PRODUCT_NAME);
+export const PRODUCT_IDENTITY = productIdentity(PRODUCT_NAME, IS_FORK_PRODUCT);
 
 /** The scheme the operating system routes to this build. The window itself stays on `t3code:`. */
 export const appLinkScheme = (isDevelopment: boolean): string =>

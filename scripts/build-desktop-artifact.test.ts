@@ -1365,7 +1365,7 @@ it("renders the Linux metainfo under the fork's name and links", () => {
   assert.notInclude(rendered, 'id="com.t3tools"');
   assert.notInclude(rendered, "t3.codes");
   assert.notInclude(rendered, "pingdotgg");
-  assert.include(rendered, "<id>com.t3tools.t3code</id>");
+  assert.include(rendered, "<id>io.github.owner.mearcode</id>");
 });
 
 it("ships the MearCode icons exactly when the build has its own product name", () => {

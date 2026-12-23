@@ -4,7 +4,7 @@ import { productIdentity } from "./productIdentity.ts";
 
 describe("productIdentity", () => {
   it("keeps upstream's names for upstream's build", () => {
-    expect(productIdentity("T3 Code")).toMatchObject({
+    expect(productIdentity("T3 Code", false)).toMatchObject({
       homeDirName: ".t3",
       command: "t3",
       linkScheme: "t3code",
@@ -17,8 +17,8 @@ describe("productIdentity", () => {
   });
 
   it("shares no name between a fork and upstream", () => {
-    const upstream = productIdentity("T3 Code");
-    const fork = productIdentity("MearCode");
+    const upstream = productIdentity("T3 Code", false);
+    const fork = productIdentity("MearCode", true);
     for (const key of Object.keys(upstream) as Array<keyof typeof upstream>) {
       expect(fork[key], key).not.toEqual(upstream[key]);
     }
