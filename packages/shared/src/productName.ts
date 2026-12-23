@@ -28,11 +28,11 @@ export const UPSTREAM_PRODUCT_PATTERN = /T3[ -]Code(?! for GitHub)/g; // product
  * argument in inline code. A package runner's `npx t3` names the published package, and settings
  * search terms name the T3 Connect service in lower case, so both stay. Global, as above.
  */
-export const UPSTREAM_COMMAND_PATTERN =
+const UPSTREAM_COMMAND_PATTERN =
   /(?<![\w./@-]|npx |bunx |dlx |watch |mailbox |saved )(?!t3 connect devices)t3(?= (?:app|auth|browser|connect|doctor|environment|feedback|help|install|mcp|pair|policy|project|serve|service|start|status|theme|thread|trace|triage|uninstall|up|update|usage|workflow|--help|--version)\b|(?<=`t3)(?:\\?`| [[./<]| command))/g;
 
 /** Upstream's home folder and Linux service unit, as text shows them to people. Global, as above. */
-export const UPSTREAM_DATA_PATTERN = /(?<=~\/\.)t3(?![\w-])|(?<![\w.])t3code(?=\.service\b)/g;
+const UPSTREAM_DATA_PATTERN = /(?<=~\/\.)t3(?![\w-])|(?<![\w.])t3code(?=\.service\b)/g;
 
 /** `code` with upstream's command, home folder and service unit replaced by those of `name`. */
 export function renameCommand(code: string, name: string): string {
