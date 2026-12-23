@@ -98,7 +98,9 @@ import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryServic
 import * as EventStore from "./EventStore.ts";
 import {
   makeProviderThread,
+  makeTurnItem,
   providerThreadUpdatedEvent,
+  turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
 import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -1084,6 +1086,54 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         assert.deepEqual(
           forked.contextTransfers.map(({ resolution }) => resolution?.strategy),
           ["portable_context"],
+        );
+
+        // A thread without a run cannot be forked, but a side chat reads its transcript.
+        const transcriptId = ThreadId.make("imported-transcript");
+        const sideChatId = ThreadId.make("imported-side-chat");
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("imported-transcript-event"),
+              type: "thread.created",
+              threadId: transcriptId,
+              occurredAt: now,
+              payload: {
+                ...thread,
+                id: transcriptId,
+                lineage: { ...thread.lineage, rootThreadId: transcriptId },
+                historyOrigin: "v1_import",
+                importedCopy: true,
+              },
+            },
+            turnItemUpdatedEvent(
+              "imported-transcript-item-event",
+              makeTurnItem(transcriptId, TurnItemId.make("imported-transcript-item"), now, {
+                type: "assistant_message",
+                messageId: MessageId.make("imported-transcript-message"),
+                text: "The transcript's only answer",
+                streaming: false,
+              }),
+            ),
+          ],
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make("imported-side-chat"),
+          sourceThreadId: transcriptId,
+          targetThreadId: sideChatId,
+          sourcePoint: { type: "latest_stable" },
+          sideChat: true,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* send(sideChatId);
+        const sideChat = yield* orchestrator.getThreadProjection(sideChatId);
+        assert.isUndefined(sideChat.thread.importedCopy);
+        assert.lengthOf(sideChat.runs, 1);
+        assert.include(
+          sideChat.contextHandoffs.map(({ summaryText }) => summaryText).join("\n"),
+          "The transcript's only answer",
         );
       }),
   );
