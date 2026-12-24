@@ -602,6 +602,37 @@ describe("Working shelf (beta)", () => {
       expect(resolveSidebarDropVerb("active", "working")).toBeNull();
     });
 
+    it("moves a member out of a group past its open shelves", () => {
+      const member = (key: string, nested?: true): SidebarListItem => ({
+        kind: "thread",
+        key,
+        section: "active",
+        group: "g",
+        ...(nested ? { nested } : {}),
+      });
+      // Shelf rows are listed as nested rows; working members keep their place in the order.
+      const items: readonly SidebarListItem[] = [
+        marker("pinned-header"),
+        marker("pinned-divider"),
+        { kind: "group", key: "heading:g", section: "active", group: "g" },
+        member("g1"),
+        member("g2"),
+        member("shelf:working", true),
+        member("working"),
+        member("shelf:settled", true),
+        member("done", true),
+        { kind: "thread", key: "a1", section: "active" },
+        { kind: "thread", key: "a2", section: "active" },
+      ];
+      expect(resolveSidebarDropTarget(items, "g1", "a1")).toMatchObject({
+        section: "active",
+        group: null,
+        activeOrder: ["g2", "working", "a1", "g1", "a2"],
+      });
+      expect(resolveSidebarDropTarget(items, "g1", "g2")).toMatchObject({ group: "g" });
+      expect(resolveSidebarDropTarget(items, "a1", "working")).toMatchObject({ group: "g" });
+    });
+
     it("drops past an expanded group's settled rows, which never bound a drop", () => {
       const items: readonly SidebarListItem[] = [
         marker("pinned-header"),
