@@ -35,6 +35,11 @@ jobs:
         if: always()
         working-directory: apps/server
         run: pnpm exec vp test run src/orchestration-v2 src/mcp src/peer src/scheduledTasks stories
+      - name: Format diff
+        if: always()
+        run: |
+          pnpm exec vp fmt apps/server/src/orchestration-v2/ProviderTurnControlService.ts apps/server/stories/ProviderTurnStart.story.ts
+          git diff
       - name: Check
         if: always()
         run: pnpm exec vp run check
