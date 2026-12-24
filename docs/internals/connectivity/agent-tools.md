@@ -1,0 +1,35 @@
+# Agent tools
+
+Agents and scripts meet the same slow links and moved threads as people, but cannot look at a screen to work out what happened. Results therefore state outcomes, and defaults are small because every byte is also paid for in the agent's context.
+
+## Size
+
+- Listing tools return a compact row and a page by default. Fields that are unset or have their usual value are left out. Every list can be paged, scheduled tasks included.
+- A caller can name the fields it wants. Without that, the default is chosen for the most common next step.
+- A reply that was cut says so and says how to get the rest.
+- Reading a thread costs what the page costs, not what the thread's length costs. This includes reading one's own child.
+
+## Naming a thread
+
+- A `t3-thread://` link is accepted wherever a thread identifier is. It is turned into an identifier before any permission check, so checks see the real thread. A link never carries access: one that names another machine is handled as a request to that machine, under the caller's own link.
+- **A moved thread is followed for reading**, and the reply says it was. A send to a moved thread returns where it went, and is not redirected silently, because the destination may have different access and a different working tree. A thread whose identity was kept when it changed owner needs neither: the request goes to the owner.
+
+## Sending
+
+- **Every send over a link can be repeated safely.** A caller may supply its own key. If it does not, one is made before the first attempt. A lost reply is retried once automatically under the same key. If the outcome is still unknown the result gives the key and says to repeat with it. Repeating a key with different text is refused.
+- **The result says what happened and why:** started, steered into the running turn, or queued with its position and reason, including why an automatic choice queued instead of steering. That last reason is recorded when the choice is made, since it cannot be worked out afterwards.
+- The description of `queue` says it waits for the whole turn to end.
+- The sender is told if its message is cancelled or has waited unusually long, once each.
+- Scripts have the same queue actions and the same choice of send mode as agents.
+
+## Relations
+
+- Tasks delegated by the same parent may message each other, within their own permission limits, and are told who their siblings are. A provider's internal subagent is not a thread and cannot be addressed. The refusal says that and names the thread that can be.
+- A sibling's message is marked with its sender and is never presented as the person's.
+
+## Waiting and watching
+
+- Waiting for background work that has finished returns that it finished. Work that was never known is a different result. A mixed request reports each item separately.
+- A pull request watch can ignore remarks from bots, from named authors, or all remarks. Checks, reviews that request changes and merges still wake it. The setting is stored with the watch and shown with it. The default does not change, so an existing watch does not go silent.
+
+Text that agents read is behaviour. Changes to it are checked with the repository's evals before they ship.

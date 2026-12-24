@@ -1,0 +1,66 @@
+# Machine identity and encrypted channel
+
+A route says where to send bytes. It does not say who answers. An environment identifier is public and can be copied, so it cannot carry trust. This page defines the thing that can, and the channel built on it.
+
+## Identity
+
+Each environment has one long-lived identity key pair. The private half stays in the server's secret store and is separate from any T3 Connect key, so that losing or replacing one leaves the other. The public half is in the machine's public description, and people compare it as a short fingerprint.
+
+- MearCode and upstream's app on one computer are different environments with different keys.
+- A database copied without its secrets gets a new identity, so a copy cannot pass for the original.
+- There is no silent replacement. If a machine answers with a key other than the pin, nothing is sent and the person is shown both fingerprints. Accepting the new key is an explicit act at the machine that held the pin. A key that endorses its own successor was rejected: whoever stole the old key could use it.
+- Every signed statement names its purpose, so a signature made for one purpose is never valid for another.
+
+## Where a pin comes from
+
+| Source                                                                              | Accepted                                                                                           |
+| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| A pairing link, which carries the key beside the code                               | Yes. The person moved the link between the machines.                                               |
+| An introduction from a machine marked as an introducer                              | Yes, within that introducer's cap.                                                                 |
+| A person confirming that the fingerprint matches the one shown on the other machine | Yes.                                                                                               |
+| A key read over an existing connection to a machine paired before keys existed      | Kept as unconfirmed. Nothing that needs a pin uses it until the person confirms it or pairs again. |
+| An announcement, a link report, or a machine on the path                            | Never. At most it is a suggestion to look.                                                         |
+| The T3 Connect account listing                                                      | Never by itself.                                                                                   |
+
+**The account does not vouch for a key.** Its listing carries none, and reading one through the tunnel trusts the operator of the tunnel. A person may still confirm the fingerprint of a machine they found that way.
+
+A pairing code is spent only inside the channel or over a transport already verified for that address, and only after the answering machine has proved the key the link names. A code typed without a key can go over the local network only after the person confirms the fingerprint, because anyone can announce a machine under a familiar name and collect the code.
+
+An inbound link session records the identity behind it. Without that, a machine cannot say which of its sessions belong to a machine being removed.
+
+## Channel
+
+One channel runs from a client, or a linking server, to one target and ends only there, through any number of machines. Inside it the target applies the same authentication and permissions as on any connection. The channel grants nothing.
+
+- **Pattern.** The client knows the target's key in advance and is otherwise anonymous to the handshake; it authenticates inside with its own credential. The published pattern for that is Noise NK, with X25519, ChaCha20-Poly1305 and SHA-256. The key used in the handshake is short-lived and certified by the identity key, so the identity key signs and does nothing else. If the short-lived key leaks, the exposure lasts at most as long as its certificate.
+- **First message.** It carries no credential, command or content. In this pattern a recorded first message can be replayed and is readable by someone who later obtains the target's handshake key. Everything of value waits for the target's reply.
+- **Integrity.** A changed, repeated, reordered or missing record ends the channel. An end that the other side did not authenticate is reported as cut off, never as a normal close. A channel is replaced before its counters could repeat.
+- **No resumption.** A lost connection makes a new channel. What was in flight is settled by the [outbox](outbox.md), not by the channel.
+- **Compression** happens inside, one message at a time. Compressing across messages would let attacker-chosen text reveal neighbouring secrets by its size.
+- **Many streams** share a channel, each with its own flow control, so a large transfer cannot starve an approval.
+- **Strangers.** An unauthenticated peer can hold a channel only briefly, and one source can hold only a few. Web pages from unexpected origins are refused.
+- **Removal** of a machine ends its open channels at once.
+
+## No silent downgrade
+
+- A relayed path always uses the channel. A target that cannot, such as a stock release, is reached directly or not at all, and the interface says why.
+- Once a saved machine has been used through the channel on an unencrypted network address, that address is never used in clear again without the person's explicit agreement, even if the machine stops offering the channel.
+- Routes in use before any of this keep working as they did until the person turns on a feature that needs the channel.
+
+## What "audited" means here
+
+Issue #131 asks for a maintained, audited library. **For the handshake there is none to be had in TypeScript, as far as the package registry, the projects' own documentation and a web search show.** What can be claimed:
+
+- The cryptographic primitives come from the `@noble` packages, whose [curves](https://github.com/paulmillr/noble-curves#security), [ciphers](https://github.com/paulmillr/noble-ciphers#security) and [hashes](https://github.com/paulmillr/noble-hashes#security) have published audits of named versions. Those audits cover the primitives and not a handshake, counter or framing. The versions in use must be ones the maintainer still supports, and may be later than the audited ones.
+- The pattern is [published](https://noiseprotocol.org/noise.html), and the implementation is checked against independently published test vectors.
+- The handshake, record and stream code is this project's own and is **not audited**. It is small and kept in one place. A review by someone, or an agent, that did not write it is required before any feature that sends content through it ships, and is described as a review, not as an audit. Those features are off by default.
+
+JavaScript can promise neither constant-time execution nor erasure of secrets from memory. The documentation for users says the channel is unaudited. A maintained and audited implementation replaces this one when there is one.
+
+The alternatives fail for stated reasons. Other maintained Noise packages lack this pattern or offer it only in an unreviewed form. Public-key message encryption alone gives no forward secrecy. TLS cannot be run by a web page over a relayed socket. WebRTC needs a separate stack on servers and phones.
+
+## What the channel does not hide
+
+- Machines on the path see which machines talk, when and how much, and can delay or drop traffic.
+- **A web app is only as trustworthy as whatever served its page.** A page served by a relaying machine can be altered by that machine, and a page served over an unencrypted network by anyone on it. Desktop and mobile apps do not have this limit. The interface says so when a web page uses a relayed route through the machine that served it.
+- The target reads everything, as it must.
