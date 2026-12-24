@@ -43,13 +43,6 @@ export function isSimpleActiveInsertion<ItemT extends ScrollAnchorItem>(
         return false;
       }
       if (
-        old.type === "list-project-folder-more" &&
-        item.type === "list-project-folder-more" &&
-        old.hiddenCount !== item.hiddenCount
-      ) {
-        return false;
-      }
-      if (
         old.type === "list-group" &&
         item.type === "list-group" &&
         old.heading.collapsed !== item.heading.collapsed
@@ -62,7 +55,7 @@ export function isSimpleActiveInsertion<ItemT extends ScrollAnchorItem>(
         item.type !== "list-group" &&
         item.type !== "list-pending" &&
         item.type !== "list-project-folder" &&
-        item.type !== "list-project-folder-more"
+        item.type !== "list-heading-older"
       ) {
         seenShelf = true;
       }

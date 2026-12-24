@@ -92,6 +92,7 @@ import { WorkspaceSidebarColumn } from "../layout/workspace/WorkspaceSidebarColu
 import { useThreadRowLayout, useThreadSwipes } from "./thread-row-layout";
 import {
   renderThreadListProjectFolderRow,
+  ThreadListHeadingOlderRow,
   ThreadListGroupHeader,
   ThreadListPendingRow,
   ThreadListRow,
@@ -331,6 +332,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     boringSidebarEnabled,
     collapsedProjectFolderKeys,
     toggledGroupKeys,
+    expandedHeadingKeys,
     toggleThreadGroup,
     toggleSettledShelf,
     toggleSnoozedShelf,
@@ -343,7 +345,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     projectFolders,
     scopeByKey: folderScopeByKey,
     preferredProjectKey: preferredFolderProjectKey,
-    toggleShowAll: toggleProjectFolderShowAll,
     resolveNewThreadProject,
   } = useThreadListProjectFolders({
     enabled: boringSidebarEnabled,
@@ -380,6 +381,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
     olderSettledFailed,
+    loadOlderHeadingThreads,
   } = useThreadList({
     threads: launchingThreads,
     pendingTasks,
@@ -406,6 +408,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     settledShelfExpanded,
     selectedThreadKey,
     toggledGroupKeys,
+    expandedHeadingKeys,
   });
   const visibleThreads = threadListItems.flatMap((item) =>
     item.type === "list-thread" ? [item.item.thread] : [],
@@ -724,8 +727,19 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             pane="sidebar"
           />
         );
+      case "list-heading-older":
+        return (
+          <ThreadListHeadingOlderRow
+            pane={"sidebar"}
+            {...(olderSettledShelf.loading
+              ? { state: "loading" as const }
+              : olderSettledFailed
+                ? { state: "failed" as const }
+                : {})}
+            onPress={loadOlderHeadingThreads}
+          />
+        );
       case "list-project-folder":
-      case "list-project-folder-more":
         return renderThreadListProjectFolderRow({
           item,
           scopeByKey: folderScopeByKey,
@@ -736,7 +750,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             ),
           onNewThreadInProject,
           onToggle: toggleProjectFolder,
-          onToggleShowAll: toggleProjectFolderShowAll,
           pane: "sidebar",
         });
       case "list-working-shelf":

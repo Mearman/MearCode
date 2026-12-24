@@ -1,5 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import { toggleThreadGroupCollapse } from "@t3tools/client-runtime/state/thread-groups";
+import {
+  nextThreadHeadingState,
+  threadFolderHeadingKey,
+  threadGroupCollapsed,
+  threadHeadingState,
+  toggleThreadGroupCollapse,
+} from "@t3tools/client-runtime/state/thread-groups";
 import type { ThreadListGroupHeading } from "@t3tools/client-runtime/state/thread-list";
 import { AsyncResult } from "effect/reactivity";
 import { useMemo } from "react";
@@ -26,6 +32,8 @@ export function useThreadListShelfPreferences() {
     () => new Set(collapsedFolders ?? []),
     [collapsedFolders],
   );
+  const expandedHeadings = loaded ? preferencesResult.value.threadListExpandedHeadings : null;
+  const expandedHeadingKeys = useMemo(() => new Set(expandedHeadings ?? []), [expandedHeadings]);
   const toggledGroups = loaded ? preferencesResult.value.threadListToggledGroups : null;
   const toggledGroupKeys = useMemo(() => new Set(toggledGroups ?? []), [toggledGroups]);
 
@@ -54,27 +62,68 @@ export function useThreadListShelfPreferences() {
       }),
     });
   };
-  const toggleProjectFolder = (folderKey: string) => {
+  const withHeading = (keys: readonly string[] | undefined, key: string, present: boolean) => {
+    const others = (keys ?? []).filter((other) => other !== key);
+    return present ? [...others, key] : others;
+  };
+  const toggleProjectFolder = (folderKey: string, canExpand: boolean) => {
     if (!loaded) return;
+    const key = threadFolderHeadingKey(folderKey);
     void savePreferences({
       transform: (current) => {
-        const next = new Set(current.threadListCollapsedProjectFolders ?? []);
-        if (!next.delete(folderKey)) next.add(folderKey);
-        return { threadListCollapsedProjectFolders: [...next] };
+        const next = nextThreadHeadingState(
+          threadHeadingState(
+            current.threadListCollapsedProjectFolders?.includes(folderKey) === true,
+            current.threadListExpandedHeadings?.includes(key) === true,
+          ),
+          canExpand,
+        );
+        return {
+          threadListCollapsedProjectFolders: withHeading(
+            current.threadListCollapsedProjectFolders,
+            folderKey,
+            next === "collapsed",
+          ),
+          threadListExpandedHeadings: withHeading(
+            current.threadListExpandedHeadings,
+            key,
+            next === "expanded",
+          ),
+        };
       },
     });
   };
 
-  const toggleThreadGroup = ({ section, group }: ThreadListGroupHeading) => {
+  const toggleThreadGroup = ({ section, group, canExpand }: ThreadListGroupHeading) => {
     if (!loaded) return;
+    // Snoozed and Settled groups have two states.
+    const parked = section === "snoozed" || section === "settled";
     void savePreferences({
-      transform: (current) => ({
-        threadListToggledGroups: toggleThreadGroupCollapse(
-          current.threadListToggledGroups ?? [],
-          section,
-          group.id,
-        ),
-      }),
+      transform: (current) => {
+        const toggled = current.threadListToggledGroups ?? [];
+        const collapsed = threadGroupCollapsed(section, group.id, new Set(toggled));
+        const next = nextThreadHeadingState(
+          threadHeadingState(
+            collapsed,
+            !parked && current.threadListExpandedHeadings?.includes(group.id) === true,
+          ),
+          !parked && canExpand,
+        );
+        return {
+          ...((next === "collapsed") === collapsed
+            ? {}
+            : { threadListToggledGroups: toggleThreadGroupCollapse(toggled, section, group.id) }),
+          ...(parked
+            ? {}
+            : {
+                threadListExpandedHeadings: withHeading(
+                  current.threadListExpandedHeadings,
+                  group.id,
+                  next === "expanded",
+                ),
+              }),
+        };
+      },
     });
   };
 
@@ -87,6 +136,7 @@ export function useThreadListShelfPreferences() {
     boringSidebarEnabled,
     collapsedProjectFolderKeys,
     toggledGroupKeys,
+    expandedHeadingKeys,
     toggleThreadGroup,
     toggleSettledShelf,
     toggleSnoozedShelf,

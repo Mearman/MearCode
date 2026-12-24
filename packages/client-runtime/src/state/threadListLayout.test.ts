@@ -475,3 +475,72 @@ describe("buildThreadListRowItems time labels", () => {
     expect(invalidatedRows(before, after)).toBe(2);
   });
 });
+
+describe("heading states", () => {
+  const group = { id: "g", name: "Group" };
+  const thread = (id: string, settled: boolean, grouped: boolean) => ({
+    ...active!,
+    id: ThreadId.make(id),
+    group: grouped ? group : null,
+    ...(settled ? { settledOverride: "settled" as const, settledAt: NOW } : {}),
+  });
+  const open = Array.from({ length: 8 }, (_, index) => `open-${index}`);
+
+  it.each(["group", "folder"] as const)(
+    "lists a %s's every thread, and its settled ones once expanded",
+    (kind) => {
+      const grouped = kind === "group";
+      const build = (expandedHeadingKeys: ReadonlySet<string>) => {
+        const layout = buildThreadListItems({
+          threads: [...open.map((id) => thread(id, false, grouped)), thread("done", true, grouped)],
+          environmentId: active!.environmentId,
+          searchQuery: "",
+          now: NOW,
+          settledShelfExpanded: true,
+          expandedHeadingKeys,
+          projectFolders: grouped
+            ? null
+            : {
+                groups: [
+                  {
+                    key: "p",
+                    memberProjectRefs: [
+                      { environmentId: active!.environmentId, projectId: active!.projectId },
+                    ],
+                  },
+                ],
+                collapsedKeys: new Set(),
+              },
+        });
+        return { layout, ids: layout.items.map((item) => item.thread.id as string) };
+      };
+
+      const unsettled = build(new Set());
+      // A Settled shelf group starts collapsed, so the grouped thread draws no row there.
+      expect(unsettled.layout.items).toHaveLength(grouped ? 8 : 9);
+      expect(unsettled.layout.settledCount).toBe(1);
+
+      const expanded = build(new Set([grouped ? group.id : "folder:p"]));
+      // Listed once, under the heading rather than on the Settled shelf.
+      expect(expanded.ids.filter((id) => id === "done")).toHaveLength(1);
+      expect(expanded.layout.settledCount).toBe(0);
+      expect(expanded.layout.items.at(-1)).toMatchObject({ variant: "slim" });
+      // Heading actions cover the unsettled threads only.
+      if (grouped) {
+        expect(expanded.layout.groupHeadings![0]!.heading.threadKeys).toHaveLength(8);
+      }
+    },
+  );
+
+  it("leaves an all-settled group on the Settled shelf", () => {
+    const layout = buildThreadListItems({
+      threads: [thread("done", true, true)],
+      environmentId: active!.environmentId,
+      searchQuery: "",
+      now: NOW,
+      settledShelfExpanded: true,
+      expandedHeadingKeys: new Set([group.id]),
+    });
+    expect(layout.settledCount).toBe(1);
+  });
+});

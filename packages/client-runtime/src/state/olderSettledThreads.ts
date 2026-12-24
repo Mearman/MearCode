@@ -208,6 +208,20 @@ export function unloadedOlderSettledCount(input: {
   return Math.max(0, unloaded);
 }
 
+/** The scopes narrowed to the projects named `<environment id>:<project id>`. */
+export function olderSettledScopesOfProjects(
+  scopes: ReadonlyArray<OlderSettledScope>,
+  projects: ReadonlySet<string>,
+  olderSettled: (environmentId: EnvironmentId) => OlderSettled | null,
+): ReadonlyArray<OlderSettledScope> {
+  return scopes.map(({ environmentId }) => ({
+    environmentId,
+    projectIds: [...(olderSettled(environmentId)?.counts.keys() ?? [])].filter((id) =>
+      projects.has(`${environmentId}:${id}`),
+    ),
+  }));
+}
+
 /**
  * The pages each environment should read: while the shelf lists fewer than `visibleCount` rows,
  * one more for each environment whose frontier is the shelf's, once its pages have loaded. A

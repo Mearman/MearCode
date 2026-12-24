@@ -93,6 +93,7 @@ import { showMoreOlderSettled } from "../../state/olderSettledShelf";
 import { useThreadRowLayout, useThreadSwipes } from "../threads/thread-row-layout";
 import {
   renderThreadListProjectFolderRow,
+  ThreadListHeadingOlderRow,
   ThreadListGroupHeader,
   ThreadListPendingRow,
   ThreadListRow,
@@ -486,6 +487,7 @@ export function HomeScreen(props: HomeScreenProps) {
     boringSidebarEnabled,
     collapsedProjectFolderKeys,
     toggledGroupKeys,
+    expandedHeadingKeys,
     toggleThreadGroup,
     toggleSettledShelf,
     toggleSnoozedShelf,
@@ -498,7 +500,6 @@ export function HomeScreen(props: HomeScreenProps) {
     projectFolders,
     scopeByKey: folderScopeByKey,
     preferredProjectKey: preferredFolderProjectKey,
-    toggleShowAll: toggleProjectFolderShowAll,
     resolveNewThreadProject,
   } = useThreadListProjectFolders({
     enabled: boringSidebarEnabled,
@@ -536,6 +537,7 @@ export function HomeScreen(props: HomeScreenProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
     olderSettledFailed,
+    loadOlderHeadingThreads,
   } = useThreadList({
     threads: props.threads,
     pendingTasks: props.pendingTasks,
@@ -562,6 +564,7 @@ export function HomeScreen(props: HomeScreenProps) {
     settledShelfExpanded,
     selectedThreadKey,
     toggledGroupKeys,
+    expandedHeadingKeys,
   });
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
@@ -754,7 +757,20 @@ export function HomeScreen(props: HomeScreenProps) {
         />
       );
     }
-    if (item.type === "list-project-folder" || item.type === "list-project-folder-more") {
+    if (item.type === "list-heading-older") {
+      return (
+        <ThreadListHeadingOlderRow
+          pane={sidebarSurface ? "sidebar" : "screen"}
+          {...(olderSettledShelf.loading
+            ? { state: "loading" as const }
+            : olderSettledFailed
+              ? { state: "failed" as const }
+              : {})}
+          onPress={loadOlderHeadingThreads}
+        />
+      );
+    }
+    if (item.type === "list-project-folder") {
       return renderThreadListProjectFolderRow({
         item,
         scopeByKey: folderScopeByKey,
@@ -765,7 +781,6 @@ export function HomeScreen(props: HomeScreenProps) {
           ),
         onNewThreadInProject,
         onToggle: toggleProjectFolder,
-        onToggleShowAll: toggleProjectFolderShowAll,
         pane: sidebarSurface ? "sidebar" : "screen",
       });
     }

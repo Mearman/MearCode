@@ -303,6 +303,121 @@ export function toggleThreadGroupCollapse(
     : [...toggled, key].slice(-MAX_TOGGLED_THREAD_GROUPS);
 }
 
+/**
+ * What a sidebar group or project folder heading lists: nothing but the open thread, every
+ * unsettled thread, or those and its settled ones.
+ */
+export type ThreadHeadingState = "collapsed" | "unsettled" | "expanded";
+
+export function threadHeadingState(collapsed: boolean, showsSettled: boolean): ThreadHeadingState {
+  return collapsed ? "collapsed" : showsSettled ? "expanded" : "unsettled";
+}
+
+/**
+ * The state after a press, which cycles, or after a step up or down, which stops at either end.
+ * A heading with no settled threads cannot expand.
+ */
+export function nextThreadHeadingState(
+  state: ThreadHeadingState,
+  canExpand: boolean,
+  step?: "up" | "down",
+): ThreadHeadingState {
+  if (step === "down") return state === "expanded" ? "unsettled" : "collapsed";
+  if (state === "collapsed") return "unsettled";
+  if (state === "unsettled" && canExpand) return "expanded";
+  return step === "up" ? state : "collapsed";
+}
+
+/**
+ * Splits the settled threads between the headings that list them. `claims` are tried in order, so
+ * a thread two headings could list goes to the first and is listed once.
+ */
+export function claimSettledThreads<T>(
+  settled: readonly T[],
+  claims: ReadonlyArray<(thread: T) => string | undefined>,
+) {
+  const claimed = new Map<string, T[]>();
+  const rest: T[] = [];
+  for (const thread of settled) {
+    let heading: string | undefined;
+    for (const claim of claims) if ((heading = claim(thread)) !== undefined) break;
+    if (heading === undefined) rest.push(thread);
+    else {
+      const threads = claimed.get(heading);
+      if (threads) threads.push(thread);
+      else claimed.set(heading, [thread]);
+    }
+  }
+  return { claimed, rest };
+}
+
+/** The row id of a project folder heading, and the key its settled threads are claimed under. */
+export function threadFolderHeadingKey(folderKey: string) {
+  return `folder:${folderKey}`;
+}
+
+type ExpandableThread = {
+  readonly environmentId: string;
+  readonly projectId: string;
+  readonly group?: { readonly id: string } | null | undefined;
+};
+
+/** A heading that can also list settled threads. */
+export interface ExpandableThreadHeading {
+  /** The heading's row id, or its folder heading key. */
+  readonly key: string;
+  readonly expanded: boolean;
+  /** Set for a thread group, which lists its own settled threads. */
+  readonly groupId?: string;
+  /** `<environment id>:<project id>` of the projects a folder lists, or a group's members are in. */
+  readonly projects: ReadonlySet<string>;
+}
+
+/**
+ * Which settled threads each expanded heading lists, in heading order, and which headings have any
+ * to add. The threads in `rest` stay on the Settled shelf.
+ */
+export function resolveThreadHeadingSettled<T extends ExpandableThread>(
+  headings: readonly ExpandableThreadHeading[],
+  settled: readonly T[],
+  unloadedCount: (projects: ReadonlySet<string>) => number,
+) {
+  const project = (thread: T) => `${thread.environmentId}:${thread.projectId}`;
+  const { claimed, rest } = claimSettledThreads(
+    settled,
+    headings
+      .filter((heading) => heading.expanded)
+      .map((heading) => (thread: T) => {
+        const lists =
+          heading.groupId === undefined
+            ? heading.projects.has(project(thread))
+            : thread.group?.id === heading.groupId;
+        return lists ? heading.key : undefined;
+      }),
+  );
+  const settledGroups = new Set(settled.flatMap((thread) => thread.group?.id ?? []));
+  const settledProjects = new Set(settled.map(project));
+  const extras = new Map(
+    headings.map((heading) => {
+      const unloaded = unloadedCount(heading.projects);
+      const local =
+        heading.groupId === undefined
+          ? [...heading.projects].some((key) => settledProjects.has(key))
+          : settledGroups.has(heading.groupId);
+      return [
+        heading.key,
+        {
+          expanded: heading.expanded,
+          canExpand: local || unloaded > 0,
+          settled: claimed.get(heading.key) ?? [],
+          olderCount: heading.expanded ? unloaded : 0,
+        },
+      ] as const;
+    }),
+  );
+  return { extras, rest };
+}
+
 type Listed = Grouped & {
   readonly archivedAt: string | null;
   readonly settledOverride: "settled" | "active" | null;
