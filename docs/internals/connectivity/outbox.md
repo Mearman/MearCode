@@ -11,10 +11,22 @@ An entry is stored before the interface says it is sending. It holds the machine
 - Answers to secret cards are never stored. They need a live link, and the card says so.
 - Guest sessions do not use the outbox. A shared browser should not keep a guest's text.
 - Entries belong to one device. Another device of the same person does not see them.
-- Taking a machine off the app's list, or signing out, while entries wait for it asks first and offers the text back.
+- Text written for a machine outlives the machine's place in the list ([below](#when-a-machine-leaves-the-list)).
+- An entry that an update cannot read is kept and reported, never dropped.
 - **Every entry can be taken back while it waits,** whatever kind it is. The [rules for cancelling](#cancelling-and-editing) are the same for a message, an answer, an approval and a stop.
 
 A thread's rows, including waiting ones, are drawn from the outbox and not from the open view, so they survive switching thread, reload and restart, and appear the same in every window.
+
+### When a machine leaves the list
+
+A machine can leave an app's list because a person takes it or its last route off, because they sign out of T3 Connect, because an introducer removed it, or because an introduction was withdrawn. What was written for it is waiting entries, drafts in the composer and in cards, and unsent comments on issues, each with its attachments.
+
+- **When a person does it,** the app asks first, names what is unsent and offers to copy or keep it.
+- **When nobody is asked,** everything unsent is kept.
+- What is kept moves into a list of unsent text that belongs to the app and to no machine. It says which machine and thread each was for, and stays until the person copies, sends or deletes it.
+- **Nothing in that list is delivered by itself,** also when a machine with the same identifier is added again. The person sends it where they choose.
+
+A session that ran out or was revoked does not take a machine off the list. Its entries and drafts wait for the person to pair again.
 
 ## What delivery can start
 
@@ -64,7 +76,7 @@ A server restart, or the end of a provider's process, cancels the run that was w
 - **A settle or snooze** is dropped with the reason, since the restart changed the thread.
 - **A dismissal, and withdrawing an entry,** work as always.
 
-A stock server does not say that a continuation is due. A run there that was cancelled without a recorded Stop was cut, and may go on. A stored Stop that finds this stays on the device, says so, and is sent once more under a new identity for the continuation as soon as the thread shows one. It ends when a run that does not continue the cut one is active, or when the person dismisses it. A stored message starts in place of the continuation there, as one sent by hand does.
+A stock server does not say that a continuation is due. A run there that was cancelled without a recorded Stop was cut, and may go on. A run there that is waiting in the queue again was cut before the provider had it: a stored Stop is not sent for it, since the server already holds it, and the device keeps the thread's other messages back and says so. A stored Stop that finds a cancelled run stays on the device, says so, and is sent once more under a new identity for the continuation as soon as the thread shows one. It ends when a run that does not continue the cut one is active, or when the person dismisses it. A stored message starts in place of the continuation there, as one sent by hand does.
 
 ## Delivered once
 
@@ -82,7 +94,7 @@ Three cases sit outside that rule.
 
 - **Never attempted:** both are immediate and local.
 - **Attempted, outcome known:** the interface shows the message as sent. If the server still has it queued, it can be edited or cancelled there.
-- **Attempted, outcome unknown:** the entry stops being sent and is marked as being withdrawn. On the next live session the server is asked to withdraw that identity. In one step the server either reports what already happened or records that the identity must never run, so a copy still in flight cannot arrive afterwards. An edit is a withdrawal followed by a new message, and only once withdrawal succeeded.
+- **Attempted, outcome unknown:** the entry stops being sent and is marked as being withdrawn. On the next live session the server is asked to withdraw that identity. In one step the server either reports what already happened or records that the identity must never run, so a copy still in flight cannot arrive afterwards. An edit is a withdrawal followed by a new message, and only once withdrawal succeeded. The new text is stored before the withdrawal is asked for. If the original turns out to have run, the new text goes back to the composer with that reason.
 
 Resending the original to learn its fate is not allowed, because it might be the delivery that was being cancelled. Against a stock server, which cannot withdraw, the client looks for the message in the thread. If it is there the message was sent. If not, the interface says it may have been sent and lets the person decide; it does not claim the cancel worked.
 
@@ -112,16 +124,17 @@ Stop is bound to the run on screen, whether pressed online or offline.
 | A restart cut it, and its continuation is active                                 | The continuation stops, as if it had been named                                                                  |
 | It has ended, is the latest, and left work running                               | That work is stopped                                                                                             |
 | It has ended, its continuation too if it had one, and nothing it left is running | Nothing is stopped, and the person is told it had already finished                                               |
+| It waits in the queue again, because the restart came before the provider had it | It stays there with its text, held as after an ordinary Stop, and can be edited, sent or cancelled               |
 | A newer run that does not continue it is active                                  | The newer run continues. The person is told and can stop that one                                                |
 | The server does not know that run, as after a restored backup                    | Nothing is stopped, and the person is told that the machine's history changed                                    |
 
-Stock servers already have a command that does this for a named run, so the same one is used everywhere. A MearCode server also follows the run to its continuation, whichever client sends the command. A stock server does not, and there the client does it [as described above](#a-turn-that-a-restart-cut). A Stop that names no run, for leftover background work, is offered only on a live link.
+Stock servers already have a command that does this for a named run, so the same one is used everywhere. **A Stop never removes a message that a person wrote.** Only cancelling it does. A MearCode server also follows the run to its continuation, whichever client sends the command. A stock server does not, and there the client does it [as described above](#a-turn-that-a-restart-cut). A Stop that names no run, for leftover background work, is offered only on a live link.
 
 **A Stop also holds what was written before it.** Messages of that thread still on the device when Stop is pressed, in any window, and answers sent as messages, stay there until the person releases them with one press or writes a new message, which is how a queue held on the server is released too. Those waiting on another device ask first ([above](#delivery)). Otherwise the Stop would arrive first and what is older would start work again behind it.
 
 ## When an action does not apply
 
-A refused, dropped or withdrawn entry stays visible with its reason until the person dismisses it. Text goes back to the composer or stays copyable. A MearCode server gives the reason as a value: already answered, expired, run ended, run cut by a restart, run stopped by a person, run not known, mode changed, thread stopped or held since, thread moved, not allowed. A stock server gives only text, and the client shows that text rather than guessing a reason.
+A refused, dropped or withdrawn entry stays visible with its reason until the person dismisses it. Text goes back to the composer or stays copyable. The same goes for what a person has typed into a card whose request ends before they send it, and for a message that somebody else cancels in the queue. A MearCode server gives the reason as a value: already answered, expired, run ended, run cut by a restart, run stopped by a person, run not known, mode changed, thread stopped or held since, thread moved, not allowed. A stock server gives only text, and the client shows that text rather than guessing a reason.
 
 If the thread moved under a new identity, or was [continued from a copy](ownership-and-replication.md#continuing-when-the-owner-is-gone), the entry says where and offers to send it there. It does not follow on its own, because the new thread's access is a separate grant. An entry whose outcome at the old machine is unknown says first that it may have run there.
 
