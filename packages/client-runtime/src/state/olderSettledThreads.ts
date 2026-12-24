@@ -208,18 +208,38 @@ export function unloadedOlderSettledCount(input: {
   return Math.max(0, unloaded);
 }
 
-/** The scopes narrowed to the projects named `<environment id>:<project id>`. */
-export function olderSettledScopesOfProjects(
-  scopes: ReadonlyArray<OlderSettledScope>,
-  projects: ReadonlySet<string>,
-  olderSettled: (environmentId: EnvironmentId) => OlderSettled | null,
-): ReadonlyArray<OlderSettledScope> {
-  return scopes.map(({ environmentId }) => ({
-    environmentId,
-    projectIds: [...(olderSettled(environmentId)?.counts.keys() ?? [])].filter((id) =>
-      projects.has(`${environmentId}:${id}`),
-    ),
-  }));
+/**
+ * `unloadedOlderSettledCount` for every project in scope at once, keyed
+ * `<environment id>:<project id>`, in one pass over the threads.
+ */
+export function unloadedOlderSettledByProject(input: {
+  readonly olderSettled: (environmentId: EnvironmentId) => OlderSettled | null;
+  readonly scopes: ReadonlyArray<OlderSettledScope>;
+  readonly threads: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly source: OlderSettledRow;
+  }>;
+}): ReadonlyMap<string, number> {
+  const unloaded = new Map<string, number>();
+  const cuts = new Map<EnvironmentId, number>();
+  for (const { environmentId, projectIds } of input.scopes) {
+    const older = input.olderSettled(environmentId);
+    if (older === null) continue;
+    cuts.set(environmentId, older.beforeMs);
+    for (const projectId of projectIds ?? older.counts.keys()) {
+      const count = older.counts.get(projectId);
+      if (count) unloaded.set(`${environmentId}:${projectId}`, count);
+    }
+  }
+  if (unloaded.size === 0) return unloaded;
+  for (const { environmentId, source } of input.threads) {
+    const key = `${environmentId}:${source.projectId}`;
+    const count = unloaded.get(key);
+    if (count && isOlderSettledThreadShell(source, cuts.get(environmentId)!)) {
+      unloaded.set(key, count - 1);
+    }
+  }
+  return unloaded;
 }
 
 /**

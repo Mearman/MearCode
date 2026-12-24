@@ -290,7 +290,7 @@ export function useThreadList(input: {
         ? Math.max(input.settledShelfExpanded ? input.settledLimit : 0, headingOlderTarget)
         : 0,
   });
-  const { isListed, unloadedCount, unloadedCountIn } = olderSettledShelf;
+  const { isListed, unloadedCount, unloadedByProject } = olderSettledShelf;
   const layout = useMemo(
     () =>
       buildThreadListItems({
@@ -319,11 +319,9 @@ export function useThreadList(input: {
         selectedThreadKey: input.selectedThreadKey,
         toggledGroupKeys: input.toggledGroupKeys,
         expandedHeadingKeys: input.expandedHeadingKeys,
-        unloadedSettledCountIn: (projects) =>
-          unloadedCountIn(
-            projects,
-            threads.filter((thread) => thread.archivedAt === null),
-          ),
+        unloadedSettledByProject: unloadedByProject(
+          threads.filter((thread) => thread.archivedAt === null),
+        ),
         isListedSettled: isListed,
         unloadedSettledCount: unloadedCount(
           threads.filter(
@@ -361,7 +359,7 @@ export function useThreadList(input: {
       input.expandedHeadingKeys,
       isListed,
       unloadedCount,
-      unloadedCountIn,
+      unloadedByProject,
       scopes,
     ],
   );
@@ -394,6 +392,11 @@ export function useThreadList(input: {
     input.activeReorderEnvironmentIds,
     activeReorderDisabled,
   );
+  const olderSettledState = olderSettledShelf.loading
+    ? "loading"
+    : olderSettledFailed
+      ? "failed"
+      : undefined;
   const items = useMemo(() => {
     const visibleReorderEnvironmentIds = visibleReorderEnvironmentIdsForMask(
       layout.items,
@@ -420,6 +423,7 @@ export function useThreadList(input: {
       moveAvailability,
       shelfPreferencesLoading: !input.shelfPreferencesLoaded,
       groupHeadings: layout.groupHeadings,
+      olderSettledState,
       resolve: messages,
     });
   }, [
@@ -435,11 +439,21 @@ export function useThreadList(input: {
     moveAvailability,
     input.shelfPreferencesLoaded,
     messages,
+    olderSettledState,
   ]);
+  // A recycled cell may hold an earlier press handler, so the target grows from its current value.
+  const pageOlder = () =>
+    setHeadingOlderTarget(
+      (target) =>
+        Math.max(target, layout.listedSettledThreads.length) + THREAD_LIST_SETTLED_PAGE_COUNT,
+    );
   const loadOlderHeadingThreads = () => {
-    if (olderSettledShelf.loading) return;
     olderSettledShelf.retry();
-    setHeadingOlderTarget(layout.listedSettledThreads.length + THREAD_LIST_SETTLED_PAGE_COUNT);
+    pageOlder();
+  };
+  // Headings can hold every loaded row, so the shelf's own "Show more" may need to page.
+  const revealShelfRows = () => {
+    if ((layout.listedShelfSettledCount ?? 0) <= input.settledLimit) pageOlder();
   };
   return {
     layout,
@@ -448,6 +462,7 @@ export function useThreadList(input: {
     olderSettledShelf,
     olderSettledFailed,
     loadOlderHeadingThreads,
+    revealShelfRows,
   };
 }
 

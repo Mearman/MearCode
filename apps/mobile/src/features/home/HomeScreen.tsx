@@ -538,6 +538,7 @@ export function HomeScreen(props: HomeScreenProps) {
     olderSettledShelf,
     olderSettledFailed,
     loadOlderHeadingThreads,
+    revealShelfRows,
   } = useThreadList({
     threads: props.threads,
     pendingTasks: props.pendingTasks,
@@ -761,11 +762,7 @@ export function HomeScreen(props: HomeScreenProps) {
       return (
         <ThreadListHeadingOlderRow
           pane={sidebarSurface ? "sidebar" : "screen"}
-          {...(olderSettledShelf.loading
-            ? { state: "loading" as const }
-            : olderSettledFailed
-              ? { state: "failed" as const }
-              : {})}
+          {...(item.state === undefined ? {} : { state: item.state })}
           onPress={loadOlderHeadingThreads}
         />
       );
@@ -1180,7 +1177,10 @@ export function HomeScreen(props: HomeScreenProps) {
                           ? { state: "failed" as const }
                           : {})}
                       onPress={() =>
-                        showMoreOlderSettled(olderSettledShelf, olderSettledFailed, showMoreSettled)
+                        showMoreOlderSettled(olderSettledShelf, olderSettledFailed, () => {
+                          revealShelfRows();
+                          showMoreSettled();
+                        })
                       }
                     />
                   ) : null

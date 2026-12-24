@@ -62,6 +62,7 @@ internal val PIERRE_SYMBOLS: Map<String, String> = mapOf(
   "checkmark.shield" to "ic_pierre_shield",
   "checkmark.square" to "ic_pierre_squircle_check",
   "chevron.down" to "ic_pierre_chevron",
+  "chevron.down.2" to "ic_pierre_chevrons_down",
   "chevron.left" to "ic_pierre_chevron_flat_flip_x",
   "chevron.left.forwardslash.chevron.right" to "ic_pierre_code",
   "chevron.right" to "ic_pierre_chevron_flat",

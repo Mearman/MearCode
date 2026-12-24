@@ -554,3 +554,43 @@ describe("carried group rows", () => {
     expect(apply(-40, 0).y).toBe(-40);
   });
 });
+
+describe("sorting around an expanded group", () => {
+  const member = (key: string, nested = false): SidebarListItem => ({
+    kind: "thread",
+    key,
+    section: "active",
+    group: "g",
+    ...(nested ? { nested: true } : {}),
+  });
+  const items: readonly SidebarListItem[] = [
+    pinnedHeader,
+    divider,
+    { kind: "group", key: "heading", section: "active", group: "g" },
+    member("g1"),
+    member("g2"),
+    member("done", true),
+    thread("a1", "active"),
+    thread("a2", "active"),
+    thread("a3", "active"),
+    settledHeader,
+    marker("settled-placeholder"),
+  ];
+  const move = (active: string, over: string) => {
+    const moved = preview({ items, settledOrder: [], settledExpanded: true }, active, over);
+    return (key: string) => moved.get(key)?.y ?? 0;
+  };
+
+  it("previews a loose row below the rows the drop puts it below", () => {
+    const y = move("a1", "a3");
+    expect(y("a2")).toBeLessThan(0);
+    expect(y("a3")).toBeLessThan(0);
+    expect(y("done")).toBe(0);
+  });
+
+  it("previews a new last member above the group's settled rows", () => {
+    const y = move("g1", "g2");
+    expect(y("g2")).toBeLessThan(0);
+    expect(y("done")).toBe(0);
+  });
+});

@@ -308,7 +308,7 @@ export function ThreadGroupHeader(props: {
           {/* As wide as a row's project icon, so the name starts where row titles do. */}
           <View layout={GROUP_CHEVRON_LAYOUT}>
             <Icon
-              name={heading.collapsed ? "chevron.right" : "chevron.down"}
+              name={headingChevron(heading.collapsed, heading.state === "expanded")}
               size={12}
               color={mutedColor}
             />
@@ -373,6 +373,7 @@ export function ThreadGroupHeader(props: {
 export function ProjectFolderHeader(props: {
   readonly scope: HomeProjectScope;
   readonly collapsed: boolean;
+  readonly expanded: boolean;
   readonly hiddenCount: number;
   readonly dot: ProjectFolderDot | null;
   readonly onToggle: () => void;
@@ -448,18 +449,15 @@ export function ProjectFolderHeader(props: {
         onPress={props.onToggle}
         layout={{ width: 28, height: 40, alignItems: "center", justifyContent: "center" }}
       >
-        <Icon
-          name={props.collapsed ? "chevron.right" : "chevron.down"}
-          size={12}
-          color={mutedColor}
-        />
+        <Icon name={headingChevron(props.collapsed, props.expanded)} size={12} color={mutedColor} />
       </Pressable>
     </View>
   );
 }
 
-export function ProjectFolderMoreRow(props: {
-  readonly hiddenCount: number;
+/** Reads the next page of settled threads for the expanded heading above it. */
+export function HeadingOlderRow(props: {
+  readonly state: "loading" | "failed" | undefined;
   readonly onPress: () => void;
   readonly sidebarPane?: boolean;
 }) {
@@ -467,10 +465,11 @@ export function ProjectFolderMoreRow(props: {
   const m = useMessages();
   const sidebarPane = props.sidebarPane === true;
   const color = sidebarPane ? theme.drawerForegroundMuted : theme.muted;
-  const count = props.hiddenCount;
   return (
     <Pressable
-      onPress={props.onPress}
+      onPress={() => {
+        if (props.state !== "loading") props.onPress();
+      }}
       layout={{
         flexDirection: "row",
         alignItems: "center",
@@ -480,16 +479,22 @@ export function ProjectFolderMoreRow(props: {
         paddingRight: sidebarPane ? SIDEBAR_EDGE_INSET : 20,
       }}
     >
-      <Icon name={count === 0 ? "chevron.up" : "chevron.down"} size={13} color={color} />
+      <Icon name="chevron.down" size={13} color={color} />
       <Text fontSize={14} color={color} layout={{ flex: 1 }}>
-        {count > 0
-          ? m(
-              msg`${plural({ count }, { one: part`Show ${{ count }} more`, other: part`Show ${{ count }} more` })}`,
-            )
-          : m(msg("Show less"))}
+        {props.state === "loading"
+          ? m(msg("Loading"))
+          : props.state === "failed"
+            ? m(msg("Could not load older threads. Retry"))
+            : m(msg("Load older settled threads"))}
       </Text>
     </Pressable>
   );
+}
+
+/** Right when collapsed, down when open, doubled when settled threads are listed too. */
+function headingChevron(collapsed: boolean, expanded: boolean) {
+  if (collapsed) return "chevron.right";
+  return expanded ? "chevron.down.2" : "chevron.down";
 }
 
 /** apps/mobile's ThreadListShowMoreRow under the Settled shelf: the next page of settled rows. */
