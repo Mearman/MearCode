@@ -1,0 +1,42 @@
+name: End to end for pingdotgg/t3code#24667
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - evidence/t3-24667-tests
+    paths:
+      - e2e/**
+permissions:
+  contents: read
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: with-the-fix
+            repository: Mearman/t3code
+            ref: fix/24667-agent-message-skills
+          - label: main-without-it
+            repository: pingdotgg/t3code
+            ref: 72387102edd43fd1b85f61a2d8bd8946b0d04e16
+    name: ${{ matrix.label }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repository }}
+          ref: ${{ matrix.ref }}
+      - uses: actions/checkout@v4
+        with:
+          path: rig
+          ref: evidence/t3-24667-tests
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.15.1
+      - run: pnpm install --frozen-lockfile --filter "t3..."
+      - run: npm install -g @anthropic-ai/claude-code@2.1.353 @openai/codex@0.178.0
+      - run: claude --version && codex --version
+      - run: mv rig/e2e/rig.py "$RUNNER_TEMP/rig.py" && rm -rf rig && python3 -I "$RUNNER_TEMP/rig.py" "$PWD"
