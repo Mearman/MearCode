@@ -342,6 +342,62 @@ describe("CLIProxyAPI built-in management API", () => {
     }),
   );
 
+  const sharedEmail = { provider: "claude", email: "same@example.com" };
+  const twoOrganisations = [
+    { ...sharedEmail, id: "team.json", auth_index: "t" },
+    { ...sharedEmail, id: "max.json", auth_index: "m" },
+  ];
+  const claudeHub = (fails: (url: string, authIndex: string) => boolean) => (request: RequestBody) => {
+    const url = request.url ?? "";
+    if (fails(url, request.auth_index)) return { status: 401, body: {} };
+    return {
+      status: 200,
+      body: url.endsWith("/api/oauth/profile")
+        ? { organization: { uuid: `org-${request.auth_index}` } }
+        : { seven_day: { utilization: 10, resets_at: null } },
+    };
+  };
+
+  it.effect("keeps the organisation when the usage read fails", () =>
+    Effect.gen(function* () {
+      const test = fixture({
+        accounts: twoOrganisations,
+        upstream: claudeHub((url) => url.endsWith("/usage")),
+      });
+      const { accounts: result } = yield* (yield* test.api).readAccounts(config);
+      expect(result.map((account) => account.workspaceId)).toEqual(["org-t", "org-m"]);
+    }),
+  );
+
+  it.effect("keeps the last organisation when a later profile read fails", () =>
+    Effect.gen(function* () {
+      let expired = false;
+      const test = fixture({
+        accounts: twoOrganisations,
+        upstream: (request) => claudeHub(() => expired)(request),
+      });
+      const api = yield* test.api;
+      yield* api.readAccounts(config);
+      expired = true;
+      const { accounts: result } = yield* api.readAccounts(config);
+      expect(result.map((account) => account.workspaceId)).toEqual(["org-t", "org-m"]);
+    }),
+  );
+
+  it.effect("separates an account whose organisation was never read", () =>
+    Effect.gen(function* () {
+      const test = fixture({
+        accounts: twoOrganisations,
+        upstream: claudeHub((url, authIndex) => authIndex === "m" && url.endsWith("/profile")),
+      });
+      const { accounts: result } = yield* (yield* test.api).readAccounts(config);
+      expect(result.map((account) => account.workspaceId)).toEqual([
+        "org-t",
+        "unidentified:max.json",
+      ]);
+    }),
+  );
+
   it.effect("reads an xAI account as Grok with Grok CLI headers", () =>
     Effect.gen(function* () {
       const test = fixture({

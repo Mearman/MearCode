@@ -258,6 +258,8 @@ type HubReading = Omit<UsageLimitSourceAccount, "id" | "driver">;
 interface HubProvider {
   readonly driver: ProviderDriverKind;
   readonly header: (account: AuthFile) => Record<string, string>;
+  /** The account's workspace when the listing lacks it, read apart from usage so it outlives a failed probe. */
+  readonly readWorkspaceId?: (call: HubCall) => Effect.Effect<Option.Option<string>>;
   readonly read: (input: {
     readonly account: AuthFile;
     readonly call: HubCall;
@@ -373,18 +375,14 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
         // The OAuth usage endpoint can return 429 without a Claude Code user agent.
         "User-Agent": "claude-code/2.1.273",
       }),
+      readWorkspaceId: (call) =>
+        call("https://api.anthropic.com/api/oauth/profile").pipe(
+          Effect.flatMap(decodeClaudeProfile),
+          Effect.map((profile) => profile.organization.uuid),
+          Effect.option,
+        ),
       read: Effect.fnUntraced(function* ({ account, call, checkedAt }) {
-        const [usageBody, organization] = yield* Effect.all(
-          [
-            call("https://api.anthropic.com/api/oauth/usage"),
-            call("https://api.anthropic.com/api/oauth/profile").pipe(
-              Effect.flatMap(decodeClaudeProfile),
-              Effect.map((profile) => profile.organization.uuid),
-              Effect.option,
-            ),
-          ],
-          { concurrency: "unbounded" },
-        );
+        const usageBody = yield* call("https://api.anthropic.com/api/oauth/usage");
         const usage = yield* decodeClaudeUsage(usageBody);
         const model_scoped = (usage.limits ?? []).flatMap((limit) =>
           limit.kind === "weekly_scoped" && limit.scope?.model && typeof limit.percent === "number"
@@ -406,11 +404,6 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
         };
         return {
           ...listedIdentity(account),
-          // One email can hold several Claude organizations; local Claude keys by organization too.
-          ...Option.match(organization, {
-            onNone: () => ({}),
-            onSome: (workspaceId) => ({ workspaceId }),
-          }),
           plan: "Claude Subscription",
           usageLimits: claudeUsageResponseToLimits({
             checkedAt,
@@ -442,9 +435,25 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
   ],
 ]);
 
+/** An account of an unknown organisation must not merge with a sibling that shares its email. */
+function separateUnidentified(
+  accounts: ReadonlyArray<UsageLimitSourceAccount>,
+): ReadonlyArray<UsageLimitSourceAccount> {
+  return accounts.map((account) => {
+    if (account.driver !== "claudeAgent" || account.workspaceId || !account.email) return account;
+    const shared = accounts.some(
+      (other) =>
+        other !== account && other.driver === account.driver && other.email === account.email,
+    );
+    return shared ? { ...account, workspaceId: `unidentified:${account.id}` } : account;
+  });
+}
+
 export const makeCliproxyApi = Effect.gen(function* () {
   const client = yield* HttpClient.HttpClient;
   const digest = yield* Digest.Digest;
+  // An expired token fails the profile read too; the organisation it last answered with still holds.
+  const knownWorkspaces = new Map<string, string>();
 
   const management = Effect.fn("CliproxyApi.management")(function* (
     hub: CliproxyHub,
@@ -526,7 +535,15 @@ export const makeCliproxyApi = Effect.gen(function* () {
   ) {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     const call: HubCall = (url, data) => apiCall(hub, account, provider.header(account), url, data);
-    const reading = yield* provider.read({ account, call, checkedAt }).pipe(
+    const workspaceKey = `${hub.url}\0${account.id}\0${account.email ?? ""}`;
+    const readWorkspaceId = (provider.readWorkspaceId?.(call) ?? Effect.succeedNone).pipe(
+      Effect.map((read) => {
+        if (Option.isSome(read)) knownWorkspaces.set(workspaceKey, read.value);
+        const workspaceId = knownWorkspaces.get(workspaceKey);
+        return workspaceId === undefined ? {} : { workspaceId };
+      }),
+    );
+    const readUsage = provider.read({ account, call, checkedAt }).pipe(
       Effect.catch((error) =>
         Effect.succeed({
           ...listedIdentity(account),
@@ -541,7 +558,10 @@ export const makeCliproxyApi = Effect.gen(function* () {
         }),
       ),
     );
-    return { id: account.id, driver: provider.driver, ...reading };
+    const [workspace, reading] = yield* Effect.all([readWorkspaceId, readUsage], {
+      concurrency: 2,
+    });
+    return { id: account.id, driver: provider.driver, ...reading, ...workspace };
   });
 
   const readAccounts = Effect.fn("CliproxyApi.readAccounts")(function* (
@@ -593,7 +613,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
       { concurrency: 2 },
     );
     return {
-      accounts: readings.map((reading, index) => {
+      accounts: separateUnidentified(readings).map((reading, index) => {
         const listed = models[index];
         return listed && Option.isSome(listed) ? { ...reading, models: listed.value } : reading;
       }),
