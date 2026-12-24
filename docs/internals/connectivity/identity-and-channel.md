@@ -18,7 +18,7 @@ Each environment has one long-lived identity key pair. The private half stays in
 | Source                                                                              | Accepted                                                                                           |
 | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | A pairing link, which carries the key beside the code                               | Yes. The person moved the link between the machines.                                               |
-| An introduction from a machine marked as an introducer                              | Yes, within that introducer's cap.                                                                 |
+| An introduction from a machine marked as an introducer                              | Yes, within that introducer's cap, and never in place of an existing link or pin.                  |
 | A person confirming that the fingerprint matches the one shown on the other machine | Yes.                                                                                               |
 | A key read over an existing connection to a machine paired before keys existed      | Kept as unconfirmed. Nothing that needs a pin uses it until the person confirms it or pairs again. |
 | An announcement, a link report, or a machine on the path                            | Never. At most it is a suggestion to look.                                                         |
@@ -26,7 +26,7 @@ Each environment has one long-lived identity key pair. The private half stays in
 
 **The account does not vouch for a key.** Its listing carries none, and reading one through the tunnel trusts the operator of the tunnel. A person may still confirm the fingerprint of a machine they found that way.
 
-A pairing code that comes with a key is spent inside the channel, or over a transport already verified for that address (validated TLS, or Tailscale). A code typed without a key can go over the local network only after the person confirms the fingerprint, because anyone can announce a machine under a familiar name and collect the code. Pairing with a machine that has no channel, such as a stock release or one with every feature that needs it off, works as it does without any of this.
+A pairing code that comes with a key is spent inside the channel, or over a transport already verified for that address (validated TLS, or [Tailscale by its own status](routes-and-health.md#reachable-means-the-link-works)). A code typed without a key can go over the local network only after the person confirms the fingerprint, because anyone can announce a machine under a familiar name and collect the code. Pairing with a machine that has no channel, such as a stock release or one with every feature that needs it off, works as it does without any of this.
 
 A person confirms or accepts a key on any client and on the command line. Agents can see the state of a key and cannot change it.
 
