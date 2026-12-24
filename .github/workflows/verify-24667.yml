@@ -1,0 +1,40 @@
+name: Verify fix for pingdotgg/t3code#24667
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - evidence/t3-24667-tests
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Mearman/t3code
+          ref: fix/24667-agent-message-skills
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.15.1
+      - run: pnpm install --frozen-lockfile
+      - name: New tests without the fix
+        continue-on-error: true
+        run: |
+          git fetch -q --depth 1 https://github.com/pingdotgg/t3code c97991e978595125d6743b9b67ca171e30fdb185
+          git checkout c97991e978595125d6743b9b67ca171e30fdb185 apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts apps/server/src/orchestration-v2/NotificationMailbox.ts apps/server/src/orchestration-v2/Orchestrator.ts apps/server/src/orchestration-v2/ProviderTurnControlService.ts apps/server/src/orchestration-v2/ProviderTurnStartService.ts apps/server/src/orchestration-v2/restartSteerPrompt.ts packages/contracts/src/orchestrationV2.ts packages/provider-core/src/server/ProviderAdapter.ts
+          (cd packages/contracts && pnpm exec vp test run src/orchestrationV2.test.ts 2>&1 | grep -E "×|Test Files|Tests " | head -30) || true
+          (cd apps/server && pnpm exec vp test run src/orchestration-v2/Adapters/ClaudeAdapter.test.ts stories/ProviderTurnStart.story.ts -t "relayed|24667" 2>&1 | grep -E "✓|×|Test Files|Tests " | head -30) || true
+          git checkout HEAD apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts apps/server/src/orchestration-v2/NotificationMailbox.ts apps/server/src/orchestration-v2/Orchestrator.ts apps/server/src/orchestration-v2/ProviderTurnControlService.ts apps/server/src/orchestration-v2/ProviderTurnStartService.ts apps/server/src/orchestration-v2/restartSteerPrompt.ts packages/contracts/src/orchestrationV2.ts packages/provider-core/src/server/ProviderAdapter.ts
+      - name: Contracts tests
+        working-directory: packages/contracts
+        run: pnpm exec vp test run
+      - name: Server orchestration, MCP and story tests
+        if: always()
+        working-directory: apps/server
+        run: pnpm exec vp test run src/orchestration-v2 src/mcp src/peer src/scheduledTasks stories
+      - name: Check
+        if: always()
+        run: pnpm exec vp run check
