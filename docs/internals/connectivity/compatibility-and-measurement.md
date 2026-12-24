@@ -12,9 +12,9 @@ The check uses a published upstream release, pinned by version and checksum, bec
 | MearCode client to stock server | The same, including after a dropped connection         |
 | Links, each way                 | Link, read, launch, revoke, link again                 |
 
-Each direction runs once with every optional feature off and once with every one on. What a single feature adds to the wire is checked for that feature alone, on and off, by decoding with the pinned release, which costs little enough to do for each. The list of features comes from the product's own definitions, so a new one cannot be left out by forgetting it.
+New links are made at addresses with TLS, because a MearCode machine makes none at one [that nothing verifies](routes-and-health.md#reachable-means-the-link-works). A link that already exists at a plain address on the same computer is exercised as well, and must work as it does between stock machines. Each direction runs once with every optional feature off and once with every one on. What a single feature adds to the wire is checked for that feature alone, on and off, by decoding with the pinned release, which costs little enough to do for each. The list of features comes from the product's own definitions, so a new one cannot be left out by forgetting it.
 
-- **Off means unchanged:** the same messages in the same order, no new listener, no new announcement, no new background work.
+- **Off means unchanged:** apart from the check of a link and new links at unverified addresses, the same messages in the same order, no new listener, no new announcement, no new background work.
 - **On means additive:** a stock peer sees nothing it cannot read, and no copied or relayed entry in its lists.
 - What MearCode encodes is also decoded with the pinned release's own definitions, which finds a value a stock peer would reject without running a browser.
 - Safety conditions are tested by what the stock server does with them. A test shows that the client never sends one there.

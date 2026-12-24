@@ -26,7 +26,7 @@ Each environment has one long-lived identity key pair. The private half stays in
 
 **The account does not vouch for a key.** Its listing carries none, and reading one through the tunnel trusts the operator of the tunnel. A person may still confirm the fingerprint of a machine they found that way.
 
-A pairing code that comes with a key is spent inside the channel, or over a transport already verified for that address (validated TLS, or [Tailscale by its own status](routes-and-health.md#reachable-means-the-link-works)). A code typed without a key can go over the local network only after the person confirms the fingerprint, because anyone can announce a machine under a familiar name and collect the code. Pairing with a machine that has no channel, such as a stock release or one with every feature that needs it off, works as it does without any of this.
+A pairing code that comes with a key is spent inside the channel, or over a transport already verified for that address (validated TLS, or [Tailscale by its own status](routes-and-health.md#reachable-means-the-link-works)). A code typed without a key can go over the local network only after the person confirms the fingerprint, because anyone can announce a machine under a familiar name and collect the code. Pairing an app with a machine that has no channel, such as a stock release or one with every feature that needs it off, works as it does without any of this. A new link between two machines is made only through a channel to the other's key or at an address [that is verified](routes-and-health.md#reachable-means-the-link-works). A link that already exists goes on, and can be made again, at the addresses it has.
 
 A person confirms or accepts a key on any client and on the command line. Agents can see the state of a key and cannot change it.
 
@@ -51,7 +51,7 @@ One channel runs from a client, or a linking server, to one target and ends only
 - A relayed path always uses the channel. A target that cannot, such as a stock release, is reached directly or not at all, and the interface says why.
 - **The requirement belongs to the pinned machine and not to an address.** Once a client knows that a machine offers the channel, no unencrypted address of it is used in clear without the person's explicit agreement, including addresses never seen before and a machine that stops offering it. A client knows this from the pairing link, which says so beside the key, from an introduction, or from one channel that worked. The public description alone cannot show that a machine has no channel, because someone on the network can remove the offer.
 - A wrong clock on a device makes a valid handshake certificate look expired. That is shown as a clock problem with both times, not as a wrong key.
-- Routes in use before any of this keep working as they did until the person turns on a feature that needs the channel.
+- An app's routes in use before any of this keep working as they did until the person turns on a feature that needs the channel. A link's stored addresses keep working for [the calls links already make](routes-and-health.md#reachable-means-the-link-works), and once the other machine's key is pinned and it is known to offer the channel, those calls go through it.
 
 ## What "audited" means here
 
