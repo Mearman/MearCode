@@ -6,12 +6,12 @@ Four things are kept apart: **finding** a machine, **approving** it, **telling**
 
 Every way of finding puts machines into one list, which says how each was found and what it claims to be called. An entry disappears when the machine stops answering. The list is an offer to link. Until a person links, a found machine receives nothing except a request for its public description.
 
-| Way                       | Finds                                                                                           | Limits                                                                                        |
-| ------------------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Local network             | Machines on the same network, by DNS-SD                                                         | Networks that block multicast. On macOS the server needs Local Network permission             |
-| Tailscale                 | Online machines on the tailnet that answer as an environment, looked up when the list is opened | Only the usual port. Other people's machines on a shared tailnet are labelled and listed last |
-| T3 Connect                | Machines on the same account                                                                    | Needs an account and a signed-in app or host                                                  |
-| A linked machine's report | Machines it is linked with                                                                      | What it says about others is hearsay                                                          |
+| Way                       | Finds                                                                                                                | Limits                                                                                        |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Local network             | Machines on the same network, by DNS-SD                                                                              | Networks that block multicast. On macOS the server needs Local Network permission             |
+| Tailscale                 | Online machines on the tailnet that answer as an environment, stock ones included, looked up when the list is opened | Only the usual port. Other people's machines on a shared tailnet are labelled and listed last |
+| T3 Connect                | Machines on the same account                                                                                         | Needs an account and a signed-in app or host                                                  |
+| A linked machine's report | Machines it is linked with                                                                                           | What it says about others is hearsay                                                          |
 
 Each way works without the others and has its own switch. Local network and Tailscale discovery are off by default and need no account or hosted service. A web page cannot search a network, so it shows what a machine it is connected to has found. A phone can search the local network itself, which matters when it knows no machine yet.
 
@@ -32,14 +32,14 @@ By default a server listens only on its own computer, so an announcement alone w
 
 ## Linking a found machine
 
-Linking is explicit and has its own access level. The pairing code comes from the machine being linked to and carries its key, and the code is spent inside a channel to that key. A code without a key needs the person to confirm that the fingerprints match ([pins](identity-and-channel.md#where-a-pin-comes-from)). A code is never sent to an address that has not proved its identity.
+Linking is explicit and has its own access level. The pairing code comes from the machine being linked to and carries its key, and the code is spent inside a channel to that key. A code without a key needs the person to confirm that the fingerprints match ([pins](identity-and-channel.md#where-a-pin-comes-from)). A code is never sent to a found address that has not proved its identity. A machine without a key, such as a stock release found on a tailnet, is linked with its pairing code as it is without discovery, over a connection that is encrypted already.
 
-**Same account, no access.** Two machines on one T3 Connect account have no access to each other until someone links them. A tunnel address in a pairing link already lets a link cross networks and survive local address changes. What is added is that a signed-in host can offer the account's machines without an app open, and that existing links learn a tunnel address when the machine reports it.
+**Same account, no access between machines.** Two machines on one T3 Connect account have no access to each other until someone links them. For a signed-in app it is different: the account and its operator can already admit an app to a machine, and the machine's setting that asks for approval of each new device is the control. Nothing here widens that. A tunnel address in a pairing link already lets a link cross networks and survive local address changes. What is added is that a signed-in host can offer the account's machines without an app open, and that existing links learn a tunnel address when the machine reports it.
 
 ## T3 Connect in MearCode builds
 
 - Desktop and command line sign in and return to MearCode. MearCode and upstream's app on one computer are separate environments under one account, and each counts towards the account's host limit.
-- **The hosted account service refuses sign-in from a web origin it does not know, so a MearCode web page cannot sign in.** Only the operator of that service can change this. The web client reaches account machines through a machine that is signed in, which lists them for it.
+- **The hosted account service refuses sign-in from a web origin it does not know, so a MearCode web page cannot sign in.** Only the operator of that service can change this. A machine that is signed in lists the account's machines for the web client. **It only lists them.** The page opens those it already has permission for, by pairing or introduction, and offers to pair with the rest. The machine never obtains or passes on a credential for the page, since a page with limited access to one machine would then have full access to all.
 - Passkeys are tied to upstream's application signing and are not offered.
 - Upstream could object to or block a distributed fork using its service. Everything else on these pages must work without T3 Connect, which is why local discovery and relaying never depend on it.
 
@@ -47,12 +47,15 @@ Linking is explicit and has its own access level. The pairing code comes from th
 
 Each machine can state which machines it links to, in which direction, at which access level, and whether each link works. The statement is signed and numbered. A machine keeps the newest statement from each origin it knows and passes them on when a linked machine asks, so a whole set of machines can be seen through one of them. Merging by origin and number means that cycles settle without special handling.
 
+- A report covers links, and not machines that were merely found. Passing on what a machine sees on its network would tell every linked machine about other people's computers.
 - A report contains names, identities, directions, access levels, states and times. It never contains addresses, credentials or error text, because error text can contain addresses.
 - A machine that cannot be asked is shown as unknown, with when it was last heard. Unknown is not the same as having no links.
 - **A signature helps only a reader who has pinned the signer.** Any machine can invent another together with its key and its links. Statements from machines the reader has not pinned are shown as reported by whoever passed them on, may suggest a path to try, and never create a pin or grant.
+- **Numbers survive a restore.** Before it signs, a machine learns from its peers the highest number of its own that they hold, and goes past it. Two different reports with one number mean that two machines share an identity, which is shown.
+- A machine keeps a bounded number of unpinned origins for each linked machine, so that inventing them cannot fill its storage.
 - Reporting grants no access. It does tell every linked machine, even one with read-only access, the names of all the others. The setting says so and is off by default.
 
-The same reports draw the map and the list, find relay paths, and carry removals.
+The same reports draw the map and the list, and find relay paths. Removals travel separately ([below](#removal)) and do not depend on this setting.
 
 ## Introducers
 
@@ -60,11 +63,11 @@ An introducer is a linked and pinned machine that a person marks, **on each rece
 
 **The new machine marks the introducer too.** When it is first linked with one, the person, who is already acting on both, is asked there whether to mark it and up to which level. Without that mark only half the links can be made: the new machine can reach the others, but nothing may reach it, because no machine accepts an introduction it did not ask for.
 
-1. The introducer signs a statement to each side naming the other's key and the level asked for.
-2. Each side checks that it marked this introducer, lowers the level to the cap and to the introducer's own level there, and issues a credential that only the named key can use, inside the channel.
+1. The introducer signs a statement to each side naming the receiver, the other's key, the level asked for and how to reach it: the addresses its own link uses, or itself as the first machine on a path. Each statement has an identity of its own, ends after a short time and is used once. One made before the receiver dropped, lowered or removed that machine is refused, so an old statement cannot be played back.
+2. Each side checks that the statement is addressed to it and still good and that it marked this introducer, lowers the level to the cap and to the introducer's own level there, and issues a credential that only the named key can use, inside the channel.
 3. Two one-way links result, one in each direction, each with its own level and a record of who introduced it.
 
-An app's saved connection is covered in the same way (below).
+An app's saved connection is covered in the same way (below). Two machines that share no direct route are linked in the same way once linked servers can use [relayed paths](routes-and-health.md#relaying). Until then each says that the other cannot be reached.
 
 - **Marked by hand, never inherited.** An introduced machine is an ordinary linked machine. An introducer's introducer has no standing.
 - **Separate from access.** Being an introducer does not need full access, and full access does not make a machine an introducer.
@@ -74,21 +77,34 @@ An app's saved connection is covered in the same way (below).
 
 ### Covering the apps
 
-An app has its own key on the device. Desktop, mobile and web pages served securely have one, and it can bind a session. **A web page served over an unencrypted address has none, because browsers withhold the means there.** It cannot be introduced, since its credential could be used by whoever carried it. It is told to use the app, a secure address, or a pairing link for each machine. Approving an app on an introducer sends the same signed statement, naming the app's key and the access it asked for. The receiving machine applies the same cap and issues a credential only that key can use, so a relay or introducer that carries it cannot use it. The app receives the machine's pin in the same step, and with it a saved machine and every route that machine reports. This is also how an app gets [read-only permission through a relay](routes-and-health.md#permission-through-a-relay) for a machine it has never met directly.
+An app has its own key on the device. Desktop, mobile and web pages served securely have one, and it can bind a session. **A web page served over an unencrypted address has none, because browsers withhold the means there.** It cannot be introduced, since its credential could be used by whoever carried it. It is told to use the app, a secure address, or a pairing link for each machine.
+
+Approving an app on an introducer sends the same signed statement, naming the app's key and the access it asked for. The receiving machine applies a cap that the person sets separately for apps, because an app is of little use without writing while an introduced machine should start with the least. It issues a credential only that key can use, so a relay or introducer that carries it cannot use it.
+
+**The app chooses too.** It asks once whether to accept machines from this introducer. After that it receives each machine's pin, and with it a saved machine and every route that machine reports. Each such machine shows who vouched for it. An introduction never replaces or merges with a saved machine or a pin the app already has, so a compromised introducer cannot pass its own machine off as one of them.
+
+The order does not matter: an app approved later gets every machine, and a machine approved later appears in every app that was approved before it.
+
+This is also how an app gets [read-only permission through a relay](routes-and-health.md#permission-through-a-relay) for a machine it has never met directly.
 
 ## Removal
 
-Removing a machine ends its sessions, links, channels, introductions and permission to hold copies, here and at once. It leaves a signed record against the machine's identity that is kept permanently and travels with the reports.
+Removing a machine or an introduced app ends its sessions, links, channels and introductions, here and at once. **It also ends what it created.** A machine with a full-access link can have paired apps of its own, whose sessions are separate. Pairing records who asked, and removal ends unspent codes and the sessions that came from them, and lists each. Sessions from before this was recorded are listed as unknown. An address for a file that was already handed out works until it expires.
 
-| Who removed it                                 | On another machine                             |
-| ---------------------------------------------- | ---------------------------------------------- |
-| A person at that machine                       | Applied                                        |
-| A machine that machine marked as an introducer | Applied and shown, with a way to undo it there |
-| Any other machine                              | Offered, not applied                           |
+Removal leaves a signed record against the identity that is kept permanently.
 
-Applying an introducer's removals is the safe direction. The cost is that a compromised introducer can cut machines off, which is visible and can be undone where it happened.
+| Who removed it                                 | On another machine                                                                         |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| A person at that machine                       | Applied                                                                                    |
+| A machine that machine marked as an introducer | Applied and shown, with a way to undo it there                                             |
+| Any other linked machine                       | Suggested, not applied. A suggestion is taken from the machine that made it, not passed on |
 
-- **Offline machines** learn of a removal when they next talk to anyone who has the record. On returning, a machine asks the machines it can reach for new records before it accepts a linked machine's request. If it can reach none, the removed machine can still use its session there until that session expires. Nothing can shorten this for a machine that nobody else can reach.
+Marking an introducer turns on the exchange of its removal records, whatever the setting for reports. Any linked machine can carry them, since they are signed, and a machine stores and passes on only its own and those of introducers it marked. Applying an introducer's removals is the safe direction. The cost is that a compromised introducer can cut machines off, which is visible and can be undone where it happened. An undone record is remembered as undone, so the same one arriving again does nothing, and only a newer one acts.
+
+- **Offline machines** learn of a removal when they next talk to an introducer they marked, or to anyone who has its record. On returning, a machine asks for new records before it accepts a linked machine's request.
+- **Access ends without news.** A link's session normally renews itself for as long as it is used. On a machine that marked an introducer, it renews only if a marked introducer has answered since the last renewal, and the linked machine being admitted never counts as that answer. A removed machine that is the only one in reach therefore loses access when its session runs out, and the machine shows since when removals could not be checked. The price is that every link there runs out if all introducers stay away that long. An introducer's own link counts on another introducer if there is one, and otherwise renews as an ordinary link. The same rule covers the session of an app that was introduced, such as a phone that is lost later. The session of an app that a person paired there directly renews as before.
+- **Without an introducer** nothing could give that answer, so links renew as they always have. A removal made on another machine does not arrive, and the removed machine keeps its access for as long as it uses it, until a person removes it there.
+- **A restored machine** has forgotten removals and gets them back in the same way. Records are kept by their own identity and never dropped because a report was replaced.
 - **Machines without a recorded identity.** A stock release has no key, and a link made before keys may have none recorded. No removal record can name them, so each machine that still links to one shows it as needing to be removed there by hand.
 - **Removal sticks.** No introduction restores a removed identity, from any introducer, including the one that removed it. Only a person at a receiving machine can add it back there. Two introducers therefore cannot keep restoring each other's machines.
 - **Removing or unmarking an introducer.** Unmarking stops new introductions and offers to remove the ones it made. Removing it also suspends every link that rests on it alone until the person keeps or drops each. A machine that a second marked introducer also introduced stays.

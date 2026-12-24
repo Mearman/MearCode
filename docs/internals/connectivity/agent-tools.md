@@ -16,7 +16,7 @@ Agents and scripts meet the same slow links and moved threads as people, but can
 
 ## Sending
 
-- **Every send over a link can be repeated safely.** A caller may supply its own key. If it does not, one is made before the first attempt. A lost reply is retried once automatically under the same key. If the outcome is still unknown the result gives the key and says to repeat with it. Repeating a key with different text is refused.
+- **Every send over a link can be repeated safely.** A caller may supply its own key. If it does not, one is made before the first attempt. A lost reply is retried once automatically under the same key. If the outcome is still unknown the result gives the key and says to repeat with it. Repeating a key with different text is refused. A key belongs to the sending thread, so it still works after the agent's session or the server was restarted, which is when an unknown outcome is most likely to be followed up. Linking the machines again starts afresh: an earlier key no longer matches, and the tool says so.
 - **The result says what happened and why:** started, steered into the running turn, or queued with its position and reason, including why an automatic choice queued instead of steering. That last reason is recorded when the choice is made, since it cannot be worked out afterwards.
 - The description of `queue` says it waits for the whole turn to end.
 - The sender is told if its message is cancelled or has waited unusually long, once each.

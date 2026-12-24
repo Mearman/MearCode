@@ -12,7 +12,7 @@ The check uses a published upstream release, pinned by version and checksum, bec
 | MearCode client to stock server | The same, including after a dropped connection         |
 | Links, each way                 | Link, read, launch, revoke, link again                 |
 
-Each direction runs with every optional feature on and off. The list of features comes from the product's own definitions, so a new one cannot be left out by forgetting it.
+Each direction runs once with every optional feature off and once with every one on. What a single feature adds to the wire is checked for that feature alone, on and off, by decoding with the pinned release, which costs little enough to do for each. The list of features comes from the product's own definitions, so a new one cannot be left out by forgetting it.
 
 - **Off means unchanged:** the same messages in the same order, no new listener, no new announcement, no new background work.
 - **On means additive:** a stock peer sees nothing it cannot read, and no copied or relayed entry in its lists.
@@ -25,7 +25,7 @@ A stock peer is one that says nothing about a feature. There is no separate mode
 
 Measurements and failure tests use several real servers on one computer, each with its own temporary data, linked by a controllable network that adds delay, loss and limits, cuts links, and counts everything. The fixture refuses to start on a folder that is not temporary. It never uses a person's machines, accounts or data.
 
-It can express: several environments, a machine sleeping or losing power, a network lost during a turn, a database restored from an earlier state, read-only use, a relay leaving, several relays at once, chains, attempted loops, and two machines that both continued a thread.
+It can express: several environments, a machine sleeping or losing power, a network lost during a turn, a machine that answers slowly, many saved routes of which one works, a database restored from an earlier state, read-only use, a relay leaving, several relays at once, chains, attempted loops, and two machines that both continued a thread.
 
 ## Measures
 

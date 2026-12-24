@@ -15,7 +15,7 @@ The server records when each active run last showed progress and derives one sta
 | Limited by the provider | Usage limit, with the reset time if known                                                           | Resume then, switch provider                          |
 | Failed                  | With a class: provider, connection, permission, limit, context too large, compaction failed         | Whatever fits the class                               |
 
-- **Quiet is an observation and not a verdict.** A long build is quiet. Nothing is stopped, retried or moved automatically because of it, since a wrong guess destroys work.
+- **Quiet is an observation and not a verdict.** A long build is quiet. Nothing is stopped, retried or moved automatically because of it, since a wrong guess destroys work. This is different from a provider adapter that knows its own request went unanswered: it may end the turn as a connection failure after its limit, as some already do.
 - A context that is too large and a compaction that failed are their own classes, offering to compact, to continue in a fresh session, or to start a new thread.
 - Moving is offered only where a move is possible, and switching provider only where another is set up.
 - Retrying is offered only when the server knows the first attempt did not start, or after saying that it may have.
@@ -30,13 +30,13 @@ A message still on the device is a different thing, and is shown as waiting on t
 
 ## Holds
 
-| Hold after                  | Released by                                                                                                                           |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Stop                        | The person, with one press. Stop means stop, so nothing queued before it runs on its own.                                             |
-| A provider failure or limit | The next run in the thread that completes, or the limit resetting when automatic resuming is on. That is evidence the cause has gone. |
-| A server restart            | The continuation completing. If there is nothing to continue, the thread's messages are held only when their delivery is in doubt.    |
+| Hold after                  | Released by                                                                                                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Stop                        | The person, with one press or by sending a new message. Stop means stop, so nothing queued before it runs on its own.                                                                       |
+| A provider failure or limit | The next run that completes on the provider the held message is for, or the limit resetting when automatic resuming is on. A completed run on another provider says nothing about this one. |
+| A server restart            | The continuation completing. If there is nothing to continue, the thread's messages are held only when their delivery is in doubt.                                                          |
 
-**A new message from a person after a hold starts at once.** It is an explicit instruction and does not inherit the hold. Messages held earlier stay held, stay visible above it, and can be released or cancelled together. A held thread with nothing running always shows that it is held, why, and the way out.
+**A new message from a person releases the held queue,** as it does in stock releases, so a stock client sees no difference. Before sending, the composer says how many held messages will run with it, and they can be cancelled together. A held thread with nothing running always shows that it is held, why, and the way out.
 
 Against a stock server the client shows the hold that server reports and offers its resume action, without claiming a reason it was not given.
 
@@ -51,9 +51,8 @@ A server restart, an app update or a machine reboot should cost at most the step
 - **Turns** cut by the restart continue by themselves, within a limit on repeated losses. This includes a turn whose provider died a moment before the server did: a stream that closed without an ending is a loss, not a failure of the task, and is continued in the same way.
 - **An ended session** is treated the same. If the provider process exits while the server lives, the cut turn continues.
 - **Delegated children** keep their task open for their parent and continue on their own. The parent does not brief them again.
-- **A child waiting for an answer** keeps its question, and an answer given later still arrives.
-- **A child waiting for an approval** stays waiting. The old approval request has expired and cannot be used. The continued child asks again if it still needs to, and the person decides on the new request.
+- **A turn waiting for a person** is not lost, in a child or in any other thread. Where the request can be kept, a late answer still arrives. Where it cannot, as with an approval that lived in the provider's process, the request has expired and cannot be used. The continued turn asks again if it still needs to, and the person decides on the new request. A decision stored on a device for the expired one is dropped, with a pointer to the new one. A request for a secret is treated in the same way.
 - **Work inside a provider's own process**, such as its internal subagents and background shells, does not survive its process. It is recorded as lost and listed for the continued turn, with whatever the provider offers to pick it up. Calling it resumed would be false.
-- **Not continued:** anything stopped by a person, in an archived, settled or snoozed thread, whose provider is gone, or that has been lost repeatedly. Each says why.
+- **Not continued:** anything stopped by a person, in an archived, settled or snoozed thread, whose provider is gone, or that has been lost repeatedly, and anything at all where the person has turned continuation off. Each says why.
 
 A prompt whose delivery to the provider is in doubt is not sent twice. It is held and shown.
