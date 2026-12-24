@@ -347,16 +347,17 @@ describe("CLIProxyAPI built-in management API", () => {
     { ...sharedEmail, id: "team.json", auth_index: "t" },
     { ...sharedEmail, id: "max.json", auth_index: "m" },
   ];
-  const claudeHub = (fails: (url: string, authIndex: string) => boolean) => (request: RequestBody) => {
-    const url = request.url ?? "";
-    if (fails(url, request.auth_index)) return { status: 401, body: {} };
-    return {
-      status: 200,
-      body: url.endsWith("/api/oauth/profile")
-        ? { organization: { uuid: `org-${request.auth_index}` } }
-        : { seven_day: { utilization: 10, resets_at: null } },
+  const claudeHub =
+    (fails: (url: string, authIndex: string) => boolean) => (request: RequestBody) => {
+      const url = request.url ?? "";
+      if (fails(url, request.auth_index)) return { status: 401, body: {} };
+      return {
+        status: 200,
+        body: url.endsWith("/api/oauth/profile")
+          ? { organization: { uuid: `org-${request.auth_index}` } }
+          : { seven_day: { utilization: 10, resets_at: null } },
+      };
     };
-  };
 
   it.effect("keeps the organisation when the usage read fails", () =>
     Effect.gen(function* () {
