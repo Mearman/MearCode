@@ -211,7 +211,7 @@ export interface Preferences {
   readonly threadListWorkingShelfExpanded?: boolean;
   readonly threadListCollapsedProjectFolders?: readonly string[];
   /** Group ids and folder heading keys that also list their settled threads. */
-  readonly threadListExpandedHeadings?: readonly string[];
+  readonly threadListOpenShelves?: readonly string[];
   /** Thread groups collapsed or expanded away from how their section starts. */
   readonly threadListToggledGroups?: readonly string[];
   readonly threadListFilters?: ThreadListFilters;
@@ -326,7 +326,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadListSnoozedShelfExpanded?: boolean;
     threadListWorkingShelfExpanded?: boolean;
     threadListCollapsedProjectFolders?: readonly string[];
-    threadListExpandedHeadings?: readonly string[];
+    threadListOpenShelves?: readonly string[];
     threadListToggledGroups?: readonly string[];
     threadListFilters?: ThreadListFilters;
     threadSearchHistory?: ReadonlyArray<string>;
@@ -571,8 +571,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
       parsed.threadListCollapsedProjectFolders,
     );
   }
-  if (Array.isArray(parsed.threadListExpandedHeadings)) {
-    preferences.threadListExpandedHeadings = uniqueKeys(parsed.threadListExpandedHeadings);
+  if (Array.isArray(parsed.threadListOpenShelves)) {
+    preferences.threadListOpenShelves = uniqueKeys(parsed.threadListOpenShelves);
   }
   if (Array.isArray(parsed.threadListToggledGroups)) {
     preferences.threadListToggledGroups = uniqueKeys(parsed.threadListToggledGroups);

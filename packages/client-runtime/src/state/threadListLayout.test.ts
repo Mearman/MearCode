@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { editedThreadGroup, groupDraft, threadGroupEdits } from "../threadGroupEditor.ts";
 import { previewThreads } from "../threadRowPreviewThreads.ts";
-import { threadGroupEditTargets } from "./threadGroups.ts";
+import { headingShelfKey, threadGroupEditTargets } from "./threadGroups.ts";
 import { sortActiveThreadsByOrderKey } from "./threadSort.ts";
 // Import through the same entry as the apps so threadList.ts initializes before threadListLayout.ts.
 import {
@@ -190,7 +190,9 @@ describe("buildThreadListItems", () => {
       snoozeLabelNow: NOW,
     });
 
-    const heading = layout.groupHeadings![0]!.heading;
+    const heading = layout.groupHeadings!.flatMap((placement) =>
+      "heading" in placement ? [placement.heading] : [],
+    )[0]!;
 
     expect(heading.group.icon).toEqual(icon);
     expect(threadGroupEditTargets(threads, groupA.id).map((thread) => thread.id)).toEqual([
@@ -292,8 +294,14 @@ it("runs a group heading's Pin and Snooze on the group's current threads", () =>
     { ...settledOther!, environmentId: EnvironmentId.make("hidden"), pinnedAt, group },
   ];
   const headingIn = (environmentId: EnvironmentId | null, list = threads) =>
-    buildThreadListItems({ threads: list, environmentId, searchQuery: "", now: NOW })
-      .groupHeadings![0]!.heading;
+    buildThreadListItems({
+      threads: list,
+      environmentId,
+      searchQuery: "",
+      now: NOW,
+    }).groupHeadings!.flatMap((placement) =>
+      "heading" in placement ? [placement.heading] : [],
+    )[0]!;
   const ids = (plan: ReturnType<typeof resolveThreadGroupHeadingAction>) =>
     "threads" in plan ? [plan.kind, plan.threads.map((thread) => thread.id)] : [plan.kind];
 
@@ -487,17 +495,17 @@ describe("heading states", () => {
   const open = Array.from({ length: 8 }, (_, index) => `open-${index}`);
 
   it.each(["group", "folder"] as const)(
-    "lists a %s's every thread, and its settled ones once expanded",
+    "keeps a %s's settled threads on its own shelf, closed until opened",
     (kind) => {
       const grouped = kind === "group";
-      const build = (expandedHeadingKeys: ReadonlySet<string>) => {
+      const build = (openShelfKeys: ReadonlySet<string>) => {
         const layout = buildThreadListItems({
           threads: [...open.map((id) => thread(id, false, grouped)), thread("done", true, grouped)],
           environmentId: active!.environmentId,
           searchQuery: "",
           now: NOW,
           settledShelfExpanded: true,
-          expandedHeadingKeys,
+          openShelfKeys,
           projectFolders: grouped
             ? null
             : {
@@ -515,19 +523,24 @@ describe("heading states", () => {
         return { layout, ids: layout.items.map((item) => item.thread.id as string) };
       };
 
-      const unsettled = build(new Set());
-      // A Settled shelf group starts collapsed, so the grouped thread draws no row there.
-      expect(unsettled.layout.items).toHaveLength(grouped ? 8 : 9);
-      expect(unsettled.layout.settledCount).toBe(1);
+      const closed = build(new Set());
+      expect(closed.layout.items).toHaveLength(8);
+      expect(closed.layout.settledCount).toBe(0);
 
-      const expanded = build(new Set([grouped ? group.id : "folder:p"]));
+      const expanded = build(
+        new Set([headingShelfKey(grouped ? "group:active:g" : "folder:p", "settled")]),
+      );
       // Listed once, under the heading rather than on the Settled shelf.
       expect(expanded.ids.filter((id) => id === "done")).toHaveLength(1);
       expect(expanded.layout.settledCount).toBe(0);
       expect(expanded.layout.items.at(-1)).toMatchObject({ variant: "slim" });
       // Heading actions cover the unsettled threads only.
       if (grouped) {
-        expect(expanded.layout.groupHeadings![0]!.heading.threadKeys).toHaveLength(8);
+        expect(
+          expanded.layout.groupHeadings!.flatMap((placement) =>
+            "heading" in placement ? [placement.heading] : [],
+          )[0]!.threadKeys,
+        ).toHaveLength(8);
       }
     },
   );
@@ -539,7 +552,6 @@ describe("heading states", () => {
       searchQuery: "",
       now: NOW,
       settledShelfExpanded: true,
-      expandedHeadingKeys: new Set([group.id]),
     });
     expect(layout.settledCount).toBe(1);
   });

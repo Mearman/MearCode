@@ -11207,6 +11207,8 @@
   "b1334089f58d4000": "Drop files on a thread to attach them.",
   "ba96aa0a018ba351": "Drop folders to add projects",
   "5c92071d3ce0f06f": "Showing settled threads",
+  "0308bab3285da649": "Snoozed",
+  "8e4718c779c60cce": "Settled",
   "8331636ba4228be0": [["agent"], " (shared)"],
   "c153f5c952ec25fd": [["count"], " machines need attention"],
   "dbf65348c52b51c2": [["count"], " machines are low on memory"],

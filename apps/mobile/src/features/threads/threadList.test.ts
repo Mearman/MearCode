@@ -594,7 +594,10 @@ describe("buildThreadListItems settled paging", () => {
     const first = page(3);
     expect(first.ids).toEqual(["g-new", "a", "b"]);
     expect(first.layout.hiddenSettledCount).toBe(40);
-    expect(first.layout.groupHeadings?.[0]?.heading).toMatchObject({ count: 1, partial: true });
+    const headings = first.layout.groupHeadings?.flatMap((placement) =>
+      "heading" in placement ? [placement.heading] : [],
+    );
+    expect(headings?.[0]).toMatchObject({ count: 1, partial: true });
     // Show more adds threads in settled order; members gather under the one heading.
     expect(page(5).ids).toEqual(["g-new", "g-39", "g-38", "a", "b"]);
     // The open thread stays listed with its group when it is below the page.
@@ -1336,7 +1339,13 @@ describe("Working section beta", () => {
     for (const phase of phases) {
       const layout = build({ threads: [older, { ...child, ...phase }, newer, remote, origin] });
       expect(layout.workingCount).toBe(0);
-      expect(ids(layout)).toEqual(["origin", "child", "remote", "newer", "older"]);
+      // Working and not waiting on anyone: it sits on the group's closed Working shelf.
+      const working = phase.runtime !== null && !("hasPendingApprovals" in phase);
+      expect(ids(layout)).toEqual(
+        working
+          ? ["origin", "remote", "newer", "older"]
+          : ["origin", "child", "remote", "newer", "older"],
+      );
     }
     const listed = build({
       threads: [older, child, newer, remote, origin, member("latest", NOW)],

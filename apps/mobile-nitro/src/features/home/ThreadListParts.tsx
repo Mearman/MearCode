@@ -7,7 +7,10 @@ import {
   type ProjectFolderDot,
   type ThreadListGroupHeading,
 } from "@t3tools/client-runtime/state/thread-list";
-import { threadGroupPinnable } from "@t3tools/client-runtime/state/thread-groups";
+import {
+  threadGroupPinnable,
+  type HeadingShelf,
+} from "@t3tools/client-runtime/state/thread-groups";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { flattenThemeColor, themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import { msg, plural, part } from "gt-i18n";
@@ -456,6 +459,46 @@ export function ProjectFolderHeader(props: {
 }
 
 /** Reads the next page of settled threads for the expanded heading above it. */
+/** The row that opens and closes one shelf under a group or folder heading. */
+export function HeadingShelfRow(props: {
+  readonly shelf: HeadingShelf;
+  readonly count: number;
+  readonly open: boolean;
+  readonly onToggle: () => void;
+  readonly sidebarPane: boolean;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const color = props.sidebarPane ? theme.drawerForegroundMuted : theme.muted;
+  return (
+    <Pressable
+      onPress={props.onToggle}
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        minHeight: 36,
+        paddingLeft: props.sidebarPane ? SIDEBAR_EDGE_INSET + 20 : 40,
+        paddingRight: props.sidebarPane ? SIDEBAR_EDGE_INSET : 20,
+      }}
+    >
+      <Icon name={headingChevron(!props.open, false)} size={12} color={color} />
+      <Text fontSize={14} color={color} layout={{ flex: 1 }}>
+        {props.shelf === "working"
+          ? m(msg("Working"))
+          : props.shelf === "snoozed"
+            ? m(msg("Snoozed"))
+            : m(msg("Settled"))}
+      </Text>
+      {props.count > 0 ? (
+        <Text fontSize={12} color={color}>
+          {String(props.count)}
+        </Text>
+      ) : null}
+    </Pressable>
+  );
+}
+
 export function HeadingOlderRow(props: {
   readonly state: "loading" | "failed" | undefined;
   readonly onPress: () => void;
@@ -491,7 +534,7 @@ export function HeadingOlderRow(props: {
   );
 }
 
-/** Right when collapsed, down when open, doubled when settled threads are listed too. */
+/** Right when collapsed, down when open, doubled when every shelf is open. */
 function headingChevron(collapsed: boolean, expanded: boolean) {
   if (collapsed) return "chevron.right";
   return expanded ? "chevron.down.2" : "chevron.down";
