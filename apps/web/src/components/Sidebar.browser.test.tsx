@@ -1693,6 +1693,70 @@ describe("sidebar thread group rows", () => {
 
     expect(groupedRow()!.querySelector('[data-slot="project-monogram"]')).toBeNull();
   });
+
+  it.each(["group", "no group"] as const)(
+    "lists a new member beside its pinned group when it first shows with %s",
+    async (first) => {
+      const proj = project("t3code");
+      const group = { id: "shared-group", name: "Shared Group" };
+      const thread = (
+        id: string,
+        extra: Partial<EnvironmentThreadShell> = {},
+        environment = "local",
+      ) =>
+        makeThreadFixture({
+          environmentId: EnvironmentId.make(environment),
+          id: ThreadId.make(id),
+          projectId: proj.id,
+          title: id,
+          ...extra,
+        });
+      const pin = (pinOrderKey: string) => ({
+        pinnedAt: "2026-01-01T00:00:00.000Z",
+        pinOrderKey,
+      });
+      const pinned = [
+        thread("member", { group, ...pin("a0") }),
+        thread("other-1", pin("a1"), "remote"),
+        thread("other-2", pin("a2"), "remote"),
+      ];
+      const added = (grouped: boolean) =>
+        thread("added", { createdAt: "2026-02-01T00:00:00.000Z", ...(grouped ? { group } : {}) });
+
+      vi.mocked(useProjects).mockReturnValue([proj]);
+      vi.mocked(useQuietThreadShells).mockReturnValue(pinned);
+      vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
+      vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+
+      const sidebar = () => (
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      );
+      await using screen = await render(sidebar());
+      const titles = ["member", "added", "other-1", "other-2"];
+      // Read from where the rows are drawn, so a row left displaced by list motion fails too.
+      const drawn = () =>
+        titles
+          .flatMap((title) => {
+            const row = screen.getByText(title, { exact: true }).query();
+            return row ? [{ title, top: row.getBoundingClientRect().top }] : [];
+          })
+          .toSorted((left, right) => left.top - right.top)
+          .map((row) => row.title);
+      await expect.poll(drawn).toEqual(["member", "other-1", "other-2"]);
+
+      if (first === "no group") {
+        vi.mocked(useQuietThreadShells).mockReturnValue([...pinned, added(false)]);
+        await screen.rerender(sidebar());
+        await expect.poll(drawn).toEqual(["member", "other-1", "other-2", "added"]);
+      }
+      vi.mocked(useQuietThreadShells).mockReturnValue([...pinned, added(true)]);
+      await screen.rerender(sidebar());
+
+      await expect.poll(drawn).toEqual(["member", "added", "other-1", "other-2"]);
+    },
+  );
 });
 
 describe("sidebar thread hover card", () => {
