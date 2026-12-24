@@ -3,18 +3,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./upstreamHome": {
-      "types": "./src/upstreamHome.ts",
-      "import": "./src/upstreamHome.ts"
-    },
-    "./productIdentity": {
-      "types": "./src/productIdentity.ts",
-      "import": "./src/productIdentity.ts"
-    },
-    "./productName": {
-      "types": "./src/productName.ts",
-      "import": "./src/productName.ts"
-    },
+    "./upstreamHome": "./src/upstreamHome.ts",
+    "./productIdentity": "./src/productIdentity.ts",
+    "./productName": "./src/productName.ts",
     "./directoryEntries": "./src/directoryEntries.ts",
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": "./src/formatBytes.ts",
