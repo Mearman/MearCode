@@ -41,9 +41,9 @@ Unread and recent threads on every machine are saved ahead, not only those seen 
 
 ## Answering before history
 
-The question or approval, with its options, is available with the signal that a thread needs the person, and can be answered before any history arrives.
+The question or approval, with its options, is fetched as soon as the signal arrives that a thread needs the person, without the thread being opened, and can be answered before any history arrives.
 
-- A thread can have several requests waiting, so each is fetched by its own identity. A list may carry a small first question as a shortcut, but nothing depends on it.
+- A thread can have several requests waiting, so each is fetched by its own identity. The list itself does not carry them, because what a decision needs can be large and is as private as the thread.
 - What is fetched is exactly what a person needs to decide, including the command text for an approval. If it is too large to send whole, the card says it is cut and loads the rest before an approval is allowed. Nobody approves a command they could not see.
 - A secret card carries its prompt and nothing more.
 - Request text is as private as the thread. It goes only to clients that may read the thread and is saved with the thread's copy, not in the list.
@@ -52,7 +52,7 @@ Against a stock server, which has no such read, the client fetches the newest pa
 
 ## Low-data mode
 
-A setting on each device: off, on, or automatic. It is off until chosen.
+A setting on each device: off, on, or automatic. It is off until chosen. "On" lasts until the person changes it, because they may know something about the link that cannot be measured. "Automatic" ends when the link improves.
 
 | While it is active                                                                                                            | Until                                       |
 | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |

@@ -6,7 +6,22 @@ A machine is one identity with several routes: loopback, local network, Tailscal
 
 For each route: where it came from (typed in, a pairing link, reported by the machine, discovered, T3 Connect, a relayed path), when it last worked, its latest failure with the time and cause, and which route is in use. A failure on one route is kept when another succeeds. The one that failed is what the person needs to see when they ask why their local network is not being used.
 
+## Choosing a route
+
+A machine can have many saved routes of which one works: addresses of networks the device has left, addresses only the machine itself could use, a sleeping relay. The number of dead routes must not decide whether, or how soon, the live one is found.
+
+- **What worked last leads,** on every attempt and not only the first one after a connection was lost, until another route works. The saved order decides between routes nothing is known about.
+- **Routes are tried beside each other,** a few at a time and each a little after the one before. A dead route costs the others nothing. Every route gets its turn within one attempt, so waiting between attempts never multiplies with the number of routes.
+- **A slow machine is not an absent one.** A machine under load can take seconds to answer. A short wait decides only which route is preferred while others are checked. An answer that comes later still counts, and patience grows with each attempt that ended in silence. A refused or impossible connection is given up at once.
+- **A refusal outranks silence.** If one route reached the machine and was refused, that is the result, whatever other routes timed out.
+
+**A machine offers only addresses that another device could use.** It leaves out links between two endpoints, the range reserved for benchmarking (which some VPN clients use inside the machine), networks of its own virtual machines and containers, and addresses of a VPN unless it can say which one, as with Tailscale. A client applies what it can of the same rule to what an older machine reports. An address a person typed in is always kept.
+
+**The server stays able to answer.** Work that would hold up everything else, such as starting processes from a large server process, is done outside the part that answers requests. The public description and a sign-in refusal wait for no other work, so that a busy machine is recognised as busy. A machine that has just been held up for long says so to the clients that reconnect.
+
 ## What a person is told
+
+When no route works, **every route is listed with its own failure**, and the one that got furthest explains the whole: a refusal before an error from the machine, before silence. The first failure to arrive is not the reason.
 
 Each cause has a name, the place where it happened and the next step. Causes that look alike are kept apart:
 
@@ -31,7 +46,7 @@ A likely cause is worded as likely.
 
 ## Reachable means the link works
 
-A link is reported as working only after the other machine accepted this link's credential, and the credential goes only to an address that has proved to be that machine. An answer from the public description shows that something is there, and is reported as only that. Results are kept briefly so that opening a list does not contact every machine every time, and a slow machine cannot delay the list.
+A link is reported as working only after the other machine accepted this link's credential. Asking must not put the credential at risk, so it goes only through the channel to the pinned key, or to an address whose name is verified by TLS or Tailscale. The public description can be copied and proves nothing. Where only another kind of address answers, such as a port on this computer that a tunnel forwards, the link says that something answers and that it was not checked. Results are kept briefly so that opening a list does not contact every machine every time, and a slow machine cannot delay the list.
 
 Refused, expired, revoked and unreachable are separate results. A refused, expired or revoked link offers to link again in place with the machine filled in. This works when the other machine runs a stock release, because it uses a request that machine already answers. Newer detail is added beside the existing status and not as a new value of it, since a stock client could not read the list otherwise.
 
@@ -42,7 +57,7 @@ Opening a pairing link for a saved machine offers two choices in the same dialog
 - **Add this address as another route.** The existing pairing is untouched.
 - **Pair again.** The new credential replaces the old one, and routes the machine has refused are removed. Routes that merely did not answer stay, because the machine may be elsewhere.
 
-The dialog shows the address and the name it claims. Any address can claim to be a saved machine, so nothing happens without a choice, and no existing credential is ever sent to the new address. If a pin exists, the address must prove it before either choice is offered. The one-time code is spent only after the choice.
+The dialog shows the address and the name it claims. Any address can claim to be a saved machine, so nothing happens without a choice, and no existing credential is ever sent to the new address. If a pin exists and the address shows another key, both fingerprints come first, and the person can [accept the new key](identity-and-channel.md#identity) and then pair again. Adding the address as a route is not offered then. The one-time code is spent only after the choice.
 
 ## A blocked read must not stop a server
 
@@ -56,7 +71,12 @@ A read behind a privacy prompt or a stalled network mount may never return, and 
 
 ## Keeping a link's addresses current
 
-After an exchange with a machine whose identity is proved, a link takes the addresses that machine reports for itself, so it keeps working when a local address or tunnel changes. Without a proved identity the stored addresses never change. Otherwise a stranger at an old address could redirect the link.
+After an exchange over a verified connection, a link learns the addresses that machine reports for itself, so it keeps working when a local address or tunnel changes.
+
+- Only addresses that a link may use are taken: encrypted ones, and private addresses in clear only through the channel. A reported address never makes a credential travel in clear. Loopback, link-local and cloud metadata addresses are refused, since the other machine would be choosing what this one contacts.
+- A new address replaces a working one only after it has been used with success.
+- This cannot help when every stored address has changed while the machines were apart. A new address found by [discovery](discovery-and-introductions.md#finding) or in the account's list is then added, once the machine has proved the pinned key there. Without a pin the person links again.
+- Without a verified connection the stored addresses never change. Otherwise a stranger at an old address could redirect the link.
 
 ## Relaying
 
@@ -64,7 +84,8 @@ Relaying is not a role. Every machine with the feature on forwards to machines i
 
 - **The client chooses.** It knows which machine can reach which from [link reports](discovery-and-introductions.md#link-reports) and names the whole path. It prefers a direct route, then fewer hops, then the better-measured path, and it can use a different machine for each target at the same time.
 - **Any length, never a loop.** A path names each machine at most once, which also bounds its length. Every machine on it checks this for itself, checks that it is linked with the next one, and refuses otherwise, before contacting anyone.
-- **Nothing is learned or kept.** A relay passes on ciphertext, adds no credential of its own, writes nothing durable, and ends the connection when the caller's session ends or its link is removed. It connects only to addresses in its own links, never to an address a caller supplied.
+- **Nothing is learned or kept.** A relay passes on ciphertext, adds no credential of its own, writes nothing durable, and ends the connection when the caller's session ends or its link is removed. It connects only to addresses in its own links, never to an address a caller supplied. A guest cannot use it.
+- **Linked servers use paths too.** An agent's call, a link check or an introduction reaches a machine through others under the same rules, with the access of the link it belongs to.
 - **One connection per relay.** Everything a client sends through the same first machine shares one connection, with separate flow control for each target.
 - **Moving.** When a machine on the path goes, or a better route has been steady for a while, the client opens the new route beside the old one and then switches. Subscriptions continue from their position without gaps or repeats, and commands are settled by the [outbox](outbox.md).
 - **Fair use.** One caller cannot take all of a relay's capacity, and a machine's own clients come before traffic it relays.
@@ -75,6 +96,6 @@ Without the feature, without linked environments, or without a machine that is l
 
 Holding a target's key gives privacy, not permission. The target authenticates the client as always.
 
-- **First stage, read only.** Relayed connections use a separate session that the target issued for reading only. The client never presents a broader credential on a relayed route, so a flaw in the channel would expose a credential that can only read. The client also states, inside the channel, that the connection is relayed, and the target then allows reading only, whatever the credential. A target cannot otherwise tell, because a dishonest relay can hide itself.
+- **First stage, read only.** Relayed connections use a separate session that the target issued for reading only. The client never presents a broader credential on a relayed route, so a flaw in the channel would expose a credential that can only read. The client also states, inside the channel, that the connection is relayed, and the target then allows reading only, whatever the credential. A target cannot otherwise tell, because a dishonest relay can hide itself. "Reading" is a list of methods allowed on a relayed session, not whatever carries a read permission: some of those have effects, such as refreshing providers or starting a sync. A new method is refused until it is listed. Reading onward through the target's own links is not on the list.
 - **Where the session comes from.** A client gets it while it has a direct, authorised connection to the target. For a machine it has never met, it comes from an [introduction](discovery-and-introductions.md#covering-the-apps). This is why relaying to machines already paired comes first and relaying to introduced ones depends on introductions.
 - **Second stage, writes.** The target's own setting allows its relayed clients to write, and the client then holds a session with the grant the target gave. Relays cannot see or change what is sent. Commands are safe to repeat after a path change because of their receipts. Actions without receipts, such as terminal input, opening previews and forced stops, are never repeated automatically: the client reports the outcome as unknown. An upload continues or starts again and is attached only once.
