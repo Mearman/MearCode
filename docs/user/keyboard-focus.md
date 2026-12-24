@@ -13,7 +13,7 @@ In a web browser, plain `F6` may focus the browser toolbar. Use `mod+F6` and `mo
 - `Tab`: Moves through each thread row and its actions.
 - `Up` / `Down`: Moves between threads (or Settings sections) without opening them.
 - `Enter`: Opens the focused thread or toggles a group.
-- `Right` / `Left`: Expands and collapses groups.
+- `Right` / `Left`: Expands and collapses groups. Thread groups and project folders step through collapsed, unsettled, and expanded.
 - `F2`: Renames the focused thread.
 - `Shift+F10` (or Context Menu key): Opens the focused thread's menu (`Esc` closes it).
 

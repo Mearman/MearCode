@@ -1830,3 +1830,79 @@ describe("sidebar thread project name", () => {
       .toBeInTheDocument();
   });
 });
+
+describe("sidebar heading states", () => {
+  it.each(["group", "folder"] as const)(
+    "a %s heading lists nothing, then every unsettled thread, then its settled ones",
+    async (kind) => {
+      using stack = new DisposableStack();
+      const previousSettings = getClientSettings();
+      const ui = useUiStateStore.getState();
+      stack.defer(() => __setClientSettingsForTests(previousSettings));
+      stack.defer(() => useUiStateStore.setState(ui, true));
+      __setClientSettingsForTests({
+        ...DEFAULT_CLIENT_SETTINGS,
+        boringSidebarEnabled: kind === "folder",
+      });
+      for (const key of ["t3code:sidebar:collapsed-groups", "t3code:sidebar:expanded-headings"]) {
+        window.localStorage.removeItem(key);
+        stack.defer(() => window.localStorage.removeItem(key));
+      }
+      const proj = project("t3code");
+      const thread = (id: string, settled: boolean) =>
+        makeThreadFixture({
+          environmentId: proj.environmentId,
+          projectId: proj.id,
+          id: ThreadId.make(id),
+          title: id,
+          ...(kind === "group" ? { group: { id: "g", name: "Group" } } : {}),
+          ...(settled ? { settledOverride: "settled", settledAt: "2026-01-01T00:00:00.000Z" } : {}),
+        });
+      // More than the six a folder used to preview.
+      const unsettled = Array.from({ length: 8 }, (_, index) => `open-${index}`);
+      vi.mocked(useProjects).mockReturnValue([proj]);
+      vi.mocked(useQuietThreadShells).mockReturnValue([
+        ...unsettled.map((id) => thread(id, false)),
+        thread("done", true),
+      ]);
+      vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
+      vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+
+      await using screen = await render(
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>,
+      );
+      const heading = () =>
+        screen.container.querySelector<HTMLButtonElement>(
+          kind === "group"
+            ? 'button[data-sidebar-row="group:active:g"]'
+            : "button[data-project-folder]",
+        )!;
+      const listed = () => {
+        const parent = heading().dataset.sidebarRow!;
+        return screen.container.querySelectorAll(`[data-sidebar-parent="${parent}"]`).length;
+      };
+
+      await expect.poll(listed).toBe(8);
+      await act(() => heading().click());
+      await expect.poll(listed).toBe(9);
+      await act(() => heading().click());
+      await expect.poll(listed).toBe(0);
+      expect(heading().getAttribute("aria-expanded")).toBe("false");
+
+      const press = async (key: string) => {
+        heading().focus();
+        await userEvent.keyboard(`{${key}}`);
+      };
+      await press("ArrowRight");
+      await expect.poll(listed).toBe(8);
+      await press("ArrowRight");
+      await expect.poll(listed).toBe(9);
+      await press("ArrowLeft");
+      await expect.poll(listed).toBe(8);
+      await press("ArrowLeft");
+      await expect.poll(listed).toBe(0);
+    },
+  );
+});

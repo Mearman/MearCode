@@ -34,6 +34,13 @@ export function installSidebarTree(root: HTMLElement) {
       : null;
   };
 
+  // A heading with three states reads the direction from the row; a plain click cycles them.
+  const stepHeading = (row: HTMLElement, step: "up" | "down") => {
+    row.dataset.sidebarStep = step;
+    row.click();
+    delete row.dataset.sidebarStep;
+  };
+
   const focusRow = (row: HTMLElement) => {
     // Revealing before focusing also materializes content-visibility:auto descendants.
     row.scrollIntoView({ block: "nearest" });
@@ -123,14 +130,15 @@ export function installSidebarTree(root: HTMLElement) {
         target = rows.at(-1);
         break;
       case "ArrowRight":
-        if (row.getAttribute("aria-expanded") === "false") row.click();
+        if (row.getAttribute("aria-expanded") === "false" || row.hasAttribute("data-sidebar-more"))
+          stepHeading(row, "up");
         else
           target = rows.find(
             (candidate) => candidate.dataset.sidebarParent === row.dataset.sidebarRow,
           );
         break;
       case "ArrowLeft":
-        if (row.getAttribute("aria-expanded") === "true") row.click();
+        if (row.getAttribute("aria-expanded") === "true") stepHeading(row, "down");
         else
           target = rows.find(
             (candidate) => candidate.dataset.sidebarRow === row.dataset.sidebarParent,

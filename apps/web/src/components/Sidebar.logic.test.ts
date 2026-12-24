@@ -602,6 +602,22 @@ describe("Working shelf (beta)", () => {
       expect(resolveSidebarDropVerb("active", "working")).toBeNull();
     });
 
+    it("drops past an expanded group's settled rows, which never bound a drop", () => {
+      const items: readonly SidebarListItem[] = [
+        marker("pinned-header"),
+        marker("pinned-divider"),
+        { kind: "group", key: "heading:g", section: "active", group: "g" },
+        { kind: "thread", key: "g1", section: "active", group: "g" },
+        { kind: "thread", key: "done", section: "active", group: "g", nested: true },
+        { kind: "thread", key: "a1", section: "active" },
+      ];
+      expect(resolveSidebarDropTarget(items, "a1", "done")).toBeNull();
+      expect(resolveSidebarDropTarget(items, "a1", "g1")).toMatchObject({
+        group: "g",
+        activeOrder: ["a1", "g1"],
+      });
+    });
+
     describe("thread groups", () => {
       const member = (key: string, group: string, hidden = false): SidebarListItem => ({
         kind: "thread",

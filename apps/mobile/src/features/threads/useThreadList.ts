@@ -20,6 +20,7 @@ import {
   type ThreadListItem,
   type ThreadListMessageMatches,
   type ThreadListProjectFolders,
+  THREAD_LIST_SETTLED_PAGE_COUNT,
 } from "@t3tools/client-runtime/state/thread-list";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
@@ -180,6 +181,7 @@ export function useThreadList(input: {
   readonly pendingOrder: LayoutInput["pendingOrder"];
   readonly shelfPreferencesLoaded: boolean;
   readonly toggledGroupKeys?: ReadonlySet<string>;
+  readonly expandedHeadingKeys?: ReadonlySet<string>;
   readonly workingShelfEnabled: boolean;
   readonly workingShelfExpanded: boolean;
   readonly projectFolders?: ThreadListProjectFolders | null;
@@ -277,13 +279,18 @@ export function useThreadList(input: {
       }),
     [input.environmentId, input.projectRefs, input.settlementEnvironmentIds],
   );
+  // Settled rows an expanded heading asked for below the ones loaded.
+  const [headingOlderTarget, setHeadingOlderTarget] = useState(0);
   const olderSettledShelf = useOlderSettledShelf({
     scopes,
-    expanded: input.settledShelfExpanded,
+    expanded: input.settledShelfExpanded || headingOlderTarget > 0,
     // A search lists only matches, so the shelf would page forever; loaded pages stay.
-    visibleCount: input.searchQuery.trim().length === 0 ? input.settledLimit : 0,
+    visibleCount:
+      input.searchQuery.trim().length === 0
+        ? Math.max(input.settledShelfExpanded ? input.settledLimit : 0, headingOlderTarget)
+        : 0,
   });
-  const { isListed, unloadedCount } = olderSettledShelf;
+  const { isListed, unloadedCount, unloadedCountIn } = olderSettledShelf;
   const layout = useMemo(
     () =>
       buildThreadListItems({
@@ -311,6 +318,12 @@ export function useThreadList(input: {
         settledShelfExpanded: input.settledShelfExpanded,
         selectedThreadKey: input.selectedThreadKey,
         toggledGroupKeys: input.toggledGroupKeys,
+        expandedHeadingKeys: input.expandedHeadingKeys,
+        unloadedSettledCountIn: (projects) =>
+          unloadedCountIn(
+            projects,
+            threads.filter((thread) => thread.archivedAt === null),
+          ),
         isListedSettled: isListed,
         unloadedSettledCount: unloadedCount(
           threads.filter(
@@ -345,8 +358,10 @@ export function useThreadList(input: {
       input.settledShelfExpanded,
       input.selectedThreadKey,
       input.toggledGroupKeys,
+      input.expandedHeadingKeys,
       isListed,
       unloadedCount,
+      unloadedCountIn,
       scopes,
     ],
   );
@@ -421,7 +436,19 @@ export function useThreadList(input: {
     input.shelfPreferencesLoaded,
     messages,
   ]);
-  return { layout, items, contentOnlyThreadKeys, olderSettledShelf, olderSettledFailed };
+  const loadOlderHeadingThreads = () => {
+    if (olderSettledShelf.loading) return;
+    olderSettledShelf.retry();
+    setHeadingOlderTarget(layout.listedSettledThreads.length + THREAD_LIST_SETTLED_PAGE_COUNT);
+  };
+  return {
+    layout,
+    items,
+    contentOnlyThreadKeys,
+    olderSettledShelf,
+    olderSettledFailed,
+    loadOlderHeadingThreads,
+  };
 }
 
 const EMPTY_PROJECT_SCOPES: ReadonlyMap<string, HomeProjectScope> = new Map();
@@ -435,7 +462,6 @@ export function useThreadListProjectFolders(input: {
   readonly selectedThreadKey: string | null;
 }) {
   const { enabled, projectScopes, threads, filterScope, collapsedKeys, selectedThreadKey } = input;
-  const [showAllKeys, setShowAllKeys] = useState<ReadonlySet<string>>(() => new Set());
   const scopeByKey = useMemo(() => {
     if (!enabled) return EMPTY_PROJECT_SCOPES;
     const scopes = filterScope !== null ? [filterScope] : projectScopes;
@@ -447,9 +473,8 @@ export function useThreadListProjectFolders(input: {
     return {
       groups: toProjectFolderGroups(scopes, filterScope !== null),
       collapsedKeys,
-      showAllKeys,
     };
-  }, [enabled, projectScopes, threads, filterScope, collapsedKeys, showAllKeys]);
+  }, [enabled, projectScopes, threads, filterScope, collapsedKeys]);
   const selectedThread =
     selectedThreadKey === null
       ? undefined
@@ -457,19 +482,12 @@ export function useThreadListProjectFolders(input: {
   const preferredProjectRef = selectedThread
     ? { environmentId: selectedThread.environmentId, projectId: selectedThread.projectId }
     : null;
-  const toggleShowAll = (folderKey: string) =>
-    setShowAllKeys((current) => {
-      const next = new Set(current);
-      if (!next.delete(folderKey)) next.add(folderKey);
-      return next;
-    });
   return {
     projectFolders,
     scopeByKey,
     preferredProjectKey: preferredProjectRef
       ? scopedProjectKey(preferredProjectRef.environmentId, preferredProjectRef.projectId)
       : null,
-    toggleShowAll,
     resolveNewThreadProject: (
       scope: HomeProjectScope,
       canOperate: (environmentId: EnvironmentId) => boolean,

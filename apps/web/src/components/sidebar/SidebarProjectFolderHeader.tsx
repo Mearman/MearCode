@@ -1,8 +1,10 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import type { ThreadHeadingState } from "@t3tools/client-runtime/state/thread-groups";
+import { SidebarHeadingChevron, sidebarHeadingStep } from "./SidebarHeadingChevron";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import type { ContextMenuSource } from "@t3tools/contracts";
-import { ChevronDownIcon, PinIcon, PlusIcon } from "lucide-react";
+import { PinIcon, PlusIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo, useState } from "react";
 
@@ -49,12 +51,13 @@ export function sidebarFolderRowId(projectKey: string) {
  */
 export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHeader(props: {
   group: SidebarProjectSnapshot;
-  collapsed: boolean;
+  state: ThreadHeadingState;
+  canExpand: boolean;
   hiddenThreads: readonly EnvironmentThreadShell[];
   onDragProject: ((key: string | null) => void) | undefined;
   draggedProject: SidebarProjectSnapshot | undefined;
   onDropProject: (group: SidebarProjectSnapshot) => void;
-  onToggle: (group: SidebarProjectSnapshot) => void;
+  onToggle: (group: SidebarProjectSnapshot, step?: "up" | "down") => void;
   onNewThread: (group: SidebarProjectSnapshot) => void;
   onContextMenu: (
     group: SidebarProjectSnapshot,
@@ -64,7 +67,8 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { group, collapsed, hiddenThreads } = props;
+  const { group, state, hiddenThreads } = props;
+  const collapsed = state === "collapsed";
   const [dragOver, setDragOver] = useState(false);
   const [cutOffName, setCutOffName] = useState<string | null>(null);
   const canDrop =
@@ -100,6 +104,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         data-sidebar-row={rowId}
         data-project-folder={group.projectKey}
         aria-expanded={!collapsed}
+        data-sidebar-more={state === "unsettled" && props.canExpand ? "" : undefined}
         draggable={!!props.onDragProject}
         onDragStart={(event) => {
           event.dataTransfer.setData(PROJECT_DRAG_TYPE, "");
@@ -128,7 +133,9 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           props.onDropProject(group);
         }}
         data-thread-move-over={dragOver ? "" : undefined}
-        onClick={() => props.onToggle(group)}
+        onClick={(event) =>
+          props.onToggle(group, sidebarHeadingStep(event.currentTarget.dataset.sidebarStep))
+        }
         onContextMenu={(event) => {
           event.preventDefault();
           props.onContextMenu(
@@ -189,12 +196,9 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
             </span>
           ) : null}
         </span>
-        <ChevronDownIcon
-          aria-hidden
-          className={cn(
-            "size-3 shrink-0 text-sidebar-muted-foreground transition-transform",
-            collapsed && "-rotate-90",
-          )}
+        <SidebarHeadingChevron
+          state={state}
+          className="size-3 shrink-0 text-sidebar-muted-foreground transition-transform"
         />
       </button>
       {/* Sits over the count, which hides on hover or focus, and left of the chevron. */}

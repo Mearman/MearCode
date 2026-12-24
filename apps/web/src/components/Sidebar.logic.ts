@@ -233,6 +233,8 @@ export type SidebarListItem =
       readonly group?: string;
       /** A member of a collapsed group. It keeps its place in the order and draws no row. */
       readonly hidden?: true;
+      /** A settled thread listed under an expanded heading. It is never a drop target. */
+      readonly nested?: true;
     }
   | {
       /** A thread group's heading. Its members follow it. */
@@ -295,10 +297,12 @@ const hiddenIn = (item: SidebarListItem | undefined, group: string) =>
  * In Active, groups list above ungrouped threads, so a drop across that line returns null.
  */
 export function resolveSidebarDropTarget(
-  items: readonly SidebarListItem[],
+  listed: readonly SidebarListItem[],
   activeKey: string,
   overId: string,
 ): SidebarDropTarget | null {
+  // Settled rows under a heading hold no place in any order, so they cannot bound a drop.
+  const items = listed.filter((item) => item.kind !== "thread" || !item.nested);
   const activeIndex = items.findIndex((item) => sidebarListItemId(item) === activeKey);
   const overIndex = items.findIndex((item) => sidebarListItemId(item) === overId);
   const active = items[activeIndex];

@@ -96,7 +96,6 @@ import type {
   ProjectFolderDot,
   ThreadListGroupHeading,
   ThreadListProjectFolderListItem,
-  ThreadListProjectFolderMoreListItem,
   ThreadListVariant,
 } from "@t3tools/client-runtime/state/thread-list";
 import type { HomeProjectScope } from "../home/homeThreadList";
@@ -600,11 +599,13 @@ const FOLDER_DOT_CLASS_NAME: Record<ProjectFolderDot, string> = {
 const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeader(props: {
   readonly scope: HomeProjectScope;
   readonly collapsed: boolean;
+  readonly expanded: boolean;
+  readonly canExpand: boolean;
   readonly hiddenCount: number;
   readonly dot: ProjectFolderDot | null;
   readonly disabled?: boolean;
   readonly pane?: "screen" | "sidebar";
-  readonly onToggle: (folderKey: string) => void;
+  readonly onToggle: (folderKey: string, canExpand: boolean) => void;
   readonly targetProject?: EnvironmentProject | undefined;
   readonly onNewThreadInProject?: ((project: EnvironmentProject) => void) | undefined;
 }) {
@@ -632,7 +633,7 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
         accessibilityState={{ disabled: props.disabled, expanded: !props.collapsed }}
         className="min-h-10 flex-1 flex-row items-center gap-2 pr-2"
         disabled={props.disabled}
-        onPress={() => props.onToggle(scope.key)}
+        onPress={() => props.onToggle(scope.key, props.canExpand)}
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
       >
         <ProjectFavicon
@@ -678,15 +679,13 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
         importantForAccessibility="no"
         className="h-10 w-7 items-center justify-center"
         disabled={props.disabled}
-        onPress={() => props.onToggle(scope.key)}
+        onPress={() => props.onToggle(scope.key, props.canExpand)}
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
       >
-        <SymbolView
-          name="chevron.down"
-          size={12}
-          tintColorClassName={mutedTint}
-          type="monochrome"
-          style={{ transform: [{ rotate: props.collapsed ? "-90deg" : "0deg" }] }}
+        <ThreadListHeadingChevron
+          collapsed={props.collapsed}
+          expanded={props.expanded}
+          tint={mutedTint}
         />
       </Pressable>
     </View>
@@ -945,7 +944,11 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
       >
         <Pressable
           accessibilityHint={
-            heading.collapsed ? gt`Shows the group's threads.` : gt`Hides the group's threads.`
+            heading.collapsed
+              ? gt`Shows the group's threads.`
+              : heading.state === "unsettled" && heading.canExpand
+                ? gt`Shows the group's settled threads.`
+                : gt`Hides the group's threads.`
           }
           accessibilityLabel={accessibilityLabel}
           accessibilityRole="button"
@@ -956,12 +959,10 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
         >
           {/* As wide as a row's project icon, so the name starts where row titles do. */}
           <View style={{ width: projectIconSize, alignItems: "flex-start" }}>
-            <SymbolView
-              name="chevron.down"
-              size={12}
-              tintColorClassName={mutedTint}
-              type="monochrome"
-              style={{ transform: [{ rotate: heading.collapsed ? "-90deg" : "0deg" }] }}
+            <ThreadListHeadingChevron
+              collapsed={heading.collapsed}
+              expanded={heading.state === "expanded"}
+              tint={mutedTint}
             />
           </View>
           {heading.group.icon ? <ThreadGroupIcon icon={heading.group.icon} size={18} /> : null}
@@ -1031,24 +1032,43 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
   );
 });
 
-const ThreadListProjectFolderMoreRow = memo(function ThreadListProjectFolderMoreRow(props: {
-  readonly folderKey: string;
-  readonly hiddenCount: number;
+/** Right when collapsed, down when open, doubled when settled threads are listed too. */
+function ThreadListHeadingChevron(props: {
+  readonly collapsed: boolean;
+  readonly expanded: boolean;
+  readonly tint: string;
+}) {
+  return (
+    <SymbolView
+      name={props.expanded ? "chevron.down.2" : "chevron.down"}
+      size={12}
+      tintColorClassName={props.tint}
+      type="monochrome"
+      style={{ transform: [{ rotate: props.collapsed ? "-90deg" : "0deg" }] }}
+    />
+  );
+}
+
+/** Reads the next page of settled threads for the expanded heading above it. */
+export const ThreadListHeadingOlderRow = memo(function ThreadListHeadingOlderRow(props: {
   readonly pane?: "screen" | "sidebar";
-  readonly onPress: (folderKey: string) => void;
+  readonly state?: "loading" | "failed";
+  readonly onPress: () => void;
 }) {
   const gt = useGT();
   const sidebarPane = props.pane === "sidebar";
-  const count = props.hiddenCount;
   const label =
-    count > 0
-      ? gt`${plural({ count }, { one: part`Show ${{ count }} more`, other: part`Show ${{ count }} more` })}`
-      : gt`Show less`;
+    props.state === "loading"
+      ? gt({ context: "older threads are loading" })`Loading`
+      : props.state === "failed"
+        ? gt`Could not load older threads. Retry`
+        : gt`Load older settled threads`;
   return (
     <Pressable
       accessibilityLabel={label}
       accessibilityRole="button"
-      onPress={() => props.onPress(props.folderKey)}
+      disabled={props.state === "loading"}
+      onPress={props.onPress}
       className={cn(
         "min-h-9 flex-row items-center gap-2",
         sidebarPane ? "pl-[38px] pr-3" : "pl-[45px] pr-5",
@@ -1062,7 +1082,6 @@ const ThreadListProjectFolderMoreRow = memo(function ThreadListProjectFolderMore
           sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
         }
         type="monochrome"
-        style={{ transform: [{ rotate: count === 0 ? "180deg" : "0deg" }] }}
       />
       <Text
         className={cn(
@@ -1077,24 +1096,13 @@ const ThreadListProjectFolderMoreRow = memo(function ThreadListProjectFolderMore
 });
 
 export function renderThreadListProjectFolderRow(input: {
-  readonly item: ThreadListProjectFolderListItem | ThreadListProjectFolderMoreListItem;
+  readonly item: ThreadListProjectFolderListItem;
   readonly scopeByKey: ReadonlyMap<string, HomeProjectScope>;
   readonly resolveNewThreadProject: (scope: HomeProjectScope) => EnvironmentProject | undefined;
   readonly onNewThreadInProject: (project: EnvironmentProject) => void;
-  readonly onToggle: (folderKey: string) => void;
-  readonly onToggleShowAll: (folderKey: string) => void;
+  readonly onToggle: (folderKey: string, canExpand: boolean) => void;
   readonly pane: "screen" | "sidebar";
 }) {
-  if (input.item.type === "list-project-folder-more") {
-    return (
-      <ThreadListProjectFolderMoreRow
-        folderKey={input.item.folderKey}
-        hiddenCount={input.item.hiddenCount}
-        onPress={input.onToggleShowAll}
-        pane={input.pane}
-      />
-    );
-  }
   const scope = input.scopeByKey.get(input.item.folderKey);
   if (scope === undefined) return null;
   const targetProject = input.resolveNewThreadProject(scope);
@@ -1102,6 +1110,8 @@ export function renderThreadListProjectFolderRow(input: {
     <ThreadListProjectFolderHeader
       scope={scope}
       collapsed={input.item.collapsed}
+      expanded={input.item.expanded}
+      canExpand={input.item.canExpand}
       hiddenCount={input.item.hiddenCount}
       dot={input.item.dot}
       disabled={input.item.disabled}

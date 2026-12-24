@@ -243,6 +243,7 @@ export function createSidebarSortingStrategy(input: {
         !items.some(
           (other) =>
             other.kind === "thread" &&
+            !other.nested &&
             other !== active &&
             other.group === item.group &&
             other.section === item.section,
@@ -265,6 +266,12 @@ export function createSidebarSortingStrategy(input: {
     const heading = group[index - 1];
     if (target.section === "settled" && heading?.kind === "group" && heading.group !== target.group)
       index -= 1;
+    // Settled rows trail a group's members, so a row dropped after them lands past all of them.
+    while (index >= 0) {
+      const next = group[index];
+      if (next?.kind !== "thread" || !next.nested) break;
+      index += 1;
+    }
     group.splice(
       index < 0 ? group.length : index,
       0,
