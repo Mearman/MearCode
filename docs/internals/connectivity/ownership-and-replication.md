@@ -36,7 +36,7 @@ There is one replication mechanism with two depths, chosen by the owner for each
 - **A person can open a full copy on every client** and read the conversation, its side chats and subagents, its changes and its attachments with the owner off. It looks like the thread and says that it is a copy and how old it is.
 - **When it was last in step** is shown by the holder's own clock, and "cannot be checked" when the owner is unreachable. States such as "running" or "needs you" in a copy always carry that time.
 - **Storage** has a limit and a reserve of free space, from the first copy on. When it is reached, no new threads are taken, and those skipped are listed. Copies are never removed silently to make room, because the person is counting on them.
-- **A copy cannot act.** It is kept apart from the machine's own threads, so that no sweep, schedule, queue or recovery on the holder can find it. Scheduled tasks are stored as definitions, without webhook secrets, and gate scripts are never run from a copy.
+- **A copy cannot act.** It is kept apart from the machine's own threads, so that no sweep, schedule, queue or recovery on the holder can find it. Scheduled tasks are stored as definitions, without webhook secrets, gate scripts are never run from a copy, and a webhook address that stands in a thread's text is [withheld](discovery-and-introductions.md#secrets-the-party-could-have-read).
 
 ### What a holder can read, and taking it back
 
@@ -47,7 +47,7 @@ There is one replication mechanism with two depths, chosen by the owner for each
 - **Stopping** takes effect at once: the owner answers no further request for a copy, and tells the holder to delete what it has when it next asks. The owner's list shows "asked to delete" until the holder confirms. **This is a request, not a recall.** A holder that is offline keeps its copy until it returns, and one that is compromised can keep it for ever. The interface says this when the copy is set up.
 - **Clearing** on a holder removes a thread, everything from one owner, or all copies: records, attachments, checkpoints and provider sessions.
 - **Deleting a thread** at its owner deletes its copies when the machines next meet over the link they were taken over. A thread that was continued from a copy is a thread of its own and stays.
-- Removing a machine ends its link and so its copying. Copies this machine holds of the removed machine's threads stay until a person clears them, since a lost machine is when they are needed. A machine linked later under the same identifier cannot have them deleted.
+- Removing or unlinking a machine ends its link and so its copying. A holder that a removed app or machine had chosen [stops being one](discovery-and-introductions.md#what-the-party-caused). Copies this machine holds of that machine's threads stay until a person clears them, since a lost machine is when they are needed. A machine linked later under the same identifier cannot have them deleted.
 
 A stock client never sees copies in its ordinary lists, where they would appear as a second thread on the wrong machine.
 

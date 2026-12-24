@@ -11,7 +11,7 @@ An entry is stored before the interface says it is sending. It holds the machine
 - Answers to secret cards are never stored. They need a live link, and the card says so.
 - Guest sessions do not use the outbox. A shared browser should not keep a guest's text.
 - Entries belong to one device. Another device of the same person does not see them.
-- Removing a machine, or signing out, while entries wait for it asks first and offers the text back.
+- Taking a machine off the app's list, or signing out, while entries wait for it asks first and offers the text back.
 - **Every entry can be taken back while it waits,** whatever kind it is. The [rules for cancelling](#cancelling-and-editing) are the same for a message, an answer, an approval and a stop.
 
 A thread's rows, including waiting ones, are drawn from the outbox and not from the open view, so they survive switching thread, reload and restart, and appear the same in every window.

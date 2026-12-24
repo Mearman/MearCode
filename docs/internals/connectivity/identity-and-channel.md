@@ -44,7 +44,7 @@ One channel runs from a client, or a linking server, to one target and ends only
 - **Compression** happens inside, one message at a time. Compressing across messages would let attacker-chosen text reveal neighbouring secrets by its size.
 - **Many streams** share a channel, each with its own flow control, so a large transfer cannot starve an approval.
 - **Strangers.** An unauthenticated peer can hold a channel only briefly, and one source can hold only a few. For a relayed channel the source is the linked machine that forwarded it, with an allowance of its own, and the relay in turn limits each of its callers, so that one caller cannot use up what others behind the same relay need. Web pages from unexpected origins are refused.
-- **Removal** of a machine ends its open channels at once.
+- **Removing or unlinking** a machine, or revoking its session, ends its open channels at once.
 
 ## No silent downgrade
 
