@@ -4,7 +4,9 @@ Agents and scripts meet the same slow links and moved threads as people, but can
 
 ## Size
 
-- Listing tools return a compact row and a page by default. Fields that are unset or have their usual value are left out. Every list can be paged, scheduled tasks included.
+- To an agent in a thread on this machine, listing tools return a compact row and a page by default. Fields that are unset or have their usual value are left out. Every list can be paged, scheduled tasks included.
+- **A list is never cut for a caller that might not see the cut.** A linked machine, the command line and an outside client may run a release that does not know the new page fields and would take one page for the whole list. Unless they name a page size they get what they get today: every field that is set, and the whole list wherever a stock result cannot say that more follows. Where it can, the page says so in the field that a stock release knows.
+- An agent here that lists over a link gets a page if the other machine can page that list, and otherwise the whole list.
 - A caller can name the fields it wants. Without that, the default is chosen for the most common next step.
 - A reply that was cut says so and says how to get the rest.
 - Reading a thread costs what the page costs, not what the thread's length costs. This includes reading one's own child.
