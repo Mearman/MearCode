@@ -24,10 +24,10 @@ jobs:
         continue-on-error: true
         run: |
           git fetch -q --depth 1 https://github.com/pingdotgg/t3code c97991e978595125d6743b9b67ca171e30fdb185
-          git checkout c97991e978595125d6743b9b67ca171e30fdb185 apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts apps/server/src/orchestration-v2/NotificationMailbox.ts apps/server/src/orchestration-v2/Orchestrator.ts apps/server/src/orchestration-v2/ProviderTurnControlService.ts apps/server/src/orchestration-v2/ProviderTurnStartService.ts apps/server/src/orchestration-v2/restartSteerPrompt.ts packages/contracts/src/orchestrationV2.ts packages/provider-core/src/server/ProviderAdapter.ts
+          git checkout c97991e978595125d6743b9b67ca171e30fdb185 apps/server/src/orchestration-v2/ContextHandoffDelivery.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts apps/server/src/orchestration-v2/NotificationMailbox.ts apps/server/src/orchestration-v2/Orchestrator.ts apps/server/src/orchestration-v2/ProviderTurnControlService.ts apps/server/src/orchestration-v2/ProviderTurnStartService.ts apps/server/src/orchestration-v2/restartSteerPrompt.ts packages/contracts/src/orchestrationV2.ts packages/provider-core/src/server/ProviderAdapter.ts
           (cd packages/contracts && pnpm exec vp test run src/orchestrationV2.test.ts 2>&1 | grep -E "×|Test Files|Tests " | head -30) || true
           (cd apps/server && pnpm exec vp test run src/orchestration-v2/Adapters/ClaudeAdapter.test.ts stories/ProviderTurnStart.story.ts -t "relayed|24667" 2>&1 | grep -E "✓|×|Test Files|Tests " | head -30) || true
-          git checkout HEAD apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts apps/server/src/orchestration-v2/NotificationMailbox.ts apps/server/src/orchestration-v2/Orchestrator.ts apps/server/src/orchestration-v2/ProviderTurnControlService.ts apps/server/src/orchestration-v2/ProviderTurnStartService.ts apps/server/src/orchestration-v2/restartSteerPrompt.ts packages/contracts/src/orchestrationV2.ts packages/provider-core/src/server/ProviderAdapter.ts
+          git checkout HEAD apps/server/src/orchestration-v2/ContextHandoffDelivery.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts apps/server/src/orchestration-v2/NotificationMailbox.ts apps/server/src/orchestration-v2/Orchestrator.ts apps/server/src/orchestration-v2/ProviderTurnControlService.ts apps/server/src/orchestration-v2/ProviderTurnStartService.ts apps/server/src/orchestration-v2/restartSteerPrompt.ts packages/contracts/src/orchestrationV2.ts packages/provider-core/src/server/ProviderAdapter.ts
       - name: Contracts tests
         working-directory: packages/contracts
         run: pnpm exec vp test run
@@ -38,7 +38,7 @@ jobs:
       - name: Format diff
         if: always()
         run: |
-          pnpm exec vp fmt apps/server/src/orchestration-v2/ProviderTurnControlService.ts apps/server/stories/ProviderTurnStart.story.ts
+          pnpm exec vp fmt $(git diff --name-only c97991e978595125d6743b9b67ca171e30fdb185 HEAD)
           git diff
       - name: Check
         if: always()
