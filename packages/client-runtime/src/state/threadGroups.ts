@@ -303,121 +303,251 @@ export function toggleThreadGroupCollapse(
     : [...toggled, key].slice(-MAX_TOGGLED_THREAD_GROUPS);
 }
 
-/**
- * What a sidebar group or project folder heading lists: nothing but the open thread, every
- * unsettled thread, or those and its settled ones.
- */
+/** What a group or folder heading keeps on its own shelves, in the order they list. */
+export const HEADING_SHELVES = ["working", "snoozed", "settled"] as const;
+export type HeadingShelf = (typeof HEADING_SHELVES)[number];
+
+export function headingShelfKey(headingKey: string, shelf: HeadingShelf) {
+  return `${shelf}:${headingKey}`;
+}
+
+/** Collapsed, open with something still on a closed shelf or nothing to shelve, or all open. */
 export type ThreadHeadingState = "collapsed" | "unsettled" | "expanded";
 
-export function threadHeadingState(collapsed: boolean, showsSettled: boolean): ThreadHeadingState {
-  return collapsed ? "collapsed" : showsSettled ? "expanded" : "unsettled";
-}
-
-/**
- * The state after a press, which cycles, or after a step up or down, which stops at either end.
- * A heading with no settled threads cannot expand.
- */
-export function nextThreadHeadingState(
-  state: ThreadHeadingState,
-  canExpand: boolean,
-  step?: "up" | "down",
+export function threadHeadingState(
+  collapsed: boolean,
+  open: ReadonlySet<HeadingShelf>,
+  present: readonly HeadingShelf[],
 ): ThreadHeadingState {
-  if (step === "down") return state === "expanded" ? "unsettled" : "collapsed";
-  if (state === "collapsed") return "unsettled";
-  if (state === "unsettled" && canExpand) return "expanded";
-  return step === "up" ? state : "collapsed";
+  if (collapsed) return "collapsed";
+  return present.length > 0 && present.every((shelf) => open.has(shelf)) ? "expanded" : "unsettled";
+}
+
+export interface ThreadHeadingView {
+  readonly collapsed: boolean;
+  readonly open: ReadonlySet<HeadingShelf>;
+}
+
+/** The open shelves a heading steps through after collapsed. */
+const HEADING_STEPS: ReadonlyArray<readonly HeadingShelf[]> = [[], ["working"], HEADING_SHELVES];
+
+/**
+ * The view after a press, which cycles, or after a step up or down, which stops at either end.
+ * Up goes to the first step that shows everything now shown and more, so steps that would look
+ * the same, and shelves opened by hand into another mix, need no special case.
+ */
+export function stepThreadHeading(
+  view: ThreadHeadingView,
+  present: readonly HeadingShelf[],
+  direction?: "up" | "down",
+): ThreadHeadingView {
+  const closed: ThreadHeadingView = { collapsed: true, open: view.open };
+  if (view.collapsed) return direction === "down" ? view : { collapsed: false, open: new Set() };
+  const shown = present.filter((shelf) => view.open.has(shelf));
+  const lists = (step: readonly HeadingShelf[]) => present.filter((shelf) => step.includes(shelf));
+  const next =
+    direction === "down"
+      ? HEADING_STEPS.findLast((step) => {
+          const listed = lists(step);
+          return listed.length < shown.length && listed.every((shelf) => shown.includes(shelf));
+        })
+      : HEADING_STEPS.find((step) => {
+          const listed = lists(step);
+          return listed.length > shown.length && shown.every((shelf) => listed.includes(shelf));
+        });
+  if (next !== undefined) return { collapsed: false, open: new Set(next) };
+  return direction === "up" ? view : closed;
 }
 
 /**
- * Splits the settled threads between the headings that list them. `claims` are tried in order, so
- * a thread two headings could list goes to the first and is listed once.
+ * Splits threads between the headings that list them. `claims` are tried in order, so a thread
+ * two headings could list goes to the first and is listed once.
  */
-export function claimSettledThreads<T>(
-  settled: readonly T[],
+export function claimHeadingThreads<T>(
+  threads: readonly T[],
   claims: ReadonlyArray<(thread: T) => string | undefined>,
 ) {
   const claimed = new Map<string, T[]>();
   const rest: T[] = [];
-  for (const thread of settled) {
+  for (const thread of threads) {
     let heading: string | undefined;
     for (const claim of claims) if ((heading = claim(thread)) !== undefined) break;
     if (heading === undefined) rest.push(thread);
     else {
-      const threads = claimed.get(heading);
-      if (threads) threads.push(thread);
+      const list = claimed.get(heading);
+      if (list) list.push(thread);
       else claimed.set(heading, [thread]);
     }
   }
   return { claimed, rest };
 }
 
-/** The row id of a project folder heading, and the key its settled threads are claimed under. */
+/** The row id of a project folder heading, and the key its shelves are claimed under. */
 export function threadFolderHeadingKey(folderKey: string) {
   return `folder:${folderKey}`;
 }
 
-type ExpandableThread = {
+type ShelvedThread = {
   readonly environmentId: string;
+  readonly id: string;
   readonly projectId: string;
   readonly group?: { readonly id: string } | null | undefined;
 };
 
-/** A heading that can also list settled threads. */
-export interface ExpandableThreadHeading {
+/** A heading with its own shelves. */
+export interface ShelvedThreadHeading {
   /** The heading's row id, or its folder heading key. */
   readonly key: string;
-  readonly expanded: boolean;
-  /** Set for a thread group, which lists its own settled threads. */
+  readonly collapsed: boolean;
+  /** Set for a thread group, which lists its own threads. */
   readonly groupId?: string;
   /** `<environment id>:<project id>` of the projects a folder lists, or a group's members are in. */
   readonly projects: ReadonlySet<string>;
 }
 
+export interface ThreadHeadingShelfContent<T> {
+  readonly shelf: HeadingShelf;
+  readonly open: boolean;
+  /** Loaded threads on the shelf. */
+  readonly count: number;
+  /** The rows to list: all of them when open, else only the open thread. */
+  readonly rows: readonly T[];
+}
+
+export interface ThreadHeadingContent<T> {
+  readonly state: ThreadHeadingState;
+  /** The shelves with something on them. */
+  readonly present: readonly HeadingShelf[];
+  /** Empty while collapsed. */
+  readonly shelves: ReadonlyArray<ThreadHeadingShelfContent<T>>;
+  /** Threads any shelf holds, so the heading's main rows leave them out. */
+  readonly shelved: ReadonlySet<T>;
+  /** Settled threads not loaded yet, while the Settled shelf is open. */
+  readonly olderCount: number;
+}
+
 /**
- * Which settled threads each expanded heading lists, in heading order, and which headings have any
- * to add. The threads in `rest` stay on the Settled shelf.
+ * Fills each heading's shelves, in heading order. A collapsed heading claims nothing, so its
+ * snoozed and settled threads stay on the sidebar's own shelves, returned in `snoozed` and
+ * `settled`.
  */
-export function resolveThreadHeadingSettled<T extends ExpandableThread>(
-  headings: readonly ExpandableThreadHeading[],
-  settled: readonly T[],
+export function resolveThreadHeadingShelves<T extends ShelvedThread>(input: {
+  readonly headings: readonly ShelvedThreadHeading[];
+  /** The listed unsettled threads, from which each Working shelf is filled. */
+  readonly active: readonly T[];
+  /** Null when the Working shelf setting is off: working threads stay in the main rows. */
+  readonly isWorking: ((thread: T) => boolean) | null;
+  readonly snoozed: readonly T[];
+  readonly settled: readonly T[];
+  /** `headingShelfKey` of every open shelf. */
+  readonly openShelfKeys: ReadonlySet<string>;
   /** Settled threads not loaded yet, by `<environment id>:<project id>`. */
-  unloadedByProject: ReadonlyMap<string, number>,
-) {
+  readonly unloadedByProject: ReadonlyMap<string, number>;
+  readonly selectedThreadKey: string | null;
+}) {
   const project = (thread: T) => `${thread.environmentId}:${thread.projectId}`;
-  const { claimed, rest } = claimSettledThreads(
-    settled,
-    headings
-      .filter((heading) => heading.expanded)
-      .map((heading) => (thread: T) => {
-        const lists =
-          heading.groupId === undefined
-            ? heading.projects.has(project(thread))
-            : thread.group?.id === heading.groupId;
-        return lists ? heading.key : undefined;
-      }),
-  );
-  const settledGroups = new Set(settled.flatMap((thread) => thread.group?.id ?? []));
-  const settledProjects = new Set(settled.map(project));
-  const extras = new Map(
-    headings.map((heading) => {
+  const lists = (heading: ShelvedThreadHeading, thread: T) =>
+    heading.groupId === undefined
+      ? heading.projects.has(project(thread))
+      : thread.group?.id === heading.groupId;
+  const claims = input.headings
+    .filter((heading) => !heading.collapsed)
+    .map((heading) => (thread: T) => (lists(heading, thread) ? heading.key : undefined));
+  const working = input.isWorking === null ? [] : input.active.filter(input.isWorking);
+  const pools = {
+    working: { threads: working, ...claimHeadingThreads(working, claims) },
+    snoozed: { threads: input.snoozed, ...claimHeadingThreads(input.snoozed, claims) },
+    settled: { threads: input.settled, ...claimHeadingThreads(input.settled, claims) },
+  };
+  const content = new Map<string, ThreadHeadingContent<T>>(
+    input.headings.map((heading) => {
       let unloaded = 0;
-      for (const key of heading.projects) unloaded += unloadedByProject.get(key) ?? 0;
-      const local =
-        heading.groupId === undefined
-          ? [...heading.projects].some((key) => settledProjects.has(key))
-          : settledGroups.has(heading.groupId);
+      for (const key of heading.projects) unloaded += input.unloadedByProject.get(key) ?? 0;
+      const members = (shelf: HeadingShelf) =>
+        heading.collapsed
+          ? pools[shelf].threads.filter((thread) => lists(heading, thread))
+          : (pools[shelf].claimed.get(heading.key) ?? []);
+      const present = HEADING_SHELVES.filter(
+        (shelf) => members(shelf).length > 0 || (shelf === "settled" && unloaded > 0),
+      );
+      const open = new Set(
+        HEADING_SHELVES.filter((shelf) =>
+          input.openShelfKeys.has(headingShelfKey(heading.key, shelf)),
+        ),
+      );
+      const shelves = heading.collapsed
+        ? []
+        : present.map((shelf) => {
+            const threads = members(shelf);
+            return {
+              shelf,
+              open: open.has(shelf),
+              count: threads.length,
+              rows: open.has(shelf)
+                ? threads
+                : threads.filter(
+                    (thread) => `${thread.environmentId}:${thread.id}` === input.selectedThreadKey,
+                  ),
+            };
+          });
       return [
         heading.key,
         {
-          expanded: heading.expanded,
-          canExpand: local || unloaded > 0,
-          settled: claimed.get(heading.key) ?? [],
-          olderCount: heading.expanded ? unloaded : 0,
+          state: threadHeadingState(heading.collapsed, open, present),
+          present,
+          shelves,
+          shelved: new Set(heading.collapsed ? [] : HEADING_SHELVES.flatMap(members)),
+          olderCount: !heading.collapsed && open.has("settled") ? unloaded : 0,
         },
-      ] as const;
+      ];
     }),
   );
-  return { extras, rest };
+  return { content, snoozed: pools.snoozed.rest, settled: pools.settled.rest };
+}
+
+/** A row under a heading that is not a thread: a shelf's label, or its load-older row. */
+export type ThreadListHeadingRow =
+  | {
+      readonly kind: "shelf";
+      readonly headingKey: string;
+      readonly shelf: HeadingShelf;
+      readonly count: number;
+      readonly open: boolean;
+    }
+  | { readonly kind: "older"; readonly headingKey: string };
+
+export interface ThreadListHeadingRowPlacement {
+  /** Lists before `items[index]`. */
+  readonly index: number;
+  readonly row: ThreadListHeadingRow;
+}
+
+export interface HeadingBlockRow<T> {
+  readonly thread: T;
+  /** Set for a row listed from a shelf. */
+  readonly shelf: HeadingShelf | null;
+}
+
+/**
+ * A heading's thread rows, `main` first and then each shelf, with the shelf rows placed among
+ * them. `startIndex` is the list index of the first thread row.
+ */
+export function headingBlock<T>(
+  headingKey: string,
+  main: ReadonlyArray<T>,
+  content: ThreadHeadingContent<T> | undefined,
+  startIndex: number,
+) {
+  const rows: HeadingBlockRow<T>[] = main.map((thread) => ({ thread, shelf: null }));
+  const extraRows: ThreadListHeadingRowPlacement[] = [];
+  const place = (row: ThreadListHeadingRow) =>
+    extraRows.push({ index: startIndex + rows.length, row });
+  for (const { shelf, open, count, rows: listed } of content?.shelves ?? []) {
+    place({ kind: "shelf", headingKey, shelf, count, open });
+    rows.push(...listed.map((thread) => ({ thread, shelf })));
+    if (shelf === "settled" && content!.olderCount > 0) place({ kind: "older", headingKey });
+  }
+  return { rows, extraRows };
 }
 
 type Listed = Grouped & {
