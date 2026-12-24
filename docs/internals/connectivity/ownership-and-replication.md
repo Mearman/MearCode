@@ -59,10 +59,10 @@ A move keeps the thread's identity. It starts at the owner, over the owner's own
   - It does not own the thread itself.
   - Every record belongs to the thread or its children, or to the history it was forked from, up to the fork. No record of the thread or its children has an identity that the target already uses for something else.
   - If the target gave this thread up earlier, its own statement leads through the later ones to the sender, and what arrives contains the history the target has. A sender can therefore neither replace a thread it was not given nor remove turns.
-- **Access is the receiving machine's decision.** The thread keeps no more than the access the sending machine has there, as moves already work, and lasting approvals do not travel. [Files that arrive](#files-that-arrive) need trust, unless the sending machine has full access there and so already runs software as that user.
+- **Access is the receiving machine's decision.** The thread keeps no more than the access the sending machine has there, as moves already work, and lasting approvals do not travel. The receiving machine checks this itself and does not rely on the sender having lowered anything. It holds each scheduled task, and every thread that a task starts, to the same limit. [What arrives and can run](#what-arrives-and-can-run) needs a person's approval there, unless the sending machine has full access there and so already runs software as that user.
 - **The old owner keeps a marker** in the form upstream already understands, and its scheduled tasks for the thread are taken out. An upstream build that can open that database, which needs the same schema history, shows the thread as moved and starts nothing.
 - **An accepted command is answered before ownership is checked.** A client that lost the reply hears "accepted" from the old owner, not "moved", so it does not send the message again.
-- If either side does not support this, or the target refuses, the existing move into a new thread is offered. The refusal to move a folder that [waits for trust](#files-that-arrive) covers that move too.
+- If either side does not support this, or the target refuses, the existing move into a new thread is offered. The refusal to pass on what [waits for approval](#what-arrives-and-can-run) covers that move too.
 
 ## Continuing when the owner is gone
 
@@ -70,25 +70,37 @@ A move keeps the thread's identity. It starts at the owner, over the owner's own
 
 - when the copy was last in step, and what is known to be missing
 - which files it will start from: the newest checkpoint held, else the pushed branch, else the person chooses. Changes made after that are only on the old machine.
-- what in those files would run, and that nothing there runs until the person trusts them
+- what in those files and in the scheduled tasks would run, and that none of it runs until the person approves it
 - that the old machine may still be working, and what that means
 - the permission mode the new thread starts in.
 
 It makes **a new thread that holds the whole history under identities of its own** and names the thread it continues. The copy stays as it was, separate from the machine's own threads, and says where it was continued. The same thread can therefore be continued twice, from two copies or on a machine that once owned it, and what a new thread started from never changes underneath it. History that the thread was forked from becomes history of the new thread, [as in a move](#moving-a-thread), and not a thread beside it. The change happens completely or not at all. A turn that was open in the copy is closed as interrupted. The provider's own session is used if the copy includes one this machine can use, otherwise the thread continues from its transcript.
 
-- **What arrives in a copy was written by another machine and gets no trust from being there.** The new thread starts in the most restricted permission mode, whatever the copy records, until the person picks another in the same dialog. No lasting approval carries over.
-- **Nothing automatic runs until a person switches it on.** Scheduled tasks arrive switched off. Messages that were waiting are listed for the person to send, and are not queued. Continuations, limit resumes and pull request watches do not arrive. Switching something on says that the old machine may be doing the same work, or that it has confirmed that it stopped. A task then starts at its next time and does not catch up.
+- **What arrives in a copy was written by another machine and gets no trust from being there.** The new thread starts in the most restricted permission mode, whatever the copy records, until the person picks another in the same dialog. No lasting approval carries over, and neither does any other [setting that widens what may run](#what-arrives-and-can-run).
+- **Nothing automatic runs until a person switches it on.** Scheduled tasks arrive switched off. Messages that were waiting are listed for the person to send, and are not queued. Continuations, limit resumes and pull request watches do not arrive. Switching something on says that the old machine may be doing the same work, or that it has confirmed that it stopped. A task then starts at its next time and does not catch up. If it has a gate script, the person is shown its text and approves that as well.
 - **Some things do not follow,** and are listed: a workflow step belongs to a run on the old machine, a webhook's address names it, and a task delegated to a third machine reports to the old one. The last is shown with a link to where it runs.
 - **Links and waiting messages on a device do not follow on their own.** They say where the thread was continued and offer to go there, since any holder can say it continued a thread. A message that may already have reached the old machine says so first.
 - Two holders can both continue a thread. That gives two threads, each naming the original, and no dispute.
 
-### Files that arrive
+### What arrives and can run
 
-Files from another machine can hold more than code. A provider reads its own configuration from the folder it works in, and that can start commands and tool servers before anything is approved. Gate scripts and setup steps do the same.
+Files from another machine can hold more than code. A provider reads its own configuration from the folder it works in, and that can start commands and tool servers before anything is approved. Records can hold commands too. A scheduled task's gate script is text in the task and not a file, and the server runs it with the shell, outside every permission mode, in whichever folder the thread uses.
 
-**Nothing runs in a folder that arrived until a person at this machine trusts it.** This holds for a thread continued from a copy and for every kind of move, the existing one into a new thread included, since the sender chooses which kind it asks for. The one exception is a move over a link with full access here, because that machine already runs software as this user. Until then no provider starts there. The person sees what is known to run from it, which every provider adapter declares, and the approval covers the whole folder, because such a list can be incomplete. A person who does not want to trust it continues in a checkout of their own.
+**What another machine wrote runs outside a permission mode, or widens one, only after a person at this machine approved it.** This holds for a thread continued from a copy, for every kind of move, the existing one into a new thread included, since the sender chooses which kind it asks for, and for work that is brought together when two sides meet. The one exception is a move over a link with full access here, because that machine already runs software as this user: its files and gate scripts need no approval, and modes are kept. Prompts, such as a waiting message or a task's text, are not in the table. They run within the mode, and the mode is limited.
 
-**A folder that waits for trust goes nowhere else,** except back to the machine it came from. No kind of move takes it on to a third machine, because that machine would judge the files by the access of the machine that passed them on and not by where they came from. A fork, or another folder prepared here from it, waits as well. A copy may be held elsewhere, since what is continued from a copy always waits.
+| What arrives                           | For example                                                                                                                                                                                                              | What happens here                                                                                                                     |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Files                                  | A provider's hooks, tool servers, environment and plugins, the project file with its scripts and layout commands, Git hooks kept in the working tree, and whatever this machine's own scripts would run from that folder | Nothing runs in the folder until a person trusts it: no provider, no gate, setup, settling, layout or project script, and no Git hook |
+| A command in a record                  | A scheduled task's gate script                                                                                                                                                                                           | It does not run, in any folder, until a person approves that text                                                                     |
+| A setting that widens what may run     | A permission or interaction mode, a model option that sets the agent's own mode, a tool server or skill switched on for the thread that is off here, a lasting approval                                                  | A mode is lowered to the limit. The others are left out, and a person can set them here                                               |
+| A place or a name                      | The folder of a thread, task or checkpoint, the provider it uses, the path of a session, transcript or workflow script                                                                                                   | It has to be something this machine has or prepared for the thread, and is otherwise left out. A path from the sender is never opened |
+| Settings of the project or the machine | Scripts that run by hand, on setup or on settling, how a provider is started, with its arguments and environment, tool server definitions, sign-in details, webhook secrets                                              | They do not travel, not even with full access. This machine's own are used                                                            |
+
+**Something that is in none of these rows is refused,** so that a new kind of record cannot bring a command in before somebody has decided about it.
+
+- **Trusting a folder** covers all of it. The person sees what is known to run from it, which every provider adapter declares, but such a list can be incomplete. A person who does not want to trust it continues in a checkout of their own.
+- **Approving a script** covers exactly the text that was shown, and a changed text from another machine asks again. Trusting the folder does not approve it, and neither does choosing a checkout of one's own, switching the task on or saving the task with the text unchanged. A script that a person at this machine wrote needs no approval. Until it is approved the task shows that it waits, and neither the script nor the run it guards starts. A person can also remove the script and let the task run without it.
+- **What waits goes nowhere else,** except back to the machine it came from. No kind of move takes on a thread with a folder or a script that waits, because the third machine would judge it by the access of the machine that passed it on and not by where it came from. A fork, a task copied from the waiting one, or another folder prepared here from the files, waits as well. A copy may be held elsewhere, since what is continued from a copy always waits.
 
 ## When the old machine returns
 
@@ -104,14 +116,14 @@ The holder tells it when they next meet. The report waits for a person at the ol
 
 - In the first and last case the old machine gives up the automatic work with a signed statement that the holder keeps. It says which waiting messages it had already run, and the new thread shows that.
 - **Nothing is switched on by this.** Automatic work in the new thread stays as a person left it there.
-- **No setting is carried over.** Differences in permission mode, model, scripts and tasks are shown, and a person on the machine where a thread runs changes them there.
+- **No setting is carried over.** Differences in permission mode, model, scripts and tasks are shown as text, and a person on the machine where a thread runs changes them there.
 - **There is no undo, because nothing is lost.** Whoever wants to go on from a thread that is marked as continued elsewhere continues it as a new one. Where both stay, both can be worked in, and switching a schedule on in either says that the other may be running it too.
 - A new thread that gained turns between its report and the confirmation is compared again before it is marked.
 - If a second holder also continued the thread, its report changes nothing more. The answer names the first continuation, and the two threads stand beside each other.
 
 Two sides that both ran turns always overlap, whatever files they touched, because a conversation is one line and turns are not interleaved by time.
 
-For work that overlaps, an agent can propose a merge. It works in a separate working tree with no permission to push or to change either thread, and lists the pushes and pull requests each side already made, saying what the list was built from. Nothing is applied until a person approves, and approval is bound to the exact state of both sides: if either has moved on, it is refused and proposed again.
+For work that overlaps, an agent can propose a merge. It works in a separate working tree with no permission to push or to change either thread, and lists the pushes and pull requests each side already made, saying what the list was built from. That tree holds files from another machine, so [it waits for trust](#what-arrives-and-can-run) before the agent starts. Nothing is applied until a person approves, seeing what in the changes would run from the folder they go into, and approval is bound to the exact state of both sides: if either has moved on, it is refused and proposed again.
 
 ## Restored and copied machines
 
@@ -132,7 +144,7 @@ A machine restored from a backup does not know what it forgot. If that includes 
 
 A provider's native session holds more than the transcript. Each provider states whether its session can be moved to another machine and in which format. The orchestrator has no list of providers.
 
-- What moves is only that session's files, checked on arrival. Sign-in details and settings never move.
+- What moves is only that session's files, checked on arrival. Sign-in details and settings never move. A mode, folder or tool server that the files name is not used, and a call or command that was unfinished in them does not run: the session goes on under this machine's settings and the thread's mode here.
 - The session is taken when nothing is writing to it. A move takes it along. A thread continued from a copy starts from a copy of it, so the old thread's own is untouched, and what the copied session reports goes to the new thread.
 - If the provider does not support it, versions differ, or import is refused, the thread continues from its transcript and says so.
 - Full copies include it where supported. Otherwise it would help only moves and not a lost machine.
