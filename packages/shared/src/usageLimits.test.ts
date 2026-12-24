@@ -535,6 +535,34 @@ describe("pools", () => {
     ]);
   });
 
+  it("gives a hub login the workspace another server reports for the same file", () => {
+    const account = (id: string, workspaceId?: string) => ({
+      id,
+      driver: claude,
+      email: "same@example.com",
+      ...(workspaceId ? { workspaceId } : {}),
+      usageLimits: { checkedAt, windows: [window] },
+    });
+    const server = (accounts: ReadonlyArray<ReturnType<typeof account>>) => ({
+      ...laptop,
+      serverConfig: { providers: [], usageLimitSources: [{ ...source, accounts }] },
+    });
+    const accounts = collectLimitAccounts(
+      new Map([
+        [
+          EnvironmentId.make("env-a"),
+          server([account("a.json", "org-a"), account("b.json", "org-b")]),
+        ],
+        [EnvironmentId.make("env-b"), server([account("a.json"), account("b.json")])],
+        [EnvironmentId.make("env-c"), server([account("a.json"), account("b.json")])],
+      ]),
+    );
+    expect(accounts.map((entry) => entry.key)).toEqual([
+      "env-a:hub:a.json:org-a",
+      "env-a:hub:b.json:org-b",
+    ]);
+  });
+
   it("joins a report without a workspace to the only workspace signed in with its email", () => {
     const native = provider({
       driver: claude,
