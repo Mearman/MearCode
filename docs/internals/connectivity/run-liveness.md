@@ -32,11 +32,11 @@ A message still on the device is a different thing, and is shown as waiting on t
 
 | Hold after                  | Released by                                                                                                                                                                                 |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Stop                        | The person, with one press or by sending a new message. Stop means stop, so nothing queued before it runs on its own.                                                                       |
+| Stop                        | The person, with one press or by sending a new message. Stop means stop, so nothing queued before it runs on its own, and a message written before it on another device asks first.         |
 | A provider failure or limit | The next run that completes on the provider the held message is for, or the limit resetting when automatic resuming is on. A completed run on another provider says nothing about this one. |
 | A server restart            | The continuation completing. If there is nothing to continue, the thread's messages are held only when their delivery is in doubt.                                                          |
 
-**A new message from a person releases the held queue,** as it does in stock releases, so a stock client sees no difference. Before sending, the composer says how many held messages will run with it, and they can be cancelled together. A held thread with nothing running always shows that it is held, why, and the way out.
+**A new message from a person releases the held queue,** as it does in stock releases, so a stock client sees no difference. A stored message that was [written before the hold](outbox.md#delivery) is not a new one. Before sending, the composer says how many held messages will run with it, and they can be cancelled together. A held thread with nothing running always shows that it is held, why, and the way out.
 
 Against a stock server the client shows the hold that server reports and offers its resume action, without claiming a reason it was not given.
 

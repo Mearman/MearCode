@@ -19,6 +19,8 @@ Each direction runs once with every optional feature off and once with every one
 - What MearCode encodes is also decoded with the pinned release's own definitions, which finds a value a stock peer would reject without running a browser.
 - Safety conditions are tested by what the stock server does with them. A test shows that the client never sends one there.
 
+**A database is a separate question.** An upstream build opens one only if it knows every upstream migration in it, so an older release refuses a database that a newer build has opened, whichever product that was. What is checked is that the fork adds nothing to that history, with an upstream build that has the same newest migration.
+
 A stock peer is one that says nothing about a feature. There is no separate mode for it.
 
 ## Fixture
