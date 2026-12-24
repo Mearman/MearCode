@@ -36,11 +36,11 @@ A message still on the device is a different thing, and is shown as waiting on t
 | A provider failure or limit | The next run that completes on the provider the held message is for, or the limit resetting when automatic resuming is on. A completed run on another provider says nothing about this one.                                                         |
 | A server restart            | The continuation completing. If there is nothing to continue, the thread's messages are held only when their delivery is in doubt.                                                                                                                  |
 
-**A new message from a person releases the held queue,** as it does in stock releases, so a stock client sees no difference. A stored message that was [written before the hold](outbox.md#delivery) is not a new one, and an answer releases nothing. Before sending, the composer says how many held messages will run with it, and they can be cancelled together. A held thread with nothing running always shows that it is held, why, and the way out.
+**A new message from a person releases the held queue,** as it does in stock releases, so a stock client sees no difference. A stored message that was [written before the hold](outbox.md#delivery) is not a new one, and an answer releases nothing. Before sending, the composer says how many held messages will run with it, and they can be cancelled together. A held thread with nothing running always shows that it is held, why, and the way out. A hold from before causes were recorded says only that it is held, and waits for a person.
 
 Against a stock server the client shows the hold that server reports and offers its resume action, without claiming a reason it was not given.
 
-**Scheduled tasks.** At most one occurrence of a task waits. A newer one replaces a waiting or held one, so an old occurrence cannot silently stop the schedule. A replaced occurrence is recorded as skipped, with the reason.
+**Scheduled tasks.** At most one timed occurrence of a task waits. A newer timed one replaces a waiting or held one, so an old occurrence cannot silently stop the schedule. A replaced occurrence is recorded as skipped, with the reason. A webhook delivery and "Run now" are requests of their own: each waits and runs, replaces nothing and is not replaced.
 
 A sender, whether a person, an agent or a script, is told when its message is cancelled, and once when it has waited unusually long.
 
