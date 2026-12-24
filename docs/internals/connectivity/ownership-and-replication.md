@@ -2,12 +2,14 @@
 
 A thread has one owner: the machine that may run it, and the only one that writes its history. Other machines may hold copies if the owner's person chose that. This page covers copies of the list, copies of whole threads, moving a thread, continuing one whose machine is gone, and what happens when that machine returns. It uses links between machines and does not need relaying.
 
-**A thread's identity changes owner only while the old owner takes part.** When it cannot, the person continues in a new thread that starts from the copy. Two machines therefore never both run one thread because of a decision made here, and nothing has to be converted or renumbered when they meet.
+**A thread's identity changes owner only while the old owner takes part.** In every other case, including any that cannot be decided safely, the person continues in a new thread with identities of its own. Two machines therefore never both run one thread because of a decision made here, and nothing has to be converted when they meet.
 
 ## Order and ownership
 
 - Every thread has its own event order, separate from the machine's overall order, so its history can be compared between machines.
-- Every thread has an owner and an **ownership number**, raised by each move. A thread that has never moved is owned where it is.
+- Every thread has an owner and an **ownership number**. A thread that has never moved is owned where it is.
+- **A machine gives up a thread, or only its automatic work, with a signed statement.** It names the thread, the next ownership number, and the machine and thread that go on. The machine that goes on keeps the statement.
+- **A run's identity is never issued twice,** also by a server restored from a backup. A run named in a copy, a move or a stored action is that run or none.
 - **A position** in a thread's history names the owner, the ownership number, the run of the server's log it was read from, the place in the thread and the place in the machine's overall order. The last is needed because a restored machine can be recognised only on that scale.
 - A position answers one of three ways: it is known, the history has **gone back** before it, or it is **too old to say**. The last two are different. Only the first of them means that the machine was restored.
 
@@ -25,7 +27,7 @@ There is one replication mechanism with two depths, chosen by the owner for each
 
 - **The holder asks.** It uses its own link to the owner, so a link in that one direction is enough. A holder is chosen among the machines that have a link to the owner, and the choice belongs to that link: when the link ends, copying ends with it. Whatever one side has to tell the other (please delete this, this was continued here) travels on the holder's next call.
 - **What travels** is a snapshot of the thread's records followed by changes in the owner's order, in the form of the wire contracts and never as database rows. Changes may be merged into the newest state of a record. The log is not a complete history, so a copy that falls too far behind starts from a new snapshot, as it does when the owner's data format has changed.
-- **A copy is replaced only by a history that contains it.** The holder compares the messages and runs both should have. If the owner was restored from a backup and lost some, the holder keeps what it has as a separate copy, says so, and starts another for the owner's new history. The two are kept apart by history and not only by thread, because a restored owner gives its new runs the identities that the lost ones had. Otherwise the restore would destroy the only copy of the lost turns.
+- **A copy is replaced only by a history that contains it.** The holder compares the messages and runs both should have, by identity and content. If the owner was restored from a backup and lost some, the holder keeps what it has as a separate copy, says so, and starts another for the owner's new history. Otherwise the restore would destroy the only copy of the lost turns.
 - **A holder may keep more than the owner.** Owners delete old tool output from idle threads. That is not a loss of history and does not remove it from a copy.
 - **An unknown kind of record stops a copy.** The holder says it needs an update and does not skip it, because a copy with silent gaps is worse than an older one.
 - **What a copy lacks is stated.** Content the owner itself no longer keeps is marked as absent. A thread copied in part is never presented as whole.
@@ -49,69 +51,83 @@ A stock client never sees copies in its ordinary lists, where they would appear 
 
 ## Moving a thread
 
-A move keeps the thread's identity. The owner stops accepting work, waits for what is running, including tasks the thread delegated to a third machine, and the target catches up fully and acknowledges. The owner then records the new ownership. Until the acknowledgement the old owner still owns it. A lost reply is repeated and does not create two owners. Moving back is the same operation.
+A move keeps the thread's identity. It starts at the owner, over the owner's own link to the target, and needs no link back. The owner stops accepting work, waits for what is running, including tasks the thread delegated to a third machine, and sends the thread. Until its last step the move can be cancelled. In the last step the owner sends its signed statement, and from then on starts nothing until it knows the answer. The target takes the thread over completely or not at all, and the statement with it. A lost reply is repeated and does not create two owners. Moving back is the same operation in the other direction.
 
-- **Everything that belongs to the thread moves:** its whole history, code that has not been pushed or committed, scheduled tasks, waiting messages and command receipts, so that a client's retry is recognised by the new owner.
-- **Access is the receiving machine's decision.** The thread keeps no more than the access the sending machine has there, as moves already work, and lasting approvals do not travel. Gate scripts and setup steps that arrive with it are shown and need approval before the first run.
-- **The old owner keeps a marker** in the form stock releases already understand, and its scheduled tasks for the thread are taken out. If a stock or older build opens that database later, it shows the thread as moved and starts nothing.
+- **Everything that belongs to the thread moves:** its whole history, code that has not been pushed or committed, scheduled tasks, waiting messages and command receipts, so that a client's retry is recognised by the new owner. A receipt then points to the new owner's order, because clients compare it with the machine they are connected to.
+- **The target checks what it is sent, and refuses the whole move otherwise:**
+  - It does not own the thread itself.
+  - Every record belongs to the thread or its children, and none has an identity that the target already uses for something else.
+  - If the target gave this thread up earlier, its own statement leads through the later ones to the sender, and what arrives contains the history the target has. A sender can therefore neither replace a thread it was not given nor remove turns.
+- **Access is the receiving machine's decision.** The thread keeps no more than the access the sending machine has there, as moves already work, and lasting approvals do not travel. [Files that arrive](#files-that-arrive) need trust, unless the sending machine has full access there and so already runs software as that user.
+- **The old owner keeps a marker** in the form upstream already understands, and its scheduled tasks for the thread are taken out. An upstream build that can open that database, which needs the same schema history, shows the thread as moved and starts nothing.
 - **An accepted command is answered before ownership is checked.** A client that lost the reply hears "accepted" from the old owner, not "moved", so it does not send the message again.
-- If either side does not support this, the existing move into a new thread is used.
-
-The old owner gives the new one a statement it signed, saying which thread went where and under which number. It is what proves the move to the old owner itself if it later forgets ([restored machines](#restored-and-copied-machines)).
+- If either side does not support this, or the target refuses, the existing move into a new thread is offered.
 
 ## Continuing when the owner is gone
 
-"Continue here" appears on a full copy, on the machine that holds it, when the owner has not answered. It is always a person's decision and never follows from time passing. Before confirming, it says:
+"Continue here" appears on a full copy, on the machine that holds it, when the owner has not answered. It is also offered on a thread this machine gave up, when the new owner does not answer, no longer has it, or holds it only at a lower ownership number than the one it was given up with. It is always a person's decision and never follows from time passing. Before confirming, it says:
 
 - when the copy was last in step, and what is known to be missing
 - which files it will start from: the newest checkpoint held, else the pushed branch, else the person chooses. Changes made after that are only on the old machine.
+- what in those files would run, and that nothing there runs until the person trusts them
 - that the old machine may still be working, and what that means
 - the permission mode the new thread starts in.
 
-It makes **a new thread that continues from the copy**, with the whole history in view. Both say so: the new one names the thread it continues, and the copy names where it was continued. The change happens completely or not at all. A turn that was open in the copy is closed as interrupted. The provider's own session is used if the copy includes one this machine can use, otherwise the thread continues from its transcript.
+It makes **a new thread that holds the whole history under identities of its own** and names the thread it continues. The copy stays as it was, separate from the machine's own threads, and says where it was continued. The same thread can therefore be continued twice, from two copies or on a machine that once owned it, and what a new thread started from never changes underneath it. The change happens completely or not at all. A turn that was open in the copy is closed as interrupted. The provider's own session is used if the copy includes one this machine can use, otherwise the thread continues from its transcript.
 
-- **What arrives in a copy was written by another machine and gets no trust from being there.** The new thread starts in the most restricted permission mode, whatever the copy records, until the person picks another in the same dialog. No lasting approval, gate script or setup step carries over without being shown and approved. Otherwise a compromised owner could prepare a thread that runs as this machine's user at the first message.
-- **Everything automatic arrives paused:** scheduled tasks, queued follow-ups, continuations, limit resumes, pull request watches. It stays paused until the old machine has reported what it already did, or the person turns it on after being told that the old machine may be doing the same work.
+- **What arrives in a copy was written by another machine and gets no trust from being there.** The new thread starts in the most restricted permission mode, whatever the copy records, until the person picks another in the same dialog. No lasting approval carries over.
+- **Nothing automatic runs until a person switches it on.** Scheduled tasks arrive switched off. Messages that were waiting are listed for the person to send, and are not queued. Continuations, limit resumes and pull request watches do not arrive. Switching something on says that the old machine may be doing the same work, or that it has confirmed that it stopped. A task then starts at its next time and does not catch up.
 - **Some things do not follow,** and are listed: a workflow step belongs to a run on the old machine, a webhook's address names it, and a task delegated to a third machine reports to the old one. The last is shown with a link to where it runs.
-- **Links and waiting messages do not follow on their own.** They say where the thread was continued and offer to go there, since any holder can say it continued a thread. A message that may already have reached the old machine says so first.
+- **Links and waiting messages on a device do not follow on their own.** They say where the thread was continued and offer to go there, since any holder can say it continued a thread. A message that may already have reached the old machine says so first.
 - Two holders can both continue a thread. That gives two threads, each naming the original, and no dispute.
+
+### Files that arrive
+
+Files from another machine can hold more than code. A provider reads its own configuration from the folder it works in, and that can start commands and tool servers before anything is approved. Gate scripts and setup steps do the same.
+
+**Nothing runs in a folder that arrived until a person at this machine trusts it.** This holds for a thread continued from a copy and for every kind of move, the existing one into a new thread included, since the sender chooses which kind it asks for. The one exception is a move over a link with full access here, because that machine already runs software as this user. Until then no provider starts there. The person sees what is known to run from it, which every provider adapter declares, and the approval covers the whole folder, because such a list can be incomplete. A person who does not want to trust it continues in a checkout of their own.
 
 ## When the old machine returns
 
 **Nothing said elsewhere can stop a machine that cannot be told about it.** While it is cut off, the old machine goes on: a running turn continues, its schedules run, and a person can work there. Both can edit, push and open pull requests. Requiring an answer before it works would stop a server's schedule whenever a laptop slept.
 
-The holder tells it when they next meet. The report waits for a person at the old machine, unless they chose beforehand to have reports from that holder applied at once. It is applied only for that owner's own threads, is shown, and can be undone in one step.
+The holder tells it when they next meet. The report waits for a person at the old machine, is accepted only from a holder of that thread, and changes nothing until it is confirmed. A turn that is running there ends first. Then the two sides are compared from the point where the copy ended.
 
-1. **The old machine stops starting automatic work** for the thread, and answers with what it has already done: messages it accepted, occurrences it handled, resumes it made.
-2. **The two sides are compared** from the point where the copy ended, by the table below.
-3. **Automatic work goes on in one thread only,** the one that the comparison says goes on, and without what was already done.
+| Since that point                              | Result                                                                                                                          |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Only the new thread has turns, or neither has | The old thread is marked as continued in the new one                                                                            |
+| Only the old thread has turns                 | The new thread is marked as continued in the old one, which goes on as before                                                   |
+| Both have turns                               | They overlap. Both stay, the old thread beside the new one as a fork from the last turn they share, with its automatic work off |
 
-| Since that point                                        | Result                                                                                                             |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Only the new thread has turns, or neither has           | The old thread is marked as continued in the new one                                                               |
-| Only the old thread has turns                           | The new thread is marked as continued in the old one, and automatic work goes back there                           |
-| Both have turns                                         | They overlap. The new thread goes on, and the old one stays beside it as a fork from the last turn they share      |
-| Settings that only one side changed, whichever row fits | Carried to the thread that goes on. Where both changed one, that thread's value stays, and the difference is shown |
+- In the first and last case the old machine gives up the automatic work with a signed statement that the holder keeps. It says which waiting messages it had already run, and the new thread shows that.
+- **Nothing is switched on by this.** Automatic work in the new thread stays as a person left it there.
+- **No setting is carried over.** Differences in permission mode, model, scripts and tasks are shown, and a person on the machine where a thread runs changes them there.
+- **There is no undo, because nothing is lost.** Whoever wants to go on from a thread that is marked as continued elsewhere continues it as a new one. Where both stay, both can be worked in, and switching a schedule on in either says that the other may be running it too.
+- A new thread that gained turns between its report and the confirmation is compared again before it is marked.
+- If a second holder also continued the thread, its report changes nothing more. The answer names the first continuation, and the two threads stand beside each other.
 
-Two sides that both ran turns always overlap, whatever files they touched, because a conversation is one line and turns are not interleaved by time. The old thread needs no conversion to be a fork: it already is a separate thread with its own checkpoints and attachments. If two holders continued it, each is compared with the old thread and a person chooses which one takes over the automatic work.
+Two sides that both ran turns always overlap, whatever files they touched, because a conversation is one line and turns are not interleaved by time.
 
 For work that overlaps, an agent can propose a merge. It works in a separate working tree with no permission to push or to change either thread, and lists the pushes and pull requests each side already made, saying what the list was built from. Nothing is applied until a person approves, and approval is bound to the exact state of both sides: if either has moved on, it is refused and proposed again.
 
 ## Restored and copied machines
 
-A machine restored from a backup does not know what it forgot. If that includes a move, it believes it still owns the thread.
+A machine restored from a backup does not know what it forgot. If that includes giving a thread up, it believes the thread is still its own.
 
-- **Before automatic work after a start, a wake or a lost link,** a server asks every machine it is linked with whether they hold a move it signed that it does not know about. The question has a time limit, and with no answer it goes on. Only its own signature counts, so a linked machine cannot stop work by inventing a move.
-- If one does, it becomes a former owner. Turns it ran since the restore are kept as a separate thread with new identities, since the present owner may have used the same ones.
-- **If the current owner is the one that was restored** and no longer has the thread, the former owner offers to take it back. That is a move made after the current owner has answered that it does not have it. If it cannot be asked, "Continue here" is the way.
+**One rule covers this: a machine that is shown its own statement, with a higher ownership number than it holds, stops that thread, and a person decides.** A turn that is running then finishes and is kept, and nothing starts after it. The machine shows where the thread went. The person opens it there, or continues in a new thread from what is here, which includes turns run since the restore. Nothing is taken back, merged or renumbered.
+
+- **Before automatic work after a start, a wake or a lost link,** a server asks every machine it can call for such statements. A machine that holds one also presents it on its own next call, because the link may go only that way. The question has a time limit, and with no answer work goes on.
+- Only its own signature counts, so a linked machine cannot stop work by inventing a move.
+- The rule does not ask who owns the thread now. A thread that moved away and came back before the restore stops as well, and the machine that had it in between may hold the longer history. Continuing there or here is the person's choice, and the thread's old identity ends.
+- **If the new owner is the one that was restored** and no longer has the thread, nothing starts at the former owner. It shows that the thread is not there and offers "Continue here".
 - **A database copied without its keys** has a different identity from the one recorded in it. Automatic work waits until a person says whether this machine replaces the original or is a second one.
-- **A machine copied with its keys cannot be told apart from the original,** and both run its work. Where link reports are on, two different reports with one number show it. This is a limit, as is a restored machine that reaches nobody who knows better.
+- **A machine copied with its keys cannot be told apart from the original,** and both run its work. Where link reports are on, two different reports with one number show it. This is a limit, as is a restored machine that no machine which knows better has reached yet.
 
 ## The provider's own session
 
 A provider's native session holds more than the transcript. Each provider states whether its session can be moved to another machine and in which format. The orchestrator has no list of providers.
 
 - What moves is only that session's files, checked on arrival. Sign-in details and settings never move.
-- The session is taken when nothing is writing to it. A move takes it along. A thread continued from a copy starts from a copy of it, so the old thread's own is untouched.
+- The session is taken when nothing is writing to it. A move takes it along. A thread continued from a copy starts from a copy of it, so the old thread's own is untouched, and what the copied session reports goes to the new thread.
 - If the provider does not support it, versions differ, or import is refused, the thread continues from its transcript and says so.
 - Full copies include it where supported. Otherwise it would help only moves and not a lost machine.

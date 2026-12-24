@@ -20,16 +20,21 @@ A thread's rows, including waiting ones, are drawn from the outbox and not from 
 
 - Messages for one thread go in the order written. A refused message pauses the ones after it, because they were usually written assuming it; the person can send the rest anyway.
 - Control actions (stop, answer, approve, deny, dismiss) do not wait behind messages.
-- Settling and snoozing keep their place after earlier messages of the thread. They apply only if nothing but this device's own entries changed the thread since, and are otherwise dropped with the reason. A thread that has asked a question in the meantime is not settled.
+- A stored settle or snooze applies only if nothing changed the thread since, and is otherwise dropped with the reason. A thread that has asked a question in the meantime is not settled.
+- A thread with a message waiting on the device cannot be settled or snoozed, just as neither is possible while a message is queued on the server. Writing a message takes back a settle or snooze that is still waiting.
 - Threads and machines are independent. One unreachable machine delays nothing else.
 - Delivery needs a live session with the right machine, whichever route it came by. An address that answers as a different machine receives nothing.
 - History does not have to be loaded. Neither sending nor answering waits for a thread to sync.
 - Two windows sharing storage coordinate, and an overlap is harmless because the identity is the same.
 - On a route whose session may only read, such as a relayed one, entries wait and say what they are waiting for.
 
-**Steering.** "Steer" and "restart" name the run that was on screen, and never whichever run is active on arrival. If the named run has finished, the message waits its turn as an ordinary one. If the server refuses because that run failed or was stopped, the refusal itself proves that the message had no effect, so it is sent once more, as an ordinary message with a new identity. A late steer or restart therefore cannot reach a run the person never saw.
+**Steering.** "Steer" and "restart" name the run that was on screen, and never whichever run is active on arrival. If the named run has finished, the message waits its turn as an ordinary one. If the server refuses because that run failed, the refusal itself proves that the message had no effect, so it is sent once more, as an ordinary message with a new identity. If a person stopped that run, or the server does not know it, the message waits and the person is asked.
+
+**A named run is that run or none.** A MearCode server never issues a run's identity twice, also after it was restored from a backup, so a late steer, restart or stop cannot reach a run the person never saw, and one whose run was lost is refused. A stock server can issue an identity again. There the client compares the run's first message and the time it was requested with what was shown, on the same session and immediately before delivery, and does not send if they differ.
 
 **Permission and interaction mode.** These belong to the thread, so a stored message could change them long after they were chosen. The entry holds the mode that was shown and the mode that was chosen. If the thread's mode has since become a third one, or was changed back, the message waits and the person is asked: send it under the thread's present mode, or cancel it. **A stored entry never raises a mode that was lowered after it was written.** A MearCode server takes the mode and the message in one step, or neither. A stock server takes the mode first, so the client checks immediately before, and if the message is then refused or withdrawn it says that the thread's mode changed and offers to set it back.
+
+**A Stop or hold made elsewhere.** A message a person sends releases the queue that a Stop held, and a server cannot tell that the text was written before the Stop. The entry therefore also holds what the thread looked like when it was written: its latest run and whether it was held. If the thread was stopped or held since, the message waits and the person is asked. The check is made in the same step as the modes, and on a stock server by the client immediately before.
 
 ## Delivered once
 
@@ -39,8 +44,8 @@ The server records the outcome of every command identity with the command's effe
 
 Three cases sit outside that rule.
 
-1. **A server restored from a backup** has forgotten commands made after it. The client remembers the newest point in the server's history that it ever saw, and takes one before it first attempts anything. If the server no longer holds that point, or the client has none, an attempted entry is not resent: the person sees that the machine's history changed and chooses. **This finds a restore only when the device had seen something newer than the backup.** If the command was the first thing after the backup and its reply was lost, nothing shows the difference and it runs again. A stock server cannot answer this reliably, so there an attempted message is sent again if the thread does not contain it. In the restored history it has indeed not run, but effects outside the thread may repeat.
-2. **A refused identity stays refused.** Trying again after a refusal is a new action with a new identity, started by the person. The one exception is a message whose named run could no longer be steered ([above](#delivery)): it is sent once more by itself, as an ordinary message. A failure of the server's own, rather than a decision about the command, must leave no refusal behind, so that the retry works.
+1. **A server restored from a backup** has forgotten commands made after it. The client remembers the newest point in the server's history that it ever saw, and takes one before it first attempts anything. If the server no longer holds that point, or the client has none, an attempted message is not resent: the person sees that the machine's history changed and chooses. The question is needed only for messages, the first one of a new thread included. A stop, an answer or an approval names a run or request whose identity is not used again, so repeating it reaches what was shown or nothing. **This finds a restore only when the device had seen something newer than the backup.** If the command was the first thing after the backup and its reply was lost, nothing shows the difference and it runs again. A stock server cannot answer this reliably, so there an attempted message is sent again if the thread does not contain it. In the restored history it has indeed not run, but effects outside the thread may repeat.
+2. **A refused identity stays refused.** Trying again after a refusal is a new action with a new identity, started by the person. The one exception is a message whose named run failed before it could be steered ([above](#delivery)): it is sent once more by itself, as an ordinary message. A failure of the server's own, rather than a decision about the command, must leave no refusal behind, so that the retry works.
 3. **A different owner.** When a thread changes machine with its identity kept, its receipts travel with it. An entry attempted at the old owner with no known outcome is not sent to a new owner that lacks its receipt; the person is asked, because it may have run there. An entry never attempted follows the thread to its owner.
 
 ## Cancelling and editing
@@ -70,20 +75,21 @@ An action is never moved to another request, even one with the same text. If a r
 
 Stop is bound to the run on screen, whether pressed online or offline.
 
-| Situation on arrival                               | Result                                                                                                           |
-| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| That run is active                                 | It stops, with the thread's delegated tasks and background work, earlier ones included, as an ordinary Stop does |
-| It has ended, is the latest, and left work running | That work is stopped                                                                                             |
-| It has ended and nothing it left is running        | Nothing is stopped, and the person is told it had already finished                                               |
-| A newer run is active                              | The newer run continues. The person is told and can stop that one                                                |
+| Situation on arrival                                          | Result                                                                                                           |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| That run is active                                            | It stops, with the thread's delegated tasks and background work, earlier ones included, as an ordinary Stop does |
+| It has ended, is the latest, and left work running            | That work is stopped                                                                                             |
+| It has ended and nothing it left is running                   | Nothing is stopped, and the person is told it had already finished                                               |
+| A newer run is active                                         | The newer run continues. The person is told and can stop that one                                                |
+| The server does not know that run, as after a restored backup | Nothing is stopped, and the person is told that the machine's history changed                                    |
 
 Stock servers already have a command that does this for a named run, so the same one is used everywhere. A Stop that names no run, for leftover background work, is offered only on a live link.
 
-**A Stop also holds what was written before it.** Messages of that thread still on the device when Stop is pressed, in any window, stay there until the person releases them with one press or writes a new message, which is how a queue held on the server is released too. Otherwise the Stop would arrive first and the older messages would start work again behind it.
+**A Stop also holds what was written before it.** Messages of that thread still on the device when Stop is pressed, in any window, stay there until the person releases them with one press or writes a new message, which is how a queue held on the server is released too. Messages waiting on another device ask first ([above](#delivery)). Otherwise the Stop would arrive first and the older messages would start work again behind it.
 
 ## When an action does not apply
 
-A refused, dropped or withdrawn entry stays visible with its reason until the person dismisses it. Text goes back to the composer or stays copyable. A MearCode server gives the reason as a value: already answered, expired, run ended, thread moved, not allowed. A stock server gives only text, and the client shows that text rather than guessing a reason.
+A refused, dropped or withdrawn entry stays visible with its reason until the person dismisses it. Text goes back to the composer or stays copyable. A MearCode server gives the reason as a value: already answered, expired, run ended, run stopped by a person, run not known, mode changed, thread stopped or held since, thread moved, not allowed. A stock server gives only text, and the client shows that text rather than guessing a reason.
 
 If the thread moved under a new identity, or was [continued from a copy](ownership-and-replication.md#continuing-when-the-owner-is-gone), the entry says where and offers to send it there. It does not follow on its own, because the new thread's access is a separate grant. An entry whose outcome at the old machine is unknown says first that it may have run there.
 

@@ -21,7 +21,7 @@ The [design](README.md) as a graph of changes. Each node is one standalone pull 
 - Agent-facing text runs the repository's evals before and after.
 - User-facing copy is translated, and the user documentation is updated in the same change.
 - Anything touching pairing, discovery, relaying, the channel or copies has a security review by a reviewer that did not write it.
-- **Agents can see trust decisions and not make them.** Client parity asks that whatever a person can change is reachable by a tool. The exception is a choice of whom to trust: confirming or accepting a key, linking a found machine, marking an introducer, approving or removing a machine or app, choosing holders, relay settings, and continuing from a copy. An agent acts on text from outside, which could ask for exactly these. I3 adds the exception to the parity page.
+- **Agents can see trust decisions and not make them.** Client parity asks that whatever a person can change is reachable by a tool. The exception is a choice of whom to trust: confirming or accepting a key, linking a found machine, marking an introducer, approving or removing a machine or app, choosing holders, relay settings, continuing from a copy, confirming that a thread was continued elsewhere, trusting files that arrived with a thread, and switching on automatic work that arrived with it. An agent acts on text from outside, which could ask for exactly these. I3 adds the exception to the parity page.
 
 ## Where this differs from the issues
 
@@ -40,13 +40,15 @@ These change the tracker when the nodes become issues.
 | #85   | Not blocked by #84. Blocked by the outbox and the channel review instead                                                                                                             | Writing needs safe repetition and a reviewed channel, not a copied list                                                                                                                                           |
 | #87   | Not blocked by #82                                                                                                                                                                   | Order and ownership numbers change no traffic, so there is nothing to measure first                                                                                                                               |
 | #89   | "Continue here" makes a new thread that names the one it continues. Only a planned move keeps the identity                                                                           | The issue asks for the identity on planned moves. Keeping it without the old owner gives one thread two histories under the same run and checkpoint identities, competing claims, and a conversion when they meet |
-| #89   | After "Continue here", automatic work stays on the old side, paused on the new one, until the old machine hands over or a person turns it on                                         | A machine that cannot be reached cannot be stopped, so the new side is the only one that can wait                                                                                                                 |
+| #89   | After "Continue here", nothing automatic runs in the new thread until a person switches it on                                                                                        | A machine that cannot be reached cannot be stopped, so the new side is the only one that can wait. What arrived was written by another machine, so a person sees it before it runs                                |
+| #89   | A thread whose owner a restored backup put in doubt is stopped, and goes on as a new thread                                                                                          | Choosing the right history would need the machines to agree. A person can see which one they want                                                                                                                 |
 | #90   | Built after "Continue here" (W11, then W10), not before                                                                                                                              | With two threads nothing can be lost between the two releases: until W10 they stand side by side                                                                                                                  |
-| #90   | "Where nothing overlaps" means that only one side has turns, plus settings that one side changed. Two sides with turns always overlap                                                | A conversation is one line. Turns that touched different files can still contradict each other                                                                                                                    |
+| #90   | "Where nothing overlaps" means that only one side has turns. Settings are shown and never merged                                                                                     | A conversation is one line. Turns that touched different files can still contradict each other. A mode or script taken from the other side would raise access without anyone choosing it                          |
 | #91   | Not blocked by #88 for planned moves (S1, S2). Only carrying a session in a copy (S3) waits                                                                                          | A move can use it without any copy                                                                                                                                                                                |
 | #103  | The browser runs cover all optional features off and all on. Each feature alone is covered by decoding (C1)                                                                          | One full run per feature costs far more and finds the same class of fault                                                                                                                                         |
 | #109  | Web sign-in cannot be met by this repository                                                                                                                                         | The account service refuses unknown web origins                                                                                                                                                                   |
 | #89   | "The same change" is two: W11 for continuing without the owner, then W12 for planned moves. Each brings its own handling of automatic work                                           | A move needs what W11 builds, and until W12 the existing move stays in use: it needs an idle thread with nothing queued, and nothing scheduled runs for a thread that has moved away (R1)                         |
+| #109  | Desktop signs in by email code. Provider sign-in is not offered                                                                                                                      | Providers return through upstream's link scheme, which a fork does not register                                                                                                                                   |
 | #110  | Not blocked by #109. A link whose every address changed while the machines were apart needs a pinned key and a way of finding the machine                                            | Releases already have T3 Connect on. An unproved address could belong to anyone                                                                                                                                   |
 | #111  | Blocked by the key and channel parts of #131                                                                                                                                         | A code may not cross the local network in clear                                                                                                                                                                   |
 | #115  | Also blocked by #118 and the channel review                                                                                                                                          | Introductions carry keys and are redeemed inside the channel                                                                                                                                                      |
@@ -65,21 +67,21 @@ These change the tracker when the nodes become issues.
 
 A node can start when everything it is blocked by has merged. Each step below lists nodes whose blockers are all in earlier steps. Within a step, repairs of existing behaviour come before new features. The letters and numbers are names and not an order.
 
-| Step | Nodes                                                                                             |
-| ---- | ------------------------------------------------------------------------------------------------- |
-| 1    | M1, O1, O2, L1, L2, H1, H3, H11, R1, R2, R9, A3, A4, A5, A6, I1, S1, U1, U2, C1, D9               |
-| 2    | M2, O4, L5, H9, H10, H13, H4, H7, R3, R4, R6, R10, A1, A2, A7, A8, S2, M3, C2, C3, O3, I2, I4, W1 |
-| 3    | L3, L6, H2, H12, H6, R5, R7, R8, W3, O10, I3                                                      |
-| 4    | O5, L4, H5, H8, I6, D1, W5                                                                        |
-| 5    | O6, O7, O9, L7, I8, W7                                                                            |
-| 6    | O8, L8, I9, W8                                                                                    |
-| 7    | I7, W11                                                                                           |
-| 8    | D5, P1, W10, W12, S3                                                                              |
-| 9    | D6, D7, D8, N1, P2, W14, W13                                                                      |
-| 10   | N2, P6                                                                                            |
-| 11   | N3, P4, M4                                                                                        |
-| 12   | P3, P5                                                                                            |
-| 13   | E1                                                                                                |
+| Step | Nodes                                                                                         |
+| ---- | --------------------------------------------------------------------------------------------- |
+| 1    | U3, M1, O1, O2, L1, L2, H1, H3, H11, R1, R2, R9, A3, A4, A5, A6, I1, S1, U1, U2, C1, D9       |
+| 2    | M2, O4, L5, H9, H10, H13, H4, H7, R3, R4, R6, R10, A1, A2, A7, A8, S2, M3, C2, C3, O3, I2, W1 |
+| 3    | L3, L6, H2, H12, H6, R5, R7, R8, O10, I3, I4                                                  |
+| 4    | O5, L4, H5, H8, W3, I6, D1, W5                                                                |
+| 5    | O6, O7, O9, L7, I8, W7                                                                        |
+| 6    | O8, L8, I9, W8                                                                                |
+| 7    | I7, W11                                                                                       |
+| 8    | D5, P1, W10, W12, S3                                                                          |
+| 9    | D6, D7, D8, N1, P2, W14, W13                                                                  |
+| 10   | N2, P6                                                                                        |
+| 11   | N3, P4, M4                                                                                    |
+| 12   | P3, P5                                                                                        |
+| 13   | E1                                                                                            |
 
 ## Nodes
 
@@ -107,11 +109,26 @@ Nothing here changes what a person sees. It makes later claims checkable.
 - **Do:** Port the separate `fork_migrations` ledger from the backup history, keeping its already used numbers and names reserved. Every later node that stores something of its own adds its table here. Upstream's list stays exactly as it is.
 - **Accepted when:**
   - A fork table is created once, after upstream's own migrations, on a new and on an existing database. (#87.4)
-  - A database opened by this build still passes the pinned stock release's check of its migration history, and the stock release starts on it.
-- **Fails without it:** Put a fork entry into upstream's list: the stock check of the history fails.
+  - The fork adds nothing to upstream's list: an upstream build with the same newest migration accepts a database this build has opened, and starts on it. An older stock release refuses it whatever the fork does, because upstream's own later migrations are in it.
+- **Fails without it:** Put a fork entry into upstream's list: that upstream build's check of the history fails.
 - **Surfaces:** Server.
 - **Upstream has the gap:** Not applicable.
 - **Only the user:** Nothing.
+
+#### U3: Run identities and checkpoint refs that are never issued twice
+
+- **Closes:** #120.6, #87.4
+- **Blocked by:** Nothing.
+- **Do:** `derive.run` builds a run's id from the thread and an ordinal, so a server restored from a backup gives a new run the id of a lost one. Allocate the id with a random part at the two places in `Orchestrator.ts` that create a run; attempts, root nodes and signal items derive from it and follow. Existing ids stay as they are and are never issued again. The OpenCode v2 adapter rebuilds the id from `lastRunOrdinal`, which is also wrong for a queued run whose ordinal moved; give it the stored id. Name each checkpoint ref after its run as well as its ordinal, and go on reading the old names: refs live in the repository, a database restore does not take them back, and `captureScopeBaselineLocked` keeps one it finds. Say in the descriptor that run ids are not reused.
+- **Accepted when:**
+  - Restore the database to before a run and start another with the same ordinal: it has another id, and a command that names the lost run is refused. (#120.6, #87.4)
+  - After that restore, the diff and the rollback of the new run use its own starting state and not the ref that the lost run left.
+  - A background shell that OpenCode recovers belongs to the run that started it, also when that run's ordinal moved.
+  - Runs stored before the change open, and a stock client reads the new ids.
+- **Fails without it:** Restore story in `RestartAndRecovery.story.ts`: without the change both runs have one id and the old ref is reused.
+- **Surfaces:** Server and the OpenCode provider package.
+- **Upstream has the gap:** Yes, read from shared source and not reproduced.
+- **Only the user:** Post the drafted fix or report upstream.
 
 #### M1: Isolated multi-environment fixture with a controllable link
 
@@ -215,9 +232,9 @@ Serves #44 and #120. The server nodes come first because clients must know what 
 
 - **Closes:** #120.6
 - **Blocked by:** Nothing.
-- **Do:** Return a reason with refusals of `runtime-request.respond`, dismiss, `run.interrupt` and dispatch to a moved thread, as an optional field on the existing dispatch error. In `dispatchCommandWithReceipt`, store a rejected receipt only for a decision about the command, and leave none when planning failed for an infrastructure reason. Refuse a known command id that arrives with a different command type.
+- **Do:** Return a reason with refusals of `runtime-request.respond`, dismiss, `run.interrupt`, a steer or restart of a named run, and dispatch to a moved thread, as an optional field on the existing dispatch error. In `dispatchCommandWithReceipt`, store a rejected receipt only for a decision about the command, and leave none when planning failed for an infrastructure reason. Refuse a known command id that arrives with a different command type.
 - **Accepted when:**
-  - "Already answered", "expired", "run ended", "moved" and "not allowed" can be told apart without reading text. (#120.6)
+  - "Already answered", "expired", "run ended", "run stopped by a person", "run not known here", "moved" and "not allowed" can be told apart without reading text. The single "not interruptible" error of `dispatchRunInterrupt` is split accordingly. (#120.6)
   - A command that failed because storage was briefly unavailable succeeds under the same id.
   - A stock client still decodes the error.
 - **Fails without it:** Inject one planning fault and repeat the id: without the change the repeat answers "previously rejected".
@@ -229,12 +246,12 @@ Serves #44 and #120. The server nodes come first because clients must know what 
 
 - **Closes:** #44.9, #44.8
 - **Blocked by:** O2
-- **Do:** Two additions with one capability. A method takes a command id and the newest history cursor the client has reached. In one transaction it returns accepted, rejected, not seen or unknown history, or, for a withdrawal, writes a rejected receipt so that a later arrival is refused. A missing cursor is unknown history, unlike in `holdsCursor`. `message.dispatch` gains optional permission and interaction modes, with the mode the person saw, applied with the message in one transaction or refused with it. Record next to the receipt store that receipts may not be pruned while clients can hold entries.
+- **Do:** Two additions with one capability. A method takes a command id and the newest history cursor the client has reached. In one transaction it returns accepted, rejected, not seen or unknown history, or, for a withdrawal, writes a rejected receipt so that a later arrival is refused. A missing cursor is unknown history, unlike in `holdsCursor`. `message.dispatch` gains optional permission and interaction modes, applied with the message in one transaction, and what the person saw of the thread: its mode, its latest run and whether it was held. The message is refused with its reason if the mode is another one, or if the thread was held or its latest run stopped by a person since. Record next to the receipt store that receipts may not be pruned while clients can hold entries.
 - **Accepted when:**
   - Withdraw before arrival: the late command is refused and has no effect. Withdraw after arrival: the original outcome is returned and nothing changes. (#44.9)
   - A cursor from a dropped history, or none, reports unknown history. (#44.8)
   - Asking or withdrawing needs the permission the command itself needs on that thread; without it the answer is the same whether or not the id exists.
-  - A refused or withdrawn message leaves the thread's modes unchanged, and one written against another mode is refused with that reason.
+  - A refused or withdrawn message leaves the thread's modes unchanged, and one written against another mode, or before a Stop or hold that it did not show, is refused with a reason of its own beside those of O2.
 - **Fails without it:** Race withdrawal and dispatch in `Orchestrator.receipt-race.test.ts`: exactly one wins every time.
 - **Surfaces:** Server and contracts.
 - **Upstream has the gap:** No. The feature is only in MearCode.
@@ -248,7 +265,7 @@ Serves #44 and #120. The server nodes come first because clients must know what 
 - **Accepted when:**
   - A stored action is there after a restart and shows as waiting. (#120.4)
   - Settle and snooze stored by the previous version of each app are delivered after the update.
-  - A settle follows earlier entries of its thread, is applied when only those changed the thread, and is dropped with the reason when anything else did.
+  - A stored settle or snooze is applied if nothing changed the thread since, and is otherwise dropped with the reason.
   - Two tabs and a crash between store and send lead to one effect.
   - An entry that was never attempted can be cancelled, and a failure to persist is reported to the caller.
 - **Fails without it:** Refuse a stored settle at the server: without the change it disappears silently.
@@ -272,14 +289,16 @@ Serves #44 and #120. The server nodes come first because clients must know what 
 #### O5: Send to any thread at any time, without losing or repeating it
 
 - **Closes:** #44.1, #44.2, #44.3, #44.4, #44.5, #44.6, #132.3, #44.7, #44.8, #44.9
-- **Blocked by:** O3, O4, O10, C2, M1
-- **Do:** Route message sends through O4 on every client and remove the gates on connection and loading (`environmentUnavailable`, `sendDisabledReason`, the nitro equivalent). Draw waiting rows from the outbox. Steer and restart send `steer_active` or `restart_active` with their `targetRunId` and no `deliveryIntent`, never `auto`. The single refusal that says the target cannot be steered makes a new entry sent as `queue_after_active`. Modes go with the message through O3; against stock, compare immediately before and send the separate commands as now. When a thread is missing, restore the text. Ask before resending on unknown history. New threads started while disconnected use the same path. Guest sessions keep the present behaviour. Until O6, a message with attachments is refused offline with the reason, except on `apps/mobile`, which already stores them.
+- **Blocked by:** U3, O3, O4, O10, C2, M1
+- **Do:** Route message sends through O4 on every client and remove the gates on connection and loading (`environmentUnavailable`, `sendDisabledReason`, the nitro equivalent). Draw waiting rows from the outbox. Steer and restart send `steer_active` or `restart_active` with their `targetRunId` and no `deliveryIntent`, never `auto`. The refusal that says the target cannot be steered makes one new entry sent as `queue_after_active`, unless a person stopped that run or the server does not know it: then the message waits and asks. A server that does not say that run ids are never reused may reuse one, so there compare the run's message and request time with what was stored, on the same session, before sending. Modes, and the latest run and hold that were shown, go with the message through O3; against stock, compare immediately before and send the separate commands as now. A thread with a waiting message cannot be settled or snoozed, as the server refuses it for a queued one, and writing a message takes back a waiting settle or snooze. When a thread is missing, restore the text. Ask before resending on unknown history. New threads started while disconnected use the same path. Guest sessions go on without the outbox. Until O6, a message with attachments is refused offline with the reason, except on `apps/mobile`, which already stores them.
 - **Accepted when:**
   - Send while disconnected or loading, switch thread, reload, quit and reopen: the message is still there, shows as waiting, and is delivered once. (#44.1, #44.2, #44.3, #44.4, #44.5, #44.6, #132.3)
   - Cutting the link after the frame is written and before the reply gives one message, against MearCode and against stock. (#44.7, #44.8)
   - A message that was never attempted can be cancelled. (#44.9)
   - A refused message returns its text and pauses later ones, which can still be sent.
-  - A late steer or restart changes no run other than its target, also on a provider that steers by restarting.
+  - A late steer or restart changes no run other than its target, also on a provider that steers by restarting, and also after the server was restored and started another run with the same ordinal, on MearCode and on stock.
+  - A message written on one device before Stop was pressed on another waits and asks. Neither it nor a late steer into the stopped run releases the held queue.
+  - With a message waiting, settle says why it is unavailable, and a message written after a stored settle takes the settle back.
   - After the thread was lowered to a stricter mode elsewhere, a stored message in the broader mode waits and asks. Against stock, a refused message whose mode change went through says so and offers to set it back.
   - Removing the machine or signing out with entries waiting asks first and offers the text.
   - With attachments and no link, the text and files stay in the composer with the reason.
@@ -325,7 +344,6 @@ Serves #44 and #120. The server nodes come first because clients must know what 
   - If the request was answered elsewhere, expired, or shows different content, nothing is sent and the card says why. (#120.6, #120.7)
   - A new request with identical text is not answered by the stored entry, and "always" is unavailable offline, with the reason. (#120.8)
   - A stored approval can be taken back until it is attempted, and withdrawn afterwards.
-  - Unknown history asks instead of resending.
 - **Fails without it:** Change the pending request's content under the same id before reconnecting: the entry must be dropped. Removing the comparison fails it.
 - **Surfaces:** Web and desktop, mobile and mobile-nitro, with the logic in `packages/client-runtime`. Agent request tool.
 - **Upstream has the gap:** Yes, read from shared source and not reproduced.
@@ -335,12 +353,13 @@ Serves #44 and #120. The server nodes come first because clients must know what 
 
 - **Closes:** #120.3, #120.4, #120.5, #120.6, #120.7
 - **Blocked by:** O1, O5
-- **Do:** Queue Stop with its run through O4, ahead of messages. Pressing Stop holds the messages of that thread that are still on the device, from every window, until released with one press or by a new message. Do not store a Stop with no run.
+- **Do:** Queue Stop with its run through O4, ahead of messages, with O5's comparison for a server that may reuse run ids. Pressing Stop holds the messages of that thread that are still on the device, from every window, until released with one press or by a new message. Do not store a Stop with no run.
 - **Accepted when:**
   - Stop pressed offline shows as waiting and ends that run on reconnection. (#120.3, #120.4, #120.5)
   - If that run ended, or a newer one is active, no run is stopped and I am told. (#120.6, #120.7)
   - A message written before Stop does not run after it by itself, against MearCode and against stock.
-  - A stored Stop can be taken back until it is attempted, and unknown history asks instead of resending.
+  - Stop is pressed offline, the server is restored to before that run and starts another with the same ordinal: the new run continues, on MearCode and on stock, and I am told. (#120.6, #120.7)
+  - A stored Stop can be taken back until it is attempted.
 - **Fails without it:** Queue a message, then Stop, while offline, and reconnect: the message stays held. Without the hold it starts a run after the Stop.
 - **Surfaces:** Web and desktop, mobile and mobile-nitro, with the logic in `packages/client-runtime`.
 - **Upstream has the gap:** Yes, read from shared source and not reproduced.
@@ -439,14 +458,14 @@ Serves #132, #121 and #55. M2 comes first because the order and budget are chose
 #### L7: Low-data mode: background work
 
 - **Closes:** #121.4, #121.5, #121.11, #121.6, #121.10
-- **Blocked by:** L4, L6
+- **Blocked by:** L4, L6, C2
 - **Do:** A device setting with off, on and automatic, and one service that answers whether a class of work may run now. Gate prefetch, keep-alive subscriptions and mounted extras. Prefetch only waiting requests through L2. Automatic uses system hints where available, else L6.
 - **Accepted when:**
   - With the mode on, an idle client sends only keep-alives and fetches only waiting requests. (#121.4, #121.5, #121.11)
   - Large tool output is not fetched until opened. (#121.6)
   - Asking to sync or opening a thread loads it at once. When the link improves, automatic mode ends and what waited resumes in order and within the budget; "on" stays until changed. (#121.10)
   - Sends and answers are never delayed.
-  - With the mode off, traffic equals the baseline.
+  - With the mode off, traffic equals the baseline, and the stock runs of C2 pass with it off and on.
 - **Fails without it:** Count requests in M1 with the mode on: background work appears if a consumer skips the service.
 - **Surfaces:** Web and desktop, mobile and mobile-nitro, with the logic in `packages/client-runtime`. Settings and command palette.
 - **Upstream has the gap:** No. The feature is only in MearCode.
@@ -516,7 +535,7 @@ Serves #50, #94, #138, #139, the address part of #110, and four problems that ha
 
 - **Closes:** #50.10, #50.9, #50.7
 - **Blocked by:** Nothing.
-- **Do:** Return a map of route to failure and time from `connectOverRoutes` on success as well as failure, keep it in supervisor state, and store the last success with its time. Without it the first transient failure ends the loop over silent routes and becomes the whole explanation. When none works, list all and explain with the one that got furthest: refused, then an error from the machine, then silence. Record the source of a route when it is saved.
+- **Do:** Return a map of route to failure and time from `connectOverRoutes` on success as well as failure, keep it in supervisor state, and store the last success with its time. Without it the first transient failure ends the loop over silent routes and becomes the whole explanation. When none works, list all and explain with the one that got furthest: refused, then an error from the machine, then silence. This decides only what is shown. Which failures the supervisor retries stays as it is, since a refusal on one route does not end the tries on a silent one. Record the source of a route when it is saved.
 - **Accepted when:**
   - With two routes failing differently and a third connected, both failures are still shown with times. (#50.10)
   - With several silent routes and one that answered with a refusal, the refusal explains the failure and every route is listed. (#50.10)
@@ -691,11 +710,12 @@ Serves #57, #51 and #48.
 
 - **Closes:** #57.8
 - **Blocked by:** R2
-- **Do:** Release a failure hold when a run completes on the held message's own provider, or when the limit resets. Release a restart hold when its continuation completes. Keep a Stop hold until a person releases it or sends. A send from a person goes on releasing the held queue, as in stock releases; the composer says how many held messages will run and offers to cancel them. Update the stories that assert the old rule, and read the closed upstream attempts first for their objections.
+- **Do:** Release a failure hold when a run completes on the held message's own provider, or when the limit resets and `autoResumeLimitedThreads` is on. Release a restart hold when its continuation completes; with nothing to continue, hold only messages whose delivery is in doubt. Keep a Stop hold until a person releases it or sends. A send from a person goes on releasing the held queue, as in stock releases; the composer says how many held messages will run and offers to cancel them. Update the stories that assert the old rule, and read the closed upstream attempts first for their objections.
 - **Accepted when:**
   - After a provider failure and a later completed run on that provider, the queue proceeds in order. (#57.8)
   - A held thread with nothing running always shows the reason and a release action. (#57.8)
-  - A message for a limited provider stays held through a completed run on another one.
+  - A message for a limited provider stays held through a completed run on another one, and through the reset when automatic resuming is off.
+  - After a restart with nothing to continue, queued messages start, except one whose delivery is in doubt, which is shown as held. (#57.8)
   - A stock client's send runs the held messages, as on a stock server.
 - **Fails without it:** `QueueAndHolds.story.ts`: fail a run, complete another, expect the queue to drain. Without the change it stays held.
 - **Surfaces:** Web and desktop, mobile and mobile-nitro, with the logic in `packages/client-runtime`. Queue tool.
@@ -934,7 +954,7 @@ Serves #131. Later chains depend on it, so it starts early even though it shows 
 
 - **Closes:** #131.1
 - **Blocked by:** H1, I1
-- **Do:** An Ed25519 key in the secret store, created once and fail-closed, its public half in the descriptor, and a fingerprint of 20 bytes shown in Settings and the CLI. Separate from the T3 Connect key. Port `identity.ts` and `signedMessage.ts` from the backup branch `backup/main-before-rebuild-20261222`, with a signing context for each purpose.
+- **Do:** An Ed25519 key in the secret store, created once and fail-closed, its public half in the descriptor, and a fingerprint of 20 bytes shown in Settings and the CLI. Separate from the T3 Connect key. Port `identity.ts`, `signedMessage.ts`, `crypto.ts` and `errors.ts` from the backup branch `backup/main-before-rebuild-20261222`, with a signing context for each purpose.
 - **Accepted when:**
   - The key survives a restart and an update, and a blocked secret store never leads to a new one. (#131.1)
   - A copied database without secrets gets a different key.
@@ -965,8 +985,8 @@ Serves #131. Later chains depend on it, so it starts early even though it shows 
 #### I4: Handshake and record layer
 
 - **Closes:** #131.6, #131.4
-- **Blocked by:** I1
-- **Do:** Port `noiseCore`, `noise`, `cipherState` and `crypto` from the backup branch into one shared module with the lint rule that keeps cryptography there. Handshake key certified by the identity key, short-lived and renewed. Limit records before the counter could repeat. A bench screen in development builds of both mobile clients measures handshake and record cost for a typical thread page. If it is too slow on Hermes, supply the primitives from a native module behind the same interface, here and before the review.
+- **Blocked by:** I2
+- **Do:** Port `noiseCore`, `noise` and `cipherState` from the backup branch beside what I2 ported, in one shared module with the lint rule that keeps cryptography there. Handshake key certified by the identity key with I2's signing, short-lived and renewed. Limit records before the counter could repeat. A bench screen in development builds of both mobile clients measures handshake and record cost for a typical thread page. If it is too slow on Hermes, supply the primitives from a native module behind the same interface, here and before the review.
 - **Accepted when:**
   - Published cacophony and snow vectors pass on Node, in browsers and in Hermes. (#131.6)
   - Changing, dropping, repeating, swapping or truncating any record ends the channel. (#131.4)
@@ -1014,7 +1034,7 @@ Serves #131. Later chains depend on it, so it starts early even though it shows 
 
 - **Closes:** #110.2
 - **Blocked by:** I8, H6, H8
-- **Do:** The same transport in the server for links, with the server's own proof of identity, recorded on the target whatever address the link otherwise uses. H6 checks a pinned machine through it. H8 then also takes private plain addresses, for use through the channel only. A new address from any source is added to a link once the machine has proved the pinned key there.
+- **Do:** The same transport in the server for links, with the server's own proof of identity, recorded on the target whatever address the link otherwise uses. H6 checks a pinned machine through it. H8 then also takes private plain addresses, for use through the channel only. A new address from any source is added to a link once the machine has proved the pinned key there. This is the one place that adds a found address, and D5, D7 and D8 feed it.
 - **Accepted when:**
   - When every stored address has changed and a new one is found, the link goes on after the pinned key is proved there, without a pairing link. (#110.2)
   - A link over plain local addresses works, and its token never appears in clear.
@@ -1062,9 +1082,9 @@ Serves #118, #111, #140, #110, #109 and #115.
 
 #### D5: LAN discovery and linking
 
-- **Closes:** #111.1, #111.6, #71.4, #115.1, #111.2, #115.6, #111.3, #111.4, #111.5, #111.9, #111.7, #111.8
+- **Closes:** #111.1, #111.6, #71.4, #115.1, #111.2, #115.6, #111.3, #111.4, #111.5, #111.9, #111.7, #111.8, #110.2
 - **Blocked by:** I7
-- **Do:** Start with a throwaway harness for DNS-SD beside mDNSResponder, avahi and Windows on two hosts, a launch agent on macOS included. Decide for each platform between a user-space responder and the system's tool, and record it. Then: advertise a random instance name, port and version; browse; probe descriptors; list through a server method, so that web learns from its server. Reuse `PrivateNetworkListener` with a mode that serves only the descriptor and the channel, open while discovery is on; an explicit host wins; keep the cloud exclusion. Link through a channel to the approved key, with the code inside. The old multicast transport, tickets and hand-written parsers are not ported; identity, signing, handshake and streams are.
+- **Do:** Start with a throwaway harness for DNS-SD beside mDNSResponder, avahi and Windows on two hosts, a launch agent on macOS included. Decide for each platform between a user-space responder and the system's tool, and record it. Then: advertise a random instance name, port and version; browse; probe descriptors; list through a server method, so that web learns from its server. Reuse `PrivateNetworkListener` with a mode that serves only the descriptor and the channel, open while discovery is on; an explicit host wins; keep the cloud exclusion. Link through a channel to the approved key, with the code inside. An address found for a machine that is already linked goes to I9 as well as to the list. The old multicast transport, tickets and hand-written parsers are not ported; identity, signing, handshake and streams are.
 - **Accepted when:**
   - Two machines with T3 Connect off and no account find each other, link and work, from a default desktop server and a fresh service. (#111.1, #111.6, #71.4, #115.1)
   - A found machine gets nothing until a person links it. (#111.2, #115.6)
@@ -1073,6 +1093,7 @@ Serves #118, #111, #140, #110, #109 and #115.
   - The choice of Bonjour, and what is taken from the old mesh, is recorded with the harness's results. (#111.5, #111.9)
   - A machine that stops or loses power leaves the list. (#111.7)
   - With the managed policy or the setting off there is no socket, listener or announcement. (#111.8)
+  - A linked machine whose every stored address changed is found on the network and proves its pinned key, and the link goes on. (#110.2)
   - Every other route on the private listener is refused.
   - A blocked network or permission says so.
 - **Fails without it:** M1 with an impostor: count codes received; must be none. Request each registered route on the listener: a new route that is not refused fails.
@@ -1097,7 +1118,7 @@ Serves #118, #111, #140, #110, #109 and #115.
 
 - **Closes:** #140.1, #140.3, #140.2
 - **Blocked by:** D5
-- **Do:** Decode peers in `packages/tailscale` when the list is opened. Use `DNSName`; skip offline, expired and shared-out nodes; probe with a small concurrency. Label other users' machines. A machine without a key, stock ones included, is linked with its pairing code over its Tailscale name. Find the CLI inside the macOS application if it is not on the path. An unreadable answer is an error, not an empty list. Check the open upstream pull request on tailnet addresses.
+- **Do:** Decode peers in `packages/tailscale` when the list is opened. Use `DNSName`; skip offline, expired and shared-out nodes; probe with a small concurrency. Label other users' machines. Addresses of machines already linked go to I9, as in D5. A machine without a key, stock ones included, is linked with its pairing code over its Tailscale name. Find the CLI inside the macOS application if it is not on the path. An unreadable answer is an error, not an empty list. Check the open upstream pull request on tailnet addresses.
 - **Accepted when:**
   - Online tailnet machines that answer as an environment are offered with no T3 Connect account, whether or not they have discovery on. (#140.1, #140.3)
   - Linking is explicit. (#140.2)
@@ -1110,11 +1131,12 @@ Serves #118, #111, #140, #110, #109 and #115.
 
 #### D8: Offer the T3 Connect account's machines
 
-- **Closes:** #110.1, #110.3, #71.5, #110.4, #109.2, #83.14
+- **Closes:** #110.1, #110.2, #110.3, #71.5, #110.4, #109.2, #83.14
 - **Blocked by:** H8, I9, D5
-- **Do:** Keep the app's existing offer. Let a host signed in through the CLI list the account and add its machines to the list of found ones, so that web and unattended servers see them. The host only lists. A page opens those it already has permission for and offers to pair with the others; the host never obtains or passes on an account credential. Web sign-in itself cannot be met here, because the account service refuses unknown web origins; the page says so. Record that a tunnel address in a pairing link already reaches a machine and survives local address changes.
+- **Do:** Keep the app's existing offer. Let a host signed in through the CLI list the account and add its machines to the list of found ones, so that web and unattended servers see them. Addresses of machines already linked go to I9, as in D5. The host only lists. A page opens those it already has permission for and offers to pair with the others; the host never obtains or passes on an account credential. Web sign-in itself cannot be met here, because the account service refuses unknown web origins; the page says so. Record that a tunnel address in a pairing link already reaches a machine and survives local address changes.
 - **Accepted when:**
   - A host signed in through the CLI, with no app connected, lists the other machines on the account. (#110.1)
+  - With every stored address of a link changed and the new one only in the account's list, the link goes on after the pinned key is proved there. (#110.2)
   - Two hosts on one account with no link refuse every call. (#110.3, #71.5)
   - The user documentation says what a tunnel address in a pairing link covers. (#110.4)
   - A web page connected to that host opens the account machines it is paired with, without signing in. (#109.2)
@@ -1129,14 +1151,14 @@ Serves #118, #111, #140, #110, #109 and #115.
 
 - **Closes:** #109.1, #109.3, #109.4, #109.5, #109.6, #109.7, #71.5, #109.9
 - **Blocked by:** Nothing.
-- **Do:** Script everything that needs no account: the sign-in return scheme, separate environment identities, and that nothing else depends on T3 Connect. Then run the steps that need the account and record evidence on the issue. Passkeys stay hidden.
+- **Do:** Script everything that needs no account: that a MearCode build offers only sign-in methods that finish inside the app, separate environment identities, and that nothing else depends on T3 Connect. Then run the steps that need the account and record evidence on the issue. A provider sign-in returns to upstream's link scheme, which a fork does not register, so the build offers the email code only. Leave the scheme alone: it is also the desktop app's own origin, which the account service sees. Passkeys stay hidden.
 - **Accepted when:**
-  - Desktop and CLI sign in and return to MearCode. (#109.1, #109.3, #109.4)
+  - Desktop signs in by email code without leaving MearCode, and the CLI sign-in returns to the CLI. (#109.1, #109.3, #109.4)
   - A second device lists and connects on the same network and away from it. (#109.5)
   - MearCode and upstream's app on one computer appear as two environments, with the host slots used recorded. (#109.6)
-  - No passkey option is shown. (#109.7)
+  - Neither a passkey nor a provider sign-in is offered. (#109.7)
   - With T3 Connect unavailable, everything that does not name it works. (#71.5, #109.9)
-- **Fails without it:** Test that the sign-in callback uses MearCode's registered scheme.
+- **Fails without it:** Test over every sign-in surface of a MearCode build. It passes from the start and guards the merge from upstream: removing the fork check in `DesktopSignInStep.tsx` or `clerkAppearance.ts` fails it.
 - **Surfaces:** Desktop, CLI, mobile and mobile-nitro.
 - **Upstream has the gap:** No: upstream's builds have it on.
 - **Only the user:** Sign in on a release build and on a second device that is on another network.
@@ -1145,7 +1167,7 @@ Serves #118, #111, #140, #110, #109 and #115.
 
 - **Closes:** #115.2, #115.15, #115.3, #115.11, #115.5, #115.7, #115.8, #115.10, #115.9, #115.13, #115.14, #131.2
 - **Blocked by:** D1, D5
-- **Do:** A per-machine mark with a cap, preselecting read-only. Signed introductions to both sides, each naming the receiver, the other's key, the level and how to reach it, with an identity and an expiry. Each side checks the mark, applies the cap and the introducer's own level, spends the statement once, and issues a credential redeemable only by the named key inside the channel. Dropping, lowering or removing a machine by hand refuses every older statement about it. When a new machine is first linked with an introducer, ask on the new machine whether to mark it and at what cap, in the same step. Do not reuse `requestForLink`, which needs full access. Record the introducers of each link. A pair with no direct route says so until P5.
+- **Do:** A per-machine mark with a cap, preselecting read-only. Signed introductions to both sides, each naming the receiver, the other's key, the level and how to reach it, with an identity and an expiry. Each side checks the mark, applies the cap and the introducer's own level, spends the statement once, and issues a credential redeemable only by the named key inside the channel. Dropping, lowering or removing a machine by hand refuses every older statement about it. When a new machine is first linked with an introducer, ask on the new machine whether to mark it and at what cap, in the same step. Do not reuse `requestForLink`, which needs full access. Record the introducers of each link. A pair with no direct route says so until P5. Warn before one machine is both an introducer and has full access.
 - **Accepted when:**
   - One approval links a new machine both ways with every machine that marked the introducer and can reach it, when the new machine marked it too. If it did not, only the links from the new machine are made, and it says how to add the others. (#115.2, #115.15)
   - Each link has its own level, never above the cap or the introducer's own. (#115.3, #115.11)
@@ -1164,13 +1186,14 @@ Serves #118, #111, #140, #110, #109 and #115.
 
 - **Closes:** #115.4, #115.12, #115.13
 - **Blocked by:** N1
-- **Do:** Signed removal records by identity, kept permanently, merged by their own identity and exchanged by every machine that marked an introducer, whatever the setting for reports. Apply from self or a marked introducer; otherwise suggest. Store and pass on only own records and those of marked introducers. Record the issuing session on pairings and on the sessions made from them, so that removal ends those too. On a machine with a marked introducer, `renewPeerLinkSession` renews only if a marked introducer other than the caller has answered since the last renewal; without one it renews as before. Refuse re-introduction from anyone. Suspend links resting only on a removed introducer. An undone record is remembered. Links with no recorded identity are listed as ones to remove by hand.
+- **Do:** Signed removal records by identity, kept permanently, merged by their own identity and exchanged by every machine that marked an introducer, whatever the setting for reports. Apply from self or a marked introducer; otherwise suggest. Store and pass on only own records and those of marked introducers. Record the issuing session on pairings and on the sessions made from them, so that removal ends those too, and everything issued from them in turn. After a start, a wake or a lost network, ask the marked introducers for new records before accepting a linked machine's request, until one has answered or none can be reached. On a machine with a marked introducer, `renewPeerLinkSession` renews only if a marked introducer other than the caller has answered since the last renewal; without one it renews as before. Refuse re-introduction from anyone. Suspend links resting only on a removed introducer. An undone record is remembered. Links with no recorded identity are listed as ones to remove by hand.
 - **Accepted when:**
   - A machine offline during a removal drops the link when it returns. (#115.4)
   - A returning machine that reaches only the removed one, or one that withholds the record, ends its access within one session lifetime and shows since when removals could not be checked. (#115.4)
   - No introducer, including the remover, restores the identity; a person at the receiving machine can. (#115.12)
   - Two introducers cannot restore each other's machines, and one action removes an introducer and everything that rests on it alone. (#115.13)
-  - Clients that the removed machine had paired lose their sessions and unspent codes, and older ones with no recorded issuer are listed.
+  - While an introducer is reachable, a machine that returns refuses the removed one even when that one calls first. (#115.4)
+  - Clients that the removed machine had paired, and clients that those paired, lose their sessions and unspent codes, and older ones with no recorded issuer are listed.
   - The same record arriving again after an undo does nothing.
   - A removal from an unmarked machine changes nothing until accepted.
   - A machine restored from before the removal has it again after its next exchange.
@@ -1182,14 +1205,14 @@ Serves #118, #111, #140, #110, #109 and #115.
 
 #### N3: One approval covers the apps
 
-- **Closes:** #115.16, #131.2
+- **Closes:** #115.16, #131.2, #115.11
 - **Blocked by:** N2
-- **Do:** Introduce the app's own DPoP key with the scopes it asked for, under a cap set for apps. Reuse the existing key-bound pairing code where the target advertises it. The app asks once whether to accept machines from this introducer, then saves each with its pin, its routes and who vouched for it. Removal records name app keys too, and the rule of N2 for renewing without news covers the sessions of introduced apps.
+- **Do:** Introduce the app's own DPoP key with the scopes it asked for, lowered to the cap set for apps and to the introducer's own level on that machine. The setting says so when the cap is above that level. Reuse the existing key-bound pairing code where the target advertises it. The app asks once whether to accept machines from this introducer, then saves each with its pin, its routes and who vouched for it. Removal records name app keys too, and the rule of N2 for renewing without news covers the sessions of introduced apps.
 - **Accepted when:**
   - After one approval, web, desktop and both mobile apps each show every machine, over LAN and Tailscale. (#115.16, #131.2)
   - A machine approved later appears in every app approved before it. (#115.16)
   - A lost phone is removed once, and an offline machine drops it on return. A machine that only the phone reaches ends its access within one session lifetime, and the session of an app that a person paired there directly renews as before.
-  - An app is not given more than the cap for apps, and the cap for machines stays as it was.
+  - A read-only introducer that introduces an app asking for writing yields read-only. No app gets more than the cap for apps, and the cap for machines stays as it was. (#115.11)
   - An introduction never replaces or merges with a saved machine or a pin.
   - The credential is useless to the introducer or a relay.
   - A web page with no device key is not introduced and is told what to use instead.
@@ -1224,13 +1247,14 @@ Serves #71, #83 and #85.
 
 - **Closes:** #71.1, #83.1, #71.4, #109.8, #83.10, #83.11, #131.4, #83.9, #83.13
 - **Blocked by:** P1, L3, C2, O5
-- **Do:** Add a relayed kind to the connection routes, owned by the supervisor, for a path the person picks. Get a separate read-only session while directly connected with relaying on, and state inside the channel that the connection is relayed. The target then allows only a named list of methods, decided one by one for everything declared under a read scope.
+- **Do:** Add a relayed kind to the connection routes, owned by the supervisor, for a path the person picks. Get a separate read-only session while directly connected with relaying on, and state inside the channel that the connection is relayed. That session belongs to the one that obtained it: bound to the same key where there is one, never holding more than the other holds at that moment, and ending with it. The target then allows only a named list of methods, decided one by one for everything declared under a read scope.
 - **Accepted when:**
   - A client that can reach only one machine shows the lists and threads of another through it, over LAN and Tailscale with no account. (#71.1, #83.1, #71.4)
   - The same works when the first machine is reached through T3 Connect. (#109.8)
   - Every method not on the list is refused at the target, with an honest relay and with one that hides itself. A new method with no entry is refused. (#83.10)
   - The client needs the target's key and nothing from the relay. (#83.11, #131.4)
   - Off, against stock, and with or without an account, direct routes and traffic are unchanged. A stock target is refused by name. (#83.9, #83.13)
+  - Revoking, lowering or letting run out the client's own session does the same to its relayed one at once, and open channels end.
   - The client never sends its broader credential on a relayed route.
   - Waiting outbox entries say they need a route that can write.
 - **Fails without it:** M1: drop the "relayed" statement and present a full credential; the client test that forbids it fails.
@@ -1270,12 +1294,13 @@ Serves #71, #83 and #85.
 
 - **Closes:** #71.3, #85.1, #85.2, #85.3
 - **Blocked by:** P6, O6, O8, O9
-- **Do:** A setting on the target that lets relayed clients write, issuing a session with the client's own grant. Outbox entries then use relayed routes. Decide each command without a receipt: terminals, previews and force stop are not repeated and report an unknown outcome; uploads are attached once.
+- **Do:** A setting on the target that lets relayed clients write, issuing a session with the client's own grant, tied to the client's own session as in P2. Outbox entries then use relayed routes. Decide each command without a receipt: terminals, previews and force stop are not repeated and report an unknown outcome; uploads are attached once.
 - **Accepted when:**
   - Send, answer, approve and stop work through a chain, once each when the path drops after commit, under the client's own grant. (#71.3, #85.1)
   - A relay that changes a byte ends the channel. (#85.2)
   - Off, and against stock, as before. (#85.3)
   - A target that does not allow it refuses, whatever relays do.
+  - Revoking or lowering the client's own session stops its relayed writes at once.
 - **Fails without it:** For every changing method, cut the path between commit and reply, retry elsewhere, count one effect. A method with no decision fails the test.
 - **Surfaces:** Web and desktop, mobile and mobile-nitro, with the logic in `packages/client-runtime`. The setting is on every client and the CLI. Agents can see the state but not change it.
 - **Upstream has the gap:** No. The feature is only in MearCode.
@@ -1311,12 +1336,12 @@ Serves #71, #83 and #85.
 
 ### Ownership and replication
 
-Serves #84 and #86 to #91. "Continue here" makes a new thread, so nothing in this part has to give one thread two sets of identities.
+Serves #84 and #86 to #91. Only a move keeps a thread's identity. "Continue here" makes a new thread, and is also the way out of every case that cannot be decided safely.
 
 #### W1: Order and owner of a thread
 
 - **Closes:** #87.1, #87.2, #87.3, #87.4
-- **Blocked by:** U2
+- **Blocked by:** U2, U3
 - **Do:** Expose the existing per-stream version as an optional thread sequence. A fork table holds the owner's environment id and the ownership number; no row means owned by this environment from the start. The identity key joins it in W3. A position is owner, ownership number, `eventLogId`, thread sequence and the database-wide sequence, because `holdsCursor` works on the last scale. It answers known, gone back or too old, since only so many server runs are kept.
 - **Accepted when:**
   - The sequence rises by one per thread across pruning and never repeats. (#87.1)
@@ -1331,16 +1356,16 @@ Serves #84 and #86 to #91. "Continue here" makes a new thread, so nothing in thi
 #### W5: Copy the list to chosen machines, and show it
 
 - **Closes:** #71.2, #84.1, #84.3, #84.5, #84.6, #84.7
-- **Blocked by:** W1, C3, L1, L3, M1
+- **Blocked by:** W1, I3, C2, C3, L1, L3, M1
 - **Do:** First check that the projection schema and `applyStoredEvents` can run against a second SQLite file opened only by the copy service, applying each event type twice. If not, use fork-owned tables holding contract JSON. An owner-side choice of holders on a link, none by default. The holder asks over its own link: a new route and capability serve list snapshots and changes in contract form with the W1 position. A separate method serves copies to the holder's own signed-in clients and to threads with no link origin. Clients paint from one machine's copies and replace each machine's rows as it answers. Stopping, clearing, the size limit and the age are part of this node.
 - **Accepted when:**
   - A new device that reaches one machine shows every machine's list, with owners off. Bytes to a full list fall against M2. (#71.2, #84.1)
   - Types that are not safe to apply twice are listed and handled, and no database row crosses the link. (#84.3)
-  - Off, or with linked environments off by policy, messages are the same as before, and a policy turned off later stops copying. (#84.5)
+  - A stock client against MearCode (C2) and a stock machine linked with it (C3) pass with copying off and on, and see no copy. Off, or with linked environments off by policy, messages are the same as before, and a policy turned off later stops copying. (#84.5)
   - It works over one link from holder to owner, on the existing peer links. (#84.6)
   - A holder is chosen, and a machine that forwards needs to hold nothing. The choice says what a holder can read. (#84.7)
   - Live states carry their time, no command can be sent to a copy, and a thread never appears twice when its owner answers.
-  - A link of any access level, a thread it started and a guest see no copy by list, search, read or link. A stock client sees none either.
+  - A link of any access level, a thread it started and a guest see no copy by list, search, read or link.
   - Stopping ends copying at once, the holder deletes on its next call, and the owner shows "asked to delete" until then.
   - At the limit, what was skipped is named.
 - **Fails without it:** M1 with owners off: without the change nothing shows. A linked caller of each level that asks for the list with copies: any copied entry fails.
@@ -1352,7 +1377,7 @@ Serves #84 and #86 to #91. "Continue here" makes a new thread, so nothing in thi
 
 - **Closes:** #86.1, #86.4, #88.1, #88.4, #88.5, #88.6, #88.7, #88.8, #88.9, #88.10, #86.3
 - **Blocked by:** W5
-- **Do:** Export a family at one point (children, side chats, nested ones, fork ancestors up to the shared run) with receipts, then changes in commit order, reading restored payloads and not raw rows. Choose by project or thread. Task definitions as data, without webhook tokens. The position carries the owner's schema generation, since migrations rewrite records without events; a change refreshes the copy. A holder may keep records that the owner's retention has dropped. A copy is replaced only by a history that contains it. The store separates histories and not only threads, because a restored owner uses the same run ids again.
+- **Do:** Export a family at one point (children, side chats, nested ones, fork ancestors up to the shared run) with receipts, then changes in commit order, reading restored payloads and not raw rows. Choose by project or thread. Task definitions as data, without webhook tokens. The position carries the owner's schema generation, since migrations rewrite records without events; a change refreshes the copy. A holder may keep records that the owner's retention has dropped. A copy is replaced only by a history that contains it, compared by id and content. Otherwise it stays as a copy of its own.
 - **Accepted when:**
   - Chosen linked machines hold full copies; none do by default. (#86.1)
   - It works with relaying off. (#86.4)
@@ -1361,7 +1386,7 @@ Serves #84 and #86 to #91. "Continue here" makes a new thread, so nothing in thi
   - A machine the owner did not choose is refused. (#88.7)
   - With the link cut, the age grows and the state says it cannot be checked. (#88.8)
   - The limit names skipped threads and never presents part of a thread as whole, and clearing a thread, an owner or everything leaves no rows. (#88.9, #88.10)
-  - Restore the owner to a point behind the holder: no turn the holder had is lost, and both histories open, also where they use the same run id. (#86.3)
+  - Restore the owner to a point behind the holder: no turn the holder had is lost, and both histories open. (#86.3)
   - At the point of copying, every record matches the owner's by id and hash. A side chat created during the copy arrives.
   - After an upgrade of the owner the copy matches again. A newer or unknown kind stops it with a named reason.
   - Deleting the thread at its owner deletes the copy at the next exchange.
@@ -1374,7 +1399,7 @@ Serves #84 and #86 to #91. "Continue here" makes a new thread, so nothing in thi
 
 - **Closes:** #88.2, #88.3, #82.12
 - **Blocked by:** W7
-- **Do:** Incremental Git bundles into an owner-named ref space or a bare store. Attachments by hash and size, including those named only inside tool output. Validate every peer-supplied id and path. Measure through M1.
+- **Do:** Incremental Git bundles into an owner-named ref space or a bare store, each checkpoint kept by its commit. Attachments by hash and size, including those named only inside tool output. Validate every peer-supplied id and path. Measure through M1.
 - **Accepted when:**
   - A diff opens on every client with the owner gone. (#88.2)
   - Every attachment referenced by a copied record opens there too. (#88.3)
@@ -1389,13 +1414,14 @@ Serves #84 and #86 to #91. "Continue here" makes a new thread, so nothing in thi
 #### W3: Only the owner acts
 
 - **Closes:** #84.2, #86.2, #89.3, #89.4, #89.5
-- **Blocked by:** W1, R1, I2
-- **Do:** One ownership check used in three places: the dispatch entry, after the receipt lookup and with its own allow-list (making a fork, and state that is only local), since the list in `refuseImportedThread` allows deleting and archiving; the outbox claim and recovery queries; and `EventSink` on both the transactional and progress paths. Writes refused at the third go to a holding area. Generate the list of automatic work from the owner-only inventory so that a new kind needs an entry. Record the owning identity for the whole database; if the present key differs, hold automatic work until a person says whether this machine replaces the original.
+- **Blocked by:** W1, R1, I3
+- **Do:** One ownership check used in three places: the dispatch entry, after the receipt lookup and with its own allow-list (making a fork, and state that is only local), since the list in `refuseImportedThread` allows deleting and archiving; the outbox claim and recovery queries; and `EventSink` on both the transactional and progress paths, where a write to a thread owned elsewhere is a defect and fails loudly. A thread is given up only when no turn is running in it. Generate the list of automatic work from the owner-only inventory so that a new kind needs an entry. Add the signed statement with which a machine gives up a thread, or only its automatic work: the thread, the raised ownership number, and the machine and thread that go on. One rule reads it: a machine that meets its own statement with a higher number than it holds for that thread stops the thread, and a person decides. Stopped is a state of its own and not the same as owned elsewhere: dispatch and claims are refused, while a turn that is already running goes on writing until it ends. No node before this one sends statements. Record the owning identity for the whole database; if the present key differs, hold automatic work until a person says whether this machine replaces the original.
 - **Accepted when:**
   - Commands for a thread owned elsewhere are refused, and nothing else writes to it. (#84.2, #86.2)
   - For such a thread no queued run, schedule, gate script, limit resume, watch, continuation, compaction or title job starts. (#89.3, #89.4, #89.5)
   - A command that was accepted before the owner changed is still answered as accepted.
-  - Output of a running provider is kept aside, not written and not lost.
+  - A turn that is running when a statement stops the thread finishes and is kept, and nothing starts after it.
+  - A statement signed with another key stops nothing.
   - A database copied without its keys starts no automatic work until a person chooses.
   - Threads owned here behave as before.
 - **Fails without it:** For each kind of automatic work, own the thread elsewhere and count spawns and claims. Removing any of the three checks fails a case.
@@ -1405,36 +1431,41 @@ Serves #84 and #86 to #91. "Continue here" makes a new thread, so nothing in thi
 
 #### W11: Continue a thread whose machine is gone
 
-- **Closes:** #84.4, #89.1, #89.3, #89.4, #89.5, #89.6
+- **Closes:** #84.4, #89.1, #89.3, #89.4, #89.5, #89.6, #86.3
 - **Blocked by:** W8, O5
-- **Do:** "Continue here" places the copied family as a read-only thread that cannot act, closes its open run, and forks it with the existing `thread.fork` into a new thread that names what it continues. In the same step the placed copy gets the existing `departed` state pointing at the new thread, so that stock clients hide it and a stock build starts nothing for it. The new thread starts in the most restricted mode until the person picks one, not in the mode `ThreadForkService` would inherit, and nothing approved, gated or set up is carried over unseen. Automatic work arrives paused. The dialog says how old the copy is, which files it starts from, what is missing, and that the old machine may still work.
+- **Do:** "Continue here" writes the copied family, in one transaction, as a new thread with identities of its own that names what it continues. Every id in the records goes through one map from old to new, driven by the branded id types in the contracts so that a new kind of record cannot be missed. The copy stays in the copy store as it was, and nothing in the live tables refers to it. A run that was open is closed as interrupted, and the first run gets the history as after a change of provider. The new thread starts in the most restricted mode until the person picks one. Of what is automatic only scheduled tasks are written, switched off in the form stock builds know. Waiting messages are listed with their text for the person to send and never placed in the queue, since any send releases a held queue. Continuations, limit resumes, watches and lasting approvals are not written. Files that arrived run nothing before a person here trusts them, a gate on the folder that W12 reuses: no provider, gate script or setup step starts in that folder until then. The dialog lists what in it would run, as each adapter declares for its provider (hooks, MCP servers, environment, plugins), together with gate scripts and setup steps, and says that the approval covers the whole folder. Without it the person picks a checkout of their own. The dialog also says how old the copy is, which files it starts from, what is missing, and that the old machine may still work.
 - **Accepted when:**
   - It is offered on a full copy whose owner does not answer, by a person, never after a delay. (#84.4, #89.1)
-  - Scheduled tasks, queued follow-ups, continuations, limit resumes and watches all arrive paused, in the same change, and with the link cut run on the old side only. (#89.3, #89.4, #89.5, #89.6)
-  - The person can turn automatic work on after being told that the old machine may do the same work.
-  - A hostile copy recorded with full access, queued messages, a gate script and setup scripts runs nothing in more than the restricted mode, and no script before it is approved.
-  - Killing the server at any step leaves a copy, or a copy and a whole new thread.
+  - Nothing automatic runs in the new thread until a person switches it on. This holds for every kind in the same change, and with the link cut each runs on the old side only. (#89.3, #89.4, #89.5, #89.6)
+  - Switching a scheduled task on says that the old machine may do the same work, and starts it at its next time without catching up.
+  - A hostile copy recorded with full access, queued messages, a gate script, setup scripts and a checkpoint holding a provider hook and an MCP server runs none of them before the folder is trusted, for every adapter. Nothing runs in more than the chosen mode afterwards.
+  - Continuing twice from two copies, and on a machine that already holds the thread as a former owner, gives separate threads. Each still shows what it started from after the copy was refreshed, cleared or replaced. (#86.3)
+  - No thread, run, item, message or checkpoint of the copy appears in the live tables under its old id.
+  - Killing the server at any step leaves the copy, or the copy and a whole new thread.
   - Workflow steps, webhooks and tasks delegated to a third machine are listed as not following, the last with a link to where they run.
   - Waiting messages and links offer the new thread and do not follow by themselves; one that may have run on the old machine says so.
-  - Two holders that continue the same thread give two threads.
-- **Fails without it:** Two servers: cut mid-turn, continue, and count spawns and claims on each. Inheriting the mode, or leaving one kind of automatic work running, fails it.
-- **Surfaces:** Web and desktop, mobile and mobile-nitro, with the logic in `packages/client-runtime`. CLI. Agents can see that a copy exists but not continue from it.
+- **Fails without it:** Two servers: cut mid-turn, continue, and count spawns and claims on each. Inheriting the mode, or starting a provider in a folder with a hook before it is trusted, fails it.
+- **Surfaces:** Web and desktop, mobile and mobile-nitro, with the logic in `packages/client-runtime`. CLI. Agents can see that a copy exists but not continue from it, trust its files or switch on what arrived.
 - **Upstream has the gap:** No. The feature is only in MearCode.
 - **Only the user:** Nothing.
 
 #### W10: The old machine returns
 
-- **Closes:** #86.3, #90.1, #90.2
-- **Blocked by:** W11
-- **Do:** The holder reports the continuation on its next call. The owner asks a person before applying it, unless a setting added here for that holder says to apply it at once, and only for threads it owns. It then stops automatic work for the thread and answers with what it has done: receipts, queued messages it started, occurrences it handled, limit resumes, watch marks. Next compare the sides from the end of the copy by the table on the ownership page. Only then does automatic work resume, without what was already done, and only on the thread that goes on. The marker for "continued there" is the same `departed` state.
+- **Closes:** #86.3, #90.1, #90.2, #89.3, #89.4, #89.5
+- **Blocked by:** W11, W3
+- **Do:** The holder reports the continuation on its next call, with whether the new thread has turns since the copy. Only a person at the old machine confirms it, only for a thread which that machine owns, and once no turn is running there. Until then the old thread goes on as it was. On confirming, compare the sides from the end of the copy by the table on the ownership page. Where the new thread goes on, or both stay, the old machine raises the ownership number, signs W3's statement naming the new thread, gives it to the holder at its next call, and ends automatic work in the old one: schedules off, waiting messages held, resumes and watches ended. Where only the old thread has turns, the holder signs one for the new thread instead. A holder whose thread gained turns since its report signs nothing and reports again. The marker for "continued there" is the existing `departed` state. The answer names the waiting messages that already ran, so that the list in the new thread marks them. Nothing on either side switches automatic work on, no setting is carried over, and there is no undo: "Continue here" goes on from a thread that is marked as continued elsewhere. Switching a schedule on in either of two threads that stay says where else it may be running.
 - **Accepted when:**
   - Every turn written on either side exists afterwards, also when the cut was mid-turn and both finished. (#86.3)
-  - Where only one side has turns the other is marked as continued there, and settings that one side changed are carried over. (#90.1)
-  - Where both have turns, the old thread stays beside the new one as a fork from the last shared turn. (#90.2)
-  - Heal after a queued message, a schedule and a limit resume came due on the old side during the cut: one effect of each across both machines. If the new thread has no turns, automatic work goes on in the old thread and stays off in the new one. If both have turns, it goes on in the new thread only.
-  - A report from a machine that is not a holder of that thread changes nothing, and an applied one can be undone in one step.
-- **Fails without it:** M1: cut, continue, let each kind of automatic work come due, heal, count effects. Unpausing before the sides are compared fails it.
-- **Surfaces:** Web and desktop, mobile and mobile-nitro, with the logic in `packages/client-runtime`. The result links both threads.
+  - Where only one side has turns the other is marked as continued there, with nothing to merge. (#90.1)
+  - Where both have turns, the old thread stays usable beside the new one, as a fork from the last shared turn, with its automatic work off. (#90.2)
+  - Heal after a queued message, a schedule and a limit resume came due on the old side during the cut: one effect of each across both machines, and none in the new thread that a person did not switch on. (#89.3, #89.4, #89.5)
+  - The old side raises its permission mode, changes a gate script and edits a task during the cut: after confirming, the new thread has none of it and the differences are shown.
+  - The new thread gains a turn between its report and the confirmation: both stay, and neither is marked as continued in the other.
+  - Two holders both continued the thread: the second report changes nothing, its answer names the first, and automatic work is off in both until a person switches it on.
+  - Continuing from the old thread after confirming gives a third thread with its automatic work off.
+  - A report from a machine that is not a holder of that thread changes nothing.
+- **Fails without it:** M1: cut, continue, let each kind of automatic work come due, heal, confirm, count effects. Switching the new thread's tasks on by itself fails it.
+- **Surfaces:** Web and desktop, mobile and mobile-nitro, with the logic in `packages/client-runtime`. The result links both threads. Agents can see a report but not confirm it.
 - **Upstream has the gap:** No. The feature is only in MearCode.
 - **Only the user:** Nothing.
 
@@ -1457,17 +1488,20 @@ Serves #84 and #86 to #91. "Continue here" makes a new thread, so nothing in thi
 
 - **Closes:** #89.2, #89.3, #89.4, #89.5, #70.5
 - **Blocked by:** W3, W11, S1
-- **Do:** Between machines that both support it, replace the existing move. Stop accepting work, wait for running work and for tasks delegated to a third machine, bring the target up to the last position with the copy code, and have it take the family over as owner in one transaction, using what W11 built for preparing files. On its acknowledgement record the new owner, sign a statement of the move for it, write the existing `departed` state and take out the thread's scheduled tasks in the same transaction, so that a stock build that opens the database starts nothing. Carry uncommitted and unpushed work, receipts and the native session. Apply `modeWithinLink` and `linkOrigin` as the existing move does. Reuse its handling of a lost reply. Replace checks on the `thread:import:` prefix with a stored origin.
+- **Do:** Between machines that both support it, replace the existing move. As now, it starts at the owner and uses the owner's own link to the target, and needs no link back. Stop accepting work, wait for the running turn and for tasks delegated to a third machine, then push the family in the export form of W7 and W8, leaving out content that the target says it holds by hash. It can be cancelled until the last step: the owner sends W3's signed statement, and from then on starts nothing until it knows the answer. The target takes the family over in one transaction, which also stores that statement and the earlier ones that came with the thread. On its acknowledgement the owner writes the existing `departed` state and takes out the thread's scheduled tasks in one transaction. Reuse the existing handling of a lost reply. The target refuses the whole move and writes nothing unless all of this holds: it does not own the thread; every record belongs to the family; no id or command id exists here outside it; and if it gave the thread up earlier, its own statement leads through the later ones to the sender, and the arriving history contains the one it has. After a refusal the existing import into a new thread is offered. Rewrite each receipt's `resultSequence` to the place of the takeover in the target's log. Carry uncommitted and unpushed work and the native session. Apply `modeWithinLink` and `linkOrigin` as the existing move does. Put W11's gate on every folder this server prepares from another machine's files, the existing import included, unless the sending machine already has full access: a sender chooses which kind of move it asks for. Replace checks on the `thread:import:` prefix with a stored origin.
 - **Accepted when:**
-  - A to B to A keeps one identity and the whole history. (#89.2)
+  - A to B to A keeps one identity and the whole history, and a move works with a link from source to target only. (#89.2)
   - Automatic work follows and runs on the new owner only. (#89.3, #89.4, #89.5)
   - Outbox entries never attempted follow to the owner; attempted ones without a receipt ask. (#70.5)
   - A message accepted by A whose reply was lost is not run again on B.
-  - A lost acknowledgement leaves one owner.
+  - With A's log far ahead of B's, repeat at B a settle that A accepted: the client's pending state clears and later changes on B show.
+  - A lost acknowledgement leaves one owner, and so does a restart of either side at any step.
+  - A peer that offers a thread B owns, a family holding a foreign thread, message or command id, or a thread B once had without the statements that lead to it, changes nothing on B.
+  - If A was restored and ran turns that the present owner never had, moving the thread back to A is refused and those turns are kept.
   - Uncommitted edits, new files and unpushed commits arrive, and the native session resumes where it can.
-  - The thread has no more access on B than A has there, and a gate script or setup step runs only after approval.
-  - The pinned stock build opened on A's database starts nothing for the thread.
-  - Moves to and from stock keep using the existing import.
+  - The thread has no more access on B than A has there. Over a link with less than full access, a provider hook, gate script or setup step in the arriving files runs only after a person at B trusts them. The same checkout sent through the existing import, by a peer that says it is a stock one or after a refused move, is held in the same way.
+  - An upstream build with the same newest migration, opened on A's database, starts nothing for the thread.
+  - Moves to and from stock keep using the existing import, and over a full-access link work as before.
 - **Fails without it:** Drop the reply, move, retry: without the change the message runs twice.
 - **Surfaces:** Web and desktop, mobile and mobile-nitro, with the logic in `packages/client-runtime`. Handoff tool.
 - **Upstream has the gap:** No. The feature is only in MearCode.
@@ -1476,16 +1510,18 @@ Serves #84 and #86 to #91. "Continue here" makes a new thread, so nothing in thi
 #### W13: A machine restored from a backup
 
 - **Closes:** #86.2, #89.3, #86.3
-- **Blocked by:** W12, M3
-- **Do:** Before automatic work after a start, a wake or a lost link, ask every linked machine for moves this one signed and does not know, with a time limit. If there is one, become a former owner and copy the turns run since the restore into a new thread with new thread, run and checkpoint identities, because `derive.run` gives them the ones the present owner has used too. Offer "take back" to a former owner whose successor answers that it no longer has the thread; it is a new move with a higher number.
+- **Blocked by:** W10, W12, M3
+- **Do:** Exchange W3's statements. Whoever holds one gives it to the machine that signed it, when asked and on its own first call after a lost link. Before automatic work after a start, a wake or a lost link, a server asks every machine it can call, with a time limit. W3's rule then stops the thread, and the person sees where it went and can open it there, or continue in a new thread from what is here. Offer "Continue here" also on a thread that moved away, when its new owner does not answer, or does not hold it at the number with which it was given up. Nothing is taken back, renumbered or converted.
 - **Accepted when:**
-  - Restore the old owner to before a move: it starts nothing for the thread once one linked machine that knows of the move answers. (#86.2, #89.3)
-  - Turns it ran since the restore are kept as a thread of their own, and the moved thread can afterwards be moved back with nothing overwritten. (#86.3)
-  - Restore the new owner to before the move: the former owner can take the thread back, and only then.
+  - Restore the old owner to before a move: it starts nothing for the thread once a machine that holds the statement has answered. The same after a confirmed "continued there" with a schedule due on both sides: one effect. (#86.2, #89.3)
+  - Move A to B and back to A, then restore A to before both: A stops the thread and offers to continue from what it has, B offers the same from its longer history, and neither runs anything by itself.
+  - Move A to B to C, then restore B to before both: A starts nothing for the thread, and C stays its only owner.
+  - Turns run since the restore stay in the stopped thread and can be continued in a new one. (#86.3)
+  - Restore the new owner to before the move: the former owner says that the thread is not there and offers to continue in a new one.
   - A linked machine that claims a move the server never signed stops nothing.
   - With nobody to ask, work goes on after the time limit.
 - **Fails without it:** M1: move, restore the old owner, start it with a schedule due. Without the question both run it.
-- **Surfaces:** Server; "take back" on every client and the CLI. Agents can see it but not do it.
+- **Surfaces:** Server; the stopped thread and "Continue here" on every client and the CLI. Agents can see the state but not continue.
 - **Upstream has the gap:** No. The feature is only in MearCode.
 - **Only the user:** Nothing.
 
@@ -1521,11 +1557,11 @@ Serves #84 and #86 to #91. "Continue here" makes a new thread, so nothing in thi
 
 - **Closes:** #91.2
 - **Blocked by:** S1, W11
-- **Do:** Carry the export in the copy when the thread is idle. "Continue here" starts the new thread from a copy of it.
+- **Do:** Carry the export in the copy when the thread is idle. "Continue here" starts the new thread from a copy of it, once the files are trusted. Its native ids lead to the new thread's records and never to those of the thread it continues.
 - **Accepted when:**
   - Continuing after the owner is lost resumes the native session where supported. (#91.2)
   - A session from an older point than the transcript is not used silently.
-  - The old thread's own session is untouched.
+  - The old thread's own session is untouched, and on a machine that holds both threads a resumed subagent reports to the new one.
 - **Fails without it:** Copy, stop the owner, continue: the provider reports the copied session.
 - **Surfaces:** Server.
 - **Upstream has the gap:** No. The feature is only in MearCode.
@@ -1565,16 +1601,16 @@ A clause is numbered in the order the issue states it, "Also" lines and acceptan
 
 ### #120 Answer, approve and stop offline
 
-| Clause | What it asks                                                      | Nodes          |
-| ------ | ----------------------------------------------------------------- | -------------- |
-| 120.1  | Answer without waiting                                            | O8             |
-| 120.2  | Approve or deny without waiting                                   | O8             |
-| 120.3  | Stop without waiting                                              | O9             |
-| 120.4  | Stored on the device and shown as waiting                         | O4, O8, O9     |
-| 120.5  | Delivered once                                                    | O8, O9         |
-| 120.6  | Checked first; dropped if already answered or the run moved on    | O1, O2, O8, O9 |
-| 120.7  | I am told when it is dropped                                      | O8, O9         |
-| 120.8  | An approval never applies to anything other than what I was shown | O8             |
+| Clause | What it asks                                                      | Nodes              |
+| ------ | ----------------------------------------------------------------- | ------------------ |
+| 120.1  | Answer without waiting                                            | O8                 |
+| 120.2  | Approve or deny without waiting                                   | O8                 |
+| 120.3  | Stop without waiting                                              | O9                 |
+| 120.4  | Stored on the device and shown as waiting                         | O4, O8, O9         |
+| 120.5  | Delivered once                                                    | O8, O9             |
+| 120.6  | Checked first; dropped if already answered or the run moved on    | U3, O1, O2, O8, O9 |
+| 120.7  | I am told when it is dropped                                      | O8, O9             |
+| 120.8  | An approval never applies to anything other than what I was shown | O8                 |
 
 ### #132 Open a thread at once
 
@@ -1819,12 +1855,12 @@ A clause is numbered in the order the issue states it, "Also" lines and acceptan
 
 ### #110 T3 Connect for linked environments
 
-| Clause | What it asks                                                                | Nodes  |
-| ------ | --------------------------------------------------------------------------- | ------ |
-| 110.1  | A machine on my account offers the others for linking                       | D8     |
-| 110.2  | Links keep working when an address changes                                  | H8, I9 |
-| 110.3  | Linking stays explicit with its own level; the same account gives no access | D8     |
-| 110.4  | Check what a tunnel address in a pairing link already covers                | D8     |
+| Clause | What it asks                                                                | Nodes          |
+| ------ | --------------------------------------------------------------------------- | -------------- |
+| 110.1  | A machine on my account offers the others for linking                       | D8             |
+| 110.2  | Links keep working when an address changes                                  | H8, I9, D5, D8 |
+| 110.3  | Linking stays explicit with its own level; the same account gives no access | D8             |
+| 110.4  | Check what a tunnel address in a pairing link already covers                | D8             |
 
 ### #109 T3 Connect in builds
 
@@ -1854,7 +1890,7 @@ A clause is numbered in the order the issue states it, "Also" lines and acceptan
 | 115.8  | A compromised machine cannot add others                                                              | N1     |
 | 115.9  | I mark a linked machine as an introducer                                                             | N1     |
 | 115.10 | No automatic chaining                                                                                | N1     |
-| 115.11 | Access is capped, never above the introducer's own                                                   | N1     |
+| 115.11 | Access is capped, never above the introducer's own                                                   | N1, N3 |
 | 115.12 | My removal sticks                                                                                    | N2     |
 | 115.13 | Each link records its introducer; unmarking takes its introductions; two cannot restore each other's | N1, N2 |
 | 115.14 | Identity is pinned before an introduced address is trusted                                           | I3, N1 |
@@ -1900,12 +1936,12 @@ A clause is numbered in the order the issue states it, "Also" lines and acceptan
 
 ### #87 Order and owner number
 
-| Clause | What it asks                   | Nodes  |
-| ------ | ------------------------------ | ------ |
-| 87.1   | A per-thread sequence          | W1     |
-| 87.2   | An ownership epoch             | W1     |
-| 87.3   | No visible change in behaviour | W1     |
-| 87.4   | A base for replication         | U2, W1 |
+| Clause | What it asks                   | Nodes      |
+| ------ | ------------------------------ | ---------- |
+| 87.1   | A per-thread sequence          | W1         |
+| 87.2   | An ownership epoch             | W1         |
+| 87.3   | No visible change in behaviour | W1         |
+| 87.4   | A base for replication         | U2, U3, W1 |
 
 ### #84 Replicated catalogue
 
@@ -1936,14 +1972,14 @@ A clause is numbered in the order the issue states it, "Also" lines and acceptan
 
 ### #89 Continue elsewhere
 
-| Clause | What it asks                                              | Nodes                 |
-| ------ | --------------------------------------------------------- | --------------------- |
-| 89.1   | "Continue here" on a copy whose owner is quiet            | W11                   |
-| 89.2   | A planned move is an ownership transfer that keeps the id | W12                   |
-| 89.3   | Scheduled tasks run only on the owner                     | R1, W3, W11, W12, W13 |
-| 89.4   | Queued follow-ups run only on the owner                   | W3, W11, W12          |
-| 89.5   | Automatic continuations run only on the owner             | W3, W11, W12          |
-| 89.6   | These ship in the same change                             | W11                   |
+| Clause | What it asks                                              | Nodes                      |
+| ------ | --------------------------------------------------------- | -------------------------- |
+| 89.1   | "Continue here" on a copy whose owner is quiet            | W11                        |
+| 89.2   | A planned move is an ownership transfer that keeps the id | W12                        |
+| 89.3   | Scheduled tasks run only on the owner                     | R1, W3, W11, W10, W12, W13 |
+| 89.4   | Queued follow-ups run only on the owner                   | W3, W11, W10, W12          |
+| 89.5   | Automatic continuations run only on the owner             | W3, W11, W10, W12          |
+| 89.6   | These ship in the same change                             | W11                        |
 
 ### #90 Reconcile a split
 
@@ -1965,12 +2001,12 @@ A clause is numbered in the order the issue states it, "Also" lines and acceptan
 
 ### #86 Epic: thread usable when its machine is gone
 
-| Clause | What it asks                                                | Nodes        |
-| ------ | ----------------------------------------------------------- | ------------ |
-| 86.1   | Chosen linked machines can hold full copies, off by default | W7           |
-| 86.2   | One owner at a time                                         | W3, W13      |
-| 86.3   | Nothing discarded when copies diverge                       | W7, W10, W13 |
-| 86.4   | Uses peer links and does not need the relay                 | W7           |
+| Clause | What it asks                                                | Nodes             |
+| ------ | ----------------------------------------------------------- | ----------------- |
+| 86.1   | Chosen linked machines can hold full copies, off by default | W7                |
+| 86.2   | One owner at a time                                         | W3, W13           |
+| 86.3   | Nothing discarded when copies diverge                       | W7, W11, W10, W13 |
+| 86.4   | Uses peer links and does not need the relay                 | W7                |
 
 ### #119 Epic: slow or unstable connection
 
