@@ -24,7 +24,7 @@ The server records when each active run last showed progress and derives one sta
 
 ## Why a queued message is waiting
 
-Every queued message has a position, a sender and one reason, computed in one place and used by the part of the server that starts work. What is shown is therefore why it has not started, not a second opinion. Position counts everything ahead of it, including automatic notices, and says what those are. Examples of reasons: an active run, held after Stop, held after a failure, a provider limit, a workspace being prepared, a disabled provider, a thread that is moving, files that wait for trust.
+Every queued message has a position, a sender and one reason, computed in one place and used by the part of the server that starts work. What is shown is therefore why it has not started, not a second opinion. Position counts everything ahead of it, including automatic notices, and says what those are. Examples of reasons: an active run, held after Stop, held after a failure, a provider limit, a workspace being prepared, a disabled provider, a turn that is about to continue after a restart, a thread that is moving, files that wait for trust.
 
 A message still on the device is a different thing, and is shown as waiting on the device ([outbox](outbox.md)).
 
@@ -63,9 +63,10 @@ A server restart, an app update or a machine reboot should cost at most the step
 
 - **Turns** cut by the restart continue by themselves, within a limit on repeated losses. This includes a turn whose provider died a moment before the server did: a stream that closed without an ending is a loss, not a failure of the task, and is continued in the same way.
 - **An ended session** is treated the same. If the provider process exits while the server lives, the cut turn continues.
+- **The cut turn comes first.** From the cut until its continuation has started, or has been decided against, nothing else starts in the thread, the thread cannot be settled, and a Stop ends the turn ([what a stored action does then](outbox.md#a-turn-that-a-restart-cut)).
 - **Delegated children** keep their task open for their parent and continue on their own. The parent does not brief them again.
-- **A turn waiting for a person** is not lost, in a child or in any other thread. Where the request can be kept, a late answer still arrives, as a message and [under the rules for one](outbox.md#what-delivery-can-start). Where it cannot, as with an approval that lived in the provider's process, the request has expired and cannot be used. The continued turn asks again if it still needs to, and the person decides on the new request. A decision stored on a device for the expired one is dropped, with a pointer to the new one. A request for a secret is treated in the same way.
+- **A turn waiting for a person** is not lost, in a child or in any other thread. Where the request can be kept, a late answer still arrives, as a message and [under the rules for one](outbox.md#what-delivery-can-start). Where it cannot, as with an approval that lived in the provider's process, the request has expired and cannot be used. The continued turn asks again if it still needs to, and the person decides on the new request. A decision stored on a device for the expired one is dropped, with a pointer to the new one as soon as there is one. A request for a secret is treated in the same way.
 - **Work inside a provider's own process**, such as its internal subagents and background shells, does not survive its process. It is recorded as lost and listed for the continued turn, with whatever the provider offers to pick it up. Calling it resumed would be false.
-- **Not continued:** anything stopped by a person, in an archived, settled or snoozed thread, whose provider is gone, or that has been lost repeatedly, and anything at all where the person has turned continuation off. Each says why.
+- **Not continued:** anything stopped by a person, also when the Stop arrives after the cut, in an archived, settled or snoozed thread, whose provider is gone, or that has been lost repeatedly, and anything at all where the person has turned continuation off. Each says why.
 
 A prompt whose delivery to the provider is in doubt is not sent twice. It is held and shown.
