@@ -60,7 +60,7 @@ def write(path, text):
 skill = "---\nname: t3probe\ndescription: A probe skill.\n---\nPINEAPPLE-SKILL-BODY\n"
 write(f"{home}/.claude/skills/t3probe/SKILL.md", skill)
 write(f"{codex_home}/skills/t3probe/SKILL.md", skill)
-write(f"{project}/.claude/commands/t3cmd.md", "PINEAPPLE-CMD-BODY\n")
+write(f"{project}/.claude/commands/t3cmd.md", "---\ndescription: A probe command.\n---\nPINEAPPLE-CMD-BODY\n")
 write(f"{codex_home}/config.toml", f'model = "gpt-6.3-astra"\nmodel_provider = "standin"\n\n[model_providers.standin]\nname = "standin"\nbase_url = "{url}/v1"\nwire_api = "responses"\nenv_key = "STANDIN_KEY"\n')
 subprocess.run(["git", "init", "-q", project], check=True)
 subprocess.run(["git", "-C", project, "-c", "user.name=rig", "-c", "user.email=rig@example.com", "commit", "-q", "--allow-empty", "-m", "init"], check=True)
@@ -87,6 +87,7 @@ else:
     raise SystemExit(f"server did not take the project: {probe.stderr[-800:]}")
 
 CLAUDE = ["--provider", "claudeAgent", "--model", "claude-haiku-4-5"]
+CODEX = ["--provider", "codex", "--model", "gpt-6.3-astra"]
 results = []
 
 def case(label, flags, token, opening, follow, marker):
@@ -100,14 +101,23 @@ def case(label, flags, token, opening, follow, marker):
     typed = follow if follow is not None else opening
     verbatim = any(typed.split(" ")[0] in r for r in mine)
     results.append((label, len(mine), seen))
+    for r in mine:
+        at = r.find(marker)
+        if at >= 0:
+            print("    context:", repr(r[max(0, at - 160):at + len(marker)]), flush=True)
+            break
+    last = mine[-1] if mine else ""
+    at = last.rfind(typed.split(" ")[0])
+    if follow is not None and at >= 0:
+        print("    last mention of what was typed:", repr(last[max(0, at - 170):at + 40]), flush=True)
     print(f"RESULT | {label:44} | requests {len(mine):2} | body reached the model: {str(seen):5} | sent as pointer: {pointer}", flush=True)
 
 try:
     case("claude control: opening message $skill", CLAUDE, "tok-a", "open tok-a $t3probe", None, "PINEAPPLE-SKILL-BODY")
     case("claude: agent sends $skill to the thread", CLAUDE, "tok-b", "open tok-b", "please $t3probe now", "PINEAPPLE-SKILL-BODY")
     case("claude: agent sends a custom /command", CLAUDE, "tok-c", "open tok-c", "/t3cmd", "PINEAPPLE-CMD-BODY")
-    case("codex control: opening message $skill", [], "tok-d", "open tok-d $t3probe", None, "PINEAPPLE-SKILL-BODY")
-    case("codex: agent sends $skill to the thread", [], "tok-e", "open tok-e", "please $t3probe now", "PINEAPPLE-SKILL-BODY")
+    case("codex control: opening message $skill", CODEX, "tok-d", "open tok-d $t3probe", None, "PINEAPPLE-SKILL-BODY")
+    case("codex: agent sends $skill to the thread", CODEX, "tok-e", "open tok-e", "please $t3probe now", "PINEAPPLE-SKILL-BODY")
 finally:
     server.terminate()
     if len(results) < 5:
