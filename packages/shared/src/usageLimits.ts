@@ -304,6 +304,8 @@ function accountKey(
 }
 
 interface AccountReport {
+  /** A hub's name for the credential, such as its auth file. Native logins have none. */
+  readonly id?: string | undefined;
   readonly driver: ServerProvider["driver"];
   readonly email?: string | undefined;
   readonly workspaceId?: string | undefined;
@@ -320,16 +322,30 @@ const nativeReport = (provider: ServerProvider): AccountReport => ({
 // Include every enabled login, even unreadable workspaces.
 function accountKeyResolver(reports: Iterable<AccountReport>) {
   const workspaces = new Map<string, Set<string>>();
+  // Hubs that share a credential store name one login the same way, so a server that reports no
+  // workspace takes the one another server reports for that name. Null marks a disputed name.
+  const credentials = new Map<string, string | null>();
   for (const report of reports) {
     const key = accountKey(report.driver, report.email, report.usageLimits);
     if (key && report.workspaceId) {
       workspaces.set(key, (workspaces.get(key) ?? new Set()).add(report.workspaceId));
+      if (report.id !== undefined) {
+        const credential = `${key}\0${report.id}`;
+        const seen = credentials.get(credential);
+        credentials.set(
+          credential,
+          seen === undefined || seen === report.workspaceId ? report.workspaceId : null,
+        );
+      }
     }
   }
   return (report: AccountReport): string | null => {
     const key = accountKey(report.driver, report.email, report.usageLimits);
     if (!key) return null;
-    if (report.workspaceId) return `${key}:${report.workspaceId}`;
+    const workspaceId =
+      report.workspaceId ??
+      (report.id === undefined ? undefined : credentials.get(`${key}\0${report.id}`));
+    if (workspaceId) return `${key}:${workspaceId}`;
     const known = workspaces.get(key);
     if (!known) return key;
     return known.size === 1 ? `${key}:${[...known][0]}` : null;
