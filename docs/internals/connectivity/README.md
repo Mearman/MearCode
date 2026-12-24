@@ -52,7 +52,7 @@ Every change in these pages follows these. [Compatibility and measurement](compa
 3. **A field that carries a safety condition is sent only to a server that says it honours it.** An older server ignores fields it does not know, so an unrecognised "only if run X" would become an unconditional command.
 4. Copied or relayed data never appears in a method a stock client already uses, because that client would attribute it to the wrong machine.
 5. A database a MearCode build has opened keeps upstream's schema history intact. The fork's own tables have their own history.
-6. A managed policy that turns linked environments off turns off discovery, relaying, reports, introductions and copies too. There is no second policy switch that could be left half set.
+6. A managed policy that turns linked environments off turns off discovery, relaying, reports, introductions and copies too. A managed policy that does not allow remote clients keeps the server on loopback whatever these features are set to: nothing here opens a listener or announces the machine, and no introduction issues a credential, a pairing code or a link to it. There is no second policy switch that could be left half set.
 
 ## Mechanisms
 
