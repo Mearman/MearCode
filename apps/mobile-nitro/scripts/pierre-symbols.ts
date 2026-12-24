@@ -84,6 +84,7 @@ const SYMBOLS: Record<string, string> = {
   "checkmark.shield": "IconShield",
   "checkmark.square": "IconSquircleCheck",
   "chevron.down": "IconChevron",
+  "chevron.down.2": "IconChevronsDown",
   "chevron.left": "IconChevronFlat:flipX",
   "chevron.left.forwardslash.chevron.right": "IconCode",
   "chevron.right": "IconChevronFlat",

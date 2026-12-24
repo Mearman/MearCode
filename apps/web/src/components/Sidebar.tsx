@@ -669,7 +669,7 @@ function useSidebarThreads(input: {
       ...groupHeadings("working", workingShelfExpanded ? workingThreads : []),
     ],
     settledThreads,
-    (projects) => olderSettledShelf.unloadedCountIn(projects, partition.visibleThreads),
+    olderSettledShelf.unloadedByProject(partition.visibleThreads),
   );
   const listedSettledCount = settledThreads.filter(olderSettledShelf.isListed).length;
   const shelves = deriveThreadListShelves({
@@ -759,14 +759,21 @@ function useSidebarThreads(input: {
           ],
     settledVisibleCount,
     settledCount,
+    /** The settled threads no heading lists. */
+    shelfSettledThreads,
     olderSettledShelf,
     olderSettledFailed,
     hiddenSettledCount,
-    showMoreSettled: () =>
+    showMoreSettled: () => {
+      // Headings can hold every loaded row, so a press may have nothing left to reveal.
+      if (shelves.listedSettledThreads.length <= settledVisibleCount) {
+        setHeadingOlderTarget(listedSettledCount + THREAD_LIST_SETTLED_PAGE_COUNT);
+      }
       setSettledTail((current) => ({
         scopeKey: current.scopeKey,
         count: current.count + THREAD_LIST_SETTLED_PAGE_COUNT,
-      })),
+      }));
+    },
     settledShelfExpanded,
     toggleSettledShelf: () => setSettledShelfExpanded((value) => !value),
     snoozedShelfExpanded,
@@ -785,7 +792,9 @@ function useSidebarThreads(input: {
     loadOlderHeadingThreads: () => {
       if (olderSettledShelf.loading) return;
       olderSettledShelf.retry();
-      setHeadingOlderTarget(listedSettledCount + THREAD_LIST_SETTLED_PAGE_COUNT);
+      setHeadingOlderTarget(
+        (target) => Math.max(target, listedSettledCount) + THREAD_LIST_SETTLED_PAGE_COUNT,
+      );
     },
     renderedSettledThreads,
     visibleSnoozedThreads,
@@ -1517,7 +1526,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     activeThreads,
     workingThreads,
     snoozedThreads,
-    settledThreads,
     visibleThreads,
     inboxReturnAt,
     workingShelfEnabled,
@@ -1525,6 +1533,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     searchableThreads,
     settledVisibleCount,
     settledCount,
+    shelfSettledThreads,
     olderSettledShelf,
     olderSettledFailed,
     hiddenSettledCount,
@@ -1581,7 +1590,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ],
       routeKey: routeRowThreadKey,
       threadKeys: allOrderedThreadKeys,
-      settledThreads,
+      settledThreads: shelfSettledThreads,
       loadedThreads: threads,
       extras: headingExtras,
     });
@@ -2711,7 +2720,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const draggedSettledOrder =
     dragState === null
       ? NO_DRAGGED_ORDER
-      : resolveDraggedSettledOrder(dragState, threadByKey, settledThreads);
+      : resolveDraggedSettledOrder(dragState, threadByKey, shelfSettledThreads);
   const operableEnvironments = useEnvironmentsWithScope(
     connectedEnvironmentIds.map((environmentId) => ({ environmentId })),
     AuthOrchestrationOperateScope,

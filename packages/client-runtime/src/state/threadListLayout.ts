@@ -839,8 +839,10 @@ export interface ThreadListLayout {
   readonly items: ThreadListItem[];
   readonly projectFolders?: ReadonlyArray<ThreadListProjectFolder> | null;
   readonly hiddenSettledCount: number;
-  /** The settled rows the shelf may list, before its visible limit. */
+  /** The loaded settled rows that may list, before the shelf's visible limit. */
   readonly listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>;
+  /** How many of those no heading lists. */
+  readonly listedShelfSettledCount?: number;
   readonly workingCount: number;
   readonly workingShelfHeaderIndex: number | null;
   readonly snoozedCount: number;
@@ -926,6 +928,8 @@ export interface ThreadListProjectFolderListItem {
 export interface ThreadListHeadingOlderListItem {
   readonly type: "list-heading-older";
   readonly key: string;
+  /** Carried in the item: recycled cells ignore render-closure updates. */
+  readonly state: "loading" | "failed" | undefined;
 }
 
 export type ThreadListRowItem<P extends ThreadListPendingTask = ThreadListPendingTask> =
@@ -938,9 +942,13 @@ export type ThreadListRowItem<P extends ThreadListPendingTask = ThreadListPendin
   | ThreadListSnoozedShelfListItem
   | ThreadListSettledShelfListItem;
 
-const headingOlderItem = (headingKey: string): ThreadListHeadingOlderListItem => ({
+const headingOlderItem = (
+  headingKey: string,
+  state: ThreadListHeadingOlderListItem["state"],
+): ThreadListHeadingOlderListItem => ({
   type: "list-heading-older",
   key: `list-heading-older:${headingKey}`,
+  state,
 });
 
 function spliceProjectFolderListItems<Item>(
@@ -948,6 +956,7 @@ function spliceProjectFolderListItems<Item>(
   activeEnd: number,
   folders: ReadonlyArray<ThreadListProjectFolder>,
   shelfDisabled: boolean,
+  olderState: ThreadListHeadingOlderListItem["state"],
 ): Array<Item | ThreadListProjectFolderListItem | ThreadListHeadingOlderListItem> {
   const out: Array<Item | ThreadListProjectFolderListItem | ThreadListHeadingOlderListItem> =
     threadItems.slice(0, folders[0]?.startIndex ?? activeEnd);
@@ -964,7 +973,8 @@ function spliceProjectFolderListItems<Item>(
       disabled: shelfDisabled,
     });
     out.push(...threadItems.slice(folder.startIndex, folder.startIndex + folder.rowCount));
-    if (folder.olderCount > 0) out.push(headingOlderItem(threadFolderHeadingKey(folder.key)));
+    if (folder.olderCount > 0)
+      out.push(headingOlderItem(threadFolderHeadingKey(folder.key), olderState));
   }
   return out;
 }
@@ -1056,7 +1066,9 @@ export function threadListRowsAreEqual<P extends ThreadListPendingTask>(
     case "list-project-folder":
       return projectFolderListItemsAreEqual(previous, item);
     case "list-heading-older":
-      return previous.type === item.type && previous.key === item.key;
+      return (
+        previous.type === item.type && previous.key === item.key && previous.state === item.state
+      );
     case "list-working-shelf":
       return (
         previous.type === "list-working-shelf" &&
@@ -1155,6 +1167,8 @@ export function buildThreadListRowItems<P extends ThreadListPendingTask>(input: 
   readonly moveAvailability?: ReadonlyMap<string, ThreadMoveAvailability>;
   readonly shelfPreferencesLoading?: boolean;
   readonly groupHeadings?: ThreadListLayout["groupHeadings"];
+  /** Older settled threads are loading, or their last read failed. */
+  readonly olderSettledState?: ThreadListHeadingOlderListItem["state"];
   readonly resolve?: M;
 }): ThreadListRowItem<P>[] {
   const resolve = input.resolve ?? mSource;
@@ -1233,9 +1247,13 @@ export function buildThreadListRowItems<P extends ThreadListPendingTask>(input: 
     ...(folders != null
       ? [
           ...section(0, pinnedEnd, ["pinned"]),
-          ...spliceProjectFolderListItems(threadItems, activeEnd, folders, shelfDisabled).slice(
-            pinnedEnd,
-          ),
+          ...spliceProjectFolderListItems(
+            threadItems,
+            activeEnd,
+            folders,
+            shelfDisabled,
+            input.olderSettledState,
+          ).slice(pinnedEnd),
         ]
       : section(0, activeEnd, ["pinned", "active"])),
   ];
@@ -1280,7 +1298,7 @@ export function buildThreadListRowItems<P extends ThreadListPendingTask>(input: 
   });
   return divided.flatMap((entry) =>
     entry.type === "list-thread" && entry.item.olderAfter !== undefined
-      ? [entry, headingOlderItem(entry.item.olderAfter)]
+      ? [entry, headingOlderItem(entry.item.olderAfter, input.olderSettledState)]
       : [entry],
   );
 }
@@ -1326,8 +1344,8 @@ export function buildThreadListItems(input: {
   readonly toggledGroupKeys?: ReadonlySet<string>;
   /** Group ids and folder heading keys that also list their settled threads. */
   readonly expandedHeadingKeys?: ReadonlySet<string>;
-  /** Settled threads of these `<environment id>:<project id>` projects that are not local. */
-  readonly unloadedSettledCountIn?: (projects: ReadonlySet<string>) => number;
+  /** Settled threads not loaded yet, by `<environment id>:<project id>`. */
+  readonly unloadedSettledByProject?: ReadonlyMap<string, number>;
 }): ThreadListLayout {
   const now = input.now;
   const pending =
@@ -1463,7 +1481,7 @@ export function buildThreadListItems(input: {
       ),
     ],
     partition.settledThreads,
-    input.unloadedSettledCountIn ?? (() => 0),
+    input.unloadedSettledByProject ?? new Map(),
   );
   const shelves = deriveThreadListShelves({
     workingThreads: partition.workingThreads,
@@ -1573,7 +1591,7 @@ export function buildThreadListItems(input: {
     "settled",
     shelves.renderedSettledThreads,
     { variant: "slim", snoozed: false, pinned: false },
-    input.settledShelfExpanded !== false ? partition.settledThreads : null,
+    input.settledShelfExpanded !== false ? shelfSettledThreads : null,
   );
   const last = items.at(-1);
   if (last) {
@@ -1588,6 +1606,7 @@ export function buildThreadListItems(input: {
       input.isListedSettled === undefined
         ? partition.settledThreads
         : partition.settledThreads.filter(input.isListedSettled),
+    listedShelfSettledCount: shelves.listedSettledThreads.length,
     workingCount: shelves.workingCount,
     workingShelfHeaderIndex,
     snoozedCount: shelves.snoozedCount,

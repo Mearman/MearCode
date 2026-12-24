@@ -615,7 +615,7 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
   const sidebarPane = props.pane === "sidebar";
   const mutedText = sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-muted";
   const mutedTint = sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted";
-  const folderLabel =
+  const statusLabel =
     props.dot === "attention"
       ? gt`${{ project: scope.title }}, needs you`
       : props.dot === "failed"
@@ -625,6 +625,9 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
           : props.dot === "working"
             ? gt`${{ project: scope.title }}, working`
             : scope.title;
+  const folderLabel = props.expanded
+    ? gt`${{ label: statusLabel }}, showing settled threads`
+    : statusLabel;
   return (
     <View className={cn("mt-2 flex-row items-center", sidebarPane ? "pl-3 pr-1" : "pl-5 pr-3")}>
       <Pressable

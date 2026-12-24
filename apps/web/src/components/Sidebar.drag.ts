@@ -259,21 +259,22 @@ export function createSidebarSortingStrategy(input: {
     const ranks = new Map(order.map((key, index) => [key, index]));
     const rank = ranks.get(active.key) ?? Number.POSITIVE_INFINITY;
     // The settled order has no headings. There, a thread that sorts first in a group goes above it.
+    const isSettledUnder = (item: Row | undefined, groupId: string | null) =>
+      item?.kind === "thread" && item.nested === true && item.group === groupId;
+    // Settled rows have no rank, so they never mark the slot.
     let index = group.findIndex(
       (item) =>
+        !(item.kind === "thread" && item.nested) &&
         (ranks.get(item.key) ?? (item.kind === "group" ? -1 : Number.POSITIVE_INFINITY)) > rank,
     );
+    if (index < 0) index = group.length;
+    // A new last member lands above its group's settled rows.
+    while (isSettledUnder(group[index - 1], target.group)) index -= 1;
     const heading = group[index - 1];
     if (target.section === "settled" && heading?.kind === "group" && heading.group !== target.group)
       index -= 1;
-    // Settled rows trail a group's members, so a row dropped after them lands past all of them.
-    while (index >= 0) {
-      const next = group[index];
-      if (next?.kind !== "thread" || !next.nested) break;
-      index += 1;
-    }
     group.splice(
-      index < 0 ? group.length : index,
+      index,
       0,
       ...block.flatMap((item) =>
         item.kind === "thread" && item.hidden ? [] : [{ ...item, section: target.section }],

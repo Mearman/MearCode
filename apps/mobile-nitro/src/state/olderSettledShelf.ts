@@ -4,6 +4,7 @@ import {
   isListedSettledThread,
   settledShelfFrontier,
   sortOlderSettledScopes,
+  unloadedOlderSettledByProject,
   unloadedOlderSettledCount,
   wantedOlderSettledPages,
   type OlderSettledScope,
@@ -77,6 +78,15 @@ export function useOlderSettledShelf(input: {
     (next: ReadonlyMap<EnvironmentId, number>) => setRequested({ scopeKey, pages: next }),
     [scopeKey],
   );
+  const unloadedByProject = useCallback(
+    (threads: ReadonlyArray<EnvironmentThreadShell>) =>
+      unloadedOlderSettledByProject({
+        olderSettled: (environmentId) => shelf.get(environmentId)?.older ?? null,
+        scopes,
+        threads,
+      }),
+    [shelf, scopes],
+  );
   const retry = useCallback(() => {
     for (const { scope, pages } of JSON.parse(shelfKey) as typeof shelfScopes) {
       if (pages > 0) olderSettledThreads.retryPages(appAtomRegistry, scope, pages);
@@ -90,6 +100,8 @@ export function useOlderSettledShelf(input: {
     isListed,
     /** Older settled threads in scope that are not local; add it to the local Settled rows. */
     unloadedCount,
+    /** The same, split by `<environment id>:<project id>`. */
+    unloadedByProject,
     loading: loaded.some(({ scope }) => pagesOf(scope.environmentId)?.status === "pending"),
     failed: loaded.some(({ scope }) => pagesOf(scope.environmentId)?.status === "failed"),
     retry,

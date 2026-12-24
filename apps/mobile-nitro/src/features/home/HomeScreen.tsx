@@ -21,7 +21,13 @@ import {
   type ThreadListProjectFolders,
   type ThreadListThreadRow,
 } from "@t3tools/client-runtime/state/thread-list";
-import { toggleThreadGroupCollapse } from "@t3tools/client-runtime/state/thread-groups";
+import {
+  toggleThreadGroupCollapse,
+  nextThreadHeadingState,
+  threadFolderHeadingKey,
+  threadHeadingState,
+  threadGroupCollapsed,
+} from "@t3tools/client-runtime/state/thread-groups";
 import { threadJumpHintLabels } from "@t3tools/client-runtime/thread-jump-hints";
 import { computeThreadMoveAvailability } from "@t3tools/client-runtime/state/thread-order";
 import {
@@ -179,10 +185,10 @@ import {
 import { openPendingTask, PendingTaskRow } from "./PendingTaskRow.tsx";
 import { useScreenSize } from "../thread/embedWidth.ts";
 import {
+  HeadingOlderRow,
   HomeEmptyState,
   ListEmptyCard,
   ProjectFolderHeader,
-  ProjectFolderMoreRow,
   SHELF_MIN_HEIGHT,
   ShelfHeader,
   ShowMoreRow,
@@ -236,11 +242,13 @@ type Rows = {
     readonly dot: ProjectFolderDot | null;
     readonly newThreadProjectKey?: string;
     readonly sidebarPane: boolean;
+    readonly expanded: boolean;
+    readonly canExpand: boolean;
     readonly onToggle: () => void;
     readonly onNewThread?: () => void;
   };
-  projectFolderMore: {
-    readonly hiddenCount: number;
+  headingOlder: {
+    readonly state: "loading" | "failed" | undefined;
     readonly onPress: () => void;
     readonly sidebarPane: boolean;
   };
@@ -285,10 +293,10 @@ const chatRenderers: ListRenderers<Rows> = {
     />
   ),
   projectFolder: ({ item }) => {
-    const { newThreadProjectKey: _, ...headerProps } = item.data;
+    const { newThreadProjectKey: _, canExpand: __, ...headerProps } = item.data;
     return <ProjectFolderHeader {...headerProps} />;
   },
-  projectFolderMore: ({ item }) => <ProjectFolderMoreRow {...item.data} />,
+  headingOlder: ({ item }) => <HeadingOlderRow {...item.data} />,
   shelf: ({ item }) => (
     <ShelfHeader
       kind={item.data.kind}
@@ -365,7 +373,7 @@ function measureChatRows(
     threadSlim: measured("threadSlim"),
     pending: measured("pending"),
     projectFolder: measured("projectFolder"),
-    projectFolderMore: measured("projectFolderMore"),
+    headingOlder: measured("headingOlder"),
     shelf: measured("shelf"),
     showMore: measured("showMore"),
   };
@@ -420,13 +428,14 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
     left.data.scope.representative === right.data.scope.representative &&
     sameProjects(left.data.scope.projects, right.data.scope.projects) &&
     left.data.collapsed === right.data.collapsed &&
+    left.data.expanded === right.data.expanded &&
+    left.data.canExpand === right.data.canExpand &&
     left.data.hiddenCount === right.data.hiddenCount &&
     left.data.dot === right.data.dot &&
     left.data.newThreadProjectKey === right.data.newThreadProjectKey &&
     left.data.sidebarPane === right.data.sidebarPane,
-  projectFolderMore: (left, right) =>
-    left.data.hiddenCount === right.data.hiddenCount &&
-    left.data.sidebarPane === right.data.sidebarPane,
+  headingOlder: (left, right) =>
+    left.data.state === right.data.state && left.data.sidebarPane === right.data.sidebarPane,
   shelf: (left, right) =>
     left.data.count === right.data.count &&
     left.data.expanded === right.data.expanded &&
@@ -837,7 +846,6 @@ function ChatsContent() {
   const workingShelfEnabled = preferences.workingShelfEnabled;
   const boringSidebarEnabled = preferences.boringSidebarEnabled;
   const activeReorderDisabled = workingShelfEnabled || boringSidebarEnabled;
-  const [showAllFolderKeys, setShowAllFolderKeys] = useState<ReadonlySet<string>>(() => new Set());
   const { projectFolders, folderScopeByKey } = useMemo(() => {
     if (!boringSidebarEnabled) {
       return { projectFolders: null, folderScopeByKey: new Map<string, HomeProjectScope>() };
@@ -852,7 +860,6 @@ function ChatsContent() {
       projectFolders: {
         groups: toProjectFolderGroups(scopes, projectScope !== null),
         collapsedKeys: new Set(preferences.threadListCollapsedProjectFolders),
-        showAllKeys: showAllFolderKeys,
       } satisfies ThreadListProjectFolders,
     };
   }, [
@@ -861,7 +868,6 @@ function ChatsContent() {
     threads,
     projectScope,
     preferences.threadListCollapsedProjectFolders,
-    showAllFolderKeys,
   ]);
   // A thread can stop working when the threads change, or when its exit grace expires.
   const inboxVersion = useSyncExternalStoreWhileVisible(
@@ -929,13 +935,30 @@ function ChatsContent() {
       }),
     [environmentFilter, projectRefs, settlementEnvironmentIds],
   );
+  // Settled rows an expanded heading asked for below the ones loaded.
+  const [headingOlderTarget, setHeadingOlderTarget] = useState(0);
   const olderSettledShelf = useOlderSettledShelf({
     scopes: olderSettledScopes,
-    expanded: settledShelfExpanded,
+    expanded: settledShelfExpanded || headingOlderTarget > 0,
     // A search lists only matches, so the shelf would page forever; loaded pages stay.
-    visibleCount: searchQuery.length === 0 ? settledVisibleCount : 0,
+    visibleCount:
+      searchQuery.length === 0
+        ? Math.max(settledShelfExpanded ? settledVisibleCount : 0, headingOlderTarget)
+        : 0,
   });
-  const { isListed: isListedSettled, unloadedCount: countUnloadedSettled } = olderSettledShelf;
+  const {
+    isListed: isListedSettled,
+    unloadedCount: countUnloadedSettled,
+    unloadedByProject,
+  } = olderSettledShelf;
+  const expandedHeadingKeys = useMemo(
+    () => new Set(preferences.threadListExpandedHeadings),
+    [preferences.threadListExpandedHeadings],
+  );
+  const unloadedSettledByProject = useMemo(
+    () => unloadedByProject(threads.filter((thread) => thread.archivedAt === null)),
+    [unloadedByProject, threads],
+  );
   const unloadedSettledCount = useMemo(
     () =>
       countUnloadedSettled(
@@ -975,8 +998,10 @@ function ChatsContent() {
         settledShelfExpanded,
         selectedThreadKey,
         toggledGroupKeys,
+        expandedHeadingKeys,
         isListedSettled,
         unloadedSettledCount,
+        unloadedSettledByProject,
       }),
     [
       pendingOrder,
@@ -997,14 +1022,21 @@ function ChatsContent() {
       snoozedShelfExpanded,
       settledShelfExpanded,
       toggledGroupKeys,
+      expandedHeadingKeys,
       isListedSettled,
       unloadedSettledCount,
+      unloadedSettledByProject,
     ],
   );
   const olderSettledFailed = useOlderSettledShelfGrowth(
     olderSettledShelf,
     layout.listedSettledThreads,
   );
+  const olderSettledState = olderSettledShelf.loading
+    ? "loading"
+    : olderSettledFailed
+      ? "failed"
+      : undefined;
   const pendingTasks = useMemo(() => {
     const scopedProjectKeys =
       projectRefs === null
@@ -1038,6 +1070,7 @@ function ChatsContent() {
         snoozeLabelNow,
         moveAvailability,
         groupHeadings: layout.groupHeadings,
+        olderSettledState,
         resolve: m,
       }),
     [
@@ -1048,6 +1081,7 @@ function ChatsContent() {
       settledShelfExpanded,
       snoozeLabelNow,
       moveAvailability,
+      olderSettledState,
       m,
     ],
   );
@@ -1301,25 +1335,44 @@ function ChatsContent() {
     const key = SHELF_PREFERENCE[kind];
     void savePreferences({ [key]: !readPreferences()[key] });
   }, []);
-  const toggleProjectFolder = useCallback((folderKey: string) => {
-    const next = new Set(readPreferences().threadListCollapsedProjectFolders);
-    if (!next.delete(folderKey)) next.add(folderKey);
-    void savePreferences({ threadListCollapsedProjectFolders: [...next] });
-  }, []);
-  const toggleThreadGroup = useCallback((heading: ThreadListGroupHeading) => {
+  const toggleProjectFolder = useCallback((folderKey: string, canExpand: boolean) => {
+    const { threadListCollapsedProjectFolders, threadListExpandedHeadings } = readPreferences();
+    const collapsed = new Set(threadListCollapsedProjectFolders);
+    const expanded = new Set(threadListExpandedHeadings);
+    const headingKey = threadFolderHeadingKey(folderKey);
+    const next = nextThreadHeadingState(
+      threadHeadingState(collapsed.has(folderKey), expanded.has(headingKey)),
+      canExpand,
+    );
+    if (next === "collapsed") collapsed.add(folderKey);
+    else collapsed.delete(folderKey);
+    if (next === "expanded") expanded.add(headingKey);
+    else expanded.delete(headingKey);
     void savePreferences({
-      threadListToggledGroups: toggleThreadGroupCollapse(
-        readPreferences().threadListToggledGroups,
-        heading.section,
-        heading.group.id,
-      ),
+      threadListCollapsedProjectFolders: [...collapsed],
+      threadListExpandedHeadings: [...expanded],
     });
   }, []);
-  const toggleProjectFolderShowAll = useCallback((folderKey: string) => {
-    setShowAllFolderKeys((current) => {
-      const next = new Set(current);
-      if (!next.delete(folderKey)) next.add(folderKey);
-      return next;
+  const toggleThreadGroup = useCallback(({ section, group, canExpand }: ThreadListGroupHeading) => {
+    const preferences = readPreferences();
+    const toggled = preferences.threadListToggledGroups;
+    const collapsed = threadGroupCollapsed(section, group.id, new Set(toggled));
+    const expanded = new Set(preferences.threadListExpandedHeadings);
+    // Snoozed and Settled groups have two states.
+    const parked = section === "snoozed" || section === "settled";
+    const next = nextThreadHeadingState(
+      threadHeadingState(collapsed, !parked && expanded.has(group.id)),
+      !parked && canExpand,
+    );
+    if (!parked) {
+      if (next === "expanded") expanded.add(group.id);
+      else expanded.delete(group.id);
+    }
+    void savePreferences({
+      ...((next === "collapsed") === collapsed
+        ? {}
+        : { threadListToggledGroups: toggleThreadGroupCollapse(toggled, section, group.id) }),
+      threadListExpandedHeadings: [...expanded],
     });
   }, []);
   const startNewThreadInProject = useCallback((picked: HomeProjectScope["representative"]) => {
@@ -1328,18 +1381,29 @@ function ChatsContent() {
     selectNewChatProject(project.environmentId, project.id);
     openNewChatWithDraft();
   }, []);
-  const olderSettledState = olderSettledShelf.loading
-    ? "loading"
-    : olderSettledFailed
-      ? "failed"
-      : undefined;
   const retryOlderSettled = olderSettledShelf.retry;
+  const listedCount = layout.listedSettledThreads.length;
+  // A recycled cell may hold an earlier press handler, so the target grows from its current value.
+  const pageOlder = useCallback(
+    () =>
+      setHeadingOlderTarget(
+        (target) => Math.max(target, listedCount) + THREAD_LIST_SETTLED_PAGE_COUNT,
+      ),
+    [listedCount],
+  );
+  const loadOlderHeadingThreads = useCallback(() => {
+    retryOlderSettled();
+    pageOlder();
+  }, [retryOlderSettled, pageOlder]);
+  const listedShelfCount = layout.listedShelfSettledCount ?? 0;
   const showMoreSettled = useCallback(
     () =>
-      showMoreOlderSettled({ retry: retryOlderSettled }, olderSettledFailed, () =>
-        setSettledVisibleCount((count) => count + THREAD_LIST_SETTLED_PAGE_COUNT),
-      ),
-    [retryOlderSettled, olderSettledFailed],
+      showMoreOlderSettled({ retry: retryOlderSettled }, olderSettledFailed, () => {
+        // Headings can hold every loaded row, so the shelf's own "Show more" may need to page.
+        if (listedShelfCount <= settledVisibleCount) pageOlder();
+        setSettledVisibleCount((count) => count + THREAD_LIST_SETTLED_PAGE_COUNT);
+      }),
+    [retryOlderSettled, olderSettledFailed, listedShelfCount, settledVisibleCount, pageOlder],
   );
 
   const selectedEnvironmentLabel =
@@ -1528,10 +1592,12 @@ function ChatsContent() {
           data: {
             scope,
             collapsed: entry.collapsed,
+            expanded: entry.expanded,
+            canExpand: entry.canExpand,
             hiddenCount: entry.hiddenCount,
             dot: entry.dot,
             sidebarPane: inSidebar,
-            onToggle: () => toggleProjectFolder(entry.folderKey),
+            onToggle: () => toggleProjectFolder(entry.folderKey, entry.canExpand),
             ...(targetProject
               ? {
                   newThreadProjectKey: `${targetProject.environmentId}:${targetProject.id}`,
@@ -1540,14 +1606,14 @@ function ChatsContent() {
               : {}),
           },
         });
-      } else if (entry.type === "list-project-folder-more") {
+      } else if (entry.type === "list-heading-older") {
         listRows.push({
-          type: "projectFolderMore",
+          type: "headingOlder",
           key: entry.key,
           data: {
-            hiddenCount: entry.hiddenCount,
+            state: entry.state,
             sidebarPane: inSidebar,
-            onPress: () => toggleProjectFolderShowAll(entry.folderKey),
+            onPress: loadOlderHeadingThreads,
           },
         });
       } else {
@@ -1638,7 +1704,7 @@ function ChatsContent() {
     preferredFolderProjectRef,
     toggleProjectFolder,
     toggleThreadGroup,
-    toggleProjectFolderShowAll,
+    loadOlderHeadingThreads,
     startNewThreadInProject,
     toggleShelf,
     emptyTitle,

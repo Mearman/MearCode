@@ -42,6 +42,7 @@ import pierre_chevron_flat from "./pierre-android/chevron_flat.svg";
 import pierre_chevron_flat_flip_x from "./pierre-android/chevron_flat_flip_x.svg";
 import pierre_chevron_flip_y from "./pierre-android/chevron_flip_y.svg";
 import pierre_chevrons from "./pierre-android/chevrons.svg";
+import pierre_chevrons_down from "./pierre-android/chevrons_down.svg";
 import pierre_circle from "./pierre-android/circle.svg";
 import pierre_circle_bang from "./pierre-android/circle_bang.svg";
 import pierre_circle_bang_fill from "./pierre-android/circle_bang_fill.svg";
@@ -243,6 +244,7 @@ export const pierreSymbolIcons: Record<string, ImageLoader> = {
   "checkmark.shield": pierre_shield,
   "checkmark.square": pierre_squircle_check,
   "chevron.down": pierre_chevron,
+  "chevron.down.2": pierre_chevrons_down,
   "chevron.left": pierre_chevron_flat_flip_x,
   "chevron.left.forwardslash.chevron.right": pierre_code,
   "chevron.right": pierre_chevron_flat,

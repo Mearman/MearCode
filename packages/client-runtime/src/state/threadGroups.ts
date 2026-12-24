@@ -380,7 +380,8 @@ export interface ExpandableThreadHeading {
 export function resolveThreadHeadingSettled<T extends ExpandableThread>(
   headings: readonly ExpandableThreadHeading[],
   settled: readonly T[],
-  unloadedCount: (projects: ReadonlySet<string>) => number,
+  /** Settled threads not loaded yet, by `<environment id>:<project id>`. */
+  unloadedByProject: ReadonlyMap<string, number>,
 ) {
   const project = (thread: T) => `${thread.environmentId}:${thread.projectId}`;
   const { claimed, rest } = claimSettledThreads(
@@ -399,7 +400,8 @@ export function resolveThreadHeadingSettled<T extends ExpandableThread>(
   const settledProjects = new Set(settled.map(project));
   const extras = new Map(
     headings.map((heading) => {
-      const unloaded = unloadedCount(heading.projects);
+      let unloaded = 0;
+      for (const key of heading.projects) unloaded += unloadedByProject.get(key) ?? 0;
       const local =
         heading.groupId === undefined
           ? [...heading.projects].some((key) => settledProjects.has(key))

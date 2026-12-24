@@ -382,6 +382,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     olderSettledShelf,
     olderSettledFailed,
     loadOlderHeadingThreads,
+    revealShelfRows,
   } = useThreadList({
     threads: launchingThreads,
     pendingTasks,
@@ -731,11 +732,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         return (
           <ThreadListHeadingOlderRow
             pane={"sidebar"}
-            {...(olderSettledShelf.loading
-              ? { state: "loading" as const }
-              : olderSettledFailed
-                ? { state: "failed" as const }
-                : {})}
+            {...(item.state === undefined ? {} : { state: item.state })}
             onPress={loadOlderHeadingThreads}
           />
         );
@@ -789,7 +786,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             hiddenCount={item.hiddenCount}
             {...(item.state === undefined ? {} : { state: item.state })}
             onPress={() =>
-              showMoreOlderSettled(olderSettledShelf, olderSettledFailed, showMoreSettled)
+              showMoreOlderSettled(olderSettledShelf, olderSettledFailed, () => {
+                revealShelfRows();
+                showMoreSettled();
+              })
             }
           />
         );
