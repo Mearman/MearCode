@@ -112,8 +112,16 @@ const ClaudeUsage = Schema.Struct({
   ),
 });
 const ClaudeProfile = Schema.Struct({
-  organization: Schema.Struct({ uuid: TrimmedNonEmptyString }),
+  organization: Schema.Struct({
+    uuid: TrimmedNonEmptyString,
+    name: Schema.optional(Schema.NullOr(Schema.String)),
+    organization_type: Schema.optional(Schema.NullOr(Schema.String)),
+    rate_limit_tier: Schema.optional(Schema.NullOr(Schema.String)),
+    seat_tier: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
 });
+/** What a hub account's plan says when its profile is unread. */
+const CLAUDE_HUB_PLAN = "Claude Subscription";
 const CreditList = Schema.Struct({
   credits: Schema.Array(
     Schema.Struct({
@@ -248,6 +256,34 @@ const creditRedeemRequestId = Effect.fn("CliproxyApi.creditRedeemRequestId")(fun
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 });
 
+/** The subscription and organisation a Claude login belongs to, as one line of the plan. */
+function claudeOrganizationPlan(organization: (typeof ClaudeProfile.Type)["organization"]): string {
+  const words = (value: string) =>
+    value
+      .split("_")
+      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+      .join(" ");
+  const type = organization.organization_type?.replace(/^claude_/, "");
+  const multiplier = organization.rate_limit_tier?.match(/_(\d+x)$/)?.[1];
+  const seat = organization.seat_tier?.replace(/^team_/, "");
+  const subscription = [
+    type ? `Claude ${words(type)}` : CLAUDE_HUB_PLAN,
+    multiplier,
+    seat && seat !== "unassigned" ? `(${words(seat)} seat)` : undefined,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const name = organization.name?.trim();
+  if (!name) return subscription;
+  // A personal organisation is named after its owner's address, which clients keep hidden.
+  return `${subscription} · ${name.includes("@") ? "Personal" : name}`;
+}
+
+interface HubIdentity {
+  readonly workspaceId: string;
+  readonly plan: string;
+}
+
 type AuthFile = typeof AuthFile.Type;
 /** Sends one upstream request with the account's token, as GET or as a JSON POST of `data`. */
 type HubCall = (
@@ -258,8 +294,8 @@ type HubReading = Omit<UsageLimitSourceAccount, "id" | "driver">;
 interface HubProvider {
   readonly driver: ProviderDriverKind;
   readonly header: (account: AuthFile) => Record<string, string>;
-  /** The account's workspace when the listing lacks it, read apart from usage so it outlives a failed probe. */
-  readonly readWorkspaceId?: (call: HubCall) => Effect.Effect<Option.Option<string>>;
+  /** Who the account is when the listing lacks it, read apart from usage so it outlives a failed probe. */
+  readonly readIdentity?: (call: HubCall) => Effect.Effect<Option.Option<HubIdentity>>;
   readonly read: (input: {
     readonly account: AuthFile;
     readonly call: HubCall;
@@ -375,10 +411,13 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
         // The OAuth usage endpoint can return 429 without a Claude Code user agent.
         "User-Agent": "claude-code/2.1.273",
       }),
-      readWorkspaceId: (call) =>
+      readIdentity: (call) =>
         call("https://api.anthropic.com/api/oauth/profile").pipe(
           Effect.flatMap(decodeClaudeProfile),
-          Effect.map((profile) => profile.organization.uuid),
+          Effect.map(({ organization }) => ({
+            workspaceId: organization.uuid,
+            plan: claudeOrganizationPlan(organization),
+          })),
           Effect.option,
         ),
       read: Effect.fnUntraced(function* ({ account, call, checkedAt }) {
@@ -404,7 +443,7 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
         };
         return {
           ...listedIdentity(account),
-          plan: "Claude Subscription",
+          plan: CLAUDE_HUB_PLAN,
           usageLimits: claudeUsageResponseToLimits({
             checkedAt,
             response: { rate_limits_available: true, rate_limits: rateLimits },
@@ -453,7 +492,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
   const client = yield* HttpClient.HttpClient;
   const digest = yield* Digest.Digest;
   // An expired token fails the profile read too; the organisation it last answered with still holds.
-  const knownWorkspaces = new Map<string, string>();
+  const knownIdentities = new Map<string, HubIdentity>();
 
   const management = Effect.fn("CliproxyApi.management")(function* (
     hub: CliproxyHub,
@@ -536,11 +575,10 @@ export const makeCliproxyApi = Effect.gen(function* () {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     const call: HubCall = (url, data) => apiCall(hub, account, provider.header(account), url, data);
     const workspaceKey = `${hub.url}\0${account.id}\0${account.email ?? ""}`;
-    const readWorkspaceId = (provider.readWorkspaceId?.(call) ?? Effect.succeedNone).pipe(
+    const readIdentity = (provider.readIdentity?.(call) ?? Effect.succeedNone).pipe(
       Effect.map((read) => {
-        if (Option.isSome(read)) knownWorkspaces.set(workspaceKey, read.value);
-        const workspaceId = knownWorkspaces.get(workspaceKey);
-        return workspaceId === undefined ? {} : { workspaceId };
+        if (Option.isSome(read)) knownIdentities.set(workspaceKey, read.value);
+        return knownIdentities.get(workspaceKey) ?? {};
       }),
     );
     const readUsage = provider.read({ account, call, checkedAt }).pipe(
@@ -558,10 +596,10 @@ export const makeCliproxyApi = Effect.gen(function* () {
         }),
       ),
     );
-    const [workspace, reading] = yield* Effect.all([readWorkspaceId, readUsage], {
+    const [identity, reading] = yield* Effect.all([readIdentity, readUsage], {
       concurrency: 2,
     });
-    return { id: account.id, driver: provider.driver, ...reading, ...workspace };
+    return { id: account.id, driver: provider.driver, ...reading, ...identity };
   });
 
   const readAccounts = Effect.fn("CliproxyApi.readAccounts")(function* (

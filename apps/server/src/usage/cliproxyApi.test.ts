@@ -359,6 +359,39 @@ describe("CLIProxyAPI built-in management API", () => {
       };
     };
 
+  it.effect("names the subscription and organisation as the plan", () =>
+    Effect.gen(function* () {
+      const profiles: Record<string, object> = {
+        t: {
+          uuid: "org-t",
+          name: "Acme",
+          organization_type: "claude_team",
+          seat_tier: "team_standard",
+        },
+        m: {
+          uuid: "org-m",
+          name: "same@example.com's Organization",
+          organization_type: "claude_max",
+          rate_limit_tier: "default_claude_max_20x",
+        },
+      };
+      const test = fixture({
+        accounts: twoOrganisations,
+        upstream: (request) => ({
+          status: 200,
+          body: request.url?.endsWith("/api/oauth/profile")
+            ? { organization: profiles[request.auth_index] }
+            : { seven_day: { utilization: 10, resets_at: null } },
+        }),
+      });
+      const { accounts: result } = yield* (yield* test.api).readAccounts(config);
+      expect(result.map((account) => account.plan)).toEqual([
+        "Claude Team (Standard seat) · Acme",
+        "Claude Max 20x · Personal",
+      ]);
+    }),
+  );
+
   it.effect("keeps the organisation when the usage read fails", () =>
     Effect.gen(function* () {
       const test = fixture({

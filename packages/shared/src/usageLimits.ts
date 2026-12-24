@@ -446,6 +446,15 @@ export function collectHttpQuotaSources(presentations: Parameters<typeof collect
   }));
 }
 
+/**
+ * How much a plan says: one naming its organisation beats one naming only the
+ * subscription, which beats the placeholder a hub reports when it knows neither.
+ */
+function planDetail(plan: string | undefined): number {
+  if (plan === undefined || plan === "Claude Subscription") return 0;
+  return plan.includes(" · ") ? 2 : 1;
+}
+
 export function collectLimitAccounts(presentations: LimitPresentations): readonly LimitAccount[] {
   const accounts = new Map<string, LimitAccount>();
   const creditSources = new Map<string, LimitAccount>();
@@ -470,10 +479,13 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       creditSources.set(key, next);
     }
     const previousPlan = planSources.get(key);
+    const rank = previousPlan ? planDetail(next.plan) - planDetail(previousPlan.plan) : 1;
     if (
       next.plan &&
       (!previousPlan ||
-        Date.parse(next.limits.checkedAt) > Date.parse(previousPlan.limits.checkedAt))
+        rank > 0 ||
+        (rank === 0 &&
+          Date.parse(next.limits.checkedAt) > Date.parse(previousPlan.limits.checkedAt)))
     ) {
       planSources.set(key, next);
     }
