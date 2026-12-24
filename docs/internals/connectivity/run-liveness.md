@@ -24,7 +24,7 @@ The server records when each active run last showed progress and derives one sta
 
 ## Why a queued message is waiting
 
-Every queued message has a position, a sender and one reason, computed in one place and used by the part of the server that starts work. What is shown is therefore why it has not started, not a second opinion. Position counts everything ahead of it, including automatic notices, and says what those are. Examples of reasons: an active run, held after Stop, held after a failure, a provider limit, a workspace being prepared, a disabled provider, a thread that is moving.
+Every queued message has a position, a sender and one reason, computed in one place and used by the part of the server that starts work. What is shown is therefore why it has not started, not a second opinion. Position counts everything ahead of it, including automatic notices, and says what those are. Examples of reasons: an active run, held after Stop, held after a failure, a provider limit, a workspace being prepared, a disabled provider, a thread that is moving, files that wait for trust.
 
 A message still on the device is a different thing, and is shown as waiting on the device ([outbox](outbox.md)).
 
@@ -40,9 +40,22 @@ A message still on the device is a different thing, and is shown as waiting on t
 
 Against a stock server the client shows the hold that server reports and offers its resume action, without claiming a reason it was not given.
 
-**Scheduled tasks.** At most one timed occurrence of a task waits. A newer timed one replaces a waiting or held one, so an old occurrence cannot silently stop the schedule. A replaced occurrence is recorded as skipped, with the reason. A webhook delivery and "Run now" are requests of their own: each waits and runs, replaces nothing and is not replaced.
+**Scheduled tasks.** At most one timed occurrence of a task waits. A newer timed one replaces a waiting or held one, so an old occurrence cannot silently stop the schedule. A replaced occurrence is recorded as skipped, with the reason. A webhook delivery and "Run now" are requests of their own: each waits, replaces nothing and is not replaced. Only the key that a person set on the task for collecting webhook posts merges those, as today. Each then runs once, unless [its address stopped starting work](#webhook-posts-that-have-to-wait) in the meantime.
 
 A sender, whether a person, an agent or a script, is told when its message is cancelled, and once when it has waited unusually long.
+
+## Webhook posts that have to wait
+
+These pages give several reasons why a webhook starts nothing for a time: its thread [is moving](ownership-and-replication.md#moving-a-thread), access here [lapsed for lack of news](discovery-and-introductions.md#on-other-machines), a removal [holds the task](discovery-and-introductions.md#what-the-party-caused), arrived files [wait for trust](ownership-and-replication.md#what-arrives-and-can-run), or the machine [does not yet know](ownership-and-replication.md#restored-and-copied-machines) whether the work is still its own. Any of these can last for days.
+
+**The address goes on taking posts while they wait.** The machine checks each post as always, stores it whole, answers that it was accepted, and shows it as held, with the reason and since when. A restart does not lose it. For none of these reasons does the machine answer that it is temporarily unavailable. T3 Connect takes that answer for a machine that is offline. If it holds webhooks for offline machines, it tells the sender that the post was accepted, and drops it after a day without telling anyone.
+
+- **When the reason ends, each held post runs once,** in the order they came. One that is by then older than the age limit a person set on the task does not run and stays in the list.
+- **If the address stops starting work instead,** because it was replaced, the thread now belongs to another machine or the thread was stopped, held posts do not run. They stay listed with their content until a person has dealt with them.
+- **An address that starts nothing for good refuses,** so that the sender learns of it. The exception is a post that T3 Connect had accepted earlier, while this machine was offline. Its sender was told that it arrived and does not send it again, so it goes into the same list and does not run.
+- **The number held is limited, and the sender is refused beyond it.** A post that T3 Connect had accepted earlier is stored above the limit too, because no refusal can reach its sender.
+
+A machine that is really offline stores nothing, and T3 Connect's limit of a day applies to it as it does today.
 
 ## After a restart
 
