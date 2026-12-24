@@ -1650,10 +1650,13 @@ describe("sidebar thread group collapse", () => {
       screen.container.querySelector<HTMLButtonElement>(
         `button[data-sidebar-row="group:${section}:shared-group"]`,
       )!;
+    // An open heading keeps its snoozed threads, so the Snoozed group needs Active collapsed.
+    heading("active").focus();
+    await userEvent.keyboard("{ArrowLeft}");
     await expect.element(heading("snoozed")).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(heading("snoozed"));
     await expect.element(heading("snoozed")).toHaveAttribute("aria-expanded", "true");
-    expect(heading("active").getAttribute("aria-expanded")).toBe("true");
+    expect(heading("active").getAttribute("aria-expanded")).toBe("false");
   });
 });
 
@@ -1844,7 +1847,10 @@ describe("sidebar heading states", () => {
         ...DEFAULT_CLIENT_SETTINGS,
         boringSidebarEnabled: kind === "folder",
       });
-      for (const key of ["t3code:sidebar:collapsed-groups", "t3code:sidebar:expanded-headings"]) {
+      for (const key of [
+        "t3code:sidebar:collapsed-groups",
+        "t3code:sidebar:open-heading-shelves",
+      ]) {
         window.localStorage.removeItem(key);
         stack.defer(() => window.localStorage.removeItem(key));
       }
@@ -1881,7 +1887,10 @@ describe("sidebar heading states", () => {
         )!;
       const listed = () => {
         const parent = heading().dataset.sidebarRow!;
-        return screen.container.querySelectorAll(`[data-sidebar-parent="${parent}"]`).length;
+        // Threads only: the shelf rows sit under the same heading.
+        return screen.container.querySelectorAll(
+          `[data-sidebar-parent="${parent}"]:not([data-heading-row] *)`,
+        ).length;
       };
 
       await expect.poll(listed).toBe(8);

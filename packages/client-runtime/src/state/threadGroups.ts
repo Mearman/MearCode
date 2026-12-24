@@ -314,7 +314,7 @@ export function headingShelfKey(headingKey: string, shelf: HeadingShelf) {
 /** Collapsed, open with something still on a closed shelf or nothing to shelve, or all open. */
 export type ThreadHeadingState = "collapsed" | "unsettled" | "expanded";
 
-export function threadHeadingState(
+function threadHeadingState(
   collapsed: boolean,
   open: ReadonlySet<HeadingShelf>,
   present: readonly HeadingShelf[],
@@ -363,7 +363,7 @@ export function stepThreadHeading(
  * Splits threads between the headings that list them. `claims` are tried in order, so a thread
  * two headings could list goes to the first and is listed once.
  */
-export function claimHeadingThreads<T>(
+function claimHeadingThreads<T>(
   threads: readonly T[],
   claims: ReadonlyArray<(thread: T) => string | undefined>,
 ) {
