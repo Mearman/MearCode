@@ -40,9 +40,9 @@ A message still on the device is a different thing, and is shown as waiting on t
 
 Against a stock server the client shows the hold that server reports and offers its resume action, without claiming a reason it was not given.
 
-**Scheduled tasks.** At most one timed occurrence of a task waits. A newer timed one replaces a waiting or held one, so an old occurrence cannot silently stop the schedule. A replaced occurrence is recorded as skipped, with the reason. A webhook delivery and "Run now" are requests of their own: each waits, replaces nothing and is not replaced. Only the key that a person set on the task for collecting webhook posts merges those, as today. Each then runs once, unless [its address stopped starting work](#webhook-posts-that-have-to-wait) in the meantime.
+**Scheduled tasks.** At most one timed occurrence of a task waits. A newer timed one replaces a waiting or held one, so an old occurrence cannot silently stop the schedule. One whose text a person edited while it waited is from then on a request of its own. A replaced occurrence is recorded as skipped, with the reason. A webhook delivery and "Run now" are requests of their own: each waits, replaces nothing and is not replaced. Only the key that a person set on the task for collecting webhook posts merges those, as today. Each then runs once, unless [its address stopped starting work](#webhook-posts-that-have-to-wait) in the meantime.
 
-A sender, whether a person, an agent or a script, is told when its message is cancelled, and once when it has waited unusually long.
+A sender, whether a person, an agent or a script, is told when its message is cancelled, and once when it has waited unusually long. When somebody else cancelled a person's message, the thread shows that with its text.
 
 ## Webhook posts that have to wait
 
@@ -64,6 +64,7 @@ A server restart, an app update or a machine reboot should cost at most the step
 - **Turns** cut by the restart continue by themselves, within a limit on repeated losses. This includes a turn whose provider died a moment before the server did: a stream that closed without an ending is a loss, not a failure of the task, and is continued in the same way.
 - **An ended session** is treated the same. If the provider process exits while the server lives, the cut turn continues.
 - **The cut turn comes first.** From the cut until its continuation has started, or has been decided against, nothing else starts in the thread, the thread cannot be settled, and a Stop ends the turn ([what a stored action does then](outbox.md#a-turn-that-a-restart-cut)).
+- **A message that the provider had not accepted yet** goes back into the queue, held, with its text. A Stop that names it leaves it there.
 - **Delegated children** keep their task open for their parent and continue on their own. The parent does not brief them again.
 - **A turn waiting for a person** is not lost, in a child or in any other thread. Where the request can be kept, a late answer still arrives, as a message and [under the rules for one](outbox.md#what-delivery-can-start). Where it cannot, as with an approval that lived in the provider's process, the request has expired and cannot be used. The continued turn asks again if it still needs to, and the person decides on the new request. A decision stored on a device for the expired one is dropped, with a pointer to the new one as soon as there is one. A request for a secret is treated in the same way.
 - **Work inside a provider's own process**, such as its internal subagents and background shells, does not survive its process. It is recorded as lost and listed for the continued turn, with whatever the provider offers to pick it up. Calling it resumed would be false.
