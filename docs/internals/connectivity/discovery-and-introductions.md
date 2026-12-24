@@ -110,6 +110,8 @@ An app's saved connection is covered in the same way (below). Two machines that 
 
 ### Covering the apps
 
+An app that accepted an introducer follows its removals as well as its introductions: when a machine is removed there, the app drops that machine, its routes and its pinned key, however it was saved, gives back any text waiting for it, and does not take the key again until a person adds it. An app that was offline does this when it next reaches the introducer.
+
 An app has its own key on the device. Desktop, mobile and web pages served securely have one, and it can bind a session. **A web page served over an unencrypted address has none, because browsers withhold the means there.** It cannot be introduced, since its credential could be used by whoever carried it. It is told to use the app, a secure address, or a pairing link for each machine.
 
 Approving an app on an introducer sends the same signed statement, naming the app's key and the access it asked for, as far as the session that approves [holds it too](#handing-out-access). The person sees before approving what is left out. The receiving machine applies a cap that the person sets separately for apps, because an app is of little use without writing while an introduced machine should start with the least. **An app also gets no more than the introducer's own link allows on that machine,** since a receiver cannot tell an app's key from one the introducer made. A link below full access is held by limits that an app's session does not have: an app that may write can start a thread in any mode and approve its own requests. Therefore:
