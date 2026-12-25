@@ -56,6 +56,7 @@ import {
   DatabaseRows,
   OwnFileSystem,
   ScannerFileStalledError,
+  readApart,
   StallTracker,
 } from "./ScannerFiles.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
@@ -1213,7 +1214,8 @@ export const make = Effect.gen(function* () {
       const root = path.resolve(expandHomePath(project.workspaceRoot, homeDir));
       roots.add(normalizeProjectPathForComparison(root));
       // The symlink re-checks compare real paths: a project may link to home, and macOS keeps /tmp at /private/tmp.
-      roots.add(normalizeProjectPathForComparison(yield* realPathOf(root)));
+      const { value: realRoot } = yield* readApart(realPathOf(root));
+      roots.add(normalizeProjectPathForComparison(realRoot));
     }
     return { projects, roots };
   });
@@ -1302,7 +1304,7 @@ export const make = Effect.gen(function* () {
     if (tracker !== undefined) tracker.stalled = true;
   });
 
-  /** Reads small files without the libuv pool; "" when missing, unreadable or blocked. */
+  /** Reads small files without the libuv pool; "" when missing or unreadable, null when blocked. */
   const readGitFiles = Effect.fn("AgentSessionScanner.readGitFiles")(function* (
     filePaths: ReadonlyArray<string>,
   ) {
@@ -1313,9 +1315,11 @@ export const make = Effect.gen(function* () {
       (filePath) => {
         // No privacy prompts or FIFOs to block open() here.
         if (isWindows) {
-          return fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => ""));
+          return readApart(
+            fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => "")),
+          ).pipe(Effect.map(({ value, stalled }) => (stalled ? null : value)));
         }
-        if ((blockedGitFilePaths.get(filePath) ?? 0) > now) return Effect.as(noteStall, "");
+        if ((blockedGitFilePaths.get(filePath) ?? 0) > now) return Effect.as(noteStall, null);
         blockedGitFilePaths.delete(filePath);
         return processRunner
           .run({
@@ -1334,6 +1338,7 @@ export const make = Effect.gen(function* () {
                   blockedGitFilePaths.delete(blockedGitFilePaths.keys().next().value!);
                 }
                 blockedGitFilePaths.set(filePath, now + BLOCKED_GIT_FILE_RETRY_MS);
+                return null;
               }
               return result.code === 0 ? result.stdout : "";
             }),
@@ -1365,9 +1370,12 @@ export const make = Effect.gen(function* () {
       worktreeGitDir: string | null;
     }> = [];
     const pointers: Array<{ directory: string; gitPath: string }> = [];
+    // Directories whose identity is a guess, since one of their Git files did not answer.
+    const unanswered = new Set<string>();
     for (const directory of directories) {
       const gitPath = path.join(directory, ".git");
-      const gitStats = yield* statOption(gitPath);
+      const { value: gitStats, stalled } = yield* readApart(statOption(gitPath));
+      if (stalled) unanswered.add(directory);
       if (Option.isNone(gitStats)) identities.set(directory, { _tag: "NotGit" });
       else if (gitStats.value.type === "Directory") {
         repositories.push({ directory, gitDir: gitPath, worktreeGitDir: null });
@@ -1377,6 +1385,7 @@ export const make = Effect.gen(function* () {
     const pointerTexts = yield* readGitFiles(pointers.map(({ gitPath }) => gitPath));
     const linkedWorktrees: Array<{ directory: string; gitDir: string }> = [];
     for (const { directory, gitPath } of pointers) {
+      if (pointerTexts.get(gitPath) === null) unanswered.add(directory);
       const target = parseGitfileTarget(pointerTexts.get(gitPath) ?? "");
       if (target === undefined) {
         identities.set(directory, { _tag: "NotGit" });
@@ -1392,6 +1401,7 @@ export const make = Effect.gen(function* () {
       linkedWorktrees.map(({ gitDir }) => path.join(gitDir, "commondir")),
     );
     for (const { directory, gitDir } of linkedWorktrees) {
+      if (commonDirTexts.get(path.join(gitDir, "commondir")) === null) unanswered.add(directory);
       const commonDir = (commonDirTexts.get(path.join(gitDir, "commondir")) ?? "").trim();
       if (commonDir.length === 0) {
         identities.set(directory, { _tag: "Worktree", gitDir, mainCheckout: null, git: null });
@@ -1407,6 +1417,7 @@ export const make = Effect.gen(function* () {
       repositories.map(({ gitDir }) => path.join(gitDir, "config")),
     );
     for (const { directory, gitDir, worktreeGitDir } of repositories) {
+      if (configTexts.get(path.join(gitDir, "config")) === null) unanswered.add(directory);
       const configText = configTexts.get(path.join(gitDir, "config")) ?? "";
       const originUrl = parseOriginUrlFromGitConfig(configText);
       const git: AgentSessionProjectGit = {
@@ -1429,61 +1440,71 @@ export const make = Effect.gen(function* () {
       }
       identities.set(directory, { _tag: "Repository", git });
     }
-    return identities;
+    return { identities, unanswered };
   });
 
-  /** Maps each directory to the project it counts toward: a linked worktree counts toward its main checkout. */
+  /**
+   * Maps each directory to the project it counts toward: a linked worktree counts toward its main
+   * checkout. Each directory is read on its own count, and `stalled` marks an answer that is only a
+   * guess because something of that directory did not answer.
+   */
   const resolveDirectoryProjects = Effect.fn("AgentSessionScanner.resolveDirectoryProjects")(
     function* (resolvedDirectories: ReadonlyArray<string>, explicitRoots: ReadonlySet<string>) {
       // Stat every directory first so one batch reads all git identities.
-      const directories = new Map<string, Option.Option<FileSystem.File.Info>>();
+      const directories = new Map<
+        string,
+        { readonly stats: Option.Option<FileSystem.File.Info>; readonly stalled: boolean }
+      >();
       for (const resolved of resolvedDirectories) {
         if (directories.has(resolved)) continue;
-        directories.set(resolved, yield* projectDirectoryStats(resolved, explicitRoots));
+        const { value: stats, stalled } = yield* readApart(
+          projectDirectoryStats(resolved, explicitRoots),
+        );
+        directories.set(resolved, { stats, stalled });
       }
-      const directoryGitIdentities = yield* readGitIdentities(
-        Array.from(directories).flatMap(([directory, stats]) =>
+      const { identities, unanswered } = yield* readGitIdentities(
+        Array.from(directories).flatMap(([directory, { stats }]) =>
           Option.isSome(stats) ? [directory] : [],
         ),
       );
-      const projects = new Map<
-        string,
-        {
-          readonly key: string;
-          readonly path: string;
-          readonly git: AgentSessionProjectGit | null;
-          readonly worktreeGitDir: string | null;
-        } | null
-      >();
-      for (const [resolved, stats] of directories) {
-        const gitIdentity = directoryGitIdentities.get(resolved);
-        if (Option.isNone(stats) || gitIdentity === undefined) {
-          projects.set(resolved, null);
-        } else if (gitIdentity._tag === "Worktree") {
-          const { mainCheckout } = gitIdentity;
-          const mainStats =
-            mainCheckout === null
-              ? Option.none()
-              : yield* projectDirectoryStats(mainCheckout, explicitRoots);
-          projects.set(
-            resolved,
-            mainCheckout !== null && Option.isSome(mainStats)
-              ? {
-                  key: yield* directoryIdentity(mainCheckout, mainStats.value),
-                  path: mainCheckout,
-                  git: gitIdentity.git,
-                  worktreeGitDir: gitIdentity.gitDir,
-                }
-              : null,
-          );
-        } else {
-          projects.set(resolved, {
+      const projectOf = Effect.fnUntraced(function* (
+        resolved: string,
+        stats: Option.Option<FileSystem.File.Info>,
+      ) {
+        const gitIdentity = identities.get(resolved);
+        if (Option.isNone(stats) || gitIdentity === undefined) return null;
+        if (gitIdentity._tag !== "Worktree") {
+          return {
             key: yield* directoryIdentity(resolved, stats.value),
             path: resolved,
             git: gitIdentity._tag === "Repository" ? gitIdentity.git : null,
             worktreeGitDir: null,
-          });
+          };
         }
+        const { mainCheckout } = gitIdentity;
+        if (mainCheckout === null) return null;
+        const mainStats = yield* projectDirectoryStats(mainCheckout, explicitRoots);
+        if (Option.isNone(mainStats)) return null;
+        return {
+          key: yield* directoryIdentity(mainCheckout, mainStats.value),
+          path: mainCheckout,
+          git: gitIdentity.git,
+          worktreeGitDir: gitIdentity.gitDir,
+        };
+      });
+      const projects = new Map<
+        string,
+        {
+          readonly project: Effect.Success<ReturnType<typeof projectOf>>;
+          readonly stalled: boolean;
+        }
+      >();
+      for (const [resolved, { stats, stalled }] of directories) {
+        const answer = yield* readApart(projectOf(resolved, stats));
+        projects.set(resolved, {
+          project: answer.value,
+          stalled: stalled || unanswered.has(resolved) || answer.stalled,
+        });
       }
       return projects;
     },
@@ -2431,12 +2452,7 @@ export const make = Effect.gen(function* () {
     stalled: boolean;
     timeouts: number;
   }) {
-    // Project folders are counted apart, so dead ones leave the collection its own timeouts.
-    const projectReads = { stalled: false, timeouts: 0 };
-    const { projects: importedProjects, roots: explicitRoots } = yield* listProjects().pipe(
-      Effect.provideService(StallTracker, projectReads),
-    );
-    tracker.stalled ||= projectReads.stalled;
+    const { projects: importedProjects, roots: explicitRoots } = yield* listProjects();
     cachedCandidates = yield* collectCandidates();
     // A stalled read left this collection short, so an import must collect again.
     if (tracker.stalled) {
@@ -2465,7 +2481,7 @@ export const make = Effect.gen(function* () {
     for (const candidate of raw) {
       const expanded = expandHomePath(candidate.cwd, homeDir);
       if (!path.isAbsolute(expanded)) continue;
-      const project = directoryProjects.get(path.resolve(expanded));
+      const project = directoryProjects.get(path.resolve(expanded))?.project;
       if (project === undefined || project === null) continue;
 
       const existing = merged.get(project.key);
@@ -2559,13 +2575,11 @@ export const make = Effect.gen(function* () {
     completedSources: ReadonlyArray<AgentSessionImportSource>,
     tracker: { stalled: boolean; timeouts: number },
   ) {
-    // A stall in another project's folder must not fail this import, so it is counted apart.
-    const bystanders = { stalled: false, timeouts: 0 };
-    const elsewhere = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      effect.pipe(Effect.provideService(StallTracker, bystanders));
-    const { roots: explicitRoots } = yield* listProjects().pipe(
-      Effect.provideService(StallTracker, { stalled: false, timeouts: 0 }),
-    );
+    // A stall in another project's folder must not fail this import, so reads of folders that may
+    // be anyone's do not report to its tracker; the ones under the requested folder are noted below.
+    const unreported = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(Effect.provideService(StallTracker, { stalled: false, timeouts: 0 }));
+    const { roots: explicitRoots } = yield* unreported(listProjects());
     const root = path.resolve(expandHomePath(workspaceRoot, homeDir));
     const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
     if (
@@ -2606,31 +2620,26 @@ export const make = Effect.gen(function* () {
       normalizeForWorktreeMatch(directory, foldWorktreeCase).startsWith(
         normalizeForWorktreeMatch(root, foldWorktreeCase),
       );
-    const directoryProjects = yield* resolveDirectoryProjects(
-      candidateDirectories.filter(isWithinImportRoot),
-      explicitRoots,
+    const directoryProjects = yield* unreported(
+      resolveDirectoryProjects(candidateDirectories, explicitRoots),
     );
-    const others = yield* elsewhere(
-      resolveDirectoryProjects(
-        candidateDirectories.filter((directory) => !isWithinImportRoot(directory)),
-        explicitRoots,
-      ),
-    );
-    // After a stall the batch cannot say which answers are sound, so each is asked again below;
-    // what stalled is remembered and fails at once.
-    if (!bystanders.stalled) {
-      for (const [directory, project] of others) directoryProjects.set(directory, project);
-    }
-    const belongsToRoot = Effect.fn("AgentSessionScanner.belongsToRoot")(function* (
+    /** Whether a folder's sessions import with this project, and whether that is only a guess. */
+    const membershipOf = Effect.fn("AgentSessionScanner.membershipOf")(function* (
       resolved: string,
     ) {
-      if ((yield* directoryIdentity(resolved)) === rootIdentity) return true;
-      if (!directoryProjects.has(resolved)) {
-        const project =
-          (yield* resolveDirectoryProjects([resolved], explicitRoots)).get(resolved) ?? null;
-        directoryProjects.set(resolved, project);
-      }
-      return directoryProjects.get(resolved)?.key === rootIdentity;
+      const own = { stalled: false, timeouts: 0 };
+      return yield* Effect.gen(function* () {
+        const sameFolder = (yield* directoryIdentity(resolved)) === rootIdentity;
+        let answer = directoryProjects.get(resolved);
+        if (answer === undefined && !sameFolder) {
+          answer = (yield* resolveDirectoryProjects([resolved], explicitRoots)).get(resolved)!;
+          directoryProjects.set(resolved, answer);
+        }
+        return {
+          belongs: sameFolder || answer?.project?.key === rootIdentity,
+          stalled: own.stalled || answer?.stalled === true,
+        };
+      }).pipe(Effect.provideService(StallTracker, own));
     });
     const worktreesByDirectory = new Map<string, { path: string; branch: string | null } | null>();
     const rootWorktree = Effect.fn("AgentSessionScanner.rootWorktree")(function* (
@@ -2641,7 +2650,7 @@ export const make = Effect.gen(function* () {
       const gitDir =
         (yield* directoryIdentity(resolved)) === rootIdentity
           ? null
-          : (directoryProjects.get(resolved)?.worktreeGitDir ?? null);
+          : (directoryProjects.get(resolved)?.project?.worktreeGitDir ?? null);
       let worktree: { path: string; branch: string | null } | null = null;
       if (gitDir !== null) {
         const headPath = path.join(gitDir, "HEAD");
@@ -2680,16 +2689,10 @@ export const make = Effect.gen(function* () {
       const expanded = expandHomePath(candidate.cwd, homeDir);
       if (!path.isAbsolute(expanded)) continue;
       const resolved = path.resolve(expanded);
-      let belongs: boolean;
-      let unknown = false;
-      if (isWithinImportRoot(resolved)) {
-        belongs = yield* belongsToRoot(resolved);
-      } else {
-        // Its own count: timeouts used up elsewhere must not make this folder look unread.
-        const own = { stalled: false, timeouts: 0 };
-        belongs = yield* belongsToRoot(resolved).pipe(Effect.provideService(StallTracker, own));
-        unknown = !belongs && own.stalled;
-      }
+      const { belongs, stalled } = yield* membershipOf(resolved);
+      // An import lists sessions, so it fails rather than miss some of the requested folder's.
+      if (stalled && isWithinImportRoot(resolved)) tracker.stalled = true;
+      const unknown = !belongs && stalled;
       if (!belongs && !unknown) continue;
 
       for (const transcript of candidate.transcripts) {
@@ -2873,7 +2876,11 @@ export const make = Effect.gen(function* () {
             yield* projectCwd(snapshot.cwd.value, transcript.projectRoots),
             homeDir,
           );
-          if (!path.isAbsolute(expandedCwd) || !(yield* belongsToRoot(path.resolve(expandedCwd)))) {
+          const membership = path.isAbsolute(expandedCwd)
+            ? yield* membershipOf(path.resolve(expandedCwd))
+            : { belongs: false, stalled: false };
+          if (membership.stalled) yield* noteStall;
+          if (!membership.belongs) {
             return Option.some<AgentSessionRecentThread>({
               _tag: "Skipped",
               reason: "outside-project",
