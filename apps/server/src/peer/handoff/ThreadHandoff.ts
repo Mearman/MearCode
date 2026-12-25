@@ -684,6 +684,17 @@ const make = Effect.gen(function* () {
     const scope = scopeFor(thread);
     let replaceBundle = false;
     const attempt = Effect.gen(function* () {
+      // Asked again here because a stored move resumes under the policy now in force, which can be lower than when it was accepted. A retry confirming a sent import still goes on, as that import may already have landed.
+      if (
+        handoff.confirmingImport !== true &&
+        thread.linkOrigin !== undefined &&
+        !linkHasFullAccessHere(thread.linkOrigin, maxRuntimeMode)
+      ) {
+        return yield* new ThreadHandoffError({
+          reason: "refused",
+          message: stillFenced(threadId),
+        });
+      }
       const projectId =
         handoff.sentScratch !== undefined
           ? undefined
