@@ -876,6 +876,53 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
     );
   });
 
+  it.effect("keeps a person's route order when a route's tunnel mark changes", () => {
+    const relay = "https://hand-order.example.test";
+    const lan = "http://192.168.1.63:3773";
+    const vpn = "http://10.8.0.3:3773";
+    const box = Story.Host.define("env-hand-order", {
+      label: "Hand Order",
+      httpBaseUrl: relay,
+      aliasOrigins: [lan, vpn],
+      dpopEnabled: true,
+    });
+    const report = (tunnel: boolean) =>
+      Connection.pushDiscovery(box, {
+        directEndpoints: [
+          { httpBaseUrl: lan, kind: "lan" },
+          { httpBaseUrl: vpn, kind: "lan", ...(tunnel ? { tunnel: true as const } : {}) },
+        ],
+      });
+    const order = Connection.expectEntry(box, {
+      routeAddresses: [null, `${vpn}/`, `${lan}/`],
+    });
+
+    return Story.make({
+      name: "hand-order-survives-tunnel-mark-changes",
+      initialCloudAccount: { accountId: "account-1" },
+      hosts: [box],
+    })(
+      Story.Relay.linkHost(box, { httpBaseUrl: relay }),
+      Story.Client.registerRelay(box),
+      Story.Client.awaitConnected(box, { minGeneration: 1 }),
+      report(false),
+      Story.settle(2),
+      Connection.expectEntry(box, { routeAddresses: [`${lan}/`, `${vpn}/`, null] }),
+      Connection.reverseRoutes(box),
+      Story.settle(2),
+      order,
+      // Newly marked, then on an ordinary card again.
+      report(true),
+      Story.settle(2),
+      Connection.expectStorage(box, { learnedProfile: { httpBaseUrlPrefix: vpn, tunnel: true } }),
+      order,
+      report(false),
+      Story.settle(2),
+      Connection.expectStorage(box, { learnedProfile: { httpBaseUrlPrefix: vpn, tunnel: false } }),
+      order,
+    );
+  });
+
   it.effect(
     "keeps the relay session until a better LAN has connected, and reconnects over the last route",
     () => {
