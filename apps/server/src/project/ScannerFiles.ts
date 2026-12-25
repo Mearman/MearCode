@@ -41,6 +41,25 @@ export const StallTracker = Context.Reference<{ stalled: boolean; timeouts: numb
   { defaultValue: () => undefined },
 );
 
+/**
+ * Runs one folder's reads on a count of their own, so a dead folder uses up none of the timeouts
+ * of the operation that asked. The operation still learns that something stalled.
+ */
+// Untraced: wraps single reads, once per folder.
+export const readApart = Effect.fnUntraced(function* <A, E, R>(effect: Effect.Effect<A, E, R>) {
+  const caller = yield* StallTracker;
+  const own = { stalled: false, timeouts: 0 };
+  const value = yield* effect.pipe(
+    Effect.provideService(StallTracker, own),
+    Effect.ensuring(
+      Effect.sync(() => {
+        if (own.stalled && caller !== undefined) caller.stalled = true;
+      }),
+    ),
+  );
+  return { value, stalled: own.stalled };
+});
+
 /** Completes when the helper has had long enough to answer. Counts real time; tests replace it. */
 export const AnswerDeadline = Context.Reference<Effect.Effect<void>>(
   "t3/project/ScannerFiles/AnswerDeadline",
@@ -88,7 +107,7 @@ export const DatabaseRows = Context.Reference<
 // A stalled path, and everything below it, is not asked about again for this long.
 const STALLED_PATH_RETRY_MS = 5 * 60_000;
 const MAX_STALLED_PATHS = 1024;
-// After this many reads of one operation time out, the rest of it fails without asking.
+// After this many reads on one count time out, the rest on it fail without asking.
 export const MAX_TIMEOUTS_PER_OPERATION = 3;
 // A helper that did not start is not tried again for this long.
 const START_RETRY_MS = 60_000;
@@ -102,6 +121,9 @@ interface Helper {
   readonly ready: Promise<boolean>;
   readonly asked: Map<number, (reply: ScannerFileReply | undefined) => void>;
 }
+
+// The helper went while it held a read, or the file handle asked about: not the read's own stall.
+class HelperReplaced extends Schema.TaggedError<HelperReplaced>()("HelperReplaced", {}) {}
 
 /** A client of one long-lived helper process that is killed and replaced when it stalls. */
 export const makeHelperClient = (host: {
@@ -118,6 +140,7 @@ export const makeHelperClient = (host: {
   let unreaped = 0;
   let nextId = 0;
   let startFailedAt: number | undefined;
+  let closed = false;
   const stalledPaths = new Map<string, number>();
 
   const start = (): Helper => {
@@ -199,19 +222,9 @@ export const makeHelperClient = (host: {
     return false;
   };
 
-  /** Asks the helper. `path` names what is read, for the error and to remember a stall. */
-  // Untraced: called once per chunk inside the scanner's traced read.
-  const ask = Effect.fnUntraced(function* (
-    path: string,
-    method: string,
-    request: ScannerFileRequest,
-    owner?: Helper,
-    onAsked?: (helper: Helper) => void,
-  ) {
-    const tracker = yield* StallTracker;
-    const deadline = yield* AnswerDeadline;
-    const now = yield* Clock.currentTimeMillis;
-    const stalled = Effect.suspend(() => {
+  /** Fails a read of `path` as stalled, and says so to whoever asked. */
+  const stalled = (path: string, method: string) =>
+    Effect.flatMap(StallTracker, (tracker) => {
       if (tracker !== undefined) tracker.stalled = true;
       return Effect.fail(
         PlatformError.systemError({
@@ -223,17 +236,31 @@ export const makeHelperClient = (host: {
         }),
       );
     });
-    if (isStalledPath(path, now)) return yield* stalled;
-    if ((tracker?.timeouts ?? 0) >= MAX_TIMEOUTS_PER_OPERATION) return yield* stalled;
+
+  // Untraced: called once per chunk inside the scanner's traced read.
+  const send = Effect.fnUntraced(function* (
+    path: string,
+    method: string,
+    request: ScannerFileRequest,
+    owner?: Helper,
+    onAsked?: (helper: Helper) => void,
+  ) {
+    const tracker = yield* StallTracker;
+    const deadline = yield* AnswerDeadline;
+    const now = yield* Clock.currentTimeMillis;
+    if (closed || isStalledPath(path, now)) return yield* stalled(path, method);
+    if ((tracker?.timeouts ?? 0) >= MAX_TIMEOUTS_PER_OPERATION) {
+      return yield* stalled(path, method);
+    }
     if (startFailedAt !== undefined && now - startFailedAt < START_RETRY_MS) {
-      return yield* stalled;
+      return yield* stalled(path, method);
     }
     if (owner === undefined && helper === undefined && unreaped >= MAX_UNREAPED_HELPERS) {
-      return yield* stalled;
+      return yield* stalled(path, method);
     }
     const current = owner ?? (helper ??= start());
     // A handle belongs to the helper that opened it.
-    if (current !== helper) return yield* stalled;
+    if (current !== helper) return yield* new HelperReplaced();
     onAsked?.(current);
     clearTimeout(idleTimer);
     const id = nextId++;
@@ -261,15 +288,18 @@ export const makeHelperClient = (host: {
               }
               stalledPaths.set(path, now + STALLED_PATH_RETRY_MS);
               if (tracker !== undefined) tracker.timeouts += 1;
+              // This read stalled; only the others are told the helper went.
+              current.asked.delete(id);
               replace(current);
-              return undefined;
+              return "timedOut" as const;
             }),
           ),
           Effect.interruptible,
         ),
       ),
     );
-    if (reply === undefined || "ready" in reply) return yield* stalled;
+    if (reply === "timedOut") return yield* stalled(path, method);
+    if (reply === undefined || "ready" in reply) return yield* new HelperReplaced();
     if ("error" in reply) {
       return yield* PlatformError.systemError({
         _tag: reply.error.tag,
@@ -282,14 +312,40 @@ export const makeHelperClient = (host: {
     return reply.value;
   });
 
+  /**
+   * Asks the helper. `path` names what is read, for the error and to remember a stall. A read that
+   * another one's stall took down with the helper is asked once more of the next.
+   */
+  const ask = (
+    path: string,
+    method: string,
+    request: ScannerFileRequest,
+    onAsked?: (helper: Helper) => void,
+  ) => {
+    const once = send(path, method, request, undefined, onAsked);
+    return once.pipe(
+      Effect.catchTag("HelperReplaced", () => once),
+      Effect.catchTag("HelperReplaced", () => stalled(path, method)),
+    );
+  };
+
   const close = () => {
+    closed = true;
     clearTimeout(idleTimer);
     const current = helper;
     helper = undefined;
     current?.process.kill("SIGKILL");
   };
 
-  return { ask, close, current: () => helper, pid: () => helper?.process.pid };
+  return {
+    ask,
+    // Asks about a handle of `owner`, failing with `HelperReplaced` once that helper has gone.
+    askOwned: send,
+    stalled,
+    close,
+    current: () => helper,
+    pid: () => helper?.process.pid,
+  };
 };
 
 /**
@@ -306,23 +362,43 @@ export const makeFileSystem = (
     request<string>(path, "readFileString", { op: "readFileString", path });
 
   const open = Effect.fn("ScannerFiles.open")(function* (path: string) {
-    let owner: ReturnType<typeof client.current>;
-    const handle = yield* Effect.acquireRelease(
-      client
-        .ask(path, "open", { op: "open", path }, undefined, (helper) => {
+    const openHandle = Effect.suspend(() => {
+      let owner: ReturnType<typeof client.current>;
+      return client
+        .ask(path, "open", { op: "open", path }, (helper) => {
           owner = helper;
         })
-        .pipe(Effect.map((id) => ({ id: id as number, owner: owner! }))),
-      ({ id, owner }) =>
-        client.ask(path, "close", { op: "close", handle: id }, owner).pipe(Effect.ignore),
+        .pipe(Effect.map((id) => ({ id: id as number, owner: owner! })));
+    });
+    const opened = yield* Effect.acquireRelease(
+      openHandle.pipe(Effect.map((handle) => ({ handle }))),
+      ({ handle }) =>
+        client
+          .askOwned(path, "close", { op: "close", handle: handle.id }, handle.owner)
+          .pipe(Effect.ignore),
     );
+    // A handle goes with its helper, which another read's stall replaces: open again, once.
+    const onHandle = <A>(method: string, message: (handle: number) => ScannerFileRequest) => {
+      const once = Effect.suspend(() =>
+        client.askOwned(path, method, message(opened.handle.id), opened.handle.owner),
+      );
+      return once.pipe(
+        Effect.catchTag("HelperReplaced", () =>
+          openHandle.pipe(
+            Effect.tap((handle) => Effect.sync(() => void (opened.handle = handle))),
+            Effect.andThen(once),
+          ),
+        ),
+        Effect.catchTag("HelperReplaced", () => client.stalled(path, method)),
+        Effect.map((value) => value as A),
+      );
+    };
     let offset = 0n;
-    const ask = <A>(method: string, message: ScannerFileRequest) =>
-      client.ask(path, method, message, handle.owner).pipe(Effect.map((value) => value as A));
     const file: Pick<FileSystem.File, "stat" | "seek" | "readAlloc"> = {
-      stat: ask<ReturnType<typeof encodeInfo>>("stat", { op: "fstat", handle: handle.id }).pipe(
-        Effect.map(decodeInfo),
-      ),
+      stat: onHandle<ReturnType<typeof encodeInfo>>("stat", (handle) => ({
+        op: "fstat",
+        handle,
+      })).pipe(Effect.map(decodeInfo)),
       seek: (position, from) =>
         Effect.sync(() => {
           offset = from === "start" ? BigInt(position) : offset + BigInt(position);
@@ -331,12 +407,12 @@ export const makeFileSystem = (
       // Suspended: a stream runs one read effect again and again, each from the latest offset.
       readAlloc: (size) =>
         Effect.suspend(() =>
-          ask<Uint8Array | null>("readAlloc", {
+          onHandle<Uint8Array | null>("readAlloc", (handle) => ({
             op: "read",
-            handle: handle.id,
+            handle,
             offset,
             size: Number(size),
-          }),
+          })),
         ).pipe(
           Effect.map((bytes) => {
             offset += BigInt(bytes?.byteLength ?? 0);
