@@ -26,7 +26,7 @@ A machine can leave an app's list because a person takes it or its last route of
 - What is kept moves into a list of unsent text that belongs to the app and to no machine. It says which machine and thread each was for, and stays until the person copies, sends or deletes it.
 - **Nothing in that list is delivered by itself,** also when a machine with the same identifier is added again. The person sends it where they choose.
 
-A session that ran out or was revoked does not take a machine off the list. Its entries and drafts wait for the person to pair again.
+A session that ran out or was revoked does not take a machine off the list. Its entries and drafts wait for the person to pair again. Neither does a local backend that the desktop app stops finding, such as WSL while it restarts: it is a disconnected machine, its saved copy, drafts and entries stay, and the entries are delivered when it returns. It leaves the list only when a person turns it off or removes it.
 
 ## What delivery can start
 

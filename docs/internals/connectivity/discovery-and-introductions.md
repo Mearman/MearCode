@@ -23,7 +23,8 @@ Each way works without the others and has its own switch. Local network and Tail
 
 By default a server listens only on its own computer, so an announcement alone would offer a machine nobody can reach. Turning discovery on therefore also listens on private network addresses.
 
-- That listener offers the public description and the encrypted channel, and refuses everything else. No sign-in, pairing code or content can cross it in clear. Stock clients cannot use it and lose nothing, because it was not there before.
+- On an address that discovery alone opened, that listener offers the public description and the encrypted channel, and refuses everything else. No sign-in, pairing code or content can cross it in clear. Stock clients cannot use it and lose nothing, because it was not there before.
+- With T3 Connect on, a server [already serves its private addresses in full](../06_t3-connect.md), and those stay as they are, so clients that use them keep working. When T3 Connect goes off while discovery is on, their connections end and only the description and the channel are left.
 - It closes when discovery is turned off, unless something else needs it.
 - An explicitly chosen listening address wins. If that keeps the machine on its own computer, discovery says it can find others but cannot be found.
 - Machines on public clouds are not opened to addresses outside private ranges.
