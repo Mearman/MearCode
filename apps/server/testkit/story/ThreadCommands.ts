@@ -1,5 +1,6 @@
 import {
-  type CommandId,
+  CommandId,
+  EnvironmentId,
   type MessageId,
   type ProjectId,
   type RunId,
@@ -264,6 +265,63 @@ export const Thread = {
         options,
       );
     }),
+  }),
+
+  /** Sends `command` under a fixed id, as a client repeating a command whose reply it lost. */
+  withId: (command: CommandBuilder, commandId: string): CommandBuilder => {
+    const build: (
+      ctx: CommandContext,
+      threadId: ThreadId,
+      peerId: ThreadId,
+    ) => Built = command.build;
+    return {
+      ...command,
+      build: (ctx: CommandContext, threadId: ThreadId, peerId: ThreadId) =>
+        build(ctx, threadId, peerId).pipe(
+          Effect.map((built) => ({ ...built, commandId: CommandId.make(commandId) })),
+        ),
+    } as CommandBuilder;
+  },
+
+  /** Steers the run at `run` in `runs`, whatever state it is in by now. */
+  steerRun: (threadId: ThreadId, run: number, text: string): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `steer run ${run} ${quote(text)}`,
+    threadId,
+    build: Effect.fn("Story.Thread.steerRun")(function* (ctx, tid) {
+      const runId = yield* orFail(
+        (yield* projectionOf(ctx.orchestrator, tid)).runs[run]?.id,
+        `Thread.steerRun: ${tid} has no run ${run}`,
+      );
+      return dispatchMessage(
+        ctx,
+        tid,
+        "steer",
+        text,
+        { type: "steer_active", targetRunId: runId },
+        {},
+      );
+    }),
+  }),
+
+  /** Marks the thread as leaving for a linked environment. */
+  depart: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "thread.handoff.update (departing)",
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.handoff.update",
+        commandId: ctx.nextCommandId("depart"),
+        threadId: tid,
+        expected: null,
+        handoff: {
+          state: "departing",
+          handoffId: "handoff:story",
+          environmentId: EnvironmentId.make("environment:elsewhere"),
+          label: "Elsewhere",
+        },
+      }),
   }),
 
   stop: (threadId: ThreadId): CommandBuilder => ({
@@ -640,6 +698,19 @@ export const Thread = {
         threadId: tid,
         requestId: RuntimeRequestId.make(requestId),
         ...input,
+      }),
+  }),
+
+  dismiss: (threadId: ThreadId, requestId: string): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `thread.user-input.dismiss (${requestId})`,
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.user-input.dismiss",
+        commandId: ctx.nextCommandId("dismiss"),
+        threadId: tid,
+        requestId: RuntimeRequestId.make(requestId),
       }),
   }),
 

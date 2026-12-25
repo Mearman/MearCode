@@ -13,12 +13,14 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
   TurnItemId,
+  CommandId,
 } from "./baseSchemas.ts";
 import { ThreadTurnRepositoryDiff } from "./checkpointDiff.ts";
 import {
   latestProviderTurnForAttempt,
   repositoryRewindCheckpoint,
   OrchestrationV2CheckpointScopeJson,
+  OrchestrationV2DispatchCommandError,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
@@ -807,5 +809,34 @@ describe("checkpoint scope and turn diff repository paths", () => {
     expect(() => decodeScopeJson({ ...scope, cwd: " ", repositoryPath: "/tmp/repo" })).toThrow();
     expect(() => decodeScopeJson({ ...scope, cwd: "/tmp/repo", repositoryPath: "\t" })).toThrow();
     expect(() => decodeRepoDiff({ ...repoDiff, repositoryPath: " " })).toThrow();
+  });
+});
+
+describe("a dispatch error with a refusal reason", () => {
+  /** The error as upstream T3 Code declares it, which knows no reason. */
+  class StockDispatchCommandError extends Schema.TaggedError<StockDispatchCommandError>()(
+    "OrchestrationV2DispatchCommandError",
+    {
+      commandId: CommandId,
+      commandType: Schema.String,
+      message: Schema.String,
+      detail: Schema.optional(Schema.String),
+      code: Schema.optional(Schema.String),
+      cause: Schema.optional(Schema.Defect()),
+    },
+  ) {}
+
+  it("is still decoded by a stock client, also with a reason added later", () => {
+    const wire = {
+      _tag: "OrchestrationV2DispatchCommandError",
+      commandId: "command:1",
+      commandType: "run.interrupt",
+      message: "Nothing was stopped.",
+      reason: "a-reason-added-later",
+    };
+    expect(Schema.decodeUnknownSync(StockDispatchCommandError)(wire).message).toBe(wire.message);
+    expect(Schema.decodeUnknownSync(OrchestrationV2DispatchCommandError)(wire).reason).toBe(
+      wire.reason,
+    );
   });
 });

@@ -25,6 +25,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as CheckpointDiffQuery from "../../src/checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointStore from "../../src/checkpointing/CheckpointStore.ts";
 import * as CommandReceiptStore from "../../src/orchestration-v2/CommandReceiptStore.ts";
+import { refusalReason } from "../../src/orchestration-v2/CommandRefusal.ts";
 import * as ThreadManagement from "../../src/orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../../src/serverSettings.ts";
 import * as VcsDriverRegistry from "../../src/vcs/VcsDriverRegistry.ts";
@@ -374,12 +375,13 @@ const run = Effect.fn("Story.run")(function* (
         const text = rejectionText(error);
         if (
           error._tag !== step.errorTag ||
-          (step.message !== undefined && !step.message.test(text))
+          (step.message !== undefined && !step.message.test(text)) ||
+          (step.reason !== undefined && refusalReason(error) !== step.reason)
         ) {
           return yield* new StepFailed({
             message: `unexpected rejection: ${text}`,
             expected: describeStep(step),
-            actual: `${error._tag} ${text}`,
+            actual: `${error._tag} ${text} reason=${refusalReason(error)}`,
           });
         }
         unasserted = undefined;

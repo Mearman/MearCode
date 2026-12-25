@@ -1296,3 +1296,122 @@ describe("Regressions: Steering & Stop Safety", () => {
     },
   );
 });
+
+describe("Spec: Refusals Carry A Reason", () => {
+  const story = Story.make({ name: "refusal-reasons" });
+  const stays = Story.make({ name: "refusal-reasons-restart" });
+  const refused = (reason: string) =>
+    Story.rejected("OrchestratorDispatchError", /./, reason);
+  const repeated = (reason: string) =>
+    Story.rejected("OrchestratorCommandPreviouslyRejectedError", /./, reason);
+
+  it.effect("tells an answered request from the first answer, also on a repeat", () => {
+    const t1 = Thread.ref("reason-answered");
+    const second = Thread.withId(
+      Thread.respond(t1, "approval", { decision: "accept" }),
+      "command:second-answer",
+    );
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.emit(Provider.approvalRequest(t1, { id: "approval" })),
+      Story.when(Thread.respond(t1, "approval", { decision: "accept" })),
+      Story.when(second),
+      refused("already-answered"),
+      Story.when(second),
+      repeated("already-answered"),
+    );
+  });
+
+  it.effect("says a request expired with the server that asked it", () => {
+    const t1 = Thread.ref("reason-expired");
+    return stays(
+      Story.runningTurn(t1, "first"),
+      Story.emit(Provider.approvalRequest(t1, { id: "approval" })),
+      Story.reconcile("startup"),
+      Story.when(Thread.respond(t1, "approval", { decision: "accept" })),
+      refused("expired"),
+    );
+  });
+
+  it.effect("says a run ended", () => {
+    const t1 = Thread.ref("reason-ended");
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.emit(Provider.turnFailed(t1, { message: "Failed", class: "unknown" })),
+      Story.when(Thread.interrupt(t1, { run: 0 })),
+      refused("run-ended"),
+      Story.when(Thread.steerRun(t1, 0, "too late")),
+      refused("run-ended"),
+    );
+  });
+
+  it.effect("says a newer run ended the named one's turn", () => {
+    const t1 = Thread.ref("reason-moved-on");
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.when(Thread.queue(t1, "second")),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, "second"),
+      Story.when(Thread.interrupt(t1, { run: 0, holdQueue: true })),
+      refused("run-ended"),
+    );
+  });
+
+  it.effect("says a restart cut the run", () => {
+    const t1 = Thread.ref("reason-cut");
+    return stays(
+      Story.runningTurn(t1, "first"),
+      Story.reconcile("startup"),
+      Story.when(Thread.interrupt(t1, { run: 0 })),
+      refused("run-cut-by-restart"),
+      Story.when(Thread.steerRun(t1, 0, "too late")),
+      refused("run-cut-by-restart"),
+    );
+  });
+
+  it.effect("says a Stop ended the run, also when a restart came after it", () => {
+    const t1 = Thread.ref("reason-stopped");
+    return stays(
+      Story.runningTurn(t1, "first"),
+      Story.when(Thread.stop(t1)),
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.when(Thread.steerRun(t1, 0, "while stopping")),
+      refused("run-stopped"),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.when(Thread.interrupt(t1, { run: 0 })),
+      refused("run-stopped"),
+    );
+  });
+
+  it.effect("says a run is not known here", () => {
+    const t1 = Thread.ref("reason-unknown");
+    const elsewhere = RunId.make("run:elsewhere");
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.when(Thread.interrupt(t1, { run: elsewhere })),
+      refused("run-not-known"),
+      Story.when(Thread.interrupt(t1, { run: elsewhere, holdQueue: true })),
+      refused("run-not-known"),
+    );
+  });
+
+  it.effect("says the thread moved", () => {
+    const t1 = Thread.ref("reason-thread-moved");
+    return story(
+      Story.when(Thread.create(t1)),
+      Story.when(Thread.depart(t1)),
+      Story.when(Thread.send(t1, "after the move")),
+      Story.rejected("OrchestratorThreadMovedError", undefined, "moved"),
+    );
+  });
+
+  it.effect("says an action is not allowed", () => {
+    const t1 = Thread.ref("reason-not-allowed");
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.emit(Provider.userInputRequest(t1, { id: "question" })),
+      Story.when(Thread.dismiss(t1, "question")),
+      refused("not-allowed"),
+    );
+  });
+});

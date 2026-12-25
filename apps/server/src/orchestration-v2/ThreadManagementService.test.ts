@@ -1548,3 +1548,41 @@ it.effect("item, timeline and transcript reads carry a running command's live ou
     }),
   );
 });
+
+it.effect("a Stop repeated after it cancelled a queued continuation is accepted", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const thread = yield* seedRuns("repeated-stop", [
+      { name: "cut", status: "cancelled" },
+      { name: "continuation", status: "queued", restartContinuationOfRunId: RunId.make("cut") },
+    ]);
+    const command = {
+      type: "run.interrupt",
+      commandId: CommandId.make("stop"),
+      threadId: thread.id,
+      runId: RunId.make("cut"),
+    } as const;
+    const first = yield* orchestrator.interruptRunFollowingRestart(command);
+    const repeat = yield* orchestrator.interruptRunFollowingRestart(command);
+    expect(repeat.dispatch?.sequence).toBe(first.dispatch?.sequence);
+    expect((yield* orchestrator.dispatch(command)).sequence).toBe(first.dispatch?.sequence);
+    expect((yield* runsAndStops(thread.id)).runs).toEqual(["cancelled", "cancelled"]);
+  }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect("an agent's interrupt of its queued message can be repeated under its id", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const thread = yield* seedRuns("repeated-queued", [{ name: "queued", status: "queued" }], {
+      writtenBy: "agent",
+    });
+    const input = {
+      projectId: thread.projectId,
+      commandId: CommandId.make("interrupt"),
+      threadId: thread.id,
+      runId: RunId.make("queued"),
+    };
+    yield* threads.interruptThread(input);
+    expect((yield* threads.interruptThread(input)).type).toBe("already_terminal");
+  }).pipe(Effect.provide(makeLayer())),
+);
