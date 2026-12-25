@@ -796,7 +796,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   const markIfOverdue = () => {
     let clear: (() => void) | undefined;
     const timer = setTimeout(() => {
-      clear = slots.overdue("path");
+      clear = slots.overdue("disk");
     }, PROBE_OVERDUE_MS);
     timer.unref();
     return () => {
@@ -850,7 +850,7 @@ const make = Effect.fn("makeHostResources")(function* () {
         settled.resolve(stats);
       };
       const entry = { promise: settled.promise, timedOut: false };
-      const leave = slots.acquire("path", (release) => {
+      const leave = slots.acquire("disk", (release) => {
         const clearLater = markIfOverdue();
         void probes
           .statfs(directory)
@@ -941,7 +941,7 @@ const make = Effect.fn("makeHostResources")(function* () {
         inFlightOptionalProbes--;
         settled.resolve(resolved);
       };
-      const leave = slots.acquire("path", (release) => {
+      const leave = slots.acquire("disk", (release) => {
         const clearLater = markIfOverdue();
         void probes
           .realpath(directory)

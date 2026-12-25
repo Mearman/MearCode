@@ -2431,7 +2431,12 @@ export const make = Effect.gen(function* () {
     stalled: boolean;
     timeouts: number;
   }) {
-    const { projects: importedProjects, roots: explicitRoots } = yield* listProjects();
+    // Project folders are counted apart, so dead ones leave the collection its own timeouts.
+    const projectReads = { stalled: false, timeouts: 0 };
+    const { projects: importedProjects, roots: explicitRoots } = yield* listProjects().pipe(
+      Effect.provideService(StallTracker, projectReads),
+    );
+    tracker.stalled ||= projectReads.stalled;
     cachedCandidates = yield* collectCandidates();
     // A stalled read left this collection short, so an import must collect again.
     if (tracker.stalled) {
@@ -2558,7 +2563,9 @@ export const make = Effect.gen(function* () {
     const bystanders = { stalled: false, timeouts: 0 };
     const elsewhere = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       effect.pipe(Effect.provideService(StallTracker, bystanders));
-    const { roots: explicitRoots } = yield* elsewhere(listProjects());
+    const { roots: explicitRoots } = yield* listProjects().pipe(
+      Effect.provideService(StallTracker, { stalled: false, timeouts: 0 }),
+    );
     const root = path.resolve(expandHomePath(workspaceRoot, homeDir));
     const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
     if (
@@ -2678,9 +2685,9 @@ export const make = Effect.gen(function* () {
       if (isWithinImportRoot(resolved)) {
         belongs = yield* belongsToRoot(resolved);
       } else {
-        const own = { stalled: false, timeouts: bystanders.timeouts };
+        // Its own count: timeouts used up elsewhere must not make this folder look unread.
+        const own = { stalled: false, timeouts: 0 };
         belongs = yield* belongsToRoot(resolved).pipe(Effect.provideService(StallTracker, own));
-        bystanders.timeouts = own.timeouts;
         unknown = !belongs && own.stalled;
       }
       if (!belongs && !unknown) continue;

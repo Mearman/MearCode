@@ -120,7 +120,7 @@ const takeFirst = (queue: Set<PendingCheck> | undefined) => {
 };
 
 const enqueue = (entry: PendingCheck) => {
-  entry.leave = entry.slots.acquire("path", (release) => {
+  entry.leave = entry.slots.acquire("spawn", (release) => {
     entry.running = true;
     void entry.run().then((error) => {
       entry.settled = true;
@@ -173,7 +173,7 @@ const check = (directory: string, path: string, mode: number, cwd?: string) =>
       // meets the same error and can be killed.
       const skipped = Effect.undefined;
       const gaveUp: Effect.Effect<NodeJS.ErrnoException | undefined> = Effect.suspend(() => {
-        const releases = slots.releases("path");
+        const releases = slots.releases("spawn");
         const running = current?.running === true;
         // Not in the slot queue: waiting behind this directory's own check.
         const behind = current?.leave === undefined;
@@ -182,19 +182,19 @@ const check = (directory: string, path: string, mode: number, cwd?: string) =>
             Effect.suspend(() => {
               if (running) {
                 if (current !== undefined && current.settled !== true) {
-                  current.clearOverdue ??= slots.overdue("path");
+                  current.clearOverdue ??= slots.overdue("spawn");
                 }
                 return Effect.succeed(
                   Object.assign(new Error(`access '${path}' timed out`), { code: "ETIMEDOUT" }),
                 );
               }
               if (current?.running === true) return gaveUp;
-              return behind || slots.releases("path") === releases ? skipped : gaveUp;
+              return behind || slots.releases("spawn") === releases ? skipped : gaveUp;
             }),
           ),
         );
       });
-      if (slots.blocked("path")) return skipped;
+      if (slots.blocked("spawn")) return skipped;
       return Effect.raceFirst(Effect.interruptible(probed), Effect.interruptible(gaveUp));
     },
   );
