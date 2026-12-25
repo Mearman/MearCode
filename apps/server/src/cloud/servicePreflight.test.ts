@@ -15,6 +15,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { hostShellWord } from "../cli/invocation.ts";
 import { servicePreflightCommand, trialUnderLauncher } from "../cli/servicePreflight.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
+import { ForkMigrations, type ForkMigration } from "../persistence/ForkMigrations.ts";
 import {
   BUILD_MIGRATION_HEAD,
   LATEST_DEADLINE_BREAKING_MIGRATION_ID,
@@ -30,6 +31,7 @@ it.each([1])("blocks legacy launcher protocol %i with exact recovery steps", (la
   const result = runServicePreflight({
     databasePath: "/missing/state.sqlite",
     launcherProtocol,
+    forkMigrations: [],
     version: "9.8.7",
   });
 
@@ -52,6 +54,7 @@ it.each([3, SERVICE_LAUNCHER_PROTOCOL])(
       runServicePreflight({
         databasePath: "/missing/state.sqlite",
         launcherProtocol,
+        forkMigrations: [],
         version: "9.8.7",
       }),
     ).toEqual({ status: "ready", version: "9.8.7", launcherProtocol });
@@ -100,6 +103,7 @@ it.each([
   const result = runServicePreflight({
     databasePath: "/missing/state.sqlite",
     launcherProtocol,
+    forkMigrations: [],
     trial: { ...noMemory, ...trial },
     version: "9.8.7",
   });
@@ -136,6 +140,7 @@ it.each([
   const result = runServicePreflight({
     databasePath: "/missing/statev2.sqlite",
     launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+    forkMigrations: [],
     trial: { ...noMemory, ...trial },
     version: "9.8.7",
   });
@@ -214,6 +219,49 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         yield* askPreflight(databasePath, context && JSON.stringify(context), env),
       ).toMatchObject({ status });
     }),
+  );
+
+  const probe: ForkMigration = [5, "Probe", Effect.void];
+  const upToDateDatabase = Effect.fn("upToDateDatabase")(function* () {
+    const databasePath = yield* makeDatabase();
+    const db = new NodeSqlite.DatabaseSync(databasePath);
+    const insert = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
+    for (const [id, name] of migrationManifest) insert.run(id, name);
+    db.close();
+    return databasePath;
+  });
+
+  it.effect("blocks a fork history that would skip one of this build's fork migrations", () =>
+    Effect.gen(function* () {
+      const databasePath = yield* upToDateDatabase();
+      const db = new NodeSqlite.DatabaseSync(databasePath);
+      db.exec("CREATE TABLE fork_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
+      db.exec("INSERT INTO fork_migrations VALUES (5, 'Other')");
+      db.close();
+
+      const result = yield* askPreflight(databasePath, undefined, {}).pipe(
+        Effect.provideService(ForkMigrations, [probe]),
+      );
+      expect(result.status).toBe("blocked");
+      expect(result.reason).toContain("5_Probe");
+    }),
+  );
+
+  it.effect.each([
+    ["no fork migration", "ready", []],
+    ["a pending fork migration", "blocked", [probe]],
+  ] as const)(
+    "a trial after a timeout on a current upstream schema with %s is %s",
+    ([, status, forkMigrations]) =>
+      Effect.gen(function* () {
+        const databasePath = yield* upToDateDatabase();
+        const context = JSON.stringify({ ...launcher, update: timedOut });
+        expect(
+          yield* askPreflight(databasePath, context, {}).pipe(
+            Effect.provideService(ForkMigrations, forkMigrations),
+          ),
+        ).toMatchObject({ status });
+      }),
   );
 
   it.effect.each([
@@ -299,7 +347,11 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       const insert = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
       for (const [id, name] of migrationManifest) insert.run(id, name);
       const preflight = (target = databasePath) =>
-        runServicePreflight({ databasePath: target, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL });
+        runServicePreflight({
+          databasePath: target,
+          launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+          forkMigrations: [],
+        });
 
       expect(preflight().status).toBe("ready");
       expect(databaseMigrationHead(databasePath)).toBe(BUILD_MIGRATION_HEAD);
@@ -308,6 +360,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         runServicePreflight({
           databasePath,
           launcherProtocol: 3,
+          forkMigrations: [],
           trial: { ...noMemory, launcherVersion: "0.0.45", liveBytes: 64 * GiB },
         }).status,
       ).toBe("ready");
@@ -318,6 +371,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         return runServicePreflight({
           databasePath,
           launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+          forkMigrations: [],
           trial: { ...noMemory, liveBytes: 64 * GiB },
         }).status;
       };

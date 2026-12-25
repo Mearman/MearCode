@@ -29,6 +29,25 @@ export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
 );
 
 /**
+ * Splits `entries` against a recorded history: `reason` when the migrator would skip one of them,
+ * otherwise the ones still to run.
+ */
+export function checkForkMigrationHistory(
+  history: ReadonlyArray<{ readonly id: number; readonly name: string }>,
+  entries: ReadonlyArray<ForkMigration>,
+) {
+  const recorded = new Map(history.map(({ id, name }) => [id, name]));
+  const latest = Math.max(0, ...recorded.keys());
+  const skipped = entries.filter(([id, name]) => id <= latest && recorded.get(id) !== name);
+  if (skipped.length > 0) {
+    return {
+      reason: `This database's fork migration history would skip required schema migrations: ${skipped.map(([id, name]) => `${id}_${name}`).join(", ")}. It was probably written by a different build. Start the build that wrote it.`,
+    };
+  }
+  return { pending: entries.filter(([id]) => id > latest) };
+}
+
+/**
  * The fork migrations this build has still to run. Reads only. Fails with a `BadState`
  * MigrationError when the recorded history would make the migrator skip one of them.
  */
@@ -38,19 +57,14 @@ export const pendingForkMigrations = Effect.fn("pendingForkMigrations")(function
   const tables =
     yield* sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${FORK_MIGRATIONS_TABLE}`;
   if (tables.length === 0) return entries;
-  const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
-    SELECT migration_id, name FROM ${sql(FORK_MIGRATIONS_TABLE)}
+  const history = yield* sql<{ readonly id: number; readonly name: string }>`
+    SELECT migration_id AS id, name FROM ${sql(FORK_MIGRATIONS_TABLE)}
   `;
-  const recorded = new Map(rows.map((row) => [row.migration_id, row.name]));
-  const latest = Math.max(0, ...recorded.keys());
-  const skipped = entries.filter(([id, name]) => id <= latest && recorded.get(id) !== name);
-  if (skipped.length > 0) {
-    return yield* new Migrator.MigrationError({
-      kind: "BadState",
-      message: `This database's fork migration history would skip required schema migrations: ${skipped.map(([id, name]) => `${id}_${name}`).join(", ")}. It was probably written by a different build. Start the build that wrote it.`,
-    });
+  const result = checkForkMigrationHistory(history, entries);
+  if (result.reason !== undefined) {
+    return yield* new Migrator.MigrationError({ kind: "BadState", message: result.reason });
   }
-  return entries.filter(([id]) => id > latest);
+  return result.pending;
 });
 
 const migrate = Migrator.make({});

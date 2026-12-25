@@ -219,6 +219,7 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
                       version: /versions[\\/]([^\\/]+)[\\/]/.exec(input.command)?.[1] ?? "1.2.3",
                       databasePath: input.args[2]!,
                       launcherProtocol: Number(input.args[4]),
+                      forkMigrations: [],
                     }),
                   )
                 : input.command === SCHTASKS && input.args.includes("/XML")

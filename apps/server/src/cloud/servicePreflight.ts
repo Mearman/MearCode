@@ -17,6 +17,11 @@ import {
   checkMigrationHistory,
   LATEST_DEADLINE_BREAKING_MIGRATION_ID,
 } from "../persistence/Migrations.ts";
+import {
+  checkForkMigrationHistory,
+  FORK_MIGRATIONS_TABLE,
+  type ForkMigration,
+} from "../persistence/ForkMigrations.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { bootServiceUnitPath } from "./bootService.ts";
 import {
@@ -98,6 +103,8 @@ const LARGE_DATABASE_BYTES = 32 * 1024 ** 3;
 export function runServicePreflight(input: {
   readonly databasePath: string;
   readonly launcherProtocol: number;
+  /** This build's fork migrations, from the `ForkMigrations` reference. */
+  readonly forkMigrations: ReadonlyArray<ForkMigration>;
   readonly trial?: ServicePreflightTrial | undefined;
   readonly version?: string;
 }): ServicePreflightResult {
@@ -149,7 +156,8 @@ export function runServicePreflight(input: {
   }
 
   const recorded = recordedMigrations(input.databasePath);
-  if (recorded === null) {
+  const recordedFork = recordedMigrations(input.databasePath, FORK_MIGRATIONS_TABLE);
+  if (recorded === null || recordedFork === null) {
     return {
       status: "blocked",
       version,
@@ -157,10 +165,15 @@ export function runServicePreflight(input: {
     };
   }
   if ("message" in recorded) return { status: "blocked", version, reason: recorded.message };
+  if ("message" in recordedFork) {
+    return { status: "blocked", version, reason: recordedFork.message };
+  }
   const { reason, latest = 0 } = checkMigrationHistory(recorded);
   if (reason) return { status: "blocked", version, reason };
+  const fork = checkForkMigrationHistory(recordedFork, input.forkMigrations);
+  if (fork.reason !== undefined) return { status: "blocked", version, reason: fork.reason };
 
-  if (trial === undefined || latest >= BUILD_MIGRATION_HEAD) {
+  if (trial === undefined || (latest >= BUILD_MIGRATION_HEAD && fork.pending.length === 0)) {
     return { status: "ready", version, launcherProtocol };
   }
   const { launcherVersion, lastUpdate, liveBytes } = trial;

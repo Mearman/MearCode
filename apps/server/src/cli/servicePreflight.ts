@@ -18,6 +18,7 @@ import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
 } from "../cloud/serviceProtocol.ts";
 import { databaseLiveBytes } from "../persistence/databaseMigrationHead.ts";
+import { ForkMigrations } from "../persistence/ForkMigrations.ts";
 import { migrationPrefetchBytes } from "../persistence/Migrations.ts";
 import { AGENT_THREAD_ENV } from "../preview/PortScanner.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -71,8 +72,13 @@ export const servicePreflightCommand = Command.make("__service-preflight", {
   Command.unlisted,
   Command.withHandler(({ databasePath, launcherProtocol }) =>
     trialUnderLauncher(databasePath, launcherProtocol).pipe(
-      Effect.flatMap((trial) =>
-        Console.log(JSON.stringify(runServicePreflight({ databasePath, launcherProtocol, trial }))),
+      Effect.zip(Effect.service(ForkMigrations)),
+      Effect.flatMap(([trial, forkMigrations]) =>
+        Console.log(
+          JSON.stringify(
+            runServicePreflight({ databasePath, launcherProtocol, forkMigrations, trial }),
+          ),
+        ),
       ),
       Effect.asVoid,
     ),
