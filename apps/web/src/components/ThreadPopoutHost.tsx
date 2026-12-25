@@ -38,7 +38,6 @@ import {
   type ThreadPopout,
 } from "../threadPopoutStore";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
-import { LinkedThread } from "./chat/LinkedThreadPane";
 import { registerOpenFavoriteEditorCommand } from "./chat/OpenInPickerShortcut";
 import { ConfirmDialogHost } from "./ConfirmDialogHost";
 import { QuitHoldOverlay } from "./QuitHoldOverlay";
@@ -123,7 +122,7 @@ function startPopoutWindow(view: Window): () => void {
 }
 
 function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
-  const { threadRef, ChatView } = popout;
+  const { threadRef, ChatView, LinkedThread } = popout;
   const router = useRouter();
   const [popoutRouter] = useState(() => createPopoutRouter(router));
   const shell = useQuietThreadShell(threadRef);

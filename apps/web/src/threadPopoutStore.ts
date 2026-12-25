@@ -23,6 +23,8 @@ export interface ThreadPopout {
   readonly popups: HTMLElement;
   /** The chat, which `openThreadPopout` loads before it lists the window. */
   readonly ChatView: typeof import("./components/ChatView").default;
+  /** Loaded with the chat, so it is not part of the app's startup chunks. */
+  readonly LinkedThread: typeof import("./components/chat/LinkedThreadPane").LinkedThread;
   readonly stopMirroringStyles: () => void;
 }
 
@@ -326,6 +328,7 @@ export async function openThreadPopout(
       chat: createPopoutContainer(child.document),
       popups: createPopoutContainer(child.document),
       ChatView: ready[0].ChatView,
+      LinkedThread: ready[0].LinkedThread,
       stopMirroringStyles,
     };
     // The user closing the window returns the thread to the main window.
