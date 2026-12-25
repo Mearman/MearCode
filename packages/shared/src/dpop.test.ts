@@ -277,3 +277,42 @@ describe("verifyDpopProof", () => {
     );
   });
 });
+
+// The RFC 6979 A.2.5 P-256 key and proofs signed with it, fixed so a dependency change cannot
+// alter what an already paired client's proofs are accepted as.
+describe("verifyDpopProof with fixed proofs", () => {
+  const signingInput =
+    "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiWVA3VXVpVmFuVEhKWWV0MHhqVnRhTUJKdUpJN1lmcHM1bWxpTG1EeW43WSIsInkiOiJlUVAtRUFpNHZKbWtHdW5wVmlpOFpQTHhzZ3d0ZnA5UmQ2UENsTlJHSXBrIn19.eyJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9leGFtcGxlLmNvbS9vYXV0aC90b2tlbiIsImp0aSI6InByb29mLTEiLCJpYXQiOjEwMCwiYXRoIjoiUHhhLTF3aWZSbFBsN3lHXzBvSk5menFxN01lbG1PZm9uRmdPRmdhcHpGSSJ9";
+  const lowS =
+    "yLmDUOSoH1A-JZBQNctn0xs9u2KzGf4iRYpSCL_MqWReN0LRiMDZj-VRyddQhZrm9dl1k7Re02ZjTtAPKuv3PA";
+  // Platform signers (WebCrypto, Node, Secure Enclave, Keystore) do not normalise `s`.
+  const highS =
+    "_BL_TL85FhpcREso8l96cFa5QTTHT08E4jQZWt7CIbSTVed219vN_-5NSoqGG2VJfztZeBowjTauXBr84Gmy4A";
+  const thumbprint = "DOvxvJiAdIqVWIkFt5hDtCunXLF0BV4-JGv4f-ALSm0";
+  const verify = (signature: string) =>
+    verifyDpopProof({
+      proof: `${signingInput}.${signature}`,
+      method: "POST",
+      url: "https://example.com/oauth/token",
+      nowEpochSeconds: 100,
+      expectedThumbprint: thumbprint,
+      expectedAccessToken: "access-token",
+    });
+
+  it.each([
+    ["low-S", lowS],
+    ["high-S", highS],
+  ])("accepts a %s signature", (_, signature) => {
+    assert.deepEqual(verify(signature), { ok: true, thumbprint, jti: "proof-1", iat: 100 });
+  });
+
+  it.each([
+    ["tampered", `${lowS.slice(0, 10)}B${lowS.slice(11)}`],
+    ["short", Buffer.from(lowS, "base64url").subarray(0, 63).toString("base64url")],
+    ["long", Buffer.alloc(65, 1).toString("base64url")],
+    ["zero", Buffer.alloc(64).toString("base64url")],
+  ])("reports a %s signature as invalid", (_, signature) => {
+    const result = verify(signature);
+    assert.equal(result.ok ? "ok" : result.code, "invalid_signature");
+  });
+});
