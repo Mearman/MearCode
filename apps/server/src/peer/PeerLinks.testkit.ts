@@ -93,10 +93,15 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
     const asleep = yield* Ref.make(false);
     const unanswered = yield* Queue.unbounded<void>();
     const wake = yield* Deferred.make<void>();
-    const layerEnvironment = Layer.succeed(ServerEnvironment.ServerEnvironment, {
-      getEnvironmentId: Ref.get(descriptor).pipe(Effect.map((current) => current.environmentId)),
-      getDescriptor: Ref.get(descriptor),
-    });
+    const layerEnvironment = Layer.mergeAll(
+      Layer.succeed(ServerEnvironment.ServerEnvironment, {
+        getEnvironmentId: Ref.get(descriptor).pipe(Effect.map((current) => current.environmentId)),
+        getDescriptor: Ref.get(descriptor),
+      }),
+      Layer.succeed(ServerEnvironment.ServerEnvironmentPublicDescriptor, {
+        get: Ref.get(descriptor),
+      }),
+    );
     const authContext = yield* Layer.build(layerEnvironmentAuth("t3-peer-link-peer-", policy));
     const layerRecordBearers = HttpRouter.middleware(
       (httpEffect) =>

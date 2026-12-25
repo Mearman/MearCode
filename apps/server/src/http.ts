@@ -727,12 +727,12 @@ export const layerServerEnvironmentHttpApi = HttpApiBuilder.group(
   EnvironmentHttpApi,
   "metadata",
   Effect.fnUntraced(function* (handlers) {
-    const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+    const descriptor = yield* ServerEnvironment.ServerEnvironmentPublicDescriptor;
     return handlers.handle(
       "descriptor",
       Effect.fn("environment.metadata.descriptor")(function* (args) {
         yield* annotateEnvironmentRequest(args.endpoint.identifier);
-        return yield* serverEnvironment.getDescriptor;
+        return yield* descriptor.get;
       }, traceRelayRequest),
     );
   }),

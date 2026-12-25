@@ -5,8 +5,10 @@ import { expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -260,6 +262,51 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
 
       expect(first).toBe(second);
       expect(persisted.trim()).toBe(first);
+    }),
+  );
+
+  it.effect("answers the public description while process starts and secret reads are held", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-server-environment-held-test-",
+      });
+      const layerHeld = ServerEnvironment.layer.pipe(
+        Layer.provide(
+          Layer.succeed(
+            ServerSecretStore.ServerSecretStore,
+            ServerSecretStore.ServerSecretStore.of({
+              get: () => Effect.never,
+              set: () => Effect.void,
+              create: () => Effect.void,
+              getOrCreateRandom: () => Effect.never,
+              remove: () => Effect.void,
+            }),
+          ),
+        ),
+        Layer.provide(
+          Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() => Effect.never),
+          ),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+        Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
+        Layer.provide(Layer.succeed(HostProcess.Hostname, "held-host")),
+      );
+
+      yield* Effect.gen(function* () {
+        const publicDescriptor = yield* ServerEnvironment.ServerEnvironmentPublicDescriptor;
+        const request = yield* publicDescriptor.get.pipe(Effect.forkChild);
+        // The test clock never advances, so a read that waits for a timeout stays unfinished.
+        for (let turn = 0; turn < 10; turn++) yield* Effect.yieldNow;
+
+        const exit = request.pollUnsafe();
+        expect(exit !== undefined && Exit.isSuccess(exit) ? exit.value.label : exit).toBe(
+          "held-host",
+        );
+      }).pipe(Effect.provide(layerHeld));
     }),
   );
 
