@@ -5,6 +5,7 @@ import * as NodeSqlite from "node:sqlite";
 
 import * as Migrator from "effect/sql/Migrator";
 
+import { FORK_MIGRATIONS_TABLE } from "./ForkMigrations.ts";
 import { BUILD_MIGRATION_HEAD } from "./Migrations.ts";
 
 // Creating a new database can discard committed pages in a previous database's WAL.
@@ -29,9 +30,10 @@ export function missingDatabaseError(databasePath: string) {
   });
 }
 
-/** Read the history startup will see. An unreadable history is unknown. */
+/** Read the history startup will see, from either ledger. An unreadable history is unknown. */
 export function recordedMigrations(
   databasePath: string,
+  table: "effect_sql_migrations" | typeof FORK_MIGRATIONS_TABLE = "effect_sql_migrations",
 ): ReadonlyArray<{ readonly id: number; readonly name: string }> | Migrator.MigrationError | null {
   let db: NodeSqlite.DatabaseSync;
   try {
@@ -42,18 +44,16 @@ export function recordedMigrations(
     if (error) return error;
     // The first V2 start imports this file before running migrations.
     return NodePath.basename(databasePath) === "statev2.sqlite"
-      ? recordedMigrations(NodePath.join(NodePath.dirname(databasePath), "state.sqlite"))
+      ? recordedMigrations(NodePath.join(NodePath.dirname(databasePath), "state.sqlite"), table)
       : [];
   }
   try {
     const hasTable = db
-      .prepare(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'",
-      )
-      .get();
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(table);
     if (hasTable === undefined) return [];
     return db
-      .prepare("SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id")
+      .prepare(`SELECT migration_id, name FROM ${table} ORDER BY migration_id`)
       .all()
       .map((row) => ({ id: Number(row.migration_id), name: String(row.name) }));
   } catch {
