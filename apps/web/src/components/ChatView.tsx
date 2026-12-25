@@ -337,7 +337,11 @@ import {
 import { holdBrowserTraceUploads } from "../state/browserTraceUpload";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
-import { environmentThreadDetails, threadEnvironment } from "../state/threads";
+import {
+  useThreadPendingRequests,
+  environmentThreadDetails,
+  threadEnvironment,
+} from "../state/threads";
 import {
   resolveProviderMentionSkillsForCwd,
   resolveProvidersForCwd,
@@ -355,7 +359,6 @@ import {
   useEnvironmentSupportsServerBrowser,
   useProject,
   useThreadOutline,
-  useThreadPendingRequests,
   useThreadNodes,
   useThreadStructureValue,
   useQuietThreadProjection,
