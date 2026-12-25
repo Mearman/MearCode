@@ -222,6 +222,44 @@ describe("a topology", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.live.skipIf(isWindows)(
+    "refuses a temporary base directory with a link to data outside the temporary folder",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const checkout = yield* path.fromFileUrl(new URL("../node_modules", import.meta.url));
+        const outside = yield* fs.makeTempDirectoryScoped({
+          directory: checkout,
+          prefix: ".topology-data-",
+        });
+        const temporary = yield* fs.makeTempDirectoryScoped({ prefix: "t3-topology-guard-" });
+        const inside = path.join(temporary, "inside");
+
+        for (const [index, linked] of [
+          "userdata",
+          "home",
+          "workspace",
+          "userdata/settings.json",
+          "userdata/statev2.sqlite",
+          "userdata/secrets",
+        ].entries()) {
+          for (const target of [outside, path.join(outside, "not-there-yet")]) {
+            const baseDir = path.join(temporary, `${index}-${path.basename(target)}`);
+            const link = path.join(baseDir, linked);
+            yield* fs.makeDirectory(path.dirname(link), { recursive: true });
+            yield* fs.symlink(target, link);
+            const refusal = yield* Effect.flip(
+              Topology.make({ allowed: { baseDir: inside }, refused: { baseDir } }),
+            );
+            assert.strictEqual(refusal._tag, "NotTemporaryError", linked);
+          }
+        }
+        assert.deepStrictEqual(yield* fs.readDirectory(outside), []);
+        assert.isFalse(yield* fs.exists(inside));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.live.skipIf(isWindows)("joins real servers, one of which is only read and falls asleep", () =>
     Effect.gen(function* () {
       const { environments, link, deadRoute } = yield* Topology.make({ laptop: {}, desktop: {} });

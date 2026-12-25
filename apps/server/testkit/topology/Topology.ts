@@ -9,6 +9,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -59,7 +60,10 @@ export class EnvironmentProcessError extends Schema.TaggedError<EnvironmentProce
 }
 
 export interface EnvironmentOptions {
-  /** Holds the server's data and its home folder. Has to be inside the system's temporary folder. */
+  /**
+   * Holds the server's data and its home folder. It has to be inside the system's temporary folder,
+   * and so does whatever the links in it lead to.
+   */
   readonly baseDir?: string;
 }
 
@@ -78,8 +82,14 @@ const requireTemporary = Effect.fn("Topology.requireTemporary")(function* (direc
   const missing: Array<string> = [];
   let existing = path.resolve(directory);
   while (!(yield* fs.exists(existing))) {
-    missing.unshift(path.basename(existing));
-    existing = path.dirname(existing);
+    const target = yield* Effect.option(fs.readLink(existing));
+    // A link to nothing counts as missing, but a write through it creates its target.
+    if (Option.isSome(target)) {
+      existing = path.resolve(yield* fs.realPath(path.dirname(existing)), target.value);
+    } else {
+      missing.unshift(path.basename(existing));
+      existing = path.dirname(existing);
+    }
   }
   const real = path.join(yield* fs.realPath(existing), ...missing);
   const [first = ""] = path.relative(temporaryRoot, real).split(path.sep);
@@ -87,6 +97,24 @@ const requireTemporary = Effect.fn("Topology.requireTemporary")(function* (direc
     return yield* new NotTemporaryError({ directory: real, temporaryRoot });
   }
   return real;
+});
+
+/** As `requireTemporary`, for `baseDir` and for everything its files, folders and links lead to. */
+const requireTemporaryTree = Effect.fn("Topology.requireTemporaryTree")(function* (
+  baseDir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = yield* requireTemporary(baseDir);
+  const places = new Set([root]);
+  // The loop also visits what it adds. A set visits each real path once, so links may form a circle.
+  for (const place of places) {
+    if (!(yield* fs.exists(place)) || (yield* fs.stat(place)).type !== "Directory") continue;
+    for (const entry of yield* fs.readDirectory(place)) {
+      places.add(yield* requireTemporary(path.join(place, entry)));
+    }
+  }
+  return root;
 });
 
 const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
@@ -165,7 +193,7 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
   const whileStopped = Effect.suspend(() =>
     running === undefined ? Effect.void : Effect.fail(problem("has to be stopped first")),
   );
-  /** Signals the server and the processes it started, which share its process group. */
+  /** Signals the server's process group. What the server spawns through Effect has groups of its own. */
   const signal = (pid: number, kind: NodeJS.Signals) =>
     Effect.sync(() => {
       NodeProcess.kill(-pid, kind);
@@ -328,7 +356,8 @@ export type TopologyEnvironment = Effect.Success<ReturnType<typeof makeEnvironme
 
 /**
  * Starts one real server for each name, a process of its own, and stops them with the scope.
- * It refuses a base directory that is not temporary before it writes to any or starts a server.
+ * It refuses a base directory that is not temporary, or that has a link leading out of the temporary
+ * folder, before it writes to any or starts a server.
  */
 export const make = Effect.fn("Topology.make")(function* <Name extends string>(
   options: Readonly<Record<Name, EnvironmentOptions>>,
@@ -338,7 +367,10 @@ export const make = Effect.fn("Topology.make")(function* <Name extends string>(
   const entries = Object.entries<EnvironmentOptions>(options);
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-topology-" });
   const places = yield* Effect.forEach(entries, ([name, { baseDir }]) =>
-    Effect.map(requireTemporary(baseDir ?? path.join(root, name)), (real) => [name, real] as const),
+    Effect.map(
+      requireTemporaryTree(baseDir ?? path.join(root, name)),
+      (real) => [name, real] as const,
+    ),
   );
   const started = yield* Effect.forEach(
     places,
