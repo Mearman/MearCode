@@ -80,10 +80,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { orchestratorMcpQuestionBlocksSend } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderInstanceId, type ProviderDriverKind } from "@t3tools/contracts/providerInstance";
-import {
-  ProviderInteractionMode,
-  RuntimeMode,
-} from "@t3tools/contracts/providerPolicy";
+import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   type ServerSettings as ServerSettingsValue,
   resolveProjectProviderInstanceEnabled,
