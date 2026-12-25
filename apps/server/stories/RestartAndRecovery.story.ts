@@ -481,3 +481,93 @@ describe("Spec: Restored database", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
+
+// A turn whose end state was never captured is still diffed, from the next run's starting snapshot.
+describe("Spec: Turns without an end snapshot", () => {
+  const story = Story.make({ name: "uncaptured-turns", continueThreadsAfterServerUpdate: false });
+
+  const workspace = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const git = (cwd: string, args: ReadonlyArray<string>) =>
+      spawner.string(ChildProcess.make("git", args, { cwd })).pipe(Effect.asVoid);
+    const turn = (cwd: string, thread: ReturnType<typeof Thread.ref>, contents: string) => [
+      Story.when(Thread.send(thread, contents)),
+      ...Story.turnStarts(thread, contents),
+      Story.run(
+        `write ${contents}`,
+        fs.writeFileString(path.join(cwd, "state.txt"), `${contents}\n`),
+      ),
+      Story.emit(Provider.turnCompleted(thread)),
+    ];
+    return { fs, path, git, turn };
+  });
+
+  it.effect("diffs across the turn during which Git was initialised", () =>
+    Effect.gen(function* () {
+      const { fs, git, turn } = yield* workspace;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-story-git-init-" });
+      const thread = Thread.ref("git-init");
+
+      yield* story(
+        Story.when(Thread.create(thread, { worktreePath: cwd })),
+        turn(cwd, thread, "one"),
+        Story.run("initialise Git", git(cwd, ["init"])),
+        turn(cwd, thread, "two"),
+        turn(cwd, thread, "three"),
+        Story.diff(thread, { from: 0, to: 2 }, (diff) => {
+          assert.include(diff, "-one");
+          assert.include(diff, "+two");
+        }),
+        Story.diff(thread, { from: 0, to: 3 }, (diff) => {
+          assert.include(diff, "-one");
+          assert.include(diff, "+three");
+        }),
+        Story.diff(thread, { from: 1, to: 3 }, (diff) => {
+          assert.include(diff, "-one");
+          assert.include(diff, "+three");
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("diffs from a turn whose capture ended in an error", () =>
+    Effect.gen(function* () {
+      const { fs, path, git, turn } = yield* workspace;
+      const cwd = yield* checkpointWorkspace("uncaptured-turns");
+      const thread = Thread.ref("capture-error");
+      // Git refuses to add a repository that has no commit, so the capture fails.
+      const broken = path.join(cwd, "broken");
+
+      yield* story(
+        Story.when(Thread.create(thread, { worktreePath: cwd })),
+        Story.when(Thread.send(thread, "one")),
+        ...Story.turnStarts(thread, "one"),
+        Story.run(
+          "write one and leave a folder Git cannot add",
+          Effect.gen(function* () {
+            yield* fs.writeFileString(path.join(cwd, "state.txt"), "one\n");
+            yield* fs.makeDirectory(broken);
+            yield* git(broken, ["init"]);
+            yield* fs.writeFileString(path.join(broken, "file.txt"), "broken\n");
+          }),
+        ),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.projection(thread, ({ checkpoints }) => {
+          assert.equal(
+            checkpoints.find((checkpoint) => checkpoint.ordinalWithinScope === 1)?.status,
+            "error",
+          );
+        }),
+        Story.run("remove the folder", fs.remove(broken, { recursive: true })),
+        turn(cwd, thread, "two"),
+        turn(cwd, thread, "three"),
+        Story.diff(thread, { from: 1, to: 3 }, (diff) => {
+          assert.include(diff, "-one");
+          assert.include(diff, "+three");
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});
