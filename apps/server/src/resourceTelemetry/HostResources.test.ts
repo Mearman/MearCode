@@ -15,7 +15,12 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Config from "../config.ts";
-import { makeProbeSlots, ProbeSlots } from "../process/probeSlots.ts";
+import {
+  makeProbeSlots,
+  ProbeDeadline,
+  ProbeSlots,
+  probeWithDeadline,
+} from "../process/probeSlots.ts";
 import * as HostResources from "./HostResources.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import * as WindowsFixedDrives from "./windowsFixedDrives.ts";
@@ -135,6 +140,7 @@ const unlimitedCgroup = {
 const linuxHost = (
   files: Record<string, ReadonlyArray<string>>,
   probes: ReturnType<typeof makeHostProbes> = makeHostProbes(),
+  slots = makeProbeSlots(),
 ) => {
   const reads = new Map<string, number>();
   return HostResources.layer.pipe(
@@ -161,7 +167,7 @@ const linuxHost = (
         Layer.succeed(HostProcess.Platform, "linux"),
         probes.layer,
         // Its hung probes must not hold the slots of later tests.
-        Layer.succeed(ProbeSlots, makeProbeSlots()),
+        Layer.succeed(ProbeSlots, slots),
         NativeTelemetryClient.layerTest(),
         layerConfig,
         Layer.succeed(
@@ -325,6 +331,40 @@ describe("HostResources.layer", () => {
             "/proc/self/mountinfo": ["48 1 252:0 / / rw,relatime - ext4 /dev/mapper/vg-root rw"],
           },
           probes,
+        ),
+      ),
+    );
+  });
+
+  it.effect("leaves folder probes working while both storage disks are stalled", () => {
+    const slots = makeProbeSlots();
+    return Effect.gen(function* () {
+      const hostResources = yield* HostResources.HostResources;
+      const sample = yield* Effect.forkChild(hostResources.read);
+      yield* TestClock.adjust("200 millis");
+      yield* TestClock.adjust("3 seconds");
+      yield* Fiber.join(sample);
+
+      const folder = yield* probeWithDeadline(
+        "path",
+        Effect.succeed("read"),
+        Effect.fail("stalled" as const),
+      ).pipe(
+        Effect.provideService(ProbeSlots, slots),
+        Effect.provideService(ProbeDeadline, Effect.sleep("1 second")),
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* TestClock.adjust("2 seconds");
+      expect(yield* Fiber.join(folder)).toBe("read");
+    }).pipe(
+      Effect.provide(
+        linuxHost(
+          {
+            ...unlimitedCgroup,
+            "/proc/self/mountinfo": ["48 1 252:0 / / rw,relatime - ext4 /dev/mapper/vg-root rw"],
+          },
+          makeHostProbes({ hangStatfs: true }),
+          slots,
         ),
       ),
     );
