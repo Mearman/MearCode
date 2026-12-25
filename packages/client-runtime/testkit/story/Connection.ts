@@ -35,7 +35,11 @@ import {
   type PullRequestRoutingPermission,
 } from "../../src/connection/pullRequestRoutingPermissions.ts";
 import type { EnvironmentNotRegisteredError } from "../../src/connection/registry.ts";
-import { connectionRouteId, connectionRoutes } from "../../src/connection/routes.ts";
+import {
+  connectionRouteId,
+  connectionRoutes,
+  routeHttpBaseUrl,
+} from "../../src/connection/routes.ts";
 import * as EnvironmentSupervisor from "../../src/connection/supervisor.ts";
 import * as Persistence from "../../src/platform/persistence.ts";
 import { FakeWebSocket, type FakeHost } from "../FakeHost.ts";
@@ -559,6 +563,8 @@ export const Connection = {
       readonly unsupported?: boolean;
       readonly alternateRouteCount?: number;
       readonly hasLearnedBearerRoute?: boolean;
+      /** The saved routes' addresses in order; null stands for a route without one, such as T3 Connect. */
+      readonly routeAddresses?: ReadonlyArray<string | null>;
       readonly prRoutingPermission?: PullRequestRoutingPermission;
     },
   ): StoryStep {
@@ -600,6 +606,9 @@ export const Connection = {
                 r.profile.value.learned === true,
             ),
           ).toBe(expected.hasLearnedBearerRoute);
+        }
+        if (expected.routeAddresses !== undefined) {
+          expect(connectionRoutes(entry).map(routeHttpBaseUrl)).toEqual(expected.routeAddresses);
         }
         if (expected.prRoutingPermission !== undefined) {
           const { service } = yield* withPrPermissions(state, box);
