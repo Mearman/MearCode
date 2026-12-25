@@ -71,6 +71,13 @@ export type Step =
       readonly summary: string;
       readonly effect: Effect.Effect<void, PlatformError.PlatformError>;
     }
+  | {
+      readonly _tag: "Diff";
+      readonly threadId: ThreadId;
+      readonly fromTurnCount: number;
+      readonly toTurnCount: number;
+      readonly check: (diff: string) => void;
+    }
   | { readonly _tag: "BackUpDatabase" }
   | { readonly _tag: "RestoreDatabase" }
   | {
@@ -191,6 +198,19 @@ export const run = (
   _tag: "Run",
   summary,
   effect,
+});
+
+/** Asks for the diff between two turns, as the diff panel does, and checks its patch. */
+export const diff = (
+  threadId: ThreadId,
+  range: { readonly from: number; readonly to: number },
+  check: (diff: string) => void,
+): Step => ({
+  _tag: "Diff",
+  threadId,
+  fromTurnCount: range.from,
+  toTurnCount: range.to,
+  check,
 });
 
 /** Keeps a copy of the orchestration tables for `restoreDatabase`. */

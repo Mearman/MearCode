@@ -13,6 +13,7 @@ export const Story = {
   when: Step.when,
   whenBeforeEffects: Step.whenBeforeEffects,
   rejected: Step.rejected,
+  diff: Step.diff,
   call: Step.call,
   tag: Step.tag,
   succeed: Step.succeed,

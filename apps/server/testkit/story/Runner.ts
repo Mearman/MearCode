@@ -16,10 +16,19 @@ import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as CheckpointDiffQuery from "../../src/checkpointing/CheckpointDiffQuery.ts";
+import * as CheckpointStore from "../../src/checkpointing/CheckpointStore.ts";
+import * as CommandReceiptStore from "../../src/orchestration-v2/CommandReceiptStore.ts";
+import * as ThreadManagement from "../../src/orchestration-v2/ThreadManagementService.ts";
+import * as ServerSettings from "../../src/serverSettings.ts";
+import * as VcsDriverRegistry from "../../src/vcs/VcsDriverRegistry.ts";
+import * as VcsProcess from "../../src/vcs/VcsProcess.ts";
 import * as SqlitePersistence from "../../src/persistence/Sqlite.ts";
 import * as PreviewAgentActivity from "../../src/preview/PreviewAgentActivity.ts";
 import * as EffectWorker from "../../src/orchestration-v2/EffectWorker.ts";
@@ -143,6 +152,27 @@ const run = Effect.fn("Story.run")(function* (
   );
   const sql = Context.get(runtime, SqlClient.SqlClient);
   const previewActivity = Context.get(runtime, PreviewAgentActivity.PreviewAgentActivity);
+  // The diff panel's query, over the story's own database and the workspace's real Git.
+  const diffQuery = Context.get(
+    yield* Layer.build(
+      CheckpointDiffQuery.layer.pipe(
+        Layer.provide(
+          Layer.merge(
+            ThreadManagement.layer.pipe(
+              Layer.provide(Layer.merge(CommandReceiptStore.layer, ServerSettings.layerTest({}))),
+            ),
+            CheckpointStore.layer.pipe(
+              Layer.provide(VcsDriverRegistry.layer),
+              Layer.provide(VcsProcess.layer),
+            ),
+          ),
+        ),
+        Layer.provide(Layer.succeedContext(runtime)),
+        Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
+      ),
+    ).pipe(Effect.orDie),
+    CheckpointDiffQuery.CheckpointDiffQuery,
+  );
 
   const recorded: Array<OrchestrationV2StoredEvent> = [];
   let recordedSignal = Deferred.makeUnsafe<void>();
@@ -485,6 +515,18 @@ const run = Effect.fn("Story.run")(function* (
           Effect.mapError((cause) => new StepFailed({ message: cause.message })),
         );
         return yield* settle;
+      }
+      case "Diff": {
+        const input = { threadId: resolve(step.threadId), toTurnCount: step.toTurnCount };
+        const result = yield* (
+          step.fromTurnCount === 0
+            ? diffQuery.getFullThreadDiff(input)
+            : diffQuery.getTurnDiff({ ...input, fromTurnCount: step.fromTurnCount })
+        ).pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
+        return yield* Effect.try({
+          try: () => step.check(result.diff),
+          catch: (cause) => new StepFailed({ message: String(cause) }),
+        });
       }
       case "BackUpDatabase": {
         return yield* backUpDatabase.pipe(Effect.orDie);

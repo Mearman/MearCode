@@ -60,6 +60,8 @@ export const describeStep = (step: Step): string => {
       return "resumeQueuedRuns";
     case "Run":
       return step.summary;
+    case "Diff":
+      return `diff ${step.fromTurnCount}..${step.toTurnCount} of ${step.threadId}`;
     case "BackUpDatabase":
       return "back up the database";
     case "RestoreDatabase":
