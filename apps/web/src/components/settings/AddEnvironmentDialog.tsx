@@ -122,6 +122,8 @@ export function AddEnvironmentDialog({
   const [savedBackendMode, setSavedBackendMode] = useState<"remote" | "ssh">("remote");
   const [savedBackendHost, setSavedBackendHost] = useState(prefill?.host ?? "");
   const [savedBackendPairingCode, setSavedBackendPairingCode] = useState("");
+  // Saved with the route as where its address came from.
+  const [savedBackendFromLink, setSavedBackendFromLink] = useState(false);
   const [savedBackendSshHost, setSavedBackendSshHost] = useState("");
   const [savedBackendSshUsername, setSavedBackendSshUsername] = useState("");
   const [savedBackendSshPort, setSavedBackendSshPort] = useState("");
@@ -164,6 +166,7 @@ export function AddEnvironmentDialog({
       setSavedBackendMode("remote");
       setSavedBackendHost(prefill?.host ?? "");
       setSavedBackendPairingCode("");
+      setSavedBackendFromLink(false);
       setSavedBackendSshHost("");
       setSavedBackendSshUsername("");
       setSavedBackendSshPort("");
@@ -256,6 +259,7 @@ export function AddEnvironmentDialog({
     const expected = routeTarget ?? prefill;
     const result = await connectPairing({
       ...remotePairingInput,
+      source: savedBackendFromLink ? "pairing-link" : "typed",
       ...(expected ? { expectedEnvironmentId: expected.environmentId } : {}),
     });
     if (result._tag === "Failure") {
@@ -378,9 +382,11 @@ export function AddEnvironmentDialog({
     if (parsedPairingUrl) {
       setSavedBackendHost(parsedPairingUrl.host);
       setSavedBackendPairingCode(parsedPairingUrl.pairingCode);
+      setSavedBackendFromLink(true);
       return;
     }
     setSavedBackendHost(value);
+    setSavedBackendFromLink(false);
   };
   const renderConnectionModeCard = (input: {
     readonly mode: "remote" | "ssh";

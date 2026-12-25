@@ -590,6 +590,7 @@ const loadSecondaryConnectionRegistration = Effect.fn(
         label,
         httpBaseUrl,
         wsBaseUrl,
+        source: "this-app",
       }),
       credential: new BearerConnectionCredential({ token: access.access_token }),
     }),

@@ -7,9 +7,11 @@ import {
   connectionRouteId,
   connectionRouteLabelText,
   connectionRoutes,
-  isLearned,
   isPairedOverConnect,
   isRelayLearnedRoute,
+  routeHealthText,
+  routeOrigin,
+  routeOriginText,
   signsInThroughConnect,
 } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -54,6 +56,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { ActionRow, ConfirmRow, Note, TextBlock } from "./controls.tsx";
 import { checkEnvironmentUpdate } from "./environmentUpdate.ts";
+import { useNowMinuteMs } from "../usage/UsageLimits.tsx";
 
 function failureText(
   result: AtomCommandResult<unknown, unknown>,
@@ -75,6 +78,8 @@ export function RoutesSection(props: { readonly environmentId: EnvironmentId }) 
     environmentSession.preparedConnectionValueAtom(props.environmentId),
   );
   const presentation = useAtomValue(environmentPresentations.presentationAtom(props.environmentId));
+  const health = useAtomValue(environmentPresentations.routeHealthAtom(props.environmentId));
+  const nowMs = useNowMinuteMs();
   const [armed, setArmed] = useState<string | null>(null);
   const [pairing, setPairing] = useState<string | null>(null);
   const [pairFailure, setPairFailure] = useState<string | null>(null);
@@ -149,12 +154,16 @@ export function RoutesSection(props: { readonly environmentId: EnvironmentId }) 
             : refused.has(id)
               ? m(msg("Sign-in refused"))
               : undefined;
-        const origin = isLearned(route)
-          ? m(msg("found automatically"))
-          : isPairedOverConnect(route)
-            ? m(msg("paired directly"))
-            : undefined;
-        const subtitle = [connectionRouteAddress(route), origin, status]
+        const paired = isPairedOverConnect(route) ? m(msg("paired directly")) : undefined;
+        const known = routeHealthText({ health, routeId: id, inUse: id === activeId, nowMs }, m);
+        const subtitle = [
+          connectionRouteAddress(route),
+          routeOriginText(routeOrigin(route), m),
+          paired,
+          status,
+          known.lastWorked,
+          known.failure,
+        ]
           .filter(Boolean)
           .join(" · ");
         return (
@@ -162,6 +171,7 @@ export function RoutesSection(props: { readonly environmentId: EnvironmentId }) 
             key={id}
             title={connectionRouteLabelText(route, m)}
             {...(subtitle === "" ? {} : { subtitle })}
+            subtitleLines={0}
             accessory={
               <View layout={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
                 {canMintDirectPairing && isRelayLearnedRoute(route) ? (

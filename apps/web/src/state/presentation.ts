@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentConnectionPresentation,
   EnvironmentPresentation,
+  RouteHealth,
 } from "@t3tools/client-runtime/connection";
 import {
   createEnvironmentPresentationAtoms,
@@ -110,4 +111,9 @@ export function useEnvironmentConnection(environmentId: EnvironmentId | null) {
       : environmentPresentations.connectionAtom(environmentId),
   );
   return { isReady, connection };
+}
+
+/** What is known about an environment's saved routes. */
+export function useRouteHealth(environmentId: EnvironmentId): RouteHealth {
+  return useAtomValue(environmentPresentations.routeHealthAtom(environmentId));
 }
