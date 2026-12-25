@@ -938,6 +938,8 @@ describe("DesktopWindow", () => {
           "zed://ssh/remote.example/home/user/project",
           "jetbrains://gateway/ssh/environment?h=remote.example",
           "grokbot://app/v1/prompt?text=hi",
+          // The app's own thread address: the renderer must open its window itself.
+          "t3code://app/environment/thread",
           "https://example.com/docs",
         ]) {
           assert.deepEqual(

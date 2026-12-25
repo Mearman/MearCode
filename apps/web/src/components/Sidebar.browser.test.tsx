@@ -726,10 +726,21 @@ describe("sidebar render isolation", () => {
     expect(unaffectedRowRenders() - beforeSwitch, "unaffected row renders").toBe(0);
 
     const modifier = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+    using openWindow = vi.spyOn(window, "open").mockReturnValue(null);
+    // With nothing selected, Cmd/Ctrl+click opens a window and leaves the selection alone.
     await userEvent.click(screen.getByText("Thread 3", { exact: true }), { modifiers: [modifier] });
+    expect(openWindow).toHaveBeenCalledExactlyOnceWith("/local/thread-3", "_blank", "noopener");
+    expect(useThreadSelectionStore.getState().selectedThreadKeys).toEqual(new Set());
+    await userEvent.click(screen.getByText("Thread 3", { exact: true }), { modifiers: ["Alt"] });
     expect(useThreadSelectionStore.getState().selectedThreadKeys).toEqual(
       new Set([keys[1], keys[3]]),
     );
+    // While selecting, Cmd/Ctrl+click toggles too.
+    await userEvent.click(screen.getByText("Thread 2", { exact: true }), { modifiers: [modifier] });
+    expect(useThreadSelectionStore.getState().selectedThreadKeys).toEqual(
+      new Set([keys[1], keys[2], keys[3]]),
+    );
+    expect(openWindow).toHaveBeenCalledOnce();
     expect(router.state.location.pathname).toBe("/local/thread-1");
 
     await act(() => selection.clearSelection());

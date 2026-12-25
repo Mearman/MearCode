@@ -215,7 +215,8 @@ import {
   threadActionRequiresOperate,
 } from "./threadActionMenu.logic";
 import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
-import { popOutThread } from "../threadPopoutActions";
+import { openThreadInNewWindow, popOutThread } from "../threadPopoutActions";
+import { isThreadWindowModifier, resolveThreadClick } from "../threadClick";
 import {
   applySidebarThreadDrop,
   groupSidebarThreadsByProject,
@@ -1822,6 +1823,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   };
 
+  const openThreadRowInNewWindow = (threadRef: ScopedThreadRef) => {
+    const { href } = router.buildLocation({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(threadRef),
+    });
+    openThreadInNewWindow({ threadRef, href, m: messages });
+  };
   const navigateToDraft = (draftId: DraftId, state?: HistoryState) => {
     clearSelection();
     if (isMobile) {
@@ -1879,17 +1887,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
     changeThreadSearch("");
   };
-  const selectThreadSearchResult = useStableCallback((thread: EnvironmentThreadShell) => {
-    useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
-    const ref = scopeThreadRef(thread.environmentId, thread.id);
-    // A row listed for a message match opens find on it, as the palette does.
-    const match = threadSearchMatchByKey.get(
-      threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
-    );
-    const query = threadSearch.query;
-    navigateToThread(ref);
-    if (match) openThreadFindOnQuery(scopedThreadKey(ref), findForMessageMatch(match, query));
-  });
+  const selectThreadSearchResult = useStableCallback(
+    (thread: EnvironmentThreadShell, event?: ReactMouseEvent) => {
+      useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
+      const ref = scopeThreadRef(thread.environmentId, thread.id);
+      // Search results are not selectable, so only the new-window click differs from a plain one.
+      if (event && isThreadWindowModifier(event, isMacPlatform(navigator.platform))) {
+        openThreadRowInNewWindow(ref);
+        return;
+      }
+      // A row listed for a message match opens find on it, as the palette does.
+      const match = threadSearchMatchByKey.get(
+        threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
+      );
+      const query = threadSearch.query;
+      navigateToThread(ref);
+      if (match) openThreadFindOnQuery(scopedThreadKey(ref), findForMessageMatch(match, query));
+    },
+  );
   const handleThreadSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape" && !showThreadList) {
@@ -1961,30 +1976,45 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
 
   const readOpensPullRequestsInRightPanel = useStableCallback(() => routeThreadRef !== null);
-  const handleThreadClick = (event: ReactMouseEvent, threadRef: ScopedThreadRef) => {
+  const handleThreadClick = (
+    event: ReactMouseEvent | ReactKeyboardEvent,
+    threadRef: ScopedThreadRef,
+  ) => {
     if (isSidebarNestedLinkClick(event.target)) return;
-    const isMac = isMacPlatform(navigator.platform);
-    const isModClick = isMac ? event.metaKey : event.ctrlKey;
+    const action = resolveThreadClick(
+      event,
+      isMacPlatform(navigator.platform),
+      useThreadSelectionStore.getState().hasSelection(),
+    );
     const threadKey = scopedThreadKey(threadRef);
     const openThreadKey =
       routeRowThreadKey !== null && orderedThreadKeysRef.current.includes(routeRowThreadKey)
         ? routeRowThreadKey
         : null;
-    if (isModClick) {
-      event.preventDefault();
+    if (action !== "open") event.preventDefault();
+    if (action === "ignore") return;
+    if (action === "window") {
+      openThreadRowInNewWindow(threadRef);
+      return;
+    }
+    if (action === "toggle") {
       toggleThreadSelection(threadKey, openThreadKey);
       return;
     }
-    if (event.shiftKey) {
-      event.preventDefault();
+    if (action === "range") {
       rangeSelectTo(threadKey, orderedThreadKeysRef.current, openThreadKey);
       return;
     }
     // macOS keeps counting quick clicks across rows, so only the open row's trailing click is a double-click.
     if (routeThreadKey === threadKey) {
-      if (isTrailingDoubleClick(event.detail)) return;
+      if ("detail" in event && isTrailingDoubleClick(event.detail)) return;
       // Staying on the same route skips the usual thread-entry focus effect.
-      if (event.detail === 1 && !isMobile && !window.matchMedia("(pointer: coarse)").matches) {
+      if (
+        "detail" in event &&
+        event.detail === 1 &&
+        !isMobile &&
+        !window.matchMedia("(pointer: coarse)").matches
+      ) {
         const { terminalOpen } = selectThreadTerminalUiState(
           useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
           threadRef,
@@ -3569,6 +3599,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   readCanMoveThreads(threadRef.environmentId),
                 canTurnIntoProject: canTurnThreadIntoProject(threadRef),
                 canRename: !fromSearch,
+                canSelect: !fromSearch,
                 // With Labs off, an open window still offers its way back.
                 canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
                 isPoppedOut: wasPoppedOut,
@@ -3617,6 +3648,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "ungroup":
             void setThreadGroups(ungrouped([thread]));
+            return;
+          case "select":
+            toggleThreadSelection(threadKey);
             return;
           case "popout":
             if (wasPoppedOut) closeThreadPopout(threadRef);

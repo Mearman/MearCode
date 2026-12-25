@@ -6,11 +6,15 @@ import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadContextRecord } from "@t3tools/contracts/composerContext";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { MessagesSquareIcon } from "lucide-react";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 
 import { useClientSettings } from "~/hooks/useSettings";
 import { useProjectIconFallbacks } from "~/state/projects";
 import { useOwnerWindow } from "~/lib/ownerWindow";
+import { isMacPlatform } from "~/lib/utils";
+import { isThreadWindowModifier } from "~/threadClick";
+import { popOutThread } from "~/threadPopoutActions";
+import { threadPopoutsSupported } from "~/threadPopoutStore";
 import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
 import { textDirection } from "~/textDirection";
 import { buildThreadRouteParams } from "~/threadRoutes";
@@ -57,6 +61,7 @@ export function ThreadContextChip(props: {
   const title = shellTitle || metadata?.title.trim() || props.record.title;
   const navigate = useNavigate();
   const view = useOwnerWindow();
+  const messages = useMessages();
   return (
     <Tooltip>
       <TooltipTrigger
@@ -69,6 +74,18 @@ export function ThreadContextChip(props: {
                 to="/$environmentId/$threadId"
                 params={{ environmentId, threadId }}
                 onClick={(event) => {
+                  // The desktop app opens no window for its own address, so it makes one here.
+                  // A browser follows the link into a new tab or window itself.
+                  // Shift+click means a new window too, and is refused the same way.
+                  if (
+                    threadPopoutsSupported &&
+                    (event.shiftKey ||
+                      isThreadWindowModifier(event, isMacPlatform(navigator.platform)))
+                  ) {
+                    event.preventDefault();
+                    popOutThread(threadRef, messages);
+                    return;
+                  }
                   const shell = readThreadShell(threadRef);
                   if (shell?.lineage.sideChat !== true || event.button !== 0) return;
                   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -80,6 +97,11 @@ export function ThreadContextChip(props: {
                       resolveThreadOpenRoute(threadRef, shell, view !== window),
                     ),
                   });
+                }}
+                onAuxClick={(event) => {
+                  if (!threadPopoutsSupported || event.button !== 1) return;
+                  event.preventDefault();
+                  popOutThread(threadRef, messages);
                 }}
                 draggable={false}
               />

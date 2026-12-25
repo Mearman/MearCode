@@ -9,6 +9,7 @@ import type { MessageResolver } from "../i18n/messages";
 export type ThreadActionMenuId =
   | "find"
   | "popout"
+  | "select"
   | "new-thread-on-branch"
   | "turn-into-project"
   | "project-settings"
@@ -113,6 +114,8 @@ export interface ThreadActionMenuState {
   readonly isPoppedOut?: boolean;
   /** False where no inline title editor is rendered, such as sidebar search results. */
   readonly canRename?: boolean;
+  /** Sidebar rows only: they are what a selection holds. */
+  readonly canSelect?: boolean;
   readonly grouped?: boolean;
   /** The groups this thread can join. */
   readonly groups?: ReadonlyArray<ThreadGroup>;
@@ -169,6 +172,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "organize",
     "hand-off",
     "popout",
+    "select",
     "new-thread-on-branch",
     "project-settings",
     "mark-unread",
@@ -419,6 +423,15 @@ export function buildSidebarThreadMenuItems(
       : []),
   ];
   const organize: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
+    // For desktops where Alt+click moves windows.
+    ...(state.canSelect
+      ? [
+          {
+            id: "select" as const,
+            label: resolve(msg({ context: "verb, add the thread to a selection" })`Select`),
+          },
+        ]
+      : []),
     ...(state.grouped !== undefined
       ? [
           {
