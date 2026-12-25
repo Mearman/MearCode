@@ -14,7 +14,7 @@ Read from source, not reproduced here:
 - **One bad event breaks catching up.** Replay skips unknown event types, but fails on a known type whose payload will not decode.
 - **The scan for unreadable threads exists, and only a home import uses it.** `getUnreadableThreadIds` reads all 16 thread tables and repairs nothing.
 
-T3 Code has all of these. MearCode's changes to the files involved do not touch the failing paths.
+Upstream T3 Code has all of these. MearCode's changes to the files involved do not touch the failing paths.
 
 ### The known case
 
@@ -146,7 +146,7 @@ New nodes are SR1 to SR4 here. The connectivity plan already uses R for other no
   - Stock contracts decode every repaired row, the note, the server configuration, and a partly read thread, its shell and a project shell, with each required field unreadable in turn. Purging the thread removes its originals.
 - **Fails without it:** A test generated from the table list damages one row in each table, once with a refused value and once with broken JSON, then lists, opens, sends and restarts. On `main` the open fails. A table without a stated result fails the test. Further cases: a working run, a run fork with a deleted source, and an imported copy.
 - **Blocked by:** #155, #161.
-- **T3 Code has the fault:** Yes. The start-up part is reproduced in `pingdotgg/t3code#65251`; the rest is read from source.
+- **Upstream has the fault:** Yes. The start-up part is reproduced in `pingdotgg/t3code#65251`; the rest is read from source.
 
 ### SR2: Negative positions are renumbered in order
 
@@ -165,7 +165,7 @@ New nodes are SR1 to SR4 here. The connectivity plan already uses R for other no
   - The same holds when the rows arrive by home import.
 - **Fails without it:** Seed two threads with negative and positive items before the first run, one with fewer than 12 turns of a person and one with more. Open each, send, then rebuild with the `ProjectionReplay` test kit and compare positions. On `main` the longer one fails to open and the shorter one hides the recovered history. Leaving out the events makes only the rebuild fail.
 - **Blocked by:** SR1.
-- **T3 Code has the fault:** No. It never writes such rows. It can read the thread after this repair.
+- **Upstream has the fault:** No. It never writes such rows. It can read the thread after this repair.
 
 ### SR3: An event that will not decode no longer breaks catching up
 
@@ -178,7 +178,7 @@ New nodes are SR1 to SR4 here. The connectivity plan already uses R for other no
   - A consumer inside the server goes past the event once and does not act on it.
 - **Fails without it:** Damage one event in the middle of the retained history and resume two clients, on two threads, and a list from before it. Repeat the list with a bad project event. On `main` the stream fails.
 - **Blocked by:** SR1.
-- **T3 Code has the fault:** Yes, read from source.
+- **Upstream has the fault:** Yes, read from source.
 
 ### SR4: Other saved lists keep a bad entry and show the rest
 
@@ -195,4 +195,4 @@ New nodes are SR1 to SR4 here. The connectivity plan already uses R for other no
   - No bad entry gives access or starts a task.
 - **Fails without it:** One test per store with a good and a bad entry, from a list of stores that a new store must join. On `main` the mobile case finds the saved list deleted.
 - **Blocked by:** Nothing for mobile. SR1 for reporting the server's lists.
-- **T3 Code has the fault:** Yes, read from source.
+- **Upstream has the fault:** Yes, read from source.
