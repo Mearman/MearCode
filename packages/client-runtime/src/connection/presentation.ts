@@ -67,7 +67,7 @@ export function presentConnectionState(
   ) {
     return {
       phase: "reconnecting",
-      ...failureError(state.shownFailure ?? state.lastFailure),
+      ...failureError(state.lastFailure),
       awaitingApproval: true,
     };
   }
@@ -79,19 +79,19 @@ export function presentConnectionState(
     case "connecting":
       return {
         phase: state.attempt <= 1 && state.lastFailure === null ? "connecting" : "reconnecting",
-        ...failureError(state.shownFailure ?? state.lastFailure),
+        ...failureError(state.lastFailure),
       };
     case "connected":
       return { phase: "connected", error: null, traceId: null };
     case "backoff":
       return {
         phase: "reconnecting",
-        ...failureError(state.shownFailure ?? state.lastFailure),
+        ...failureError(state.lastFailure),
       };
     case "blocked":
       return {
         phase: state.lastFailure?.reason === "unsupported" ? "unsupported" : "error",
-        ...failureError(state.shownFailure ?? state.lastFailure),
+        ...failureError(state.lastFailure),
       };
   }
 }
