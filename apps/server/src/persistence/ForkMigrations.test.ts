@@ -13,7 +13,7 @@ import {
   runForkMigrations,
   type ForkMigration,
 } from "./ForkMigrations.ts";
-import { runMigrations } from "./Migrations.ts";
+import { BUILD_MIGRATION_HEAD, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
 const createProbe: ForkMigration = [
@@ -73,6 +73,29 @@ describe("fork migrations", () => {
       );
       assert.isTrue(Exit.isFailure(exit));
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("refuses such a history before upstream migrates", () =>
+    Effect.gen(function* () {
+      const dbPath = yield* databasePath;
+      const client = NodeSqliteClient.layer({ filename: dbPath });
+      yield* Effect.andThen(
+        runMigrations({ toMigrationInclusive: BUILD_MIGRATION_HEAD - 1 }),
+        runForkMigrations(),
+      ).pipe(Effect.provideService(ForkMigrations, [createProbe]), Effect.provide(client));
+      const before = yield* rows("effect_sql_migrations").pipe(Effect.provide(client));
+
+      const failure = yield* open(dbPath, Effect.void).pipe(
+        Effect.provideService(ForkMigrations, [[5, "Other", Effect.void]]),
+        Effect.flip,
+      );
+
+      assert.include(failure.message, "5_Other");
+      assert.deepStrictEqual(
+        yield* rows("effect_sql_migrations").pipe(Effect.provide(client)),
+        before,
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("issues no number or name that an earlier build recorded", () =>

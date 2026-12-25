@@ -12,6 +12,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
+import { ForkMigrations, runForkMigrations } from "./ForkMigrations.ts";
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
@@ -180,6 +181,56 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
         expect.objectContaining({ filename: dbPath, readonly: true }),
       );
       expect(recorded.opened.some((config) => !config.readonly)).toBe(false);
+      assert.deepEqual(yield* fs.readFile(dbPath), main);
+      assert.deepEqual(yield* fs.readFile(`${dbPath}-wal`), wal);
+    }).pipe(Effect.provide(layerT3Home)),
+  );
+
+  it.effect("refuses a fork history before upstream migrates", () =>
+    Effect.gen(function* () {
+      const recorded = BUILD_MIGRATION_HEAD - 1;
+      yield* migrateTo(recorded);
+      const { dbPath } = yield* ServerConfig.ServerConfig;
+      yield* runForkMigrations().pipe(
+        Effect.provideService(ForkMigrations, [[5, "Probe", Effect.void]]),
+        Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
+      );
+
+      const failure = yield* Effect.void.pipe(
+        Effect.provide(SqlitePersistence.layerCliConfig),
+        Effect.provideService(ForkMigrations, [[5, "Other", Effect.void]]),
+        Effect.flip,
+      );
+
+      assert.include(failure.message, "5_Other");
+      assert.equal(yield* latestRecordedMigrationId, recorded);
+    }).pipe(Effect.provide(layerT3Home)),
+  );
+
+  it.effect("refuses a fork history committed only in the WAL without checkpointing it", () =>
+    Effect.gen(function* () {
+      const { dbPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      yield* migrateTo();
+      const { main, wal } = yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`PRAGMA journal_mode = WAL`;
+        const main = yield* fs.readFile(dbPath);
+        yield* runForkMigrations().pipe(
+          Effect.provideService(ForkMigrations, [[5, "Probe", Effect.void]]),
+        );
+        return { main, wal: yield* fs.readFile(`${dbPath}-wal`) };
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+      yield* fs.writeFile(dbPath, main);
+      yield* fs.writeFile(`${dbPath}-wal`, wal);
+
+      const failure = yield* Effect.void.pipe(
+        Effect.provide(SqlitePersistence.layerCliConfig),
+        Effect.provideService(ForkMigrations, [[5, "Other", Effect.void]]),
+        Effect.flip,
+      );
+
+      assert.include(failure.message, "5_Other");
       assert.deepEqual(yield* fs.readFile(dbPath), main);
       assert.deepEqual(yield* fs.readFile(`${dbPath}-wal`), wal);
     }).pipe(Effect.provide(layerT3Home)),
