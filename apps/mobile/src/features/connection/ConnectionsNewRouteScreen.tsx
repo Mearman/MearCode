@@ -101,8 +101,10 @@ function PairingForm({
   const [initialPairing] = useState(() => parsePairingUrl(routePairingUrl || connectionPairingUrl));
   const [hostInput, setHostInput] = useState(linked?.host ?? initialPairing.host);
   const [codeInput, setCodeInput] = useState(initialPairing.code);
-  // Saved with the route as where its address came from.
-  const [fromLink, setFromLink] = useState(routePairingUrl !== "");
+  // Saved with the route as where its address came from. Unknown for a prefilled or restored one.
+  const [source, setSource] = useState<"typed" | "pairing-link" | undefined>(
+    routePairingUrl === "" ? undefined : "pairing-link",
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   // The user's own edit or submit dismisses the dev auto-connect report.
@@ -145,10 +147,10 @@ function PairingForm({
     if (pairing.code) {
       setHostInput(pairing.host);
       setCodeInput(pairing.code);
-      setFromLink(true);
+      setSource("pairing-link");
     } else {
       setHostInput(value);
-      setFromLink(false);
+      setSource("typed");
     }
     clearError();
   };
@@ -187,7 +189,7 @@ function PairingForm({
       const { host, code } = parsePairingUrl(pairingUrl);
       setHostInput(host);
       setCodeInput(code);
-      setFromLink(true);
+      setSource("pairing-link");
       onChangeConnectionPairingUrl(pairingUrl);
       setScannerPaused(true);
       setScannerLocked(false);
@@ -211,7 +213,7 @@ function PairingForm({
     setSubmitError(null);
     setIsSubmitting(true);
     onChangeConnectionPairingUrl(pairingUrl);
-    const outcome = await onConnectPress(pairingUrl, routeFor, fromLink ? "pairing-link" : "typed");
+    const outcome = await onConnectPress(pairingUrl, routeFor, source);
     if (!mountedRef.current) return;
     setIsSubmitting(false);
     setSubmitError(outcome.error);

@@ -178,7 +178,7 @@ const preparePairingRegistration = Effect.fn(
       label: descriptor.label,
       httpBaseUrl: target.httpBaseUrl,
       wsBaseUrl: target.wsBaseUrl,
-      source: input.source ?? (input.pairingUrl?.trim() ? "pairing-link" : "typed"),
+      ...(input.source === undefined ? {} : { source: input.source }),
     }),
   };
   // The registry checks again under its lease; this early check keeps a refused code unspent.
