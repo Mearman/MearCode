@@ -19,7 +19,7 @@ const HELD_BY: Record<QueueHoldCause, string> = {
   provider_failed: msg("Held after the provider failed"),
   provider_disabled: msg("Held because the provider is disabled"),
   worktree_missing: msg("Held because the worktree is missing"),
-  background_work: msg("Held while background work runs"),
+  background_work: msg("Held because background work was running"),
   restart: msg("Held after a restart"),
   steer_unconfirmed: msg("Held because it may already have reached the agent"),
 };

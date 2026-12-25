@@ -1041,7 +1041,7 @@
   "fc91c1eb7377cc01": "Retida após falha do provedor",
   "38d72d6926faad4d": "Retida porque o provedor está desativado",
   "27f20711d83f906e": "Retida porque a worktree não existe",
-  "039771c191b662df": "Retida enquanto há trabalho em segundo plano",
+  "cc6557ebe558e995": "Retida porque havia trabalho em segundo plano",
   "95074a5a3c4b753e": "Retida após uma reinicialização",
   "3be5b6d34d4899d9": "Retida porque talvez já tenha chegado ao agente",
   "f64e24d7f4fb68e1": "A conversa está arquivada",

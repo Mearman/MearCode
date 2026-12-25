@@ -1030,7 +1030,7 @@
   "fc91c1eb7377cc01": "Retenu après l’échec du fournisseur",
   "38d72d6926faad4d": "Retenu car le fournisseur est désactivé",
   "27f20711d83f906e": "Retenu car le worktree est introuvable",
-  "039771c191b662df": "Retenu pendant une tâche en arrière-plan",
+  "cc6557ebe558e995": "Retenu parce qu’une tâche en arrière-plan était en cours",
   "95074a5a3c4b753e": "Retenu après un redémarrage",
   "3be5b6d34d4899d9": "Retenu car il a peut-être déjà atteint l’agent",
   "f64e24d7f4fb68e1": "Le fil est archivé",

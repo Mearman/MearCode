@@ -4134,7 +4134,7 @@
   "fc91c1eb7377cc01": "Nach Anbieterfehler angehalten",
   "38d72d6926faad4d": "Angehalten, weil der Anbieter deaktiviert ist",
   "27f20711d83f906e": "Angehalten, weil der Worktree fehlt",
-  "039771c191b662df": "Angehalten, solange Hintergrundarbeit läuft",
+  "cc6557ebe558e995": "Angehalten, weil Hintergrundarbeit lief",
   "95074a5a3c4b753e": "Nach Neustart angehalten",
   "3be5b6d34d4899d9": "Angehalten, weil sie den Agenten vielleicht schon erreicht hat",
   "f64e24d7f4fb68e1": "Der Thread ist archiviert",
