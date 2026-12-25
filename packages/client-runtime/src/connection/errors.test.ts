@@ -1,6 +1,8 @@
 import { EnvironmentAuthInvalidError } from "@t3tools/contracts/environmentHttp";
 import { RelayEnvironmentConnectNotAuthorizedError } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import {
   isHostCredentialRefusal,
@@ -9,6 +11,7 @@ import {
   mapRemoteEnvironmentError,
 } from "./errors.ts";
 import { ManagedRelayRequestFailedError } from "../relay/managedRelay.ts";
+import { RemoteEnvironmentAuthFetchError } from "../rpc/http.ts";
 
 describe("mapManagedRelayError", () => {
   it("retries a tunnel that is still being set up, and blocks other refusals", () => {
@@ -122,6 +125,28 @@ describe("mapRemoteEnvironmentError / mapRemoteDpopEnvironmentError", () => {
       _tag: "ConnectionBlockedError",
       reason: "authentication",
       failureCause: "dpop_proof_rejected",
+    });
+  });
+});
+
+describe("a request that never arrives", () => {
+  it("says so plainly, without the client library's error", () => {
+    const url = "http://192.168.1.10:3773/api/auth/websocket-ticket";
+    const cause = new HttpClientError.HttpClientError({
+      reason: new HttpClientError.TransportError({
+        request: HttpClientRequest.post(url),
+        cause: new TypeError("Failed to fetch"),
+      }),
+    });
+    const failure = mapRemoteEnvironmentError(
+      new RemoteEnvironmentAuthFetchError({
+        message: `Failed to fetch remote environment endpoint ${url} (${String(cause)}).`,
+        cause,
+      }),
+    );
+    expect(failure).toMatchObject({
+      reason: "network",
+      detail: "The request did not reach the machine.",
     });
   });
 });

@@ -33,6 +33,7 @@ vi.mock(import("~/state/use-atom-command"), async (importOriginal) => ({
   useAtomCommand: (() => async () => ({ _tag: "Success" })) as never,
 }));
 
+import { page } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import type { EnvironmentPresentation } from "~/state/environments";
 import { EnvironmentRoutesList } from "./EnvironmentRoutesList";
@@ -60,7 +61,10 @@ function direct(id: string, httpBaseUrl: string): ConnectionRoute {
 
 const LAN = direct("lan", "http://192.168.1.10:3773/");
 
-function routesList(routes: ReadonlyArray<ConnectionRoute>) {
+function routesList(
+  routes: ReadonlyArray<ConnectionRoute>,
+  refusedRouteIds: ReadonlyArray<string> = [],
+) {
   const [first, ...rest] = routes;
   const entry: ConnectionCatalogEntry = {
     target: first!.target,
@@ -77,7 +81,7 @@ function routesList(routes: ReadonlyArray<ConnectionRoute>) {
     entry,
     connection: { phase: "available", error: null, traceId: null },
     serverConfig: null,
-    refusedRouteIds: [],
+    refusedRouteIds,
   };
   return <EnvironmentRoutesList environment={environment} onAddRoute={() => undefined} />;
 }
@@ -121,4 +125,40 @@ it("shows where each route came from, its latest failure and the route that work
   await expect.element(screen.getByText(/Failed .* ago: It timed out\./)).toBeVisible();
   await expect.element(screen.getByText(/Last worked 3h ago/)).toBeVisible();
   expect(screen.getByText(/Source not known/).elements()).toHaveLength(2);
+});
+
+it("shows the whole source of a route on a phone-width screen", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(390, 800);
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  const long = direct("long", "http://a-rather-long-machine-name.example-tailnet.ts.net:3773/");
+  await using screen = await render(routesList([long]));
+
+  const line = screen.getByText(/Source not known/).element();
+  expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth);
+});
+
+it("says once why a route's sign-in was refused, and what to do", async () => {
+  routeHealth.current = {
+    lastConnected: null,
+    failures: new Map([
+      [
+        "lan",
+        {
+          error: new ConnectionTransientError({
+            reason: "transport",
+            detail: "The environment session was revoked.",
+          }),
+          at: NOW - 5 * 60_000,
+          answered: true,
+        },
+      ],
+    ]),
+  };
+  await using screen = await render(routesList([LAN], ["lan"]));
+
+  await expect.element(screen.getByText("Pair this address again with Add route.")).toBeVisible();
+  expect(screen.getByText(/The host refused/).elements()).toHaveLength(0);
 });
