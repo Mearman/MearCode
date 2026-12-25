@@ -529,6 +529,8 @@ export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 
 type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }> & {
   readonly allowAlreadySettled?: true;
+  /** As on `thread.stop`: with `holdQueue`, false when the caller stops the delegated tasks itself. */
+  readonly stopDelegatedTasks?: false;
 };
 type DispatchCommand =
   | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
@@ -562,8 +564,10 @@ export interface OrchestratorV2Shape {
     taskId?: NodeId,
     onPendingContinuation?: (run: OrchestrationV2Run) => void,
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
+  /** With `unstartedOnly`, ends a continuation still to start and leaves one that started alone. */
   readonly interruptRunFollowingRestart: (
     command: Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }>,
+    options?: { readonly unstartedOnly?: true },
   ) => Effect.Effect<
     { readonly run: OrchestrationV2Run; readonly dispatch?: OrchestratorV2DispatchResult },
     OrchestratorV2Error
@@ -958,6 +962,7 @@ function isAllowedOnImportedThread(command: OrchestrationV2ServerCommand): boole
     case "thread.issue.unlink":
     case "thread.title.regeneration.complete":
     case "thread.stop":
+    case "run.interrupt":
     // These name a thread that does not exist yet; a fork only reads its source.
     case "thread.create":
     case "thread.fork":
@@ -16234,6 +16239,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
     readonly projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "subagents">;
     readonly cohortRunIds: ReadonlyArray<RunId>;
+    /** Queued continuations of the run Stop named, which end instead of being held. */
+    readonly endedRunIds?: ReadonlySet<RunId>;
     readonly now: DateTime.Utc;
   }) {
     const emitEvent = emit(input.events, input.command);
@@ -16311,7 +16318,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* markStoppedRun({ ...input, thread, run });
       }
       if (run.status !== "queued") continue;
-      if (bufferedMessageIds.has(run.userMessageId)) {
+      if (bufferedMessageIds.has(run.userMessageId) || input.endedRunIds?.has(run.id) === true) {
         yield* dispatchQueuedRunCancel(
           {
             type: "queued-run.cancel",
@@ -17415,8 +17422,54 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /** Whether a run other than `named` started after it, so a Stop for `named` came too late. */
+  const anotherRunStartedSince = Effect.fn("Orchestrator.anotherRunStartedSince")(function* (
+    command: RunInterruptCommand,
+    named: OrchestrationV2Run,
+    runs: ReadonlyArray<OrchestrationV2Run>,
+    continuations: ReadonlyArray<OrchestrationV2Run>,
+  ) {
+    // A restart that puts an unaccepted run back in the queue rewrites its message, not its request time.
+    const queuedAt =
+      named.status === "queued"
+        ? ((yield* loadProjectionForCommand(command, ["turnItems"], {
+            turnItemTypes: ["user_message"],
+            turnItemRunIds: [named.id],
+          })).turnItems[0]?.updatedAt ?? named.requestedAt)
+        : null;
+    const later = runs.filter((run) => {
+      if (run.id === named.id || run.status === "queued") return false;
+      if (run.status === "cancelled" && run.startedAt === null) return false;
+      if (isLiveRun(run)) return true;
+      if (queuedAt !== null) {
+        const startedAt = run.startedAt ?? run.completedAt ?? run.requestedAt;
+        return DateTime.isGreaterThan(startedAt, queuedAt);
+      }
+      return run.startedAt === null ||
+        named.startedAt === null ||
+        DateTime.Equivalence(run.startedAt, named.startedAt)
+        ? runRanAfter(run, named)
+        : DateTime.isGreaterThan(run.startedAt, named.startedAt);
+    });
+    const continued = later.filter((run) =>
+      continuations.some((continuation) => continuation.id === run.id),
+    );
+    if (continued.length < later.length) return true;
+    if (continued.length === 0) return false;
+    // A continuation the provider never accepted is still the named run waiting to continue.
+    const { providerTurns } = yield* loadProjectionForCommand(command, ["providerTurns"], {
+      providerTurnAttemptIds: continued.flatMap((run) =>
+        run.activeAttemptId === null ? [] : [run.activeAttemptId],
+      ),
+    });
+    return continued.some((run) => !continuationFailedBeforePrompt(run, providerTurns));
+  });
+
+  /** Stops the thread. A `run.interrupt` does so only while no run has started since the one it names. */
   const dispatchThreadStop = Effect.fn("Orchestrator.dispatchThreadStop")(function* (
-    command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.stop" }>,
+    command:
+      | Extract<OrchestrationV2ServerCommand, { readonly type: "thread.stop" }>
+      | RunInterruptCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
@@ -17428,11 +17481,46 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command,
       ["runs", "providerThreads", "subagents"],
       {
-        stopRunIds: turnItems.flatMap((item) => (item.runId === null ? [] : [item.runId])),
+        stopRunIds: [
+          ...(command.type === "run.interrupt" ? [command.runId] : []),
+          ...turnItems.flatMap((item) => (item.runId === null ? [] : [item.runId])),
+        ],
       },
     );
     const projection = { ...records, turnItems };
     if (projection.thread.deletedAt !== null) return undefined;
+    let named: OrchestrationV2Run | undefined;
+    let endedRunIds: ReadonlySet<RunId> = new Set();
+    if (command.type === "run.interrupt") {
+      const refuse = (cause: string) =>
+        new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause,
+        });
+      named = projection.runs.find((run) => run.id === command.runId);
+      if (named === undefined) {
+        return yield* refuse(`Nothing was stopped: this thread has no run ${command.runId}.`);
+      }
+      const continuations = projection.runs.some(
+        (run) => run.id !== command.runId && run.restartContinuationOfRunId !== undefined,
+      )
+        ? (yield* loadProjectionForCommand(command, ["runs"], {
+            runIds: [command.runId],
+            includeRestartContinuations: true,
+          })).runs.filter((run) => run.id !== command.runId)
+        : [];
+      if (yield* anotherRunStartedSince(command, named, projection.runs, continuations)) {
+        return yield* refuse(
+          `Nothing was stopped: another run has started since run ${command.runId}.`,
+        );
+      }
+      endedRunIds = new Set(
+        [...continuations, ...(named.restartContinuationOfRunId === undefined ? [] : [named])]
+          .filter((run) => run.status === "queued")
+          .map((run) => run.id),
+      );
+    }
     // Queued after the interrupt, since a thread's effects run in order.
     const stopDelegatedTasks =
       command.stopDelegatedTasks === false ||
@@ -17444,11 +17532,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? Effect.void
         : Ref.update(effects, (existing) => [...existing, delegatedTasksStopEffect(command)]);
     const latestRun = projection.runs.findLast((run) => run.status !== "queued");
+    // Stop must still commit when a child can't be read, so a failed repair's partial events are dropped.
+    const repairIdleOrphans = Effect.gen(function* () {
+      const repairEvents = yield* Ref.make(yield* Ref.get(events));
+      const repaired = yield* Effect.exit(
+        cancelIdleOrphans({ command, events: repairEvents, projection }),
+      );
+      if (Exit.isSuccess(repaired)) return yield* Ref.set(events, yield* Ref.get(repairEvents));
+      yield* Effect.logWarning("Stop could not cancel orphaned delegated follow-ups", {
+        threadId: command.threadId,
+        cause: repaired.cause,
+      });
+    });
     const target =
-      projection.runs.findLast(
-        (run) =>
-          run.status === "preparing" || run.status === "starting" || run.status === "running",
-      ) ??
+      (named !== undefined && isActiveRun(named) ? named : projection.runs.findLast(isLiveRun)) ??
       (derivePendingBackgroundWork({
         latestRun,
         providerThreads: projection.providerThreads,
@@ -17482,11 +17579,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const enqueued = yield* Ref.get(interruptEffects);
         yield* Ref.update(events, (existing) => [...existing, ...written]);
         yield* Ref.update(effects, (existing) => [...existing, ...enqueued]);
-        yield* cancelIdleOrphans({ command, events, projection });
+        if (named !== undefined && named.id !== target.id && named.status !== "queued") {
+          yield* markStoppedRun({
+            command,
+            events,
+            thread: projection.thread,
+            run: named,
+            now: yield* DateTime.now,
+          });
+        }
+        yield* repairIdleOrphans;
         yield* stopDelegatedTasks;
         return interrupted.value;
       }
-      yield* Effect.logWarning("thread.stop could not interrupt the running turn", {
+      yield* Effect.logWarning("Stop could not interrupt the running turn", {
         threadId: command.threadId,
         runId: target.id,
         cause: interrupted.cause,
@@ -17499,6 +17605,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const reached = new Map<RunId, OrchestrationV2Run>();
     if (target !== undefined) reached.set(target.id, target);
     if (executed !== null && !hasLiveRun({ runs: [executed] })) reached.set(executed.id, executed);
+    // A queued run only waits: a marker would still stop it once a person sends it.
+    if (named !== undefined && named.status !== "queued") reached.set(named.id, named);
     for (const run of reached.values()) {
       // The record still stops a late tool call, but a run that ended with nothing left to
       // continue loses no work to Stop, so the thread's activity time stays.
@@ -17547,8 +17655,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         now,
       });
     }
-    yield* holdStoppedThread({ command, events, projection, cohortRunIds: [], now });
-    yield* cancelIdleOrphans({ command, events, projection });
+    yield* holdStoppedThread({
+      command,
+      events,
+      projection,
+      cohortRunIds: [],
+      endedRunIds,
+      now,
+    });
+    yield* repairIdleOrphans;
     yield* stopDelegatedTasks;
     return undefined;
   });
@@ -19591,32 +19706,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
           break;
         }
-        cancelUnsettledEffects = yield* dispatchRunInterrupt(command, events, effects);
-        if (command.holdQueue === true) {
-          // Stop must still commit when a child can't be read, so a failed repair's
-          // partial events are dropped.
-          const repairEvents = yield* Ref.make(yield* Ref.get(events));
-          const repaired = yield* Effect.exit(
-            loadProjectionForCommand(command, ["subagents", "turnItems"], {
-              turnItemTypes: ["subagent"],
-              turnItemStatuses: ["pending", "running", "waiting"],
-            }).pipe(
-              Effect.flatMap((projection) =>
-                cancelIdleOrphans({ command, events: repairEvents, projection }),
-              ),
-            ),
-          );
-          if (Exit.isSuccess(repaired)) yield* Ref.set(events, yield* Ref.get(repairEvents));
-          else
-            yield* Effect.logWarning("Stop could not cancel orphaned delegated follow-ups", {
-              threadId: command.threadId,
-              cause: repaired.cause,
-            });
-          yield* Ref.update(effects, (existing) => [
-            ...existing,
-            delegatedTasksStopEffect(command),
-          ]);
-        }
+        cancelUnsettledEffects =
+          command.holdQueue === true
+            ? yield* dispatchThreadStop(command, events, effects)
+            : yield* dispatchRunInterrupt(command, events, effects);
         break;
       case "thread.stop":
         cancelUnsettledEffects = yield* dispatchThreadStop(command, events, effects);
@@ -20031,7 +20124,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.pull-request.watch" ||
           command.type === "thread.interrupt.unresponsive" ||
           command.type === "thread.stop" ||
-          (command.type === "run.interrupt" && command.allowAlreadySettled === true) ||
+          (command.type === "run.interrupt" &&
+            (command.allowAlreadySettled === true || command.holdQueue === true)) ||
           command.type === "subagent.stop" ||
           // Closing a share again, or after it ended, is not an error.
           command.type === "thread.guest-share.close" ||
@@ -20329,7 +20423,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const dispatchWithReceiptEffect: typeof dispatchCommandWithReceipt = (...args) => {
     const [command] = args;
     const dispatch = dispatchCommandWithReceipt(...args);
-    if (command.type !== "thread.stop" && command.type !== "thread.workspace.move") return dispatch;
+    const isStop =
+      command.type === "thread.stop" ||
+      (command.type === "run.interrupt" && command.holdQueue === true);
+    if (!isStop && command.type !== "thread.workspace.move") return dispatch;
     return dispatch.pipe(
       Effect.tap((result) => {
         if (result.replayed) return Effect.void;
@@ -20489,7 +20586,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const interruptRunFollowingRestart: OrchestratorV2Shape["interruptRunFollowingRestart"] =
-    Effect.fn("Orchestrator.interruptRunFollowingRestart")(function* (command) {
+    Effect.fn("Orchestrator.interruptRunFollowingRestart")(function* (command, options) {
       return yield* threadDispatch.withLock(
         command.threadId,
         Effect.gen(function* () {
@@ -20517,6 +20614,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             return { run, dispatch };
           }
           if (isActiveRun(run)) {
+            if (options?.unstartedOnly === true) return { run };
             const active = yield* loadProjectionForCommand(command, ["runs"], {
               runStatuses: ["preparing", "starting", "running", "waiting"],
             });

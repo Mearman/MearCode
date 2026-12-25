@@ -1087,6 +1087,34 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
+  it.effect("names the run a client shows, so Stop cannot reach one that starts meanwhile", () =>
+    Effect.gen(function* () {
+      const runId = RunId.make("shown-run");
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({
+        commands,
+        projects: [],
+        advertiseThreadStop: true,
+      });
+
+      yield* interruptThreadTurn({
+        commandId: CommandId.make("stop-shown-run"),
+        threadId: v2ThreadId,
+        runId,
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+      expect(commands).toEqual([
+        {
+          type: "run.interrupt",
+          commandId: "stop-shown-run",
+          threadId: v2ThreadId,
+          runId,
+          holdQueue: true,
+        },
+      ]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
   it.effect(
     "uses targeted projection field reads for stop, interrupt, revert, and worktree launch",
     () =>

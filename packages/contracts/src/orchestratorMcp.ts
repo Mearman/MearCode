@@ -757,8 +757,9 @@ export const OrchestratorMcpThreadInterruptInput = Schema.Struct({
   reason: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
   /**
    * Stop the thread as its Stop button does instead: interrupt its running
-   * turn whichever run that is, hold its queued messages, end its pull request
-   * watches and stop every task it delegated. `runId` is then not used.
+   * turn, hold its queued messages, end its pull request watches and stop every
+   * task it delegated. With `runId`, only while no other run has started since
+   * that one; without it, whichever run is running.
    */
   stop: Schema.optional(Schema.Boolean),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),

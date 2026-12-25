@@ -474,7 +474,7 @@ export interface ThreadManagementServiceShape {
     threadId: ThreadId,
   ) => Effect.Effect<void, LegacyV1ThreadImporter.LegacyV1ThreadImportError>;
   readonly dispatch: (
-    command: OrchestrationV2ServerCommand,
+    ...args: Parameters<Orchestrator.OrchestratorV2["Service"]["dispatch"]>
   ) => Effect.Effect<
     Orchestrator.OrchestratorV2DispatchResult,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
@@ -1976,6 +1976,18 @@ const make = Effect.gen(function* () {
       } as const;
     }
     if (explicitRun !== undefined && isTerminalRunStatus(explicitRun.status)) {
+      // A run that a restart cut can still have its continuation to come.
+      yield* orchestrator.interruptRunFollowingRestart(
+        {
+          type: "run.interrupt",
+          threadId: input.threadId,
+          commandId: input.commandId,
+          runId: explicitRun.id,
+          ...(input.reason === undefined ? {} : { reason: input.reason }),
+          ...(input.stoppedBy === undefined ? {} : { stoppedBy: input.stoppedBy }),
+        },
+        { unstartedOnly: true },
+      );
       return {
         type: "already_terminal",
         run: explicitRun as OrchestrationV2Run & {
@@ -1984,6 +1996,20 @@ const make = Effect.gen(function* () {
       } as const;
     }
     if (explicitRun?.status === "queued") {
+      const { messages } = yield* getProjectThreadRecords(input, ["messages"], {
+        messageIds: [explicitRun.userMessageId],
+      });
+      // What a person queued is theirs to remove.
+      if (
+        messages.some(
+          (message) => message.createdBy === "user" && message.scheduledTaskId === undefined,
+        )
+      ) {
+        return yield* new ThreadManagementThreadNotInterruptibleError({
+          threadId: input.threadId,
+          runId: explicitRun.id,
+        });
+      }
       const dispatch = yield* orchestrator.dispatch({
         type: "queued-run.cancel",
         commandId: input.commandId,

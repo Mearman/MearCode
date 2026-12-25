@@ -13,7 +13,7 @@ import {
   deriveResumableRunId,
   deriveThreadRuntime,
   deriveThreadStructureRuntime,
-  threadRuntimeHasInterruptibleRun,
+  interruptibleRunId,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { runStopRequested } from "@t3tools/client-runtime/state/thread-workflows";
 import {
@@ -121,9 +121,7 @@ export function useThreadRunControls(ref: ThreadRef): ThreadRunControls {
       const activeRunId = busy ? (runtime?.activeRunId ?? null) : null;
       return {
         busy,
-        interruptibleRunId: threadRuntimeHasInterruptibleRun(runtime)
-          ? (runtime?.activeRunId ?? null)
-          : null,
+        interruptibleRunId: interruptibleRunId(runtime),
         canSteer: canSteerRun(projection, { canPromoteToSteer }, activeRunId),
         canResume: canResumeThread(
           projection,

@@ -730,14 +730,17 @@ export function threadLimitRecoveryOwnsSnooze(
   );
 }
 
+/** The run a Stop pressed on this runtime names, so it cannot reach one that starts meanwhile. */
+export function interruptibleRunId(
+  runtime: ThreadStructureRuntime | null | undefined,
+): RunId | null {
+  return threadRuntimeIsActive(runtime) ? (runtime?.activeRunId ?? null) : null;
+}
+
 export function threadRuntimeHasInterruptibleRun(
   runtime: ThreadStructureRuntime | null | undefined,
 ): boolean {
-  return (
-    threadRuntimeIsActive(runtime) &&
-    runtime?.activeRunId !== null &&
-    runtime?.activeRunId !== undefined
-  );
+  return interruptibleRunId(runtime) !== null;
 }
 
 type BackgroundWorkKind = OrchestrationV2PendingBackgroundTask["kind"];

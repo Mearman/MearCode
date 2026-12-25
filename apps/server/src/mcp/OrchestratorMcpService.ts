@@ -147,6 +147,7 @@ import {
   delegatedTaskRuns,
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
@@ -338,6 +339,19 @@ export function threadManagementFailure(error: unknown): OrchestratorMcpFailure 
     case "ThreadManagementProviderInstanceDisabledError":
       return failure("invalid_request", error.message);
   }
+}
+
+const isDispatchError = Schema.is(Orchestrator.OrchestratorDispatchError);
+const isPreviouslyRejectedError = Schema.is(
+  Orchestrator.OrchestratorCommandPreviouslyRejectedError,
+);
+
+/** Why the orchestrator refused this command itself; undefined for any other failure. */
+function commandRefusal(error: unknown, commandId: CommandId): string | undefined {
+  if (isPreviouslyRejectedError(error) && error.commandId === commandId) return error.detail;
+  return isDispatchError(error) && error.commandId === commandId && typeof error.cause === "string"
+    ? error.cause
+    : undefined;
 }
 
 // Without a reason, a Stop reads as the user's (see RUN_STOPPED_BY_USER_REASON).
@@ -4634,9 +4648,15 @@ const make = Effect.gen(function* () {
       if (input.stop === true) {
         const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-stop" });
         const reason = agentStopReason(input.reason);
-        // The cause goes to the log; the caller learns only that the stop failed.
-        const stopFailed = (error: unknown) =>
-          Effect.logWarning("orchestrator-mcp.thread-stop-failed", {
+        const { runId } = input;
+        // The cause goes to the log; the caller learns only that the stop failed, or why the
+        // thread refused to stop for the run it named.
+        const stopFailed = (error: unknown) => {
+          const refusal = runId === undefined ? undefined : commandRefusal(error, commandId);
+          if (refusal !== undefined) {
+            return Effect.fail(failure("thread_not_interruptible", refusal));
+          }
+          return Effect.logWarning("orchestrator-mcp.thread-stop-failed", {
             threadId: input.threadId,
             error,
           }).pipe(
@@ -4646,10 +4666,13 @@ const make = Effect.gen(function* () {
               ),
             ),
           );
+        };
         const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
         const stopped = yield* Effect.gen(function* () {
           const stopped = yield* threadManagement.dispatch({
-            type: "thread.stop",
+            ...(runId === undefined
+              ? { type: "thread.stop" as const }
+              : { type: "run.interrupt" as const, runId, holdQueue: true }),
             commandId,
             threadId: input.threadId,
             // Descendants are stopped below, under the same mode limit, not by the orchestrator.

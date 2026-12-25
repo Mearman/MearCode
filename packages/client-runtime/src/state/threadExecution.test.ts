@@ -32,6 +32,7 @@ import {
   formatSelectedEffort,
   isBackgroundWorkStopPending,
   presentRunStop,
+  interruptibleRunId,
   threadRuntimeHasInterruptibleRun,
   deriveThreadPendingBackgroundTasks,
 } from "./threadExecution.ts";
@@ -291,6 +292,7 @@ describe("thread execution presentation", () => {
       activeRunId: runningRun.id,
     });
     expect(threadRuntimeHasInterruptibleRun(runtime)).toBe(true);
+    expect(interruptibleRunId(runtime)).toBe(runningRun.id);
   });
 
   it("marks an open run whose provider turn already ended", () => {
@@ -394,6 +396,7 @@ describe("thread execution presentation", () => {
       activeRunId: null,
     });
     expect(threadRuntimeHasInterruptibleRun(runtime)).toBe(false);
+    expect(interruptibleRunId(runtime)).toBeNull();
   });
 
   it("names a starting provider by its instance display name, falling back to the driver label", () => {
