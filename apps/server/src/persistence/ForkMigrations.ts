@@ -6,7 +6,7 @@ import * as SqlError from "effect/sql/SqlError";
 
 // Upstream's migrator skips every id at or below the highest in its ledger, so a fork entry there
 // would suppress the upstream migration that later takes the id. Name fork tables `fork_*`.
-const LEDGER = "fork_migrations";
+export const FORK_MIGRATIONS_TABLE = "fork_migrations";
 
 export type ForkMigration = readonly [
   id: number,
@@ -35,10 +35,11 @@ export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
 export const pendingForkMigrations = Effect.fn("pendingForkMigrations")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const entries = yield* ForkMigrations;
-  const tables = yield* sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${LEDGER}`;
+  const tables =
+    yield* sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${FORK_MIGRATIONS_TABLE}`;
   if (tables.length === 0) return entries;
   const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
-    SELECT migration_id, name FROM ${sql(LEDGER)}
+    SELECT migration_id, name FROM ${sql(FORK_MIGRATIONS_TABLE)}
   `;
   const recorded = new Map(rows.map((row) => [row.migration_id, row.name]));
   const latest = Math.max(0, ...recorded.keys());
@@ -62,6 +63,6 @@ export const runForkMigrations = Effect.fn("runForkMigrations")(function* () {
     loader: Migrator.fromRecord(
       Object.fromEntries(pending.map(([id, name, migration]) => [`${id}_${name}`, migration])),
     ),
-    table: LEDGER,
+    table: FORK_MIGRATIONS_TABLE,
   });
 });

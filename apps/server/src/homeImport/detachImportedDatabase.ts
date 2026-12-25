@@ -15,6 +15,7 @@ import {
   removeSettleScripts,
   withReferencingTables,
 } from "../persistence/databaseLiveState.ts";
+import { FORK_MIGRATIONS_TABLE } from "../persistence/ForkMigrations.ts";
 import { IMPORTED_HOME_TABLE, markImportedHome } from "./importedHome.ts";
 import type { SourcePaths } from "./sourcePaths.ts";
 
@@ -25,6 +26,7 @@ import type { SourcePaths } from "./sourcePaths.ts";
 export const CARRIED_TABLES: ReadonlySet<string> = new Set([
   "effect_sql_migrations",
   "cluster_migrations",
+  FORK_MIGRATIONS_TABLE,
   IMPORTED_HOME_TABLE,
   "orchestration_events",
   "orchestration_v2_events",
