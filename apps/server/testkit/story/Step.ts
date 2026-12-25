@@ -66,6 +66,13 @@ export type Step =
     }
   | { readonly _tag: "Absent"; readonly threadId: ThreadId }
   | {
+      readonly _tag: "Run";
+      readonly summary: string;
+      readonly effect: Effect.Effect<void, unknown>;
+    }
+  | { readonly _tag: "BackUpDatabase" }
+  | { readonly _tag: "RestoreDatabase" }
+  | {
       readonly _tag: "BrowserFocus";
       readonly threadId: ThreadId;
       readonly expected: boolean;
@@ -174,6 +181,19 @@ export const browserFocus = (threadId: ThreadId, expected: boolean): Step => ({
 });
 
 export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
+
+/** Runs a self-contained effect outside the server, such as a change to the workspace. */
+export const run = (summary: string, effect: Effect.Effect<void, unknown>): Step => ({
+  _tag: "Run",
+  summary,
+  effect,
+});
+
+/** Keeps a copy of the orchestration tables for `restoreDatabase`. */
+export const backUpDatabase = (): Step => ({ _tag: "BackUpDatabase" });
+
+/** Puts the orchestration tables back as `backUpDatabase` kept them, as a restored backup does. */
+export const restoreDatabase = (): Step => ({ _tag: "RestoreDatabase" });
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 
