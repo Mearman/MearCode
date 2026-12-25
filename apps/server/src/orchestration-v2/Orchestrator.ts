@@ -49,6 +49,7 @@ import {
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2ModelSwitch,
   type OrchestrationV2Run,
+  type QueueHoldCause,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ThreadShell,
@@ -81,12 +82,10 @@ import { orchestratorMcpQuestionBlocksSend } from "@t3tools/contracts/orchestrat
 import { ProviderInstanceId, type ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   ProviderInteractionMode,
-  isRuntimeModeAbove,
   RuntimeMode,
 } from "@t3tools/contracts/providerPolicy";
 import {
   type ServerSettings as ServerSettingsValue,
-  resolveProviderInstanceEnabled,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts/settings";
 import {
@@ -221,7 +220,6 @@ import {
   runOutcome,
 } from "./RestartBackgroundNote.ts";
 import {
-  isBufferedProviderNotification,
   isLaunchCompletion,
   isUnreadSteer,
   isUndeliveredMailboxSteer,
@@ -276,7 +274,25 @@ import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
-import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
+import {
+  isAutomaticCompletionRun,
+  isBufferedProviderNotification,
+  queuedRunsInDeliveryOrder,
+} from "@t3tools/shared/queuedRunOrder";
+import {
+  clearQueueWait,
+  followsCurrentConversation,
+  holdQueuedRun,
+  instanceDisabledForProject,
+  joinQueueHold,
+  queueHoldCauseOf,
+  queueStartBlock,
+  queuedRunModelSelection,
+  releaseQueuedRun,
+  threadQueueBlock,
+  type QueueWaitReason,
+  usageLimitHoldsQueue,
+} from "@t3tools/shared/queueWait";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
   endOrphanedNativeSubagent,
@@ -1387,37 +1403,6 @@ function nextQueuedRun(
   );
 }
 
-// Delegated completions, monitor notifications and queued messages that name no model never choose a
-// model, so a queued one runs on the thread's current pick rather than the one frozen at queue time.
-function followsCurrentConversation(
-  message:
-    | Pick<
-        OrchestrationV2ConversationMessage,
-        | "createdBy"
-        | "creationSource"
-        | "notification"
-        | "delegatedCompletion"
-        | "followsThreadSelection"
-      >
-    | undefined,
-): boolean {
-  return (
-    message?.delegatedCompletion !== undefined ||
-    message?.followsThreadSelection === true ||
-    (message?.notification?.source.kind === "monitor" && !isBufferedProviderNotification(message))
-  );
-}
-
-function queuedRunModelSelection(
-  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
-  run: OrchestrationV2Run,
-): ModelSelection {
-  const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
-  return followsCurrentConversation(message)
-    ? projection.thread.modelSelection
-    : run.modelSelection;
-}
-
 /** The selection the thread will be on once every queued run has started. */
 function queueTailModelSelection(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
@@ -1430,52 +1415,6 @@ function queueTailModelSelection(
         ),
     )?.modelSelection ?? projection.thread.modelSelection
   );
-}
-
-function instanceDisabledForProject(
-  settings: Pick<ServerSettingsValue, "providerInstances" | "projectSettingsOverrides">,
-  projectId: ProjectId,
-  providerInstanceId: ProviderInstanceId,
-): boolean {
-  const projectOverride =
-    settings.projectSettingsOverrides[projectId]?.providerInstances?.[providerInstanceId]?.enabled;
-  if (projectOverride !== undefined) return !projectOverride;
-  const machineInstance = Object.hasOwn(settings.providerInstances, providerInstanceId)
-    ? settings.providerInstances[providerInstanceId]
-    : undefined;
-  return machineInstance !== undefined && !resolveProviderInstanceEnabled(machineInstance);
-}
-
-/**
- * The provider's latest run stopped on its usage limit and nothing ran after it.
- * With `now` (automatic starts), a run on another provider since does not lift
- * a reported reset still in the future; an unknown reset is lifted, as transient 429s are.
- */
-function usageLimitHoldsQueue(
-  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems" | "providerSessions">,
-  providerInstanceId: ModelSelection["instanceId"],
-  now?: DateTime.Utc,
-): boolean {
-  let latestSession: OrchestrationV2ThreadProjection["providerSessions"][number] | undefined;
-  for (const session of projection.providerSessions) {
-    if (
-      session.providerInstanceId === providerInstanceId &&
-      (latestSession === undefined ||
-        DateTime.isGreaterThan(session.updatedAt, latestSession.updatedAt))
-    ) {
-      latestSession = session;
-    }
-  }
-  const limited = usageLimitBlockedRun(
-    projection.runs.filter((run) => run.providerInstanceId === providerInstanceId),
-    projection.turnItems,
-    latestSession?.lastError ?? null,
-  );
-  if (limited === null) return false;
-  if (latestExecutedRun(projection.runs)?.id === limited.id) return true;
-  if (now === undefined) return false;
-  const resetAt = latestRootProviderFailure(limited, projection.turnItems)?.resetAt;
-  return resetAt != null && Date.parse(resetAt) > DateTime.toEpochMillis(now);
 }
 
 function pullRequestSnapshotEndsWatch(
@@ -1546,7 +1485,7 @@ function isStalePullRequestWatchStamp(
  * wake waits for those reads, which start the queue again; later queued work goes ahead of it. A
  * wake with any current news, such as another pull request's comments, does not wait.
  */
-function pullRequestWatchWakeAwaitsRead(
+export function pullRequestWatchWakeAwaitsRead(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
   run: OrchestrationV2Run,
 ): boolean {
@@ -3159,6 +3098,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return effects.find((effect) => effect.status === "pending" || effect.status === "running");
   });
 
+  /** How one pass of the queue starter ended. Every exit names one, so a new exit cannot be silent. */
+  type QueueStartOutcome =
+    | { readonly _tag: "started" | "start_failed" | "nothing_queued" | "ineligible" }
+    | { readonly _tag: "waiting"; readonly reason: QueueWaitReason }
+    | { readonly _tag: "held"; readonly cause: QueueHoldCause; readonly leftUnheld: boolean };
+
   // Queue positions only order messages within their lane. Keep Send now ahead of older
   // notifications until the rewind waiter has reacquired the thread lock.
   const rewindStarts = new Map<ThreadId, { runId: RunId; selected: boolean }>();
@@ -3175,7 +3120,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly userStarted?: boolean;
       },
     ) {
-      if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
+      if (!(yield* projectionStore.canStartQueuedRun(threadId))) {
+        return { _tag: "ineligible" as const };
+      }
       const recentRuns: ProjectionRecordFilter["recentCommandRuns"] = {
         omitOlderCompletedRuns: true,
         keepRunIds: [options?.failedRunId, options?.endedRunId, options?.queuedRunId].flatMap(
@@ -3183,14 +3130,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       };
       let projection = yield* readCommandProjection(threadId, recentRuns);
-      if (
-        projection.thread.archivedAt !== null ||
-        projection.thread.deletedAt !== null ||
-        // A thread waiting to move, moving or moved starts nothing more here.
-        (projection.thread.handoff !== undefined && projection.thread.handoff.state !== "failed") ||
-        projection.runs.some(isActiveRun)
-      ) {
-        return;
+      const threadBlock = threadQueueBlock(projection);
+      if (threadBlock !== null) {
+        return { _tag: "waiting" as const, reason: threadBlock };
       }
 
       if (yield* cancelStaleQuestionWakes(projection)) {
@@ -3202,7 +3144,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         options?.queuedRunId === undefined &&
         projection.runs.some((run) => run.id === deferred.runId && run.status === "queued")
       ) {
-        return;
+        return { _tag: "waiting" as const, reason: "rewinding" as const };
       }
       let storedQueuedRun =
         options?.queuedRunId === undefined
@@ -3243,7 +3185,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         storedQueuedRun = projection.runs.find((run) => run.id === runId);
       }
       if (storedQueuedRun === undefined) {
-        return;
+        return { _tag: "nothing_queued" as const };
       }
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
@@ -3254,19 +3196,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         modelSelection,
         providerInstanceId: modelSelection.instanceId,
       };
-      // A limited provider would fail and consume every waiting message.
-      if (
-        usageLimitHoldsQueue(
-          projection,
-          queuedRun.providerInstanceId,
-          options?.userStarted === true ? undefined : yield* DateTime.now,
-        )
-      ) {
-        return;
-      }
-      // Waits without a hold: lowering the thread's mode starts the queue again.
-      if (isRuntimeModeAbove(projection.thread.runtimeMode, runtimeModeCeiling?.maxRuntimeMode)) {
-        return;
+      // A limited provider would fail and consume every waiting message. Neither wait holds the
+      // queue: lowering the thread's mode, like a lifted limit, starts it again.
+      const startBlock = queueStartBlock(projection, queuedRun, {
+        now: options?.userStarted === true ? undefined : yield* DateTime.now,
+        runtimeModeCeiling: runtimeModeCeiling?.maxRuntimeMode,
+      });
+      if (startBlock !== null) {
+        return { _tag: "waiting" as const, reason: startBlock };
       }
       // Failed worktree creation would run queued work in the project checkout; wait for the user.
       const failedRun = latestExecutedRun(projection.runs);
@@ -3319,6 +3256,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 );
               });
         const now = yield* DateTime.now;
+        const cause: QueueHoldCause = worktreeMissing
+          ? "worktree_missing"
+          : instanceDisabled
+            ? "provider_disabled"
+            : "provider_failed";
         yield* writeSystemEvents(
           projection.runs
             .filter((run) => run.status === "queued" && !unheld.includes(run))
@@ -3328,10 +3270,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               runId: run.id,
               providerInstanceId: run.providerInstanceId,
               occurredAt: now,
-              payload: { ...run, queueHeld: true },
+              payload: joinQueueHold(run, cause),
             })),
         );
-        return unheld.length > 0;
+        return { _tag: "held" as const, cause, leftUnheld: unheld.length > 0 };
       }
       // Move queued ordinals after runs that started while they waited to preserve transcript and checkpoint order.
       // Started runs have prompts; cancelled queued messages do not.
@@ -3505,7 +3447,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         );
         rewindStarts.set(threadId, start);
-        return;
+        if (storedQueuedRun.queueRewinding !== true) {
+          yield* writeSystemEvents([
+            {
+              type: "run.updated",
+              threadId,
+              runId: storedQueuedRun.id,
+              providerInstanceId: storedQueuedRun.providerInstanceId,
+              occurredAt: now,
+              payload: { ...storedQueuedRun, queueRewinding: true },
+            },
+          ]);
+        }
+        return { _tag: "waiting" as const, reason: "rewinding" as const };
       }
       const selectionChanged = !modelSelectionsEqual(
         projection.thread.modelSelection,
@@ -3593,10 +3547,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               runId: run.id,
               providerInstanceId: run.providerInstanceId,
               occurredAt: now,
-              payload: { ...run, queueHeld: true },
+              payload: joinQueueHold(run, "background_work"),
             })),
         );
-        return;
+        return { _tag: "held" as const, cause: "background_work" as const, leftUnheld: false };
       }
       const sessionsToDetach = releasableSessions.filter(
         (session) => !busySessionIds.has(session.id),
@@ -3859,7 +3813,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? "explicit-queue"
           : "automatic-queue";
       const startingRun: OrchestrationV2Run = {
-        ...queuedRun,
+        ...clearQueueWait(queuedRun),
         providerThreadId: queuedProviderThread.id,
         ordinal,
         status: "starting",
@@ -4176,18 +4130,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
         ],
       );
+      return { _tag: "started" as const };
     },
     (effect, threadId, options?) =>
       effect.pipe(
-        Effect.catch((cause) => failQueuedRunStart(threadId, cause, options?.queuedRunId)),
+        Effect.catch((cause) =>
+          failQueuedRunStart(threadId, cause, options?.queuedRunId).pipe(
+            Effect.as({ _tag: "start_failed" as const }),
+          ),
+        ),
       ),
   );
 
   // A second pass starts the first run exempt from the provider failure hold.
   const startNextQueuedRun = (...args: Parameters<typeof startNextQueuedRunOnce>) =>
     startNextQueuedRunOnce(...args).pipe(
-      Effect.flatMap((runLeftUnheld) =>
-        runLeftUnheld === true ? startNextQueuedRunOnce(args[0]) : Effect.void,
+      // The annotation rejects a starter exit that returns no outcome.
+      Effect.flatMap((outcome: QueueStartOutcome) =>
+        outcome._tag === "held" && outcome.leftUnheld
+          ? Effect.asVoid(startNextQueuedRunOnce(args[0]))
+          : Effect.void,
       ),
     );
 
@@ -4325,7 +4287,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runId: run.id,
         providerInstanceId: run.providerInstanceId,
         occurredAt: now,
-        payload: { ...run, queueHeld: false },
+        payload: releaseQueuedRun(run),
       })),
     );
   });
@@ -9891,7 +9853,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runId: held.id,
         providerInstanceId: held.providerInstanceId,
         occurredAt: releasedAt,
-        payload: { ...held, queueHeld: false },
+        payload: releaseQueuedRun(held),
       });
     }
     if (shouldQueue) {
@@ -10071,7 +10033,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .map((candidate) => candidate.queuePosition ?? candidate.ordinal),
           ) + 1;
       }
-      const run: OrchestrationV2Run = {
+      // A restart cancels its run; nobody knows whether the provider read the steer, so a person
+      // decides. A message joining a held queue takes the cause it finds.
+      const holdCause: QueueHoldCause | null | undefined =
+        worktreeMissingRun !== undefined
+          ? "worktree_missing"
+          : stoppedFollowUp
+            ? "stopped"
+            : steerFollowUpSource?.status === "cancelled"
+              ? "steer_unconfirmed"
+              : heldRunsToRelease.length === 0 &&
+                  queueIsHeld &&
+                  !skipsInheritedHold &&
+                  queuedRunStop?.skipsHeldQueue !== true
+                ? queuedRunsInDeliveryOrder(projection)
+                    .filter((candidate) => candidate.queueHeld === true)
+                    .map(queueHoldCauseOf)[0]
+                : undefined;
+      const draftRun: OrchestrationV2Run = {
         id: runId,
         threadId: command.threadId,
         ordinal,
@@ -10084,16 +10063,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         status: "queued",
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
-        // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
-        ...(worktreeMissingRun !== undefined ||
-        stoppedFollowUp ||
-        steerFollowUpSource?.status === "cancelled" ||
-        (heldRunsToRelease.length === 0 &&
-          queueIsHeld &&
-          !skipsInheritedHold &&
-          queuedRunStop?.skipsHeldQueue !== true)
-          ? { queueHeld: true }
-          : {}),
         queuePosition:
           queuedRunStop !== undefined
             ? 1
@@ -10123,6 +10092,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
       };
+      const run = holdCause === undefined ? draftRun : holdQueuedRun(draftRun, holdCause);
       const attempt: OrchestrationV2RunAttempt = {
         id: attemptId,
         runId,
@@ -10211,8 +10181,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             providerInstanceId: queued.providerInstanceId,
             occurredAt: now,
             payload: {
-              ...queued,
-              ...(heldRunsToRelease.includes(queued) ? { queueHeld: false } : {}),
+              ...(heldRunsToRelease.includes(queued) ? releaseQueuedRun(queued) : queued),
               queuePosition: (queued.queuePosition ?? queued.ordinal) + 1,
             },
           });
@@ -15726,7 +15695,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runId: run.id,
         providerInstanceId: run.providerInstanceId,
         occurredAt: now,
-        payload: { ...run, queueHeld: false },
+        payload: releaseQueuedRun(run),
       });
     }
   });
@@ -16419,14 +16388,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         continue;
       }
-      if (run.queueHeld === true) continue;
+      // Stop is now why the message waits, also for one that something else held.
+      if (run.queueHeld === true && queueHoldCauseOf(run) === "stopped") continue;
       yield* emitEvent({
         type: "run.updated",
         threadId: thread.id,
         runId: run.id,
         providerInstanceId: run.providerInstanceId,
         occurredAt: input.now,
-        payload: { ...run, queueHeld: true },
+        payload: holdQueuedRun(run, "stopped"),
       });
     }
     const pullRequests = thread.pullRequests ?? [];
@@ -19941,8 +19911,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             providerInstanceId: run.providerInstanceId,
             occurredAt: now,
             payload: {
-              ...run,
-              queueHeld: false,
+              ...releaseQueuedRun(run),
               ...(position === -1 ? {} : { queuePosition: position + 1 }),
             },
           });

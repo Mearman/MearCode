@@ -17,6 +17,20 @@ function queueLane(
   return message.notification === undefined ? "message" : "notification";
 }
 
+export function isBufferedProviderNotification(
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    "createdBy" | "creationSource" | "notification" | "delegatedCompletion"
+  >,
+): boolean {
+  return (
+    message.createdBy === "agent" &&
+    message.creationSource === "provider" &&
+    message.notification !== undefined &&
+    message.delegatedCompletion === undefined
+  );
+}
+
 /** A delegated completion or wake notification: delivered in request order, never moved by hand. */
 export function isAutomaticCompletionRun(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,

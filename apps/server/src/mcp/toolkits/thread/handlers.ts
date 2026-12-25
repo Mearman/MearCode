@@ -35,7 +35,11 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
-import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
+import { describeQueue, instanceDisabledForProject } from "@t3tools/shared/queueWait";
+import type { QueueEntry } from "@t3tools/shared/queueWait";
+import * as DateTime from "effect/DateTime";
+import { pullRequestWatchWakeAwaitsRead } from "../../../orchestration-v2/Orchestrator.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
 
@@ -54,6 +58,17 @@ export function queueEntry(
   if (run === undefined || message === undefined) return undefined;
   return { queuedRunId: run.id, ...cutQueuedText(message.text, limit) };
 }
+function queueEntryDetails({ position, wait, sender, run, ahead }: QueueEntry) {
+  return {
+    position,
+    waitReason: wait.reason,
+    ...(wait.reason === "held" && wait.cause !== null ? { holdCause: wait.cause } : {}),
+    sender,
+    queuedAt: DateTime.formatIso(run.requestedAt),
+    ...(ahead.length === 0 ? {} : { noticesAhead: ahead }),
+  };
+}
+
 const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
   threadId: ThreadId | undefined,
   command: (common: { commandId: CommandId; threadId: ThreadId }) => OrchestrationV2Command,
@@ -410,31 +425,48 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     (input) => input.action === "list" || input.action === "read",
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const { threads, projection: queued } = yield* readThread(input.threadId, ["runs"], {
-          runStatuses: ["queued"],
-        });
+        const { threads, projection: stored } = yield* readThread(
+          input.threadId,
+          ["runs", "providerSessions", "turnItems"],
+          {
+            recentCommandRuns: { omitOlderCompletedRuns: true, keepRunIds: [] },
+            turnItemTypes: ["error"],
+          },
+        );
         const messages = yield* threads
           .getMessagesById(
-            queued.thread.id,
-            queued.runs.map((run) => run.userMessageId),
+            stored.thread.id,
+            stored.runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
           )
           .pipe(Effect.mapError(unavailable));
-        const projection = { runs: queued.runs, messages: [...messages.values()] };
+        const projection = { ...stored, messages: [...messages.values()] };
+        const serverSettings = yield* ServerSettings.ServerSettingsService;
+        const settings = yield* serverSettings.getSettings.pipe(Effect.mapError(unavailable));
+        const entries = describeQueue(projection, {
+          now: yield* DateTime.now,
+          runtimeModeCeiling: serverSettings.managedPolicy?.limits?.maxRuntimeMode,
+          isProviderDisabled: (instanceId) =>
+            instanceDisabledForProject(settings, projection.thread.projectId, instanceId),
+          awaitsRead: (run) => pullRequestWatchWakeAwaitsRead(projection, run),
+        });
+        const detailed = (entry: QueueEntry, limit: number) => {
+          const base = queueEntry(projection, entry.run.id, limit);
+          return base === undefined ? [] : [{ ...base, ...queueEntryDetails(entry) }];
+        };
         if (input.action === "list") {
-          const runs = queuedRunsInDeliveryOrder(projection);
           const cursor = input.cursor ?? 0;
           const end = cursor + (input.limit ?? 20);
           return {
-            items: runs.slice(cursor, end).flatMap((run) => {
-              const entry = queueEntry(projection, run.id, 1000);
-              return entry === undefined ? [] : [entry];
-            }),
-            nextCursor: end < runs.length ? end : null,
+            items: entries.slice(cursor, end).flatMap((entry) => detailed(entry, 1000)),
+            nextCursor: end < entries.length ? end : null,
           };
         }
         const queuedRunId = yield* required(input.queuedRunId, "queuedRunId");
+        const [found] = entries
+          .filter((entry) => entry.run.id === queuedRunId)
+          .flatMap((entry) => detailed(entry, 16000));
         return (
-          queueEntry(projection, queuedRunId, 16000) ??
+          found ??
           (yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message: "The queued message was not found.",

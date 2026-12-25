@@ -213,7 +213,7 @@ const closeOpenWork = Effect.fn("homeImport.closeOpenWork")(function* (now: stri
     UPDATE orchestration_v2_projection_runs
     SET status = 'cancelled', completed_at = COALESCE(completed_at, ${now}),
       payload_json = json_set(
-        json_remove(payload_json, '$.queueHeld', '$.steerWhenReadyRunId'),
+        json_remove(payload_json, '$.queueHeld', '$.queueHoldCause', '$.queueRewinding', '$.steerWhenReadyRunId'),
         '$.status', 'cancelled', '$.queuePosition', NULL,
         '$.completedAt', COALESCE(json_extract(payload_json, '$.completedAt'), ${now}))
     WHERE status NOT IN (${ended}, 'rolled_back')
