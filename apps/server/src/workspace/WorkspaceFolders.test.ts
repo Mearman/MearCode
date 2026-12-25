@@ -18,6 +18,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { makeProbeSlots, ProbeDeadline, ProbeSlots } from "../process/probeSlots.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
@@ -804,3 +805,32 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
     }),
   );
 });
+
+it.effect("reports a folder the file system never answers for as an error, not as missing", () =>
+  Effect.gen(function* () {
+    const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
+    const scanned = yield* workspaceFolders.scan({ workspaceRoot: "/stalled" }).pipe(Effect.flip);
+    assert.strictEqual(scanned.operation, "scan");
+    const listed = yield* workspaceFolders.list({ projectId }).pipe(Effect.flip);
+    assert.strictEqual(listed.operation, "list");
+  }).pipe(
+    Effect.provide(
+      layerFor({
+        workspaceRoot: "/stalled",
+        trackedFolders: [{ path: "/stalled/added", name: "added" }],
+      }),
+    ),
+    Effect.provide(
+      FileSystem.layerNoop({
+        stat: () => Effect.never,
+        exists: () => Effect.never,
+        realPath: () => Effect.never,
+        readFileString: () => Effect.never,
+        readDirectoryEntries: () => Effect.never,
+      }),
+    ),
+    Effect.provide(Path.layer),
+    Effect.provideService(ProbeSlots, makeProbeSlots()),
+    Effect.provideService(ProbeDeadline, Effect.void),
+  ),
+);
