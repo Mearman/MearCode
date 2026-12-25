@@ -63,6 +63,21 @@ vi.mock(import("~/assets/longLivedAssetUrls"), () => ({
   }),
 }));
 
+const routed = vi.hoisted(() => [] as unknown[]);
+vi.mock(import("@tanstack/react-router"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useNavigate: (() => async (options: { params: unknown }) => {
+    routed.push(options.params);
+  }) as never,
+}));
+vi.mock(import("~/state/entities"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  readThreadShell: ((ref: { threadId: string }) =>
+    ref.threadId === "side-thread"
+      ? { lineage: { sideChat: true, parentThreadId: "parent-thread" } }
+      : null) as never,
+}));
+
 import { McpAppFrame } from "./McpAppFrame";
 import { attachMcpAppDocumentLink } from "./mcpAppDocumentLink";
 
@@ -189,8 +204,9 @@ describe("McpAppFrame", () => {
     );
   });
 
-  it("opens a same-environment thread link in T3 instead of a browser tab", async () => {
-    const target = "https://app.t3.codes/threads/environment/other-thread";
+  it.each(["other-thread", "side-thread"])("opens a link to %s as its own page", async (id) => {
+    routed.length = 0;
+    const target = `https://app.t3.codes/threads/environment/${id}`;
     setup(
       injectMcpAppDocumentBootstrap(
         `<script>
@@ -236,6 +252,7 @@ parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params
       frame.contentWindow!.postMessage("tap", "*");
       await answered;
       expect(open).not.toHaveBeenCalledWith(target, expect.anything(), expect.anything());
+      expect(routed).toEqual([{ environmentId: "environment", threadId: id }]);
     } finally {
       Reflect.deleteProperty(navigator, "userActivation");
       open.mockRestore();
