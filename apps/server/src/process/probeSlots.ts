@@ -4,11 +4,8 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 
 /**
- * A native call that can block for good (a stalled mount, a privacy prompt) keeps its libuv thread
- * until it returns, and that pool also compresses every WebSocket frame. Every such call that stays
- * in this process takes a slot here first. Each kind is limited separately, so none can take all
- * the slots, and a stall in one does not use up another's: "path" is a folder probe, "spawn" a
- * launch's check, "disk" a host disk probe and "secret" a secret read.
+ * A native call that can block for good keeps its libuv thread, which WebSocket compression also
+ * needs, so each takes a slot first. Kinds are limited apart: one kind's stall spares the others.
  */
 export type ProbeKind = "path" | "spawn" | "disk" | "secret";
 
