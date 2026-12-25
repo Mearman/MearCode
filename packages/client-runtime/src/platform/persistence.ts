@@ -13,7 +13,11 @@ import * as Schema from "effect/Schema";
 import { MarkedText } from "../errors/translatable.ts";
 import type { ConnectionRegistration } from "../connection/catalog.ts";
 import type { DeferredShellSnapshot } from "../state/shellPullRequests.ts";
-import type { ConnectionTarget, PersistedConnectionTarget } from "../connection/model.ts";
+import type {
+  ConnectionTarget,
+  LastConnectedRoute,
+  PersistedConnectionTarget,
+} from "../connection/model.ts";
 import type { ShellCacheOrigin } from "./orchestrationCache.ts";
 
 export type { ShellCacheOrigin };
@@ -61,7 +65,7 @@ export class ConnectionTargetStore extends Context.Service<
     readonly listRemoved: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
     readonly listPinned: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
     readonly listLastConnectedRoutes: Effect.Effect<
-      ReadonlyMap<EnvironmentId, string>,
+      ReadonlyMap<EnvironmentId, LastConnectedRoute>,
       ConnectionPersistenceError
     >;
   }
@@ -101,6 +105,8 @@ export class ConnectionRegistrationStore extends Context.Service<
     readonly setLastConnectedRoute: (
       environmentId: EnvironmentId,
       routeId: string | null,
+      /** When the route last carried a session. */
+      connectedAt?: number,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
   }
 >()("@t3tools/client-runtime/platform/persistence/ConnectionRegistrationStore") {}

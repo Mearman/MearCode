@@ -7,7 +7,11 @@ import {
   ConnectionCredential,
   ConnectionProfile,
 } from "../connection/catalog.ts";
-import { type ConnectionTarget, PersistedConnectionTarget } from "../connection/model.ts";
+import {
+  type ConnectionTarget,
+  type LastConnectedRoute,
+  PersistedConnectionTarget,
+} from "../connection/model.ts";
 import { connectionRouteId } from "../connection/routes.ts";
 import * as TokenStore from "../authorization/tokenStore.ts";
 import { StoredPullRequestRoutingPermission } from "../connection/pullRequestRoutingPermissions.ts";
@@ -21,6 +25,7 @@ export type StoredConnectionCredential = typeof StoredConnectionCredential.Type;
 export const StoredLastConnectedRoute = Schema.Struct({
   environmentId: EnvironmentId,
   routeId: Schema.String,
+  connectedAt: Schema.optionalKey(Schema.Number),
 });
 export type StoredLastConnectedRoute = typeof StoredLastConnectedRoute.Type;
 
@@ -263,9 +268,12 @@ export function setConnectionPinnedInCatalog(
 
 export function lastConnectedRoutesFromCatalog(
   document: ConnectionCatalogDocument,
-): ReadonlyMap<EnvironmentId, string> {
+): ReadonlyMap<EnvironmentId, LastConnectedRoute> {
   return new Map(
-    (document.lastConnectedRoutes ?? []).map((entry) => [entry.environmentId, entry.routeId]),
+    (document.lastConnectedRoutes ?? []).map((entry) => [
+      entry.environmentId,
+      { routeId: entry.routeId, at: entry.connectedAt ?? null },
+    ]),
   );
 }
 
@@ -273,10 +281,13 @@ export function setLastConnectedRouteInCatalog(
   document: ConnectionCatalogDocument,
   environmentId: EnvironmentId,
   routeId: string | null,
+  connectedAt?: number,
 ): ConnectionCatalogDocument {
   const existing = document.lastConnectedRoutes ?? [];
-  const current = existing.find((entry) => entry.environmentId === environmentId)?.routeId ?? null;
-  if (current === routeId) return document;
+  const current = existing.find((entry) => entry.environmentId === environmentId);
+  if ((current?.routeId ?? null) === routeId && current?.connectedAt === connectedAt) {
+    return document;
+  }
   if (routeId === null) {
     return {
       ...document,
@@ -296,6 +307,7 @@ export function setLastConnectedRouteInCatalog(
     lastConnectedRoutes: replaceCatalogValue(existing, (value) => value.environmentId, {
       environmentId,
       routeId,
+      ...(connectedAt === undefined ? {} : { connectedAt }),
     }),
   };
 }

@@ -91,7 +91,16 @@ export interface ConnectionConnectOptions {
   readonly prioritizedRouteId?: string;
   /** Dials this route alone; the others stay in the entry for a credential it borrows. */
   readonly onlyRouteId?: string;
+  /** Hears each route that failed, whether or not another one then connects. */
+  readonly onRouteFailure?: RouteFailureListener;
 }
+
+export type RouteFailureListener = (failure: {
+  readonly routeId: string;
+  readonly error: ConnectionAttemptError;
+  /** The host answered this route's check before the route failed. */
+  readonly answered: boolean;
+}) => Effect.Effect<void>;
 
 export class ConnectionDriver extends Context.Service<
   ConnectionDriver,
@@ -104,11 +113,18 @@ export class ConnectionDriver extends Context.Service<
     readonly preflight: (
       entry: ConnectionCatalogEntry,
       route: ConnectionRoute,
+      onFailure?: RouteFailureListener,
     ) => Effect.Effect<RoutePreflight>;
     /** Asks the host behind a live session to answer a fresh request on the session's own origin. */
     readonly checkHost: (prepared: PreparedConnection) => Effect.Effect<RouteCheck>;
   }
 >()("@t3tools/client-runtime/connection/driver/ConnectionDriver") {}
+
+const silentRouteError = (entry: ConnectionCatalogEntry) =>
+  new ConnectionTransientError({
+    reason: "endpoint-unavailable",
+    ...translatableDetail(msg`${{ host: entry.target.label }} did not answer at this address.`),
+  });
 
 const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(function* <R>(
   entry: ConnectionCatalogEntry,
@@ -130,6 +146,14 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
   let blocked: ConnectionAttemptError | undefined;
   let relayRefused: ConnectionAttemptError | undefined;
   const refusedRouteIds: Array<string> = [];
+  const answeredRouteIds = new Set<string>();
+  const reportFailure = (route: ConnectionRoute, error: ConnectionAttemptError) => {
+    const routeId = connectionRouteId(route.target);
+    return (
+      options?.onRouteFailure?.({ routeId, error, answered: answeredRouteIds.has(routeId) }) ??
+      Effect.void
+    );
+  };
   // Each route gets its own scope so a half-open session closes before the next try.
   const attempt = Effect.fnUntraced(function* (route: ConnectionRoute) {
     const routeScope = yield* Scope.fork(attemptScope);
@@ -139,6 +163,7 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
       Effect.result,
     );
     if (result._tag === "Failure") {
+      yield* reportFailure(route, result.failure);
       if (result.failure._tag === "ConnectionTransientError") {
         transient ??= result.failure;
         firstTransient ??= result.failure;
@@ -178,7 +203,20 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
       if (result.failure.reason === "unsupported") return yield* result.failure;
       return undefined;
     }
-    const checks = yield* Effect.forEach(routes, (route) => Effect.forkChild(checkRoute(route)));
+    // A silent route may never be attempted, so its silence is reported as it is seen.
+    const checks = yield* Effect.forEach(routes, (route) =>
+      Effect.forkChild(
+        checkRoute(route).pipe(
+          Effect.tap((check) => {
+            if (check === "answered") {
+              answeredRouteIds.add(connectionRouteId(route.target));
+              return Effect.void;
+            }
+            return check === "silent" ? reportFailure(route, silentRouteError(entry)) : Effect.void;
+          }),
+        ),
+      ),
+    );
     const headStart =
       routeOrder === "responsive"
         ? yield* Effect.forkChild(Effect.sleep(ROUTE_CHECK_HEAD_START_MS))
@@ -346,16 +384,19 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
 const preflightRoute = (
   check: Effect.Effect<RouteCheck>,
   prepare: Effect.Effect<unknown, ConnectionAttemptError>,
+  report: (error: ConnectionAttemptError, answered: boolean) => Effect.Effect<void>,
+  silent: ConnectionAttemptError,
 ): Effect.Effect<RoutePreflight> =>
   check.pipe(
+    Effect.tap((check) => (check === "silent" ? report(silent, false) : Effect.void)),
     Effect.filterOrElse(
       (check): check is Exclude<RouteCheck, "answered"> => check !== "answered",
       () =>
         prepare.pipe(
           Effect.as<RoutePreflight>("ready"),
           Effect.catch((error) =>
-            Effect.succeed<RoutePreflight>(
-              isHostCredentialRefusal(error) ? "refused" : "unprepared",
+            report(error, true).pipe(
+              Effect.as<RoutePreflight>(isHostCredentialRefusal(error) ? "refused" : "unprepared"),
             ),
           ),
         ),
@@ -512,13 +553,24 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const preflight = (entry: ConnectionCatalogEntry, route: ConnectionRoute) =>
-    preflightRoute(
-      isUnusableRoute(connectionRoutes(entry), route)
-        ? Effect.succeed("silent" as const)
-        : checkRoute(entry, route),
+  const preflight = (
+    entry: ConnectionCatalogEntry,
+    route: ConnectionRoute,
+    onFailure?: RouteFailureListener,
+  ) => {
+    const unusable = isUnusableRoute(connectionRoutes(entry), route);
+    return preflightRoute(
+      unusable ? Effect.succeed("silent" as const) : checkRoute(entry, route),
       resolver.prepare(routeEntry(entry, route)),
+      (error, answered) =>
+        // A route no connect may use was never tried, so it has no failure.
+        unusable
+          ? Effect.void
+          : (onFailure?.({ routeId: connectionRouteId(route.target), error, answered }) ??
+            Effect.void),
+      silentRouteError(entry),
     ).pipe(Effect.withSpan("ConnectionDriver.preflight"));
+  };
 
   return ConnectionDriver.of({ connect, preflight, checkHost });
 });

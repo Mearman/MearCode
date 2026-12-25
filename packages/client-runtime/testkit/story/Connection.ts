@@ -145,6 +145,53 @@ export const Connection = {
     });
   },
 
+  /** Refuses the credential on one of the host's addresses only. */
+  refuseSignIn(box: HostRef, origin: string): StoryStep {
+    return doStep(`${box.environmentId} refuses sign-in at ${origin}`, (state) => {
+      state.host(box).setHttpHandler("/api/auth/websocket-ticket/rpc", ({ url }) =>
+        Effect.succeed(
+          url.origin === origin
+            ? Response.json(
+                {
+                  _tag: "EnvironmentAuthInvalidError",
+                  code: "auth_invalid",
+                  reason: "invalid_credential",
+                  credentialFailureReason: "session_revoked",
+                  traceId: "trace-route-refused",
+                },
+                { status: 401 },
+              )
+            : Response.json({ ticket: "ws-ticket", expiresAt: "2999-01-01T00:00:00.000Z" }),
+        ),
+      );
+    });
+  },
+
+  expectRouteHealth(
+    box: HostRef,
+    expected: {
+      /** Every route with a failure, by id, and that failure's reason. */
+      readonly failures: Readonly<Record<string, ConnectionTransientReason | ConnectionBlockedReason>>;
+      readonly lastRouteId: string;
+    },
+  ): StoryStep {
+    return expectStep(`${box.environmentId} route health`, (state) =>
+      Effect.gen(function* () {
+        const health = (yield* state.currentState(box.environmentId))?.routeHealth;
+        expect(
+          Object.fromEntries(
+            [...(health?.failures ?? [])].map(([id, failure]) => [id, failure.error.reason]),
+          ),
+        ).toEqual(expected.failures);
+        expect(health?.lastConnected?.routeId).toBe(expected.lastRouteId);
+        expect(typeof health?.lastConnected?.at).toBe("number");
+        for (const failure of health?.failures.values() ?? []) {
+          expect(typeof failure.at).toBe("number");
+        }
+      }),
+    );
+  },
+
   upgradeProtocol(
     box: HostRef,
     options?: {

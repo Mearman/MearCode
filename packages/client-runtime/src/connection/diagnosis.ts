@@ -67,7 +67,7 @@ const NOT_ANSWERING: ReadonlySet<ConnectionFailureCause> = new Set([
 ]);
 
 function locate(input: ConnectionDiagnosisInput): Located | null {
-  const failure = input.state.lastFailure;
+  const failure = input.state.shownFailure ?? input.state.lastFailure;
   if (input.state.network === "offline" || input.state.phase === "offline") {
     return { hop: "device", cause: "offline" };
   }
@@ -454,7 +454,7 @@ export function presentConnectionDiagnosis(
   const located = locate(input);
   if (located === null) return null;
   const host = input.hostLabel;
-  const failure = input.state.lastFailure;
+  const failure = input.state.shownFailure ?? input.state.lastFailure;
   const relayPath =
     located.hop === "relay" ||
     located.hop === "tunnel" ||

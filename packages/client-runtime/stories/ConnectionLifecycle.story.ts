@@ -1072,4 +1072,75 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       Connection.expectState(approvalBox, { minAttempt: 4 }),
     );
   });
+
+  it.effect("explains the failure with a route's refusal over an earlier route's error", () => {
+    const lan = "http://192.168.1.70:3773";
+    const tailnet = "http://100.101.102.70:3773";
+    const box = Story.Host.define("env-refusal-wins", {
+      label: "Refusing Box",
+      httpBaseUrl: lan,
+      aliasOrigins: [tailnet],
+    });
+
+    return Story.make({
+      name: "a-refusal-explains-the-failure",
+      initialNetworkStatus: "offline",
+      hosts: [box],
+    })(
+      // The LAN answers its check, but its socket never opens.
+      Connection.setEndpoint(box, { origin: lan, failSocketOpen: true }),
+      Connection.refuseSignIn(box, tailnet),
+      Story.Client.registerBearer(box, { httpBaseUrl: lan, connectionId: "bearer:lan" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: tailnet, connectionId: "bearer:tailnet" }),
+      Story.settle(),
+      Story.Network.setStatus("online"),
+      Story.settle(),
+      Story.advance("1 second"),
+      Story.settle(),
+      // Retrying is unchanged: the refusal of one route does not end the tries on the other.
+      Connection.expectState(box, {
+        phase: "backoff",
+        failure: { tag: "ConnectionTransientError" },
+        presented: { traceId: "trace-route-refused" },
+      }),
+    );
+  });
+
+  it.effect("keeps each route's failure beside the route that connects, and the last one", () => {
+    const lan = "http://192.168.1.71:3773";
+    const tailnet = "http://100.101.102.71:3773";
+    const tunnel = "https://third-route.example.test";
+    const box = Story.Host.define("env-route-health", {
+      label: "Three Route Box",
+      httpBaseUrl: lan,
+      aliasOrigins: [tailnet, tunnel],
+    });
+
+    return Story.make({
+      name: "route-failures-beside-a-connection",
+      initialNetworkStatus: "offline",
+      hosts: [box],
+    })(
+      Connection.setEndpoint(box, { origin: lan, failSocketOpen: true }),
+      Connection.refuseSignIn(box, tailnet),
+      Story.Client.registerBearer(box, { httpBaseUrl: lan, connectionId: "bearer:lan" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: tailnet, connectionId: "bearer:tailnet" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: tunnel, connectionId: "bearer:tunnel" }),
+      Story.settle(),
+      Story.Network.setStatus("online"),
+      Story.Client.awaitConnected(box, { minGeneration: 1 }),
+      Connection.expectRouteHealth(box, {
+        failures: { "bearer:lan": "transport", "bearer:tailnet": "authentication" },
+        lastRouteId: "bearer:tunnel",
+      }),
+
+      // Disconnected, the route that worked last is still known.
+      Story.Client.setEnabled(box, false),
+      Story.Client.awaitPhase(box, "available"),
+      Connection.expectRouteHealth(box, {
+        failures: { "bearer:lan": "transport", "bearer:tailnet": "authentication" },
+        lastRouteId: "bearer:tunnel",
+      }),
+    );
+  });
 });

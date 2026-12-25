@@ -32,6 +32,7 @@ import * as Connectivity from "./connectivity.ts";
 import type {
   ConnectionAttemptError,
   ConnectionTarget,
+  LastConnectedRoute,
   NetworkStatus,
   PersistedConnectionTarget,
   SupervisorConnectionState,
@@ -321,7 +322,7 @@ export const make = Effect.gen(function* () {
   const pinnedEnvironmentIds = yield* Ref.make<ReadonlySet<EnvironmentId>>(
     initialPinnedEnvironmentIds,
   );
-  const lastConnectedRoutes = yield* Ref.make<ReadonlyMap<EnvironmentId, string>>(
+  const lastConnectedRoutes = yield* Ref.make<ReadonlyMap<EnvironmentId, LastConnectedRoute>>(
     initialLastConnectedRoutes,
   );
   interface LeaseLock {
@@ -408,13 +409,13 @@ export const make = Effect.gen(function* () {
   const rememberConnectedRoute = Effect.fn("EnvironmentRegistry.rememberConnectedRoute")(function* (
     environmentId: EnvironmentId,
     routeId: string,
+    at: number,
   ) {
     if ((yield* Ref.get(platformEnvironmentIds)).has(environmentId)) return;
-    if ((yield* Ref.get(lastConnectedRoutes)).get(environmentId) === routeId) return;
     yield* Ref.update(lastConnectedRoutes, (current) =>
-      new Map(current).set(environmentId, routeId),
+      new Map(current).set(environmentId, { routeId, at }),
     );
-    yield* registrations.setLastConnectedRoute(environmentId, routeId).pipe(
+    yield* registrations.setLastConnectedRoute(environmentId, routeId, at).pipe(
       Effect.catch((error) =>
         Effect.logWarning("Could not save the last connected route.", {
           environmentId,
@@ -439,17 +440,17 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const environmentId = entry.target.environmentId;
           const scope = yield* Scope.fork(registryScope);
-          const initialPreferredRouteId = Option.fromUndefinedOr(
-            (yield* Ref.get(lastConnectedRoutes)).get(environmentId),
-          );
+          const lastConnected = (yield* Ref.get(lastConnectedRoutes)).get(environmentId);
           const supervisor = yield* EnvironmentSupervisor.make(entry, {
             // Seed the intent to avoid publishing a false switched-off state
             // before an enabled, compatible environment starts connecting.
             initiallyDesired: entry.enabled && entry.unsupportedReason === undefined,
-            initialPreferredRouteId,
+            initialPreferredRouteId: Option.fromUndefinedOr(lastConnected?.routeId),
+            ...(lastConnected?.at == null ? {} : { initialConnectedAt: lastConnected.at }),
             learnRoutes: (input) => learnRoutes({ environmentId, ...input }),
             followLabel: (label) => followServerLabel(environmentId, label),
-            rememberConnectedRoute: (routeId) => rememberConnectedRoute(environmentId, routeId),
+            rememberConnectedRoute: (routeId, at) =>
+              rememberConnectedRoute(environmentId, routeId, at),
           }).pipe(
             Effect.provideService(Connectivity.Connectivity, connectivity),
             Effect.provideService(ConnectionDriver.ConnectionDriver, driver),
@@ -1172,7 +1173,7 @@ export const make = Effect.gen(function* () {
         if (route === undefined) return;
         const remaining = routesAfterRemoving(routes, routeId);
         if (remaining.length === 0) return yield* removeLocked(environmentId);
-        const remembered = (yield* Ref.get(lastConnectedRoutes)).get(environmentId);
+        const remembered = (yield* Ref.get(lastConnectedRoutes)).get(environmentId)?.routeId;
         if (
           remembered !== undefined &&
           !remaining.some((candidate) => connectionRouteId(candidate.target) === remembered)

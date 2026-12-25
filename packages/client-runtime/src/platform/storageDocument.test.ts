@@ -388,8 +388,17 @@ describe("ConnectionCatalogDocument", () => {
     );
 
     const remembered = setLastConnectedRouteInCatalog(withRoutes, ENVIRONMENT_ID, "relay");
-    expect(lastConnectedRoutesFromCatalog(remembered).get(ENVIRONMENT_ID)).toBe("relay");
+    expect(lastConnectedRoutesFromCatalog(remembered).get(ENVIRONMENT_ID)).toEqual({
+      routeId: "relay",
+      at: null,
+    });
     expect(setLastConnectedRouteInCatalog(remembered, ENVIRONMENT_ID, "relay")).toBe(remembered);
+    // A later session on the same route moves its time.
+    expect(
+      lastConnectedRoutesFromCatalog(
+        setLastConnectedRouteInCatalog(remembered, ENVIRONMENT_ID, "relay", 1_000),
+      ).get(ENVIRONMENT_ID),
+    ).toEqual({ routeId: "relay", at: 1_000 });
     expect(setLastConnectedRouteInCatalog(remembered, ENVIRONMENT_ID, "missing-route")).toBe(
       remembered,
     );
@@ -399,7 +408,7 @@ describe("ConnectionCatalogDocument", () => {
       lastConnectedRoutesFromCatalog(
         setRoutesInCatalog(remembered, ENVIRONMENT_ID, [RELAY_TARGET]),
       ).get(ENVIRONMENT_ID),
-    ).toBe("relay");
+    ).toEqual({ routeId: "relay", at: null });
     expect(
       lastConnectedRoutesFromCatalog(
         setRoutesInCatalog(remembered, ENVIRONMENT_ID, [BEARER_TARGET]),

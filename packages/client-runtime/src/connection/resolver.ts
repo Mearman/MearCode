@@ -237,6 +237,7 @@ const makeSshBroker = Effect.fn("clientRuntime.connection.broker.makeSsh")(funct
       environmentId: profile.environmentId,
       label: profile.label,
       target: prepared.bootstrap.target,
+      ...(profile.source === undefined ? {} : { source: profile.source }),
     });
     if (
       pullRequestRoutingConnectionKey(entry) !==
