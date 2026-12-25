@@ -355,9 +355,7 @@ function RouteRow(props: {
               />
             ) : null}
           </View>
-          <Text className="text-sm text-foreground-muted">
-            {detail}
-          </Text>
+          <Text className="text-sm text-foreground-muted">{detail}</Text>
           {lastWorked === null ? null : (
             <Text className="text-sm text-foreground-muted">{lastWorked}</Text>
           )}

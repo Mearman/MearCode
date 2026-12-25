@@ -809,7 +809,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const requestBetterRouteCheck = (lease: ConnectedLease) =>
     routeIndex(lease).pipe(
       Effect.flatMap((index) =>
-        index > 0 ? Queue.offer(betterRouteChecks, lease).pipe(Effect.asVoid) : Effect.void,
+        // The preferred route has no better one, but a standby's failure may no longer stand.
+        index > 0 || (index === 0 && (routeHealth?.failures.size ?? 0) > 0)
+          ? Queue.offer(betterRouteChecks, lease).pipe(Effect.asVoid)
+          : Effect.void,
       ),
     );
   const retryHttpOriginCheck = (lease: ConnectedLease) =>
