@@ -282,6 +282,24 @@ const run = Effect.fn("Story.run")(function* (
     }
   });
 
+  const orchestrationTables = sql<{ readonly name: string }>`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'orchestration%'
+  `;
+  const backUpDatabase = Effect.gen(function* () {
+    for (const { name: table } of yield* orchestrationTables) {
+      yield* sql`CREATE TEMP TABLE ${sql(`backup_${table}`)} AS SELECT * FROM ${sql(table)}`;
+    }
+  });
+  const restoreDatabase = sql.withTransaction(
+    Effect.gen(function* () {
+      yield* sql`PRAGMA defer_foreign_keys = ON`;
+      for (const { name: table } of yield* orchestrationTables) {
+        yield* sql`DELETE FROM ${sql(table)}`;
+        yield* sql`INSERT INTO ${sql(table)} SELECT * FROM ${sql(`backup_${table}`)}`;
+      }
+    }),
+  );
+
   const execute = Effect.fn("Story.execute")(function* (step: Step, index: number) {
     if (unasserted !== undefined && step._tag !== "Rejected") {
       return yield* new StepFailed({
@@ -444,6 +462,18 @@ const run = Effect.fn("Story.run")(function* (
           Effect.mapError((cause) => new StepFailed({ message: cause.message })),
         );
         return yield* settle;
+      }
+      case "Run": {
+        yield* step.effect.pipe(
+          Effect.mapError((cause) => new StepFailed({ message: String(cause) })),
+        );
+        return yield* settle;
+      }
+      case "BackUpDatabase": {
+        return yield* backUpDatabase.pipe(Effect.orDie);
+      }
+      case "RestoreDatabase": {
+        return yield* restoreDatabase.pipe(Effect.orDie);
       }
       case "Advance": {
         yield* TestClock.adjust(step.by);

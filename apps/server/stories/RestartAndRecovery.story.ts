@@ -1,4 +1,13 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Server Restart Continuation & Recovery", () => {
@@ -388,5 +397,80 @@ describe("Regressions: Restart Continuation", () => {
         Story.runs(t1, ["cancelled", "cancelled", "completed"]),
       );
     },
+  );
+});
+
+describe("Spec: Restored database", () => {
+  const story = Story.make({ name: "restored-database", continueThreadsAfterServerUpdate: false });
+
+  // Checkpoint refs live in the repository, so a restored database does not take them back.
+  it.effect("gives a run started after a restore its own identity and starting state", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const cwd = yield* checkpointWorkspace("restored-database");
+      const file = path.join(cwd, "state.txt");
+      const thread = Thread.ref("restored");
+      const write = (contents: string) =>
+        Story.run(`write ${contents}`, fs.writeFileString(file, `${contents}\n`));
+      const lost: Array<RunId> = [];
+      let startRef = "";
+      const completedTurn = (start: string, prompt: string) => [
+        write(`${start}-start`),
+        Story.when(Thread.send(thread, prompt)),
+        ...Story.turnStarts(thread, prompt),
+        write(`${start}-end`),
+        Story.emit(Provider.turnCompleted(thread)),
+      ];
+
+      yield* story(
+        Story.when(Thread.create(thread, { worktreePath: cwd })),
+        Story.backUpDatabase(),
+        completedTurn("lost", "first"),
+        Story.projection(thread, ({ runs }) => {
+          lost.push(runs[0]!.id);
+        }),
+
+        Story.restoreDatabase(),
+        completedTurn("kept", "second"),
+        Story.projection(thread, ({ runs, checkpoints }) => {
+          assert.notEqual(runs[0]!.id, lost[0]);
+          startRef = checkpoints.find((checkpoint) => checkpoint.ordinalWithinScope === 0)!.ref;
+        }),
+        Story.run(
+          "the new run's starting checkpoint holds its own starting state",
+          Effect.suspend(() =>
+            spawner
+              .string(ChildProcess.make("git", ["show", `${startRef}:state.txt`], { cwd }))
+              .pipe(Effect.map((contents) => assert.equal(contents, "kept-start\n"))),
+          ),
+        ),
+
+        Story.when({
+          _tag: "CommandBuilder",
+          label: "interrupt the lost run",
+          threadId: thread,
+          build: (ctx, threadId) =>
+            Effect.succeed({
+              type: "run.interrupt",
+              commandId: ctx.nextCommandId("interrupt-lost"),
+              threadId,
+              runId: lost[0]!,
+            }),
+        }),
+        Story.rejected("OrchestratorDispatchError", /run/i),
+
+        Story.when(Thread.rollback(thread, 0)),
+        Story.call(Provider.rollbackThread, { threadId: thread }),
+        Story.succeed(Provider.rollbackThread),
+        Story.run(
+          "the rewind restores the new run's starting state",
+          fs
+            .readFileString(file)
+            .pipe(Effect.map((contents) => assert.equal(contents, "kept-start\n"))),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
