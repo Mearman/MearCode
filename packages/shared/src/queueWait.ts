@@ -22,12 +22,20 @@ import {
   latestRootProviderFailure,
   usageLimitBlockedRun,
 } from "./orchestrationV2ThreadError.ts";
+import { makePullRequestWatchWakes, type WatchedPullRequests } from "./pullRequestWatchWake.ts";
 import { isBufferedProviderNotification, queuedRunsInDeliveryOrder } from "./queuedRunOrder.ts";
 
 /** The thread fields a wait depends on, so a client's trimmed thread will do. */
 type QueueWaitThread = Pick<
   OrchestrationV2ThreadProjection["thread"],
-  "projectId" | "archivedAt" | "deletedAt" | "handoff" | "runtimeMode" | "modelSelection"
+  | "projectId"
+  | "archivedAt"
+  | "deletedAt"
+  | "handoff"
+  | "runtimeMode"
+  | "modelSelection"
+  | "pullRequests"
+  | "linkedPullRequest"
 >;
 
 export type QueueWaitProjection = Pick<
@@ -69,7 +77,8 @@ export interface QueueWaitFacts {
   readonly now: DateTime.Utc | undefined;
   readonly runtimeModeCeiling: RuntimeMode | undefined;
   readonly isProviderDisabled?: (instanceId: ProviderInstanceId) => boolean;
-  readonly awaitsRead?: (run: OrchestrationV2Run) => boolean;
+  /** A queued wake that awaits a read of its pull request is skipped, as the starter skips it. */
+  readonly pullRequests: WatchedPullRequests;
 }
 
 export type QueuedSender =
@@ -126,6 +135,11 @@ export function holdQueuedRun(
 /** Holds the run, leaving one that is already held with the cause it has. */
 export function joinQueueHold(run: OrchestrationV2Run, cause: QueueHoldCause): OrchestrationV2Run {
   return run.queueHeld === true ? run : holdQueuedRun(run, cause);
+}
+
+export function clearQueueRewinding(run: OrchestrationV2Run): OrchestrationV2Run {
+  const { queueRewinding: _rewinding, ...rest } = run;
+  return rest;
 }
 
 export function releaseQueuedRun(run: OrchestrationV2Run): OrchestrationV2Run {
@@ -275,7 +289,8 @@ export function describeQueue(
   const messages = new Map<MessageId, OrchestrationV2ConversationMessage>(
     projection.messages.map((message) => [message.id, message]),
   );
-  const awaitsRead = (run: OrchestrationV2Run) => facts.awaitsRead?.(run) === true;
+  const { pullRequestWatchWakeAwaitsRead } = makePullRequestWatchWakes(facts.pullRequests);
+  const awaitsRead = (run: OrchestrationV2Run) => pullRequestWatchWakeAwaitsRead(projection, run);
   const next = ordered.find((run) => run.queueHeld !== true && !awaitsRead(run));
   const threadBlock = threadQueueBlock(projection);
   const nextBlock = (): QueueStartBlock | null => {
@@ -284,7 +299,8 @@ export function describeQueue(
     return (
       queueStartBlock(projection, { providerInstanceId: instanceId }, facts) ??
       (facts.isProviderDisabled?.(instanceId) === true ? "provider_disabled" : null) ??
-      (next.queueRewinding === true ? "rewinding" : null)
+      // The starter flags the run it chose, which Send now can pick from behind the next one.
+      (ordered.some((run) => run.queueRewinding === true) ? "rewinding" : null)
     );
   };
   const startBlock = nextBlock();

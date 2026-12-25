@@ -57,6 +57,11 @@ import type {
   OrchestrationV2ShellSnapshot,
   OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts/orchestrationV2";
+import { describeQueue } from "@t3tools/shared/queueWait";
+import {
+  threadPullRequestKeysEqual,
+  threadPullRequestsOf,
+} from "../sourceControl/threadPullRequests.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -4623,6 +4628,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         status: "completed" | "failed",
         revision = "",
         patch: Partial<OrchestrationV2Run> = {},
+        failureClass: "provider_error" | "usage_limit" = "provider_error",
       ) =>
         Effect.gen(function* () {
           const run = yield* runFor(key);
@@ -4657,7 +4663,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                         completedAt: now,
                         updatedAt: now,
                         failure: {
-                          class: "provider_error" as const,
+                          class: failureClass,
                           message: "Provider failed.",
                           code: "provider_failed",
                           retryable: null,
@@ -4696,6 +4702,52 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
       return { send, runFor, end, startedRunIds, releasedAfter, awaitHeld };
     });
+
+  it.effect.each(["active_run", "usage_limit", "provider_failed"] as const)(
+    "shows the reason the starter stops on: %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make(`runtime-layer-wait-${scenario}`);
+        const thread = yield* queueTestThread(threadId);
+        const witness = yield* queueTestThread(ThreadId.make(`${threadId}:witness`));
+        yield* thread.send("first", "agent", true);
+        yield* thread.send("second", "agent", false);
+        const shown = Effect.gen(function* () {
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          return describeQueue(projection, {
+            now: yield* DateTime.now,
+            runtimeModeCeiling: undefined,
+            pullRequests: { threadPullRequestsOf, threadPullRequestKeysEqual },
+          }).map((entry) => entry.wait);
+        });
+        if (scenario !== "active_run") {
+          yield* thread.end(
+            "first",
+            "failed",
+            "",
+            {},
+            scenario === "usage_limit" ? "usage_limit" : "provider_error",
+          );
+        }
+        if (scenario === "provider_failed") {
+          yield* thread.awaitHeld("second");
+          assert.deepEqual(yield* shown, [{ reason: "held", cause: "provider_failed" }]);
+          // A message that joins the held queue takes the cause it finds.
+          yield* thread.send("third", "agent", true);
+          yield* thread.send("fourth", "agent", false);
+          assert.equal((yield* thread.runFor("fourth")).queueHoldCause, "provider_failed");
+          return;
+        }
+        // The listener takes run ends in order, so the witness starting means this one was handled.
+        yield* witness.send("active", "agent", true);
+        yield* witness.send("queued", "agent", false);
+        yield* witness.end("active", "completed");
+        yield* Queue.take(witness.startedRunIds);
+        assert.equal((yield* thread.runFor("second")).status, "queued");
+        assert.deepEqual(yield* shown, [{ reason: scenario }]);
+      }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
 
   it.effect("keeps held agent messages while the thread's worktree setup is unresolved", () =>
     Effect.gen(function* () {
@@ -6954,6 +7006,7 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
             resumedQueuedRun?.queueHeld,
             "a refused resume re-holds the queue instead of leaving it looking resumable",
           );
+          assert.equal(resumedQueuedRun?.queueHoldCause, "provider_disabled");
         }),
     );
 
