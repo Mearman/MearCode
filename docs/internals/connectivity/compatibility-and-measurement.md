@@ -16,7 +16,7 @@ New links are made at addresses with TLS and at a plain address on the same comp
 
 - **Off means unchanged:** compared with the same build without that feature, the same messages in the same order, no new listener, no new announcement, no new background work. What is not optional is [listed below](#what-is-always-on).
 - **On means additive:** a stock peer sees nothing it cannot read, and no copied or relayed entry in its lists.
-- What MearCode encodes is also decoded with the pinned release's own definitions, which finds a value a stock peer would reject without running a browser.
+- What MearCode encodes is also decoded with the pinned release's own definitions, which finds a value a stock peer would reject without running a browser. `vp run stock:check` does this, with the release pinned in [`pin.json`](../../../scripts/stock-decode/pin.json), a new feature's cases in [`features.ts`](../../../scripts/stock-decode/features.ts) and, in [`exceptions.ts`](../../../scripts/stock-decode/exceptions.ts), each message the release cannot read, with what keeps it away or what a peer loses.
 - Safety conditions are tested by what the stock server does with them. A test shows that the client never sends one there.
 
 **A database is a separate question.** An upstream build opens one only if it knows every upstream migration in it, so an older release refuses a database that a newer build has opened, whichever product that was. What is checked is that the fork adds nothing to that history, with an upstream build that has the same newest migration.

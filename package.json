@@ -20,6 +20,7 @@
     "icons:check": "node scripts/export-brand-icons.ts --check && node scripts/export-mearcode-icons.ts --check",
     "html-render:generate": "node scripts/generate-html-render.ts",
     "i18n:check": "node scripts/i18n-check.ts",
+    "stock:check": "node scripts/stock-decode-check.ts",
     "licenses:sync": "node scripts/sync-third-party-license-notices.ts",
     "build": "vp run --filter './apps/*' build",
     "build:desktop": "vp run --filter @t3tools/desktop --filter t3 build",

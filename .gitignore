@@ -51,3 +51,6 @@ node_modules/
 .pnpm-store/
 
 /packages/ssh/.ssh-launcher-test-*/
+
+# The pinned upstream release that `vp run stock:check` fetches.
+.stock-release/
