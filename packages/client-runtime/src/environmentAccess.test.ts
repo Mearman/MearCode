@@ -139,6 +139,17 @@ describe("connectedPairingEndpoints", () => {
       hostedAppUrl: "https://app.t3.codes",
     }).map(({ url }) => url);
 
+  it("offers no benchmarking address an older machine reports", () => {
+    expect(
+      share({
+        entry: { ...bearer("http://192.168.1.5:3773/"), enabled: true },
+        directEndpoints: [{ kind: "lan", httpBaseUrl: "http://198.18.0.1:3773/" }],
+        prepared: null,
+        connectHttpBaseUrl: undefined,
+      }),
+    ).toEqual(["http://192.168.1.5:3773/pair#token=CODE"]);
+  });
+
   it("offers the address in use first, then each other address once", () => {
     const saved = bearer("http://192.168.1.5:3773/");
     expect(

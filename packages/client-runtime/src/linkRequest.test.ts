@@ -215,6 +215,21 @@ describe("linkableMachines", () => {
     ]);
   });
 
+  it("leaves out a benchmarking address an older machine reports", () => {
+    const here = presentation("environment-here", "Here", { saved: ["http://localhost:3773"] });
+    const vps = presentation("environment-vps", "VPS", {
+      saved: ["https://vps.example.com"],
+      reported: ["http://198.18.0.1:3773", "http://10.0.0.2:3773"],
+    });
+    const [listed] = linkableMachines({
+      environments: [here, vps],
+      threadEnvironmentId: here.environmentId,
+      links: [],
+      connect: new Map(),
+    });
+    expect(listed?.urls).toEqual(["http://10.0.0.2:3773", "https://vps.example.com"]);
+  });
+
   it("reaches a machine saved only over T3 Connect at its Connect address", () => {
     const here = presentation("environment-here", "Here", { saved: ["http://localhost:3773"] });
     const box = presentation("environment-box", "Box");

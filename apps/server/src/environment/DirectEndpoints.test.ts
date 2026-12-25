@@ -182,6 +182,100 @@ describe("resolveBoundEndpoints", () => {
   });
 });
 
+const NO_HARDWARE_ADDRESS = "00:00:00:00:00:00";
+const tailscaleTunnel = INTERFACES.utun4!;
+const nic = virtualInterface("192.168.1.10", "aa:bb:cc:dd:ee:ff");
+
+// Interface names, hardware addresses and address shapes as each platform lists them.
+const PLATFORM_INTERFACES: ReadonlyArray<{
+  readonly platform: NodeJS.Platform;
+  readonly interfaces: ReturnType<typeof NodeOS.networkInterfaces>;
+  readonly tunnels: ReadonlyArray<string>;
+}> = [
+  {
+    platform: "darwin",
+    interfaces: {
+      utun3: virtualInterface("10.8.0.2", NO_HARDWARE_ADDRESS),
+      ipsec0: virtualInterface("10.8.1.2", NO_HARDWARE_ADDRESS),
+      ppp0: virtualInterface("10.8.2.2", NO_HARDWARE_ADDRESS),
+      en0: nic,
+      vnic0: virtualInterface("10.211.55.2", "00:1c:42:00:00:08"),
+      vnic1: virtualInterface("10.37.129.2", "00:1c:42:00:00:09"),
+      bridge100: virtualInterface("192.168.64.1"),
+      vmenet0: virtualInterface("192.168.65.1"),
+      utun4: tailscaleTunnel,
+    },
+    tunnels: ["10.8.0.2", "10.8.1.2", "10.8.2.2"],
+  },
+  {
+    platform: "linux",
+    interfaces: {
+      wg0: virtualInterface("10.8.0.2", NO_HARDWARE_ADDRESS),
+      // ZeroTier and TAP devices have hardware addresses, so only their names show them.
+      ztabcdef12: virtualInterface("10.8.1.2", "02:11:22:33:44:55"),
+      tap0: virtualInterface("10.8.2.2", "02:11:22:33:44:66"),
+      "home-vpn": virtualInterface("10.8.3.2", NO_HARDWARE_ADDRESS),
+      eth0: nic,
+      incusbr0: virtualInterface("10.55.0.1", "00:16:3e:00:00:01"),
+      mpqemubr0: virtualInterface("10.66.0.1", "52:54:00:00:00:01"),
+      cilium_host: virtualInterface("10.77.0.1"),
+      nerdctl0: virtualInterface("10.4.0.1"),
+      docker0: virtualInterface("172.17.0.1"),
+      tailscale0: tailscaleTunnel,
+    },
+    tunnels: ["10.8.0.2", "10.8.1.2", "10.8.2.2", "10.8.3.2"],
+  },
+  {
+    platform: "win32",
+    interfaces: {
+      "Work VPN": virtualInterface("10.8.0.2", NO_HARDWARE_ADDRESS),
+      "OpenVPN TAP-Windows6": virtualInterface("10.8.1.2", "00:ff:11:22:33:44"),
+      "ZeroTier One [abcdef1234567890]": virtualInterface("10.8.2.2", "02:11:22:33:44:55"),
+      Ethernet: nic,
+      "vEthernet (WSL)": virtualInterface("172.24.0.1", "00:15:5d:00:00:01"),
+      "VMware Network Adapter VMnet8": virtualInterface("192.168.140.1", "00:50:56:c0:00:08"),
+      "VirtualBox Host-Only Network": virtualInterface("192.168.56.1", "0a:00:27:00:00:01"),
+      Tailscale: tailscaleTunnel,
+    },
+    tunnels: ["10.8.0.2", "10.8.1.2", "10.8.2.2"],
+  },
+];
+
+describe("resolveBoundEndpoints by interface", () => {
+  it.each(PLATFORM_INTERFACES)(
+    "leaves guest networks out on $platform and names unknown tunnels last, marked",
+    ({ platform, interfaces, tunnels }) => {
+      expect(
+        resolveBoundEndpoints({ platform, host: "0.0.0.0", port: 3773, interfaces }),
+      ).toEqual([
+        { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" },
+        { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
+        ...tunnels.map((address) => ({
+          kind: "lan",
+          httpBaseUrl: `http://${address}:3773/`,
+          tunnel: true,
+        })),
+      ]);
+    },
+  );
+
+  it("does not mark an address a LAN interface also has, or one bound explicitly", () => {
+    const interfaces = { utun3: nic, en0: nic };
+    const plain = [{ kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" }];
+    expect(
+      resolveBoundEndpoints({ platform: "darwin", host: "0.0.0.0", port: 3773, interfaces }),
+    ).toEqual(plain);
+    expect(
+      resolveBoundEndpoints({
+        platform: "darwin",
+        host: "192.168.1.10",
+        port: 3773,
+        interfaces: { utun3: nic },
+      }),
+    ).toEqual(plain);
+  });
+});
+
 const TAILSCALE_STATUS_JSON = JSON.stringify({
   Self: { DNSName: "bb-1.tail1234.ts.net.", TailscaleIPs: ["100.64.1.2"] },
 });
@@ -322,6 +416,35 @@ describe("DirectEndpoints Tailscale Serve", () => {
         expect(yield* Fiber.join(revalidating)).toEqual([bound]);
         expect(yield* service.resolveAvailable()).toEqual([bound]);
       }),
+  );
+
+  effectIt.effect("keeps an unknown tunnel after the Serve address", () =>
+    Effect.gen(function* () {
+      const service = yield* DirectEndpoints.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerServeConfig("0.0.0.0"),
+            layerConnect(),
+            Layer.succeed(HostProcess.Platform, "darwin"),
+            Layer.succeed(HostProcess.NetworkInterfaces, () => ({
+              utun3: virtualInterface("10.8.0.2", NO_HARDWARE_ADDRESS),
+              en0: nic,
+            })),
+            NodeFileSystem.layer,
+            layerTailscaleUp,
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((request) => Effect.succeed(serveProbeResponse(request, 200))),
+            ),
+          ),
+        ),
+      );
+      expect((yield* service.resolve()).map((endpoint) => endpoint.httpBaseUrl)).toEqual([
+        "http://192.168.1.10:3773/",
+        "https://bb-1.tail1234.ts.net/",
+        "http://10.8.0.2:3773/",
+      ]);
+    }),
   );
 
   effectIt.effect(

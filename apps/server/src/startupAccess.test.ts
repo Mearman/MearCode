@@ -133,6 +133,38 @@ it("pairs over 198.18.0.0/15 TUN addresses only when no other external IPv4 exis
   ).toBe("http://198.18.0.1:3773");
 });
 
+it("pairs over an unknown tunnel only when no ordinary network exists", () => {
+  const ethernet = (address: string) => [{ ...ipv4(address), mac: "aa:bb:cc:dd:ee:ff" }];
+  const tunnel = [ipv4("10.8.0.2")];
+  for (const privateNetworkOnly of [false, true]) {
+    const pair = (interfaces: Parameters<typeof resolveHeadlessConnectionString>[2]["interfaces"]) =>
+      resolveHeadlessConnectionString("0.0.0.0", 3773, {
+        interfaces,
+        privateNetworkOnly,
+        platform: "linux",
+      });
+    expect(pair({ wg0: tunnel, eth0: ethernet("192.168.1.42") })).toBe("http://192.168.1.42:3773");
+    // The tailnet is a network the machine knows, so it comes before a tunnel it cannot name.
+    expect(pair({ wg0: tunnel, tailscale0: [ipv4("100.101.102.103")] })).toBe(
+      "http://100.101.102.103:3773",
+    );
+    expect(pair({ docker0: ethernet("172.17.0.1"), wg0: tunnel })).toBe("http://10.8.0.2:3773");
+    expect(pair({ docker0: ethernet("172.17.0.1") })).toBe("http://127.0.0.1:3773");
+  }
+});
+
+it("still pairs over a Hyper-V external switch, which can carry the LAN", () => {
+  expect(
+    resolveHeadlessConnectionString("0.0.0.0", 3773, {
+      interfaces: {
+        "vEthernet (WSL)": [ipv4("172.24.0.1")],
+        "vEthernet (External)": [{ ...ipv4("192.168.1.42"), mac: "aa:bb:cc:dd:ee:ff" }],
+      },
+      platform: "win32",
+    }),
+  ).toBe("http://192.168.1.42:3773");
+});
+
 it("names the bound loopback address instead of localhost", () => {
   const options = { interfaces: {}, platform: "linux" as const };
   expect(resolveHeadlessConnectionString(undefined, 3773, options)).toBe("http://127.0.0.1:3773");
