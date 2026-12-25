@@ -282,8 +282,14 @@ const run = Effect.fn("Story.run")(function* (
     }
   });
 
+  // Every orchestration table but the message search index, which nothing here reads back.
   const orchestrationTables = sql<{ readonly name: string }>`
-    SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'orchestration%'
+    SELECT name FROM sqlite_master AS candidate
+    WHERE type = 'table' AND name LIKE 'orchestration%' AND NOT EXISTS (
+      SELECT 1 FROM sqlite_master AS indexed
+      WHERE indexed.sql LIKE 'CREATE VIRTUAL%'
+        AND instr(candidate.name, indexed.name) = 1
+    )
   `;
   const backUpDatabase = Effect.gen(function* () {
     for (const { name: table } of yield* orchestrationTables) {
@@ -293,10 +299,21 @@ const run = Effect.fn("Story.run")(function* (
   const restoreDatabase = sql.withTransaction(
     Effect.gen(function* () {
       yield* sql`PRAGMA defer_foreign_keys = ON`;
+      // Triggers would count the rows again as they go back.
+      const triggers = yield* sql<{ readonly name: string; readonly sql: string }>`
+        SELECT name, sql FROM sqlite_master WHERE type = 'trigger'
+      `;
+      for (const trigger of triggers) yield* sql`DROP TRIGGER ${sql(trigger.name)}`;
       for (const { name: table } of yield* orchestrationTables) {
+        // Generated columns are left out of this list, and cannot be written.
+        const columns = yield* sql<{ readonly name: string }>`
+          SELECT name FROM pragma_table_info(${table})
+        `;
+        const list = sql.literal(columns.map((column) => `"${column.name}"`).join(", "));
         yield* sql`DELETE FROM ${sql(table)}`;
-        yield* sql`INSERT INTO ${sql(table)} SELECT * FROM ${sql(`backup_${table}`)}`;
+        yield* sql`INSERT INTO ${sql(table)} (${list}) SELECT ${list} FROM ${sql(`backup_${table}`)}`;
       }
+      for (const trigger of triggers) yield* sql.unsafe(trigger.sql);
     }),
   );
 
@@ -465,7 +482,7 @@ const run = Effect.fn("Story.run")(function* (
       }
       case "Run": {
         yield* step.effect.pipe(
-          Effect.mapError((cause) => new StepFailed({ message: String(cause) })),
+          Effect.mapError((cause) => new StepFailed({ message: cause.message })),
         );
         return yield* settle;
       }

@@ -9,6 +9,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import type * as Duration from "effect/Duration";
 import type * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import type * as PlatformError from "effect/PlatformError";
 
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import type { CallMatcher, CallOutcome, Calls } from "./Calls.ts";
@@ -68,7 +69,7 @@ export type Step =
   | {
       readonly _tag: "Run";
       readonly summary: string;
-      readonly effect: Effect.Effect<void, unknown>;
+      readonly effect: Effect.Effect<void, PlatformError.PlatformError>;
     }
   | { readonly _tag: "BackUpDatabase" }
   | { readonly _tag: "RestoreDatabase" }
@@ -183,7 +184,10 @@ export const browserFocus = (threadId: ThreadId, expected: boolean): Step => ({
 export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
 
 /** Runs a self-contained effect outside the server, such as a change to the workspace. */
-export const run = (summary: string, effect: Effect.Effect<void, unknown>): Step => ({
+export const run = (
+  summary: string,
+  effect: Effect.Effect<void, PlatformError.PlatformError>,
+): Step => ({
   _tag: "Run",
   summary,
   effect,
