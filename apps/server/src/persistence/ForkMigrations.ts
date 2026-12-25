@@ -41,10 +41,31 @@ const commandRefusals: ForkMigration = [
   }),
 ];
 
+// Keys this environment sent to a linked one, so that a repeat is sent only over the same link.
+const peerSends: ForkMigration = [
+  6,
+  "PeerSends",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE fork_peer_sends (
+        sender TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        environment_id TEXT NOT NULL,
+        request_key TEXT NOT NULL,
+        sent_hash TEXT NOT NULL,
+        secret_name TEXT NOT NULL,
+        made_here INTEGER NOT NULL,
+        PRIMARY KEY (sender, operation, environment_id, request_key)
+      )
+    `;
+  }),
+];
+
 /** The fork's own migrations, in id order. A reference so that tests can supply their own. */
 export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
   "t3/persistence/ForkMigrations",
-  { defaultValue: () => [commandRefusals] },
+  { defaultValue: () => [commandRefusals, peerSends] },
 );
 
 /**

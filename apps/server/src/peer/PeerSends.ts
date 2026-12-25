@@ -1,0 +1,65 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
+
+/** One key a caller here sent to a linked environment, for one kind of call. */
+export interface PeerSendKey {
+  readonly sender: string;
+  readonly operation: string;
+  readonly environmentId: EnvironmentId;
+  readonly clientRequestId: string;
+}
+
+export interface PeerSend extends PeerSendKey {
+  /** Digest of what the caller asked for. */
+  readonly sentHash: string;
+  /** The link it was sent over, which is the only one that recognises the key. */
+  readonly secretName: string;
+  readonly madeHere: boolean;
+}
+
+/** The table of keys sent to linked environments. */
+export const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  const matching = (key: PeerSendKey) => sql`
+    sender = ${key.sender} AND operation = ${key.operation}
+    AND environment_id = ${key.environmentId} AND request_key = ${key.clientRequestId}
+  `;
+
+  const find = (key: PeerSendKey) =>
+    sql<{ sent_hash: string; secret_name: string; made_here: number }>`
+      SELECT sent_hash, secret_name, made_here FROM fork_peer_sends WHERE ${matching(key)}
+    `.pipe(
+      Effect.map((rows) =>
+        Option.map(Option.fromNullishOr(rows[0]), (row) => ({
+          sentHash: row.sent_hash,
+          secretName: row.secret_name,
+          madeHere: row.made_here === 1,
+        })),
+      ),
+      Effect.orDie,
+    );
+
+  /** Stores `send` unless its key is already kept. `kept` is what the key now holds. */
+  const claim = (send: PeerSend) =>
+    Effect.gen(function* () {
+      const inserted = yield* sql`
+        INSERT INTO fork_peer_sends (
+          sender, operation, environment_id, request_key, sent_hash, secret_name, made_here
+        ) VALUES (
+          ${send.sender}, ${send.operation}, ${send.environmentId}, ${send.clientRequestId},
+          ${send.sentHash}, ${send.secretName}, ${send.madeHere ? 1 : 0}
+        )
+        ON CONFLICT DO NOTHING
+        RETURNING 1 AS inserted
+      `.pipe(Effect.orDie);
+      return { fresh: inserted.length > 0, kept: yield* find(send) };
+    });
+
+  const remove = (key: PeerSendKey) =>
+    sql`DELETE FROM fork_peer_sends WHERE ${matching(key)}`.pipe(Effect.asVoid, Effect.orDie);
+
+  return { find, claim, remove };
+});

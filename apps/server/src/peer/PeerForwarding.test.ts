@@ -18,7 +18,10 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
-import { OrchestratorMcpThreadListItem } from "@t3tools/contracts/orchestratorMcp";
+import {
+  OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpThreadListItem,
+} from "@t3tools/contracts/orchestratorMcp";
 import { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { SourceControlCloneRepositoryInput } from "@t3tools/contracts/sourceControl";
@@ -38,6 +41,12 @@ import * as McpServer from "effect/ai/McpServer";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
+import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
+import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
+import { PullRequestsToolkit } from "../mcp/toolkits/pullRequests/tools.ts";
+import { ThreadToolkit } from "../mcp/toolkits/thread/tools.ts";
+import { WorktreeToolkit } from "../mcp/toolkits/worktree/tools.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
@@ -1096,7 +1105,8 @@ const creating = [
       threadId: boxThread,
       message: text,
     }),
-    arrived: (seen: Seen) => seen.sends.map((input) => input.commandId),
+    arrived: (seen: Seen): ReadonlyArray<string | undefined> =>
+      seen.sends.map((input) => input.commandId),
   },
   {
     name: "t3_thread_launch",
@@ -1107,7 +1117,8 @@ const creating = [
       modelSelection: codex,
       message: text,
     }),
-    arrived: (seen: Seen) => seen.launches.map((input) => input.threadId),
+    arrived: (seen: Seen): ReadonlyArray<string | undefined> =>
+      seen.launches.map((input) => input.threadId),
   },
 ] as const;
 
@@ -1287,3 +1298,25 @@ it.effect("a lost stop is delivered by the next attempt, over whatever link exis
     }),
   ),
 );
+
+// A tool added without a decision here would be forwarded with no key and never repeated.
+it("says what each forwarded tool does with its clientRequestId", () => {
+  const keyed = [
+    EnvironmentToolkit,
+    OrchestratorToolkit,
+    ProjectToolkit,
+    PullRequestsToolkit,
+    ThreadToolkit,
+    WorktreeToolkit,
+  ].flatMap((toolkit) =>
+    Object.values(toolkit.tools).filter((tool) => {
+      const { fields } = tool.parametersSchema as { readonly fields?: Record<string, unknown> };
+      return (
+        fields?.environmentId === OrchestratorMcpEnvironmentTarget && "clientRequestId" in fields
+      );
+    }),
+  );
+  expect(keyed.map((tool) => tool.name).toSorted()).toEqual(
+    Object.keys(PeerForwarding.CLIENT_REQUEST_ID_USE).toSorted(),
+  );
+});
