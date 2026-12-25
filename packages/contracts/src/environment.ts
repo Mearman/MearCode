@@ -99,6 +99,11 @@ const ReleaseRepository = Schema.String.check(
 export const ExecutionEnvironmentCapabilities = Schema.Struct({
   repositoryIdentity: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   connectionProbe: Schema.optionalKey(Schema.Boolean),
+  /**
+   * A run id is never issued again, also after the database is restored from a backup. Absent on
+   * servers that may reuse one.
+   */
+  runIdsNeverReused: Schema.optionalKey(Schema.Boolean),
   /** A DPoP session from a pairing link renews at /oauth/token; pair with a bearer where absent. */
   accessTokenRenewal: Schema.optionalKey(Schema.Boolean),
   /** A pairing code can be bound to the requesting session's DPoP key (`bindToSessionKey`). */

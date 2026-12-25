@@ -687,7 +687,7 @@ export const layer: Layer.Layer<
       yield* checkpoints.discardRepositorySnapshots({
         rootScope: scope,
         thread: committed.thread,
-        ordinals: committed.runsToRollback.map((run) => run.ordinal),
+        runs: committed.runsToRollback,
       });
     }, Effect.scoped);
 

@@ -60,3 +60,16 @@ it.effect("allocates compact monotonic UUIDv7 event ids across contexts", () =>
     assert.isTrue(first < second && second < third);
   }).pipe(Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)))),
 );
+
+it.effect("never issues a run id twice for the same thread and ordinal", () =>
+  Effect.gen(function* () {
+    const ids = yield* IdAllocator.IdAllocatorV2;
+    const input = { threadId: ThreadId.make("thread:z"), ordinal: 1 };
+    const first = yield* ids.allocate.run(input);
+    const second = yield* ids.allocate.run(input);
+
+    assert.notEqual(first, second);
+    assert.isFalse(IdAllocator.isDerivedRunId(first));
+    assert.isTrue(IdAllocator.isDerivedRunId(IdAllocator.derive.run(input)));
+  }).pipe(Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)))),
+);

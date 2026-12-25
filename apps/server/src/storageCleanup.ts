@@ -3017,6 +3017,7 @@ const make = Effect.gen(function* () {
           (yield* checkpointRefForScopeOrdinal({
             scopeId: CheckpointScopeId.make(row.scopeId),
             ordinalWithinScope: 0,
+            runId: null,
           })).slice(0, -1),
         );
         scopeIdByPrefix.set(prefixes[1]!, row.scopeId);
@@ -3124,7 +3125,7 @@ const make = Effect.gen(function* () {
             prefixes.has(ref.slice(0, ordinalStart)) &&
             (/^(0|[1-9]\d*)$/.test(ref.slice(ordinalStart)) ||
               (scopeIdByPrefix.has(ref.slice(0, ordinalStart)) &&
-                /^[1-9]\d*-start$/.test(ref.slice(ordinalStart))))
+                /^([1-9]\d*-start|(0|[1-9]\d*)-[0-9a-f]{32})$/.test(ref.slice(ordinalStart))))
           );
         });
         if (refs.length > 0) {

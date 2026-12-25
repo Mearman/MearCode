@@ -2055,8 +2055,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         }));
       for (const [taskId, shell] of shells) {
         if (shell.running && sessions.includes(shell.state)) {
+          const runId = shell.turn === undefined ? shell.recoveredRunId : shell.turn.input.runId;
           roster.push({
             taskId,
+            ...(runId == null ? {} : { runId }),
             kind: "command",
             description: shell.command,
             ...(shell.awaited === true ? { awaited: true } : {}),
@@ -2093,6 +2095,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         current.every(
           (task, index) =>
             task.taskId === allTasks[index]?.taskId &&
+            task.runId === allTasks[index]?.runId &&
             task.description === allTasks[index]?.description &&
             task.awaited === allTasks[index]?.awaited &&
             task.needsUserAction === allTasks[index]?.needsUserAction &&
@@ -2338,22 +2341,29 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               state.sessionScopedBackground = true;
               delete state.publishedBackgroundWork;
             }
-            const target = requestTurn(owner.sessionId);
             const marked = state.providerThread.pendingBackgroundTasks?.find(
               (task) => task.taskId === info.id,
             );
+            const requested = requestTurn(owner.sessionId);
+            // The shell stays with the run that started it, not with one that is active now.
+            const target =
+              marked?.runId === undefined || requested?.turn.input.runId === marked.runId
+                ? requested
+                : undefined;
             const held = wakeLaunchingShell(state, info.id);
             shells.set(info.id, {
               state: owner,
               ...(target === undefined
                 ? {
+                    // A task stored without its run is from a build whose ids were derived.
                     recoveredRunId:
-                      owner.providerThread.lastRunOrdinal === null
+                      marked?.runId ??
+                      (marked === undefined || owner.providerThread.lastRunOrdinal === null
                         ? null
                         : idAllocator.derive.run({
                             threadId: owner.providerThread.appThreadId ?? input.threadId,
                             ordinal: owner.providerThread.lastRunOrdinal,
-                          }),
+                          })),
                   }
                 : {
                     turn: target.turn,

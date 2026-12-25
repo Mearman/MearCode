@@ -207,8 +207,12 @@ export interface CheckpointServiceV2Shape {
   readonly captureBaseline: (input: {
     readonly scope: OrchestrationV2CheckpointScope;
     readonly ordinalWithinScope: number;
+    /** The run that starts from this baseline. */
+    readonly runId: RunId;
+    /** The run that ended at this ordinal, whose checkpoint is then the baseline. */
+    readonly previousRunId: RunId | null;
     /** An earlier checkpoint that still holds this baseline: no run since it has run. */
-    readonly sourceOrdinalWithinScope?: number | undefined;
+    readonly sourceRef?: CheckpointRef | undefined;
     /**
      * Also baselines the tracked repositories this thread reaches, a few at a time and all within
      * one budget, so many repositories delay a turn no longer than one. A repository that misses
@@ -219,6 +223,12 @@ export interface CheckpointServiceV2Shape {
   readonly materializeBaselineCheckpoint: (input: {
     readonly scope: OrchestrationV2CheckpointScope;
     readonly ordinalWithinScope: number;
+    /** The run that starts from this baseline. */
+    readonly runId: RunId;
+    /** The run that ended at this ordinal, whose checkpoint is then the baseline. */
+    readonly previousRunId: RunId | null;
+    /** The ref the baseline is already known to be under. */
+    readonly baselineRef?: CheckpointRef | undefined;
     /** The run materializing the baseline: its root node, and when it was requested. */
     readonly nodeId: NodeId;
     readonly capturedAt: DateTime.Utc;
@@ -227,7 +237,11 @@ export interface CheckpointServiceV2Shape {
   }) => Effect.Effect<OrchestrationV2Checkpoint, CheckpointServiceV2Error>;
   readonly capture: (input: {
     readonly scope: OrchestrationV2CheckpointScope;
-    readonly runId: RunId | null;
+    readonly runId: RunId;
+    /** The run that ended at the preceding ordinal. */
+    readonly previousRunId: RunId | null;
+    /** The ref of the ready checkpoint at the preceding ordinal, when one is recorded. */
+    readonly baselineRef?: CheckpointRef | undefined;
     readonly nodeId: NodeId;
     readonly ordinalWithinScope: number;
     readonly appRunOrdinal: number | null;
@@ -248,6 +262,8 @@ export interface CheckpointServiceV2Shape {
   readonly captureRepository: (input: {
     readonly scope: OrchestrationV2CheckpointScope;
     readonly runId: RunId;
+    /** The run that ended at the preceding ordinal. */
+    readonly previousRunId: RunId | null;
     readonly nodeId: NodeId;
     readonly ordinalWithinScope: number;
     readonly capturedAt: DateTime.Utc;
@@ -279,14 +295,13 @@ export interface CheckpointServiceV2Shape {
     readonly checkpoints: ReadonlyArray<OrchestrationV2Checkpoint>;
   }) => Effect.Effect<void, CheckpointServiceV2Error>;
   /**
-   * Drops the snapshots the thread's tracked repositories took at these run ordinals. A rollback
-   * reuses the ordinals, and a snapshot left behind would pass for a later turn's baseline. Most
-   * have no checkpoint record, so they are found by ordinal. A failure is logged, not raised.
+   * Drops the snapshots the thread's tracked repositories took for these discarded runs. Most have
+   * no checkpoint record, so they are found by run and ordinal. A failure is logged, not raised.
    */
   readonly discardRepositorySnapshots: (input: {
     readonly rootScope: OrchestrationV2CheckpointScope;
     readonly thread: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">;
-    readonly ordinals: ReadonlyArray<number>;
+    readonly runs: ReadonlyArray<{ readonly id: RunId; readonly ordinal: number }>;
   }) => Effect.Effect<void>;
 }
 
@@ -295,18 +310,39 @@ export class CheckpointServiceV2 extends Context.Service<
   CheckpointServiceV2Shape
 >()("t3/orchestration-v2/CheckpointService/CheckpointServiceV2") {}
 
-const scopeRef = Effect.fnUntraced(function* (scopeId: CheckpointScopeId, name: string) {
+const digestKey = Effect.fnUntraced(function* (value: string) {
   const crypto = yield* Digest.Digest;
   const digest = yield* crypto
-    .digest(Digest.sha256, new TextEncoder().encode(scopeId))
+    .digest(Digest.sha256, new TextEncoder().encode(value))
     .pipe(Effect.orDie);
-  const scopeKey = Hex.encode(digest).slice(0, 32);
+  return Hex.encode(digest).slice(0, 32);
+});
+
+const scopeRef = Effect.fnUntraced(function* (scopeId: CheckpointScopeId, name: string) {
+  const scopeKey = yield* digestKey(scopeId);
   return CheckpointRef.make(`${CHECKPOINT_REFS_PREFIX}/${Base64Url.encode(scopeKey)}/${name}`);
 });
 
+/**
+ * The ref of a scope's checkpoint at an ordinal, taken for a run. Refs live in the repository and a
+ * restored database does not take them back, so the name holds the run and a later run never finds
+ * what a lost one left. A derived run id, or null, gives the name without a run that builds before
+ * `allocate.run` wrote, which is where their checkpoints still are.
+ */
 export const checkpointRefForScopeOrdinal = Effect.fn("checkpointRefForScopeOrdinal")(
-  (input: { readonly scopeId: CheckpointScopeId; readonly ordinalWithinScope: number }) =>
-    scopeRef(input.scopeId, `ordinal/${input.ordinalWithinScope}`),
+  function* (input: {
+    readonly scopeId: CheckpointScopeId;
+    readonly ordinalWithinScope: number;
+    readonly runId: RunId | null;
+  }) {
+    if (input.runId === null || IdAllocator.isDerivedRunId(input.runId)) {
+      return yield* scopeRef(input.scopeId, `ordinal/${input.ordinalWithinScope}`);
+    }
+    // Hashed because an id may hold characters git refuses, and beside the ordinal rather than
+    // below it because `ordinal/N` may already be a ref.
+    const runKey = yield* digestKey(input.runId);
+    return yield* scopeRef(input.scopeId, `ordinal/${input.ordinalWithinScope}-${runKey}`);
+  },
 );
 
 function checkpointIdForScopeOrdinal(
@@ -399,6 +435,34 @@ export const layer: Layer.Layer<
     const checkpointRefFor = (input: Parameters<typeof checkpointRefForScopeOrdinal>[0]) =>
       checkpointRefForScopeOrdinal(input).pipe(Effect.provideService(Digest.Digest, crypto));
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    // Where the state a run started from is: the ref it is known under, else the checkpoint of the
+    // run that ended there, else the run's own snapshot, which is also where to take one.
+    const resolveBaselineRef = Effect.fnUntraced(function* (input: {
+      readonly scope: OrchestrationV2CheckpointScope;
+      readonly ordinalWithinScope: number;
+      readonly runId: RunId;
+      readonly previousRunId: RunId | null;
+      readonly baselineRef?: CheckpointRef | undefined;
+    }) {
+      const nameFor = (runId: RunId) =>
+        checkpointRefFor({
+          scopeId: input.scope.id,
+          ordinalWithinScope: input.ordinalWithinScope,
+          runId,
+        });
+      const own = yield* nameFor(input.runId);
+      const candidates = [
+        ...(input.baselineRef === undefined ? [] : [input.baselineRef]),
+        ...(input.previousRunId === null ? [] : [yield* nameFor(input.previousRunId)]),
+        own,
+      ];
+      for (const ref of new Set(candidates)) {
+        if (yield* checkpointStore.hasCheckpointRef({ cwd: input.scope.cwd, checkpointRef: ref })) {
+          return { ref, exists: true };
+        }
+      }
+      return { ref: own, exists: false };
+    });
     const workspaceLocks = yield* KeyedLock.make<string>();
     const withWorkspaceLock = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
       workspaceLocks.withLock(cwd, effect);
@@ -513,19 +577,24 @@ export const layer: Layer.Layer<
 
     // What this process knows of each repository scope's folder as of a run ordinal. With
     // `cleanHead` the folder matched that commit exactly, and no snapshot ref need exist until a
-    // turn changes it; null means the ordinal's ref holds its state. Unknown after a restart.
+    // turn changes it; null means `ref` holds its state. Unknown after a restart.
     const repositoryStates = new Map<
       CheckpointScopeId,
       {
         readonly ordinal: number;
         readonly cleanHead: string | null;
+        readonly ref?: CheckpointRef | undefined;
         /** Epoch seconds. */
         readonly seenAt: number;
       }
     >();
     const noteRepositoryState = Effect.fnUntraced(function* (
       scopeId: CheckpointScopeId,
-      state: { readonly ordinal: number; readonly cleanHead: string | null },
+      state: {
+        readonly ordinal: number;
+        readonly cleanHead: string | null;
+        readonly ref?: CheckpointRef | undefined;
+      },
     ) {
       const seenAt = Math.floor((yield* Clock.currentTimeMillis) / 1000);
       repositoryStates.set(scopeId, { ...state, seenAt });
@@ -548,7 +617,9 @@ export const layer: Layer.Layer<
     const captureScopeBaselineLocked = (input: {
       readonly scope: OrchestrationV2CheckpointScope;
       readonly ordinalWithinScope: number;
-      readonly sourceOrdinalWithinScope?: number | undefined;
+      readonly runId: RunId;
+      readonly previousRunId: RunId | null;
+      readonly sourceRef?: CheckpointRef | undefined;
       readonly excludePaths: ReadonlyArray<string> | undefined;
     }) =>
       withWorkspaceLock(
@@ -558,26 +629,16 @@ export const layer: Layer.Layer<
             return;
           }
 
-          const checkpointRef = yield* checkpointRefFor({
-            scopeId: input.scope.id,
-            ordinalWithinScope: input.ordinalWithinScope,
-          });
-          const exists = yield* checkpointStore.hasCheckpointRef({
-            cwd: input.scope.cwd,
-            checkpointRef,
-          });
+          const { ref: checkpointRef, exists } = yield* resolveBaselineRef(input);
           if (exists) {
             return;
           }
           const copied =
-            input.sourceOrdinalWithinScope !== undefined &&
+            input.sourceRef !== undefined &&
             (yield* checkpointStore
               .copyCheckpointRef({
                 cwd: input.scope.cwd,
-                fromCheckpointRef: yield* checkpointRefFor({
-                  scopeId: input.scope.id,
-                  ordinalWithinScope: input.sourceOrdinalWithinScope,
-                }),
+                fromCheckpointRef: input.sourceRef,
                 toCheckpointRef: checkpointRef,
               })
               .pipe(
@@ -617,10 +678,7 @@ export const layer: Layer.Layer<
     const captureScopeBaseline = Effect.fnUntraced(function* (
       input: Parameters<typeof captureScopeBaselineLocked>[0],
     ) {
-      if (
-        input.sourceOrdinalWithinScope === undefined &&
-        (yield* skipBaselineAfterRepeatedTimeouts(input))
-      ) {
+      if (input.sourceRef === undefined && (yield* skipBaselineAfterRepeatedTimeouts(input))) {
         return;
       }
       return yield* captureScopeBaselineLocked(input);
@@ -631,6 +689,8 @@ export const layer: Layer.Layer<
     const noteRepositoryBaseline = (input: {
       readonly scope: OrchestrationV2CheckpointScope;
       readonly ordinalWithinScope: number;
+      readonly runId: RunId;
+      readonly previousRunId: RunId | null;
       readonly excludePaths: ReadonlyArray<string> | undefined;
     }) =>
       withWorkspaceLock(
@@ -640,13 +700,12 @@ export const layer: Layer.Layer<
           // Usually the state its last run ended with, so most turns start without asking Git.
           if (repositoryStates.get(id)?.ordinal === input.ordinalWithinScope) return;
           const cleanHead = yield* checkpointStore.resolveCleanHead(cwd);
+          let ref: CheckpointRef | undefined;
           if (cleanHead === null) {
-            const checkpointRef = yield* checkpointRefFor({
-              scopeId: id,
-              ordinalWithinScope: input.ordinalWithinScope,
-            });
             if (yield* FiberMap.has(preparations, cwd)) return;
-            if (!(yield* checkpointStore.hasCheckpointRef({ cwd, checkpointRef }))) {
+            const { ref: checkpointRef, exists } = yield* resolveBaselineRef(input);
+            ref = checkpointRef;
+            if (!exists) {
               yield* checkpointStore.captureCheckpoint({
                 cwd,
                 checkpointRef,
@@ -655,7 +714,7 @@ export const layer: Layer.Layer<
               yield* Cache.invalidate(preparationAttempts, cwd);
             }
           }
-          yield* noteRepositoryState(id, { ordinal: input.ordinalWithinScope, cleanHead });
+          yield* noteRepositoryState(id, { ordinal: input.ordinalWithinScope, cleanHead, ref });
         }),
       );
 
@@ -664,34 +723,35 @@ export const layer: Layer.Layer<
         withWorkspaceLock(
           input.scope.cwd,
           Effect.gen(function* () {
-            const checkpointRef = yield* checkpointRefFor({
-              scopeId: input.scope.id,
-              ordinalWithinScope: input.ordinalWithinScope,
-            });
             const checkpointId = yield* checkpointIdForScopeOrdinal(idAllocator, {
               scopeId: input.scope.id,
               ordinalWithinScope: input.ordinalWithinScope,
             });
             const repository =
               input.forceMissing === true ? "missing" : yield* probeRepository(input.scope);
-            const status =
+            const unresolved = {
+              ref: yield* checkpointRefFor({
+                scopeId: input.scope.id,
+                ordinalWithinScope: input.ordinalWithinScope,
+                runId: input.runId,
+              }),
+            };
+            const { ref: checkpointRef, status } =
               repository === "repository"
-                ? yield* checkpointStore
-                    .hasCheckpointRef({
-                      cwd: input.scope.cwd,
-                      checkpointRef,
-                    })
-                    .pipe(
-                      Effect.map((exists) => (exists ? ("ready" as const) : ("missing" as const))),
-                      Effect.catch((cause) =>
-                        Effect.logWarning("orchestration V2 baseline ref lookup failed", {
-                          scopeId: input.scope.id,
-                          checkpointRef,
-                          cause: String(cause),
-                        }).pipe(Effect.as("error" as const)),
-                      ),
-                    )
-                : repository;
+                ? yield* resolveBaselineRef(input).pipe(
+                    Effect.map(({ ref, exists }) => ({
+                      ref,
+                      status: exists ? ("ready" as const) : ("missing" as const),
+                    })),
+                    Effect.catch((cause) =>
+                      Effect.logWarning("orchestration V2 baseline ref lookup failed", {
+                        scopeId: input.scope.id,
+                        checkpointRef: unresolved.ref,
+                        cause: String(cause),
+                      }).pipe(Effect.as({ ...unresolved, status: "error" as const })),
+                    ),
+                  )
+                : { ...unresolved, status: repository };
             return makeCheckpoint({
               id: checkpointId,
               scope: input.scope,
@@ -738,10 +798,7 @@ export const layer: Layer.Layer<
           const checkpointRef = yield* checkpointRefFor({
             scopeId: input.scope.id,
             ordinalWithinScope: input.ordinalWithinScope,
-          });
-          const previousCheckpointRef = yield* checkpointRefFor({
-            scopeId: input.scope.id,
-            ordinalWithinScope: Math.max(0, input.ordinalWithinScope - 1),
+            runId: input.runId,
           });
 
           const repository =
@@ -764,6 +821,35 @@ export const layer: Layer.Layer<
               summaryFailed: false,
             };
           }
+
+          const previousBaseline = {
+            scope: input.scope,
+            ordinalWithinScope: Math.max(0, input.ordinalWithinScope - 1),
+            runId: input.runId,
+            previousRunId: input.previousRunId,
+            baselineRef: input.baselineRef,
+          };
+          // A failed lookup costs the turn its file list and not its checkpoint.
+          const previousCheckpointRef =
+            input.baselineRef ??
+            (yield* resolveBaselineRef(previousBaseline).pipe(
+              Effect.map(({ ref }) => ref),
+              Effect.catch((cause) =>
+                Effect.logWarning("orchestration V2 previous checkpoint ref lookup failed", {
+                  scopeId: input.scope.id,
+                  checkpointRef,
+                  cause: String(cause),
+                }).pipe(
+                  Effect.andThen(
+                    checkpointRefFor({
+                      scopeId: input.scope.id,
+                      ordinalWithinScope: previousBaseline.ordinalWithinScope,
+                      runId: input.runId,
+                    }),
+                  ),
+                ),
+              ),
+            ));
 
           // Threads sharing a folder queue on its lock. One that waited out another's timeout
           // would only time out again while its own queued messages wait behind it.
@@ -1129,6 +1215,8 @@ export const layer: Layer.Layer<
         readonly scopes: ReadonlyArray<OrchestrationV2CheckpointScope>;
         readonly ordinalWithinScope: number;
         readonly nested: NestedScopePaths;
+        readonly runId: RunId;
+        readonly previousRunId: RunId | null;
       }) {
         const captured = yield* Effect.forEach(
           input.scopes,
@@ -1136,6 +1224,8 @@ export const layer: Layer.Layer<
             noteRepositoryBaseline({
               scope,
               ordinalWithinScope: input.ordinalWithinScope,
+              runId: input.runId,
+              previousRunId: input.previousRunId,
               excludePaths: input.nested.get(scope.id),
             }).pipe(
               Effect.catchTags({
@@ -1176,10 +1266,16 @@ export const layer: Layer.Layer<
           const cleanAtStart = known?.cleanHead ?? null;
           const unchanged = { changed: false as const, cleanHead };
           if (cleanHead !== null && cleanAtStart === cleanHead) return unchanged;
-          const baselineRef = yield* checkpointRefFor({
-            scopeId: id,
-            ordinalWithinScope: baselineOrdinal,
-          });
+          const baseline =
+            known?.ref === undefined
+              ? yield* resolveBaselineRef({
+                  scope: input.scope,
+                  ordinalWithinScope: baselineOrdinal,
+                  runId: input.runId,
+                  previousRunId: input.previousRunId,
+                })
+              : { ref: known.ref, exists: true };
+          const baselineRef = baseline.ref;
           // Uncommitted work the turn left alone is the baseline's snapshot again, so its ref is
           // copied instead of every file being staged: most repositories of a turn are untouched.
           if (
@@ -1192,6 +1288,7 @@ export const layer: Layer.Layer<
                 toCheckpointRef: yield* checkpointRefFor({
                   scopeId: id,
                   ordinalWithinScope: input.ordinalWithinScope,
+                  runId: input.runId,
                 }),
                 ...(input.excludePaths === undefined ? {} : { excludePaths: input.excludePaths }),
               })
@@ -1199,10 +1296,7 @@ export const layer: Layer.Layer<
           ) {
             return unchanged;
           }
-          const baselineExists = yield* checkpointStore
-            .hasCheckpointRef({ cwd, checkpointRef: baselineRef })
-            .pipe(Effect.orElseSucceed(() => false));
-          if (!baselineExists) {
+          if (!baseline.exists) {
             // The turn started on a clean folder; its snapshot was left until one was needed.
             if (known !== undefined && cleanAtStart !== null) {
               yield* checkpointStore
@@ -1218,10 +1312,21 @@ export const layer: Layer.Layer<
               return unchanged;
             }
           }
-          return { changed: true as const, cleanHead };
+          return { changed: true as const, cleanHead, baselineRef };
         }),
       );
-      const settled = { ordinal: input.ordinalWithinScope, cleanHead: start.cleanHead };
+      const settled = {
+        ordinal: input.ordinalWithinScope,
+        cleanHead: start.cleanHead,
+        ref:
+          start.cleanHead === null
+            ? yield* checkpointRefFor({
+                scopeId: id,
+                ordinalWithinScope: input.ordinalWithinScope,
+                runId: input.runId,
+              })
+            : undefined,
+      };
       if (!start.changed) {
         yield* noteRepositoryState(id, settled);
         return Option.none();
@@ -1231,12 +1336,17 @@ export const layer: Layer.Layer<
         : yield* materializeBaselineCheckpoint({
             scope: input.scope,
             ordinalWithinScope: baselineOrdinal,
+            runId: input.runId,
+            previousRunId: input.previousRunId,
+            baselineRef: start.baselineRef,
             nodeId: input.nodeId,
             capturedAt: input.baselineCapturedAt,
           });
       const { checkpoint, summaryFailed } = yield* captureSummarized({
         scope: input.scope,
         runId: input.runId,
+        previousRunId: input.previousRunId,
+        baselineRef: start.baselineRef,
         nodeId: input.nodeId,
         ordinalWithinScope: input.ordinalWithinScope,
         appRunOrdinal: null,
@@ -1260,7 +1370,15 @@ export const layer: Layer.Layer<
 
     const discardRepositorySnapshots: CheckpointServiceV2Shape["discardRepositorySnapshots"] =
       Effect.fn("CheckpointService.discardRepositorySnapshots")(function* (input) {
-        if (input.ordinals.length === 0) return;
+        if (input.runs.length === 0) return;
+        const discarded = new Set(input.runs.map((run) => run.ordinal));
+        // A discarded run's end, and its start where that is after a discarded run too. The start
+        // after the last kept run is the only snapshot some repositories have of the rewind target.
+        const snapshots = input.runs.flatMap((run) =>
+          (discarded.has(run.ordinal - 1) ? [run.ordinal - 1, run.ordinal] : [run.ordinal]).map(
+            (ordinalWithinScope) => ({ runId: run.id, ordinalWithinScope }),
+          ),
+        );
         const repositories = yield* repositoryScopes({
           rootScope: input.rootScope,
           ...input.thread,
@@ -1274,8 +1392,8 @@ export const layer: Layer.Layer<
                 repositoryStates.delete(scope.id);
                 yield* checkpointStore.deleteCheckpointRefs({
                   cwd: scope.cwd,
-                  checkpointRefs: yield* Effect.forEach(input.ordinals, (ordinalWithinScope) =>
-                    checkpointRefFor({ scopeId: scope.id, ordinalWithinScope }),
+                  checkpointRefs: yield* Effect.forEach(snapshots, (snapshot) =>
+                    checkpointRefFor({ scopeId: scope.id, ...snapshot }),
                   ),
                 });
               }),
@@ -1310,6 +1428,8 @@ export const layer: Layer.Layer<
           captureRepositoryBaselines({
             scopes: repositories,
             ordinalWithinScope: input.ordinalWithinScope,
+            runId: input.runId,
+            previousRunId: input.previousRunId,
             nested,
           }),
         ],

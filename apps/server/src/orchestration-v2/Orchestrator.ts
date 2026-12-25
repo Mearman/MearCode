@@ -9907,7 +9907,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       const now = yield* DateTime.now;
       const ordinal = nextRunOrdinal(projection);
-      const runId = idAllocator.derive.run({ threadId: command.threadId, ordinal });
+      const runId = yield* mapDispatchError(command)(
+        idAllocator.allocate.run({ threadId: command.threadId, ordinal }),
+      );
       const targetProviderThread = freshContext
         ? undefined
         : modelSelection.instanceId === queueProviderThread.providerInstanceId
@@ -10363,7 +10365,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     const ordinal = nextRunOrdinal(projection);
-    const runId = idAllocator.derive.run({ threadId: command.threadId, ordinal });
+    const runId = yield* mapDispatchError(command)(
+      idAllocator.allocate.run({ threadId: command.threadId, ordinal }),
+    );
     const attemptId = idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 });
     const rootNodeId = idAllocator.derive.rootNode({ runId });
     const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);

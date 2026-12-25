@@ -221,7 +221,7 @@ function nextProviderTurnOrdinal(
  * The run whose ready end checkpoint is still the baseline before `run`: the last run, when every
  * run since is a queued message steered into it while it ran, after anything that message did.
  */
-export const findBaselineSourceOrdinal = Effect.fn("findBaselineSourceOrdinal")(function* (
+export const findBaselineSourceRef = Effect.fn("findBaselineSourceRef")(function* (
   runs: ReadonlyArray<OrchestrationV2Run>,
   run: Pick<OrchestrationV2Run, "ordinal">,
   readPrompt: (messageId: MessageId) => Effect.Effect<OrchestrationV2TurnItem | null>,
@@ -252,7 +252,7 @@ export const findBaselineSourceOrdinal = Effect.fn("findBaselineSourceOrdinal")(
     return checkpoint?.status === "ready" &&
       checkpoint.runId === previous.id &&
       checkpoint.appRunOrdinal === ordinal
-      ? ordinal
+      ? checkpoint.ref
       : undefined;
   }
   return undefined;
@@ -1634,7 +1634,7 @@ export const layer: Layer.Layer<
         providerTurns = providerTurns.map((turn) => repairedTurns.get(turn.id) ?? turn);
       }
       if (admissionValid && !(yield* admissionValid)) return RETRY_ADMISSION;
-      const sourceOrdinalWithinScope = yield* findBaselineSourceOrdinal(
+      const sourceCheckpointRef = yield* findBaselineSourceRef(
         projection.runs,
         run,
         (messageId) =>
@@ -1655,7 +1655,11 @@ export const layer: Layer.Layer<
               appThread: projection.thread,
               run,
               checkpointScope,
-              sourceOrdinalWithinScope,
+              previousRunId: projection.runs.find(
+                (candidate) =>
+                  candidate.ordinal === run.ordinal - 1 && candidate.status !== "rolled_back",
+              )?.id,
+              sourceCheckpointRef,
             });
       const brokenNativeThread = providerThread.status === "error";
       // Opened without the broken native id, a session that was not live starts fresh.

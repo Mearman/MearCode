@@ -830,9 +830,14 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
     const refs: string[] = options.legacyOnly
       ? [legacyCheckpointRef(id, 0)]
       : [
-          yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 0 }),
-          yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 1 }),
-          `${yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 2 })}-start`,
+          yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 0, runId: null }),
+          yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 1, runId: null }),
+          `${yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 2, runId: null })}-start`,
+          yield* checkpointRefForScopeOrdinal({
+            scopeId,
+            ordinalWithinScope: 2,
+            runId: RunId.make(`run:${id}`),
+          }),
           legacyCheckpointRef(id, 0),
         ];
     for (const ref of refs) yield* command(repo, ["update-ref", ref, "HEAD"]);
@@ -947,7 +952,11 @@ describe("checkpoint ref cleanup", () => {
         yield* command(repo, ["commit", "-m", "add submodule"]);
         const nested = `${repo}/nested`;
         const scopeId = CheckpointScopeId.make("scope:nested");
-        const ref = yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 0 });
+        const ref = yield* checkpointRefForScopeOrdinal({
+          scopeId,
+          ordinalWithinScope: 0,
+          runId: null,
+        });
         yield* command(nested, ["update-ref", ref, "HEAD"]);
         yield* addThread("deleted", { deleted: true, legacyOnly: true });
         yield* sql`INSERT INTO orchestration_v2_projection_checkpoint_scopes ${sql.insert({

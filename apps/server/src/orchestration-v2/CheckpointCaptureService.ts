@@ -74,8 +74,17 @@ export const layer: Layer.Layer<
       const context = yield* projections.getCheckpointCaptureContext(input.threadId, input, {
         preservedCheckpoints: "baselines",
       });
-      const { run, rootNode, scope, providerThread, preservedCheckpointOrdinals, sideChat } =
-        context;
+      const {
+        run,
+        rootNode,
+        scope,
+        providerThread,
+        preservedCheckpointOrdinals,
+        readyCheckpointRefs,
+        firstRunId,
+        previousRunId,
+        sideChat,
+      } = context;
       // Runs settle before capture; `waiting` is a run persisted before captures ran after settling.
       const settled =
         run?.status === "completed" ||
@@ -118,6 +127,10 @@ export const layer: Layer.Layer<
         checkpoints.materializeBaselineCheckpoint({
           scope,
           ordinalWithinScope,
+          // The thread's start is what its first run started from, whoever records it.
+          ...(ordinalWithinScope === 0
+            ? { runId: firstRunId ?? run.id, previousRunId: null }
+            : { runId: run.id, previousRunId }),
           nodeId: rootNode.id,
           capturedAt: run.requestedAt,
           forceMissing: sideChat,
@@ -148,6 +161,9 @@ export const layer: Layer.Layer<
         const checkpoint = yield* checkpoints.capture({
           scope,
           runId: run.id,
+          previousRunId,
+          baselineRef:
+            baselineCheckpoint?.ref ?? readyCheckpointRefs.get(baselineOrdinalWithinScope),
           nodeId: rootNode.id,
           ordinalWithinScope: run.ordinal,
           appRunOrdinal: run.ordinal,
@@ -184,6 +200,7 @@ export const layer: Layer.Layer<
         const captured = yield* checkpoints.captureRepository({
           scope: target,
           runId: run.id,
+          previousRunId,
           nodeId: rootNode.id,
           ordinalWithinScope: run.ordinal,
           capturedAt,

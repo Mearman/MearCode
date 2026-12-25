@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  CheckpointRef,
   CheckpointScopeId,
   NodeId,
   ProjectId,
@@ -90,12 +91,18 @@ it.effect(
         yield* Effect.gen(function* () {
           const checkpoints = yield* CheckpointService.CheckpointServiceV2;
           const baseline = yield* Effect.result(
-            checkpoints.captureBaseline({ scope, ordinalWithinScope: 0 }),
+            checkpoints.captureBaseline({
+              scope,
+              ordinalWithinScope: 0,
+              runId: scope.runId!,
+              previousRunId: null,
+            }),
           );
           const checkpoint = yield* checkpoints.capture({
             scope,
             ordinalWithinScope: 1,
             runId: scope.runId!,
+            previousRunId: null,
             nodeId: scope.nodeId!,
             appRunOrdinal: 1,
             capturedAt: scope.createdAt,
@@ -113,6 +120,8 @@ it.effect(
             const materialized = yield* checkpoints.materializeBaselineCheckpoint({
               scope,
               ordinalWithinScope: 0,
+              runId: scope.runId!,
+              previousRunId: null,
               nodeId: scope.nodeId,
               capturedAt: scope.createdAt,
             });
@@ -167,7 +176,8 @@ it.effect("a failed background preparation can retry only after a checkpoint suc
       const capture = (ordinal: number) =>
         checkpoints.capture({
           scope,
-          runId: scope.runId,
+          runId: scope.runId!,
+          previousRunId: null,
           nodeId: rootNodeId,
           ordinalWithinScope: ordinal,
           appRunOrdinal: ordinal,
@@ -230,6 +240,7 @@ it.effect(
             scope,
             ordinalWithinScope: 1,
             runId: scope.runId!,
+            previousRunId: null,
             nodeId: scope.nodeId!,
             appRunOrdinal: 1,
             capturedAt: scope.createdAt,
@@ -237,7 +248,12 @@ it.effect(
           .pipe(Effect.forkChild);
         yield* Deferred.await(firstSnapshotStarted);
         const waitingBaseline = yield* checkpoints
-          .captureBaseline({ scope, ordinalWithinScope: 1 })
+          .captureBaseline({
+            scope,
+            ordinalWithinScope: 1,
+            runId: RunId.make("run:next"),
+            previousRunId: scope.runId!,
+          })
           .pipe(Effect.result, Effect.forkChild);
         yield* TestClock.adjust("10 seconds");
         assert.strictEqual((yield* Fiber.join(postTurn)).status, "ready");
@@ -245,7 +261,12 @@ it.effect(
 
         for (const ordinalWithinScope of [2, 3]) {
           const slowBaseline = yield* checkpoints
-            .captureBaseline({ scope, ordinalWithinScope })
+            .captureBaseline({
+              scope,
+              ordinalWithinScope,
+              runId: RunId.make("run:next"),
+              previousRunId: null,
+            })
             .pipe(Effect.result, Effect.forkChild);
           yield* TestClock.adjust("5 seconds");
           const result = yield* Fiber.join(slowBaseline);
@@ -255,7 +276,12 @@ it.effect(
           }
         }
         const backedOffBaseline = yield* checkpoints
-          .captureBaseline({ scope, ordinalWithinScope: 4 })
+          .captureBaseline({
+            scope,
+            ordinalWithinScope: 4,
+            runId: RunId.make("run:next"),
+            previousRunId: null,
+          })
           .pipe(Effect.result, Effect.forkChild);
         yield* TestClock.adjust("5 seconds");
         assert.strictEqual((yield* Fiber.join(backedOffBaseline))._tag, "Success");
@@ -266,8 +292,8 @@ it.effect(
 );
 
 it.effect.each([
-  { label: "a reused checkpoint", source: 2, copy: true, calls: ["copy"] },
-  { label: "a declined copy", source: 2, copy: false, calls: ["copy", "snapshot"] },
+  { label: "a reused checkpoint", copy: true, calls: ["copy"] },
+  { label: "a declined copy", copy: false, calls: ["copy", "snapshot"] },
 ])("baselines a turn after steered queued messages with $label", (row) =>
   Effect.gen(function* () {
     const scope = scopeFor("queue-gap", "/repo/queue-gap");
@@ -292,7 +318,13 @@ it.effect.each([
     yield* Effect.gen(function* () {
       const checkpoints = yield* CheckpointService.CheckpointServiceV2;
       const baseline = yield* checkpoints
-        .captureBaseline({ scope, ordinalWithinScope: 4, sourceOrdinalWithinScope: row.source })
+        .captureBaseline({
+          scope,
+          ordinalWithinScope: 4,
+          runId: scope.runId!,
+          previousRunId: null,
+          sourceRef: CheckpointRef.make("refs/t3/test/source"),
+        })
         .pipe(Effect.forkChild);
       yield* TestClock.adjust("5 seconds");
       yield* Fiber.join(baseline);
@@ -400,6 +432,7 @@ it.effect(
             checkpoints.captureRepository({
               scope: repository,
               runId: scope.runId!,
+              previousRunId: null,
               nodeId: scope.nodeId,
               ordinalWithinScope,
               capturedAt: scope.createdAt,
@@ -410,7 +443,13 @@ it.effect(
 
         // Every baseline shares the turn's budget; the slow repository is left without one.
         const firstTurn = yield* checkpoints
-          .captureBaseline({ scope, ordinalWithinScope: 0, thread })
+          .captureBaseline({
+            scope,
+            ordinalWithinScope: 0,
+            runId: scope.runId!,
+            previousRunId: null,
+            thread,
+          })
           .pipe(Effect.forkChild);
         yield* Deferred.await(slowStarted);
         yield* Deferred.await(othersSeen);
@@ -425,7 +464,13 @@ it.effect(
         // The next turn starts from what each repository's last run ended with, so only the
         // thread's own folder is read.
         yield* Ref.set(calls, []);
-        yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 1, thread });
+        yield* checkpoints.captureBaseline({
+          scope,
+          ordinalWithinScope: 1,
+          runId: scope.runId!,
+          previousRunId: scope.runId!,
+          thread,
+        });
         assert.deepEqual(yield* Ref.get(calls), ["probe /wrapper"]);
 
         // The turn commits in two repositories: each baseline is snapshotted from where it started.
@@ -477,7 +522,8 @@ it.effect("copies the baseline of a repository whose uncommitted work a turn lef
     const untouched = yield* Ref.make(true);
     const calls = yield* Ref.make<ReadonlyArray<string>>([]);
     const record = (call: string) => Ref.update(calls, (current) => [...current, call]);
-    const ordinal = (checkpointRef: string) => checkpointRef.slice(checkpointRef.lastIndexOf("/"));
+    const ordinal = (checkpointRef: string) =>
+      checkpointRef.slice(checkpointRef.lastIndexOf("/")).replace(/-[0-9a-f]{32}$/, "");
     const layerTest = CheckpointService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -504,6 +550,7 @@ it.effect("copies the baseline of a repository whose uncommitted work a turn lef
         checkpoints.captureRepository({
           scope: repository,
           runId: repository.runId!,
+          previousRunId: null,
           nodeId: repository.nodeId!,
           ordinalWithinScope,
           capturedAt: repository.createdAt,

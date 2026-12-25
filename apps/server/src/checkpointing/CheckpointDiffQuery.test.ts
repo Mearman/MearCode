@@ -249,13 +249,7 @@ it.effect.each([
         [
           { from: "refs/t3/test/ordinal/2", to: "refs/t3/test/ordinal/3" },
           { from: "refs/t3/test/ordinal/1", to: "refs/t3/test/ordinal/3" },
-          {
-            from: yield* checkpointRefForScopeOrdinal({
-              scopeId: firstScopeId,
-              ordinalWithinScope: 0,
-            }),
-            to: "refs/t3/test/ordinal/3",
-          },
+          { from: "refs/t3/test/ordinal/0", to: "refs/t3/test/ordinal/3" },
         ],
       );
       const stoppedTurn = query.getTurnDiff({ threadId, fromTurnCount: 1, toTurnCount: 2 });
@@ -314,6 +308,7 @@ it.effect("shares the turn and full-thread diff budget across real Git batches",
     const fromCheckpointRef = yield* checkpointRefForScopeOrdinal({
       scopeId,
       ordinalWithinScope: 0,
+      runId,
     });
     const toCheckpointRef = CheckpointRef.make("refs/t3/test/aggregate-after");
     yield* store.captureCheckpoint({ cwd, checkpointRef: fromCheckpointRef });
@@ -500,6 +495,7 @@ it.effect("adds a patch for each tracked repository that changed in the range", 
     const threadBaseline = yield* checkpointRefForScopeOrdinal({
       scopeId: firstScopeId,
       ordinalWithinScope: 0,
+      runId: firstRunId,
     });
     assert.strictEqual(result.diff, `patch of /work/app (${threadBaseline}..${secondRef})`);
     assert.deepEqual(calls.find((input) => input.cwd === "/work/app")?.excludePaths, [
@@ -666,9 +662,9 @@ it.effect("resolves the thread baseline after a second root run replaces scope o
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const scopeId = yield* ids.allocate.checkpointScope({ threadId: ownerThreadId, name: "root" });
     const refs = [
-      yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 0 }),
-      yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 1 }),
-      yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 2 }),
+      yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 0, runId: null }),
+      yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 1, runId: null }),
+      yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 2, runId: null }),
     ];
     const cp0 = CheckpointId.make("checkpoint:audit-root-scope:0");
     const cp1 = CheckpointId.make("checkpoint:audit-root-scope:1");
@@ -832,6 +828,7 @@ it.effect("resolves full-thread and multi-turn diffs after initializing Git mid-
     const baselineRef = yield* checkpointRefForScopeOrdinal({
       scopeId: firstScopeId,
       ordinalWithinScope: 0,
+      runId: null,
     });
     yield* seedCheckpointThread({
       runs: [
