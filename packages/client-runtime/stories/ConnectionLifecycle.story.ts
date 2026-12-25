@@ -1143,4 +1143,56 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       }),
     );
   });
+
+  it.effect("explains the failure with a refusal over a silent route listed first", () => {
+    const lan = "http://192.168.1.72:3773";
+    const tailnet = "http://100.101.102.72:3773";
+    const box = Story.Host.define("env-refusal-over-silence", {
+      label: "Silent First Box",
+      httpBaseUrl: lan,
+      aliasOrigins: [tailnet],
+    });
+
+    return Story.make({
+      name: "a-refusal-explains-over-silence",
+      initialNetworkStatus: "offline",
+      hosts: [box],
+    })(
+      Connection.setEndpoint(box, { origin: lan, httpSilent: true }),
+      Connection.refuseSignIn(box, tailnet),
+      Story.Client.registerBearer(box, { httpBaseUrl: lan, connectionId: "bearer:lan" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: tailnet, connectionId: "bearer:tailnet" }),
+      Story.settle(),
+      Story.Network.setStatus("online"),
+      Story.settle(),
+      Story.advance("1 second"),
+      Story.advance("5 seconds"),
+      Story.settle(),
+      Connection.expectState(box, { presented: { traceId: "trace-route-refused" } }),
+      Connection.expectRouteHealth(box, {
+        failures: { "bearer:lan": "endpoint-unavailable", "bearer:tailnet": "authentication" },
+        lastRouteId: null,
+      }),
+    );
+  });
+
+  it.effect("still knows the last route that worked after a restart while offline", () => {
+    const box = Story.Host.define("env-last-route-restart", {
+      label: "Restarted Box",
+      httpBaseUrl: "http://192.168.1.73:3773",
+    });
+
+    return Story.make({ name: "last-route-survives-restart", hosts: [box] })(
+      Story.Client.registerBearer(box, {
+        httpBaseUrl: "http://192.168.1.73:3773",
+        connectionId: "bearer:lan",
+      }),
+      Story.Client.awaitConnected(box, { minGeneration: 1 }),
+      Story.Network.setStatus("offline"),
+      Story.settle(),
+      Story.Client.restart(),
+      Story.settle(),
+      Connection.expectRouteHealth(box, { failures: {}, lastRouteId: "bearer:lan" }),
+    );
+  });
 });

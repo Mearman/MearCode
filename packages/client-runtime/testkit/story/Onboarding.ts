@@ -422,6 +422,18 @@ export const Onboarding = {
     );
   },
 
+  /** The source saved with each of the host's addresses, `null` where none is known. */
+  expectRouteSources(ref: HostRef, expected: Readonly<Record<string, string | null>>): StoryStep {
+    return expectStep(`${ref.environmentId} route sources`, (state) => {
+      const sources = [...state.storage.profiles.values()].flatMap((profile) =>
+        profile._tag === "BearerConnectionProfile" && profile.environmentId === ref.environmentId
+          ? [[profile.httpBaseUrl, profile.source ?? null] as const]
+          : [],
+      );
+      expect(Object.fromEntries(sources)).toEqual(expected);
+    });
+  },
+
   expectStorage(
     ref: HostRef,
     expected: {
