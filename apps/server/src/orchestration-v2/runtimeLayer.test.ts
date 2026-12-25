@@ -4575,7 +4575,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         branch: null,
         worktreePath: process.cwd(),
       });
-      const send = (key: string, createdBy: "user" | "agent", start: boolean) =>
+      const send = (
+        key: string,
+        createdBy: "user" | "agent",
+        start: boolean,
+        selection: ModelSelection = modelSelection,
+      ) =>
         orchestrator.dispatch({
           type: "message.dispatch",
           createdBy,
@@ -4585,7 +4590,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           messageId: MessageId.make(`${threadId}:message:${key}`),
           text: key,
           attachments: [],
-          modelSelection,
+          modelSelection: selection,
           dispatchMode: { type: start ? "start_immediately" : "queue_after_active" },
         });
       const runFor = (key: string) =>
@@ -4746,6 +4751,99 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* Queue.take(witness.startedRunIds);
         assert.equal((yield* thread.runFor("second")).status, "queued");
         assert.deepEqual(yield* shown, [{ reason: scenario }]);
+      }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect.each([true, false])(
+    "holds the queue only while a session it would restart has background work: %s",
+    (busy) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadId = ThreadId.make(`runtime-layer-wait-background-${busy}`);
+        const providerSessionId = ProviderSessionId.make(`${threadId}:session`);
+        // A model change the adapter can only apply by restarting the session.
+        const planSpy = vi
+          .spyOn(orchestrationAdapter, "planSelectionTransition")
+          .mockReturnValue(Effect.succeed({ type: "restart_session" }));
+        const sessionSpy = vi.spyOn(sessions, "get").mockImplementation((id) =>
+          Effect.succeed(
+            id === providerSessionId
+              ? Option.some({
+                  hasPendingBackgroundWork: Effect.succeed(busy),
+                } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime)
+              : Option.none(),
+          ),
+        );
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            planSpy.mockRestore();
+            sessionSpy.mockRestore();
+          }),
+        );
+        const thread = yield* queueTestThread(threadId);
+        const otherModel = { ...modelSelection, model: "gpt-5.5" };
+        yield* thread.send("first", "agent", true);
+        yield* thread.send("second", "agent", false, otherModel);
+        yield* thread.send("third", "agent", false, otherModel);
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:session-attached`),
+              type: "provider-session.attached",
+              threadId,
+              driver,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: providerSessionId,
+                driver,
+                providerInstanceId: modelSelection.instanceId,
+                status: "ready",
+                cwd: process.cwd(),
+                model: modelSelection.model,
+                capabilities: {
+                  ...CodexProviderCapabilities,
+                  sessions: {
+                    ...CodexProviderCapabilities.sessions,
+                    supportsMultipleProviderThreadsPerSession: false,
+                  },
+                },
+                createdAt: now,
+                updatedAt: now,
+                lastError: null,
+              },
+            },
+          ],
+        });
+        yield* thread.end("first", "completed");
+        // The same setup without the background work starts, so only that exit holds it.
+        if (!busy) {
+          assert.equal(yield* Queue.take(thread.startedRunIds), (yield* thread.runFor("second")).id);
+          return;
+        }
+        yield* thread.awaitHeld("second");
+        for (const key of ["second", "third"]) {
+          assert.include(yield* thread.runFor(key), {
+            status: "queued",
+            queueHeld: true,
+            queueHoldCause: "background_work",
+          });
+        }
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          describeQueue(projection, {
+            now: yield* DateTime.now,
+            runtimeModeCeiling: undefined,
+            pullRequests: { threadPullRequestsOf, threadPullRequestKeysEqual },
+          }).map((entry) => entry.wait),
+          [
+            { reason: "held", cause: "background_work" },
+            { reason: "held", cause: "background_work" },
+          ],
+        );
       }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
