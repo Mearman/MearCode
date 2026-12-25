@@ -242,8 +242,10 @@ const refusedByLinkAccess = (
 ) =>
   client?.linked === true &&
   client.access !== "read-only" &&
+  // oxlint-disable-next-line t3code/no-raw-link-level -- only words the refusal; `limits` already holds the policy's cap
   isRuntimeModeAbove(target.runtimeMode, client.access) &&
   (client.narrowedTo === undefined ||
+    // oxlint-disable-next-line t3code/no-raw-link-level -- only words the refusal; `limits` already holds the policy's cap
     isRuntimeModeAbove(client.narrowedTo.runtimeMode, client.access));
 
 export const assertTargetWithinLimits = (
