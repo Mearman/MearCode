@@ -1,0 +1,334 @@
+/* A scripted WebSocket server stands behind one link. */
+// oxlint-disable-next-line effecttsgo/node-builtin-import
+import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeWS from "@effect/platform-node/NodeWS";
+import { assert, describe, it } from "@effect/vitest";
+import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as TestClock from "effect/testing/TestClock";
+
+import { makeLink } from "../testkit/topology/Link.ts";
+import * as Topology from "../testkit/topology/Topology.ts";
+
+const listen = (server: NodeNet.Server) =>
+  Effect.acquireRelease(
+    Effect.callback<number>((resume) => {
+      server.listen(0, "127.0.0.1", () => {
+        const address = server.address();
+        if (address !== null && typeof address === "object") {
+          resume(Effect.succeed(address.port));
+        }
+      });
+    }),
+    () => Effect.sync(() => server.close()),
+  );
+
+const connect = Effect.fnUntraced(function* (url: string) {
+  const reads = yield* Queue.unbounded<string>();
+  const failed = yield* Deferred.make<string>();
+  const socket = yield* Effect.acquireRelease(
+    Effect.callback<NodeNet.Socket>((resume) => {
+      const { hostname, port } = new URL(url);
+      const opening = NodeNet.connect(Number(port), hostname, () =>
+        resume(Effect.succeed(opening)),
+      );
+      opening.on("data", (bytes) => Queue.offerUnsafe(reads, bytes.toString()));
+      opening.on("error", (error: NodeJS.ErrnoException) =>
+        Deferred.doneUnsafe(failed, Effect.succeed(error.code ?? "unknown")),
+      );
+    }),
+    (opened) => Effect.sync(() => opened.destroy()),
+  );
+  return { socket, reads, failed: Deferred.await(failed) };
+});
+
+/** A server that hands over every read and answers only when told to. */
+const scriptedServer = Effect.gen(function* () {
+  const received = yield* Queue.unbounded<string>();
+  const sockets: Array<NodeNet.Socket> = [];
+  const port = yield* listen(
+    NodeNet.createServer((socket) => {
+      sockets.push(socket);
+      socket.on("error", () => {});
+      socket.on("data", (bytes) => Queue.offerUnsafe(received, bytes.toString()));
+    }),
+  );
+  return {
+    port,
+    received,
+    answer: (text: string) => Effect.sync(() => sockets.at(-1)?.write(text)),
+  };
+});
+
+describe("a link", () => {
+  it.effect("delivers after its delay, its rate and the segments it lost", () =>
+    Effect.gen(function* () {
+      const server = yield* scriptedServer;
+      const link = yield* makeLink(Effect.succeed(server.port));
+      yield* link.setConditions({ delay: "50 millis", loss: 0.5, bytesPerSecond: 2_896 });
+      const held = yield* link.hold("toServer");
+      const { socket } = yield* connect(link.url);
+      const request = "x".repeat(2_896);
+      socket.write(request);
+      yield* held.arrived;
+      yield* held.release;
+
+      // Connecting 100, sending 1,000, the lost half again 500, noticing it 100, the way there 50.
+      yield* TestClock.adjust("1749 millis");
+      assert.strictEqual((yield* link.counts).toServer.wireBytes, 0);
+      yield* TestClock.adjust("1 millis");
+      assert.strictEqual(yield* Queue.take(server.received), request);
+      const { toServer } = yield* link.counts;
+      assert.strictEqual(toServer.wireBytes, 2_896);
+      assert.strictEqual(toServer.resentBytes, 1_448);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("counts connections, round trips, frames and compressed bytes", () =>
+    Effect.gen(function* () {
+      const http = NodeHttp.createServer();
+      const sockets = new NodeWS.WebSocketServer({ server: http, perMessageDeflate: true });
+      const received = yield* Queue.unbounded<number>();
+      let serverRead = () => 0;
+      sockets.on("connection", (socket, request) => {
+        serverRead = () => request.socket.bytesRead;
+        socket.on("message", (data) => {
+          Queue.offerUnsafe(received, data.toString().length);
+          socket.send("answer");
+        });
+      });
+      const port = yield* listen(http);
+      const link = yield* makeLink(Effect.succeed(port));
+      const unused = yield* makeLink(Effect.succeed(port));
+
+      const answers = yield* Queue.unbounded<number>();
+      const client = yield* Effect.acquireRelease(
+        Effect.sync(() => new NodeWS.WebSocket(link.url.replace("http", "ws"))),
+        (socket) => Effect.sync(() => socket.terminate()),
+      );
+      let clientRead = () => 0;
+      client.on("upgrade", (response) => {
+        clientRead = () => response.socket.bytesRead;
+      });
+      client.on("message", () => Queue.offerUnsafe(answers, 1));
+      yield* Effect.callback<void>((resume) => {
+        client.once("open", () => resume(Effect.void));
+      });
+      for (const size of [10, 60_000, 200_000]) {
+        client.send("x".repeat(size));
+        assert.strictEqual(yield* Queue.take(received), size);
+        yield* Queue.take(answers);
+      }
+
+      const counts = yield* link.counts;
+      assert.strictEqual(counts.connections, 1);
+      // Connecting, upgrading, and three messages.
+      assert.strictEqual(counts.roundTrips, 5);
+      assert.strictEqual(counts.toServer.frames, 3);
+      assert.strictEqual(counts.toClient.frames, 3);
+      assert.strictEqual(counts.toServer.wireBytes, serverRead());
+      assert.strictEqual(counts.toClient.wireBytes, clientRead());
+      assert.isBelow(counts.toServer.wireBytes, 5_000);
+      assert.strictEqual((yield* unused.counts).connections, 0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("holds an answer back, loses it when cut, and lets a middle change the next one", () =>
+    Effect.gen(function* () {
+      const server = yield* scriptedServer;
+      const link = yield* makeLink(Effect.succeed(server.port));
+      const lost = yield* connect(link.url);
+      const held = yield* link.hold("toClient");
+      lost.socket.write("commit");
+      assert.strictEqual(yield* Queue.take(server.received), "commit");
+      yield* server.answer("done");
+      yield* held.arrived;
+      // The other direction stays open, and an answer that was not held would be there first.
+      lost.socket.write("still there?");
+      assert.strictEqual(yield* Queue.take(server.received), "still there?");
+      assert.strictEqual((yield* link.counts).toClient.wireBytes, 0);
+      yield* link.cut;
+      yield* held.release;
+      assert.strictEqual(yield* lost.failed, "ECONNRESET");
+      assert.strictEqual((yield* link.counts).toClient.wireBytes, 0);
+      assert.strictEqual(yield* (yield* connect(link.url)).failed, "ECONNRESET");
+
+      yield* link.heal;
+      yield* link.setMiddle(({ direction, bytes }) =>
+        direction === "toServer" ? bytes : Buffer.from("forged"),
+      );
+      const again = yield* connect(link.url);
+      again.socket.write("retry");
+      assert.strictEqual(yield* Queue.take(server.received), "retry");
+      yield* server.answer("honest");
+      assert.strictEqual(yield* Queue.take(again.reads), "forged");
+    }).pipe(Effect.scoped),
+  );
+});
+
+const stateOf = Effect.fnUntraced(function* (pid: number) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const ps = yield* spawner.spawn(ChildProcess.make("ps", ["-o", "stat=", "-p", String(pid)]));
+  return (yield* Stream.mkString(Stream.decodeText(ps.stdout))).trim();
+}, Effect.scoped);
+
+const decodePairing = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ credential: Schema.String })),
+);
+
+// Suspending needs a signal that Windows does not have.
+const isWindows = HostProcess.Platform.defaultValue() === "win32";
+
+describe("a topology", () => {
+  it.live.skipIf(isWindows)(
+    "refuses a base directory outside the temporary folder and touches nothing",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const checkout = yield* path.fromFileUrl(new URL("../node_modules", import.meta.url));
+        const outside = path.join(checkout, ".topology-refused");
+        const temporary = yield* fs.makeTempDirectoryScoped({ prefix: "t3-topology-guard-" });
+        const disguise = path.join(temporary, "looks-temporary");
+        const inside = path.join(temporary, "inside");
+        yield* fs.symlink(checkout, disguise);
+        // Without the guard a server starts there, so the folder goes whatever happens.
+        yield* Effect.addFinalizer(() =>
+          Effect.ignore(fs.remove(outside, { recursive: true, force: true })),
+        );
+
+        for (const baseDir of [outside, path.join(disguise, ".topology-refused")]) {
+          const refusal = yield* Effect.flip(
+            Topology.make({ allowed: { baseDir: inside }, refused: { baseDir } }),
+          );
+          assert.strictEqual(refusal._tag, "NotTemporaryError");
+        }
+        assert.isFalse(yield* fs.exists(outside));
+        assert.isFalse(yield* fs.exists(inside));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live.skipIf(isWindows)("joins real servers, one of which is only read and falls asleep", () =>
+    Effect.gen(function* () {
+      const { environments, link, deadRoute } = yield* Topology.make({ laptop: {}, desktop: {} });
+      const { laptop, desktop } = environments;
+      const toDesktop = yield* link(desktop);
+      const reader = yield* desktop.client({
+        through: toDesktop,
+        scopes: Topology.READ_ONLY_SCOPES,
+      });
+      const writer = yield* desktop.client({ through: toDesktop });
+      const project = {
+        type: "project.create",
+        commandId: CommandId.make("create-shared"),
+        projectId: ProjectId.make("shared"),
+        title: "Shared",
+        workspaceRoot: desktop.workspace,
+      } as const;
+      const refusal = yield* Effect.flip(
+        reader.api.projects.mutate({ headers: reader.headers, payload: project }),
+      );
+      assert.strictEqual(refusal._tag, "EnvironmentScopeRequiredError");
+      yield* writer.api.projects.mutate({ headers: writer.headers, payload: project });
+      const seen = yield* reader.api.projects.snapshot({ headers: reader.headers });
+      assert.deepStrictEqual(
+        seen.projects.map(({ title }) => title),
+        ["Shared"],
+      );
+
+      const before = yield* toDesktop.counts;
+      const pairing = yield* decodePairing(
+        yield* desktop.cli(["auth", "pairing", "create", "--json"]),
+      );
+      yield* laptop.cli([
+        "environment",
+        "link",
+        toDesktop.url,
+        "--pairing-code",
+        pairing.credential,
+      ]);
+      const after = yield* toDesktop.counts;
+      assert.isAbove(after.connections, before.connections);
+      assert.isAbove(after.toClient.wireBytes, before.toClient.wireBytes);
+
+      yield* desktop.suspend;
+      assert.match(yield* stateOf(yield* desktop.pid), /^T/);
+      const asleep = yield* Effect.forkScoped(
+        reader.api.projects.snapshot({ headers: reader.headers }),
+      );
+      const awake = yield* laptop.client({ through: yield* link(laptop) });
+      yield* awake.api.projects.snapshot({ headers: awake.headers });
+      assert.isUndefined(asleep.pollUnsafe());
+      yield* desktop.wake;
+      assert.lengthOf((yield* Fiber.join(asleep)).projects, 1);
+
+      const dead = yield* deadRoute;
+      const asked = yield* Deferred.make<void>();
+      yield* dead.setMiddle(({ bytes }) => {
+        Deferred.doneUnsafe(asked, Effect.void);
+        return bytes;
+      });
+      const { socket } = yield* connect(dead.url);
+      socket.write("GET / HTTP/1.1\r\n\r\n");
+      yield* Deferred.await(asked);
+      const { connections, roundTrips } = yield* dead.counts;
+      assert.deepStrictEqual({ connections, roundTrips }, { connections: 1, roundTrips: 0 });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live.skipIf(isWindows)("starts again after a kill, and on an earlier database", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { environments, link } = yield* Topology.make({ desktop: {} });
+      const { desktop } = environments;
+      const client = yield* desktop.client({ through: yield* link(desktop) });
+      const create = Effect.fnUntraced(function* (title: string) {
+        const workspaceRoot = path.join(desktop.workspace, title);
+        yield* fs.makeDirectory(workspaceRoot);
+        yield* client.api.projects.mutate({
+          headers: client.headers,
+          payload: {
+            type: "project.create",
+            commandId: CommandId.make(`create-${title}`),
+            projectId: ProjectId.make(title),
+            title,
+            workspaceRoot,
+          },
+        });
+      });
+      const titles = client.api.projects
+        .snapshot({ headers: client.headers })
+        .pipe(Effect.map(({ projects }) => projects.map(({ title }) => title).toSorted()));
+
+      yield* create("kept");
+      yield* desktop.stop;
+      const backup = yield* desktop.backUpDatabase;
+      yield* desktop.start;
+      yield* create("lost");
+      yield* desktop.kill;
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(titles)));
+      yield* desktop.start;
+      assert.deepStrictEqual(yield* titles, ["kept", "lost"]);
+
+      yield* desktop.stop;
+      yield* desktop.restoreDatabase(backup);
+      yield* desktop.start;
+      assert.deepStrictEqual(yield* titles, ["kept"]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});
