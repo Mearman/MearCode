@@ -97,6 +97,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { environmentThreadDetails } from "../../state/threads";
 import { type SideThreadOpenIntent, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
+import { threadAncestors } from "../../lib/threadAncestors";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
 const RELATED_THREAD_SHELL_WAIT_MS = 1_000;
 
@@ -570,12 +571,16 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       });
       return;
     }
-    // A subagent or side chat opens beside this thread or in its place; its own parent, like any
-    // other thread, only in its place.
-    if (
-      (intent !== undefined || sideThreadKindOf(shell) !== null) &&
-      activeThread?.lineage?.parentThreadId !== threadId
-    ) {
+    // A subagent or side chat opens beside this thread or in its place; a thread above this one,
+    // like any other thread, is its own page, also when it is itself a side chat.
+    const above =
+      activeThreadRef !== null &&
+      activeThreadRef.environmentId === threadEnvironmentId &&
+      (activeThread?.lineage?.parentThreadId === threadId ||
+        threadAncestors(activeThreadRef, readThreadShell).some(
+          (ancestor) => ancestor.ref.threadId === threadId,
+        ));
+    if ((intent !== undefined || sideThreadKindOf(shell) !== null) && !above) {
       openSideThread({
         threadRef,
         panelRef: activeThreadRef,
@@ -585,7 +590,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       });
       return;
     }
-    const routeRef = resolveThreadOpenRoute(threadRef, shell, view !== window);
+    const routeRef = above ? threadRef : resolveThreadOpenRoute(threadRef, shell, view !== window);
     if (scopedThreadKey(routeRef) === routeThreadKey) return;
     void navigate({
       to: "/$environmentId/$threadId",

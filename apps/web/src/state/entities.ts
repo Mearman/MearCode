@@ -46,6 +46,8 @@ import {
 } from "./shell";
 import { environmentThreadDetails, environmentThreadShells, threadFamilies } from "./threads";
 import { waitForAtomValue } from "./waitForAtomValue";
+import { threadAncestors } from "../lib/threadAncestors";
+import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { translatableError } from "@t3tools/client-runtime/errors";
 import {
   hasAnyThreadSubagents,
@@ -926,4 +928,19 @@ export function readResponseSubagents(
       // oxlint-disable-next-line t3code/no-untranslated-copy -- subagent title stored in the reply record sent to the agent
       "Agent",
   }));
+}
+const threadAncestorsAtom = Atom.family((threadKey: string) =>
+  Atom.make((get) =>
+    threadAncestors(parseScopedThreadKey(threadKey)!, (ref) =>
+      get(environmentThreadShells.threadShellAtom(ref)),
+    ),
+  ),
+);
+const EMPTY_THREAD_ANCESTORS_ATOM = Atom.make(() => [] as ReturnType<typeof threadAncestors>);
+
+/** The threads above `ref`, nearest first. */
+export function useThreadAncestors(ref: ScopedThreadRef | null) {
+  return useAtomValue(
+    ref === null ? EMPTY_THREAD_ANCESTORS_ATOM : threadAncestorsAtom(scopedThreadKey(ref)),
+  );
 }

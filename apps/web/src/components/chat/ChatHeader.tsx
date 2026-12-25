@@ -17,6 +17,7 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratch-project-title";
 import { ChevronDownIcon } from "lucide-react";
 import {
+  Fragment,
   memo,
   useEffect,
   useRef,
@@ -26,6 +27,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
+import { ThreadCrumbMenu } from "./ThreadCrumbMenu";
 import { Badge } from "../ui/badge";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { toastManager } from "../ui/toast";
@@ -66,6 +68,11 @@ interface ChatHeaderProps {
   /** How it came from there, for the link's tooltip and accessible name. */
   originDescription: string | null;
   onOpenOrigin: () => void;
+  /** The thread `originTitle` names, if it is one; its breadcrumb then has that thread's menu. */
+  originRef?: ScopedThreadRef | null | undefined;
+  /** The threads above the origin, root first. */
+  ancestors?: ReadonlyArray<{ readonly ref: ScopedThreadRef; readonly title: string }> | undefined;
+  onOpenAncestor?: ((threadRef: ScopedThreadRef) => void) | undefined;
   rightPanelOpen: boolean;
   /** Omitted where the project is a plain label: a thread pop-out starts no threads. */
   onNewThreadInProject?: (() => void) | undefined;
@@ -93,6 +100,9 @@ export const ChatHeader = memo(function ChatHeader({
   originTitle,
   originDescription,
   onOpenOrigin,
+  originRef,
+  ancestors,
+  onOpenAncestor,
   rightPanelOpen,
   onNewThreadInProject,
   onOpenProjectSettings,
@@ -178,6 +188,7 @@ export const ChatHeader = memo(function ChatHeader({
     activeProjectName,
     activeThreadTitle,
     originTitle,
+    ancestors,
     interfaceFont,
     isRenamingTitle,
   ]);
@@ -347,34 +358,80 @@ export const ChatHeader = memo(function ChatHeader({
             </WorkspaceBreadcrumbSeparator>
           </>
         ) : null}
+        {ancestors?.map((ancestor) => (
+          <Fragment key={ancestor.ref.threadId}>
+            <WorkspaceBreadcrumbItem>
+              <ThreadCrumbMenu
+                threadRef={ancestor.ref}
+                environmentId={activeThreadEnvironmentId}
+                projectCwd={activeProjectCwd}
+              >
+                <SharedTooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={gt`Open ancestor thread: ${{ title: ancestor.title }}`}
+                      onClick={() => onOpenAncestor?.(ancestor.ref)}
+                      className="inline-flex min-w-0 max-w-32 cursor-pointer items-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      data-abandons-rename
+                    />
+                  }
+                  label={ancestor.title}
+                >
+                  <WorkspaceBreadcrumbText
+                    aria-hidden
+                    dir={textDirection(ancestor.title)}
+                    className={collapseParentTitle ? "w-0" : undefined}
+                  >
+                    {ancestor.title}
+                  </WorkspaceBreadcrumbText>
+                  {collapseParentTitle ? (
+                    <span aria-hidden data-parent-breadcrumb-ellipsis>
+                      ...
+                    </span>
+                  ) : null}
+                </SharedTooltipTrigger>
+              </ThreadCrumbMenu>
+            </WorkspaceBreadcrumbItem>
+            <WorkspaceBreadcrumbSeparator>
+              <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
+            </WorkspaceBreadcrumbSeparator>
+          </Fragment>
+        ))}
         {originTitle !== null ? (
           <>
             <WorkspaceBreadcrumbItem>
-              <SharedTooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={originDescription ?? originTitle}
-                    onClick={onOpenOrigin}
-                    className="inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    data-abandons-rename
-                  />
-                }
-                label={originDescription ?? originTitle}
+              <ThreadCrumbMenu
+                threadRef={originRef ?? null}
+                environmentId={activeThreadEnvironmentId}
+                projectCwd={activeProjectCwd}
               >
-                <WorkspaceBreadcrumbText
-                  aria-hidden
-                  dir={textDirection(originTitle)}
-                  className={collapseParentTitle ? "w-0" : undefined}
+                <SharedTooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={originDescription ?? originTitle}
+                      onClick={onOpenOrigin}
+                      className="inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      data-abandons-rename
+                    />
+                  }
+                  label={originDescription ?? originTitle}
                 >
-                  {originTitle}
-                </WorkspaceBreadcrumbText>
-                {collapseParentTitle ? (
-                  <span aria-hidden data-parent-breadcrumb-ellipsis>
-                    ...
-                  </span>
-                ) : null}
-              </SharedTooltipTrigger>
+                  <WorkspaceBreadcrumbText
+                    aria-hidden
+                    dir={textDirection(originTitle)}
+                    className={collapseParentTitle ? "w-0" : undefined}
+                  >
+                    {originTitle}
+                  </WorkspaceBreadcrumbText>
+                  {collapseParentTitle ? (
+                    <span aria-hidden data-parent-breadcrumb-ellipsis>
+                      ...
+                    </span>
+                  ) : null}
+                </SharedTooltipTrigger>
+              </ThreadCrumbMenu>
             </WorkspaceBreadcrumbItem>
             <WorkspaceBreadcrumbSeparator>
               <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>

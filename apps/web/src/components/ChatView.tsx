@@ -7,6 +7,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { resolveThreadOrigin } from "@t3tools/client-runtime/thread-origin";
 import { useThreadTitle } from "../state/threadTitles";
+import { useThreadAncestors } from "../state/entities";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
   draftRuntimeModeLimitsInstance,
@@ -1183,6 +1184,16 @@ export default function ChatView(props: ChatViewProps) {
     : null;
   const originRef = origin === null || origin.kind === "workflow" ? null : origin.ref;
   const originTitle = useThreadTitle(originRef, environmentId);
+  const originThreadRef =
+    originRef === null
+      ? null
+      : scopeThreadRef(originRef.environmentId ?? environmentId, originRef.threadId);
+  const originAncestors = useThreadAncestors(
+    originThreadRef !== null && activeThread?.lineage.parentThreadId === originThreadRef.threadId
+      ? originThreadRef
+      : null,
+  );
+  const headerAncestors = originAncestors.toReversed();
   // Named beside the thread when it is on another machine.
   const originEnvironmentId =
     delegatedFrom?.environmentId ??
@@ -3029,6 +3040,9 @@ export default function ChatView(props: ChatViewProps) {
     };
   })();
   const openOriginStable = useStableCallback(() => originLink?.open?.());
+  const openAncestorStable = useStableCallback(
+    (ref: ScopedThreadRef) => void onOpenRelatedThreadStable(ref.threadId, ref.environmentId),
+  );
   // A fork names its source where it branched off, and a launch in its first message.
   const timelineOriginLink =
     originLink === null || originLink.kind === "fork" || originLink.kind === "launched"
@@ -4235,6 +4249,9 @@ export default function ChatView(props: ChatViewProps) {
               originTitle={originLink?.title ?? null}
               originDescription={originLink?.description ?? null}
               onOpenOrigin={openOriginStable}
+              originRef={originThreadRef}
+              ancestors={headerAncestors}
+              onOpenAncestor={openAncestorStable}
               rightPanelOpen={inlineRightPanelOwnsTitleBar}
               // A pop-out is pinned to its thread, so its project is a label there.
               {...(poppedOut ? {} : { onNewThreadInProject: handleNewThreadInActiveProjectStable })}

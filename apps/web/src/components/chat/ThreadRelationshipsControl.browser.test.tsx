@@ -438,3 +438,37 @@ it("formats subagent tooltip previews as plain text and hides completion placeho
   const placeholderTooltip = await waitForTooltip("Placeholder child");
   expect(placeholderTooltip).not.toContain("Child task ended with status completed");
 });
+
+it("opens a parent that is a side chat as its own page", async () => {
+  setup();
+  state.projection = {
+    ...(state.projection as object),
+    thread: {
+      ...(state.projection as { thread: object }).thread,
+      lineage: { parentThreadId: ThreadId.make("source"), relationshipToParent: "subagent" },
+    },
+  };
+  state.relatedShells = [
+    {
+      id: ThreadId.make("source"),
+      title: "Source",
+      lineage: { sideChat: true, parentThreadId: ThreadId.make("root") },
+    },
+  ];
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={threadId}
+      showLineage
+      showSideChats
+    />,
+    { router: "/environment/fork" },
+  );
+
+  await screen.getByRole("button", { name: /^Source / }).click();
+
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/environment/source"),
+  );
+  expect(useRightPanelStore.getState().byThreadKey).toEqual({});
+});
