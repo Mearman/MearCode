@@ -851,6 +851,8 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             yield* checkpoints.captureBaseline({
               scope: rootScope,
               ordinalWithinScope: ordinal - 1,
+              runId: RunId.make(`run:${name}:${ordinal}`),
+              previousRunId: ordinal === 1 ? null : RunId.make(`run:${name}:${ordinal - 1}`),
               thread: { projectId, worktreePath: null },
             });
             yield* edits;

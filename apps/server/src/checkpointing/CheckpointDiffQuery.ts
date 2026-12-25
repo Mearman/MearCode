@@ -1,4 +1,9 @@
-import type { CheckpointRef, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  CheckpointRef,
+  CheckpointScopeId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   CHECKPOINT_DIFF_TRUNCATED_MARKER,
   OrchestrationGetTurnDiffResult,
@@ -449,15 +454,40 @@ export const make = Effect.gen(function* () {
         input.fromTurnCount === 0
           ? projection.checkpointScopes.find((scope) => scope.kind === "root_run")
           : undefined;
+      const baselineRefFor = (
+        scopeId: CheckpointScopeId,
+        ordinalWithinScope: number,
+        runId: RunId,
+      ) =>
+        checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope, runId }).pipe(
+          Effect.provideService(Digest.Digest, digest),
+        );
+      // With no ready checkpoint before the turn, the turn's run took its own starting snapshot.
+      let ownBaselineRef: CheckpointRef | undefined;
+      if (isSingleTurn && parentCheckpoint?.status !== "ready" && toCheckpoint.runId !== null) {
+        const candidate = yield* baselineRefFor(
+          toCheckpoint.scopeId,
+          toCheckpoint.ordinalWithinScope - 1,
+          toCheckpoint.runId,
+        );
+        if (yield* hasRef(candidate)) ownBaselineRef = candidate;
+      }
+      const firstRun = projection.runs.find((run) => run.ordinal === 1);
       let fromCheckpointRef =
         input.fromTurnCount === 0
           ? firstScope === undefined
             ? undefined
-            : yield* checkpointRefForScopeOrdinal({
-                scopeId: firstScope.id,
-                ordinalWithinScope: 0,
-              }).pipe(Effect.provideService(Digest.Digest, digest))
-          : (parentCheckpointRef ??
+            : (projection.checkpoints.find(
+                (checkpoint) =>
+                  checkpoint.status !== "stale" &&
+                  checkpoint.scopeId === firstScope.id &&
+                  checkpoint.ordinalWithinScope === 0,
+              )?.ref ??
+              (firstRun === undefined
+                ? undefined
+                : yield* baselineRefFor(firstScope.id, 0, firstRun.id)))
+          : (ownBaselineRef ??
+            parentCheckpointRef ??
             readyCheckpoints.find((checkpoint) => checkpoint.appRunOrdinal === input.fromTurnCount)
               ?.ref);
       const missingBaseline =

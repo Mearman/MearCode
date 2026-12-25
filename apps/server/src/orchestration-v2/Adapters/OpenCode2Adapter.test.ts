@@ -1294,6 +1294,12 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           ...shellOut("retained", 8, 8, { id, cursor: "0" }),
         ];
         const gate = makeProviderReplayGate(["recovered-exit"]);
+        // A task stored with its run keeps it, although the thread's last run is now another. One
+        // stored by an older build has none, and its run id was derived from that ordinal.
+        const storedRunId =
+          awaited && discovery !== "settled" && discovery !== "exited"
+            ? RunId.make("run:thread:stored:ordinal:6:started-the-shell")
+            : undefined;
         const { harness, thread, session } = yield* openResumed(
           discovery === "settled"
             ? []
@@ -1322,6 +1328,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                       kind: "command" as const,
                       description: info.command,
                       awaited: true,
+                      ...(storedRunId === undefined ? {} : { runId: storedRunId }),
                     },
                   ],
                 }
@@ -1330,6 +1337,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           },
         );
         const pt = thread.currentProviderThread();
+        const shellRunId = awaited
+          ? (storedRunId ?? idAllocator.derive.run({ threadId, ordinal: 7 }))
+          : undefined;
         assert.deepEqual(
           pt.pendingBackgroundTasks ?? [],
           discovery === "settled"
@@ -1339,7 +1349,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                   taskId: id,
                   kind: "command",
                   description: info.command,
-                  ...(awaited ? { awaited: true } : {}),
+                  ...(awaited ? { awaited: true, runId: shellRunId } : {}),
                 },
               ],
         );
@@ -1371,11 +1381,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           discovery === "exited" ? "retained finished" : "retained",
         );
         assert.equal(cmds.at(-1)?.id, cmds[0]?.id);
-        assert.isTrue(
-          cmds.every(
-            (c) => c.runId === (awaited ? idAllocator.derive.run({ threadId, ordinal: 7 }) : null),
-          ),
-        );
+        assert.isTrue(cmds.every((c) => c.runId === (shellRunId ?? null)));
         const deltas = harness.eventsOf("command_output.delta").map((d) => ({
           threadId: d.threadId,
           itemId: d.itemId,

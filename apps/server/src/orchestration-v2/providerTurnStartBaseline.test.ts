@@ -18,7 +18,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
-import { findBaselineSourceOrdinal } from "./ProviderTurnStartService.ts";
+import { findBaselineSourceRef } from "./ProviderTurnStartService.ts";
 
 const now = DateTime.makeUnsafe(0);
 const threadId = ThreadId.make("baseline");
@@ -93,7 +93,11 @@ function promoted(owner: number, messageOrdinal = 2): OrchestrationV2TurnItem {
 }
 
 it.effect.each([
-  { label: "a queued message steered into the previous run", prompt: promoted(1), expected: 1 },
+  {
+    label: "a queued message steered into the previous run",
+    prompt: promoted(1),
+    expected: "refs/test/baseline",
+  },
   { label: "a removed queued message" },
   { label: "a queued message that ran", second: run(2, "completed"), prompt: promoted(1) },
   { label: "a message steered into the starting run", prompt: promoted(3) },
@@ -101,7 +105,7 @@ it.effect.each([
   { label: "a failed source run", first: run(1, "failed", checkpointId), prompt: promoted(1) },
 ])("selects the baseline after $label", ({ first, second, prompt, checkpointStatus, expected }) =>
   Effect.gen(function* () {
-    const source = yield* findBaselineSourceOrdinal(
+    const source = yield* findBaselineSourceRef(
       [first ?? completed, second ?? cancelled],
       { ordinal: 3 },
       (id) =>

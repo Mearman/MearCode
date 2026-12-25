@@ -284,10 +284,17 @@ const seedRealGitRollbackThread = (input: {
       providerThreadId: input.providerThreadId,
       cwd: input.worktreePath,
     });
-    yield* checkpoints.captureBaseline({ scope, ordinalWithinScope: 0 });
+    const runId = RunId.make(`${input.prefix}-run`);
+    yield* checkpoints.captureBaseline({
+      scope,
+      ordinalWithinScope: 0,
+      runId,
+      previousRunId: null,
+    });
     const baselineRef = yield* CheckpointService.checkpointRefForScopeOrdinal({
       scopeId: input.scopeId,
       ordinalWithinScope: 0,
+      runId,
     });
     yield* projects.apply({
       sequence: 0,

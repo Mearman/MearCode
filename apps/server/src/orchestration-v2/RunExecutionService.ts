@@ -1,6 +1,7 @@
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
+  type CheckpointRef,
   CommandId,
   type EventId,
   type NodeId,
@@ -8,6 +9,7 @@ import {
   type ProviderThreadId,
   type ProviderTurnId,
   type RunAttemptId,
+  type RunId,
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -778,7 +780,11 @@ export interface RunExecutionServiceV2StartRootRunInput {
 type RunBaselineInput = Pick<
   RunExecutionServiceV2StartRootRunInput,
   "appThread" | "run" | "checkpointScope"
-> & { readonly sourceOrdinalWithinScope?: number | undefined };
+> & {
+  /** The run at the ordinal before this one, unless it was rolled back. */
+  readonly previousRunId?: RunId | undefined;
+  readonly sourceCheckpointRef?: CheckpointRef | undefined;
+};
 
 export interface RunExecutionServiceV2Shape {
   readonly startRootRun: (
@@ -1283,7 +1289,9 @@ export const layer: Layer.Layer<
         .captureBaseline({
           scope: input.checkpointScope,
           ordinalWithinScope: Math.max(0, input.run.ordinal - 1),
-          sourceOrdinalWithinScope: input.sourceOrdinalWithinScope,
+          runId: input.run.id,
+          previousRunId: input.previousRunId ?? null,
+          sourceRef: input.sourceCheckpointRef,
           thread: input.appThread,
         })
         .pipe(

@@ -95,6 +95,14 @@ export interface IdAllocatorV2Allocate {
     readonly threadId: ThreadId;
     readonly ordinal: number;
   }) => Effect.Effect<MessageId, IdAllocatorV2Error>;
+  /**
+   * An id that is never issued again, also by a server restored from a backup that no longer
+   * holds the runs issued since. Read it from the stored run; it cannot be derived again.
+   */
+  readonly run: (input: {
+    readonly threadId: ThreadId;
+    readonly ordinal: number;
+  }) => Effect.Effect<RunId, IdAllocatorV2Error>;
   readonly providerSession: (input: {
     readonly providerInstanceId: ProviderInstanceId;
     readonly threadId: ThreadId;
@@ -282,6 +290,20 @@ const randomId =
       ),
     );
 
+/**
+ * For replayed scenarios only: their commands name runs before the server has made them, so
+ * `allocate.run` then gives `derive.run`, and takes nothing from the seeded random sequence.
+ */
+export const PredictableRunIds = Context.Reference<boolean>(
+  "@t3tools/provider-core/server/IdAllocator/PredictableRunIds",
+  { defaultValue: () => false },
+);
+
+const DERIVED_RUN_ID = /^run:thread:[^:]*:ordinal:\d+$/;
+
+/** Whether a run id has the shape of `derive.run`, which builds before `allocate.run` issued. */
+export const isDerivedRunId = (runId: RunId): boolean => DERIVED_RUN_ID.test(runId);
+
 const DELEGATED_TASK_THREAD_PREFIX = joinId("thread", "delegated-task", "");
 
 export const isDelegatedTaskThread = (threadId: ThreadId): boolean =>
@@ -306,8 +328,11 @@ export const derive: IdAllocatorV2Derive = {
     TurnItemId.make(joinId("turn-item", "created-thread", input.commandId)),
   threadFromProviderThread: deriveThreadFromProviderThread,
   subagentThread: makeDeriveSubagentThread(new Set()),
-  // OpenCode re-derives run IDs on resume. Roots and attempts are allocated only
-  // at creation and read from the saved run, so they can omit the nested thread ID.
+  /**
+   * The id a run had when ids held only the thread and ordinal. New runs take `allocate.run`;
+   * this stays for data stored by those builds. Roots and attempts are allocated only at creation
+   * and read from the saved run, so they can omit the nested thread ID.
+   */
   run: (input) => RunId.make(joinId("run", "thread", input.threadId, "ordinal", input.ordinal)),
   runAttempt: (input) =>
     RunAttemptId.make(joinId("run-attempt", compactDigest(input.runId), input.attemptOrdinal)),
@@ -339,6 +364,7 @@ export const derive: IdAllocatorV2Derive = {
 
 const make = Effect.gen(function* () {
   const secureRandom = yield* SecureRandom.SecureRandom;
+  const predictableRunIds = yield* PredictableRunIds;
   // Compact time-ordered IDs omit thread/command prefixes so new event_id index
   // writes stay clustered across threads instead of scattering across B-tree pages.
   const allocateEventId = secureRandom
@@ -390,6 +416,15 @@ const make = Effect.gen(function* () {
           parts: ["thread", input.threadId, "ordinal", input.ordinal],
           make: MessageId.make,
         })(input),
+      run: (input) =>
+        predictableRunIds
+          ? Effect.succeed(derive.run(input))
+          : randomId<RunId, typeof input>({
+              kind: "run",
+              prefix: "run",
+              parts: ["thread", input.threadId, "ordinal", input.ordinal],
+              make: RunId.make,
+            })(input),
       providerSession: (input) =>
         randomId<ProviderSessionId, typeof input>({
           kind: "provider_session",

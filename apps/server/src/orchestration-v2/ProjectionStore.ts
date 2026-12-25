@@ -8,6 +8,7 @@ import {
   RunId,
   MessageId,
   RuntimeRequestId,
+  CheckpointRef,
   CheckpointScopeId,
   CheckpointId,
   EnvironmentId,
@@ -552,6 +553,12 @@ export interface ProjectionCheckpointCaptureContext {
    * a run. Without file snapshots that run link is what rewind uses. Stale rows are rebaselined.
    */
   readonly preservedCheckpointOrdinals: ReadonlyArray<number>;
+  /** The ref of each ready checkpoint of the scope, by ordinal. */
+  readonly readyCheckpointRefs: ReadonlyMap<number, CheckpointRef>;
+  /** The run at ordinal 1, which started from the thread's start. */
+  readonly firstRunId: RunId | null;
+  /** The run at the ordinal before this one, unless it was rolled back. */
+  readonly previousRunId: RunId | null;
   /** Side chats share their parent's worktree and never snapshot it. */
   readonly sideChat: boolean;
   /** What resolves the tracked folders the thread reaches. */
@@ -9713,6 +9720,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ? undefined
                 : yield* decodeRunPayload(runRows[0].payload_json);
             const preservedCheckpoint = sql`(status = 'ready' OR (status IN ('missing', 'error') AND run_id IS NOT NULL))`;
+            const previousOrdinal = run === undefined ? null : run.ordinal - 1;
+            const neighbourRows = yield* sql<{
+              readonly run_id: string;
+              readonly ordinal: number;
+              readonly status: string;
+            }>`SELECT run_id, ordinal, status FROM orchestration_v2_projection_runs
+          WHERE thread_id = ${threadId} AND ordinal IN (1, ${previousOrdinal})`;
+            const firstRun = neighbourRows.find((row) => row.ordinal === 1);
+            const previousRun = neighbourRows.find((row) => row.ordinal === previousOrdinal);
             const [
               nodeRows,
               scopeRows,
@@ -9730,7 +9746,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               AND (thread_id = ${threadId}
                 OR owner_node_id IN (${nodesOwningProviderThreads(threadId)})
                 OR provider_thread_id IN (SELECT provider_thread_id FROM orchestration_v2_projection_subagents WHERE thread_id = ${threadId}))`,
-              sql<{ readonly ordinal: number }>`SELECT ordinal_within_scope AS ordinal
+              sql<{
+                readonly ordinal: number;
+                readonly status: string;
+                readonly ref: string;
+              }>`SELECT ordinal_within_scope AS ordinal, status,
+              json_extract(payload_json, '$.ref') AS ref
             FROM orchestration_v2_projection_checkpoints
             WHERE thread_id = ${threadId} AND scope_id = ${target.scopeId}
               AND ${preservedCheckpoint}
@@ -9764,6 +9785,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ? undefined
                   : yield* decodeProviderThreadPayload(providerRows[0].payload_json),
               preservedCheckpointOrdinals: preservedRows.map(({ ordinal }) => ordinal),
+              readyCheckpointRefs: new Map(
+                preservedRows.flatMap((row) =>
+                  row.status === "ready" ? [[row.ordinal, CheckpointRef.make(row.ref)]] : [],
+                ),
+              ),
+              firstRunId: firstRun === undefined ? null : RunId.make(firstRun.run_id),
+              previousRunId:
+                previousRun === undefined || previousRun.status === "rolled_back"
+                  ? null
+                  : RunId.make(previousRun.run_id),
               sideChat: threadRows[0].side_chat === 1,
               thread: {
                 projectId: threadRows[0].project_id,

@@ -369,6 +369,8 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
       .captureBaseline({
         scope: rootScope,
         ordinalWithinScope: ordinal - 1,
+        runId,
+        previousRunId: ordinal === 1 ? null : RunId.make(`run:rewind:${ordinal - 1}`),
         thread: { projectId, worktreePath },
       })
       .pipe(Effect.orDie);
