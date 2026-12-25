@@ -22,6 +22,13 @@ it("renames every spelling of upstream's product", () => {
   );
 });
 
+it("renames upstream's home folder in every spelling text uses", () => {
+  assert.equal(
+    renameProduct(String.raw`~/.t3, $HOME\.t3\userdata and %USERPROFILE%\.t3`, "MearCode"),
+    String.raw`~/.mearcode, $HOME\.mearcode\userdata and %USERPROFILE%\.mearcode`,
+  );
+});
+
 it("keeps upstream's text when no product name is defined", () => {
   assert.equal(brandText("Update T3 Code, then reopen it."), "Update T3 Code, then reopen it.");
   assert.isFalse(IS_FORK_PRODUCT);

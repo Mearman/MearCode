@@ -1,4 +1,4 @@
-import type { DesktopAppBranding } from "@t3tools/contracts";
+import type { DesktopAppBranding } from "@t3tools/contracts/ipc";
 import { CLI_RELEASE_REPOSITORY, CLI_RELEASES_PAGE_URL } from "@t3tools/shared/cliRelease";
 import { IS_FORK_PRODUCT, PRODUCT_NAME } from "@t3tools/shared/productName";
 import {

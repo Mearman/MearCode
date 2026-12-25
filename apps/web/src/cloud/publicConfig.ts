@@ -2,7 +2,7 @@ import {
   clerkFrontendApiHostnameFromPublishableKey,
   relayClerkTokenOptions,
 } from "@t3tools/shared/relayAuth";
-import type { TelemetryTier } from "@t3tools/contracts";
+import type { TelemetryTier } from "@t3tools/contracts/settings";
 import { IS_FORK_PRODUCT } from "@t3tools/shared/productName";
 import { makeConsent } from "@t3tools/shared/relayTracing";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";

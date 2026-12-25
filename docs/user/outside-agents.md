@@ -52,6 +52,7 @@ mearcode thread send "$id" "Now fix it" --wait
 mearcode thread send "$id" "Start over: review the diff" --fresh
 mearcode thread show "$id"
 mearcode thread configure "$id" --provider codex --model gpt-5.5
+mearcode thread settle "$id"
 mearcode thread list
 ```
 
@@ -60,3 +61,5 @@ mearcode thread list
 - `mearcode thread configure` prints a thread's provider and model. With `--provider` and `--model` (and `--option`), it saves them right away, as the `t3_thread_configure` tool does. A running turn keeps its model, and the next turn uses the new one. A running turn blocks a provider change.
 - To start a fresh provider session in the same thread, pass `--fresh` to `mearcode thread send`. The composer's `/clear` does not work here: `mearcode thread send` passes it to the provider as ordinary message text.
 - `mearcode thread list` shows a thread that asked a question as `needs input`. `mearcode thread send` answers that question instead of queuing a new turn. With `--fresh` it exits with an error until the question is answered.
+- `mearcode thread settle` moves a finished thread out of the active list, as Settle does in the app. A new message brings it back, or run `mearcode thread unsettle`.
+- `mearcode thread show --json` gives each message `createdBy` (`user`, `agent`, or `system`), `creationSource`, and `senderThreadId`. `creationSource` records how the message reached the thread (`web`, `mobile`, `mcp`, `provider`, or `server`). For messages sent from the composer, the web and desktop apps use `web` and the mobile app uses `mobile`. The Nitro mobile trial uses `mobile` for new chats and `web` for follow-ups. `mcp` covers sends from another thread, an outside agent, or a `mearcode thread` command. A person's answer to an agent's question can have `creationSource` set to `server`. A `null` `createdBy` or `creationSource` means that detail is unknown. A `null` `senderThreadId` means no thread on this machine is recorded as the sender. A sender on a linked machine is not shown.

@@ -3,7 +3,7 @@
  * is only ever read, and nothing the copy holds can act on what the original owns. See
  * `detachImportedDatabase.ts` for what that takes.
  */
-import { decodeSparseServerSettings } from "@t3tools/contracts";
+import { decodeSparseServerSettings } from "@t3tools/contracts/settings";
 import { CLIENT_SETTINGS_FILE_NAME } from "@t3tools/shared/clientSettingsFile";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";

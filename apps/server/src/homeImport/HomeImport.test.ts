@@ -8,11 +8,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
-  decodeSparseServerSettings,
   EventId,
   MessageId,
   NodeId,
-  type OrchestrationV2Subagent,
   ProjectId,
   ProviderSessionId,
   ProviderThreadId,
@@ -22,7 +20,9 @@ import {
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import { decodeSparseServerSettings } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
