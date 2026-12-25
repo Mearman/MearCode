@@ -23,6 +23,7 @@ import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { expandHomePath } from "../os-jank.ts";
 import { snapshotDatabase } from "../persistence/initializeV2Database.ts";
+import { runForkMigrations } from "../persistence/ForkMigrations.ts";
 import { checkDatabaseFile, runMigrations } from "../persistence/Migrations.ts";
 import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
@@ -327,6 +328,7 @@ export const importHome = Effect.fn("HomeImport.importHome")(
         );
       }
       yield* runMigrations();
+      yield* runForkMigrations();
       const report = yield* detachImportedDatabase(sourcePaths);
       const attachmentIds = yield* sql<{ id: string }>`
         SELECT DISTINCT json_extract(attachment.value, '$.id') AS id
