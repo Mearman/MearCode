@@ -684,26 +684,41 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const checkBetterRoutes = Effect.fnUntraced(function* (lease: ConnectedLease) {
     const latest = yield* Ref.get(currentEntry);
     const current = yield* routeIndex(lease);
-    if (current <= 0) return;
+    if (current < 0) return;
     const now = yield* Clock.monotonicTimeNanos;
     const cooldowns = yield* Ref.get(routeCooldowns);
     const silent = yield* Ref.get(silentRoutes);
-    const better = connectionRoutes(latest)
-      .slice(0, current)
+    const refused = yield* Ref.get(refusedRoutes);
+    const due = (route: ConnectionRoute) => {
+      const id = connectionRouteId(route.target);
+      return (cooldowns.get(id) ?? 0n) <= now && (silent.routes.get(id)?.until ?? 0n) <= now;
+    };
+    const better = connectionRoutes(latest).slice(0, current).filter(due);
+    // Routes behind this one are checked only to see whether a recorded failure still stands.
+    // SSH is left out, since preparing it opens a tunnel.
+    const failedStandby = connectionRoutes(latest)
+      .slice(current + 1)
       .filter((route) => {
         const id = connectionRouteId(route.target);
-        return (cooldowns.get(id) ?? 0n) <= now && (silent.routes.get(id)?.until ?? 0n) <= now;
+        return (
+          routeHealth?.failures.has(id) === true &&
+          !refused.includes(id) &&
+          connectionRouteKind(route) !== "ssh" &&
+          due(route)
+        );
       });
+    const candidates = [...better, ...failedStandby];
     const results = yield* Effect.forEach(
-      better,
+      candidates,
       (route: ConnectionRoute) => driver.preflight(latest, route, onRouteFailure),
       { concurrency: "unbounded" },
     );
+    clearRouteFailures(candidates, results);
     yield* publishRouteHealth;
     yield* Ref.update(silentRoutes, (previous) => {
       if (previous.generation !== silent.generation) return previous;
       const routes = new Map(previous.routes);
-      for (const [position, route] of better.entries()) {
+      for (const [position, route] of candidates.entries()) {
         const id = connectionRouteId(route.target);
         if (results[position] === "ready") routes.delete(id);
         else routes.set(id, backOffSilentRoute(previous.routes.get(id), now));
@@ -711,8 +726,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       return { generation: previous.generation, routes };
     });
     if (!(yield* isLiveLease(lease))) return;
-    yield* recordRefusedRoutes(lease, better, results);
-    const index = results.indexOf("ready");
+    yield* recordRefusedRoutes(lease, candidates, results);
+    const index = results.slice(0, better.length).indexOf("ready");
     if (index === -1) return;
     yield* upgradeTo(lease, connectionRouteId(better[index]!.target));
   });
@@ -763,6 +778,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       (route: ConnectionRoute) => driver.preflight(latest, route, onRouteFailure),
       { concurrency: "unbounded" },
     );
+    clearRouteFailures(alternates, results);
     yield* publishRouteHealth;
     if (!(yield* isLiveLease(lease))) return;
     yield* recordRefusedRoutes(lease, alternates, results);
@@ -859,6 +875,22 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         })),
       ),
     );
+  /** Drops the failure of each candidate that a preflight found ready to connect. */
+  const clearRouteFailures = (
+    candidates: ReadonlyArray<ConnectionRoute>,
+    results: ReadonlyArray<ConnectionDriver.RoutePreflight>,
+  ) => {
+    const ready = new Set(
+      candidates
+        .filter((_route, position) => results[position] === "ready")
+        .map((route) => connectionRouteId(route.target)),
+    );
+    if (![...(routeHealth?.failures.keys() ?? [])].some((id) => ready.has(id))) return;
+    changeRouteHealth((current) => ({
+      ...current,
+      failures: new Map([...current.failures].filter(([id]) => !ready.has(id))),
+    }));
+  };
   /** Drops the failures of routes that are no longer saved, and of `connectedId`. */
   const pruneRouteFailures = (
     routes: ReadonlyArray<ConnectionRoute>,

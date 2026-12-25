@@ -342,7 +342,12 @@ export function mapRemoteEnvironmentError(
     case "RemoteEnvironmentAuthFetchError":
       return new ConnectionTransientError({
         reason: "network",
-        ...withNetworkHint(error),
+        // The HTTP client's own error names the URL twice and its class, which helps nobody.
+        ...withNetworkHint(
+          HttpClientError.isHttpClientError(error.cause)
+            ? translatableMessage(msg("The request did not reach the machine."))
+            : error,
+        ),
         hop: unreachableHop,
         via,
       });

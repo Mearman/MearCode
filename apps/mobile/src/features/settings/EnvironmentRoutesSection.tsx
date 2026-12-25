@@ -267,7 +267,7 @@ function RouteRow(props: {
     .join(" · ");
   const refusedHint =
     props.refused && address !== null
-      ? gt`The host refused this device's sign-in. Pair this address again with Add route.`
+      ? gt`Pair this address again with Add route.`
       : null;
   const style = useAnimatedStyle(() => ({
     transform: [
@@ -355,7 +355,7 @@ function RouteRow(props: {
               />
             ) : null}
           </View>
-          <Text numberOfLines={1} className="text-sm text-foreground-muted">
+          <Text className="text-sm text-foreground-muted">
             {detail}
           </Text>
           {lastWorked === null ? null : (
