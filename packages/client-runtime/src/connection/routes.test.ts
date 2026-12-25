@@ -266,6 +266,86 @@ describe("learned routes", () => {
     ]);
   });
 
+  const VPN_ORIGIN = "http://10.8.0.2:3773";
+  const vpnId = `learned:${ENVIRONMENT_ID}:${VPN_ORIGIN}`;
+
+  it("keeps a learned VPN route the machine now marks, and tries it after the others", () => {
+    const saved = learned(vpnId, `${VPN_ORIGIN}/`);
+    const entry = entryWithRoutes(relayOnly, [saved, RELAY]);
+    const routes = mergeLearnedRoutes({
+      entry,
+      activeRoute: RELAY,
+      reported: [
+        { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" },
+        { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
+        { kind: "lan", httpBaseUrl: `${VPN_ORIGIN}/`, tunnel: true },
+      ],
+      allowInsecure: true,
+    })!;
+    expect(ids(routes)).toEqual([
+      `learned:${ENVIRONMENT_ID}:http://192.168.1.10:3773`,
+      `learned:${ENVIRONMENT_ID}:http://100.101.102.103:3773`,
+      vpnId,
+      "relay",
+    ]);
+    expect(profileOf(routes[2]!)).toMatchObject({ learned: true, tunnel: true });
+    expect(connectionRouteKind(routes[2]!)).toBe("vpn");
+    // A later report over the LAN changes nothing.
+    expect(
+      mergeLearnedRoutes({
+        entry: entryWithRoutes(relayOnly, routes),
+        activeRoute: routes[0]!,
+        reported: [
+          { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" },
+          { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
+          { kind: "lan", httpBaseUrl: `${VPN_ORIGIN}/`, tunnel: true },
+        ],
+        allowInsecure: true,
+      }),
+    ).toBeNull();
+  });
+
+  it("saves the mark when it is the only change", () => {
+    const entry = entryWithRoutes(relayOnly, [learned(vpnId, `${VPN_ORIGIN}/`), RELAY]);
+    const routes = mergeLearnedRoutes({
+      entry,
+      activeRoute: RELAY,
+      reported: [{ kind: "lan", httpBaseUrl: `${VPN_ORIGIN}/`, tunnel: true }],
+      allowInsecure: true,
+    });
+    expect(ids(routes)).toEqual([vpnId, "relay"]);
+    expect(profileOf(routes![0]!)).toMatchObject({ tunnel: true });
+  });
+
+  it("does not learn or try a benchmarking address an older machine reports", () => {
+    const origin = "http://198.18.0.1:3773";
+    const stale = learned(`learned:${ENVIRONMENT_ID}:${origin}`, `${origin}/`);
+    const entry = entryWithRoutes(relayOnly, [stale, RELAY]);
+    // Learned routes are pruned only after a connection, so a saved one is skipped before that.
+    expect(ids(usableRoutes(entry))).toEqual(["relay"]);
+    const routes = mergeLearnedRoutes({
+      entry,
+      activeRoute: RELAY,
+      reported: [{ kind: "lan", httpBaseUrl: `${origin}/` }],
+      allowInsecure: true,
+    });
+    expect(ids(routes)).toEqual(["relay"]);
+  });
+
+  it("keeps a benchmarking address a person typed", () => {
+    const typed = direct("typed", "http://198.18.0.1:3773/");
+    const entry = entryWithRoutes(relayOnly, [typed, RELAY]);
+    expect(ids(usableRoutes(entry))).toEqual(["typed", "relay"]);
+    expect(
+      mergeLearnedRoutes({
+        entry,
+        activeRoute: RELAY,
+        reported: [{ kind: "lan", httpBaseUrl: "http://198.18.0.1:3773/" }],
+        allowInsecure: true,
+      }),
+    ).toBeNull();
+  });
+
   it("skips plain HTTP from an HTTPS page and never learns loopback", () => {
     expect(
       mergeLearnedRoutes({
