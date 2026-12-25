@@ -877,6 +877,12 @@ const make = Effect.gen(function* () {
       WHERE environment_id = ${environmentId} AND expires_at < ${DateTime.formatIso(expiresAt)}
     `.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
 
+  const secretName: PeerLinks["Service"]["secretName"] = Effect.fn("PeerLinks.secretName")(
+    function* (environmentId) {
+      return Option.map(yield* readRow(environmentId), (row) => row.secret_name);
+    },
+  );
+
   return PeerLinks.of({
     disabled,
     link,
@@ -886,8 +892,7 @@ const make = Effect.gen(function* () {
     get,
     unlink,
     resolve,
-    secretName: (environmentId) =>
-      readRow(environmentId).pipe(Effect.map(Option.map((row) => row.secret_name))),
+    secretName,
     recordOutcome,
     recordExpiry,
   });

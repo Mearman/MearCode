@@ -51,6 +51,7 @@ export const CLIENT_REQUEST_ID_USE: Readonly<Record<string, "creates" | "repeats
   t3_thread_interrupt: "repeats",
   t3_thread_update: "repeats",
   t3_thread_list: "finds",
+  schedule_task: "creates",
 };
 
 /** A key the caller knows the call by, for a call made on its behalf under another. */
@@ -237,15 +238,14 @@ const make = Effect.gen(function* () {
         Effect.andThen(secretName === undefined ? Effect.void : sends.claim(record)),
         Effect.asVoid,
       ),
-      settle: (succeeded: boolean) =>
-        Effect.gen(function* () {
-          const row = yield* sends.find(send);
-          if (Option.isNone(row)) return;
-          // A key made here is of no further use once the caller has its result. One whose call
-          // did not run is free again, unless an earlier attempt may have.
-          const done = succeeded ? row.value.madeHere : fresh && !(yield* Ref.get(unknown));
-          if (done) yield* sends.remove(send);
-        }),
+      settle: Effect.fn("PeerForwarding.settle")(function* (succeeded: boolean) {
+        const row = yield* sends.find(send);
+        if (Option.isNone(row)) return;
+        // A key made here is of no further use once the caller has its result. One whose call
+        // did not run is free again, unless an earlier attempt may have.
+        const done = succeeded ? row.value.madeHere : fresh && !(yield* Ref.get(unknown));
+        if (done) yield* sends.remove(send);
+      }),
     };
   });
 
