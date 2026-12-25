@@ -19,6 +19,7 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
+import { ServerSettingsError } from "@t3tools/contracts/settings";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -52,22 +53,37 @@ const layerTest = Layer.mergeAll(
   ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
   EffectOutbox.layer,
 ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
-const layerRecoveryTest = ProviderRuntimeRecovery.layer.pipe(
-  Layer.provideMerge(
-    EventSink.layer.pipe(
-      Layer.provideMerge(
-        Layer.mergeAll(
-          EventStore.layer,
-          ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
-          EffectOutbox.layer,
-          IdAllocator.layer,
-        ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+const layerRecoveryWith = (layerSettings: ReturnType<typeof ServerSettings.layerTest>) =>
+  ProviderRuntimeRecovery.layer.pipe(
+    Layer.provideMerge(
+      EventSink.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            EventStore.layer,
+            ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
+            EffectOutbox.layer,
+            IdAllocator.layer,
+          ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+        ),
       ),
     ),
-  ),
-  Layer.provide(ServerSettings.layerTest()),
-  Layer.provide(NodeCrypto.layerSecureRandom),
-);
+    Layer.provide(layerSettings),
+    Layer.provide(NodeCrypto.layerSecureRandom),
+  );
+const layerRecoveryTest = layerRecoveryWith(ServerSettings.layerTest());
+/** Settings whose provider secrets cannot be read, as when a secret read times out. */
+const layerUnreadableSecretSettings = Layer.effect(
+  ServerSettings.ServerSettingsService,
+  Effect.map(ServerSettings.ServerSettingsService, (settings) => ({
+    ...settings,
+    getSettings: Effect.fail(
+      new ServerSettingsError({
+        settingsPath: "settings.json",
+        operation: "read-secret",
+      }),
+    ),
+  })),
+).pipe(Layer.provide(ServerSettings.layerTest()));
 const providerInstanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId: providerInstanceId, model: "gpt-5.4" };
 const driver = ProviderDriverKind.make("codex");
@@ -1103,8 +1119,9 @@ it.effect("bounds runtime provider-thread reads by ownership and preserves recov
 );
 
 it.effect.each([
-  ["a wake cut before it started", { status: "starting", startedAt: null }],
-] as const)("wakes the run whose subagent lost its shell, past %s", ([, later]) =>
+  ["a wake cut before it started", ServerSettings.layerTest()],
+  ["settings whose secrets cannot be read", layerUnreadableSecretSettings],
+] as const)("wakes the run whose subagent lost its shell, with %s", ([, layerSettings]) =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
@@ -1134,11 +1151,11 @@ it.effect.each([
       },
     });
     const settledRun = yield* createRun(threadId, "completed", { providerThreadId });
-    yield* createRun(threadId, later.status, {
+    yield* createRun(threadId, "starting", {
       ordinal: 2,
       providerThreadId,
+      startedAt: null,
       completedAt: null,
-      ...later,
     });
     yield* projections.apply({
       id: EventId.make(`event:${threadId}:roster`),
@@ -1179,7 +1196,7 @@ it.effect.each([
     assert.deepEqual(projection.runs[0]?.restartCancelledBackgroundWork, [
       { kind: "subagent", label: "sleep 150 (subagent agent)", id: "agent" },
     ]);
-  }).pipe(Effect.provide(layerRecoveryTest)),
+  }).pipe(Effect.provide(layerRecoveryWith(layerSettings))),
 );
 
 it.effect("wakes a settled run whose native subagent ran on its own provider thread", () =>
