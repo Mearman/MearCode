@@ -8263,9 +8263,11 @@
   "a3ba97233cdeb61c": ["Déconnecter tous les autres clients sur ", ["count"], " environnements ?"],
   "5effc6199cade99e": ["Les liens d’autres machines cessent de fonctionner : ", ["machines"], "."],
   "3fa8f2db539948b2": "Chargement",
-  "a8fa1c4a6c36f8bc": "Shows the group's settled threads.",
   "6b32cfad6eff10f9": "Load older settled threads",
-  "4d32f772b8ac1f1d": [["label"], ", fils clos affichés"],
   "aa4f6eaad0458d4d": [["product"], ", Conversations"],
-  "235797f13642b975": ["Un fork non officiel basé sur le code source de ", ["upstream"], ". Non affilié à T3 Tools, Inc., ni approuvé ni maintenu par elle."]
+  "235797f13642b975": ["Un fork non officiel basé sur le code source de ", ["upstream"], ". Non affilié à T3 Tools, Inc., ni approuvé ni maintenu par elle."],
+  "0308bab3285da649": "Reportés",
+  "8e4718c779c60cce": "Clos",
+  "a7f8bfc94f9b610f": "Affiche davantage de fils du groupe.",
+  "6aa6f5c0366f2336": [["label"], ", tous les fils affichés"]
 }

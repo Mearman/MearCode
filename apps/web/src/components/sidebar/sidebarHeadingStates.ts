@@ -1,8 +1,9 @@
 import {
+  HEADING_SHELVES,
+  headingShelfKey,
   threadGroupCollapsed,
-  threadHeadingState,
   toggleThreadGroupCollapse,
-  type ThreadHeadingState,
+  type HeadingShelf,
 } from "@t3tools/client-runtime/state/thread-groups";
 import * as Schema from "effect/Schema";
 
@@ -10,14 +11,14 @@ import { useLocalStorage } from "../../hooks/useLocalStorage";
 import type { SidebarSection } from "../Sidebar.logic";
 
 const COLLAPSED_GROUPS_KEY = "t3code:sidebar:collapsed-groups";
-const EXPANDED_HEADINGS_KEY = "t3code:sidebar:expanded-headings";
+const OPEN_SHELVES_KEY = "t3code:sidebar:open-heading-shelves";
 const HeadingKeys = Schema.Array(Schema.String);
-const MAX_EXPANDED_HEADINGS = 200;
+const MAX_OPEN_SHELVES = 200;
 const NONE: ReadonlyArray<string> = [];
 
 /**
- * Which headings are collapsed or also list their settled threads. Project folders keep their
- * collapsed state in the UI store; only their settled expansion is saved here.
+ * Which groups are collapsed and which shelves are open under each heading. Project folders keep
+ * their collapsed state in the UI store; only their shelves are saved here.
  */
 export function useSidebarHeadingStates() {
   const [collapsedKeys, setCollapsedKeys] = useLocalStorage(
@@ -25,29 +26,37 @@ export function useSidebarHeadingStates() {
     NONE,
     HeadingKeys,
   );
-  const [expandedKeys, setExpandedKeys] = useLocalStorage(EXPANDED_HEADINGS_KEY, NONE, HeadingKeys);
+  const [openShelves, setOpenShelves] = useLocalStorage(OPEN_SHELVES_KEY, NONE, HeadingKeys);
   const toggled = new Set(collapsedKeys);
-  const expanded = new Set(expandedKeys);
-  const setShowsSettled = (key: string, shows: boolean) =>
-    setExpandedKeys((keys) => {
-      const others = keys.filter((other) => other !== key);
-      return shows ? [...others, key].slice(-MAX_EXPANDED_HEADINGS) : others;
+  const openShelfKeys: ReadonlySet<string> = new Set(openShelves);
+  const setShelves = (headingKey: string, open: ReadonlySet<HeadingShelf>) =>
+    setOpenShelves((keys) => {
+      const own = new Set(HEADING_SHELVES.map((shelf) => headingShelfKey(headingKey, shelf)));
+      return [
+        ...keys.filter((key) => !own.has(key)),
+        ...[...open].map((shelf) => headingShelfKey(headingKey, shelf)),
+      ].slice(-MAX_OPEN_SHELVES);
     });
   return {
-    showsSettled: (key: string) => expanded.has(key),
-    setShowsSettled,
-    // Snoozed and Settled hold threads set aside, so their groups have two states.
-    groupState: (section: SidebarSection, groupId: string): ThreadHeadingState =>
-      threadHeadingState(
-        threadGroupCollapsed(section, groupId, toggled),
-        section !== "snoozed" && section !== "settled" && expanded.has(groupId),
+    openShelfKeys,
+    openShelvesOf: (headingKey: string): ReadonlySet<HeadingShelf> =>
+      new Set(
+        HEADING_SHELVES.filter((shelf) => openShelfKeys.has(headingShelfKey(headingKey, shelf))),
       ),
-    setGroupState: (section: SidebarSection, groupId: string, state: ThreadHeadingState) => {
-      if ((state === "collapsed") !== threadGroupCollapsed(section, groupId, toggled)) {
+    setShelves,
+    toggleShelf: (headingKey: string, shelf: HeadingShelf) => {
+      const key = headingShelfKey(headingKey, shelf);
+      setOpenShelves((keys) =>
+        keys.includes(key)
+          ? keys.filter((other) => other !== key)
+          : [...keys, key].slice(-MAX_OPEN_SHELVES),
+      );
+    },
+    groupCollapsed: (section: SidebarSection, groupId: string) =>
+      threadGroupCollapsed(section, groupId, toggled),
+    setGroupCollapsed: (section: SidebarSection, groupId: string, collapsed: boolean) => {
+      if (collapsed !== threadGroupCollapsed(section, groupId, toggled)) {
         setCollapsedKeys((keys) => toggleThreadGroupCollapse(keys, section, groupId));
-      }
-      if (section !== "snoozed" && section !== "settled") {
-        setShowsSettled(groupId, state === "expanded");
       }
     },
   };

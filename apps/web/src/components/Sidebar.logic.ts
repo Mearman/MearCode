@@ -1,4 +1,5 @@
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { ThreadListHeadingRow } from "@t3tools/client-runtime/state/thread-groups";
 import {
   resolveThreadConnectionStatus,
   resolveThreadWorkingStartedAt,
@@ -229,8 +230,12 @@ export type SidebarListItem =
       readonly group?: string;
       /** A member of a collapsed group. It keeps its place in the order and draws no row. */
       readonly hidden?: true;
-      /** A settled thread listed under an expanded heading. It is never a drop target. */
+      /** A shelf label, or a snoozed or settled row under a heading. It is never a drop target. */
       readonly nested?: true;
+      /** The shelf a snoozed or settled row under a heading is on. */
+      readonly shelf?: "snoozed" | "settled";
+      /** Set for a shelf's label, which has no thread. */
+      readonly shelfRow?: Extract<ThreadListHeadingRow, { kind: "shelf" }>;
     }
   | {
       /** A thread group's heading. Its members follow it. */

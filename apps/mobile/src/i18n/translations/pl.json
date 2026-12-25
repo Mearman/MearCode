@@ -8872,9 +8872,11 @@
   "a3ba97233cdeb61c": ["Wylogować wszystkich pozostałych klientów w środowiskach (", ["count"], ")?"],
   "5effc6199cade99e": ["Połączenia z innych komputerów przestaną działać: ", ["machines"], "."],
   "3fa8f2db539948b2": "Ładowanie",
-  "a8fa1c4a6c36f8bc": "Shows the group's settled threads.",
   "6b32cfad6eff10f9": "Load older settled threads",
-  "4d32f772b8ac1f1d": [["label"], ", widoczne dokończone wątki"],
   "aa4f6eaad0458d4d": [["product"], ", Threads"],
-  "235797f13642b975": ["An unofficial fork based on the ", ["upstream"], " source code. Not affiliated with, endorsed by or maintained by T3 Tools, Inc."]
+  "235797f13642b975": ["An unofficial fork based on the ", ["upstream"], " source code. Not affiliated with, endorsed by or maintained by T3 Tools, Inc."],
+  "0308bab3285da649": "Uśpione",
+  "8e4718c779c60cce": "Dokończone",
+  "a7f8bfc94f9b610f": "Pokazuje więcej wątków grupy.",
+  "6aa6f5c0366f2336": [["label"], ", wszystkie wątki widoczne"]
 }

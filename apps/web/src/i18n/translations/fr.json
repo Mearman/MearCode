@@ -13056,5 +13056,7 @@
   "6b32cfad6eff10f9": "Load older settled threads",
   "5c92071d3ce0f06f": "Showing settled threads",
   "ab9c53fd44bfd052": ["T3 Code n'envoie aucune donnée d'utilisation, sauf si une version est configurée avec son propre point de collecte. Consultez les", " ", { "t": "a", "i": 1, "c": "notes sur la télémétrie" }, "."],
-  "b8ef14733ff14bf7": "Ce que T3 Code envoie, le cas échéant, et comment l'activer ou le désactiver."
+  "b8ef14733ff14bf7": "Ce que T3 Code envoie, le cas échéant, et comment l'activer ou le désactiver.",
+  "0308bab3285da649": "Reportés",
+  "8e4718c779c60cce": "Clos"
 }

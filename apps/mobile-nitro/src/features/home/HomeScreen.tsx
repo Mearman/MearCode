@@ -24,9 +24,11 @@ import {
 } from "@t3tools/client-runtime/state/thread-list";
 import {
   toggleThreadGroupCollapse,
-  nextThreadHeadingState,
+  HEADING_SHELVES,
+  headingShelfKey,
+  stepThreadHeading,
+  type HeadingShelf,
   threadFolderHeadingKey,
-  threadHeadingState,
   threadGroupCollapsed,
 } from "@t3tools/client-runtime/state/thread-groups";
 import { threadJumpHintLabels } from "@t3tools/client-runtime/thread-jump-hints";
@@ -187,6 +189,7 @@ import { openPendingTask, PendingTaskRow } from "./PendingTaskRow.tsx";
 import { useScreenSize } from "../thread/embedWidth.ts";
 import {
   HeadingOlderRow,
+  HeadingShelfRow,
   HomeEmptyState,
   ListEmptyCard,
   ProjectFolderHeader,
@@ -243,9 +246,16 @@ type Rows = {
     readonly newThreadProjectKey?: string;
     readonly sidebarPane: boolean;
     readonly expanded: boolean;
-    readonly canExpand: boolean;
+    readonly present: readonly HeadingShelf[];
     readonly onToggle: () => void;
     readonly onNewThread?: () => void;
+  };
+  headingShelf: {
+    readonly shelf: HeadingShelf;
+    readonly count: number;
+    readonly open: boolean;
+    readonly onToggle: () => void;
+    readonly sidebarPane: boolean;
   };
   headingOlder: {
     readonly state: "loading" | "failed" | undefined;
@@ -276,6 +286,24 @@ const SHELF_PREFERENCE = {
   settled: "threadListSettledShelfExpanded",
 } as const;
 
+function openShelvesOf(keys: readonly string[], headingKey: string): ReadonlySet<HeadingShelf> {
+  return new Set(
+    HEADING_SHELVES.filter((shelf) => keys.includes(headingShelfKey(headingKey, shelf))),
+  );
+}
+
+function withOpenShelves(
+  keys: readonly string[],
+  headingKey: string,
+  open: ReadonlySet<HeadingShelf>,
+) {
+  const own = new Set(HEADING_SHELVES.map((shelf) => headingShelfKey(headingKey, shelf)));
+  return [
+    ...keys.filter((key) => !own.has(key)),
+    ...[...open].map((shelf) => headingShelfKey(headingKey, shelf)),
+  ];
+}
+
 const chatRenderers: ListRenderers<Rows> = {
   shelfGap: ({ item }) => <View layout={{ height: item.height }} />,
   chips: ({ item }) => <MenuChips groups={item.data.groups} inset={20} />,
@@ -295,9 +323,10 @@ const chatRenderers: ListRenderers<Rows> = {
     />
   ),
   projectFolder: ({ item }) => {
-    const { newThreadProjectKey: _, canExpand: __, ...headerProps } = item.data;
+    const { newThreadProjectKey: _, present: __, ...headerProps } = item.data;
     return <ProjectFolderHeader {...headerProps} />;
   },
+  headingShelf: ({ item }) => <HeadingShelfRow {...item.data} />,
   headingOlder: ({ item }) => <HeadingOlderRow {...item.data} />,
   shelf: ({ item }) => (
     <ShelfHeader
@@ -431,10 +460,14 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
     sameProjects(left.data.scope.projects, right.data.scope.projects) &&
     left.data.collapsed === right.data.collapsed &&
     left.data.expanded === right.data.expanded &&
-    left.data.canExpand === right.data.canExpand &&
+    left.data.present.join() === right.data.present.join() &&
     left.data.hiddenCount === right.data.hiddenCount &&
     left.data.dot === right.data.dot &&
     left.data.newThreadProjectKey === right.data.newThreadProjectKey &&
+    left.data.sidebarPane === right.data.sidebarPane,
+  headingShelf: (left, right) =>
+    left.data.count === right.data.count &&
+    left.data.open === right.data.open &&
     left.data.sidebarPane === right.data.sidebarPane,
   headingOlder: (left, right) =>
     left.data.state === right.data.state && left.data.sidebarPane === right.data.sidebarPane,
@@ -955,9 +988,9 @@ function ChatsContent() {
     unloadedCount: countUnloadedSettled,
     unloadedByProject,
   } = olderSettledShelf;
-  const expandedHeadingKeys = useMemo(
-    () => new Set(preferences.threadListExpandedHeadings),
-    [preferences.threadListExpandedHeadings],
+  const openShelfKeys = useMemo(
+    () => new Set(preferences.threadListOpenShelves),
+    [preferences.threadListOpenShelves],
   );
   const unloadedSettledByProject = useMemo(
     () => unloadedByProject(threads.filter((thread) => thread.archivedAt === null)),
@@ -1002,7 +1035,7 @@ function ChatsContent() {
         settledShelfExpanded,
         selectedThreadKey,
         toggledGroupKeys,
-        expandedHeadingKeys,
+        openShelfKeys,
         isListedSettled,
         unloadedSettledCount,
         unloadedSettledByProject,
@@ -1026,7 +1059,7 @@ function ChatsContent() {
       snoozedShelfExpanded,
       settledShelfExpanded,
       toggledGroupKeys,
-      expandedHeadingKeys,
+      openShelfKeys,
       isListedSettled,
       unloadedSettledCount,
       unloadedSettledByProject,
@@ -1345,44 +1378,49 @@ function ChatsContent() {
     const key = SHELF_PREFERENCE[kind];
     void savePreferences({ [key]: !readPreferences()[key] });
   }, []);
-  const toggleProjectFolder = useCallback((folderKey: string, canExpand: boolean) => {
-    const { threadListCollapsedProjectFolders, threadListExpandedHeadings } = readPreferences();
+  const toggleProjectFolder = useCallback((folderKey: string, present: readonly HeadingShelf[]) => {
+    const { threadListCollapsedProjectFolders, threadListOpenShelves } = readPreferences();
     const collapsed = new Set(threadListCollapsedProjectFolders);
-    const expanded = new Set(threadListExpandedHeadings);
     const headingKey = threadFolderHeadingKey(folderKey);
-    const next = nextThreadHeadingState(
-      threadHeadingState(collapsed.has(folderKey), expanded.has(headingKey)),
-      canExpand,
+    const next = stepThreadHeading(
+      {
+        collapsed: collapsed.has(folderKey),
+        open: openShelvesOf(threadListOpenShelves, headingKey),
+      },
+      present,
     );
-    if (next === "collapsed") collapsed.add(folderKey);
+    if (next.collapsed) collapsed.add(folderKey);
     else collapsed.delete(folderKey);
-    if (next === "expanded") expanded.add(headingKey);
-    else expanded.delete(headingKey);
     void savePreferences({
       threadListCollapsedProjectFolders: [...collapsed],
-      threadListExpandedHeadings: [...expanded],
+      threadListOpenShelves: withOpenShelves(threadListOpenShelves, headingKey, next.open),
     });
   }, []);
-  const toggleThreadGroup = useCallback(({ section, group, canExpand }: ThreadListGroupHeading) => {
-    const preferences = readPreferences();
-    const toggled = preferences.threadListToggledGroups;
-    const collapsed = threadGroupCollapsed(section, group.id, new Set(toggled));
-    const expanded = new Set(preferences.threadListExpandedHeadings);
-    // Snoozed and Settled groups have two states.
-    const parked = section === "snoozed" || section === "settled";
-    const next = nextThreadHeadingState(
-      threadHeadingState(collapsed, !parked && expanded.has(group.id)),
-      !parked && canExpand,
-    );
-    if (!parked) {
-      if (next === "expanded") expanded.add(group.id);
-      else expanded.delete(group.id);
-    }
+  // Snoozed and Settled groups have no shelves, so a press only opens and closes them.
+  const toggleThreadGroup = useCallback(
+    ({ key, section, group, present }: ThreadListGroupHeading) => {
+      const preferences = readPreferences();
+      const toggled = preferences.threadListToggledGroups;
+      const collapsed = threadGroupCollapsed(section, group.id, new Set(toggled));
+      const next = stepThreadHeading(
+        { collapsed, open: openShelvesOf(preferences.threadListOpenShelves, key) },
+        present,
+      );
+      void savePreferences({
+        ...(next.collapsed === collapsed
+          ? {}
+          : { threadListToggledGroups: toggleThreadGroupCollapse(toggled, section, group.id) }),
+        threadListOpenShelves: withOpenShelves(preferences.threadListOpenShelves, key, next.open),
+      });
+    },
+    [],
+  );
+  const toggleHeadingShelf = useCallback((headingKey: string, shelf: HeadingShelf) => {
+    const { threadListOpenShelves } = readPreferences();
+    const open = new Set(openShelvesOf(threadListOpenShelves, headingKey));
+    if (!open.delete(shelf)) open.add(shelf);
     void savePreferences({
-      ...((next === "collapsed") === collapsed
-        ? {}
-        : { threadListToggledGroups: toggleThreadGroupCollapse(toggled, section, group.id) }),
-      threadListExpandedHeadings: [...expanded],
+      threadListOpenShelves: withOpenShelves(threadListOpenShelves, headingKey, open),
     });
   }, []);
   const startNewThreadInProject = useCallback((picked: HomeProjectScope["representative"]) => {
@@ -1602,18 +1640,30 @@ function ChatsContent() {
           data: {
             scope,
             collapsed: entry.collapsed,
-            expanded: entry.expanded,
-            canExpand: entry.canExpand,
+            expanded: entry.state === "expanded",
+            present: entry.present,
             hiddenCount: entry.hiddenCount,
             dot: entry.dot,
             sidebarPane: inSidebar,
-            onToggle: () => toggleProjectFolder(entry.folderKey, entry.canExpand),
+            onToggle: () => toggleProjectFolder(entry.folderKey, entry.present),
             ...(targetProject
               ? {
                   newThreadProjectKey: `${targetProject.environmentId}:${targetProject.id}`,
                   onNewThread: () => startNewThreadInProject(targetProject),
                 }
               : {}),
+          },
+        });
+      } else if (entry.type === "list-heading-shelf") {
+        listRows.push({
+          type: "headingShelf",
+          key: entry.key,
+          data: {
+            shelf: entry.shelf,
+            count: entry.count,
+            open: entry.open,
+            sidebarPane: inSidebar,
+            onToggle: () => toggleHeadingShelf(entry.headingKey, entry.shelf),
           },
         });
       } else if (entry.type === "list-heading-older") {
@@ -1714,6 +1764,7 @@ function ChatsContent() {
     preferredFolderProjectRef,
     toggleProjectFolder,
     toggleThreadGroup,
+    toggleHeadingShelf,
     loadOlderHeadingThreads,
     startNewThreadInProject,
     toggleShelf,

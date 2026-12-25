@@ -95,6 +95,7 @@ import { useThreadRowLayout, useThreadSwipes } from "../threads/thread-row-layou
 import {
   renderThreadListProjectFolderRow,
   ThreadListHeadingOlderRow,
+  ThreadListHeadingShelfRow,
   ThreadListGroupHeader,
   ThreadListPendingRow,
   ThreadListRow,
@@ -478,7 +479,8 @@ export function HomeScreen(props: HomeScreenProps) {
     boringSidebarEnabled,
     collapsedProjectFolderKeys,
     toggledGroupKeys,
-    expandedHeadingKeys,
+    openShelfKeys,
+    toggleHeadingShelf,
     toggleThreadGroup,
     toggleSettledShelf,
     toggleSnoozedShelf,
@@ -556,7 +558,7 @@ export function HomeScreen(props: HomeScreenProps) {
     settledShelfExpanded,
     selectedThreadKey,
     toggledGroupKeys,
-    expandedHeadingKeys,
+    openShelfKeys,
   });
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
@@ -746,6 +748,15 @@ export function HomeScreen(props: HomeScreenProps) {
           snoozePresetSettings={snoozePresetsByEnvironmentId.get(item.heading.environmentIds[0]!)}
           actions={props.bulkActions}
           onToggle={toggleThreadGroup}
+          pane={sidebarSurface ? "sidebar" : "screen"}
+        />
+      );
+    }
+    if (item.type === "list-heading-shelf") {
+      return (
+        <ThreadListHeadingShelfRow
+          item={item}
+          onToggle={toggleHeadingShelf}
           pane={sidebarSurface ? "sidebar" : "screen"}
         />
       );

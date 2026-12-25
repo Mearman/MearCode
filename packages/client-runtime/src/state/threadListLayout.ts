@@ -6,9 +6,14 @@ import {
   adjacentGroupMembers,
   threadGroupIcons,
   threadGroupCollapsed,
-  resolveThreadHeadingSettled,
+  resolveThreadHeadingShelves,
+  headingBlock,
+  type HeadingBlockRow,
+  type ThreadListHeadingRow,
+  type ThreadListHeadingRowPlacement,
   threadFolderHeadingKey,
-  threadHeadingState,
+  type HeadingShelf,
+  type ThreadHeadingContent,
   type ThreadHeadingState,
   threadGroups,
   threadGroupPullRequestCount,
@@ -30,7 +35,7 @@ import { mSource, msg, type M } from "gt-i18n";
 
 import { formatCompactRelativeElapsed, relativeTimeElapsedMs } from "../relativeTime.ts";
 import { resolveThreadProviderStack, type EnvironmentThreadShell } from "./models.ts";
-import { createInboxReturnTracker } from "./threadInbox.ts";
+import { createInboxReturnTracker, isThreadWorking } from "./threadInbox.ts";
 import { canMarkThreadUnread } from "./threadSelection.ts";
 import { threadLimitRecoveryOwnsSnooze } from "./threadExecution.ts";
 import { threadHandoffClosesComposer } from "./peerLinks.ts";
@@ -489,15 +494,15 @@ export interface ThreadListProjectFolders {
 export interface ThreadListProjectFolder {
   readonly key: string;
   readonly collapsed: boolean;
-  /** Also lists the folder's settled threads. */
-  readonly expanded: boolean;
-  readonly canExpand: boolean;
-  /** Settled threads of the folder's projects that are not loaded yet, while expanded. */
-  readonly olderCount: number;
+  readonly state: ThreadHeadingState;
+  /** The shelves with something on them. */
+  readonly present: readonly HeadingShelf[];
   readonly startIndex: number;
   readonly rowCount: number;
   readonly hiddenCount: number;
   readonly dot: ProjectFolderDot | null;
+  /** The shelf rows among the folder's thread rows, by list index. */
+  readonly extraRows: ReadonlyArray<ThreadListHeadingRowPlacement>;
 }
 
 export function resolveProjectFolderDot(
@@ -524,9 +529,9 @@ export function resolveProjectFolderDot(
   return hasFailed ? "failed" : hasWorking ? "working" : hasUnread ? "unread" : null;
 }
 
-type HeadingExtras = ReturnType<
-  typeof resolveThreadHeadingSettled<EnvironmentThreadShell>
->["extras"];
+export type { ThreadListHeadingRow, ThreadListHeadingRowPlacement };
+
+type HeadingContents = ReadonlyMap<string, ThreadHeadingContent<EnvironmentThreadShell>>;
 
 /** Boring mode: the folders that list, with their active threads. */
 function bucketProjectFolders(
@@ -549,38 +554,40 @@ function bucketProjectFolders(
   );
 }
 
-/** Each folder's rows: nothing but the open thread when closed, else all, then any settled. */
+/** Each folder's rows: nothing but the open thread when closed, else the main rows and shelves. */
 function buildProjectFolderSections(input: {
   readonly buckets: ReturnType<typeof bucketProjectFolders>;
   readonly collapsedKeys: ReadonlySet<string>;
-  readonly extras: HeadingExtras;
+  readonly contents: HeadingContents;
   readonly startIndex: number;
   readonly selectedThreadKey: string | null;
 }) {
   const folders: ThreadListProjectFolder[] = [];
-  const rows: Array<{ thread: EnvironmentThreadShell; settled: boolean }> = [];
+  const rows: HeadingBlockRow<EnvironmentThreadShell>[] = [];
   for (const { group, threads } of input.buckets) {
     const collapsed = input.collapsedKeys.has(group.key);
-    const extra = input.extras.get(threadFolderHeadingKey(group.key))!;
+    const key = threadFolderHeadingKey(group.key);
+    const content = input.contents.get(key)!;
     const isSelected = (thread: EnvironmentThreadShell) =>
       `${thread.environmentId}:${thread.id}` === input.selectedThreadKey;
-    const shown = collapsed ? threads.filter(isSelected) : threads;
+    const main = collapsed
+      ? threads.filter(isSelected)
+      : threads.filter((thread) => !content.shelved.has(thread));
     const hiddenThreads = collapsed ? threads.filter((thread) => !isSelected(thread)) : [];
+    const startIndex = input.startIndex + rows.length;
+    const block = headingBlock(key, main, content, startIndex);
     folders.push({
       key: group.key,
       collapsed,
-      expanded: !collapsed && extra.expanded,
-      canExpand: extra.canExpand,
-      olderCount: extra.olderCount,
-      startIndex: input.startIndex + rows.length,
-      rowCount: shown.length + extra.settled.length,
+      state: content.state,
+      present: content.present,
+      startIndex,
+      rowCount: block.rows.length,
       hiddenCount: hiddenThreads.length,
       dot: resolveProjectFolderDot(hiddenThreads),
+      extraRows: block.extraRows,
     });
-    rows.push(
-      ...shown.map((thread) => ({ thread, settled: false })),
-      ...extra.settled.map((thread) => ({ thread, settled: true })),
-    );
+    rows.push(...block.rows);
   }
   return { folders, rows };
 }
@@ -595,8 +602,8 @@ export interface ThreadListGroupHeading {
   readonly partial: boolean;
   readonly collapsed: boolean;
   readonly state: ThreadHeadingState;
-  /** The group has settled threads to add. */
-  readonly canExpand: boolean;
+  /** The shelves with something on them. */
+  readonly present: readonly HeadingShelf[];
   /** The group holds the selected thread. */
   readonly active: boolean;
   /** Only while collapsed: the most urgent state among the group's threads. */
@@ -711,6 +718,10 @@ export interface ThreadListGroupHeadingPlacement {
   readonly heading: ThreadListGroupHeading;
 }
 
+export type ThreadListPlacement =
+  | ThreadListGroupHeadingPlacement
+  | (ThreadListHeadingRowPlacement & { readonly section: ThreadListSection });
+
 export function threadGroupHeadingsEqual(a: ThreadListGroupHeading, b: ThreadListGroupHeading) {
   return (
     a.key === b.key &&
@@ -719,7 +730,7 @@ export function threadGroupHeadingsEqual(a: ThreadListGroupHeading, b: ThreadLis
     a.partial === b.partial &&
     a.collapsed === b.collapsed &&
     a.state === b.state &&
-    a.canExpand === b.canExpand &&
+    a.present.join() === b.present.join() &&
     a.active === b.active &&
     a.dot === b.dot &&
     a.pullRequestCount === b.pullRequestCount &&
@@ -743,82 +754,84 @@ function layoutThreadGroupSection(input: {
   readonly startIndex: number;
   readonly toggledGroupKeys: ReadonlySet<string> | undefined;
   readonly selectedThreadKey: string | null;
-  readonly extras: HeadingExtras;
+  readonly contents: HeadingContents;
 }) {
   const { threads, section } = input;
   const groups = threadGroups(threads);
-  const headings: ThreadListGroupHeadingPlacement[] = [];
+  const placements: ThreadListPlacement[] = [];
   const ends = new Set<EnvironmentThreadShell>();
   const activeIds = new Set<string>();
+  // Rows listed from a shelf under a heading.
+  const shelved = new Map<EnvironmentThreadShell, HeadingShelf>();
   if (groups.size === 0) {
-    return { threads, outlines: null, headings, ends, activeIds, nested: null, olderAfter: null };
+    return { threads, outlines: null, placements, ends, activeIds, shelved };
   }
   const loadedGroups =
     input.loaded === undefined || input.loaded === threads ? null : threadGroups(input.loaded);
   const outlines = threadGroupRows(threads, input.groupIcons);
   const shown: EnvironmentThreadShell[] = [];
-  // Settled rows listed under a heading, and the rows that a load-older row follows.
-  const nested = new Set<EnvironmentThreadShell>();
-  const olderAfter = new Map<EnvironmentThreadShell, string>();
-  const tails = new Map<EnvironmentThreadShell, ReadonlyArray<EnvironmentThreadShell>>();
-  const collapsedIds = new Set<string>();
+  const listedGroups = new Set<string>();
   for (const thread of threads) {
-    const key = `${thread.environmentId}:${thread.id}`;
     const group = thread.group;
     if (!group) {
       shown.push(thread);
       continue;
     }
-    const members = groups.get(group.id);
-    if (members) {
-      groups.delete(group.id);
-      const collapsed = threadGroupCollapsed(section, group.id, input.toggledGroupKeys);
-      if (collapsed) collapsedIds.add(group.id);
-      const wake = members[0]!.snoozedUntil ?? null;
-      const selected = members.find(
-        (member) => `${member.environmentId}:${member.id}` === input.selectedThreadKey,
-      );
-      const key = `group:${section}:${group.id}`;
-      const extra = input.extras.get(key);
-      const settled = collapsed ? [] : (extra?.settled ?? []);
-      const lastMember = members.at(-1)!;
-      for (const thread of settled) {
-        nested.add(thread);
-        outlines.set(thread, { ...outlines.get(lastMember)!, heading: null });
+    // A group's members are adjacent, so its whole block lists at the first one.
+    if (listedGroups.has(group.id)) continue;
+    listedGroups.add(group.id);
+    const members = groups.get(group.id)!;
+    const collapsed = threadGroupCollapsed(section, group.id, input.toggledGroupKeys);
+    const wake = members[0]!.snoozedUntil ?? null;
+    const selected = members.find(
+      (member) => `${member.environmentId}:${member.id}` === input.selectedThreadKey,
+    );
+    const key = `group:${section}:${group.id}`;
+    const content = input.contents.get(key);
+    const main = collapsed
+      ? selected
+        ? [selected]
+        : []
+      : members.filter((member) => !content?.shelved.has(member));
+    const index = input.startIndex + shown.length;
+    const block = headingBlock(key, main, content, index);
+    if (selected) activeIds.add(group.id);
+    const icon = input.groupIcons.get(group.id);
+    placements.push({
+      index,
+      heading: {
+        key,
+        group: icon ? { ...group, icon } : group,
+        section,
+        count: members.length,
+        partial: (loadedGroups?.get(group.id)?.length ?? 0) > members.length,
+        collapsed,
+        state: content?.state ?? (collapsed ? "collapsed" : "unsettled"),
+        present: content?.present ?? [],
+        active: selected !== undefined,
+        dot: collapsed ? resolveProjectFolderDot(members) : null,
+        pullRequestCount: threadGroupPullRequestCount(members),
+        sharedWakeAt:
+          section === "snoozed" && members.every((member) => member.snoozedUntil === wake)
+            ? wake
+            : null,
+        environmentIds: [...new Set(members.map((member) => member.environmentId))].sort(),
+        threadKeys: members.map((member) => `${member.environmentId}:${member.id}`),
+      },
+    });
+    placements.push(...block.extraRows.map((placement) => ({ ...placement, section })));
+    const rowOutline = outlines.get(members.at(-1)!)!;
+    for (const row of block.rows) {
+      if (row.shelf !== null) {
+        shelved.set(row.thread, row.shelf);
+        outlines.set(row.thread, { ...rowOutline, heading: null });
       }
-      if (settled.length > 0) tails.set(lastMember, settled);
-      const last = collapsed ? selected : (settled.at(-1) ?? lastMember);
-      if (last) ends.add(last);
-      if (!collapsed && extra && extra.olderCount > 0) olderAfter.set(last!, key);
-      if (selected) activeIds.add(group.id);
-      const icon = input.groupIcons.get(group.id);
-      headings.push({
-        index: input.startIndex + shown.length,
-        heading: {
-          key,
-          group: icon ? { ...group, icon } : group,
-          section,
-          count: members.length,
-          partial: (loadedGroups?.get(group.id)?.length ?? 0) > members.length,
-          collapsed,
-          state: threadHeadingState(collapsed, extra?.expanded === true),
-          canExpand: extra?.canExpand ?? false,
-          active: selected !== undefined,
-          dot: collapsed ? resolveProjectFolderDot(members) : null,
-          pullRequestCount: threadGroupPullRequestCount(members),
-          sharedWakeAt:
-            section === "snoozed" && members.every((member) => member.snoozedUntil === wake)
-              ? wake
-              : null,
-          environmentIds: [...new Set(members.map((member) => member.environmentId))].sort(),
-          threadKeys: members.map((member) => `${member.environmentId}:${member.id}`),
-        },
-      });
+      shown.push(row.thread);
     }
-    if (!collapsedIds.has(group.id) || key === input.selectedThreadKey) shown.push(thread);
-    shown.push(...(tails.get(thread) ?? []));
+    const last = block.rows.at(-1)?.thread;
+    if (last) ends.add(last);
   }
-  return { threads: shown, outlines, headings, ends, activeIds, nested, olderAfter };
+  return { threads: shown, outlines, placements, ends, activeIds, shelved };
 }
 
 export interface ThreadListItem {
@@ -827,8 +840,6 @@ export interface ThreadListItem {
   readonly groupEnd?: boolean;
   /** Its group holds the selected thread. */
   readonly groupActive?: boolean;
-  /** The heading whose "load older settled" row follows this one. */
-  readonly olderAfter?: string;
   readonly thread: EnvironmentThreadShell;
   readonly variant: ThreadListVariant;
   readonly snoozed: boolean;
@@ -855,8 +866,8 @@ export interface ThreadListLayout {
   readonly nextSnoozeWakeAt: string | null;
   /** Threads listed only because their messages match the search. */
   readonly contentOnlyThreadKeys: ReadonlySet<string>;
-  /** In list order. */
-  readonly groupHeadings?: ReadonlyArray<ThreadListGroupHeadingPlacement>;
+  /** Group headings and the rows under them that are not threads, in list order. */
+  readonly groupHeadings?: ReadonlyArray<ThreadListPlacement>;
 }
 
 export interface ThreadListGroupListItem {
@@ -920,10 +931,20 @@ export interface ThreadListProjectFolderListItem {
   readonly key: string;
   readonly folderKey: string;
   readonly collapsed: boolean;
-  readonly expanded: boolean;
-  readonly canExpand: boolean;
+  readonly state: ThreadHeadingState;
+  readonly present: readonly HeadingShelf[];
   readonly hiddenCount: number;
   readonly dot: ProjectFolderDot | null;
+  readonly disabled: boolean;
+}
+
+export interface ThreadListHeadingShelfListItem {
+  readonly type: "list-heading-shelf";
+  readonly key: string;
+  readonly headingKey: string;
+  readonly shelf: HeadingShelf;
+  readonly count: number;
+  readonly open: boolean;
   readonly disabled: boolean;
 }
 
@@ -939,19 +960,55 @@ export type ThreadListRowItem<P extends ThreadListPendingTask = ThreadListPendin
   | ThreadListGroupListItem
   | ThreadListPendingListItem<P>
   | ThreadListProjectFolderListItem
+  | ThreadListHeadingShelfListItem
   | ThreadListHeadingOlderListItem
   | ThreadListWorkingShelfListItem
   | ThreadListSnoozedShelfListItem
   | ThreadListSettledShelfListItem;
 
-const headingOlderItem = (
-  headingKey: string,
-  state: ThreadListHeadingOlderListItem["state"],
-): ThreadListHeadingOlderListItem => ({
-  type: "list-heading-older",
-  key: `list-heading-older:${headingKey}`,
-  state,
-});
+type HeadingRowItem = ThreadListHeadingShelfListItem | ThreadListHeadingOlderListItem;
+
+function toHeadingRowItem(
+  row: ThreadListHeadingRow,
+  shelfDisabled: boolean,
+  olderState: ThreadListHeadingOlderListItem["state"],
+): HeadingRowItem {
+  return row.kind === "older"
+    ? { type: "list-heading-older", key: `list-heading-older:${row.headingKey}`, state: olderState }
+    : {
+        type: "list-heading-shelf",
+        key: `list-heading-shelf:${row.shelf}:${row.headingKey}`,
+        headingKey: row.headingKey,
+        shelf: row.shelf,
+        count: row.count,
+        open: row.open,
+        disabled: shelfDisabled,
+      };
+}
+
+/**
+ * Interleaves placed rows with the rows at `start` up to `end` of `rows`. A placement at `end`
+ * closes the range; `listed` holds only the placements of the range's own sections.
+ */
+function withPlacements<Row, Placement extends { readonly index: number }, Item>(
+  rows: ReadonlyArray<Row>,
+  start: number,
+  end: number,
+  listed: ReadonlyArray<Placement>,
+  toItem: (placement: Placement) => Item,
+): Array<Row | Item> {
+  if (listed.length === 0) return rows.slice(start, end);
+  const out: Array<Row | Item> = [];
+  let next = 0;
+  for (let index = start; index <= end; index += 1) {
+    while (next < listed.length && listed[next]!.index <= index) {
+      out.push(toItem(listed[next]!));
+      next += 1;
+    }
+    if (index < end) out.push(rows[index]!);
+  }
+  return out;
+}
 
 function spliceProjectFolderListItems<Item>(
   threadItems: ReadonlyArray<Item>,
@@ -959,24 +1016,32 @@ function spliceProjectFolderListItems<Item>(
   folders: ReadonlyArray<ThreadListProjectFolder>,
   shelfDisabled: boolean,
   olderState: ThreadListHeadingOlderListItem["state"],
-): Array<Item | ThreadListProjectFolderListItem | ThreadListHeadingOlderListItem> {
-  const out: Array<Item | ThreadListProjectFolderListItem | ThreadListHeadingOlderListItem> =
-    threadItems.slice(0, folders[0]?.startIndex ?? activeEnd);
+): Array<Item | ThreadListProjectFolderListItem | HeadingRowItem> {
+  const out: Array<Item | ThreadListProjectFolderListItem | HeadingRowItem> = threadItems.slice(
+    0,
+    folders[0]?.startIndex ?? activeEnd,
+  );
   for (const folder of folders) {
     out.push({
       type: "list-project-folder",
       key: `list-project-folder:${folder.key}`,
       folderKey: folder.key,
       collapsed: folder.collapsed,
-      expanded: folder.expanded,
-      canExpand: folder.canExpand,
+      state: folder.state,
+      present: folder.present,
       hiddenCount: folder.hiddenCount,
       dot: folder.dot,
       disabled: shelfDisabled,
     });
-    out.push(...threadItems.slice(folder.startIndex, folder.startIndex + folder.rowCount));
-    if (folder.olderCount > 0)
-      out.push(headingOlderItem(threadFolderHeadingKey(folder.key), olderState));
+    out.push(
+      ...withPlacements(
+        threadItems,
+        folder.startIndex,
+        folder.startIndex + folder.rowCount,
+        folder.extraRows,
+        (placement) => toHeadingRowItem(placement.row, shelfDisabled, olderState),
+      ),
+    );
   }
   return out;
 }
@@ -990,38 +1055,12 @@ function projectFolderListItemsAreEqual(
     prev.type === "list-project-folder" &&
     prev.folderKey === item.folderKey &&
     prev.collapsed === item.collapsed &&
-    prev.expanded === item.expanded &&
-    prev.canExpand === item.canExpand &&
+    prev.state === item.state &&
+    prev.present.join() === item.present.join() &&
     prev.hiddenCount === item.hiddenCount &&
     prev.dot === item.dot &&
     prev.disabled === item.disabled
   );
-}
-
-/**
- * Interleaves group headings with the thread rows of one or more adjacent sections, the rows
- * at `start` up to `end` of `rows`. Headings of other sections are left out.
- */
-function withThreadGroupHeadings<Row>(
-  rows: ReadonlyArray<Row>,
-  start: number,
-  end: number,
-  headings: ReadonlyArray<ThreadListGroupHeadingPlacement>,
-  sections: ReadonlyArray<ThreadListSection>,
-  toItem: (heading: ThreadListGroupHeading) => ThreadListGroupListItem,
-): Array<Row | ThreadListGroupListItem> {
-  const listed = headings.filter((placement) => sections.includes(placement.heading.section));
-  if (listed.length === 0) return rows.slice(start, end);
-  const out: Array<Row | ThreadListGroupListItem> = [];
-  let next = 0;
-  for (let index = start; index <= end; index += 1) {
-    while (next < listed.length && listed[next]!.index <= index) {
-      out.push(toItem(listed[next]!.heading));
-      next += 1;
-    }
-    if (index < end) out.push(rows[index]!);
-  }
-  return out;
 }
 
 /** Compare rebuilt items by content so minute ticks and partition runs do not re-render every mounted row. */
@@ -1038,7 +1077,6 @@ export function threadListRowsAreEqual<P extends ThreadListPendingTask>(
         groupRowsEqual(previous.item.outline, item.item.outline) &&
         previous.item.groupEnd === item.item.groupEnd &&
         previous.item.groupActive === item.item.groupActive &&
-        previous.item.olderAfter === item.item.olderAfter &&
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
         previous.item.pinned === item.item.pinned &&
@@ -1067,6 +1105,14 @@ export function threadListRowsAreEqual<P extends ThreadListPendingTask>(
       );
     case "list-project-folder":
       return projectFolderListItemsAreEqual(previous, item);
+    case "list-heading-shelf":
+      return (
+        previous.type === "list-heading-shelf" &&
+        previous.key === item.key &&
+        previous.count === item.count &&
+        previous.open === item.open &&
+        previous.disabled === item.disabled
+      );
     case "list-heading-older":
       return (
         previous.type === item.type && previous.key === item.key && previous.state === item.state
@@ -1175,10 +1221,14 @@ export function buildThreadListRowItems<P extends ThreadListPendingTask>(input: 
 }): ThreadListRowItem<P>[] {
   const resolve = input.resolve ?? mSource;
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
-  const headings = input.groupHeadings ?? [];
+  const placements = input.groupHeadings ?? [];
   // A Snoozed heading that shows one wake time for its rows replaces their own labels.
   const sharedWakeGroups = new Set(
-    headings.flatMap(({ heading }) => (heading.sharedWakeAt !== null ? [heading.group.id] : [])),
+    placements.flatMap((placement) =>
+      "heading" in placement && placement.heading.sharedWakeAt !== null
+        ? [placement.heading.group.id]
+        : [],
+    ),
   );
   const timeLabel = createThreadListTimeLabelResolver(resolve);
   const threadItems = input.items.map((item): ThreadListRowItem<P> => {
@@ -1240,7 +1290,18 @@ export function buildThreadListRowItems<P extends ThreadListPendingTask>(input: 
         : undefined,
   });
   const section = (start: number, end: number, sections: ReadonlyArray<ThreadListSection>) =>
-    withThreadGroupHeadings(threadItems, start, end, headings, sections, toGroupItem);
+    withPlacements(
+      threadItems,
+      start,
+      end,
+      placements.filter((placement) =>
+        sections.includes("heading" in placement ? placement.heading.section : placement.section),
+      ),
+      (placement) =>
+        "heading" in placement
+          ? toGroupItem(placement.heading)
+          : toHeadingRowItem(placement.row, shelfDisabled, input.olderSettledState),
+    );
   const folders = input.projectFolders;
   // Folders list only the active section, whose rows have no headings.
   const pinnedEnd = folders?.[0]?.startIndex ?? activeEnd;
@@ -1298,11 +1359,7 @@ export function buildThreadListRowItems<P extends ThreadListPendingTask>(input: 
       ? entry
       : { ...entry, showTrailingDivider };
   });
-  return divided.flatMap((entry) =>
-    entry.type === "list-thread" && entry.item.olderAfter !== undefined
-      ? [entry, headingOlderItem(entry.item.olderAfter, input.olderSettledState)]
-      : [entry],
-  );
+  return divided;
 }
 
 // threadList.ts re-exports this module and is the entry apps import, so this module runs first:
@@ -1344,8 +1401,8 @@ export function buildThreadListItems(input: {
   readonly unloadedSettledCount?: number;
   /** Groups toggled away from how their section starts (see threadGroupCollapseKey). */
   readonly toggledGroupKeys?: ReadonlySet<string>;
-  /** Group ids and folder heading keys that also list their settled threads. */
-  readonly expandedHeadingKeys?: ReadonlySet<string>;
+  /** `headingShelfKey` of every open shelf under a group or folder heading. */
+  readonly openShelfKeys?: ReadonlySet<string>;
   /** Settled threads not loaded yet, by `<environment id>:<project id>`. */
   readonly unloadedSettledByProject?: ReadonlyMap<string, number>;
 }): ThreadListLayout {
@@ -1458,20 +1515,22 @@ export function buildThreadListItems(input: {
     [...threadGroups(threads)].map(([groupId, members]) => ({
       key: `group:${section}:${groupId}`,
       groupId,
-      expanded:
-        !threadGroupCollapsed(section, groupId, input.toggledGroupKeys) &&
-        input.expandedHeadingKeys?.has(groupId) === true,
+      collapsed: threadGroupCollapsed(section, groupId, input.toggledGroupKeys),
       projects: new Set(members.map((t) => `${t.environmentId}:${t.projectId}`)),
     }));
+  // Folder mode has no Working shelf of its own, but its folders and groups follow the setting.
+  const checkWorking = input.isWorking ?? isThreadWorking;
   // Claim order: a thread two headings could list goes to the first.
-  const { extras, rest: shelfSettledThreads } = resolveThreadHeadingSettled(
-    [
+  const {
+    content: contents,
+    snoozed: shelfSnoozedThreads,
+    settled: shelfSettledThreads,
+  } = resolveThreadHeadingShelves({
+    headings: [
       ...groupHeadingsOf("pinned", orderedPinned),
       ...(buckets ?? []).map(({ group }) => ({
         key: threadFolderHeadingKey(group.key),
-        expanded:
-          !projectFolders!.collapsedKeys.has(group.key) &&
-          input.expandedHeadingKeys?.has(threadFolderHeadingKey(group.key)) === true,
+        collapsed: projectFolders!.collapsedKeys.has(group.key),
         projects: new Set(
           group.memberProjectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`),
         ),
@@ -1482,12 +1541,17 @@ export function buildThreadListItems(input: {
         input.workingShelfExpanded === true ? partition.workingThreads : [],
       ),
     ],
-    partition.settledThreads,
-    input.unloadedSettledByProject ?? new Map(),
-  );
+    active: [...orderedPinned, ...orderedActive],
+    isWorking: input.workingShelfEnabled === true ? checkWorking : null,
+    snoozed: partition.snoozedThreads,
+    settled: partition.settledThreads,
+    openShelfKeys: input.openShelfKeys ?? new Set(),
+    unloadedByProject: input.unloadedSettledByProject ?? new Map(),
+    selectedThreadKey,
+  });
   const shelves = deriveThreadListShelves({
     workingThreads: partition.workingThreads,
-    snoozedThreads: partition.snoozedThreads,
+    snoozedThreads: shelfSnoozedThreads,
     settledThreads: shelfSettledThreads,
     workingShelfExpanded: input.workingShelfExpanded === true,
     snoozedShelfExpanded: input.snoozedShelfExpanded === true,
@@ -1500,7 +1564,7 @@ export function buildThreadListItems(input: {
   });
 
   const items: ThreadListItem[] = [];
-  const groupHeadings: ThreadListGroupHeadingPlacement[] = [];
+  const groupHeadings: ThreadListPlacement[] = [];
   const groupIcons = threadGroupIcons(input.threads);
   const push = (
     section: ThreadListSection,
@@ -1514,11 +1578,10 @@ export function buildThreadListItems(input: {
         ? {
             threads: listed,
             outlines: null,
-            headings: [],
+            placements: [],
             ends: null,
             activeIds: null,
-            nested: null,
-            olderAfter: null,
+            shelved: null,
           }
         : layoutThreadGroupSection({
             threads: listed,
@@ -1528,10 +1591,11 @@ export function buildThreadListItems(input: {
             startIndex: items.length,
             toggledGroupKeys: input.toggledGroupKeys,
             selectedThreadKey,
-            extras,
+            contents,
           });
-    groupHeadings.push(...grouped.headings);
+    groupHeadings.push(...grouped.placements);
     for (const thread of grouped.threads) {
+      const onShelf = grouped.shelved?.get(thread);
       items.push({
         thread,
         outline: grouped.outlines?.get(thread),
@@ -1542,11 +1606,15 @@ export function buildThreadListItems(input: {
         pinned: shape.pinned && thread.pinnedAt != null,
         wokeAt: shape.variant !== "slim" ? resolveThreadListWokeAt(thread, { now }) : null,
         isLast: false,
-        // A settled row under a heading offers what a Settled row does.
-        ...(grouped.nested?.has(thread)
-          ? { variant: "slim" as const, pinned: false, wokeAt: null }
+        // A snoozed or settled row under a heading offers what a row on those shelves does.
+        ...(onShelf === "snoozed" || onShelf === "settled"
+          ? {
+              variant: "slim" as const,
+              snoozed: onShelf === "snoozed",
+              pinned: false,
+              wokeAt: null,
+            }
           : {}),
-        ...(grouped.olderAfter?.has(thread) ? { olderAfter: grouped.olderAfter.get(thread)! } : {}),
       });
     }
   };
@@ -1556,18 +1624,19 @@ export function buildThreadListItems(input: {
     const built = buildProjectFolderSections({
       buckets,
       collapsedKeys: projectFolders!.collapsedKeys,
-      extras,
+      contents,
       startIndex: items.length,
       selectedThreadKey,
     });
     folders = built.folders;
-    for (const { thread, settled } of built.rows) {
+    for (const { thread, shelf } of built.rows) {
+      const setAside = shelf === "snoozed" || shelf === "settled";
       items.push({
         thread,
-        variant: settled ? "slim" : "folder",
-        snoozed: false,
+        variant: setAside ? "slim" : "folder",
+        snoozed: shelf === "snoozed",
         pinned: false,
-        wokeAt: settled ? null : resolveThreadListWokeAt(thread, { now }),
+        wokeAt: setAside ? null : resolveThreadListWokeAt(thread, { now }),
         isLast: false,
       });
     }

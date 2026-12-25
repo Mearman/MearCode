@@ -1,52 +1,137 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import {
-  claimSettledThreads,
-  nextThreadHeadingState,
-  threadHeadingState,
-  type ThreadHeadingState,
+  headingShelfKey,
+  resolveThreadHeadingShelves,
+  stepThreadHeading,
+  type HeadingShelf,
+  type ThreadHeadingView,
 } from "./threadGroups.ts";
 
-const press = (state: ThreadHeadingState, canExpand: boolean) =>
-  nextThreadHeadingState(state, canExpand);
+const view = (collapsed: boolean, ...open: HeadingShelf[]): ThreadHeadingView => ({
+  collapsed,
+  open: new Set(open),
+});
 
-describe("thread heading states", () => {
-  it("cycles through all three when there is something settled to show", () => {
-    expect(press("collapsed", true)).toBe("unsettled");
-    expect(press("unsettled", true)).toBe("expanded");
-    expect(press("expanded", true)).toBe("collapsed");
+const step = (
+  from: ThreadHeadingView,
+  present: HeadingShelf[],
+  direction?: "up" | "down",
+): string => {
+  const next = stepThreadHeading(from, present, direction);
+  return next.collapsed ? "collapsed" : present.filter((shelf) => next.open.has(shelf)).join("+");
+};
+
+const all: HeadingShelf[] = ["working", "snoozed", "settled"];
+
+describe("stepThreadHeading", () => {
+  it("steps collapsed, shelves closed, working, everything", () => {
+    expect(step(view(true, ...all), all)).toBe("");
+    expect(step(view(false), all)).toBe("working");
+    expect(step(view(false, "working"), all)).toBe("working+snoozed+settled");
+    expect(step(view(false, ...all), all)).toBe("collapsed");
   });
 
-  it("skips expanded when a press would show nothing new", () => {
-    expect(press("unsettled", false)).toBe("collapsed");
+  it("skips steps that would look the same", () => {
+    expect(step(view(false), ["settled"])).toBe("settled");
+    expect(step(view(false, "working"), ["working"])).toBe("collapsed");
+    expect(step(view(false), [])).toBe("collapsed");
+  });
+
+  it("goes to the first step showing all of a hand-opened mix and more", () => {
+    expect(step(view(false, "snoozed"), all)).toBe("working+snoozed+settled");
+    expect(step(view(false, "working", "settled"), all)).toBe("working+snoozed+settled");
   });
 
   it("steps up and down without wrapping", () => {
-    expect(nextThreadHeadingState("expanded", true, "up")).toBe("expanded");
-    expect(nextThreadHeadingState("unsettled", false, "up")).toBe("unsettled");
-    expect(nextThreadHeadingState("expanded", true, "down")).toBe("unsettled");
-    expect(nextThreadHeadingState("unsettled", true, "down")).toBe("collapsed");
-  });
-
-  it("lets collapsed win over a saved expansion", () => {
-    expect(threadHeadingState(true, true)).toBe("collapsed");
-    expect(threadHeadingState(false, false)).toBe("unsettled");
+    expect(step(view(false, ...all), all, "up")).toBe("working+snoozed+settled");
+    expect(step(view(false, ...all), all, "down")).toBe("working");
+    expect(step(view(false, "snoozed"), all, "down")).toBe("");
+    expect(step(view(false), all, "down")).toBe("collapsed");
+    expect(step(view(true), all, "down")).toBe("collapsed");
   });
 });
 
-describe("claimSettledThreads", () => {
-  it("lists each thread once, under the first heading that takes it", () => {
-    const threads = [
-      { group: "g", project: "p" },
-      { group: null, project: "p" },
-      { group: null, project: "q" },
-    ];
-    const { claimed, rest } = claimSettledThreads(threads, [
-      (thread) => (thread.group === "g" ? "group" : undefined),
-      (thread) => (thread.project === "p" ? "folder" : undefined),
+type Thread = {
+  environmentId: string;
+  id: string;
+  projectId: string;
+  group?: { id: string } | null;
+  busy?: boolean;
+};
+const thread = (id: string, extra: Partial<Thread> = {}): Thread => ({
+  environmentId: "e",
+  id,
+  projectId: "p",
+  ...extra,
+});
+
+describe("resolveThreadHeadingShelves", () => {
+  const idle = thread("idle", { group: { id: "g" } });
+  const busy = thread("busy", { group: { id: "g" }, busy: true });
+  const snoozed = thread("snoozed", { group: { id: "g" } });
+  const settled = thread("settled");
+  const resolve = (overrides: {
+    collapsed?: boolean;
+    open?: HeadingShelf[];
+    setting?: boolean;
+    selected?: string;
+  }) =>
+    resolveThreadHeadingShelves({
+      headings: [
+        {
+          key: "group",
+          groupId: "g",
+          collapsed: overrides.collapsed ?? false,
+          projects: new Set(["e:p"]),
+        },
+        { key: "folder", collapsed: false, projects: new Set(["e:p"]) },
+      ],
+      active: [idle, busy],
+      isWorking: overrides.setting === false ? null : (t) => t.busy === true,
+      snoozed: [snoozed],
+      settled: [settled],
+      openShelfKeys: new Set(
+        (overrides.open ?? []).map((shelf) => headingShelfKey("group", shelf)),
+      ),
+      unloadedByProject: new Map(),
+      selectedThreadKey: overrides.selected ?? null,
+    });
+
+  it("keeps working and snoozed threads on closed shelves", () => {
+    const { content, snoozed: rest } = resolve({});
+    const group = content.get("group")!;
+    expect(group.present).toEqual(["working", "snoozed"]);
+    expect(group.shelves.map((shelf) => [shelf.count, shelf.rows.length])).toEqual([
+      [1, 0],
+      [1, 0],
     ]);
-    expect(claimed.get("group")).toEqual([threads[0]]);
-    expect(claimed.get("folder")).toEqual([threads[1]]);
-    expect(rest).toEqual([threads[2]]);
+    expect([...group.shelved]).toEqual([busy, snoozed]);
+    expect(rest).toEqual([]);
+  });
+
+  it("lists each thread once, under the first heading that takes it", () => {
+    const { content, settled: rest } = resolve({ open: ["working"] });
+    expect(content.get("group")!.shelves[0]!.rows).toEqual([busy]);
+    expect(content.get("folder")!.present).toEqual(["settled"]);
+    expect(rest).toEqual([]);
+  });
+
+  it("still lists the open thread from a closed shelf", () => {
+    const { content } = resolve({ selected: "e:busy" });
+    expect(content.get("group")!.shelves[0]!.rows).toEqual([busy]);
+  });
+
+  it("leaves working threads in the main rows when the setting is off", () => {
+    const { content } = resolve({ setting: false });
+    expect(content.get("group")!.present).toEqual(["snoozed"]);
+    expect(content.get("group")!.shelved.has(busy)).toBe(false);
+  });
+
+  it("claims nothing while collapsed, leaving the threads to later claimers", () => {
+    const { content } = resolve({ collapsed: true });
+    expect(content.get("group")!.shelves).toEqual([]);
+    expect(content.get("group")!.present).toEqual(["working", "snoozed"]);
+    expect(content.get("folder")!.present).toContain("snoozed");
   });
 });

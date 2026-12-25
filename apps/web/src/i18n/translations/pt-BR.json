@@ -12957,5 +12957,7 @@
   "6b32cfad6eff10f9": "Load older settled threads",
   "5c92071d3ce0f06f": "Showing settled threads",
   "ab9c53fd44bfd052": ["O T3 Code não envia dados de uso, a menos que uma compilação seja configurada com seu próprio ponto de coleta. Consulte as", " ", { "t": "a", "i": 1, "c": "notas de telemetria" }, "."],
-  "b8ef14733ff14bf7": "O que o T3 Code envia, se enviar algo, e como ativar ou desativar."
+  "b8ef14733ff14bf7": "O que o T3 Code envia, se enviar algo, e como ativar ou desativar.",
+  "0308bab3285da649": "Adiadas",
+  "8e4718c779c60cce": "Concluídas"
 }

@@ -7523,9 +7523,11 @@
   "a3ba97233cdeb61c": ["환경 ", ["count"], "개에서 다른 클라이언트를 모두 로그아웃할까요?"],
   "5effc6199cade99e": ["다른 컴퓨터에서의 연결이 작동하지 않게 됩니다: ", ["machines"], "."],
   "3fa8f2db539948b2": "불러오는 중",
-  "a8fa1c4a6c36f8bc": "Shows the group's settled threads.",
   "6b32cfad6eff10f9": "Load older settled threads",
-  "4d32f772b8ac1f1d": [["label"], ", 정리된 스레드 표시 중"],
   "aa4f6eaad0458d4d": [["product"], ", 스레드"],
-  "235797f13642b975": [["upstream"], " 소스 코드를 기반으로 한 비공식 포크입니다. T3 Tools, Inc.와 제휴하지 않았으며 T3 Tools, Inc.가 보증하거나 유지 관리하지 않습니다."]
+  "235797f13642b975": [["upstream"], " 소스 코드를 기반으로 한 비공식 포크입니다. T3 Tools, Inc.와 제휴하지 않았으며 T3 Tools, Inc.가 보증하거나 유지 관리하지 않습니다."],
+  "0308bab3285da649": "다시 알림 설정됨",
+  "8e4718c779c60cce": "정리됨",
+  "a7f8bfc94f9b610f": "그룹의 스레드를 더 표시합니다.",
+  "6aa6f5c0366f2336": [["label"], ", 모든 스레드 표시 중"]
 }

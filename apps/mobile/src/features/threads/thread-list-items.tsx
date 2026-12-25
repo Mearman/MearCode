@@ -1,4 +1,6 @@
 import {
+  type HeadingShelf,
+  type ThreadHeadingState,
   threadGroupRowLayout,
   type ThreadGroupRow,
 } from "@t3tools/client-runtime/state/thread-groups";
@@ -95,6 +97,7 @@ import type {
   ProjectFolderDot,
   ThreadListGroupHeading,
   ThreadListProjectFolderListItem,
+  ThreadListHeadingShelfListItem,
   ThreadListVariant,
 } from "@t3tools/client-runtime/state/thread-list";
 import type { HomeProjectScope } from "../home/homeThreadList";
@@ -598,13 +601,13 @@ const FOLDER_DOT_CLASS_NAME: Record<ProjectFolderDot, string> = {
 const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeader(props: {
   readonly scope: HomeProjectScope;
   readonly collapsed: boolean;
-  readonly expanded: boolean;
-  readonly canExpand: boolean;
+  readonly state: ThreadHeadingState;
+  readonly present: readonly HeadingShelf[];
   readonly hiddenCount: number;
   readonly dot: ProjectFolderDot | null;
   readonly disabled?: boolean;
   readonly pane?: "screen" | "sidebar";
-  readonly onToggle: (folderKey: string, canExpand: boolean) => void;
+  readonly onToggle: (folderKey: string, present: readonly HeadingShelf[]) => void;
   readonly targetProject?: EnvironmentProject | undefined;
   readonly onNewThreadInProject?: ((project: EnvironmentProject) => void) | undefined;
 }) {
@@ -624,9 +627,8 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
           : props.dot === "working"
             ? gt`${{ project: scope.title }}, working`
             : scope.title;
-  const folderLabel = props.expanded
-    ? gt`${{ label: statusLabel }}, showing settled threads`
-    : statusLabel;
+  const folderLabel =
+    props.state === "expanded" ? gt`${{ label: statusLabel }}, showing all threads` : statusLabel;
   return (
     <View className={cn("mt-2 flex-row items-center", sidebarPane ? "pl-3 pr-1" : "pl-5 pr-3")}>
       <Pressable
@@ -635,7 +637,7 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
         accessibilityState={{ disabled: props.disabled, expanded: !props.collapsed }}
         className="min-h-10 flex-1 flex-row items-center gap-2 pr-2"
         disabled={props.disabled}
-        onPress={() => props.onToggle(scope.key, props.canExpand)}
+        onPress={() => props.onToggle(scope.key, props.present)}
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
       >
         <ProjectFavicon
@@ -681,12 +683,12 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
         importantForAccessibility="no"
         className="h-10 w-7 items-center justify-center"
         disabled={props.disabled}
-        onPress={() => props.onToggle(scope.key, props.canExpand)}
+        onPress={() => props.onToggle(scope.key, props.present)}
         style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
       >
         <ThreadListHeadingChevron
           collapsed={props.collapsed}
-          expanded={props.expanded}
+          expanded={props.state === "expanded"}
           tint={mutedTint}
         />
       </Pressable>
@@ -948,8 +950,8 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
           accessibilityHint={
             heading.collapsed
               ? gt`Shows the group's threads.`
-              : heading.state === "unsettled" && heading.canExpand
-                ? gt`Shows the group's settled threads.`
+              : heading.state === "unsettled" && heading.present.length > 0
+                ? gt`Shows more of the group's threads.`
                 : gt`Hides the group's threads.`
           }
           accessibilityLabel={accessibilityLabel}
@@ -1097,12 +1099,46 @@ export const ThreadListHeadingOlderRow = memo(function ThreadListHeadingOlderRow
   );
 });
 
+/** The row that opens and closes one shelf under a group or folder heading. */
+export const ThreadListHeadingShelfRow = memo(function ThreadListHeadingShelfRow(props: {
+  readonly item: ThreadListHeadingShelfListItem;
+  readonly onToggle: (headingKey: string, shelf: HeadingShelf) => void;
+  readonly pane?: "screen" | "sidebar";
+}) {
+  const gt = useGT();
+  const { item } = props;
+  const sidebarPane = props.pane === "sidebar";
+  const mutedText = sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-muted";
+  const mutedTint = sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted";
+  const label =
+    item.shelf === "working" ? gt`Working` : item.shelf === "snoozed" ? gt`Snoozed` : gt`Settled`;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled: item.disabled, expanded: item.open }}
+      className={cn(
+        "min-h-[44px] flex-row items-center gap-2 pr-4 android:min-h-[48px]",
+        sidebarPane ? "pl-6" : "pl-10",
+      )}
+      disabled={item.disabled}
+      onPress={() => props.onToggle(item.headingKey, item.shelf)}
+      style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+    >
+      <ThreadListHeadingChevron collapsed={!item.open} expanded={false} tint={mutedTint} />
+      <Text className={cn("min-w-0 flex-1 text-sm", mutedText)}>{label}</Text>
+      {item.count > 0 ? (
+        <Text className={cn("shrink-0 text-xs tabular-nums", mutedText)}>{item.count}</Text>
+      ) : null}
+    </Pressable>
+  );
+});
+
 export function renderThreadListProjectFolderRow(input: {
   readonly item: ThreadListProjectFolderListItem;
   readonly scopeByKey: ReadonlyMap<string, HomeProjectScope>;
   readonly resolveNewThreadProject: (scope: HomeProjectScope) => EnvironmentProject | undefined;
   readonly onNewThreadInProject: (project: EnvironmentProject) => void;
-  readonly onToggle: (folderKey: string, canExpand: boolean) => void;
+  readonly onToggle: (folderKey: string, present: readonly HeadingShelf[]) => void;
   readonly pane: "screen" | "sidebar";
 }) {
   const scope = input.scopeByKey.get(input.item.folderKey);
@@ -1112,8 +1148,8 @@ export function renderThreadListProjectFolderRow(input: {
     <ThreadListProjectFolderHeader
       scope={scope}
       collapsed={input.item.collapsed}
-      expanded={input.item.expanded}
-      canExpand={input.item.canExpand}
+      state={input.item.state}
+      present={input.item.present}
       hiddenCount={input.item.hiddenCount}
       dot={input.item.dot}
       disabled={input.item.disabled}

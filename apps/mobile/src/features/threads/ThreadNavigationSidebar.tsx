@@ -94,6 +94,7 @@ import { useThreadRowLayout, useThreadSwipes } from "./thread-row-layout";
 import {
   renderThreadListProjectFolderRow,
   ThreadListHeadingOlderRow,
+  ThreadListHeadingShelfRow,
   ThreadListGroupHeader,
   ThreadListPendingRow,
   ThreadListRow,
@@ -322,7 +323,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     boringSidebarEnabled,
     collapsedProjectFolderKeys,
     toggledGroupKeys,
-    expandedHeadingKeys,
+    openShelfKeys,
+    toggleHeadingShelf,
     toggleThreadGroup,
     toggleSettledShelf,
     toggleSnoozedShelf,
@@ -399,7 +401,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     settledShelfExpanded,
     selectedThreadKey,
     toggledGroupKeys,
-    expandedHeadingKeys,
+    openShelfKeys,
   });
   const visibleThreads = threadListItems.flatMap((item) =>
     item.type === "list-thread" ? [item.item.thread] : [],
@@ -719,6 +721,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             onToggle={toggleThreadGroup}
             pane="sidebar"
           />
+        );
+      case "list-heading-shelf":
+        return (
+          <ThreadListHeadingShelfRow item={item} onToggle={toggleHeadingShelf} pane="sidebar" />
         );
       case "list-heading-older":
         return (

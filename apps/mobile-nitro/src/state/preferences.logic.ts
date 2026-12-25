@@ -281,8 +281,8 @@ const Preferences = Schema.Struct({
   threadListCollapsedProjectFolders: Schema.Array(Schema.String),
   /** Thread groups collapsed or expanded away from how their section starts. */
   threadListToggledGroups: Schema.Array(Schema.String),
-  /** Groups and folders that also list their settled threads. */
-  threadListExpandedHeadings: Schema.Array(Schema.String),
+  /** Shelves open under group and folder headings. */
+  threadListOpenShelves: Schema.Array(Schema.String),
   threadListSnoozedShelfExpanded: Schema.Boolean,
   threadListSettledShelfExpanded: Schema.Boolean,
   /** Accounts that chose "Don't show this again" on the post-sign-in T3 Connect sheet. */
@@ -354,7 +354,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   threadListWorkingShelfExpanded: false,
   threadListCollapsedProjectFolders: [],
   threadListToggledGroups: [],
-  threadListExpandedHeadings: [],
+  threadListOpenShelves: [],
   threadListSnoozedShelfExpanded: false,
   threadListSettledShelfExpanded: false,
   connectOnboardingOptOutAccounts: [],
@@ -566,9 +566,9 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.threadListToggledGroups,
       DEFAULT_PREFERENCES.threadListToggledGroups,
     ),
-    threadListExpandedHeadings: decodeUniqueKeys(
-      record.threadListExpandedHeadings,
-      DEFAULT_PREFERENCES.threadListExpandedHeadings,
+    threadListOpenShelves: decodeUniqueKeys(
+      record.threadListOpenShelves,
+      DEFAULT_PREFERENCES.threadListOpenShelves,
     ),
     threadListSnoozedShelfExpanded: boolOr(
       record.threadListSnoozedShelfExpanded,

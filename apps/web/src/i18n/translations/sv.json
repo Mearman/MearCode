@@ -12737,5 +12737,7 @@
   "6b32cfad6eff10f9": "Load older settled threads",
   "5c92071d3ce0f06f": "Showing settled threads",
   "ab9c53fd44bfd052": ["T3 Code skickar inga användningsdata om inte ett bygge är inställt med en egen insamlingsslutpunkt. Se", " ", { "t": "a", "i": 1, "c": "anteckningarna om telemetri" }, "."],
-  "b8ef14733ff14bf7": "Vad T3 Code skickar, om något, och hur du slår på eller av det."
+  "b8ef14733ff14bf7": "Vad T3 Code skickar, om något, och hur du slår på eller av det.",
+  "0308bab3285da649": "Snoozade",
+  "8e4718c779c60cce": "Klara"
 }

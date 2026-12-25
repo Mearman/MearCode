@@ -13251,5 +13251,7 @@
   "6b32cfad6eff10f9": "Load older settled threads",
   "5c92071d3ce0f06f": "Showing settled threads",
   "ab9c53fd44bfd052": ["T3 Code sendet keine Nutzungsdaten, solange ein Build nicht mit einem eigenen Erfassungsendpunkt eingerichtet ist. Siehe die", " ", { "t": "a", "i": 1, "c": "Hinweise zur Telemetrie" }, "."],
-  "b8ef14733ff14bf7": "Was T3 Code sendet, falls überhaupt, und wie du es ein- oder ausschaltest."
+  "b8ef14733ff14bf7": "Was T3 Code sendet, falls überhaupt, und wie du es ein- oder ausschaltest.",
+  "0308bab3285da649": "Zurückgestellt",
+  "8e4718c779c60cce": "Erledigt"
 }

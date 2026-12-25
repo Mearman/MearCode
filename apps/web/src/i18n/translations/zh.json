@@ -12024,5 +12024,7 @@
   "6b32cfad6eff10f9": "Load older settled threads",
   "5c92071d3ce0f06f": "Showing settled threads",
   "ab9c53fd44bfd052": ["除非某个构建配置了自己的收集端点，否则 T3 Code 不会发送使用数据。请参阅", " ", { "t": "a", "i": 1, "c": "遥测说明" }, "。"],
-  "b8ef14733ff14bf7": "T3 Code 发送的内容（如果有）以及如何开启或关闭。"
+  "b8ef14733ff14bf7": "T3 Code 发送的内容（如果有）以及如何开启或关闭。",
+  "0308bab3285da649": "稍后处理",
+  "8e4718c779c60cce": "已搞定"
 }

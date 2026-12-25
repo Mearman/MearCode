@@ -181,7 +181,7 @@ export function useThreadList(input: {
   readonly pendingOrder: LayoutInput["pendingOrder"];
   readonly shelfPreferencesLoaded: boolean;
   readonly toggledGroupKeys?: ReadonlySet<string>;
-  readonly expandedHeadingKeys?: ReadonlySet<string>;
+  readonly openShelfKeys?: ReadonlySet<string>;
   readonly workingShelfEnabled: boolean;
   readonly workingShelfExpanded: boolean;
   readonly projectFolders?: ThreadListProjectFolders | null;
@@ -318,7 +318,7 @@ export function useThreadList(input: {
         settledShelfExpanded: input.settledShelfExpanded,
         selectedThreadKey: input.selectedThreadKey,
         toggledGroupKeys: input.toggledGroupKeys,
-        expandedHeadingKeys: input.expandedHeadingKeys,
+        openShelfKeys: input.openShelfKeys,
         unloadedSettledByProject: unloadedByProject(
           threads.filter((thread) => thread.archivedAt === null),
         ),
@@ -356,7 +356,7 @@ export function useThreadList(input: {
       input.settledShelfExpanded,
       input.selectedThreadKey,
       input.toggledGroupKeys,
-      input.expandedHeadingKeys,
+      input.openShelfKeys,
       isListed,
       unloadedCount,
       unloadedByProject,

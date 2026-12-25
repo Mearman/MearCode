@@ -1,9 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  nextThreadHeadingState,
+  HEADING_SHELVES,
+  headingShelfKey,
+  stepThreadHeading,
+  type HeadingShelf,
   threadFolderHeadingKey,
   threadGroupCollapsed,
-  threadHeadingState,
   toggleThreadGroupCollapse,
 } from "@t3tools/client-runtime/state/thread-groups";
 import type { ThreadListGroupHeading } from "@t3tools/client-runtime/state/thread-list";
@@ -32,8 +34,8 @@ export function useThreadListShelfPreferences() {
     () => new Set(collapsedFolders ?? []),
     [collapsedFolders],
   );
-  const expandedHeadings = loaded ? preferencesResult.value.threadListExpandedHeadings : null;
-  const expandedHeadingKeys = useMemo(() => new Set(expandedHeadings ?? []), [expandedHeadings]);
+  const openShelves = loaded ? preferencesResult.value.threadListOpenShelves : null;
+  const openShelfKeys = useMemo(() => new Set(openShelves ?? []), [openShelves]);
   const toggledGroups = loaded ? preferencesResult.value.threadListToggledGroups : null;
   const toggledGroupKeys = useMemo(() => new Set(toggledGroups ?? []), [toggledGroups]);
 
@@ -66,64 +68,72 @@ export function useThreadListShelfPreferences() {
     const others = (keys ?? []).filter((other) => other !== key);
     return present ? [...others, key] : others;
   };
-  const toggleProjectFolder = (folderKey: string, canExpand: boolean) => {
+  const openOf = (keys: readonly string[] | undefined, headingKey: string) =>
+    new Set(HEADING_SHELVES.filter((shelf) => keys?.includes(headingShelfKey(headingKey, shelf))));
+  const withShelves = (
+    keys: readonly string[] | undefined,
+    headingKey: string,
+    open: ReadonlySet<HeadingShelf>,
+  ) =>
+    HEADING_SHELVES.reduce<readonly string[]>(
+      (next, shelf) => withHeading(next, headingShelfKey(headingKey, shelf), open.has(shelf)),
+      keys ?? [],
+    );
+  const toggleProjectFolder = (folderKey: string, present: readonly HeadingShelf[]) => {
     if (!loaded) return;
     const key = threadFolderHeadingKey(folderKey);
     void savePreferences({
       transform: (current) => {
-        const next = nextThreadHeadingState(
-          threadHeadingState(
-            current.threadListCollapsedProjectFolders?.includes(folderKey) === true,
-            current.threadListExpandedHeadings?.includes(key) === true,
-          ),
-          canExpand,
+        const next = stepThreadHeading(
+          {
+            collapsed: current.threadListCollapsedProjectFolders?.includes(folderKey) === true,
+            open: openOf(current.threadListOpenShelves, key),
+          },
+          present,
         );
         return {
           threadListCollapsedProjectFolders: withHeading(
             current.threadListCollapsedProjectFolders,
             folderKey,
-            next === "collapsed",
+            next.collapsed,
           ),
-          threadListExpandedHeadings: withHeading(
-            current.threadListExpandedHeadings,
-            key,
-            next === "expanded",
-          ),
+          threadListOpenShelves: withShelves(current.threadListOpenShelves, key, next.open),
         };
       },
     });
   };
 
-  const toggleThreadGroup = ({ section, group, canExpand }: ThreadListGroupHeading) => {
+  // Snoozed and Settled groups have no shelves, so a press only opens and closes them.
+  const toggleThreadGroup = ({ key, section, group, present }: ThreadListGroupHeading) => {
     if (!loaded) return;
-    // Snoozed and Settled groups have two states.
-    const parked = section === "snoozed" || section === "settled";
     void savePreferences({
       transform: (current) => {
         const toggled = current.threadListToggledGroups ?? [];
         const collapsed = threadGroupCollapsed(section, group.id, new Set(toggled));
-        const next = nextThreadHeadingState(
-          threadHeadingState(
-            collapsed,
-            !parked && current.threadListExpandedHeadings?.includes(group.id) === true,
-          ),
-          !parked && canExpand,
+        const next = stepThreadHeading(
+          { collapsed, open: openOf(current.threadListOpenShelves, key) },
+          present,
         );
         return {
-          ...((next === "collapsed") === collapsed
+          ...(next.collapsed === collapsed
             ? {}
             : { threadListToggledGroups: toggleThreadGroupCollapse(toggled, section, group.id) }),
-          ...(parked
-            ? {}
-            : {
-                threadListExpandedHeadings: withHeading(
-                  current.threadListExpandedHeadings,
-                  group.id,
-                  next === "expanded",
-                ),
-              }),
+          threadListOpenShelves: withShelves(current.threadListOpenShelves, key, next.open),
         };
       },
+    });
+  };
+  const toggleHeadingShelf = (headingKey: string, shelf: HeadingShelf) => {
+    if (!loaded) return;
+    const key = headingShelfKey(headingKey, shelf);
+    void savePreferences({
+      transform: (current) => ({
+        threadListOpenShelves: withHeading(
+          current.threadListOpenShelves,
+          key,
+          current.threadListOpenShelves?.includes(key) !== true,
+        ),
+      }),
     });
   };
 
@@ -136,7 +146,8 @@ export function useThreadListShelfPreferences() {
     boringSidebarEnabled,
     collapsedProjectFolderKeys,
     toggledGroupKeys,
-    expandedHeadingKeys,
+    openShelfKeys,
+    toggleHeadingShelf,
     toggleThreadGroup,
     toggleSettledShelf,
     toggleSnoozedShelf,

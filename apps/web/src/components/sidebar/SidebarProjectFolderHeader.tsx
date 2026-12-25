@@ -52,7 +52,8 @@ export function sidebarFolderRowId(projectKey: string) {
 export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHeader(props: {
   group: SidebarProjectSnapshot;
   state: ThreadHeadingState;
-  canExpand: boolean;
+  /** The folder has shelves with something on them. */
+  hasShelves: boolean;
   hiddenThreads: readonly EnvironmentThreadShell[];
   onDragProject: ((key: string | null) => void) | undefined;
   draggedProject: SidebarProjectSnapshot | undefined;
@@ -104,7 +105,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         data-sidebar-row={rowId}
         data-project-folder={group.projectKey}
         aria-expanded={!collapsed}
-        data-sidebar-more={state === "unsettled" && props.canExpand ? "" : undefined}
+        data-sidebar-more={state === "unsettled" && props.hasShelves ? "" : undefined}
         draggable={!!props.onDragProject}
         onDragStart={(event) => {
           event.dataTransfer.setData(PROJECT_DRAG_TYPE, "");
