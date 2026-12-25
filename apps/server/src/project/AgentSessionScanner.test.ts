@@ -2903,8 +2903,9 @@ it.layer(NodeServices.layer)("AgentSessionScanner with several stalled project f
         mtimeMs: nowMs - 1000,
       });
     }
-    // As the helper's file system does: a dead path times out and is counted, and once an
-    // operation has used up its timeouts every read in it fails.
+    // As the helper's file system does: a dead path times out once, is counted and remembered,
+    // and once an operation has used up its timeouts every other read in it fails too.
+    const timedOut = new Set<string>();
     const read = <A, E, R>(target: string, call: Effect.Effect<A, E, R>) =>
       Effect.flatMap(
         ScannerFiles.StallTracker,
@@ -2914,8 +2915,9 @@ it.layer(NodeServices.layer)("AgentSessionScanner with several stalled project f
           if (!isDead && !exhausted) return call;
           if (tracker !== undefined) {
             tracker.stalled = true;
-            if (!exhausted) tracker.timeouts += 1;
+            if (!exhausted && !timedOut.has(target)) tracker.timeouts += 1;
           }
+          if (!exhausted) timedOut.add(target);
           return Effect.fail(
             PlatformError.systemError({
               _tag: "TimedOut",
@@ -2962,6 +2964,144 @@ it.layer(NodeServices.layer)("AgentSessionScanner with several stalled project f
         const scanner = yield* AgentSessionScanner.AgentSessionScanner;
         const imported = yield* scanner.recentThreads(workspace).pipe(Stream.runCollect);
         expect(Array.from(imported, (outcome) => outcome._tag)).toEqual(["Importable"]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+});
+
+it.layer(NodeServices.layer)("AgentSessionScanner with many dead session folders", (it) => {
+  it.effect("scans the folders that answer, however many before them are dead", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+      yield* TestClock.setTime(nowMs);
+      const claudeHomePath = yield* makeTempDir("t3code-dead-claude-");
+      const codexHomePath = yield* makeTempDir("t3code-dead-codex-");
+      const healthy = yield* makeTempDir("t3code-dead-healthy-");
+      // Twice what one operation may time out on, all of them projects.
+      const dead = yield* Effect.forEach(
+        Array.from({ length: 2 * ScannerFiles.MAX_TIMEOUTS_PER_OPERATION }),
+        () => makeTempDir("t3code-dead-project-"),
+      );
+      for (const [index, cwd] of [...dead, healthy].entries()) {
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", `-${index}`, `${index}.jsonl`),
+          contents: claudeTranscript(cwd, `session-${index}`),
+          // The dead ones are newest, so they are resolved first.
+          mtimeMs: nowMs - 1000 * (index + 1),
+        });
+      }
+      const timedOut = new Set<string>();
+      const read = <A, E, R>(target: string, call: Effect.Effect<A, E, R>) =>
+        Effect.flatMap(
+          ScannerFiles.StallTracker,
+          (tracker): Effect.Effect<A, E | PlatformError.PlatformError, R> => {
+            const isDead = dead.some((directory) => target.startsWith(directory));
+            const exhausted = (tracker?.timeouts ?? 0) >= ScannerFiles.MAX_TIMEOUTS_PER_OPERATION;
+            if (!isDead && !exhausted) return call;
+            if (tracker !== undefined) {
+              tracker.stalled = true;
+              if (!exhausted && !timedOut.has(target)) tracker.timeouts += 1;
+            }
+            if (!exhausted) timedOut.add(target);
+            return Effect.fail(
+              PlatformError.systemError({
+                _tag: "TimedOut",
+                module: "FileSystem",
+                method: "stat",
+                pathOrDescriptor: target,
+              }),
+            );
+          },
+        );
+      const stalling: FileSystem.FileSystem = {
+        ...fileSystem,
+        stat: (target) => read(target, fileSystem.stat(target)),
+        realPath: (target) => read(target, fileSystem.realPath(target)),
+      };
+      const layer = layerScannerTest({
+        claudeHomePath,
+        codexHomePath,
+        importedWorkspaceRoots: dead,
+      }).pipe(Layer.provide(Layer.succeed(FileSystem.FileSystem, stalling)));
+      yield* Effect.gen(function* () {
+        const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+        const result = yield* scanner.scan;
+        expect(result.truncated).toBe(true);
+        expect(result.candidates.map((candidate) => candidate.path)).toContain(healthy);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("reports every session of a folder whose Git pointer does not answer as unread", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+      yield* TestClock.setTime(nowMs);
+      const claudeHomePath = yield* makeTempDir("t3code-pointer-claude-");
+      const codexHomePath = yield* makeTempDir("t3code-pointer-codex-");
+      const workspace = yield* makeTempDir("t3code-pointer-workspace-");
+      // It may be a worktree of the workspace; only its `.git` could say.
+      const unknown = yield* makeTempDir("t3code-pointer-unknown-");
+      for (const [name, cwd] of [
+        ["ok", workspace],
+        ["unknown", unknown],
+      ] as const) {
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", `-${name}`, `${name}.jsonl`),
+          contents: claudeTranscript(cwd, name),
+          mtimeMs: nowMs - 1000,
+        });
+      }
+      const threadId = "019c0000-0000-7000-8000-000000000002";
+      yield* writeTranscript({
+        filePath: path.join(
+          codexHomePath,
+          "sessions",
+          "2026",
+          "08",
+          "24",
+          `rollout-2026-08-24T00-00-00-${threadId}.jsonl`,
+        ),
+        contents: [
+          { type: "session_meta", payload: { id: threadId, cwd: unknown } },
+          { type: "event_msg", payload: { type: "user_message", message: "Review" } },
+        ]
+          .map((record) => encodeTranscriptRecord(record))
+          .join("\n"),
+        mtimeMs: nowMs - 2000,
+      });
+      const pointer = path.join(unknown, ".git");
+      const stalling: FileSystem.FileSystem = {
+        ...fileSystem,
+        stat: (target) =>
+          target === pointer
+            ? Effect.flatMap(ScannerFiles.StallTracker, (tracker) => {
+                if (tracker !== undefined) tracker.stalled = true;
+                return Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "TimedOut",
+                    module: "FileSystem",
+                    method: "stat",
+                    pathOrDescriptor: target,
+                  }),
+                );
+              })
+            : fileSystem.stat(target),
+      };
+      const layer = layerScannerTest({ claudeHomePath, codexHomePath }).pipe(
+        Layer.provide(Layer.succeed(FileSystem.FileSystem, stalling)),
+      );
+      yield* Effect.gen(function* () {
+        const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+        const imported = yield* scanner.recentThreads(workspace).pipe(Stream.runCollect);
+        expect(Array.from(imported, (outcome) => outcome._tag)).toEqual([
+          "Importable",
+          "Skipped",
+          "Skipped",
+        ]);
       }).pipe(Effect.provide(layer));
     }),
   );
@@ -3055,6 +3195,57 @@ it.layer(NodeServices.layer)("AgentSessionScanner reading through its helper", (
 });
 
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles helper", () => {
+  it.live("another reader's dead path does not fail a healthy read or an open file", () =>
+    Effect.gen(function* () {
+      const inProcess = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* makeTempDir("t3code-scanner-collateral-");
+      const file = path.join(directory, "a.txt");
+      yield* inProcess.writeFileString(file, "contents");
+      const dead = path.join(directory, "dead");
+      yield* makeOpenGate(dead);
+      // Answers only once the test writes to it: healthy, but in flight when the helper goes.
+      const slow = path.join(directory, "slow");
+      yield* makeOpenGate(slow);
+
+      const client = ScannerFiles.makeHelperClient({
+        executable: process.execPath,
+        isExecutable: false,
+        environment: process.env,
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(client.close));
+      const isolated = ScannerFiles.makeFileSystem(client, inProcess);
+      const opened = yield* isolated.open(file, { flag: "r" });
+
+      const expired = yield* Deferred.make<void>();
+      const stuck = yield* isolated
+        .readFileString(dead)
+        .pipe(
+          Effect.flip,
+          Effect.provideService(ScannerFiles.AnswerDeadline, Deferred.await(expired)),
+          Effect.forkChild({ startImmediately: true }),
+        );
+      const healthy = yield* isolated
+        .readFileString(slow)
+        .pipe(
+          Effect.provideService(ScannerFiles.AnswerDeadline, Effect.never),
+          Effect.forkChild({ startImmediately: true }),
+        );
+      // Answered after both reads were sent.
+      yield* isolated.stat(file);
+      yield* Deferred.succeed(expired, undefined);
+      yield* Fiber.join(stuck);
+      // Answered by the new helper, after the healthy read was sent to it again.
+      yield* isolated.stat(file);
+      // A read that already failed has no reader left, and writing would block for one.
+      if (healthy.pollUnsafe() === undefined) yield* inProcess.writeFileString(slow, "late");
+
+      expect(yield* Fiber.join(healthy)).toBe("late");
+      const bytes = Option.getOrThrow(yield* opened.readAlloc(64));
+      expect(new TextDecoder().decode(bytes)).toBe("contents");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.live("answers as the file system does, and is replaced after a read that never returns", () =>
     Effect.gen(function* () {
       const inProcess = yield* FileSystem.FileSystem;

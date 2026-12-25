@@ -312,7 +312,7 @@ describe("HostResources.layer", () => {
       yield* TestClock.adjust("3 seconds");
       const snapshot = yield* Fiber.join(first);
       expect(snapshot.cpuCount).toBe(8);
-      // The primary T3 paths hold both path slots, so optional discovery never starts.
+      // The primary T3 paths hold both disk slots, so optional discovery never starts.
       expect(probes.statfsCalls()).toBe(2);
       expect(probes.realpathCalls() + probes.statfsCalls()).toBeLessThanOrEqual(3);
       yield* TestClock.adjust("6 seconds");
