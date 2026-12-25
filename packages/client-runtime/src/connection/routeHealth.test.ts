@@ -8,7 +8,7 @@ import {
   ConnectionBlockedError,
   ConnectionTransientError,
 } from "./model.ts";
-import { explainingFailure, routeOrigin } from "./routeHealth.ts";
+import { explainingFailure, routeHealthText, routeOrigin } from "./routeHealth.ts";
 import { mergeLearnedRoutes } from "./routes.ts";
 
 const silence = new ConnectionTransientError({ reason: "timeout", detail: "silent" });
@@ -80,5 +80,34 @@ describe("routeOrigin", () => {
       allowInsecure: true,
     })!;
     expect(routeOrigin(updated!)).toBe("typed");
+  });
+});
+
+/** The lines every client shows under a saved route. */
+describe("routeHealthText", () => {
+  const nowMs = 10 * 3_600_000;
+  const health = {
+    lastConnected: { routeId: "tailnet", at: nowMs - 3 * 3_600_000 },
+    failures: new Map([
+      ["lan", { error: silence, at: nowMs - 5 * 60_000, answered: false }],
+    ]),
+  };
+  const text = (routeId: string, inUse = false) =>
+    routeHealthText({ health, routeId, inUse, nowMs });
+
+  it("gives a failed route its failure and the last route its time", () => {
+    expect(text("lan")).toEqual({ lastWorked: null, failure: "Failed 5m ago: silent" });
+    expect(text("tailnet")).toEqual({ lastWorked: "Last worked 3h ago", failure: null });
+  });
+
+  it("does not call the route in use the one that worked last", () => {
+    expect(text("tailnet", true).lastWorked).toBeNull();
+  });
+
+  it("says a route worked last when its time was never recorded", () => {
+    const older = { ...health, lastConnected: { routeId: "tailnet", at: null } };
+    expect(
+      routeHealthText({ health: older, routeId: "tailnet", inUse: false, nowMs }).lastWorked,
+    ).toBe("Worked last");
   });
 });
