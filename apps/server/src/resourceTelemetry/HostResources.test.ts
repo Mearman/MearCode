@@ -312,6 +312,8 @@ describe("HostResources.layer", () => {
       yield* TestClock.adjust("6 seconds");
       const second = yield* Effect.forkChild(hostResources.read);
       yield* TestClock.adjust("200 millis");
+      // Optional probes queue again, and give up after their own wait.
+      yield* TestClock.adjust("3 seconds");
       yield* Fiber.join(second);
       expect(probes.statfsCalls()).toBe(2);
       expect(probes.realpathCalls() + probes.statfsCalls()).toBeLessThanOrEqual(3);
