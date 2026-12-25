@@ -40,7 +40,7 @@ import {
   deriveThreadStructureRuntime,
   formatModelSelectionEffort,
   isBackgroundWorkRefusal,
-  threadRuntimeHasInterruptibleRun,
+  interruptibleRunId,
 } from "@t3tools/client-runtime/state/thread-execution";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
@@ -518,7 +518,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       // The run can end, or another start, while the alert is up.
       const current = appAtomRegistry.get(environmentThreadDetails.threadAtom(threadRef));
       const runtime = current === null ? null : deriveThreadRuntime(current.projection);
-      if (!threadRuntimeHasInterruptibleRun(runtime) || runtime?.activeRunId !== runId) return;
+      if (interruptibleRunId(runtime) !== runId) return;
       confirmedStopRunIds.current.add(runId);
     }
     void stopThread(threadRef, runId);

@@ -142,6 +142,7 @@ import {
   deriveProviderExtensionStatuses,
   deriveReportedModelSelection,
   formatModelSelectionEffort,
+  interruptibleRunId,
   presentProviderStarting,
   pendingProviderStartup,
   shellPendingBackgroundTasks,
@@ -2258,9 +2259,10 @@ export default function ChatView(props: ChatViewProps) {
       !readEnvironmentScope(activeThread.environmentId, AuthOrchestrationOperateScope)
     )
       return;
+    const runId = interruptibleRunId(activeRuntime);
     const result = await interruptThreadTurn({
       environmentId,
-      input: { threadId: activeThread.id },
+      input: { threadId: activeThread.id, ...(runId === null ? {} : { runId }) },
     });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
