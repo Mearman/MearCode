@@ -12,6 +12,7 @@ const DECISION_TAGS: ReadonlySet<unknown> = new Set([
   "OrchestratorImportedThreadReadOnlyError",
   "OrchestratorThreadMovedError",
   "OrchestratorProviderSelectionBusyError",
+  "ProviderAdapterRegistryLookupError",
 ]);
 
 /**
@@ -23,6 +24,8 @@ export function isCommandDecision(error: unknown): boolean {
   switch (error._tag) {
     case "OrchestratorDispatchError":
     case "OrchestratorCommandRejectedError":
+    case "ProviderSwitchPlanError":
+    case "ThreadForkPlanError":
       // A refusal is a sentence, or nothing at all for a command this server does not handle.
       return (
         error.cause === undefined ||
@@ -30,6 +33,7 @@ export function isCommandDecision(error: unknown): boolean {
         isCommandDecision(error.cause)
       );
     case "OrchestratorProjectionError":
+    case "OrchestratorProviderAdapterError":
       return isCommandDecision(error.cause);
     default:
       return DECISION_TAGS.has(error._tag);
