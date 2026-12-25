@@ -537,20 +537,24 @@ describe("Spec: Turns without an end snapshot", () => {
       const { fs, path, git, turn } = yield* workspace;
       const cwd = yield* checkpointWorkspace("uncaptured-turns");
       const thread = Thread.ref("capture-error");
-      // Git refuses to add a repository that has no commit, so the capture fails.
-      const broken = path.join(cwd, "broken");
+      // A required clean filter that fails stops Git adding the file, so the capture fails.
+      const broken = path.join(cwd, "state.broken");
 
       yield* story(
         Story.when(Thread.create(thread, { worktreePath: cwd })),
         Story.when(Thread.send(thread, "one")),
         ...Story.turnStarts(thread, "one"),
         Story.run(
-          "write one and leave a folder Git cannot add",
+          "write one and leave a file Git cannot add",
           Effect.gen(function* () {
             yield* fs.writeFileString(path.join(cwd, "state.txt"), "one\n");
-            yield* fs.makeDirectory(broken);
-            yield* git(broken, ["init"]);
-            yield* fs.writeFileString(path.join(broken, "file.txt"), "broken\n");
+            yield* git(cwd, ["config", "filter.broken.clean", "false"]);
+            yield* git(cwd, ["config", "filter.broken.required", "true"]);
+            yield* fs.writeFileString(
+              path.join(cwd, ".git", "info", "attributes"),
+              "*.broken filter=broken\n",
+            );
+            yield* fs.writeFileString(broken, "broken\n");
           }),
         ),
         Story.emit(Provider.turnCompleted(thread)),
@@ -560,7 +564,7 @@ describe("Spec: Turns without an end snapshot", () => {
             "error",
           );
         }),
-        Story.run("remove the folder", fs.remove(broken, { recursive: true })),
+        Story.run("remove the file", fs.remove(broken)),
         turn(cwd, thread, "two"),
         turn(cwd, thread, "three"),
         Story.diff(thread, { from: 1, to: 3 }, (diff) => {
