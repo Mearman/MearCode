@@ -19,6 +19,7 @@ export function resolveMcpAccess(
   const access = requested ?? (hasCode ? "auto" : "read-only");
   return access !== "read-only" &&
     ceiling !== undefined &&
+    // oxlint-disable-next-line t3code/no-raw-link-level -- caps the level a person is about to approve, under the policy shown to them
     isRuntimeModeAbove(access, ceiling.maxRuntimeMode)
     ? ceiling.maxRuntimeMode
     : access;

@@ -471,6 +471,7 @@ function ceilingReason(
   const ceiling = details.runtimeModeCeiling;
   return ceiling === undefined ||
     access === "read-only" ||
+    // oxlint-disable-next-line t3code/no-raw-link-level -- says why an approval option is unavailable
     !isRuntimeModeAbove(access, ceiling.maxRuntimeMode)
     ? undefined
     : managedRuntimeModeCeilingMessage(ceiling.organization, ceiling.maxRuntimeMode, resolve);
