@@ -399,7 +399,10 @@ export const make = Effect.gen(function* () {
           ),
         ),
       { discard: true },
-    ).pipe(Effect.andThen(withDiscovered(workspaceRoot, normalized)));
+    ).pipe(
+      Effect.andThen(withDiscovered(workspaceRoot, normalized)),
+      Effect.catchTags({ WorkspaceFoldersError: (error) => invalid(error.detail) }),
+    );
   });
 
   // Git for Windows can't trust an index written inside the distro and rereads every file across the

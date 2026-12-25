@@ -11,6 +11,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as LaunchedChild from "./launchedChild.ts";
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
+import { makeProbeSlots, ProbeDeadline, ProbeSlots } from "./probeSlots.ts";
 
 const hostPath = process.env.PATH;
 
@@ -366,6 +367,40 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
           Effect.provide(wrapped),
         );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("launches in a healthy directory while dead ones hold every check slot", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const root = yield* fileSystem.realPath(yield* fileSystem.makeTempDirectoryScoped());
+      const dead = [`${root}/dead-a`, `${root}/dead-b`];
+      const healthy = `${root}/healthy`;
+      for (const directory of [...dead, healthy]) yield* fileSystem.makeDirectory(directory);
+      const release = Promise.withResolvers<void>();
+      yield* Effect.addFinalizer(() => Effect.sync(() => release.resolve()));
+      const defaultAccess = NonBlockingSpawner.AccessProbe.defaultValue();
+      const probe: typeof defaultAccess = async (target, mode) => {
+        if (dead.includes(target.toString())) await release.promise;
+        return defaultAccess(target, mode);
+      };
+      const run = (cwd: string) =>
+        ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+          spawner.exitCode(ChildProcess.make("true", [], { cwd })),
+        );
+
+      yield* Effect.gen(function* () {
+        for (const directory of dead) {
+          const failure = yield* run(directory).pipe(Effect.flip);
+          expect(failure.reason._tag).toBe("Unknown");
+        }
+        expect(yield* run(healthy)).toBe(0);
+      }).pipe(
+        Effect.provideService(NonBlockingSpawner.AccessProbe, probe),
+        Effect.provideService(ProbeSlots, makeProbeSlots()),
+        Effect.provideService(ProbeDeadline, Effect.sleep("200 millis")),
+        Effect.provide(wrapped),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live("cancels a killed launch only until the native spawn begins", () =>

@@ -34,6 +34,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as Config from "../config.ts";
+import { ProbeSlots } from "../process/probeSlots.ts";
 import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import { readWindowsFixedDrivesNative, type WindowsFixedDrive } from "./windowsFixedDrives.ts";
@@ -369,8 +370,7 @@ function heaviestAgents(
 
 const CGROUP_ROOT = "/sys/fs/cgroup";
 const MAX_REPORTED_DISKS = 16;
-// Node's default libuv threadpool has 4 workers; cap uncancelable native FS probes at 2 primary
-// (for baseDir + worktreesDir) + 1 optional so stalled mounts never starve pressure checks or `/proc` I/O.
+// Primary probes cover baseDir and worktreesDir.
 const MAX_IN_FLIGHT_PRIMARY_PROBES = 2;
 const MAX_IN_FLIGHT_OPTIONAL_PROBES = 1;
 
@@ -710,6 +710,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   const agentScope = yield* AgentScope.AgentScope;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
   const probes = yield* HostSystemProbes;
+  const slots = yield* ProbeSlots;
   const config = yield* Config.ServerConfig;
   const scope = yield* Scope.Scope;
   const levels = yield* Ref.make(CALM);
@@ -787,8 +788,8 @@ const make = Effect.fn("makeHostResources")(function* () {
     } satisfies CpuReading;
   });
 
-  // libuv cannot cancel started `statfs`/`realpath` calls; keep separate bounded budgets for primary
-  // T3 storage (2) and optional discovery (1) so total probes stay below libuv's 4-worker default.
+  // libuv cannot cancel started `statfs`/`realpath` calls. Each takes a process-wide probe slot, and
+  // optional discovery is limited further so it cannot hold the slots primary T3 storage needs.
   type StatfsResult = {
     readonly blocks: number;
     readonly bsize: number;
@@ -824,29 +825,36 @@ const make = Effect.fn("makeHostResources")(function* () {
       if (optional) inFlightOptionalProbes++;
       else inFlightPrimaryProbes++;
       // An unreadable volume is reported as unknown, not as an error.
-      const entry = {
-        promise: probes
+      const settled = Promise.withResolvers<StatfsResult>();
+      const finish = (stats: StatfsResult) => {
+        pendingStatfs.delete(directory);
+        if (optional) inFlightOptionalProbes--;
+        else inFlightPrimaryProbes--;
+        settled.resolve(stats);
+      };
+      const entry = { promise: settled.promise, timedOut: false };
+      const leave = slots.acquire("path", (release) => {
+        void probes
           .statfs(directory)
           .catch(() => null)
-          .finally(() => {
-            pendingStatfs.delete(directory);
-            if (optional) inFlightOptionalProbes--;
-            else inFlightPrimaryProbes--;
-          }),
-        timedOut: false,
+          .then((stats) => {
+            release();
+            finish(stats);
+          });
+      });
+      // A probe still waiting for a slot when its reader gives up never starts.
+      const giveUp = () => {
+        entry.timedOut = true;
+        if (leave()) finish(null);
       };
       pendingStatfs.set(directory, entry);
       return Effect.promise(() => entry.promise).pipe(
         // A hung network mount must not hold the sample.
         Effect.timeoutOption("1 second"),
-        Effect.onInterrupt(() =>
-          Effect.sync(() => {
-            entry.timedOut = true;
-          }),
-        ),
+        Effect.onInterrupt(() => Effect.sync(giveUp)),
         Effect.map((stats) => {
           if (stats._tag === "None") {
-            entry.timedOut = true;
+            giveUp();
             return null;
           }
           return stats.value;
@@ -898,29 +906,44 @@ const make = Effect.fn("makeHostResources")(function* () {
 
   // Resolve symlinked storage dirs (e.g. `~/.t3 -> /work/.t3`) once per discovery TTL before matching mounts.
   const resolveStorageDir = (directory: string) =>
-    Effect.promise<string | null>(() => {
+    Effect.suspend(() => {
       if (
         pendingRealPath.has(directory) ||
         pendingStatfs.has(directory) ||
         inFlightOptionalProbes >= MAX_IN_FLIGHT_OPTIONAL_PROBES
       ) {
-        return Promise.resolve(null);
+        return Effect.succeed<string | null>(null);
       }
       pendingRealPath.add(directory);
       inFlightOptionalProbes++;
-      return probes
-        .realpath(directory)
-        .catch(() => null)
-        .finally(() => {
-          pendingRealPath.delete(directory);
-          inFlightOptionalProbes--;
-        });
+      const settled = Promise.withResolvers<string | null>();
+      const finish = (resolved: string | null) => {
+        pendingRealPath.delete(directory);
+        inFlightOptionalProbes--;
+        settled.resolve(resolved);
+      };
+      const leave = slots.acquire("path", (release) => {
+        void probes
+          .realpath(directory)
+          .catch(() => null)
+          .then((resolved) => {
+            release();
+            finish(resolved);
+          });
+      });
+      const giveUp = Effect.sync(() => {
+        if (leave()) finish(null);
+      });
+      return Effect.promise(() => settled.promise).pipe(
+        Effect.timeoutOption("500 millis"),
+        Effect.tap((result) => (result._tag === "None" ? giveUp : Effect.void)),
+        Effect.map((result) => (result._tag === "Some" ? result.value : null)),
+      );
     }).pipe(
-      Effect.timeoutOption("500 millis"),
-      Effect.map((result) => {
-        if (result._tag === "Some" && result.value !== null) {
-          resolvedStorageDirs.set(directory, result.value);
-          return result.value;
+      Effect.map((resolved) => {
+        if (resolved !== null) {
+          resolvedStorageDirs.set(directory, resolved);
+          return resolved;
         }
         return resolvedStorageDirs.get(directory) ?? directory;
       }),

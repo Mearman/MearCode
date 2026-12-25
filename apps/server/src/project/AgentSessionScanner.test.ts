@@ -102,8 +102,8 @@ const layerSeededStores = (input: ScannerTestInput) => {
   return Layer.mergeAll(layerStores, layerSeed);
 };
 
-const layerScannerTest = (input: ScannerTestInput) =>
-  AgentSessionScanner.layer.pipe(
+const layerScannerTest = (input: ScannerTestInput, scannerLayer = AgentSessionScanner.layer) =>
+  scannerLayer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         ServerSettings.layerTest({
@@ -2812,6 +2812,148 @@ it.layer(NodeServices.layer)("AgentSessionScanner with a path that never answers
         expect(failure._tag).toBe("AgentSessionScanError");
       }).pipe(Effect.provide(layer));
     }),
+  );
+});
+
+it.layer(NodeServices.layer)("AgentSessionScanner with a stalled project folder", (it) => {
+  it.effect("imports a project whose own folder answers", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+      yield* TestClock.setTime(nowMs);
+      const claudeHomePath = yield* makeTempDir("t3code-other-claude-");
+      const codexHomePath = yield* makeTempDir("t3code-other-codex-");
+      const workspace = yield* makeTempDir("t3code-other-workspace-");
+      const stalledWorkspace = yield* makeTempDir("t3code-other-stalled-");
+      for (const [name, cwd] of [
+        ["ok", workspace],
+        ["stalled", stalledWorkspace],
+      ] as const) {
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", `-${name}`, `${name}.jsonl`),
+          contents: encodeTranscriptRecord({
+            type: "user",
+            cwd,
+            sessionId: name,
+            message: { content: "Fix" },
+          }),
+          mtimeMs: nowMs - 1000,
+        });
+      }
+      const stalling: FileSystem.FileSystem = {
+        ...fileSystem,
+        stat: (target) =>
+          target.startsWith(stalledWorkspace)
+            ? Effect.flatMap(ScannerFiles.StallTracker, (tracker) => {
+                if (tracker !== undefined) tracker.stalled = true;
+                return Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "TimedOut",
+                    module: "FileSystem",
+                    method: "stat",
+                    pathOrDescriptor: target,
+                  }),
+                );
+              })
+            : fileSystem.stat(target),
+      };
+      const layer = layerScannerTest({ claudeHomePath, codexHomePath }).pipe(
+        Layer.provide(Layer.succeed(FileSystem.FileSystem, stalling)),
+      );
+      yield* Effect.gen(function* () {
+        const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+        const imported = yield* scanner.recentThreads(workspace).pipe(Stream.runCollect);
+        expect(Array.from(imported, (outcome) => outcome._tag)).toEqual(["Importable"]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+});
+
+it.layer(NodeServices.layer)("AgentSessionScanner reading through its helper", (it) => {
+  it.effect(
+    "scans and imports what an in-process scanner does",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const claudeHomePath = yield* makeTempDir("t3code-helper-claude-");
+        const codexHomePath = yield* makeTempDir("t3code-helper-codex-");
+        const piAgentDir = yield* makeTempDir("t3code-helper-pi-");
+        const workspace = yield* makeTempDir("t3code-helper-workspace-");
+        const message = (text: string) => ({
+          type: "event_msg",
+          payload: { type: "user_message", message: text },
+        });
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", "-ok", "claude.jsonl"),
+          contents: [
+            { type: "user", cwd: workspace, sessionId: "claude", message: { content: "Fix" } },
+            { type: "assistant", message: { content: "Done" } },
+          ]
+            .map((record) => encodeTranscriptRecord(record))
+            .join("\n"),
+          mtimeMs: nowMs - 1000,
+        });
+        // Left in a scratch folder and moved to the workspace, which only Codex's database says.
+        const threadId = "019c0000-0000-7000-8000-000000000001";
+        yield* writeCompressedTranscript({
+          filePath: path.join(
+            codexHomePath,
+            "sessions",
+            "2026",
+            "08",
+            "24",
+            `rollout-2026-08-24T00-00-00-${threadId}.jsonl.zst`,
+          ),
+          contents: [
+            { type: "session_meta", payload: { id: threadId, cwd: NodeOS.tmpdir() } },
+            message("Review"),
+          ]
+            .map((record) => encodeTranscriptRecord(record))
+            .join("\n"),
+          mtimeMs: nowMs - 2000,
+        });
+        const database = new NodeSqlite.DatabaseSync(path.join(codexHomePath, "state_5.sqlite"));
+        database.exec(
+          "CREATE TABLE threads (id TEXT, project_id TEXT); CREATE TABLE project_roots (project_id TEXT, path TEXT, position INTEGER)",
+        );
+        database.prepare("INSERT INTO threads VALUES (?, 'p')").run(threadId);
+        database.prepare("INSERT INTO project_roots VALUES ('p', ?, 0)").run(workspace);
+        database.close();
+        yield* writeTranscript({
+          filePath: path.join(piAgentDir, "sessions", "--ok--", "pi.jsonl"),
+          contents: [
+            { type: "session", version: 3, id: "pi", cwd: workspace },
+            { type: "message", message: { role: "user", content: "Plan" } },
+          ]
+            .map((record) => encodeTranscriptRecord(record))
+            .join("\n"),
+          mtimeMs: nowMs - 3000,
+        });
+        const input = { claudeHomePath, codexHomePath, piAgentDir };
+        const run = (scannerLayer: typeof AgentSessionScanner.layer) =>
+          Effect.gen(function* () {
+            const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+            const { scannedAt: _scannedAt, ...scan } = yield* scanner.scan;
+            const imported = yield* scanner.recentThreads(workspace).pipe(Stream.runCollect);
+            return { scan, imported: Array.from(imported) };
+          }).pipe(Effect.provide(layerScannerTest(input, scannerLayer)));
+
+        const inProcess = yield* run(AgentSessionScanner.layer);
+        const throughHelper = yield* run(
+          AgentSessionScanner.layer.pipe(Layer.provide(ScannerFiles.layer)),
+        );
+
+        expect(inProcess.imported.map((outcome) => outcome._tag)).toEqual([
+          "Importable",
+          "Importable",
+          "Importable",
+        ]);
+        expect(throughHelper).toEqual(inProcess);
+      }),
+    60_000,
   );
 });
 

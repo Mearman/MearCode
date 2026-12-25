@@ -36,7 +36,7 @@ export class ScannerFileStalledError extends Schema.TaggedError<ScannerFileStall
  * Set by one scan or import to learn whether any of its reads stalled, since a stalled read
  * otherwise looks like a missing file.
  */
-export const StallTracker = Context.Reference<{ stalled: boolean } | undefined>(
+export const StallTracker = Context.Reference<{ stalled: boolean; timeouts: number } | undefined>(
   "t3/project/ScannerFiles/StallTracker",
   { defaultValue: () => undefined },
 );
@@ -50,6 +50,12 @@ export const AnswerDeadline = Context.Reference<Effect.Effect<void>>(
         Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
       ),
   },
+);
+
+/** The file system of the server's own folders, when the scanner's reads another way. */
+export const OwnFileSystem = Context.Reference<FileSystem.FileSystem | undefined>(
+  "t3/project/ScannerFiles/OwnFileSystem",
+  { defaultValue: () => undefined },
 );
 
 /** The rows of a Codex database; in this process unless the helper replaces it. */
@@ -67,6 +73,10 @@ export const DatabaseRows = Context.Reference<
 // A stalled path, and everything below it, is not asked about again for this long.
 const STALLED_PATH_RETRY_MS = 5 * 60_000;
 const MAX_STALLED_PATHS = 1024;
+// After this many reads of one operation time out, the rest of it fails without asking.
+const MAX_TIMEOUTS_PER_OPERATION = 3;
+// A helper that did not start is not tried again for this long.
+const START_RETRY_MS = 60_000;
 // A process stuck on a dead mount cannot die until the mount answers, so replacing it has a limit.
 const MAX_UNREAPED_HELPERS = 4;
 const START_DEADLINE_MS = 30_000;
@@ -92,6 +102,7 @@ export const makeHelperClient = (host: {
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let unreaped = 0;
   let nextId = 0;
+  let startFailedAt: number | undefined;
   const stalledPaths = new Map<string, number>();
 
   const start = (): Helper => {
@@ -154,6 +165,7 @@ export const makeHelperClient = (host: {
       unreaped -= 1;
     });
     stuck.process.kill("SIGKILL");
+    if (stuck.process.connected) stuck.process.disconnect();
     stuck.process.unref();
     for (const waiting of stuck.asked.values()) waiting(undefined);
     stuck.asked.clear();
@@ -162,7 +174,12 @@ export const makeHelperClient = (host: {
   const isStalledPath = (path: string, now: number) => {
     for (const [stalled, until] of stalledPaths) {
       if (until <= now) stalledPaths.delete(stalled);
-      else if (path === stalled || path.startsWith(`${stalled}/`)) return true;
+      else if (
+        path === stalled ||
+        path.startsWith(`${stalled}/`) ||
+        path.startsWith(`${stalled}\\`)
+      )
+        return true;
     }
     return false;
   };
@@ -186,6 +203,10 @@ export const makeHelperClient = (host: {
         );
       });
       if (isStalledPath(path, now)) return yield* stalled;
+      if ((tracker?.timeouts ?? 0) >= MAX_TIMEOUTS_PER_OPERATION) return yield* stalled;
+      if (startFailedAt !== undefined && now - startFailedAt < START_RETRY_MS) {
+        return yield* stalled;
+      }
       if (owner === undefined && helper === undefined && unreaped >= MAX_UNREAPED_HELPERS) {
         return yield* stalled;
       }
@@ -197,11 +218,16 @@ export const makeHelperClient = (host: {
       const reply = yield* Effect.callback<ScannerFileReply | undefined>((resume) => {
         current.asked.set(id, (answer) => resume(Effect.succeed(answer)));
         void current.ready.then((ready) => {
-          if (!ready) return replace(current);
+          if (!ready) {
+            startFailedAt = now;
+            return replace(current);
+          }
           if (current.asked.has(id)) current.process.send({ id, request }, () => {});
         });
         return Effect.sync(() => void current.asked.delete(id));
       }).pipe(
+        // Interruptible so that the losing side ends at once inside an acquire or release.
+        Effect.interruptible,
         // The deadline covers the read, not the start of the process.
         Effect.raceFirst(
           Effect.promise(() => current.ready).pipe(
@@ -212,10 +238,12 @@ export const makeHelperClient = (host: {
                   stalledPaths.delete(stalledPaths.keys().next().value!);
                 }
                 stalledPaths.set(path, now + STALLED_PATH_RETRY_MS);
+                if (tracker !== undefined) tracker.timeouts += 1;
                 replace(current);
                 return undefined;
               }),
             ),
+            Effect.interruptible,
           ),
         ),
       );
@@ -294,12 +322,13 @@ export const makeFileSystem = (
       return file as FileSystem.File;
     });
 
-  const unsupported = Object.fromEntries(
-    Object.keys(inProcess).map((method) => [
-      method,
-      () => Effect.die(new Error(`The session scanner's helper does not answer ${method}.`)),
-    ]),
-  ) as unknown as FileSystem.FileSystem;
+  // Every method is replaced by a defect; the ones the scanner uses are then defined below.
+  const unsupported: FileSystem.FileSystem = { ...inProcess };
+  for (const method of Object.keys(inProcess)) {
+    Reflect.set(unsupported, method, () =>
+      Effect.die(new Error(`The session scanner's helper does not answer ${method}.`)),
+    );
+  }
 
   return {
     ...unsupported,
@@ -348,6 +377,7 @@ export const layer = Layer.effectContext(
     });
     yield* Effect.addFinalizer(() => Effect.sync(client.close));
     return Context.make(FileSystem.FileSystem, makeFileSystem(client, inProcess)).pipe(
+      Context.add(OwnFileSystem, inProcess),
       Context.add(DatabaseRows, (databasePath, query, limit) =>
         client
           .ask(databasePath, "query", { op: "rows", path: databasePath, query, limit })

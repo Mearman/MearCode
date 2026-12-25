@@ -717,6 +717,10 @@ const make = Effect.gen(function* () {
                   workspaceRoot: project.workspaceRoot,
                   trackedFolders: project.trackedFolders ?? [],
                 }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ThreadHandoffError({ reason: "failed", message: cause.detail, cause }),
+                  ),
                   Effect.provideService(FileSystem.FileSystem, fileSystem),
                   Effect.provideService(Path.Path, path),
                 )
