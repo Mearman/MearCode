@@ -4,6 +4,7 @@ import {
   HTML_RENDER_SELECTION_SCRIPT,
   injectHtmlRenderBootstrap,
   readFilePreviewScroll,
+  readHtmlRenderSelection,
 } from "@t3tools/shared/htmlRender";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -50,8 +51,13 @@ const sizeChanged = (height: number) => ({
 
 describe("HtmlRenderDocument", () => {
   it("offers the same selection toolbar for preview text as for replies", async () => {
+    // Echoes the shortcuts the page has applied, after its bridge's own listener has run.
     const html = injectHtmlRenderBootstrap(
-      '<!doctype html><html><body style="margin:0;height:1500px"><span style="position:absolute;top:276px">Revenue</span></body></html>',
+      `<!doctype html><html><body style="margin:0;height:1500px"><span style="position:absolute;top:276px">Revenue</span><script>
+        addEventListener("message", ({ data }) => {
+          if (data?.params?.shortcuts) parent.postMessage({ applied: data.params.shortcuts }, "*");
+        });
+      </script></body></html>`,
     );
     const src = URL.createObjectURL(
       new Blob([html, HTML_RENDER_SELECTION_SCRIPT], { type: "text/html" }),
@@ -59,6 +65,22 @@ describe("HtmlRenderDocument", () => {
     using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
     const onCite = vi.fn(() => true);
     const onAskInSideChat = vi.fn(() => true);
+    // The toolbar renders before the page hears that the citing chord is now the app's, so a chord
+    // sent as soon as the toolbar is visible can stay in the page.
+    let pageForwardsCite = false;
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener(
+      "message",
+      ({ data }) => {
+        if (readHtmlRenderSelection(data) !== undefined) pageForwardsCite = false;
+        else if (data?.applied) {
+          pageForwardsCite = data.applied.some(({ key }: { key: string }) => key === "u");
+        }
+      },
+      { signal: listener.signal },
+    );
+    const citeChordReady = () => vi.waitFor(() => expect(pageForwardsCite).toBe(true));
     await using screen = await render(
       <div data-testid="scrollport" style={{ height: 300, overflowY: "auto" }}>
         <div className="relative" style={{ height: 1500 }}>
@@ -96,6 +118,7 @@ describe("HtmlRenderDocument", () => {
     await revenue.dblClick();
     await expect.element(cite).toBeVisible();
     const chord = { modifiers: 10, key: "U", code: "KeyU", windowsVirtualKeyCode: 85 };
+    await citeChordReady();
     await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "rawKeyDown" });
     await expect.element(menu).toHaveFocus();
     await userEvent.keyboard("{Enter}");
@@ -105,6 +128,7 @@ describe("HtmlRenderDocument", () => {
     await revenue.click();
     await revenue.dblClick();
     await expect.element(cite).toBeVisible();
+    await citeChordReady();
     await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "rawKeyDown" });
     await expect.element(menu).toHaveFocus();
     await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "keyUp" });
@@ -113,6 +137,7 @@ describe("HtmlRenderDocument", () => {
 
     await revenue.dblClick();
     await expect.element(cite).toBeVisible();
+    await citeChordReady();
     await userEvent.keyboard("{Control>}{Shift>}{u>}");
     await expect.element(menu).toHaveFocus();
     await userEvent.keyboard("{/Shift}{/Control}");
