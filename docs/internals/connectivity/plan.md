@@ -702,11 +702,12 @@ Serves #50, #94, #138, #139, the address part of #110, and four problems that ha
 
 - **Closes:** new-3.1, new-3.2, new-3.3
 - **Blocked by:** U1, M1
-- **Do:** **Needs an issue.** Measure first. `EventLoopMonitor` records that the server was held up and not by what; name the work in progress, process starts in particular. `ProcessLauncher` starts processes in a helper on Linux only. If starts account for the stalls elsewhere, use the helper there too. Make the public description and the refusal of an unknown session answer without the database, the file system or a process.
+- **Do:** **Needs an issue.** Measure first. `EventLoopMonitor` records that the server was held up and not by what; name the work in progress, process starts in particular. `ProcessLauncher` starts processes in a helper on Linux only. If starts account for the stalls elsewhere, use the helper there too. Make the public description, and the refusal of a token that is malformed or badly signed, answer without the database, the file system or a process. A correctly signed token is judged from its stored row as today: the CLI writes sessions straight to the database without telling the running server, so one the server has not seen is not unknown.
 - **Accepted when:**
   - A recorded stall names the kind of work that caused it, and the figures are on the issue. (new-3.1)
   - While many processes start, requests are answered between starts on every platform. (new-3.2)
-  - With the database and process starts held, the description and a sign-in refusal are still answered. (new-3.3)
+  - With the database and process starts held, the description is still answered, and so is the refusal of a badly signed token. (new-3.3)
+  - A session the CLI issues while the server runs is accepted on its first request. (new-3.3)
 - **Fails without it:** M1 with process starts held: ask for the description. Counted in event-loop turns and not in time.
 - **Surfaces:** Server and desktop.
 - **Upstream has the gap:** Yes, read from shared source and not reproduced.
