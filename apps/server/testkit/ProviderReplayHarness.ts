@@ -279,9 +279,12 @@ export function layerProviderReplay<Transcript extends ProviderReplayTranscript,
     scenario.transcript,
     options.replayGate === undefined ? {} : { replayGate: options.replayGate },
   );
-  // Scenario commands name runs before the server has made them.
-  return layerWithRegistry(scenario, layerRegistry, options).pipe(
-    Layer.provide(Layer.succeed(IdAllocator.PredictableRunIds, true)),
+  // Scenario commands name runs before the server has made them. Built afresh, so that an
+  // allocator the test already built is not reused without the setting.
+  return Layer.fresh(
+    layerWithRegistry(scenario, layerRegistry, options).pipe(
+      Layer.provide(Layer.succeed(IdAllocator.PredictableRunIds, true)),
+    ),
   );
 }
 

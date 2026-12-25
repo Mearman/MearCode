@@ -1252,11 +1252,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
-  it.effect.each(["shell", "job", "fallback", "settled", "exited"] as const)(
+  it.effect.each(["shell", "job", "fallback", "settled", "exited", "stored-run"] as const)(
     "recovers only owned native shells using %s inventory",
     (discovery) =>
       Effect.gen(function* () {
-        const awaited = discovery === "job";
+        const awaited = discovery === "job" || discovery === "stored-run";
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
         const id = "sh_recovered";
         const info = shellInfo(id, {
@@ -1297,7 +1297,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         // A task stored with its run keeps it, although the thread's last run is now another. One
         // stored by an older build has none, and its run id was derived from that ordinal.
         const storedRunId =
-          awaited && discovery !== "settled" && discovery !== "exited"
+          discovery === "stored-run"
             ? RunId.make("run:thread:stored:ordinal:6:started-the-shell")
             : undefined;
         const { harness, thread, session } = yield* openResumed(
