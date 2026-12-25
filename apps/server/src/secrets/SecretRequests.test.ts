@@ -685,6 +685,23 @@ it.effect("a file request moves its value to an owner-only file, once", () =>
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "the sweep keeps a ref it cannot read",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-sweep-test-" });
+      // A link to itself fails to read, and unlike a missing file it can still be removed.
+      const unreadable = path.join(directory, `secret-request-${"a".repeat(32)}.bin`);
+      yield* fs.symlink(unreadable, unreadable);
+
+      yield* withService(() => Effect.void, { directory });
+
+      assert.equal(yield* fs.readLink(unreadable), unreadable);
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect("a fields request keeps each value apart and delivers one file per field", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
