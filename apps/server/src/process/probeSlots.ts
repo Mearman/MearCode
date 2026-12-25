@@ -20,6 +20,8 @@ export interface ProbeSlots {
   readonly acquire: (kind: ProbeKind, granted: (release: () => void) => void) => () => boolean;
   /** How many slots have been released, to tell a slow queue from a stuck one. */
   readonly releases: () => number;
+  /** Paths whose call outlived its deadline and still holds a slot. */
+  readonly stuck: Set<string>;
 }
 
 const poolSize = Number(process.env.UV_THREADPOOL_SIZE ?? 4);
@@ -60,6 +62,7 @@ export const makeProbeSlots = (): ProbeSlots => {
       return () => waiting.delete(request);
     },
     releases: () => releases,
+    stuck: new Set(),
   };
 };
 
@@ -92,30 +95,64 @@ export const acquireProbeSlot = (slots: ProbeSlots, kind: ProbeKind) =>
     });
   });
 
+const isAtOrBelow = (path: string, parent: string) =>
+  path === parent || path.startsWith(`${parent}/`) || path.startsWith(`${parent}\\`);
+
 /**
  * Runs `call` in a slot that it holds until it settles. The caller fails with `onStall` when the
  * call outlives the deadline, or when no slot has been released for that long while it waits.
+ * While a call on `path` is stuck, calls at or below it fail at once instead of taking a slot.
  */
 export const probeWithDeadline = <A, E, R, E2>(
   kind: ProbeKind,
   call: Effect.Effect<A, E, R>,
   onStall: Effect.Effect<never, E2>,
+  path?: string,
 ): Effect.Effect<A, E | E2, R> =>
   Effect.gen(function* () {
     const slots = yield* ProbeSlots;
     const deadline = yield* ProbeDeadline;
+    if (path !== undefined && [...slots.stuck].some((stuck) => isAtOrBelow(path, stuck))) {
+      return yield* onStall;
+    }
     const noRoom: Effect.Effect<never, E2> = Effect.suspend(() => {
       const before = slots.releases();
       return deadline.pipe(
         Effect.andThen(Effect.suspend(() => (slots.releases() === before ? onStall : noRoom))),
       );
     });
+    let settled = false;
     const fiber = yield* Effect.uninterruptibleMask((restore) =>
-      restore(Effect.raceFirst(acquireProbeSlot(slots, kind), noRoom)).pipe(
+      restore(
+        Effect.raceFirst(
+          Effect.interruptible(acquireProbeSlot(slots, kind)),
+          Effect.interruptible(noRoom),
+        ),
+      ).pipe(
         Effect.flatMap((release) =>
-          call.pipe(Effect.ensuring(Effect.sync(release)), Effect.interruptible, Effect.forkDetach),
+          call.pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                settled = true;
+                if (path !== undefined) slots.stuck.delete(path);
+                release();
+              }),
+            ),
+            Effect.interruptible,
+            Effect.forkDetach,
+          ),
         ),
       ),
     );
-    return yield* Effect.raceFirst(Fiber.join(fiber), deadline.pipe(Effect.andThen(onStall)));
+    return yield* Effect.raceFirst(
+      Effect.interruptible(Fiber.join(fiber)),
+      Effect.interruptible(deadline).pipe(
+        Effect.andThen(
+          Effect.suspend(() => {
+            if (path !== undefined && !settled) slots.stuck.add(path);
+            return onStall;
+          }),
+        ),
+      ),
+    );
   });

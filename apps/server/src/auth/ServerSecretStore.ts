@@ -15,11 +15,8 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
+import { acquireProbeSlot, ProbeSlots } from "../process/probeSlots.ts";
 import { routineSpan } from "@t3tools/shared/observability";
-
-// A read stuck in open() keeps its libuv thread after every caller has given up. This is half the
-// default pool of 4, so however many names are stuck, threads are left for other work.
-const MAX_CONCURRENT_READS = 2;
 
 /**
  * Completes when a read has waited too long for a slot, or has run too long once it has one. It counts real time whatever clock a caller has,
@@ -243,7 +240,8 @@ export const make = Effect.gen(function* () {
   // One entry per name from the request for a read until that read ends, which for a blocked file
   // is long after its callers have failed. `stale` marks a read that a write has overtaken.
   const reads = new Map<string, { readonly result: ReadResult; stale: boolean }>();
-  const readSlots = yield* Semaphore.make(MAX_CONCURRENT_READS);
+  // A read stuck in open() keeps its libuv thread after every caller has given up.
+  const slots = yield* ProbeSlots;
   const readDeadline = yield* ReadDeadline;
 
   const readFileAt = (name: string, secretPath: string) =>
@@ -295,7 +293,11 @@ export const make = Effect.gen(function* () {
           yield* Deferred.done(entry.result, exit);
           yield* Fiber.interrupt(deadline);
         });
-        yield* read.pipe(readSlots.withPermits(1), Effect.interruptible, Effect.forkDetach);
+        yield* acquireProbeSlot(slots, "secret").pipe(
+          Effect.flatMap((release) => read.pipe(Effect.ensuring(Effect.sync(release)))),
+          Effect.interruptible,
+          Effect.forkDetach,
+        );
         return entry.result;
       });
     }).pipe(Effect.uninterruptible);

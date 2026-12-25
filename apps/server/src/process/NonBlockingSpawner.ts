@@ -14,6 +14,8 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as CommandLine from "effect/process/CommandLine";
 
+import { ProbeDeadline, ProbeSlots } from "./probeSlots.ts";
+
 // libuv's _PATH_DEFPATH, searched when the child environment has no PATH.
 const DEFAULT_PATH = "/usr/bin:/bin";
 
@@ -35,17 +37,19 @@ interface PendingCheck {
   readonly directory: string;
   readonly run: () => Promise<NodeJS.ErrnoException | undefined>;
   readonly resume: (error: NodeJS.ErrnoException | undefined) => void;
+  readonly slots: ProbeSlots;
+  /** Set once the check holds a slot and has called the file system. */
+  running?: boolean;
+  /** Leaves the slot queue; true when the check had not started. */
+  leave?: () => boolean;
 }
 
-// A check on a hung mount holds a libuv threadpool thread until the mount answers, and the
-// pool's four threads also compress every WebSocket frame. Checks therefore run one at a time
-// per directory and two at a time overall; the rest wait without holding a thread. Interruption
-// drops a waiting check, but a running one keeps its slot and directory until its call returns.
-const CHECK_LIMIT = 2;
-// A directory has an entry while one of its checks runs or is in `waiting`.
+// A check on a hung mount holds a libuv threadpool thread until the mount answers. Checks run one
+// at a time per directory, each in a process-wide probe slot; the rest wait without holding a
+// thread. Interruption drops a waiting check, but a running one keeps its slot and directory until
+// its call returns.
+// A directory has an entry while one of its checks runs or waits for a slot.
 const directoryWaiters = new Map<string, Set<PendingCheck>>();
-const waiting = new Set<PendingCheck>();
-let running = 0;
 
 // The `#!` interpreter of a script.
 const shebangInterpreter = async (path: string | Buffer, signal: AbortSignal) => {
@@ -115,24 +119,15 @@ const takeFirst = (queue: Set<PendingCheck> | undefined) => {
   return first;
 };
 
-const startCheck = (entry: PendingCheck) => {
-  void entry.run().then((error) => {
-    releaseDirectory(entry.directory);
-    // A waiter takes over the slot.
-    const next = takeFirst(waiting);
-    if (next === undefined) running--;
-    else startCheck(next);
-    entry.resume(error);
-  });
-};
-
 const enqueue = (entry: PendingCheck) => {
-  if (running < CHECK_LIMIT) {
-    running++;
-    startCheck(entry);
-  } else {
-    waiting.add(entry);
-  }
+  entry.leave = entry.slots.acquire("path", (release) => {
+    entry.running = true;
+    void entry.run().then((error) => {
+      releaseDirectory(entry.directory);
+      release();
+      entry.resume(error);
+    });
+  });
 };
 
 const releaseDirectory = (directory: string) => {
@@ -142,28 +137,58 @@ const releaseDirectory = (directory: string) => {
 };
 
 const cancelCheck = (entry: PendingCheck) => {
-  if (waiting.delete(entry)) releaseDirectory(entry.directory);
-  else directoryWaiters.get(entry.directory)?.delete(entry);
+  if (entry.leave === undefined) directoryWaiters.get(entry.directory)?.delete(entry);
+  else if (entry.leave()) releaseDirectory(entry.directory);
 };
 
-/** The errno error of `access(path, mode)`, or undefined when it passes. */
+/**
+ * The errno error of `access(path, mode)`, or undefined when it passes or never got a slot. A call
+ * that does not return gives ETIMEDOUT.
+ */
 const check = (directory: string, path: string, mode: number, cwd?: string) =>
-  Effect.flatMap(AccessProbe, (probeAccess) =>
-    Effect.callback<NodeJS.ErrnoException | undefined>((resume, signal) => {
-      const entry: PendingCheck = {
-        directory,
-        run: () => access(path, mode, cwd, probeAccess, signal),
-        resume: (error) => resume(Effect.succeed(error)),
-      };
-      const waiters = directoryWaiters.get(directory);
-      if (waiters === undefined) {
-        directoryWaiters.set(directory, new Set());
-        enqueue(entry);
-      } else {
-        waiters.add(entry);
-      }
-      return Effect.sync(() => cancelCheck(entry));
-    }),
+  Effect.flatMap(
+    Effect.all([AccessProbe, ProbeSlots, ProbeDeadline]),
+    ([probeAccess, slots, deadline]) => {
+      let current: PendingCheck | undefined;
+      const probed = Effect.callback<NodeJS.ErrnoException | undefined>((resume, signal) => {
+        const entry: PendingCheck = {
+          slots,
+          directory,
+          run: () => access(path, mode, cwd, probeAccess, signal),
+          resume: (error) => resume(Effect.succeed(error)),
+        };
+        current = entry;
+        const waiters = directoryWaiters.get(directory);
+        if (waiters === undefined) {
+          directoryWaiters.set(directory, new Set());
+          enqueue(entry);
+        } else {
+          waiters.add(entry);
+        }
+        return Effect.sync(() => cancelCheck(entry));
+      });
+      // Skipping an unstarted check is safe: the child that enters the directory or runs the file
+      // meets the same error and can be killed.
+      const gaveUp: Effect.Effect<NodeJS.ErrnoException | undefined> = Effect.suspend(() => {
+        const releases = slots.releases();
+        const running = current?.running === true;
+        return deadline.pipe(
+          Effect.andThen(
+            Effect.suspend(() => {
+              if (running) {
+                return Effect.succeed(
+                  Object.assign(new Error(`access '${path}' timed out`), { code: "ETIMEDOUT" }),
+                );
+              }
+              return current?.running !== true && slots.releases() === releases
+                ? Effect.succeed(undefined)
+                : gaveUp;
+            }),
+          ),
+        );
+      });
+      return Effect.raceFirst(Effect.interruptible(probed), Effect.interruptible(gaveUp));
+    },
   );
 
 // The PATH the child searches, from the environment Effect's Node spawner gives it.

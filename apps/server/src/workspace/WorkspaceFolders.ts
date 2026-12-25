@@ -27,9 +27,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { probeWithDeadline } from "../process/probeSlots.ts";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
@@ -85,10 +85,31 @@ export class WorkspaceFolders extends Context.Service<
 >()("t3/workspace/WorkspaceFolders") {}
 
 const DETECTION_CONCURRENCY = 8;
-// Every scan in the process shares Node's 4 libuv workers. A folder macOS privacy protection
-// guards holds one for about 5 s per call, so at most 2 probes run at once, leaving the rest free.
-const probePermits = Semaphore.makeUnsafe(2);
-const probe = probePermits.withPermits(1);
+// Thrown as a defect so that the fallbacks for an unreadable folder never turn a stall into a
+// missing folder or a short list. The service turns it into its own error.
+class FolderProbeStalled extends Schema.TaggedError<FolderProbeStalled>()(
+  "FolderProbeStalled",
+  {},
+) {
+  override get message(): string {
+    return "Timed out reading a project folder: the file system did not answer.";
+  }
+}
+const isFolderProbeStalled = Schema.is(FolderProbeStalled);
+// Every probe in the process shares Node's few libuv threads, and one on a folder macOS privacy
+// protection guards holds its thread until it returns.
+const probe = <A, E, R>(target: string, call: Effect.Effect<A, E, R>) =>
+  probeWithDeadline("path", call, Effect.die(new FolderProbeStalled()), target);
+const failStalled =
+  (operation: "list" | "scan") =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.catchDefect((defect) =>
+        isFolderProbeStalled(defect)
+          ? Effect.fail(new WorkspaceFoldersError({ operation, detail: defect.message }))
+          : Effect.die(defect),
+      ),
+    );
 // What `ProjectTrackedFolder.name` allows.
 const FOLDER_NAME_MAX = 128;
 const boundedName = (name: string) => graphemePrefix(name.trim(), FOLDER_NAME_MAX).trimEnd();
@@ -166,6 +187,7 @@ export const parseGitmodulesPaths = (text: string): ReadonlyArray<string> => {
 const readRegularFile = Effect.fnUntraced(function* (filePath: string) {
   const fileSystem = yield* FileSystem.FileSystem;
   return yield* probe(
+    filePath,
     fileSystem.stat(filePath).pipe(
       Effect.filterOrFail((info) => info.type === "File"),
       Effect.flatMap(() => fileSystem.readFileString(filePath)),
@@ -201,11 +223,11 @@ const folderProbes = Effect.fnUntraced(function* (declaredSubmodules?: DeclaredS
   const declared = declaredSubmodules ?? readDeclaredSubmodules(fileSystem);
 
   const exists = (target: string) =>
-    probe(fileSystem.exists(target)).pipe(Effect.orElseSucceed(() => false));
+    probe(target, fileSystem.exists(target)).pipe(Effect.orElseSucceed(() => false));
 
   // Sandboxes and containment checks work on what a path resolves to, not on a symlink's name.
   const realPath = (target: string) =>
-    probe(fileSystem.realPath(target)).pipe(Effect.orElseSucceed(() => target));
+    probe(target, fileSystem.realPath(target)).pipe(Effect.orElseSucceed(() => target));
 
   // A repository is a folder with its own `.git`; a folder deeper inside one is plain files.
   // Untraced: it runs once per folder inside the calling operation's span.
@@ -217,7 +239,7 @@ const folderProbes = Effect.fnUntraced(function* (declaredSubmodules?: DeclaredS
   });
 
   const stat = (target: string) =>
-    probe(fileSystem.stat(target)).pipe(Effect.orElseSucceed(() => undefined));
+    probe(target, fileSystem.stat(target)).pipe(Effect.orElseSucceed(() => undefined));
   const gitEntry = (folder: string) => stat(path.join(folder, ".git"));
   // A T3 project can start below a Git root, where its own scan cannot see the .gitmodules file.
   const isDeclaredSubmodule = Effect.fnUntraced(function* (folder: string) {
@@ -240,7 +262,7 @@ const folderProbes = Effect.fnUntraced(function* (declaredSubmodules?: DeclaredS
     if (info?.type === "Directory") return true;
     // Git itself only reads gitfiles up to 1 MiB.
     if (info?.type !== "File" || info.size > 1024n * 1024n) return false;
-    const target = yield* probe(fileSystem.readFileString(path.join(folder, ".git"))).pipe(
+    const target = yield* probe(folder, fileSystem.readFileString(path.join(folder, ".git"))).pipe(
       Effect.map(parseGitfileTarget),
       Effect.orElseSucceed(() => undefined),
     );
@@ -265,6 +287,7 @@ const folderProbes = Effect.fnUntraced(function* (declaredSubmodules?: DeclaredS
   // Node may lstat an entry of unknown type. If it vanished, retry by name so siblings survive.
   const readEntries = (folder: string) =>
     probe(
+      folder,
       fileSystem
         .readDirectoryEntries(folder)
         .pipe(
@@ -478,7 +501,7 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
  * those the project's `t3.json` leaves out. A folder outside it is never found this way, since
  * tracking one grants agents a place they could not reach before.
  */
-export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* (
+const discover = Effect.fn("WorkspaceFolders.discover")(function* (
   workspaceRoot: string,
 ): Effect.fn.Return<ReadonlyArray<ProjectTrackedFolder>, never, FileSystem.FileSystem | Path.Path> {
   const path = yield* Path.Path;
@@ -526,6 +549,10 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
   return inside.map((folder) => ({ path: folder.path, name: folder.name, discovered: true }));
 });
 
+/** `discover`, failing when a folder could not be read in time. */
+export const discoverFolders = (workspaceRoot: string) =>
+  discover(workspaceRoot).pipe(failStalled("scan"));
+
 /**
  * The found repositories, then the folders someone added. Someone chose the added ones, so the
  * found ones give way when both do not fit.
@@ -550,7 +577,7 @@ export const projectFolders = Effect.fn("WorkspaceFolders.projectFolders")(funct
   readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
 }): Effect.fn.Return<
   ReadonlyArray<ProjectTrackedFolder>,
-  never,
+  WorkspaceFoldersError,
   FileSystem.FileSystem | Path.Path
 > {
   return mergeProjectFolders(yield* discoverFolders(project.workspaceRoot), project.trackedFolders);
@@ -603,6 +630,9 @@ const make = Effect.gen(function* () {
     readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
   }) =>
     projectFolders(project).pipe(
+      Effect.mapError(
+        (cause) => new WorkspaceFoldersError({ operation: "list", detail: cause.detail }),
+      ),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
     );
@@ -614,7 +644,7 @@ const make = Effect.gen(function* () {
     root: { readonly path: string; readonly identity: string },
     budget: { left: number; readonly visited: Set<string> },
   ): Effect.Effect<ReadonlyArray<ThreadFolder>> =>
-    fileSystem.readFileString(path.join(root.path, ".gitmodules")).pipe(
+    probe(root.path, fileSystem.readFileString(path.join(root.path, ".gitmodules"))).pipe(
       Effect.orElseSucceed(() => ""),
       Effect.flatMap((text) =>
         Effect.forEach(
@@ -811,7 +841,12 @@ const make = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
     );
 
-  return WorkspaceFolders.of({ forThread, submodules, list, scan });
+  return WorkspaceFolders.of({
+    forThread: (input) => forThread(input).pipe(failStalled("list")),
+    submodules: (input) => submodules(input).pipe(failStalled("list")),
+    list: (input) => list(input).pipe(failStalled("list")),
+    scan: (input) => scan(input).pipe(failStalled("scan")),
+  });
 });
 
 export const layer = Layer.effect(WorkspaceFolders, make);

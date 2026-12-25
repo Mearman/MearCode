@@ -1,6 +1,5 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as NodeOS from "node:os";
-import * as NodeSqlite from "node:sqlite";
 import * as NodeZlib from "node:zlib";
 
 import {
@@ -53,6 +52,12 @@ import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { piHome, resolvePiSessionsDir } from "@t3tools/provider-pi/server/usage";
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  DatabaseRows,
+  OwnFileSystem,
+  ScannerFileStalledError,
+  StallTracker,
+} from "./ScannerFiles.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { parseGitfileTarget } from "./worktreeContainer.ts";
 import {
@@ -1131,6 +1136,7 @@ function sameTranscriptIdentity(left: TranscriptIdentity, right: TranscriptIdent
 export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const processRunner = yield* ProcessRunner.ProcessRunner;
+  const databaseRows = yield* DatabaseRows;
   // Concurrent client imports must not hold multiple selected-history budgets.
   const importReadLock = yield* Semaphore.make(1);
   const path = yield* Path.Path;
@@ -1145,9 +1151,13 @@ export const make = Effect.gen(function* () {
   // Resolved candidates are compared with T3's folders as resolved too, so a symlinked base still matches.
   const realPathOf = (directory: string) =>
     fileSystem.realPath(directory).pipe(Effect.orElseSucceed(() => directory));
+  // T3's own folders are resolved in this process: the server does not wait on the helper to start.
+  const ownFileSystem = (yield* OwnFileSystem) ?? fileSystem;
+  const realOwnPathOf = (directory: string) =>
+    ownFileSystem.realPath(directory).pipe(Effect.orElseSucceed(() => directory));
   const realT3Dirs = {
-    baseDir: yield* realPathOf(configuredT3Dirs.baseDir),
-    worktreesDir: yield* realPathOf(configuredT3Dirs.worktreesDir),
+    baseDir: yield* realOwnPathOf(configuredT3Dirs.baseDir),
+    worktreesDir: yield* realOwnPathOf(configuredT3Dirs.worktreesDir),
   };
   const platform = yield* HostProcess.Platform;
   const isWindows = platform === "win32";
@@ -1288,6 +1298,10 @@ export const make = Effect.gen(function* () {
   // each phase that touches them.
   const blockedGitFilePaths = new Map<string, number>();
 
+  const noteStall = Effect.map(StallTracker, (tracker) => {
+    if (tracker !== undefined) tracker.stalled = true;
+  });
+
   /** Reads small files without the libuv pool; "" when missing, unreadable or blocked. */
   const readGitFiles = Effect.fn("AgentSessionScanner.readGitFiles")(function* (
     filePaths: ReadonlyArray<string>,
@@ -1301,7 +1315,7 @@ export const make = Effect.gen(function* () {
         if (isWindows) {
           return fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => ""));
         }
-        if ((blockedGitFilePaths.get(filePath) ?? 0) > now) return Effect.succeed("");
+        if ((blockedGitFilePaths.get(filePath) ?? 0) > now) return Effect.as(noteStall, "");
         blockedGitFilePaths.delete(filePath);
         return processRunner
           .run({
@@ -1313,6 +1327,7 @@ export const make = Effect.gen(function* () {
             outputMode: "truncate",
           })
           .pipe(
+            Effect.tap((result) => (result.timedOut ? noteStall : Effect.void)),
             Effect.map((result) => {
               if (result.timedOut) {
                 if (blockedGitFilePaths.size >= MAX_BLOCKED_GIT_FILE_PATHS) {
@@ -1899,18 +1914,10 @@ export const make = Effect.gen(function* () {
     query: string,
     limit: number,
   ) {
-    return yield* Effect.try({
-      try: () => {
-        const database = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
-        try {
-          database.exec("PRAGMA busy_timeout = 100");
-          return database.prepare(query).all(limit);
-        } finally {
-          database.close();
-        }
-      },
-      catch: (cause) => new CodexStateReadError({ databasePath, cause }),
-    }).pipe(Effect.orElseSucceed(() => []));
+    return yield* databaseRows(databasePath, query, limit).pipe(
+      Effect.mapError((cause) => new CodexStateReadError({ databasePath, cause })),
+      Effect.orElseSucceed(() => []),
+    );
   });
 
   const readCodexGlobalStateJson = Effect.fn("AgentSessionScanner.readCodexGlobalStateJson")(
@@ -2420,10 +2427,13 @@ export const make = Effect.gen(function* () {
 
   let cachedCandidates: Effect.Success<ReturnType<typeof collectCandidates>> | null = null;
 
-  const scan: AgentSessionScanner["Service"]["scan"] = Effect.gen(function* () {
+  const scanProjects = Effect.fnUntraced(function* (tracker: {
+    stalled: boolean;
+    timeouts: number;
+  }) {
     const { projects: importedProjects, roots: explicitRoots } = yield* listProjects();
     cachedCandidates = yield* collectCandidates();
-    const { candidates: raw, truncated } = cachedCandidates;
+    const { candidates: raw } = cachedCandidates;
 
     const merged = new Map<
       string,
@@ -2512,16 +2522,35 @@ export const make = Effect.gen(function* () {
       return right.lastActiveAt.localeCompare(left.lastActiveAt);
     });
 
+    // A stalled read leaves this collection short, so an import must collect again.
+    if (tracker.stalled) cachedCandidates = { ...cachedCandidates, metadataTruncated: true };
     return {
       candidates,
       scannedAt: DateTime.formatIso(yield* DateTime.now),
-      ...(truncated ? { truncated: true } : {}),
+      ...(cachedCandidates.truncated || tracker.stalled ? { truncated: true } : {}),
     };
   });
+
+  const scan: AgentSessionScanner["Service"]["scan"] = Effect.suspend(() => {
+    const tracker = { stalled: false, timeouts: 0 };
+    return scanProjects(tracker).pipe(Effect.provideService(StallTracker, tracker));
+  });
+
+  // An import lists sessions, so one that could not read something fails rather than come up short.
+  const failIfStalled = (tracker: { stalled: boolean }, workspaceRoot: string) =>
+    tracker.stalled
+      ? Effect.fail(
+          new AgentSessionScanError({
+            operation: "read-projects",
+            cause: new ScannerFileStalledError({ path: workspaceRoot }),
+          }),
+        )
+      : Effect.void;
 
   const prepareRecentThreads = Effect.fn("AgentSessionScanner.prepareRecentThreads")(function* (
     workspaceRoot: string,
     completedSources: ReadonlyArray<AgentSessionImportSource>,
+    tracker: { stalled: boolean; timeouts: number },
   ) {
     const { roots: explicitRoots } = yield* listProjects();
     const root = path.resolve(expandHomePath(workspaceRoot, homeDir));
@@ -2560,7 +2589,26 @@ export const make = Effect.gen(function* () {
       const expanded = expandHomePath(candidate.cwd, homeDir);
       return path.isAbsolute(expanded) ? [path.resolve(expanded)] : [];
     });
-    const directoryProjects = yield* resolveDirectoryProjects(candidateDirectories, explicitRoots);
+    // A stall in another project's folder must not fail this import, so only reads at or below
+    // the requested root count against it.
+    const isWithinImportRoot = (directory: string) =>
+      normalizeForWorktreeMatch(directory, foldWorktreeCase).startsWith(
+        normalizeForWorktreeMatch(root, foldWorktreeCase),
+      );
+    const elsewhere = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(Effect.provideService(StallTracker, { stalled: false, timeouts: 0 }));
+    const directoryProjects = yield* resolveDirectoryProjects(
+      candidateDirectories.filter(isWithinImportRoot),
+      explicitRoots,
+    );
+    for (const [directory, project] of yield* elsewhere(
+      resolveDirectoryProjects(
+        candidateDirectories.filter((directory) => !isWithinImportRoot(directory)),
+        explicitRoots,
+      ),
+    )) {
+      directoryProjects.set(directory, project);
+    }
     const belongsToRoot = Effect.fn("AgentSessionScanner.belongsToRoot")(function* (
       resolved: string,
     ) {
@@ -2618,7 +2666,13 @@ export const make = Effect.gen(function* () {
       const expanded = expandHomePath(candidate.cwd, homeDir);
       if (!path.isAbsolute(expanded)) continue;
       const resolved = path.resolve(expanded);
-      if (!(yield* belongsToRoot(resolved))) continue;
+      if (
+        !(yield* isWithinImportRoot(resolved)
+          ? belongsToRoot(resolved)
+          : elsewhere(belongsToRoot(resolved)))
+      ) {
+        continue;
+      }
 
       for (const transcript of candidate.transcripts) {
         if (
@@ -2634,6 +2688,9 @@ export const make = Effect.gen(function* () {
         });
       }
     }
+
+    if (tracker.stalled) cachedCandidates = null;
+    yield* failIfStalled(tracker, workspaceRoot);
 
     eligibleTranscripts.sort((left, right) =>
       compareTranscriptsNewestFirst(left.transcript, right.transcript),
@@ -2876,7 +2933,11 @@ export const make = Effect.gen(function* () {
             source,
             worktree,
           });
-        }).pipe(importReadLock.withPermits(1)),
+        }).pipe(
+          Effect.tap(() => failIfStalled(tracker, workspaceRoot)),
+          Effect.provideService(StallTracker, tracker),
+          importReadLock.withPermits(1),
+        ),
       ),
       Stream.map(Option.toArray),
       Stream.flattenIterable,
@@ -2886,7 +2947,15 @@ export const make = Effect.gen(function* () {
   const recentThreads: AgentSessionScanner["Service"]["recentThreads"] = (
     workspaceRoot,
     completedSources = [],
-  ) => Stream.unwrap(prepareRecentThreads(workspaceRoot, completedSources));
+  ) =>
+    Stream.unwrap(
+      Effect.suspend(() => {
+        const tracker = { stalled: false, timeouts: 0 };
+        return prepareRecentThreads(workspaceRoot, completedSources, tracker).pipe(
+          Effect.provideService(StallTracker, tracker),
+        );
+      }),
+    );
 
   return AgentSessionScanner.of({ scan, recentThreads });
 });

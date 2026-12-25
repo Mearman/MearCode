@@ -3855,7 +3855,13 @@ export const layer: Layer.Layer<
                     .pipe(Effect.map(Option.getOrUndefined))
                 : undefined;
             const cwd = thread.worktreePath ?? project?.workspaceRoot;
-            const shared = project ? yield* sharedCheckoutRoots(project, policyPaths) : undefined;
+            const shared = project
+              ? yield* sharedCheckoutRoots(project, policyPaths).pipe(
+                  Effect.mapError(
+                    (cause) => new ProviderTurnStartError({ runId: input.runId, cause }),
+                  ),
+                )
+              : undefined;
             // Settling a turn a restart cut off, or moving to a compacted session, changes what a
             // start reads, so it starts again; each can happen once.
             const startAttempt = start(input, captureStartingRun, admissionValid, shared?.paths);
