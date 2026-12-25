@@ -1450,7 +1450,8 @@ export const layer = Layer.effect(
         Effect.asVoid,
       );
 
-    // A failed read reads as not moving: the orchestrator checks the send again.
+    // A failed read reads as not moving. The orchestrator still refuses a send to a departing or
+    // departed thread, but not to a pending one, where the send cancels the move.
     const threadHandoff = (threadId: string | null) =>
       threadId === null
         ? Effect.undefined
@@ -1458,6 +1459,16 @@ export const layer = Layer.effect(
             Effect.map((shell) => shell?.handoff),
             Effect.orElseSucceed(() => undefined),
           );
+
+    // The slot each held task was due at, so a fixed-time run that waited out its grace period
+    // still goes out. Lost on restart, where the slot reads as missed.
+    const heldSlots = new Map<ScheduledTaskId, string | null>();
+    const holdForMove = Effect.fn("ScheduledTaskService.holdForMove")(function* (
+      task: ScheduledTask,
+    ) {
+      heldSlots.set(task.id, task.nextRunAt);
+      return { task, threadId: null, dispatchFailed: false };
+    });
 
     // Passed: exit 0. Skipped: any other exit. A string: the command could not finish.
     const checkGate = Effect.fn("ScheduledTaskService.checkGate")(function* (
@@ -1576,9 +1587,7 @@ export const layer = Layer.effect(
         // Run now is an explicit request, so it does not wait for a move.
         const handoff = trigger === "manual" ? undefined : yield* threadHandoff(active.threadId);
         // Nothing is written, so the task stays due and the next poll looks again.
-        if (trigger === "scheduled" && isMoving(handoff)) {
-          return { task: active, threadId: null, dispatchFailed: false };
-        }
+        if (trigger === "scheduled" && isMoving(handoff)) return yield* holdForMove(active);
         // Nothing runs here for a thread that left; the send below records why and disables the task.
         const departed = handoff?.state === "departed";
         // A thread that stays busy would otherwise collect one copy of the
@@ -1672,7 +1681,7 @@ export const layer = Layer.effect(
         }
         // A move can start while the gate runs.
         if (gated && isMoving(yield* threadHandoff(active.threadId))) {
-          return { task: active, threadId: null, dispatchFailed: false };
+          return yield* holdForMove(active);
         }
         // A pause or edit while the checks above awaited wins; the next poll reads the saved task.
         if (
@@ -2091,16 +2100,18 @@ export const layer = Layer.effect(
                 : dueAt;
               return slot === null
                 ? threadHandoff(task.threadId).pipe(
-                    Effect.flatMap((handoff) =>
-                      isMoving(handoff)
-                        ? rescheduleMissedRun(task, now, "thread is moving")
+                    Effect.flatMap((handoff) => {
+                      if (isMoving(handoff)) return holdForMove(task);
+                      // Kept until the row moves on, as later polls see the same slot while it runs.
+                      return heldSlots.get(task.id) === task.nextRunAt
+                        ? runTask(task, "scheduled", undefined, dueAt)
                         : rescheduleMissedRun(
                             task,
                             now,
                             "missed",
                             "Missed a scheduled run because the server was not running at that time.",
-                          ),
-                    ),
+                          );
+                    }),
                   )
                 : runTask(task, "scheduled", undefined, slot);
             }).pipe(
