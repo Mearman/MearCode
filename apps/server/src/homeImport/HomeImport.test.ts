@@ -56,6 +56,8 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { recoverableThreadIds } from "../persistence/databaseLiveState.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
 import { holdServerOwnershipLock } from "../serverOwnership.ts";
+import { ForkMigrations, type ForkMigration } from "../persistence/ForkMigrations.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CARRIED_TABLES, listDataTables } from "./detachImportedDatabase.ts";
 import { importHome } from "./HomeImport.ts";
 import { rewriteImportedSettings } from "./importedSettings.ts";
@@ -612,6 +614,30 @@ const withHomes = Effect.fn("test.withHomes")(function* () {
 });
 
 describe("importHome", () => {
+  it.live("keeps the fork history, so the first start does not rerun a fork migration", () =>
+    Effect.gen(function* () {
+      const { path, destinationState, run } = yield* withHomes();
+      // A second run would fail on the table that is already there.
+      const probe: ForkMigration = [
+        5,
+        "Probe",
+        Effect.flatMap(SqlClient.SqlClient, (sql) => sql`CREATE TABLE fork_probe (id integer)`),
+      ];
+      yield* Effect.gen(function* () {
+        yield* run;
+        const ledger = yield* Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`SELECT name FROM fork_migrations`,
+        ).pipe(
+          Effect.provide(
+            SqlitePersistence.layerFromPath(path.join(destinationState, "statev2.sqlite")),
+          ),
+        );
+        expect(ledger).toEqual([{ name: "Probe" }]);
+      }).pipe(Effect.provideService(ForkMigrations, [probe]));
+    }).pipe(Effect.scoped, Effect.provide(layerFiles)),
+  );
+
   it.live("carries the history, closes everything live and leaves the source untouched", () =>
     Effect.gen(function* () {
       const { fs, path, sourceHome, destinationHome, destinationState, worktree, run } =
