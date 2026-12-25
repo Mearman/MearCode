@@ -1218,9 +1218,12 @@ const make = Effect.gen(function* () {
       const there = followScope(scope.thread, remote);
       // A later cancel stops what started there since; a retry of this one, nothing new. Named for
       // the task, since follow-up tasks share the thread there.
-      const key = `cancel:${encodeURIComponent(scope.thread.threadId)}:${encodeURIComponent(task.id)}:${
-        input.clientRequestId ?? (yield* random.uuidV4())
-      }`;
+      // Digested, since a clientRequestId has a length limit that these ids together pass.
+      const key = `cancel:${canonicalJsonDigest([
+        scope.thread.threadId,
+        task.id,
+        input.clientRequestId ?? (yield* random.uuidV4()),
+      ])}`;
       if (task.result !== null) {
         // Best effort: the result stands whether or not the stop gets there.
         yield* stopThere(there, remote, key, reason).pipe(

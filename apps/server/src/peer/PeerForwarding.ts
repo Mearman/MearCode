@@ -21,7 +21,6 @@ import * as Exit from "effect/Exit";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import type * as Tool from "effect/ai/Tool";
@@ -265,21 +264,22 @@ const make = Effect.gen(function* () {
         // Another call of the same made key may have succeeded and removed it.
         return secretName === undefined ? Effect.void : Effect.asVoid(sends.claim(record));
       }),
-      release: (exit: Exit.Exit<unknown, unknown>) =>
-        Effect.gen(function* () {
-          group.calls -= 1;
-          // A call that was interrupted may have left.
-          group.spared ||= Exit.isSuccess(exit) || Exit.hasInterrupts(exit);
-          if (group.calls === 0) inFlight.delete(id);
-          const row = yield* sends.find(send);
-          if (Option.isNone(row)) return;
-          // A key made here is of no further use once the caller has its result. One no call
-          // of which ran is free again, unless an earlier attempt may have.
-          const done =
-            (Exit.isSuccess(exit) && row.value.madeHere) ||
-            (group.calls === 0 && group.claimed && !group.spared);
-          if (done) yield* sends.remove(send);
-        }).pipe(keys.withPermits(1)),
+      release: Effect.fn("PeerForwarding.releaseKey")(function* (
+        exit: Exit.Exit<unknown, unknown>,
+      ) {
+        group.calls -= 1;
+        // A call that was interrupted may have left.
+        group.spared ||= Exit.isSuccess(exit) || Exit.hasInterrupts(exit);
+        if (group.calls === 0) inFlight.delete(id);
+        const row = yield* sends.find(send);
+        if (Option.isNone(row)) return;
+        // A key made here is of no further use once the caller has its result. One no call
+        // of which ran is free again, unless an earlier attempt may have.
+        const done =
+          (Exit.isSuccess(exit) && row.value.madeHere) ||
+          (group.calls === 0 && group.claimed && !group.spared);
+        if (done) yield* sends.remove(send);
+      }, keys.withPermits(1)),
     };
   }, keys.withPermits(1));
 

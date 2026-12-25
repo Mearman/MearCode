@@ -1706,15 +1706,14 @@ it.effect("the same key from the thread's next provider session is the same task
 it.effect("the same key delegated to another machine is another task, tracked here", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { a } = yield* setupDelegation();
       const cellar = descriptorOf("environment-cellar", "Cellar", { runScopedThreadWait: true });
-      // A second machine needs a socket of its own.
+      // A second machine needs a socket of its own, and closes after the laptop stops following.
       const apart = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest));
       const second = yield* serveBox(yield* makeBoxThread, { descriptor: cellar }).pipe(
         Effect.provideContext(apart),
       );
+      const { a } = yield* setupDelegation();
       yield* linkTo(a.links, second, "full-access");
-
       const delegateTo = (environmentId: EnvironmentId) =>
         a.call("delegate_task", {
           task: "Run the full suite.",
