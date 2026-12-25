@@ -88,9 +88,7 @@ describe("routeHealthText", () => {
   const nowMs = 10 * 3_600_000;
   const health = {
     lastConnected: { routeId: "tailnet", at: nowMs - 3 * 3_600_000 },
-    failures: new Map([
-      ["lan", { error: silence, at: nowMs - 5 * 60_000, answered: false }],
-    ]),
+    failures: new Map([["lan", { error: silence, at: nowMs - 5 * 60_000, answered: false }]]),
   };
   const text = (routeId: string, inUse = false) =>
     routeHealthText({ health, routeId, inUse, nowMs });
