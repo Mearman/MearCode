@@ -2,6 +2,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { shownRunStop } from "./shownRunStop";
 import { useRememberThreadProject } from "./useRememberThreadProject";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
@@ -1126,26 +1127,16 @@ function ThreadRouteContent(
     if (
       !selectedThread ||
       scopedThreadKey(selectedThread.environmentId, selectedThread.id) !== threadKey ||
-      !readEnvironmentScope(selectedThread.environmentId, AuthOrchestrationOperateScope) ||
-      composer.interruptibleRunId === null ||
-      (confirmedRunId !== null && confirmedRunId !== composer.interruptibleRunId)
+      !readEnvironmentScope(selectedThread.environmentId, AuthOrchestrationOperateScope)
     ) {
       return;
     }
+    const stop = shownRunStop(selectedThread, composer.interruptibleRunId, confirmedRunId);
+    if (stop === null) return;
     confirmedStopTargetsRef.current.add(
-      JSON.stringify([
-        selectedThread.environmentId,
-        selectedThread.id,
-        composer.interruptibleRunId,
-      ]),
+      JSON.stringify([stop.environmentId, stop.input.threadId, stop.input.runId]),
     );
-    return interruptThreadTurn({
-      environmentId: selectedThread.environmentId,
-      input: {
-        threadId: selectedThread.id,
-        runId: composer.interruptibleRunId,
-      },
-    });
+    return interruptThreadTurn(stop);
   });
 
   const handleResumeQueue = async () => {
