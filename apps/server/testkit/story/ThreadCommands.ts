@@ -280,24 +280,25 @@ export const Thread = {
     } as CommandBuilder;
   },
 
-  /** Steers the run at `run` in `runs`, whatever state it is in by now. */
-  steerRun: (threadId: ThreadId, run: number, text: string): CommandBuilder => ({
+  /** Steers or restarts a named run, or the run at `run` in `runs`, in any state. */
+  steerRun: (
+    threadId: ThreadId,
+    run: number | RunId,
+    text: string,
+    type: "steer_active" | "restart_active" = "steer_active",
+  ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `steer run ${run} ${quote(text)}`,
     threadId,
     build: Effect.fn("Story.Thread.steerRun")(function* (ctx, tid) {
-      const runId = yield* orFail(
-        (yield* projectionOf(ctx.orchestrator, tid)).runs[run]?.id,
-        `Thread.steerRun: ${tid} has no run ${run}`,
-      );
-      return dispatchMessage(
-        ctx,
-        tid,
-        "steer",
-        text,
-        { type: "steer_active", targetRunId: runId },
-        {},
-      );
+      const runId =
+        typeof run === "number"
+          ? yield* orFail(
+              (yield* projectionOf(ctx.orchestrator, tid)).runs[run]?.id,
+              `Thread.steerRun: ${tid} has no run ${run}`,
+            )
+          : run;
+      return dispatchMessage(ctx, tid, "steer", text, { type, targetRunId: runId }, {});
     }),
   }),
 

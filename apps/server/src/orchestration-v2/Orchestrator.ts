@@ -20778,6 +20778,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               commandId: command.commandId,
               commandType: command.type,
               cause: `Run ${run.id} is not interruptible.`,
+              reason: yield* runRefusalReason(command, command.threadId, run),
             });
           }
           const dispatch = yield* dispatchWithReceiptEffect(target, [], undefined, {
