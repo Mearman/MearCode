@@ -176,6 +176,22 @@ describe("queue wait reason", () => {
     ]);
   });
 
+  it("shows the rewind over a limit that a Send now has lifted", () => {
+    const limited = run("1", { status: "failed", rootNodeId: "node:1", completedAt: at("01:00:00") });
+    const elsewhere = run("2", {
+      status: "completed",
+      providerInstanceId: "claude",
+      completedAt: at("02:00:00"),
+    });
+    const turnItems = [
+      { ...limitFailure, failure: { ...limitFailure.failure, resetAt: "2026-01-01T13:00:00Z" } },
+    ];
+    const reasonOf = (next: OrchestrationV2Run) =>
+      lastWait(projection({ runs: [limited, elsewhere, next], turnItems })).reason;
+    expect(reasonOf(run("3"))).toBe("usage_limit");
+    expect(reasonOf(run("3", { queueRewinding: true }))).toBe("rewinding");
+  });
+
   it("forgets the cause on release", () => {
     const released = releaseQueuedRun(holdQueuedRun(waiting, "stopped"));
     expect(released.queueHeld).toBe(false);
