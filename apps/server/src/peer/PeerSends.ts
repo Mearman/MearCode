@@ -43,9 +43,8 @@ export const make = Effect.gen(function* () {
     );
 
   /** Stores `send` unless its key is already kept. `kept` is what the key now holds. */
-  const claim = (send: PeerSend) =>
-    Effect.gen(function* () {
-      const inserted = yield* sql`
+  const claim = Effect.fn("PeerSends.claim")(function* (send: PeerSend) {
+    const inserted = yield* sql`
         INSERT INTO fork_peer_sends (
           sender, operation, environment_id, request_key, sent_hash, secret_name, made_here
         ) VALUES (
@@ -55,8 +54,8 @@ export const make = Effect.gen(function* () {
         ON CONFLICT DO NOTHING
         RETURNING 1 AS inserted
       `.pipe(Effect.orDie);
-      return { fresh: inserted.length > 0, kept: yield* find(send) };
-    });
+    return { fresh: inserted.length > 0, kept: yield* find(send) };
+  });
 
   const remove = (key: PeerSendKey) =>
     sql`DELETE FROM fork_peer_sends WHERE ${matching(key)}`.pipe(Effect.asVoid, Effect.orDie);
