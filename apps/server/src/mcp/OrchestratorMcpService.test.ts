@@ -5181,7 +5181,7 @@ describe("OrchestratorMcpService thread stop", () => {
             })
             .pipe(Effect.flip);
           assert.equal(refused.code, "thread_not_interruptible");
-          assert.include(refused.message, "this thread has no run");
+          assert.equal(refused.message, "Nothing was stopped: this thread has no such turn.");
           assert.deepEqual(
             (yield* orchestrator.getThreadProjection(childThreadId)).runs.map((run) => run.status),
             ["running"],
