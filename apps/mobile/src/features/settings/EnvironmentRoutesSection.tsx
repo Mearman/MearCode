@@ -266,9 +266,7 @@ function RouteRow(props: {
     .filter((part) => part !== null)
     .join(" · ");
   const refusedHint =
-    props.refused && address !== null
-      ? gt`Pair this address again with Add route.`
-      : null;
+    props.refused && address !== null ? gt`Pair this address again with Add route.` : null;
   const style = useAnimatedStyle(() => ({
     transform: [
       {
