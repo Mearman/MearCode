@@ -82,6 +82,22 @@ describe("check:changed", () => {
       }),
   );
 
+  it("tests every package that has a test task in its Vite config", () => {
+    const packages = readWorkspace();
+    const root = NodePath.resolve(import.meta.dirname, "..");
+    const withTask = packages.filter(({ dir, name }) => {
+      // Web's tests run in jobs of their own.
+      if (name === "@t3tools/web") return false;
+      const config = NodePath.join(root, dir, "vite.config.ts");
+      return (
+        NodeFS.existsSync(config) &&
+        /tasks: \{[^]*?\n\s+"?test"?: \{\s+command:/.test(NodeFS.readFileSync(config, "utf8"))
+      );
+    });
+    expect(withTask.map((entry) => entry.name)).toContain("@t3tools/shared");
+    expect(withTask.filter((entry) => !entry.hasTest).map((entry) => entry.name)).toEqual([]);
+  });
+
   it("opens the built desktop app only for startup, settlement, and sidebar changes", () => {
     const packages = readWorkspace();
     const launches = (file: string) => decide([file], packages, false).outputs.desktop_launch;
