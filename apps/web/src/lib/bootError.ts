@@ -1,4 +1,4 @@
-import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
 
 // This module is bundled alone, outside the workspace, so it reads the build's defines directly
 // (the same ones packages/shared/src/cliRelease.ts and productName.ts read).

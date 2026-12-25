@@ -1,4 +1,4 @@
-import type { ServerSettings } from "@t3tools/contracts";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Predicate from "effect/Predicate";
 
 type Json = Readonly<Record<string, unknown>>;

@@ -7,7 +7,8 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import { Command, Flag } from "effect/cli";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 
 import { type HomeImportReport, importHome } from "../homeImport/HomeImport.ts";
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";

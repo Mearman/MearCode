@@ -32,7 +32,8 @@ const UPSTREAM_COMMAND_PATTERN =
   /(?<![\w./@-]|npx |bunx |dlx |watch |mailbox |saved )(?!t3 connect devices)t3(?= (?:app|auth|browser|connect|doctor|environment|feedback|help|import|install|mcp|pair|policy|project|serve|service|start|status|theme|thread|trace|triage|uninstall|up|update|usage|workflow|--help|--version)\b|(?<=`t3)(?:\\?`| [[./<]| command))/g;
 
 /** Upstream's home folder and Linux service unit, as text shows them to people. Global, as above. */
-const UPSTREAM_DATA_PATTERN = /(?<=~\/\.)t3(?![\w-])|(?<![\w.])t3code(?=\.service\b)/g;
+const UPSTREAM_DATA_PATTERN =
+  /(?<=(?:~\/|\$HOME\\|%USERPROFILE%\\)\.)t3(?![\w-])|(?<![\w.])t3code(?=\.service\b)/g;
 
 /**
  * A package runner fetching upstream's CLI, at any version. A fork publishes no package, so text

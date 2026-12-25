@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Bundles packages/shared the way the build configs do.
 import * as NodeBuffer from "node:buffer";
 import * as NodePath from "node:path";
-import { ExecutionEnvironmentCapabilities } from "@t3tools/contracts";
+import { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
 import * as Schema from "effect/Schema";
 import { Rolldown } from "vite-plus/pack";
 import { afterEach, expect, it, vi } from "vite-plus/test";
