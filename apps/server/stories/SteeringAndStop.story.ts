@@ -1395,6 +1395,10 @@ describe("Spec: Refusals Carry A Reason", () => {
       refused("run-not-known"),
       Story.when(Thread.interrupt(t1, { run: elsewhere, holdQueue: true })),
       refused("run-not-known"),
+      Story.when(Thread.steerRun(t1, elsewhere, "to nowhere")),
+      refused("run-not-known"),
+      Story.when(Thread.steerRun(t1, elsewhere, "start again", "restart_active")),
+      refused("run-not-known"),
     );
   });
 
