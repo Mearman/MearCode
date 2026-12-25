@@ -239,6 +239,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
   it.effect("opens a current T3 home while a running server owns it", () =>
     Effect.gen(function* () {
       yield* migrateTo();
+      const { dbPath } = yield* ServerConfig.ServerConfig;
+      yield* runForkMigrations().pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
       yield* ownT3Home();
 
       yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerCliConfig));
