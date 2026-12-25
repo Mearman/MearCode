@@ -1278,3 +1278,87 @@ it.effect("replays an attachment send after the client loses the reply", () => {
     ),
   );
 });
+
+it.effect("t3_queue judges a pull request wake against the notices already delivered", () => {
+  const target = ThreadId.make("mcp-core-queue-wake-thread");
+  const startedAt = "2026-01-01T00:00:00.000Z";
+  const shell = McpToolAccessTestkit.liveThreadShell(target, {});
+  const key = (number: number) => ({ host: "github.com", repository: "owner/repo", number });
+  const watch = (headSha: string) => ({
+    startedAt,
+    headSha,
+    failedChecks: [],
+    passed: false,
+    passedChecks: [],
+  });
+  const link = (number: number, watched: object) => ({
+    ...key(number),
+    url: `https://github.com/owner/repo/pull/${number}`,
+    source: "manual",
+    linkedAt: startedAt,
+    snapshot: null,
+    stack: null,
+    ...watched,
+  });
+  const stamp = (number: number, headSha: string) => ({
+    ...key(number),
+    headSha,
+    watchStartedAt: startedAt,
+  });
+  const notice = (id: string, source: object) => ({
+    id: MessageId.make(id),
+    role: "user",
+    text: "Checks finished",
+    createdBy: "agent",
+    creationSource: "provider",
+    notification: { summary: "Checks finished", source: { kind: "monitor", ...source } },
+  });
+  // The first watch ended with a notice, long delivered. The second has not read its head yet.
+  const ended = notice("message:ended", {
+    pullRequest: { ...stamp(1, "a"), watchEnded: true },
+  });
+  const wake = notice("message:wake", {
+    pullRequest: stamp(1, "a"),
+    otherPullRequests: [stamp(2, "b")],
+  });
+  const records = {
+    thread: {
+      ...McpToolAccessTestkit.idleThreadProjection(shell).thread,
+      pullRequests: [link(1, { endedWatch: watch("a") }), link(2, { watch: watch("b") })],
+    },
+    runs: [
+      makeRun(target, RunId.make("run:wake"), shell.createdAt, {
+        providerInstanceId: shell.providerInstanceId,
+        modelSelection: shell.modelSelection,
+        userMessageId: wake.id,
+        status: "queued",
+        queuePosition: 1,
+        startedAt: null,
+      }),
+    ],
+    providerSessions: [],
+    turnItems: [],
+    messages: [ended, wake],
+  };
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const listed = yield* server
+      .callTool({ name: "t3_queue", arguments: { action: "list", threadId: target } })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope("read-only")),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+
+    expect(listed.structuredContent).toMatchObject({ items: [{ waitReason: "starting" }] });
+  }).pipe(
+    Effect.provide(
+      layerThreadServer({
+        seedThreads: [shell],
+        wrapThreads: () => ({
+          getProjectThreadRecords: () => Effect.succeed(records as never),
+          getMessagesById: () => Effect.succeed(new Map([[wake.id, wake as never]])),
+        }),
+      }),
+    ),
+  );
+});
