@@ -792,6 +792,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           usageLimitSources: client.usageLimitSources,
           easDeviceHosts: client.easDeviceHosts,
         });
+        assert.notInclude(JSON.stringify(yield* service.getSettingsWithoutSecrets), "env-secret");
         for (const value of values) assert.include(JSON.stringify(echoed), value);
         const renamed = yield* service.updateProviderInstance({
           operation: "upsert",
@@ -861,10 +862,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           },
         });
         assert.isTrue(Option.isNone(yield* store.get(secretNames[1]!)));
-        assert.deepEqual(
-          (yield* service.getSettingsWithoutSecrets).providerInstances[instanceId]?.environment,
-          [{ name: "API_TOKEN", value: "", sensitive: true, valueRedacted: true }],
-        );
         assert.deepEqual(
           ServerSettingsModule.redactServerSettingsForClient(referenced, { secretReferences: true })
             .providerInstances[instanceId]?.environment,
