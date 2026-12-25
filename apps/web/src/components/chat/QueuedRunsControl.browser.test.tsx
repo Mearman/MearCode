@@ -84,7 +84,10 @@ vi.mock(import("../../state/threads"), async (importOriginal) => {
   ).pipe(Atom.keepAlive);
   return {
     ...(await importOriginal()),
-    environmentThreadDetails: createEnvironmentThreadDetailAtoms(() => state.threadState),
+    environmentThreadDetails: {
+      ...createEnvironmentThreadDetailAtoms(() => state.threadState),
+      waitingCardsAtom: () => Atom.make<ReadonlyArray<never>>([]),
+    },
   };
 });
 

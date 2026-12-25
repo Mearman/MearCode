@@ -5335,6 +5335,8 @@ export const OrchestrationV2GetPendingRequestsInput = Schema.Struct({
   threadId: ThreadId,
   requestId: Schema.optional(RuntimeRequestId),
 });
+export type OrchestrationV2GetPendingRequestsInput =
+  typeof OrchestrationV2GetPendingRequestsInput.Type;
 
 /**
  * What a thread waits for the person to decide, without the thread. Secret and link cards have
