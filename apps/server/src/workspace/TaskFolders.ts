@@ -8,10 +8,7 @@ import {
   managedPolicyDeniedMessage,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts/managedPolicy";
-import {
-  linkOriginIsFenced,
-  type OrchestrationV2LinkOrigin,
-} from "@t3tools/contracts/orchestrationV2";
+import { type OrchestrationV2LinkOrigin } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectTrackedFolder } from "@t3tools/contracts/project";
 import {
   isRuntimeModeAbove,
@@ -56,6 +53,7 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { linkHasFullAccessHere } from "../policy/linkAccess.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -322,13 +320,17 @@ export type ProjectCommands = "permitted" | "request-not-permitted" | "agent-bel
 export type ProjectCommandsNow = ProjectCommands | Effect.Effect<ProjectCommands>;
 
 /**
- * A layout command is the project owner's own code. A link paired below full access grants T3's
- * tools only (see `mcp/linkOrigin.ts`), so work it started never runs one.
+ * A layout command is the project owner's own code. A link below full access here grants T3's
+ * tools only (see `mcp/linkOrigin.ts`), so work it started never runs one. `maxRuntimeMode` is
+ * the administrator's limit, which holds a link as it holds a thread.
  */
 export const projectCommandsForLink = (
   origin: OrchestrationV2LinkOrigin | undefined,
+  maxRuntimeMode: RuntimeMode | undefined,
 ): ProjectCommands =>
-  origin === undefined || !linkOriginIsFenced(origin) ? "permitted" : "request-not-permitted";
+  origin === undefined || linkHasFullAccessHere(origin, maxRuntimeMode)
+    ? "permitted"
+    : "request-not-permitted";
 
 /**
  * For a worktree an agent asked for. Below Full access the agent's own commands wait for a
@@ -344,7 +346,7 @@ export const projectCommandsForAgent = (
   },
   maxRuntimeMode: RuntimeMode | undefined,
 ): ProjectCommands => {
-  const link = projectCommandsForLink(origin);
+  const link = projectCommandsForLink(origin, maxRuntimeMode);
   if (link !== "permitted") return link;
   return modes.runtimeMode === "full-access" &&
     !isRuntimeModeAbove(modes.runtimeMode, maxRuntimeMode) &&

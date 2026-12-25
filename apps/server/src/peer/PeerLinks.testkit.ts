@@ -1,5 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
@@ -59,10 +60,10 @@ export const descriptorOf = (
 });
 
 /** An environment's own sessions and pairing links, on a database and secret store of its own. */
-export const layerEnvironmentAuth = (prefix: string) =>
+export const layerEnvironmentAuth = (prefix: string, policy?: ManagedPolicySummary) =>
   EnvironmentAuth.layer.pipe(
     Layer.provideMerge(ManagedPolicy.layerTest()),
-    Layer.provideMerge(ServerSettings.layerTest()),
+    Layer.provideMerge(ServerSettings.layerTest({}, policy)),
     Layer.provide(Sqlite.layerMemory),
     Layer.provideMerge(ServerSecretStore.layer),
     Layer.provideMerge(ServerEnvironment.layerIdentity),
@@ -82,6 +83,8 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
   tools: Layer.Layer<never, E, R>,
   /** More of its HTTP routes, whose handlers get the same auth and settings. */
   routes: Layer.Layer<never, E2, R2> = Layer.empty,
+  /** The administrator's policy it runs under. */
+  policy?: ManagedPolicySummary,
 ) =>
   Effect.gen(function* () {
     const descriptor = yield* Ref.make(initial);
@@ -94,7 +97,7 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
       getEnvironmentId: Ref.get(descriptor).pipe(Effect.map((current) => current.environmentId)),
       getDescriptor: Ref.get(descriptor),
     });
-    const authContext = yield* Layer.build(layerEnvironmentAuth("t3-peer-link-peer-"));
+    const authContext = yield* Layer.build(layerEnvironmentAuth("t3-peer-link-peer-", policy));
     const layerRecordBearers = HttpRouter.middleware(
       (httpEffect) =>
         Effect.gen(function* () {

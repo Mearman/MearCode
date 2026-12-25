@@ -10,8 +10,8 @@ import {
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import {
-  linkOriginIsFenced,
   OrchestrationV2TurnItem,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
@@ -186,6 +186,7 @@ const layerOrchestration = (
   workspace: string,
   captured: Ref.Ref<ReadonlyArray<CapturedTurn>>,
   holdTurn?: Effect.Effect<void>,
+  policy?: ManagedPolicySummary,
 ) => {
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerStores = Layer.mergeAll(
@@ -213,7 +214,7 @@ const layerOrchestration = (
   );
   return ThreadManagement.layer.pipe(
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-    Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),
+    Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest({}, policy))),
     Layer.provideMerge(EventSink.layer.pipe(Layer.provide(layerStores))),
     Layer.provideMerge(layerStores),
   );
@@ -226,11 +227,12 @@ const serveBox = (
   captured: Ref.Ref<ReadonlyArray<CapturedTurn>>,
   projects: ReadonlyArray<Project> = [projectAt("project:box", boxRepo)],
   descriptor = box,
+  policy?: ManagedPolicySummary,
 ) =>
   Effect.gen(function* () {
     const core = yield* Layer.mergeAll(
       ThreadImportService.layer.pipe(
-        Layer.provideMerge(layerOrchestration("box", boxRepo, captured)),
+        Layer.provideMerge(layerOrchestration("box", boxRepo, captured, undefined, policy)),
       ),
       VcsProcess.layer,
     ).pipe(
@@ -283,12 +285,16 @@ const serveBox = (
       Layer.provide(layerUploads),
       Layer.provide(NodeCrypto.layer),
     );
-    const served = yield* servePeer(descriptor, tools, ServerHttp.layerAttachmentUploadRoute).pipe(
-      Effect.provide(Layer.merge(layerCore, layerUploads)),
-    );
+    const served = yield* servePeer(
+      descriptor,
+      tools,
+      ServerHttp.layerAttachmentUploadRoute,
+      policy,
+    ).pipe(Effect.provide(Layer.merge(layerCore, layerUploads)));
     return {
       ...served,
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
+      threads: Context.get(core, ThreadManagement.ThreadManagementService),
     };
   });
 
@@ -303,11 +309,12 @@ const makeLaptop = (
   taskFolder?: TaskFolder,
   // Runs after each settle reads a thread's turns, before it acts on them.
   afterSettleReadsTurns?: Effect.Effect<void>,
+  policy?: ManagedPolicySummary,
 ) =>
   Effect.gen(function* () {
     const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
     const path = yield* Path.Path;
-    const core = yield* layerOrchestration("laptop", laptopRepo, captured, holdTurn).pipe(
+    const core = yield* layerOrchestration("laptop", laptopRepo, captured, holdTurn, policy).pipe(
       Layer.provideMerge(
         ServerSecretStore.layer.pipe(
           Layer.provideMerge(
@@ -413,6 +420,8 @@ const makeLaptop = (
       Layer.provideMerge(forwarding),
       Layer.provide(handoffGit),
       Layer.provide(layerTaskFolders),
+      // Ahead of the support layer's own settings, which carry no policy.
+      Layer.provide(ServerSettings.layerTest({}, policy)),
       Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
       Layer.provide(seedProjects(laptopProjects)),
       Layer.provide(
@@ -1074,16 +1083,41 @@ it.live("a worktree thread is held to its own task folder's repositories", () =>
   ).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live("a thread moved over a limited link stays fenced until its user there adopts it", () =>
+it.live.each([
+  { access: "auto", ceiling: undefined },
+  { access: "full-access", ceiling: "auto" },
+] as const)("a thread moved over a $access link under $ceiling stays fenced until adopted", (row) =>
   Effect.scoped(
     Effect.gen(function* () {
       const path = yield* Path.Path;
       const { root, laptopRepo, boxRepo } = yield* makeRepos;
       const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const policy =
+        row.ceiling === undefined
+          ? undefined
+          : {
+              organization: "Example Corp",
+              lockedSettings: [],
+              limits: { maxRuntimeMode: row.ceiling },
+            };
+      const b = yield* serveBox(
+        boxRepo,
+        path.join(root, "box-state"),
+        turns,
+        undefined,
+        undefined,
+        policy,
+      );
       const a = yield* makeLaptop(laptopRepo, turns);
-      yield* linkTo(a.links, b, "auto");
+      yield* linkTo(a.links, b, row.access);
       yield* seedThread(a, laptopRepo);
+      // The box refuses a thread that runs broader than its link or its policy allows.
+      yield* a.orchestrator.dispatch({
+        type: "thread.runtime-mode.set",
+        commandId: CommandId.make("command:lower-mode"),
+        threadId,
+        runtimeMode: "auto",
+      });
       yield* git(laptopRepo, ["checkout", "--quiet", "-b", "fix/login"]);
 
       const moved = yield* a.handoff.start({ threadId, environmentId: box.environmentId });
@@ -1093,12 +1127,13 @@ it.live("a thread moved over a limited link stays fenced until its user there ad
         .pipe(Effect.map((projection) => projection.thread.linkOrigin));
       // The box cannot tell that a person accepted the move, so the link's fence holds.
       const arrived = yield* origin;
-      // The thread ran in full access on the laptop; here it gets the most its link allows.
+      // It gets no more here than its link allows.
       expect((yield* b.orchestrator.getThreadProjection(moved.threadId)).thread.runtimeMode).toBe(
         "auto",
       );
-      expect(arrived?.access).toBe("auto");
-      expect(arrived !== undefined && linkOriginIsFenced(arrived)).toBe(true);
+      expect(arrived?.access).toBe(row.access);
+      const shell = b.threads.getThreadShell(moved.threadId);
+      expect((yield* shell)?.linkLimited).toBe(row.ceiling === undefined ? undefined : true);
 
       const adopt = b.orchestrator.dispatch({
         type: "thread.link-origin.adopt",
@@ -1107,20 +1142,39 @@ it.live("a thread moved over a limited link stays fenced until its user there ad
       });
       yield* adopt;
       const adopted = yield* origin;
-      expect(adopted).toMatchObject({ access: "auto", adopted: true });
-      expect(adopted !== undefined && linkOriginIsFenced(adopted)).toBe(false);
+      expect(adopted).toMatchObject({ access: row.access, adopted: true });
+      expect((yield* shell)?.linkLimited).toBeUndefined();
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live("a thread still held to a limited link cannot be moved on until it is adopted", () =>
+it.live.each([
+  { access: "auto", ceiling: undefined },
+  { access: "full-access", ceiling: "auto" },
+] as const)("a thread from a $access link under $ceiling cannot move on until adopted", (row) =>
   Effect.scoped(
     Effect.gen(function* () {
       const path = yield* Path.Path;
       const { root, laptopRepo, boxRepo } = yield* makeRepos;
       const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
-      const a = yield* makeLaptop(laptopRepo, turns);
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        row.ceiling === undefined
+          ? undefined
+          : {
+              organization: "Example Corp",
+              lockedSettings: [],
+              limits: { maxRuntimeMode: row.ceiling },
+            },
+      );
       // The link onward is broader than the one this thread came in over.
       yield* linkTo(a.links, b, "full-access");
       yield* a.orchestrator.dispatch({
@@ -1136,7 +1190,7 @@ it.live("a thread still held to a limited link cannot be moved on until it is ad
         interactionMode: "default",
         branch: null,
         worktreePath: laptopRepo,
-        linkOrigin: { sessionId: "session-elsewhere", label: "Elsewhere", access: "auto" },
+        linkOrigin: { sessionId: "session-elsewhere", label: "Elsewhere", access: row.access },
       });
 
       const refused = yield* a.handoff

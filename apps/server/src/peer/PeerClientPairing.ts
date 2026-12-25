@@ -22,6 +22,7 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import { linkCeilingOf, linkHasFullAccessHere } from "../policy/linkAccess.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
@@ -89,7 +90,7 @@ export class PeerClientPairing extends Context.Service<
 const makeIssuer = Effect.gen(function* () {
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
-  const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
+  const maxRuntimeMode = linkCeilingOf(serverSettings);
   const disabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
 
   const issue: PeerClientPairingIssuer["Service"]["issue"] = Effect.fn(
@@ -101,11 +102,7 @@ const makeIssuer = Effect.gen(function* () {
     // A full-access link's agents already run as this machine's user and could run
     // `t3 auth pairing create` themselves, so minting here adds no power. Any lower link would
     // gain more than it holds, and so would one an administrator's ceiling holds below full access.
-    if (
-      !caller.peerLink ||
-      caller.access !== "full-access" ||
-      (maxRuntimeMode !== undefined && maxRuntimeMode !== "full-access")
-    ) {
+    if (!caller.peerLink || !linkHasFullAccessHere(caller.access, maxRuntimeMode)) {
       return yield* new PeerClientPairingRefused({
         reason: "not_a_full_access_link",
         message: "Only a full-access link may pair a client here.",
@@ -203,6 +200,7 @@ const make = Effect.gen(function* () {
       reason,
     });
     // The linked environment refuses this too; asking would only spend a round trip.
+    // oxlint-disable-next-line t3code/no-raw-link-level -- sending side: only the other environment knows its policy, and it decides.
     if (access !== "full-access") return unsupported("link_access");
     const resolved = yield* links.resolve(input.environmentId).pipe(Effect.option);
     if (Option.isNone(resolved)) return unsupported("unreachable");

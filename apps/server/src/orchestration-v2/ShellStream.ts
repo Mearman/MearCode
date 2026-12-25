@@ -1,5 +1,6 @@
 import type { ApplicationStoredEvent } from "@t3tools/contracts/applicationEvent";
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   type OrchestrationProjectShell,
   OrchestrationProjectShell as ProjectShellSchema,
@@ -56,6 +57,10 @@ export type ShellResumePlan =
   | { readonly kind: "events"; readonly throughSequence: number }
   | ({ readonly kind: "changes" } & ShellChanges);
 
+/** The event log id a shell cursor carries: the run's, and the policy its rows were read under. */
+export const shellEventLogId = (runId: string, linkCeiling: RuntimeMode | undefined): string =>
+  linkCeiling === undefined || linkCeiling === "full-access" ? runId : `${runId}@${linkCeiling}`;
+
 /**
  * Plans a shell resume from a cursor. The socket resume and the HTTP snapshot's `resumeFrom` ask
  * the same question, so a client the route tells to resume is not refused by the socket.
@@ -68,8 +73,14 @@ export const planShellResume = Effect.fnUntraced(function* (
   afterSequence: number,
   headSequence: number,
   eventLogId?: string,
+  linkCeiling?: RuntimeMode,
 ) {
-  if (!events.holdsCursor({ sequence: afterSequence, eventLogId })) {
+  const runId = eventLogId?.split("@")[0];
+  // Rows held under another policy carry its `linkLimited` answers and no event will change them.
+  if (runId !== undefined && shellEventLogId(runId, linkCeiling) !== eventLogId) {
+    return { kind: "snapshot" } satisfies ShellResumePlan;
+  }
+  if (!events.holdsCursor({ sequence: afterSequence, eventLogId: runId })) {
     return { kind: "snapshot" } satisfies ShellResumePlan;
   }
   // A cursor at the head missed nothing, even where pruning has passed the head.
@@ -124,6 +135,7 @@ export const loadShellUnlessResumable = Effect.fnUntraced(function* <A, E, R>(in
   >;
   readonly resumeFrom: number | undefined;
   readonly eventLogId: string | undefined;
+  readonly linkCeiling?: RuntimeMode | undefined;
   readonly loadSnapshot: Effect.Effect<A, E, R>;
 }) {
   if (
@@ -133,6 +145,7 @@ export const loadShellUnlessResumable = Effect.fnUntraced(function* <A, E, R>(in
       input.resumeFrom,
       yield* input.events.latestApplicationSequence,
       input.eventLogId,
+      input.linkCeiling,
     )).kind !== "snapshot"
   ) {
     return { resumable: true as const };

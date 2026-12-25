@@ -8,7 +8,6 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   isMovedThreadId,
-  linkOriginIsFenced,
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   type OrchestrationV2AppThread,
   type OrchestrationV2ThreadHandoff,
@@ -49,7 +48,9 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
+import { linkCeilingOf, linkHasFullAccessHere } from "../../policy/linkAccess.ts";
 import { forkParked } from "../../serverActivation.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
@@ -227,6 +228,7 @@ const reportMessages = (summary: string, sections: ReadonlyArray<string>) => {
 const make = Effect.gen(function* () {
   const handoffs = yield* Scope.Scope;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const maxRuntimeMode = linkCeilingOf(yield* ServerSettings.ServerSettingsService);
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectService.ProjectService;
@@ -343,6 +345,7 @@ const make = Effect.gen(function* () {
       Effect.map((link) =>
         link === undefined ||
         link.access === "read-only" ||
+        // oxlint-disable-next-line t3code/no-raw-link-level -- sending side: the other environment applies its own policy.
         runtimeModeRank(mode) <= runtimeModeRank(link.access)
           ? mode
           : link.access,
@@ -1257,7 +1260,10 @@ const make = Effect.gen(function* () {
         });
       }
       // Moving on over a broader link would shed the limit this thread arrived with.
-      if (thread.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin)) {
+      if (
+        thread.linkOrigin !== undefined &&
+        !linkHasFullAccessHere(thread.linkOrigin, maxRuntimeMode)
+      ) {
         return yield* new ThreadHandoffError({
           reason: "refused",
           message: stillFenced(thread.id),
@@ -1328,7 +1334,10 @@ const make = Effect.gen(function* () {
         });
       }
       // Moving on over a broader link would shed the limit this thread arrived with.
-      if (thread.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin)) {
+      if (
+        thread.linkOrigin !== undefined &&
+        !linkHasFullAccessHere(thread.linkOrigin, maxRuntimeMode)
+      ) {
         return yield* new ThreadHandoffError({
           reason: "refused",
           message: stillFenced(thread.id),

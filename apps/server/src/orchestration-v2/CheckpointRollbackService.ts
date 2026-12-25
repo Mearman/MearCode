@@ -23,7 +23,8 @@ import * as Schema from "effect/Schema";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ServerConfig from "../config.ts";
-import type * as ServerSettings from "../serverSettings.ts";
+import { linkCeilingOf } from "../policy/linkAccess.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
@@ -148,6 +149,7 @@ export const layer: Layer.Layer<
     const taskFolders = yield* TaskFolders.TaskFolders;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+    const maxRuntimeMode = linkCeilingOf(yield* ServerSettings.ServerSettingsService);
 
     // Merges `from` into `to` by renaming; an entry `to` already has stays as it is there.
     const moveMissingEntries = Effect.fn("orchestrationV2.checkpointRollback.moveMissingEntries")(
@@ -324,7 +326,10 @@ export const layer: Layer.Layer<
         yield* taskFolders.restore({
           taskFolder,
           branch,
-          projectCommands: TaskFolders.projectCommandsForLink(context.thread.linkOrigin),
+          projectCommands: TaskFolders.projectCommandsForLink(
+            context.thread.linkOrigin,
+            maxRuntimeMode,
+          ),
           recreate: (checkout) =>
             gitWorkflow
               .pruneWorktrees({

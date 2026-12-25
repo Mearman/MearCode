@@ -1,18 +1,18 @@
 import {
-  linkOriginIsFenced,
   type OrchestrationV2LinkOrigin,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
+import { linkAccessHere, linkHasFullAccessHere } from "../policy/linkAccess.ts";
 import { assertFullAccess, type Caller } from "./threadAccess.ts";
 
 /**
- * Below full access, work a link starts here (all of it carries that session in `linkOrigin`)
+ * Below full access here, work a link starts (all of it carries that session in `linkOrigin`)
  * may change only work from the same link: not the user's threads, projects or settings, nor
  * this environment's links. Reads are not fenced. It is a routing rule for T3's tools; agents
- * still run as this environment's user, so a full-access link is not fenced at all.
+ * still run as this environment's user, so a link with full access here is not fenced at all.
  */
 
 /** The link a caller acts for: its own session, or the link that started its thread. */
@@ -28,14 +28,16 @@ export const callerLinkOrigin = (
       }
     : undefined);
 
-/** The link that fences a caller, if any: one paired below full access. */
+/** The link that fences a caller, if any: one below full access here. */
 export const fencingLinkOrigin = (caller: Pick<Caller, "scope" | "caller">) => {
   const origin = callerLinkOrigin(caller);
-  return origin !== undefined && linkOriginIsFenced(origin) ? origin : undefined;
+  return origin !== undefined && !linkHasFullAccessHere(origin, caller.scope.runtimeModeCeiling)
+    ? origin
+    : undefined;
 };
 
 const outsideLinkMessage = (origin: OrchestrationV2LinkOrigin, message: string) =>
-  `This work was started from ${origin.label} through a linked environment, so ${message} A link paired with full access is not limited this way.`;
+  `This work was started from ${origin.label} through a linked environment, so ${message} A link with full access here is not limited this way.`;
 
 const outsideLink = (origin: OrchestrationV2LinkOrigin, message: string) =>
   new OrchestratorMcpFailure({
@@ -65,13 +67,14 @@ export const assertNotLinked = (caller: Pick<Caller, "scope" | "caller">, what: 
 /** A fenced caller is held below full access by its link, not its thread, so the refusal names the link. */
 export const assertFullAccessNamingLink = (caller: Caller, message: string, what: string) => {
   const origin = fencingLinkOrigin(caller);
+  const access = linkAccessHere(origin, caller.scope.runtimeModeCeiling);
   return assertFullAccess(
     caller,
     origin === undefined
       ? message
       : outsideLinkMessage(
           origin,
-          `it has that link's ${origin.access === undefined ? "" : `${origin.access} `}access, which is below the full access needed to ${what}.`,
+          `it has that link's ${access === undefined ? "" : `${access} `}access here, which is below the full access needed to ${what}.`,
         ),
   );
 };

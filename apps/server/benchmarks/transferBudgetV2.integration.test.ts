@@ -253,6 +253,7 @@ const makeLayerServices = (provider: ProviderDriverKind) => {
     layerProjectService,
     layerEnrichment,
     layerRuntime,
+    layerSettings,
     ProjectStore.layer,
     OrchestrationEventStore.layer,
     Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {

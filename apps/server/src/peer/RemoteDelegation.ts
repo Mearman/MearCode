@@ -344,6 +344,7 @@ const make = Effect.gen(function* () {
         (inheritedOptions === undefined ||
         (parent.thread.runtimeMode === "full-access" &&
           (yield* links.get(target.environmentId).pipe(
+            // oxlint-disable-next-line t3code/no-raw-link-level -- sending side: only the other environment knows its policy, and it decides.
             Effect.map((link) => Option.getOrUndefined(link)?.access === "full-access"),
             Effect.orElseSucceed(() => false),
           )))

@@ -1,5 +1,4 @@
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { linkOriginIsFenced } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import {
@@ -22,6 +21,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { linkCeilingOf, linkHasFullAccessHere } from "../policy/linkAccess.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
@@ -483,7 +483,10 @@ export const make = Effect.gen(function* () {
           }),
       ),
     );
-    if (thread?.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin))
+    if (
+      thread?.linkOrigin !== undefined &&
+      !linkHasFullAccessHere(thread.linkOrigin, linkCeilingOf(serverSettings))
+    )
       return { status: "skipped-for-link" } as const;
     const suppliedProject = input.project;
     const projectById =

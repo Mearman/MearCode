@@ -119,6 +119,30 @@ describe("planShellResume", () => {
       head,
     );
 
+  it.effect.each([
+    ["run", undefined, "events"],
+    ["run@auto", "auto", "events"],
+    ["run", "auto", "snapshot"],
+    ["run@auto", undefined, "snapshot"],
+    ["run@auto", "approval-required", "snapshot"],
+  ] as const)("a cursor from %s resumed under ceiling %s: %s", ([eventLogId, ceiling, kind]) =>
+    Effect.gen(function* () {
+      const resume = yield* planShellResume(
+        {
+          holdsCursor: (cursor) => cursor.eventLogId === "run",
+          prunedThroughSequence: Effect.succeed(0),
+          getReplayStats: () => Effect.die("A cursor at the head reads nothing"),
+          shellChangesAfter: () => Effect.die("A cursor at the head reads nothing"),
+        },
+        7,
+        7,
+        eventLogId,
+        ceiling,
+      );
+      expect(resume.kind).toBe(kind);
+    }),
+  );
+
   it.effect("replays changed rows across short and long gaps with few keys", () =>
     Effect.gen(function* () {
       // A reconstructed 89-minute gap: mostly subagent transcript, over few chats.
