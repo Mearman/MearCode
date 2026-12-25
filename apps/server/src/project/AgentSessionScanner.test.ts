@@ -3105,6 +3105,59 @@ it.layer(NodeServices.layer)("AgentSessionScanner with many dead session folders
       }).pipe(Effect.provide(layer));
     }),
   );
+
+  it.effect("does not fail an import for one session recorded in a dead folder elsewhere", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+      yield* TestClock.setTime(nowMs);
+      const claudeHomePath = yield* makeTempDir("t3code-mixed-claude-");
+      const codexHomePath = yield* makeTempDir("t3code-mixed-codex-");
+      const workspace = yield* makeTempDir("t3code-mixed-workspace-");
+      const dead = yield* makeTempDir("t3code-mixed-dead-");
+      // One Claude folder, named for the newer session's cwd, also holds one from a dead folder.
+      for (const [name, cwd, age] of [
+        ["newer", workspace, 1000],
+        ["older", dead, 2000],
+      ] as const) {
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", "-mixed", `${name}.jsonl`),
+          contents: claudeTranscript(cwd, name),
+          mtimeMs: nowMs - age,
+        });
+      }
+      const stalling: FileSystem.FileSystem = {
+        ...fileSystem,
+        stat: (target) =>
+          target.startsWith(dead)
+            ? Effect.flatMap(ScannerFiles.StallTracker, (tracker) => {
+                if (tracker !== undefined) tracker.stalled = true;
+                return Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "TimedOut",
+                    module: "FileSystem",
+                    method: "stat",
+                    pathOrDescriptor: target,
+                  }),
+                );
+              })
+            : fileSystem.stat(target),
+      };
+      const layer = layerScannerTest({ claudeHomePath, codexHomePath }).pipe(
+        Layer.provide(Layer.succeed(FileSystem.FileSystem, stalling)),
+      );
+      yield* Effect.gen(function* () {
+        const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+        const imported = yield* scanner.recentThreads(workspace).pipe(Stream.runCollect);
+        expect(
+          Array.from(imported, (outcome) =>
+            outcome._tag === "Skipped" ? outcome.reason : outcome._tag,
+          ),
+        ).toEqual(["Importable", "unreadable"]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
 });
 
 it.layer(NodeServices.layer)("AgentSessionScanner reading through its helper", (it) => {
