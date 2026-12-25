@@ -16,6 +16,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2Command,
+  OrchestrationV2DomainEvent,
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
@@ -50,12 +51,14 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import {
   makeDynamicToolItem,
   makeMessage,
+  makeNode,
   makeProviderSession,
   makeProviderThread,
   makeRun,
   makeThread,
   makeTurnItem,
   messageUpdatedEvent,
+  nodeUpdatedEvent,
   providerThreadUpdatedEvent,
   runEvent,
   threadCreatedEvent,
@@ -953,10 +956,100 @@ it.effect(
     }).pipe(Effect.provide(makeLayer())),
 );
 
+function delegatedTaskEvents(
+  threadId: ThreadId,
+  runId: RunId,
+  providerThreadId: ProviderThreadId,
+  now: DateTime.Utc,
+): ReadonlyArray<OrchestrationV2DomainEvent> {
+  const rootNodeId = NodeId.make(`root:${runId}`);
+  const subagentId = NodeId.make(`task:${runId}`);
+  const providerTurnId = ProviderTurnId.make(`turn:${runId}`);
+  const task = {
+    origin: "app_owned",
+    driver,
+    providerInstanceId: codexInstanceId,
+    childThreadId: ThreadId.make("thread:task"),
+    prompt: "Do the work",
+    title: "Worker",
+    model: null,
+    result: null,
+    status: "running",
+  } as const;
+  return [
+    nodeUpdatedEvent("node:root", makeNode(threadId, rootNodeId, now, { runId })),
+    nodeUpdatedEvent(
+      "node:task",
+      makeNode(threadId, subagentId, now, {
+        runId,
+        kind: "subagent",
+        parentNodeId: rootNodeId,
+        rootNodeId,
+      }),
+    ),
+    {
+      id: EventId.make("provider-turn"),
+      type: "provider-turn.updated",
+      threadId,
+      runId,
+      occurredAt: now,
+      payload: {
+        id: providerTurnId,
+        providerThreadId,
+        nodeId: rootNodeId,
+        runAttemptId: null,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "completed",
+        startedAt: now,
+        completedAt: now,
+      },
+    },
+    {
+      id: EventId.make("task"),
+      type: "subagent.updated",
+      threadId,
+      runId,
+      nodeId: subagentId,
+      occurredAt: now,
+      payload: {
+        ...task,
+        id: subagentId,
+        threadId,
+        runId,
+        parentNodeId: rootNodeId,
+        providerThreadId: null,
+        createdBy: "agent",
+        nativeTaskRef: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      },
+    },
+    turnItemUpdatedEvent(
+      "task-item",
+      makeTurnItem(threadId, TurnItemId.make("task-item"), now, {
+        ...task,
+        type: "subagent",
+        subagentId,
+        runId,
+        nodeId: subagentId,
+        providerThreadId,
+        providerTurnId,
+      }),
+    ),
+  ];
+}
+
 const seedRuns = Effect.fnUntraced(function* (
   name: string,
   runs: ReadonlyArray<Partial<OrchestrationV2Run> & { readonly name: string }>,
-  options: { readonly continues?: string; readonly writtenBy?: "user" | "agent" } = {},
+  options: {
+    readonly continues?: string;
+    readonly writtenBy?: "user" | "agent";
+    /** The run whose delegated task is still running. */
+    readonly delegatedBy?: string;
+  } = {},
 ) {
   const sink = yield* EventSink.EventSinkV2;
   const now = yield* DateTime.now;
@@ -988,6 +1081,9 @@ const seedRuns = Effect.fnUntraced(function* (
           }),
         ),
       ]),
+      ...(options.delegatedBy === undefined
+        ? []
+        : delegatedTaskEvents(thread.id, RunId.make(options.delegatedBy), providerThreadId, now)),
     ],
     effects:
       options.continues === undefined
@@ -1073,21 +1169,26 @@ it.effect("interruptThread on a run a restart cut ends its continuation and noth
 );
 
 it.effect.each([
-  { command: "Stop", queue: "queued:held" },
-  { command: "interruptThread", queue: "queued" },
-])("$command naming a cut run cancels its queued continuation", ({ command, queue }) =>
+  { command: "Stop", queue: "queued:held", tasks: "no tasks" },
+  { command: "Stop", queue: "queued:held", tasks: "a running task" },
+  { command: "interruptThread", queue: "queued", tasks: "no tasks" },
+])("$command naming a cut run with $tasks cancels its continuation", ({ command, queue, tasks }) =>
   Effect.gen(function* () {
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const thread = yield* seedRuns("cut-continuation-queued", [
-      { name: "cut", status: "cancelled" },
-      {
-        name: "continuation",
-        status: "queued",
-        restartContinuationOfRunId: RunId.make("cut"),
-      },
-      { name: "queued", status: "queued" },
-    ]);
+    const thread = yield* seedRuns(
+      "cut-continuation-queued",
+      [
+        { name: "cut", status: "cancelled" },
+        {
+          name: "continuation",
+          status: "queued",
+          restartContinuationOfRunId: RunId.make("cut"),
+        },
+        { name: "queued", status: "queued" },
+      ],
+      tasks === "a running task" ? { delegatedBy: "cut" } : {},
+    );
     const target = {
       commandId: CommandId.make("stop"),
       threadId: thread.id,
