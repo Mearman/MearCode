@@ -1105,6 +1105,11 @@ const creating = [
       threadId: boxThread,
       message: text,
     }),
+    refused: {
+      environmentId: box.environmentId,
+      threadId: ThreadId.make("thread:box-missing"),
+      message: "Once.",
+    },
     arrived: (seen: Seen): ReadonlyArray<string | undefined> =>
       seen.sends.map((input) => input.commandId),
   },
@@ -1117,6 +1122,13 @@ const creating = [
       modelSelection: codex,
       message: text,
     }),
+    refused: {
+      environmentId: box.environmentId,
+      projectId: ProjectId.make("project:box-missing"),
+      title: "Run the suite there",
+      modelSelection: codex,
+      message: "Once.",
+    },
     arrived: (seen: Seen): ReadonlyArray<string | undefined> =>
       seen.launches.map((input) => input.threadId),
   },
@@ -1221,20 +1233,49 @@ it.effect.each(creating)("$name refuses a key repeated with another text", (tool
   ),
 );
 
-it.effect("a key whose call was refused can be used again", () =>
+it.effect.each(creating)("$name frees a key whose call was refused", (tool) =>
   withLossyLink(({ a, b }) =>
     Effect.gen(function* () {
-      const send = (threadId: ThreadId) =>
-        a.call("thread:laptop-full", "t3_thread_send", {
-          environmentId: box.environmentId,
-          threadId,
-          message: "Once.",
-          clientRequestId: "one-key",
-        });
-      expect((yield* send(ThreadId.make("thread:box-missing"))).isError).toBe(true);
+      const call = (args: object) =>
+        a.call("thread:laptop-full", tool.name, { ...args, clientRequestId: "one-key" });
+      expect((yield* call(tool.refused)).isError).toBe(true);
+      // Over another link, so only a forgotten key can be sent with other text.
       yield* linkTo(a.links, b, "full-access");
-      const sent = yield* send(boxThread);
+      const sent = yield* call(tool.args("Once."));
       expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+    }),
+  ),
+);
+
+it.effect("a new scheduled task is not sent over a new link, and a change to one is", () =>
+  withLossyLink(({ a, b, wire }) =>
+    Effect.gen(function* () {
+      const schedule = (args: Record<string, unknown>) =>
+        a.call("thread:laptop-full", "schedule_task", {
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          ...args,
+        });
+      const create = {
+        prompt: "Run the suite.",
+        schedule: { type: "webhook" },
+        clientRequestId: "create-key",
+      };
+      const change = {
+        scheduledTaskId: "scheduled-task:one",
+        enabled: false,
+        clientRequestId: "change-key",
+      };
+      for (const args of [create, change]) {
+        wire.loseReplies("schedule_task", 2);
+        expect((yield* schedule(args)).isError).toBe(true);
+      }
+      yield* linkTo(a.links, b, "full-access");
+      const before = wire.sent("schedule_task");
+      expect(failureOf(yield* schedule(create))?.message).toContain("may already be there");
+      expect(wire.sent("schedule_task")).toBe(before);
+      yield* schedule(change);
+      expect(wire.sent("schedule_task")).toBe(before + 1);
     }),
   ),
 );

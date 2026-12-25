@@ -90,6 +90,7 @@ const layerFixedPeerLink = (
 const probeThrough = Effect.fn(function* (
   http: HttpClient.HttpClient,
   links: Partial<PeerLinks.PeerLinks["Service"]> = {},
+  repeat?: { readonly hint: string; readonly onUnknown: Effect.Effect<void> },
 ) {
   const box = descriptorOf("environment-box", "Box");
   const context = yield* Layer.build(
@@ -109,6 +110,7 @@ const probeThrough = Effect.fn(function* (
     arguments: {},
     limits: { runtimeMode: "approval-required", interactionMode: "plan" },
     success: Result,
+    ...(repeat === undefined ? {} : { repeat }),
   });
 });
 
@@ -332,8 +334,8 @@ it.effect("bounds the session handshake, not a tool call that waits longer", () 
   }),
 );
 
-/** Answers each request in order with a status, or drops the connection for "drop". */
-const answering = (answers: ReadonlyArray<number | "drop">) => {
+/** Answers each request in order with a status or a body, or drops the connection for "drop". */
+const answering = (answers: ReadonlyArray<number | "drop" | { readonly body: string }>) => {
   let requests = 0;
   return HttpClient.make((request) => {
     const answer = answers[requests++];
@@ -347,7 +349,10 @@ const answering = (answers: ReadonlyArray<number | "drop">) => {
       : Effect.succeed(
           HttpClientResponse.fromWeb(
             request,
-            new Response("", { status: answer, headers: { "mcp-session-id": "session" } }),
+            new Response(typeof answer === "number" ? "" : answer.body, {
+              status: typeof answer === "number" ? answer : 200,
+              headers: { "mcp-session-id": "session" },
+            }),
           ),
         );
   });
@@ -386,5 +391,34 @@ it.effect.each([
     for (const said of failure.says) expect(failed.message).toMatch(said);
     // A lost transport says nothing lasting about the link, so the listing stays clean.
     expect(outcomes).toEqual([]);
+  }),
+);
+
+const refusal = JSON.stringify({
+  result: {
+    isError: true,
+    content: [{ type: "text", text: '{"code":"thread_not_sendable","message":"Busy."}' }],
+  },
+});
+
+it.effect.each([
+  { name: "then answered", second: { body: probeResult }, unknown: 0, says: undefined },
+  { name: "twice", second: "drop", unknown: 1, says: /dropped before its reply.*Repeat it\./ },
+  { name: "then a gateway error", second: 502, unknown: 1, says: /dropped before.*Repeat it\./ },
+  { name: "then refused", second: { body: refusal }, unknown: 1, says: /^Busy\. Repeat it\.$/ },
+] as const)("repeats a call whose reply was lost: $name", ({ second, unknown, says }) =>
+  Effect.gen(function* () {
+    let told = 0;
+    const probe = yield* probeThrough(
+      answering([200, 202, "drop", second]),
+      {},
+      { hint: "Repeat it.", onUnknown: Effect.sync(() => void told++) },
+    );
+    if (says === undefined) {
+      expect(yield* probe).toEqual({ modes: "approval-required/plan" });
+    } else {
+      expect((yield* Effect.flip(probe)).message).toMatch(says);
+    }
+    expect(told).toBe(unknown);
   }),
 );

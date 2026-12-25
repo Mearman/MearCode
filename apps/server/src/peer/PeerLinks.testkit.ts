@@ -222,12 +222,13 @@ export const linkTo = (
     );
 
 /**
- * A `fetch` that can lose the reply to a tool call after the peer has handled it, as a dropped
- * connection does. `calls` lists the tool calls that left.
+ * A `fetch` that can lose tool calls as a dropped connection does: the reply after the peer has
+ * handled the call, or the request before it arrives. `calls` lists the tool calls that left.
  */
 export const lossyFetch = (native: typeof globalThis.fetch) => {
   const calls: Array<string> = [];
-  const lost = { tool: "", replies: 0 };
+  const lost = { tool: "", times: 0, what: "reply" as "reply" | "request" };
+  const reset = () => Promise.reject(new TypeError("The connection was reset."));
   const fetch: typeof globalThis.fetch = (input, init) => {
     const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
     const rpc: { method?: string; params?: { name?: string } } = body.startsWith("{")
@@ -236,19 +237,23 @@ export const lossyFetch = (native: typeof globalThis.fetch) => {
     const tool = rpc.method === "tools/call" ? rpc.params?.name : undefined;
     if (tool === undefined) return native(input, init);
     calls.push(tool);
-    if (tool !== lost.tool || lost.replies === 0) return native(input, init);
-    lost.replies -= 1;
+    if (tool !== lost.tool || lost.times === 0) return native(input, init);
+    lost.times -= 1;
+    if (lost.what === "request") return reset();
     return native(input, init)
       .then((response) => response.text())
-      .then(() => Promise.reject(new TypeError("The connection was reset.")));
+      .then(reset);
   };
   return {
     fetch,
     calls,
-    /** Loses the replies to the next `replies` calls of `tool`. */
-    loseReplies: (tool: string, replies: number) => {
-      lost.tool = tool;
-      lost.replies = replies;
+    /** Loses the replies to the next `times` calls of `tool`. */
+    loseReplies: (tool: string, times: number) => {
+      Object.assign(lost, { tool, times, what: "reply" });
+    },
+    /** Loses the next `times` calls of `tool` before they arrive. */
+    loseRequests: (tool: string, times: number) => {
+      Object.assign(lost, { tool, times, what: "request" });
     },
     /** How many calls of `tool` have left. */
     sent: (tool: string) => calls.filter((name) => name === tool).length,

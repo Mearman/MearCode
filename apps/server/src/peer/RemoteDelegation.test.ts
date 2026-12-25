@@ -1774,6 +1774,59 @@ it.effect("a delegation repeated after the parent was renamed records one task",
   }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("a delegation repeated after the laptop restarts is still one task", () =>
+  Effect.gen(function* () {
+    const wire = lossyFetch(yield* FetchHttpClient.Fetch);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* makeLaptop(database, offers, linking);
+            yield* linkTo(before.links, b, "full-access");
+            yield* seedParent(before);
+            wire.loseReplies("t3_thread_launch", 2);
+            failureMessage(
+              yield* before.call("delegate_task", delegation("Run it.", "suite-on-box")),
+            );
+          }),
+        );
+        const after = yield* makeLaptop(database, offers, linking);
+        const repeated = yield* after.call("delegate_task", delegation("Run it.", "suite-on-box"));
+        expect(repeated.isError, JSON.stringify(repeated.content)).toBe(false);
+        expect(
+          (yield* after.orchestrator.getThreadProjection(parentThreadId)).subagents,
+        ).toHaveLength(1);
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a refused delegation leaves its key free", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a } = yield* setupDelegation();
+      failureMessage(
+        yield* a.call("delegate_task", {
+          ...delegation("Run it.", "suite-on-box"),
+          target: {
+            environmentId: box.environmentId,
+            projectId: ProjectId.make("project:missing"),
+          },
+        }),
+      );
+      const sent = yield* a.call("delegate_task", delegation("Run it.", "suite-on-box"));
+      expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("reports the failed remote run's error instead of its earlier reply", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -2782,6 +2835,44 @@ it.effect("a parent stopped while the box is unreachable still stops its task th
       expect(yield* Ref.get(thread.interrupted)).toBe(1);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a lost Stop of a delegated task is delivered after linking again", () =>
+  Effect.gen(function* () {
+    const wire = lossyFetch(yield* FetchHttpClient.Fetch);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const retries = yield* steppedRetries;
+        const a = yield* makeLaptop(database, offers).pipe(
+          Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule),
+        );
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+        const delegated = yield* delegateToBox(a);
+        // Neither the stop nor its repeat arrives.
+        wire.loseRequests("t3_thread_interrupt", Number.POSITIVE_INFINITY);
+        yield* a.threads.stopDelegatedTasks({
+          threadId: parentThreadId,
+          commandId: CommandId.make("command:stop:laptop-parent-lost"),
+        });
+        expect(yield* taskResult(a, delegated.taskId)).toMatchObject({ status: "interrupted" });
+        yield* Queue.take(retries.failed);
+        expect(wire.sent("t3_thread_interrupt")).toBeGreaterThanOrEqual(2);
+        expect(yield* Ref.get(thread.interrupted)).toBe(0);
+
+        yield* linkTo(a.links, b, "full-access");
+        wire.loseRequests("t3_thread_interrupt", 0);
+        yield* Queue.offer(retries.retry, undefined);
+        yield* Deferred.await(thread.interruptedOnce);
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a task cancelled while the box is unreachable is stopped there after a restart", () =>
