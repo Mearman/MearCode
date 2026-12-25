@@ -614,6 +614,26 @@ export function connectedPairingEndpoints(
   const reported = (input.directEndpoints ?? []).filter(
     ({ httpBaseUrl }) => !isBenchmarkingUrl(httpBaseUrl),
   );
+  // Learned routes repeat what the server reported, possibly on a network it has since left.
+  const paired = connectionRoutes(input.entry).flatMap((route) => {
+    const httpBaseUrl = isLearned(route) ? null : routeHttpBaseUrl(route);
+    return httpBaseUrl === null ? [] : [{ httpBaseUrl, relay: false }];
+  });
+  // Unknown tunnels, which go after the other direct addresses unless the person added them.
+  const tunnelOrigins = new Set(
+    reported.flatMap(({ tunnel, httpBaseUrl }) =>
+      tunnel === true ? (parseUrl(httpBaseUrl)?.origin ?? []) : [],
+    ),
+  );
+  for (const { httpBaseUrl } of paired) {
+    tunnelOrigins.delete(parseUrl(httpBaseUrl)?.origin ?? "");
+  }
+  const reportedCandidates = (tunnel: boolean) =>
+    reported.flatMap(({ httpBaseUrl }) =>
+      tunnelOrigins.has(parseUrl(httpBaseUrl)?.origin ?? "") === tunnel
+        ? [{ httpBaseUrl, relay: false }]
+        : [],
+    );
   const candidates = [
     ...(prepared === null
       ? []
@@ -623,12 +643,9 @@ export function connectedPairingEndpoints(
             relay: prepared.target._tag === "RelayConnectionTarget",
           },
         ]),
-    ...reported.map(({ httpBaseUrl }) => ({ httpBaseUrl, relay: false })),
-    // Learned routes repeat what the server reported, possibly on a network it has since left.
-    ...connectionRoutes(input.entry).flatMap((route) => {
-      const httpBaseUrl = isLearned(route) ? null : routeHttpBaseUrl(route);
-      return httpBaseUrl === null ? [] : [{ httpBaseUrl, relay: false }];
-    }),
+    ...reportedCandidates(false),
+    ...paired,
+    ...reportedCandidates(true),
     ...(input.connectHttpBaseUrl === undefined
       ? []
       : [{ httpBaseUrl: input.connectHttpBaseUrl, relay: true }]),
@@ -642,7 +659,11 @@ export function connectedPairingEndpoints(
   for (const { httpBaseUrl, relay } of candidates) {
     const url = parseUrl(httpBaseUrl);
     if (url === null || endpoints.has(url.origin) || !namesThisMachineElsewhere(url)) continue;
-    const kind = relay ? "public" : directAddressKind(url.hostname, tailnetOrigins.has(url.origin));
+    const kind = relay
+      ? "public"
+      : tunnelOrigins.has(url.origin)
+        ? "vpn"
+        : directAddressKind(url.hostname, tailnetOrigins.has(url.origin));
     endpoints.set(
       url.origin,
       createAdvertisedEndpoint({

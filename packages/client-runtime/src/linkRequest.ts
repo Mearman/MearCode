@@ -149,9 +149,13 @@ export function linkableMachines(input: {
   const saved = input.environments
     .filter((environment) => environment.environmentId !== input.threadEnvironmentId)
     .map((environment) => {
-      const reported = (environment.serverConfig?.directEndpoints ?? [])
-        .map((endpoint) => endpoint.httpBaseUrl)
-        .filter((url) => !isBenchmarkingUrl(url));
+      // Unknown tunnels are tried after the addresses the person saved.
+      const reported = (tunnel: boolean) =>
+        (environment.serverConfig?.directEndpoints ?? []).flatMap((endpoint) =>
+          (endpoint.tunnel === true) === tunnel && !isBenchmarkingUrl(endpoint.httpBaseUrl)
+            ? [endpoint.httpBaseUrl]
+            : [],
+        );
       const routes = connectionRoutes(environment.entry).flatMap((route) => {
         const url =
           route.target._tag === "RelayConnectionTarget" || isUnreachableLearnedRoute(route)
@@ -170,8 +174,9 @@ export function linkableMachines(input: {
         saved: { enabled: environment.entry.enabled, connection: environment.connection },
         urls: [
           ...new Set([
-            ...reported,
+            ...reported(false),
             ...routes,
+            ...reported(true),
             ...(connect === undefined ? [] : [connect.httpBaseUrl]),
           ]),
         ].filter((url) => !isLoopbackUrl(url)),
