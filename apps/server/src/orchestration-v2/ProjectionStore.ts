@@ -65,6 +65,7 @@ import {
   type OrchestrationV2StoredEvent,
   type OrchestrationV2OlderSettledCount,
   type OrchestrationV2OlderSettledCursor,
+  type OrchestrationV2OlderSettledGroupCount,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
@@ -848,6 +849,8 @@ export interface ActiveShellIndexEntry extends Pick<
   | "pinOrderKey"
   | "snoozedUntil"
 > {
+  /** Set for a grouped thread. */
+  readonly groupId?: string;
   /** False only when no run, request, work item, or watch can make the shell live. */
   readonly mayBeLive: boolean;
   /** Whether it delegated a task to a linked environment, whose clients nest that task under it. */
@@ -882,6 +885,7 @@ export interface ActiveThreadPage {
 export interface OlderSettledThreadsQuery {
   readonly before: OrchestrationV2OlderSettledCursor;
   readonly projectIds?: ReadonlyArray<ProjectId> | undefined;
+  readonly groupId?: string | undefined;
   readonly limit: number;
 }
 
@@ -889,6 +893,7 @@ export interface OlderSettledThreadsListing {
   readonly threadIds: ReadonlyArray<ThreadId>;
   /** Only for `limit: 0`. */
   readonly counts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
+  readonly groupCounts: ReadonlyArray<OrchestrationV2OlderSettledGroupCount>;
 }
 
 export interface ProjectionStoreV2Shape {
@@ -14726,7 +14731,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND t.archived_at IS NULL
         ORDER BY t.updated_at ASC, t.thread_id ASC
       `;
+      // From the partial group index, so the read above stays covered.
+      const groupRows = yield* sql<{ readonly thread_id: string; readonly group_id: string }>`
+        SELECT t.thread_id, ${indexedField("$.group.id")} AS group_id
+        FROM orchestration_v2_projection_threads t
+          INDEXED BY orchestration_v2_projection_threads_active_group_idx
+        WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+          AND ${indexedField("$.group.id")} IS NOT NULL
+      `;
+      const groupIds = new Map(groupRows.map((row) => [row.thread_id, row.group_id]));
       return rows.map((row): ActiveShellIndexEntry => ({
+        ...(groupIds.has(row.thread_id) ? { groupId: groupIds.get(row.thread_id)! } : {}),
         id: ThreadId.make(row.thread_id),
         projectId: ProjectId.make(row.project_id),
         lineage: shellIndexLineage(row),
@@ -14920,12 +14935,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const listOlderSettledThreads: ProjectionStoreV2Shape["listOlderSettledThreads"] = Effect.fn(
       "ProjectionStore.listOlderSettledThreads",
-    )(function* ({ before, projectIds, limit }) {
+    )(function* ({ before, projectIds, groupId, limit }) {
       // Both indexes cover every field read here, so neither path seeks thread payloads.
+      // A group is small and has its own partial index, so only its rows seek their payloads.
+      const groupKey = indexedField("$.group.id");
+      const groupIndex = sql`INDEXED BY orchestration_v2_projection_threads_active_group_idx`;
       const index =
-        projectIds === undefined
-          ? sql`INDEXED BY orchestration_v2_projection_threads_active_shell_idx`
-          : sql`INDEXED BY orchestration_v2_projection_threads_project_settled_idx`;
+        groupId !== undefined
+          ? groupIndex
+          : projectIds === undefined
+            ? sql`INDEXED BY orchestration_v2_projection_threads_active_shell_idx`
+            : sql`INDEXED BY orchestration_v2_projection_threads_project_settled_idx`;
       const field = (path: string) => {
         const raw = sql.literal(`json_extract(t.payload_json, '${path}')`);
         // An indexed root id proves json_valid. Otherwise let json_extract handle legacy
@@ -14934,12 +14954,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           THEN ${raw} ELSE ${indexedField(path)} END`;
       };
       // ISO strings in one format, so string order is time order.
-      const older = sql`
-        SELECT t.thread_id, t.project_id,
+      const olderRows = (from: typeof index, grouped: typeof index) => sql`
+        SELECT t.thread_id, t.project_id, ${groupKey} AS group_id,
           ${field("$.settledAt")} AS settled_at,
           ${field("$.delegatedFrom.environmentId")} AS delegated_from_environment_id,
           ${field("$.delegatedFrom.threadId")} AS delegated_from_thread_id
-        FROM orchestration_v2_projection_threads t ${index}
+        FROM orchestration_v2_projection_threads t ${from}
         WHERE t.deleted_at IS NULL
           AND t.archived_at IS NULL
           AND ${field("$.lineage.relationshipToParent")} IS NOT 'subagent'
@@ -14947,7 +14967,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND ${field("$.lineage.workflowStep")} IS NOT 1
           AND ${field("$.settledOverride")} = 'settled'
           ${projectIds === undefined ? sql`` : sql`AND t.project_id IN ${sql.in(projectIds)}`}
+          ${grouped}
       `;
+      const older = olderRows(
+        index,
+        groupId === undefined ? sql`` : sql`AND ${groupKey} = ${groupId}`,
+      );
       const belowCursor =
         before.threadId === undefined
           ? sql`older.settled_at < ${before.settledAt}`
@@ -14974,7 +14999,30 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               WHERE ${listed}
               GROUP BY older.project_id
             `;
+      const groupCountRows =
+        limit !== 0
+          ? []
+          : yield* sql<{
+              readonly group_id: string;
+              readonly project_id: string;
+              readonly count: number;
+            }>`
+              WITH older AS (${olderRows(
+                groupIndex,
+                groupId === undefined
+                  ? sql`AND ${groupKey} IS NOT NULL`
+                  : sql`AND ${groupKey} = ${groupId}`,
+              )})
+              SELECT older.group_id, older.project_id, COUNT(*) AS count FROM older
+              WHERE ${listed}
+              GROUP BY older.group_id, older.project_id
+            `;
       return {
+        groupCounts: groupCountRows.map((row) => ({
+          groupId: row.group_id,
+          projectId: ProjectId.make(row.project_id),
+          count: row.count,
+        })),
         threadIds: pageRows.map((row) => ThreadId.make(row.thread_id)),
         counts: countRows.map((row) => ({
           projectId: ProjectId.make(row.project_id),

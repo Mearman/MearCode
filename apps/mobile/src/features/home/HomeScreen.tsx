@@ -766,7 +766,7 @@ export function HomeScreen(props: HomeScreenProps) {
         <ThreadListHeadingOlderRow
           pane={sidebarSurface ? "sidebar" : "screen"}
           {...(item.state === undefined ? {} : { state: item.state })}
-          onPress={loadOlderHeadingThreads}
+          onPress={() => loadOlderHeadingThreads(item.row.headingKey)}
         />
       );
     }

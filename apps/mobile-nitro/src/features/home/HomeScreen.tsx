@@ -131,6 +131,8 @@ import {
 import { readNewThreadProject } from "../../state/newThreadProject.ts";
 import {
   showMoreOlderSettled,
+  useHeadingOlderSettled,
+  useHeadingOlderSettledGrowth,
   useOlderSettledShelf,
   useOlderSettledShelfGrowth,
 } from "../../state/olderSettledShelf.ts";
@@ -974,6 +976,11 @@ function ChatsContent() {
   );
   // Settled rows an expanded heading asked for below the ones loaded.
   const [headingOlderTarget, setHeadingOlderTarget] = useState(0);
+  const openShelfKeys = useMemo(
+    () => new Set(preferences.threadListOpenShelves),
+    [preferences.threadListOpenShelves],
+  );
+  const headingOlder = useHeadingOlderSettled({ scopes: olderSettledScopes, openShelfKeys });
   const olderSettledShelf = useOlderSettledShelf({
     scopes: olderSettledScopes,
     expanded: settledShelfExpanded || headingOlderTarget > 0,
@@ -987,14 +994,15 @@ function ChatsContent() {
     isListed: isListedSettled,
     unloadedCount: countUnloadedSettled,
     unloadedByProject,
+    unloadedByGroup,
   } = olderSettledShelf;
-  const openShelfKeys = useMemo(
-    () => new Set(preferences.threadListOpenShelves),
-    [preferences.threadListOpenShelves],
-  );
   const unloadedSettledByProject = useMemo(
     () => unloadedByProject(threads.filter((thread) => thread.archivedAt === null)),
     [unloadedByProject, threads],
+  );
+  const unloadedSettledByGroup = useMemo(
+    () => unloadedByGroup(threads.filter((thread) => thread.archivedAt === null)),
+    [unloadedByGroup, threads],
   );
   const unloadedSettledCount = useMemo(
     () =>
@@ -1039,6 +1047,7 @@ function ChatsContent() {
         isListedSettled,
         unloadedSettledCount,
         unloadedSettledByProject,
+        unloadedSettledByGroup,
       }),
     [
       pendingOrder,
@@ -1063,17 +1072,13 @@ function ChatsContent() {
       isListedSettled,
       unloadedSettledCount,
       unloadedSettledByProject,
+      unloadedSettledByGroup,
     ],
   );
   const olderSettledFailed = useOlderSettledShelfGrowth(
     olderSettledShelf,
     layout.listedSettledThreads,
   );
-  const olderSettledState = olderSettledShelf.loading
-    ? "loading"
-    : olderSettledFailed
-      ? "failed"
-      : undefined;
   const pendingTasks = useMemo(() => {
     const scopedProjectKeys =
       projectRefs === null
@@ -1107,7 +1112,7 @@ function ChatsContent() {
         snoozeLabelNow,
         moveAvailability,
         groupHeadings: layout.groupHeadings,
-        olderSettledState,
+        headingOlderStates: headingOlder.states,
         resolve: m,
       }),
     [
@@ -1118,9 +1123,15 @@ function ChatsContent() {
       settledShelfExpanded,
       snoozeLabelNow,
       moveAvailability,
-      olderSettledState,
+      headingOlder.states,
       m,
     ],
+  );
+  useHeadingOlderSettledGrowth(
+    headingOlder,
+    items.flatMap((item) => (item.type === "list-heading-older" ? [item.row] : [])),
+    unloadedSettledByGroup,
+    olderSettledScopes,
   );
   const jumpRows = useMemo(
     () => items.filter((entry) => entry.type === "list-thread" || entry.type === "list-pending"),
@@ -1432,6 +1443,11 @@ function ChatsContent() {
   const retryOlderSettled = olderSettledShelf.retry;
   const listedCount = layout.listedSettledThreads.length;
   // A recycled cell may hold an earlier press handler, so the target grows from its current value.
+  const olderSettledState = olderSettledShelf.loading
+    ? "loading"
+    : olderSettledFailed
+      ? "failed"
+      : undefined;
   const pageOlder = useCallback(
     () =>
       setHeadingOlderTarget(
@@ -1439,10 +1455,7 @@ function ChatsContent() {
       ),
     [listedCount],
   );
-  const loadOlderHeadingThreads = useCallback(() => {
-    retryOlderSettled();
-    pageOlder();
-  }, [retryOlderSettled, pageOlder]);
+  const pressHeadingOlderRow = headingOlder.press;
   const listedShelfCount = layout.listedShelfSettledCount ?? 0;
   const showMoreSettled = useCallback(
     () =>
@@ -1673,7 +1686,7 @@ function ChatsContent() {
           data: {
             state: entry.state,
             sidebarPane: inSidebar,
-            onPress: loadOlderHeadingThreads,
+            onPress: () => pressHeadingOlderRow(entry.row.headingKey),
           },
         });
       } else {
@@ -1765,7 +1778,7 @@ function ChatsContent() {
     toggleProjectFolder,
     toggleThreadGroup,
     toggleHeadingShelf,
-    loadOlderHeadingThreads,
+    pressHeadingOlderRow,
     startNewThreadInProject,
     toggleShelf,
     emptyTitle,

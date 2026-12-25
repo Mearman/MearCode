@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/orchestrationProject";
 import {
   type OrchestrationV2OlderSettledCount,
+  type OrchestrationV2OlderSettledGroupCount,
   type OrchestrationV2OlderSettledThreads,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadShell,
@@ -219,7 +220,12 @@ function buildActiveShellSnapshot(input: {
 type ShellTrimRow = Pick<
   OrchestrationV2ThreadShell,
   "id" | "projectId" | "lineage" | "settledOverride" | "settledAt"
-> & { readonly hasRemoteTasks?: boolean };
+> & {
+  readonly hasRemoteTasks?: boolean;
+  /** An index entry's group; a full shell carries `group`. */
+  readonly groupId?: string;
+  readonly group?: OrchestrationV2ThreadShell["group"];
+};
 
 /**
  * What a subscriber's trims read across every active row. Computed from full shells or from the
@@ -237,6 +243,7 @@ interface ShellTrimFacts {
   /** Undefined when no thread is settled, so none is older. */
   readonly olderSettledBeforeMs: number | undefined;
   readonly olderSettledCounts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
+  readonly olderSettledGroupCounts: ReadonlyArray<OrchestrationV2OlderSettledGroupCount>;
 }
 
 const NEWEST_SETTLED_KEPT = 25;
@@ -269,12 +276,19 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
   const olderSettledBeforeMs = newestSettledCutMs(rows);
   const counts = new Map<ProjectId, number>();
   const nestedSubagentAncestorIds = new Set<string>();
+  const groupCounts = new Map<string, OrchestrationV2OlderSettledGroupCount>();
   for (const row of rows) {
     if (
       olderSettledBeforeMs !== undefined &&
       isOlderSettledThreadShell(row, olderSettledBeforeMs)
     ) {
       counts.set(row.projectId, (counts.get(row.projectId) ?? 0) + 1);
+      const groupId = row.groupId ?? row.group?.id;
+      if (groupId !== undefined) {
+        const key = `${groupId}:${row.projectId}`;
+        const count = (groupCounts.get(key)?.count ?? 0) + 1;
+        groupCounts.set(key, { groupId, projectId: row.projectId, count });
+      }
     }
     if (row.lineage.relationshipToParent === "subagent" && subagentParentIds.has(row.id)) {
       if (row.lineage.parentThreadId) nestedSubagentAncestorIds.add(row.lineage.parentThreadId);
@@ -287,6 +301,7 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
     nestedSubagentAncestorIds,
     olderSettledBeforeMs,
     olderSettledCounts: Array.from(counts, ([projectId, count]) => ({ projectId, count })),
+    olderSettledGroupCounts: Array.from(groupCounts.values()),
   };
 }
 
@@ -348,6 +363,7 @@ function omitOlderSettledShellsWith(
     ShellTrimFacts,
     | "olderSettledBeforeMs"
     | "olderSettledCounts"
+    | "olderSettledGroupCounts"
     | "remoteTaskParentIds"
     | "nestedSubagentAncestorIds"
   >,
@@ -376,6 +392,9 @@ function omitOlderSettledShellsWith(
       before: DateTime.formatIso(DateTime.makeUnsafe(beforeMs)),
       asOfSequence: input.snapshotSequence,
       counts: facts.olderSettledCounts,
+      ...(facts.olderSettledGroupCounts.length === 0
+        ? {}
+        : { groupCounts: facts.olderSettledGroupCounts }),
     },
   };
 }
@@ -561,6 +580,7 @@ export const loadOlderSettledThreadsPage = Effect.fn("ShellStream.loadOlderSettl
       {
         readonly threadIds: ReadonlyArray<ThreadId>;
         readonly counts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
+        readonly groupCounts: ReadonlyArray<OrchestrationV2OlderSettledGroupCount>;
       },
       E1
     >;
@@ -588,6 +608,7 @@ export const loadOlderSettledThreadsPage = Effect.fn("ShellStream.loadOlderSettl
       snapshotSequence: read.snapshotSequence,
       threads: threads.toSorted((left, right) => order.get(left.id)! - order.get(right.id)!),
       counts: read.listed.counts,
+      ...(read.listed.groupCounts.length === 0 ? {} : { groupCounts: read.listed.groupCounts }),
     };
   },
 );

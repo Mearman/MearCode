@@ -21,6 +21,7 @@ import {
   resolveSidebarSweepKeys,
   resolveThreadStatusPill,
   resolveSidebarDropTarget,
+  sidebarItemsKey,
   sidebarMarkerId,
   planSidebarGroupMove,
   planSidebarThreadDrop,
@@ -1184,5 +1185,23 @@ describe("applySidebarThreadDrop", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["b1", "a2"]);
+  });
+});
+
+describe("sidebarItemsKey", () => {
+  const shelf = (open: boolean, count: number): SidebarListItem => ({
+    kind: "thread",
+    key: "shelf:group:g:settled",
+    section: "active",
+    group: "g",
+    nested: true,
+    shelfRow: { kind: "shelf", headingKey: "group:g", shelf: "settled", open, count },
+  });
+
+  it("changes when a shelf label opens or its count moves", () => {
+    const key = sidebarItemsKey([shelf(false, 1)]);
+    expect(sidebarItemsKey([shelf(true, 1)])).not.toBe(key);
+    expect(sidebarItemsKey([shelf(false, 2)])).not.toBe(key);
+    expect(sidebarItemsKey([shelf(false, 1)])).toBe(key);
   });
 });

@@ -21,10 +21,15 @@ import {
 import { isSimpleActiveInsertion } from "./thread-list-scroll-anchor";
 import { useThreadList, useThreadListSnoozePresets } from "./useThreadList";
 
-vi.mock("../../state/threads", () => ({
-  olderSettledThreads: { shelfAtom: vi.fn() },
-  threadFamilies: { mountRows: () => () => {} },
-}));
+vi.mock("../../state/threads", async () => {
+  const { Atom } = await import("effect/reactivity");
+  // No heading has been pressed, so nothing is paged per heading.
+  const noHeadingPages = Atom.make([]);
+  return {
+    olderSettledThreads: { shelfAtom: vi.fn(), scopedShelvesAtom: () => noHeadingPages },
+    threadFamilies: { mountRows: () => () => {} },
+  };
+});
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: undefined }));
 
 it("reuses a large thread list across tab renders and updates when its inputs change", async () => {
@@ -212,6 +217,7 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
     before,
     beforeMs: Date.parse(before),
     counts: new Map([[ProjectId.make("project-test"), 575]]),
+    groupCounts: new Map(),
   };
   await act(async () => {
     registry.set(

@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 
 import {
   headingShelfKey,
+  headingBlock,
   resolveThreadHeadingShelves,
   stepThreadHeading,
   type HeadingShelf,
@@ -95,6 +96,7 @@ describe("resolveThreadHeadingShelves", () => {
         (overrides.open ?? []).map((shelf) => headingShelfKey("group", shelf)),
       ),
       unloadedByProject: new Map(),
+      unloadedByGroup: new Map(),
       selectedThreadKey: overrides.selected ?? null,
     });
 
@@ -117,9 +119,20 @@ describe("resolveThreadHeadingShelves", () => {
     expect(rest).toEqual([]);
   });
 
-  it("still lists the open thread from a closed shelf", () => {
-    const { content } = resolve({ selected: "e:busy" });
-    expect(content.get("group")!.shelves[0]!.rows).toEqual([busy]);
+  // Issue 256: the open thread must not sit under a closed label.
+  it("lists the open thread from a closed shelf with the main rows", () => {
+    const rows = (selected: string, open: HeadingShelf[] = []) => {
+      const content = resolve({ selected, open }).content.get("group")!;
+      const main = [idle, busy].filter((t) => !content.shelved.has(t));
+      const block = headingBlock("group", main, content, 0);
+      return {
+        rows: block.rows.map((row) => row.thread.id),
+        labels: block.extraRows.map((placement) => placement.index),
+      };
+    };
+    expect(rows("e:busy")).toEqual({ rows: ["idle", "busy"], labels: [2, 2] });
+    expect(rows("e:snoozed")).toEqual({ rows: ["idle", "snoozed"], labels: [2, 2] });
+    expect(rows("e:snoozed", ["snoozed"])).toEqual({ rows: ["idle", "snoozed"], labels: [1, 1] });
   });
 
   it("leaves working threads in the main rows when the setting is off", () => {
@@ -133,5 +146,32 @@ describe("resolveThreadHeadingShelves", () => {
     expect(content.get("group")!.shelves).toEqual([]);
     expect(content.get("group")!.present).toEqual(["working", "snoozed"]);
     expect(content.get("folder")!.present).toContain("snoozed");
+  });
+
+  // Issue 250: a project's long history is not the group's.
+  it("offers older settled threads only to a heading that has some", () => {
+    const olderCounts = (groupOlder: number) => {
+      const { content } = resolveThreadHeadingShelves({
+        headings: [
+          { key: "group", groupId: "g", collapsed: false, projects: new Set(["e:p"]) },
+          { key: "folder", collapsed: false, projects: new Set(["e:p"]) },
+        ],
+        active: [idle],
+        isWorking: null,
+        snoozed: [],
+        settled: [thread("own", { group: { id: "g" } })],
+        openShelfKeys: new Set([
+          headingShelfKey("group", "settled"),
+          headingShelfKey("folder", "settled"),
+        ]),
+        unloadedByProject: new Map([["e:p", 40]]),
+        unloadedByGroup: new Map(groupOlder === 0 ? [] : [["g", new Map([["e:p", groupOlder]])]]),
+        selectedThreadKey: null,
+      });
+      return [content.get("group")!.olderCount, content.get("folder")!.olderCount];
+    };
+
+    expect(olderCounts(0)).toEqual([0, 40]);
+    expect(olderCounts(3)).toEqual([3, 37]);
   });
 });
