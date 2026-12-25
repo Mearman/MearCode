@@ -1,5 +1,6 @@
 import * as NodeOS from "node:os";
 import * as NodePerfHooks from "node:perf_hooks";
+import * as NodeTimers from "node:timers";
 
 import type { ServerEventLoopStall } from "@t3tools/contracts/server";
 import { RotatingFileSink, RotatingFileSinkError } from "@t3tools/shared/logging";
@@ -18,6 +19,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
+import * as BlockingWork from "./blockingWork.ts";
 import * as Metrics from "./Metrics.ts";
 
 // Lag is measured against this timer, so a stall can be undercounted by up to LAG_TIMER_MS.
@@ -60,27 +62,30 @@ export interface EventLoopReadings {
   /** One-minute load average, undefined on Windows. */
   readonly loadAverage: number | undefined;
   readonly cpuCount: number;
+  /** What ran while the loop was held longest. */
+  readonly blockedBy: BlockingWork.Attribution;
 }
 
 /**
  * Largest lateness of a fixed timer, with the pending gap included at each take. Node's
  * `monitorEventLoopDelay` drops the first gap after every reset, so a stall spanning a sample,
- * including one a connecting client triggers, never showed in it.
+ * including one a connecting client triggers, never showed in it. `from` and `to` bound the gap.
  */
 export const makeLagTracker = (timerMs: number, startedAt: number) => {
   let previousAt = startedAt;
-  let maxLagMs = 0;
+  let worst = { lagMs: 0, from: startedAt, to: startedAt };
   const tick = (now: number) => {
-    maxLagMs = Math.max(maxLagMs, now - previousAt - timerMs);
+    const lagMs = now - previousAt - timerMs;
+    if (lagMs > worst.lagMs) worst = { lagMs, from: previousAt, to: now };
     previousAt = now;
   };
   return {
     tick,
     take: (now: number) => {
       tick(now);
-      const lagMs = maxLagMs;
-      maxLagMs = 0;
-      return lagMs;
+      const taken = worst;
+      worst = { lagMs: 0, from: now, to: now };
+      return taken;
     },
   };
 };
@@ -94,15 +99,27 @@ const makeNodeSampler = Effect.gen(function* () {
   let elu = NodePerfHooks.performance.eventLoopUtilization();
   let usage = process.resourceUsage();
   let sampledAt = NodePerfHooks.performance.now();
+  const work = yield* BlockingWork.makeRecorder;
 
-  return Effect.sync(() => {
+  const read = Effect.sync(() => {
     const nextElu = NodePerfHooks.performance.eventLoopUtilization();
     const nextUsage = process.resourceUsage();
     const nextSampledAt = NodePerfHooks.performance.now();
     const memory = process.memoryUsage();
     const loop = NodePerfHooks.performance.eventLoopUtilization(nextElu, elu);
+    const gap = lag.take(nextSampledAt);
     const readings: EventLoopReadings = {
-      delayMaxMs: Math.round(lag.take(nextSampledAt)),
+      delayMaxMs: Math.round(gap.lagMs),
+      blockedBy: BlockingWork.attribute(
+        work.take(),
+        gap,
+        // CPU over the whole sample bounds the CPU spent in the gap.
+        (nextUsage.userCPUTime +
+          nextUsage.systemCPUTime -
+          usage.userCPUTime -
+          usage.systemCPUTime) /
+          1000,
+      ),
       activeMs: loop.active,
       utilization: loop.utilization,
       usage: {
@@ -125,6 +142,10 @@ const makeNodeSampler = Effect.gen(function* () {
     sampledAt = nextSampledAt;
     return readings;
   });
+  // Node reports a collection from the check phase, which a stall's own timer runs ahead of.
+  return Effect.promise(
+    () => new Promise<void>((resolve) => void NodeTimers.setImmediate(resolve)),
+  ).pipe(Effect.andThen(read));
 });
 
 const stallMs = ({ delayMaxMs, activeMs }: EventLoopReadings) => {
@@ -193,7 +214,7 @@ const layerWith = (
         yield* recordGauges(readings);
         const delayMaxMs = stallMs(readings);
         if (delayMaxMs === undefined) return;
-        const { utilization, usage, rssBytes, loadAverage, cpuCount } = readings;
+        const { utilization, usage, rssBytes, loadAverage, cpuCount, blockedBy } = readings;
         const now = yield* DateTime.now;
         const detectedAt = DateTime.formatIso(now);
         if (delayMaxMs >= NOTICEABLE_STALL_MS) {
@@ -218,6 +239,7 @@ const layerWith = (
           minorPageFaults: usage.minorPageFault,
           involuntaryContextSwitches: usage.involuntaryContextSwitches,
           rssMb: Math.round(rssBytes / 1024 / 1024),
+          ...blockedBy,
         };
         yield* Effect.logWarning(`event loop stalled for ${delayMaxMs} ms`).pipe(
           Effect.withSpan("server.eventLoop.stall", { root: true, level: "Warn", attributes }),

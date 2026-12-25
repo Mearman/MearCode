@@ -601,9 +601,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
       const badlySigned = (token: string) => `${token.split(".")[0]}.${"A".repeat(43)}`;
       const held = yield* Deferred.make<void>();
       yield* sql
-        .withTransaction(
-          Deferred.succeed(held, undefined).pipe(Effect.andThen(Effect.never)),
-        )
+        .withTransaction(Deferred.succeed(held, undefined).pipe(Effect.andThen(Effect.never)))
         .pipe(Effect.forkScoped);
       yield* Deferred.await(held);
 
