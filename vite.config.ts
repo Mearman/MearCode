@@ -632,7 +632,10 @@ export default defineConfig({
       },
       {
         files: ["apps/web/src/**/*.browser.test.{ts,tsx}"],
-        rules: { "t3code/no-frame-waits-in-browser-tests": "error" },
+        rules: {
+          "t3code/no-frame-waits-in-browser-tests": "error",
+          "t3code/no-system-clipboard-read-in-browser-tests": "error",
+        },
       },
       {
         files: ["apps/**/src/**", "packages/**/src/**"],
