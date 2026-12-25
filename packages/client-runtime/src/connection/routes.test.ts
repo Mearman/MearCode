@@ -325,6 +325,18 @@ describe("learned routes", () => {
     expect(profileOf(routes![2]!)).toMatchObject({ tunnel: true });
   });
 
+  it("leaves a newly marked route where a person put it when nothing else should go first", () => {
+    const entry = entryWithRoutes(relayOnly, [RELAY, learned(vpnId, `${VPN_ORIGIN}/`)]);
+    const routes = mergeLearnedRoutes({
+      entry,
+      activeRoute: RELAY,
+      reported: [{ kind: "lan", httpBaseUrl: `${VPN_ORIGIN}/`, tunnel: true }],
+      allowInsecure: true,
+    });
+    expect(ids(routes)).toEqual(["relay", vpnId]);
+    expect(profileOf(routes![1]!)).toMatchObject({ tunnel: true });
+  });
+
   it("saves the mark when it is the only change", () => {
     const entry = entryWithRoutes(relayOnly, [learned(vpnId, `${VPN_ORIGIN}/`), RELAY]);
     const routes = mergeLearnedRoutes({
