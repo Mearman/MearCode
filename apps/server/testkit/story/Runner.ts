@@ -35,7 +35,7 @@ import { describeStep, renderReport, StepFailed, type StepReport, StoryFailure }
 import type { ProviderEventBuilder } from "./ProviderEvents.ts";
 import type { Step, Steps } from "./Step.ts";
 import * as StubAdapter from "./StubAdapter.ts";
-import { type CommandContext, projectionOf } from "./ThreadCommands.ts";
+import { type CommandBuilder, type CommandContext, projectionOf } from "./ThreadCommands.ts";
 
 /** Real time a step may take before the story fails with a report instead of hanging. */
 const STEP_TIMEOUT = "5 seconds";
@@ -246,6 +246,33 @@ const run = Effect.fn("Story.run")(function* (
     if (built.ingested !== undefined) yield* awaitRecorded(afterSequence, built.ingested);
   });
 
+  const dispatchAll = Effect.fn("Story.dispatchAll")(function* (
+    commands: ReadonlyArray<CommandBuilder>,
+    index: number,
+  ) {
+    for (const builder of commands) {
+      const threadId = resolve(builder.threadId);
+      touched.add(threadId);
+      const command =
+        builder.peerId === undefined
+          ? yield* builder.build(commandContext, threadId)
+          : yield* builder.build(commandContext, threadId, resolve(builder.peerId));
+      const result = yield* orchestrator.dispatch(command).pipe(Effect.result);
+      if (result._tag === "Success") {
+        lastOutcome = { _tag: "Accepted" };
+        const bound = builder.bindAlias?.(result.success.storedEvents);
+        if (bound !== undefined) {
+          aliases.set(bound.alias, bound.threadId);
+          touched.add(bound.threadId);
+        }
+      } else {
+        lastOutcome = { _tag: "Rejected", error: result.failure };
+        unasserted = { step: index, error: rejectionText(result.failure) };
+        break;
+      }
+    }
+  });
+
   const execute = Effect.fn("Story.execute")(function* (step: Step, index: number) {
     if (unasserted !== undefined && step._tag !== "Rejected") {
       return yield* new StepFailed({
@@ -254,27 +281,7 @@ const run = Effect.fn("Story.run")(function* (
     }
     switch (step._tag) {
       case "When": {
-        for (const builder of step.commands) {
-          const threadId = resolve(builder.threadId);
-          touched.add(threadId);
-          const command =
-            builder.peerId === undefined
-              ? yield* builder.build(commandContext, threadId)
-              : yield* builder.build(commandContext, threadId, resolve(builder.peerId));
-          const result = yield* orchestrator.dispatch(command).pipe(Effect.result);
-          if (result._tag === "Success") {
-            lastOutcome = { _tag: "Accepted" };
-            const bound = builder.bindAlias?.(result.success.storedEvents);
-            if (bound !== undefined) {
-              aliases.set(bound.alias, bound.threadId);
-              touched.add(bound.threadId);
-            }
-          } else {
-            lastOutcome = { _tag: "Rejected", error: result.failure };
-            unasserted = { step: index, error: rejectionText(result.failure) };
-            break;
-          }
-        }
+        yield* dispatchAll(step.commands, index);
         if (step.beforeEffects !== undefined) {
           yield* emitEvent(step.beforeEffects);
           yield* idle;
@@ -447,6 +454,7 @@ const run = Effect.fn("Story.run")(function* (
           .reconcile(step.trigger)
           .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
         if (step.trigger === "startup") yield* orchestrator.recoverDelegatedTasks;
+        yield* dispatchAll(step.beforeEffects, index);
         return yield* settle;
       }
     }

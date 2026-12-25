@@ -5171,8 +5171,24 @@ describe("OrchestratorMcpService thread stop", () => {
             title: "Laptop stopper",
           };
           const stopping = { ...client, client: { ...client.client!, senderThread: stopper } };
+          // A run the thread does not have stops neither its turn nor its tasks.
+          const refused = yield* service
+            .interruptThread(stopping, {
+              threadId,
+              runId: RunId.make("run:elsewhere"),
+              stop: true,
+              clientRequestId: "stop-elsewhere",
+            })
+            .pipe(Effect.flip);
+          assert.equal(refused.code, "thread_not_interruptible");
+          assert.include(refused.message, "this thread has no run");
+          assert.deepEqual(
+            (yield* orchestrator.getThreadProjection(childThreadId)).runs.map((run) => run.status),
+            ["running"],
+          );
           const stopped = yield* service.interruptThread(stopping, {
             threadId,
+            runId: runningRun.id,
             stop: true,
             clientRequestId: "stop",
             reason: "Make room",

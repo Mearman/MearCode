@@ -76,6 +76,7 @@ export type Step =
       readonly _tag: "Reconcile";
       readonly trigger: "startup" | "shutdown";
       readonly abortInFlightCalls: boolean;
+      readonly beforeEffects: ReadonlyArray<CommandBuilder>;
     };
 
 /** Story steps may be grouped; the runner flattens groups so reports point at the inner step. */
@@ -176,14 +177,21 @@ export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 
-/** `abortInFlightCalls` models a process death: in-flight provider calls never return. */
+/**
+ * `abortInFlightCalls` models a process death: in-flight provider calls never return.
+ * `beforeEffects` commands commit before any effect recovery queued, such as a continuation, runs.
+ */
 export const reconcile = (
   trigger: "startup" | "shutdown" = "startup",
-  options: { readonly abortInFlightCalls?: boolean } = {},
+  options: {
+    readonly abortInFlightCalls?: boolean;
+    readonly beforeEffects?: ReadonlyArray<CommandBuilder>;
+  } = {},
 ): Step => ({
   _tag: "Reconcile",
   trigger,
   abortInFlightCalls: options.abortInFlightCalls === true,
+  beforeEffects: options.beforeEffects ?? [],
 });
 
 /** The provider receives a turn on `threadId`, accepts it, and reports it running. */

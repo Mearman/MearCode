@@ -549,7 +549,7 @@ it("Enter on an empty prompt resumes an interrupted thread", async () => {
   );
 });
 
-it("Escape in the empty composer shows Stop as Stopping, like a click", async () => {
+it("Escape in the empty composer stops the shown run and shows Stop as Stopping", async () => {
   const history = threadWithHistory("stopping", 1);
   const runningRun = { ...history.runs[0]!, status: "running" as const, completedAt: null };
   const thread = { ...history, runs: [runningRun] };
@@ -562,7 +562,7 @@ it("Escape in the empty composer shows Stop as Stopping, like a click", async ()
 
   await vi.waitFor(() =>
     expect(dispatchedCommands()).toContainEqual(
-      expect.objectContaining({ type: expect.stringMatching(/^(thread\.stop|run\.interrupt)$/) }),
+      expect.objectContaining({ type: "run.interrupt", runId: runningRun.id, holdQueue: true }),
     ),
   );
   // The accepted interrupt's events never arrive, so the run stays active, as it does while

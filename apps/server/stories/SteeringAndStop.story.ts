@@ -1,5 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, RuntimeRequestId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  RunId,
+  RuntimeRequestId,
+  ScheduledTaskId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId, ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
@@ -659,6 +666,233 @@ describe("Spec: Thread Stop & Held Queues", () => {
       }),
     );
   });
+});
+
+describe("Spec: Stop Names Its Run", () => {
+  const story = Story.make({
+    name: "stop-named-run",
+    continueThreadsAfterServerUpdate: true,
+  });
+
+  const stopRun = (threadId: ThreadId, run: number | RunId) =>
+    Thread.interrupt(threadId, { run, holdQueue: true });
+
+  const stopReached = (threadId: ThreadId, run: number, expected = true) =>
+    Story.projection(threadId, (p) => {
+      const reached = p.turnItems.some(
+        (item) => item.type === "run_interrupt_request" && item.runId === p.runs[run]?.id,
+      );
+      assert.equal(reached, expected);
+    });
+
+  it.effect("leaves the newer run and its queue alone when Stop arrives after it started", () => {
+    const t1 = Thread.ref("stop-overtaken");
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.when(Thread.queue(t1, "second"), Thread.queue(t1, "third")),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, "second"),
+
+      Story.when(stopRun(t1, 0)),
+      Story.rejected("OrchestratorDispatchError", /Nothing was stopped: another run has started/),
+      Story.runs(t1, ["completed", "running", "queued"]),
+      stopReached(t1, 0, false),
+    );
+  });
+
+  // A resumed message keeps the lower ordinal it was queued with.
+  it.effect("goes by which run started last when a resumed run has the lower ordinal", () => {
+    const t1 = Thread.ref("stop-resumed-ordinal");
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.when(Thread.queue(t1, "held")),
+      Story.when(Thread.stop(t1)),
+      Story.turnInterrupts(t1),
+      Story.advance("1 second"),
+      Story.when(Thread.send(t1, "newer ordinal")),
+      Story.turnStarts(t1, "newer ordinal"),
+      Story.advance("1 second"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, "held"),
+      Story.runs(t1, ["interrupted", "running", "completed"]),
+
+      Story.when(stopRun(t1, 2)),
+      Story.rejected("OrchestratorDispatchError", /Nothing was stopped: another run has started/),
+      Story.when(stopRun(t1, 1)),
+      Story.turnInterrupts(t1),
+      Story.runs(t1, ["interrupted", "interrupted", "completed"]),
+    );
+  });
+
+  it.effect("says so when the thread has no such run, and holds nothing", () => {
+    const t1 = Thread.ref("stop-unknown-run");
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.when(Thread.queue(t1, "second")),
+      Story.when(stopRun(t1, RunId.make("run:elsewhere"))),
+      Story.rejected("OrchestratorDispatchError", /Nothing was stopped: this thread has no run/),
+      Story.runs(t1, ["running", "queued"]),
+    );
+  });
+
+  it.effect("holds the queue behind a run that failed before Stop arrived", () => {
+    const t1 = Thread.ref("stop-failed-run");
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.when(Thread.queue(t1, "second")),
+      Story.emit(Provider.turnFailed(t1, { message: "Usage limit reached", class: "usage_limit" })),
+      Story.runs(t1, ["failed", "queued"]),
+
+      Story.when(stopRun(t1, 0)),
+      Story.runs(t1, ["failed", "queued:held"]),
+      stopReached(t1, 0),
+    );
+  });
+
+  it.effect("ends the tasks of a run that completed before Stop arrived", () => {
+    const parent = Thread.ref("stop-completed-parent");
+    const child = Thread.ref("stop-completed-child");
+    return story(
+      Story.runningTurn(parent, "delegate the work"),
+      Story.when(Thread.delegate(parent, "do the work", { as: child, completionWake: "always" })),
+      Story.turnStarts(child),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      Story.when(stopRun(parent, 0)),
+      Story.turnInterrupts(child),
+      Story.runs(child, ["interrupted"]),
+      // A stopped task does not wake the parent.
+      Story.runs(parent, ["completed"]),
+      Story.projection(parent, (p) => {
+        assert.notInclude(["pending", "running", "waiting"], p.subagents[0]?.status);
+      }),
+    );
+  });
+
+  it.effect("keeps a run cut by a restart from continuing", () => {
+    const t1 = Thread.ref("stop-cut-run");
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.when(Thread.queue(t1, "second")),
+      Story.reconcile("startup", { beforeEffects: [stopRun(t1, 0)] }),
+      Story.advance("5 minutes"),
+      Story.runs(t1, ["cancelled", "queued:held"]),
+      stopReached(t1, 0),
+    );
+  });
+
+  it.effect("ends a delegated task whose cut run is stopped before it continues", () => {
+    const parent = Thread.ref("stop-cut-task-parent");
+    const child = Thread.ref("stop-cut-task-child");
+    return story(
+      Story.runningTurn(parent, "delegate the work"),
+      Story.when(Thread.delegate(parent, "do the work", { as: child, completionWake: "always" })),
+      Story.turnStarts(child),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.reconcile("startup", { beforeEffects: [stopRun(child, 0)] }),
+      // The task ended, so its parent hears about it instead of waiting.
+      Story.turnStarts(parent),
+      Story.runs(child, ["cancelled"]),
+      Story.projection(parent, (p) => {
+        assert.notInclude(["pending", "running", "waiting"], p.subagents[0]?.status);
+      }),
+    );
+  });
+
+  it.effect("keeps a continuation that failed to start from being tried again", () => {
+    const t1 = Thread.ref("stop-continuation-retry");
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.advance("1 second"),
+      Story.reconcile("startup"),
+      Story.turnStarts(t1),
+      Story.emit(
+        Provider.turnFailed(t1, {
+          message: "The provider timed out.",
+          class: "transport_error",
+          promptDropped: true,
+        }),
+      ),
+      Story.runs(t1, ["cancelled", "failed"]),
+
+      Story.when(stopRun(t1, 0)),
+      Story.advance("5 minutes"),
+      Story.runs(t1, ["cancelled", "failed"]),
+      stopReached(t1, 0),
+    );
+  });
+
+  it.effect("leaves a run alone that continues the one Stop named", () => {
+    const t1 = Thread.ref("stop-continued-run");
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.when(Thread.queue(t1, "second")),
+      Story.advance("1 second"),
+      Story.reconcile("startup"),
+      Story.turnStarts(t1),
+
+      Story.when(stopRun(t1, 0)),
+      Story.rejected("OrchestratorDispatchError", /Nothing was stopped: another run has started/),
+      Story.projection(t1, (p) => {
+        assert.isTrue(
+          p.runs.some(
+            (run) => run.restartContinuationOfRunId !== undefined && run.status === "running",
+          ),
+        );
+      }),
+    );
+  });
+
+  it.effect("reaches a cut run that waits only for its question", () => {
+    const t1 = Thread.ref("stop-kept-question");
+    return story(
+      Story.runningTurn(t1, "ask me"),
+      Story.emit(Provider.userInputRequest(t1, { id: "kept", responseMode: "message" })),
+      Story.reconcile("startup", { beforeEffects: [stopRun(t1, 0)] }),
+      Story.runs(t1, ["cancelled"]),
+      stopReached(t1, 0),
+    );
+  });
+
+  const notes = ChatFileAttachment.make({
+    type: "file",
+    id: ChatAttachmentId.make("notes-12345678-1234-1234-1234-123456789abc"),
+    name: "notes.txt",
+    mimeType: "text/plain",
+    sizeBytes: 1,
+  });
+
+  for (const [client, stop] of [
+    ["names the run", (threadId: ThreadId) => stopRun(threadId, 0)],
+    ["names no run", Thread.stop],
+  ] as const) {
+    it.effect(`keeps a message whose start a restart cut when Stop ${client}`, () => {
+      const t1 = Thread.ref("stop-unaccepted-start");
+      return story(
+        Story.when(Thread.create(t1)),
+        Story.when(Thread.send(t1, "draft", { attachments: [notes] })),
+        Story.call(Provider.startTurn, { threadId: t1 }),
+        Story.reconcile("startup", { abortInFlightCalls: true, beforeEffects: [stop(t1)] }),
+        Story.advance("5 minutes"),
+        Story.runs(t1, ["queued:held"]),
+
+        Story.when(Thread.editQueued(t1, 0, { text: "second draft" })),
+        Story.when(Thread.resumeQueue(t1)),
+        Story.call(Provider.startTurn, {
+          threadId: t1,
+          text: /second draft/,
+          attachments: ["notes.txt"],
+        }),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(t1)),
+        // Stop held the message; it did not mark the run it later became as stopped.
+        Story.when(Thread.steer(t1, "and this")),
+        Story.call(Provider.steerTurn, { threadId: t1, text: "and this" }),
+        Story.succeed(Provider.steerTurn),
+        Story.runs(t1, ["running"]),
+      );
+    });
+  }
 });
 
 /**
