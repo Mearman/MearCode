@@ -172,7 +172,7 @@ export const Connection = {
     expected: {
       /** Every route with a failure, by id, and that failure's reason. */
       readonly failures: Readonly<Record<string, ConnectionTransientReason | ConnectionBlockedReason>>;
-      readonly lastRouteId: string;
+      readonly lastRouteId: string | null;
     },
   ): StoryStep {
     return expectStep(`${box.environmentId} route health`, (state) =>
@@ -183,8 +183,10 @@ export const Connection = {
             [...(health?.failures ?? [])].map(([id, failure]) => [id, failure.error.reason]),
           ),
         ).toEqual(expected.failures);
-        expect(health?.lastConnected?.routeId).toBe(expected.lastRouteId);
-        expect(typeof health?.lastConnected?.at).toBe("number");
+        expect(health?.lastConnected?.routeId ?? null).toBe(expected.lastRouteId);
+        if (expected.lastRouteId !== null) {
+          expect(typeof health?.lastConnected?.at).toBe("number");
+        }
         for (const failure of health?.failures.values() ?? []) {
           expect(typeof failure.at).toBe("number");
         }
