@@ -126,3 +126,23 @@ const encodePendingRequest = Schema.encodeEffect(PendingRequestJson);
 export const decodePendingRequest = Schema.decodeUnknownEffect(PendingRequestJson);
 export const dedupeError = (cause: unknown) =>
   new ScheduledTaskError({ message: "Could not persist webhook dedupe state.", cause });
+
+/** Stores an accepted delivery that cannot run yet, ready for the next poll and safe over a restart. */
+export const holdWebhookDelivery = Effect.fn("ScheduledTaskService.holdWebhookDelivery")(function* (
+  task: ScheduledTask,
+  request: WebhookRequest,
+  deliveryId: string,
+  now: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const requestJson = yield* encodePendingRequest({
+    method: request.method,
+    path: request.path,
+    query: request.query,
+    headers: request.headers,
+    bodyText: request.bodyText,
+  });
+  // Already past its window, so no later delivery coalesces into it.
+  yield* sql`INSERT INTO scheduled_task_webhook_pending (delivery_id, task_id, coalesce_key, due_at, state, task_json, request_json, delivery_ids_json)
+    VALUES (${deliveryId}, ${task.id}, '', ${now}, 'dispatching', ${yield* encodePendingTask(task)}, ${requestJson}, json_array(${deliveryId}))`;
+});

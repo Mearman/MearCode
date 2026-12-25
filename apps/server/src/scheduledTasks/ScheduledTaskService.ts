@@ -14,6 +14,7 @@ import {
 import {
   type OrchestrationV2Run,
   OrchestrationV2ThreadReference,
+  type OrchestrationV2ThreadHandoff,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   ScheduledTask,
@@ -107,6 +108,7 @@ import {
   encodePendingTask,
   decodePendingRequest,
   dedupeError,
+  holdWebhookDelivery,
 } from "./webhookDedupe.ts";
 import { describeFailedWebhookFilter, findFailedWebhookFilter } from "./webhookFilter.ts";
 import { constantTimeEquals, verifyWebhookSignature } from "./webhookVerification.ts";
@@ -185,6 +187,17 @@ class WebhookDeliverySkipped extends Schema.TaggedError<WebhookDeliverySkipped>(
   "WebhookDeliverySkipped",
   { reason: Schema.String },
 ) {}
+
+/** The task's thread is moving, so the accepted delivery has to wait for the move to end. */
+class WebhookDeliveryHeld extends Schema.TaggedError<WebhookDeliveryHeld>()(
+  "WebhookDeliveryHeld",
+  {},
+) {}
+
+/** A move in progress. An automatic send now would cancel a pending one or be refused. */
+function isMoving(handoff: OrchestrationV2ThreadHandoff | undefined): boolean {
+  return handoff?.state === "pending" || handoff?.state === "departing";
+}
 
 interface RateWindow {
   readonly accepted: ReadonlyArray<{ readonly at: number }>;
@@ -1437,6 +1450,15 @@ export const layer = Layer.effect(
         Effect.asVoid,
       );
 
+    // A failed read reads as not moving: the orchestrator checks the send again.
+    const threadHandoff = (threadId: string | null) =>
+      threadId === null
+        ? Effect.succeed(undefined)
+        : threadManagement.getThreadShell(ThreadId.make(threadId)).pipe(
+            Effect.map((shell) => shell?.handoff),
+            Effect.orElseSucceed(() => undefined),
+          );
+
     // Passed: exit 0. Skipped: any other exit. A string: the command could not finish.
     const checkGate = Effect.fn("ScheduledTaskService.checkGate")(function* (
       task: ScheduledTask,
@@ -1503,6 +1525,8 @@ export const layer = Layer.effect(
         readonly deliveryId: string;
         readonly prompt: string;
         readonly dispatched: Ref.Ref<boolean>;
+        /** What the delivery log says if the dispatch fails. */
+        readonly failureReason: Ref.Ref<string>;
       },
       slot?: DateTime.DateTime,
     ) {
@@ -1549,10 +1573,21 @@ export const layer = Layer.effect(
         ) {
           return { task: active, threadId: null, dispatchFailed: false };
         }
+        // Run now is an explicit request, so it does not wait for a move.
+        const handoff = trigger === "manual" ? undefined : yield* threadHandoff(active.threadId);
+        // Nothing is written, so the task stays due and the next poll looks again.
+        if (trigger === "scheduled" && isMoving(handoff)) {
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
+        // Nothing runs here for a thread that left; the send below records why and disables the task.
+        const departed = handoff?.state === "departed";
         // A thread that stays busy would otherwise collect one copy of the
         // prompt per interval. A failed read falls through to the normal send.
         const checksQueuedRun =
-          trigger === "scheduled" && active.schedule.type !== "once" && active.threadId !== null;
+          trigger === "scheduled" &&
+          !departed &&
+          active.schedule.type !== "once" &&
+          active.threadId !== null;
         if (checksQueuedRun && active.threadId !== null) {
           const threadId = ThreadId.make(active.threadId);
           // A promoted message has left the queue. Check delivery first so a declined steer
@@ -1621,7 +1656,8 @@ export const layer = Layer.effect(
           }
         }
         // Run now and webhook deliveries are explicit requests, so only timed runs check first.
-        if (trigger === "scheduled" && active.gateScript !== undefined) {
+        const gated = trigger === "scheduled" && !departed && active.gateScript !== undefined;
+        if (gated) {
           const gate = yield* checkGate(active, active.gateScript);
           if (gate !== "passed") {
             yield* rescheduleMissedRun(
@@ -1634,9 +1670,13 @@ export const layer = Layer.effect(
             return { task: active, threadId: null, dispatchFailed: false };
           }
         }
+        // A move can start while the gate runs.
+        if (gated && isMoving(yield* threadHandoff(active.threadId))) {
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
         // A pause or edit while the checks above awaited wins; the next poll reads the saved task.
         if (
-          (checksQueuedRun || (trigger === "scheduled" && active.gateScript !== undefined)) &&
+          (checksQueuedRun || gated) &&
           (yield* findTask(active.id))?.updatedAt !== active.updatedAt
         ) {
           return { task: active, threadId: null, dispatchFailed: false };
@@ -1650,10 +1690,13 @@ export const layer = Layer.effect(
                 ? "The task's trigger changed before this delivery ran."
                 : webhookPolicyBlock !== undefined
                   ? webhookPolicyBlock
-                  : !active.enabled
-                    ? "The task was paused before this delivery ran."
-                    : null;
+                  : active.enabled
+                    ? null
+                    : handoff?.state === "departed"
+                      ? `This thread moved to ${handoff.label}. Continue it there.`
+                      : "The task was paused before this delivery ran.";
           if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
+          if (isMoving(handoff)) return yield* new WebhookDeliveryHeld();
         }
 
         if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
@@ -1791,6 +1834,9 @@ export const layer = Layer.effect(
         const threadId = runSucceeded ? result.value.threadId : null;
         const lastRunQueued = runSucceeded && result.value.queued;
         const moved = result._tag === "Failure" && threadMovedAway(result.cause);
+        if (webhook !== undefined && moved && lastRunError !== null) {
+          yield* Ref.set(webhook.failureReason, lastRunError);
+        }
         // One transaction, so an edit cannot land between reading the schedule and
         // writing the next run computed from it. The origin is read first: it reads
         // files, and the transaction holds SQLite's writer lock.
@@ -2044,11 +2090,17 @@ export const layer = Layer.effect(
                 ? currentFixedTimeSlot(task.schedule, now)
                 : dueAt;
               return slot === null
-                ? rescheduleMissedRun(
-                    task,
-                    now,
-                    "missed",
-                    "Missed a scheduled run because the server was not running at that time.",
+                ? threadHandoff(task.threadId).pipe(
+                    Effect.flatMap((handoff) =>
+                      isMoving(handoff)
+                        ? rescheduleMissedRun(task, now, "thread is moving")
+                        : rescheduleMissedRun(
+                            task,
+                            now,
+                            "missed",
+                            "Missed a scheduled run because the server was not running at that time.",
+                          ),
+                    ),
                   )
                 : runTask(task, "scheduled", undefined, slot);
             }).pipe(
@@ -2950,6 +3002,8 @@ export const layer = Layer.effect(
       task: ScheduledTask,
       deliveryId: string,
       prompt: string,
+      /** Stores a delivery that has to wait for a move; absent when a row already holds it. */
+      hold?: Effect.Effect<void, ScheduledTaskError>,
     ) {
       const runOutcome = (outcome: "started" | "skipped" | "failed") =>
         Effect.all([
@@ -2957,23 +3011,32 @@ export const layer = Layer.effect(
           Metrics.increment(Metrics.webhookRunsTotal, { outcome }),
         ]);
       const dispatched = yield* Ref.make(false);
-      return yield* runTask(task, "webhook", { deliveryId, prompt, dispatched }).pipe(
+      const failureReason = yield* Ref.make("The run failed to start.");
+      return yield* runTask(task, "webhook", {
+        deliveryId,
+        prompt,
+        dispatched,
+        failureReason,
+      }).pipe(
         Effect.flatMap(({ dispatchFailed }) =>
           dispatchFailed
             ? runOutcome("failed").pipe(
-                Effect.andThen(markDeliveryFailed(deliveryId, "The run failed to start.")),
+                Effect.andThen(Ref.get(failureReason)),
+                Effect.flatMap((reason) => markDeliveryFailed(deliveryId, reason)),
                 Effect.andThen(releaseFailedDelivery(deliveryId)),
               )
             : runOutcome("started"),
         ),
+        Effect.as(true),
         Effect.catchTags({
+          WebhookDeliveryHeld: () => (hold ?? Effect.void).pipe(Effect.as(false)),
           WebhookDeliverySkipped: (skipped) =>
             runOutcome("skipped").pipe(
               Effect.andThen(markDeliveryFailed(deliveryId, skipped.reason)),
               Effect.andThen(releaseFailedDelivery(deliveryId)),
+              Effect.as(true),
             ),
         }),
-        Effect.as(true),
         // Dispatch success owns the replay key even if later bookkeeping fails.
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
@@ -3414,7 +3477,18 @@ export const layer = Layer.effect(
           }
           yield* observe("accepted");
           const permit = yield* webhookPermit(task.id);
-          yield* runWebhookDelivery(task, deliveryId, rendered.prompt).pipe(
+          // Only this fiber holds an immediate delivery, so a move would lose it on restart.
+          const hold = holdWebhookDelivery(
+            task,
+            request,
+            deliveryId,
+            DateTime.toEpochMillis(now),
+          ).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+            Effect.mapError(dedupeError),
+            Effect.andThen(pendingWebhooks.invalidate),
+          );
+          yield* runWebhookDelivery(task, deliveryId, rendered.prompt, hold).pipe(
             permit.withPermits(1),
             Effect.ensuring(release),
             // A relay-delivered webhook is traced to the relay; the run it starts is local work
@@ -3524,6 +3598,9 @@ export const layer = Layer.effect(
                   continue;
                 }
               }
+              // Checked before preparing, so a held row is not rewritten on every poll.
+              const waiting = yield* findTask(taskId);
+              if (waiting !== null && isMoving(yield* threadHandoff(waiting.threadId))) return;
               const prepared = yield* Effect.gen(function* () {
                 // A running row was already sent, so recovery keeps the prompt it was sent with.
                 const current = entry.state === "dispatching" ? yield* findTask(taskId) : null;
