@@ -4252,66 +4252,64 @@ describe("settled worktree rechecks", () => {
 it.live.each([
   { ceiling: undefined, commands: "permitted" },
   { ceiling: "auto", commands: "request-not-permitted" },
-] as const)(
-  "removing a full-access link's task folder under $ceiling: $commands",
-  (row) =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const { service, fs, repo, command, setTaskFolders, setThreads } = yield* cleanupFixture(
-          undefined,
-          undefined,
-          row.ceiling === undefined
-            ? undefined
-            : {
-                organization: "Example Corp",
-                lockedSettings: [],
-                limits: { maxRuntimeMode: row.ceiling },
-              },
-        );
-        const api = `${repo}/dist/api`;
-        yield* fs.makeDirectory(api, { recursive: true });
-        yield* command(api, ["init", "-b", "main"]);
-        yield* command(api, ["config", "user.email", "cleanup@example.test"]);
-        yield* command(api, ["config", "user.name", "Cleanup test"]);
-        yield* fs.writeFileString(`${api}/tracked.txt`, "original\n");
-        yield* command(api, ["add", "."]);
-        yield* command(api, ["commit", "-m", "initial"]);
-        const context = yield* Layer.build(
-          layerTaskFoldersWithGit({
-            workspaceRoot: repo,
-            trackedFolders: [{ name: "api", path: api }],
-            thread: null,
-          }).pipe(Layer.provide(NodeCrypto.layer)),
-        );
-        const taskFolders = Context.get(context, TaskFolders.TaskFolders);
-        const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
-        const { taskFolder } = yield* taskFolders.create({
-          plan: plan!,
-          branch: "task",
-          projectStart: { refName: "main", baseRefName: "main" },
-          startFromOrigin: false,
-          projectCommands: "permitted",
-        });
-        const asked: Array<TaskFolders.ProjectCommandsNow | undefined> = [];
-        setTaskFolders({
-          find: taskFolders.find,
-          remove: (input) =>
-            Effect.suspend(() => {
-              asked.push(input.projectCommands);
-              return taskFolders.remove(input);
-            }),
-        });
-        setThreads([
-          shell({
-            branch: "task",
-            worktreePath: taskFolder.root,
-            linkOrigin: { sessionId: "mcp-session:linked", label: "Laptop", access: "full-access" },
+] as const)("removing a full-access link's task folder under $ceiling: $commands", (row) =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      const { service, fs, repo, command, setTaskFolders, setThreads } = yield* cleanupFixture(
+        undefined,
+        undefined,
+        row.ceiling === undefined
+          ? undefined
+          : {
+              organization: "Example Corp",
+              lockedSettings: [],
+              limits: { maxRuntimeMode: row.ceiling },
+            },
+      );
+      const api = `${repo}/dist/api`;
+      yield* fs.makeDirectory(api, { recursive: true });
+      yield* command(api, ["init", "-b", "main"]);
+      yield* command(api, ["config", "user.email", "cleanup@example.test"]);
+      yield* command(api, ["config", "user.name", "Cleanup test"]);
+      yield* fs.writeFileString(`${api}/tracked.txt`, "original\n");
+      yield* command(api, ["add", "."]);
+      yield* command(api, ["commit", "-m", "initial"]);
+      const context = yield* Layer.build(
+        layerTaskFoldersWithGit({
+          workspaceRoot: repo,
+          trackedFolders: [{ name: "api", path: api }],
+          thread: null,
+        }).pipe(Layer.provide(NodeCrypto.layer)),
+      );
+      const taskFolders = Context.get(context, TaskFolders.TaskFolders);
+      const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
+      const { taskFolder } = yield* taskFolders.create({
+        plan: plan!,
+        branch: "task",
+        projectStart: { refName: "main", baseRefName: "main" },
+        startFromOrigin: false,
+        projectCommands: "permitted",
+      });
+      const asked: Array<TaskFolders.ProjectCommandsNow | undefined> = [];
+      setTaskFolders({
+        find: taskFolders.find,
+        remove: (input) =>
+          Effect.suspend(() => {
+            asked.push(input.projectCommands);
+            return taskFolders.remove(input);
           }),
-        ]);
+      });
+      setThreads([
+        shell({
+          branch: "task",
+          worktreePath: taskFolder.root,
+          linkOrigin: { sessionId: "mcp-session:linked", label: "Laptop", access: "full-access" },
+        }),
+      ]);
 
-        yield* service.runNow;
+      yield* service.runNow;
 
-        assert.deepEqual(asked, [row.commands]);
-      }),
-    ),
+      assert.deepEqual(asked, [row.commands]);
+    }),
+  ),
 );

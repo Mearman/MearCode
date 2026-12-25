@@ -540,7 +540,11 @@ it.effect.each([
         managedPolicy:
           row.ceiling === undefined
             ? undefined
-            : { organization: "Example Corp", lockedSettings: [], limits: { maxRuntimeMode: row.ceiling } },
+            : {
+                organization: "Example Corp",
+                lockedSettings: [],
+                limits: { maxRuntimeMode: row.ceiling },
+              },
       }),
     );
     yield* restore({

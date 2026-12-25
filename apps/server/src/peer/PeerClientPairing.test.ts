@@ -267,7 +267,11 @@ it.effect.each([
         box,
         row.ceiling === undefined
           ? undefined
-          : { organization: "Example Corp", lockedSettings: [], limits: { maxRuntimeMode: row.ceiling } },
+          : {
+              organization: "Example Corp",
+              lockedSettings: [],
+              limits: { maxRuntimeMode: row.ceiling },
+            },
       );
       const a = yield* makeLaptop;
       yield* linkTo(a.links, b, "full-access");
