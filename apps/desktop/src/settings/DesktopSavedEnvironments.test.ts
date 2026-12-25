@@ -93,6 +93,8 @@ function layerSafeStorageFor(input: {
       }
       return Effect.succeed(decoded.slice("enc:".length));
     },
+    setKeychainEncryption: () => Effect.void,
+    usesKeychain: () => true,
     selectedStorageBackend: Effect.succeedNone,
   } satisfies ElectronSafeStorage.ElectronSafeStorage["Service"]);
 }

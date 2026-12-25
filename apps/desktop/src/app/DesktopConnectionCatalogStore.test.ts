@@ -5,6 +5,7 @@ import { ConnectionCatalogDocument } from "@t3tools/client-runtime/platform";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PersistedSavedEnvironmentRecord } from "@t3tools/contracts/ipc";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Base64 from "effect/encoding/Base64";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -20,6 +21,10 @@ import * as DesktopConnectionCatalogStore from "./DesktopConnectionCatalogStore.
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 
 const textDecoder = new TextDecoder();
+const decodeDocument = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Struct({ encryptedCatalog: Schema.String })),
+);
+const decodeBase64 = (encoded: string) => Effect.fromResult(Base64.decode(encoded));
 const textEncoder = new TextEncoder();
 const decodeConnectionCatalog = Schema.decodeEffect(
   Schema.fromJsonString(ConnectionCatalogDocument),
@@ -31,18 +36,27 @@ const encodeLegacySavedEnvironments = Schema.encodeEffect(
 );
 // `key` models Electron's os_crypt key: replacing it orphans everything encrypted before.
 function layerSafeStorageFor(available: boolean, key: Ref.Ref<string> | null = null) {
+  let keychain = true;
   const prefix = Effect.gen(function* () {
     return key === null ? "encrypted:" : `encrypted:${yield* Ref.get(key)}:`;
   });
   return Layer.succeed(ElectronSafeStorage.ElectronSafeStorage, {
     isEncryptionAvailable: Effect.succeed(available),
+    setKeychainEncryption: (enabled) =>
+      Effect.sync(() => {
+        keychain = enabled;
+      }),
+    usesKeychain: () => keychain,
     encryptString: (value) =>
-      prefix.pipe(Effect.map((current) => textEncoder.encode(`${current}${value}`))),
+      prefix.pipe(
+        Effect.map((current) => textEncoder.encode(`${keychain ? current : "plain1:"}${value}`)),
+      ),
     decryptString: (value) => {
       return Effect.gen(function* () {
         const decoded = textDecoder.decode(value);
+        if (decoded.startsWith("plain1:")) return decoded.slice("plain1:".length);
         const current = yield* prefix;
-        if (!decoded.startsWith(current)) {
+        if (!keychain || !decoded.startsWith(current)) {
           return yield* new ElectronSafeStorage.ElectronSafeStorageDecryptError({
             cause: new Error("invalid encrypted catalog"),
           });
@@ -119,6 +133,59 @@ describe("DesktopConnectionCatalogStore", () => {
         assert.deepStrictEqual(yield* store.get, Option.some(catalog));
       }),
     ),
+  );
+
+  const stored = Effect.gen(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const catalogPath = environment.path.join(environment.stateDir, "connection-catalog.json");
+    const raw = yield* fileSystem.readFileString(catalogPath);
+    const { encryptedCatalog } = yield* decodeDocument(raw);
+    const mode = (yield* fileSystem.stat(catalogPath)).mode & 0o777;
+    return { bytes: textDecoder.decode(yield* decodeBase64(encryptedCatalog)), mode };
+  });
+
+  it.effect("keeps every connection while keychain encryption goes off and back on", () =>
+    withStore(
+      Effect.gen(function* () {
+        const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
+        const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+        const catalog = '{"schemaVersion":1,"targets":["one","two","three"]}';
+        yield* store.set(catalog);
+
+        yield* store.unprotect;
+        assert.deepStrictEqual(yield* stored, { bytes: `plain1:${catalog}`, mode: 0o600 });
+        assert.deepStrictEqual(yield* store.get, Option.some(catalog));
+
+        // The relaunch after switching on, or after a crash that left the setting on.
+        yield* safeStorage.setKeychainEncryption(true);
+        yield* store.protect;
+        assert.strictEqual((yield* stored).bytes, `encrypted:${catalog}`);
+        assert.deepStrictEqual(yield* store.get, Option.some(catalog));
+      }),
+    ),
+  );
+
+  it.effect("changes nothing when the keychain refuses the last read", () =>
+    Effect.gen(function* () {
+      const key = yield* Ref.make("first");
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-connection-catalog-test-",
+      });
+      yield* Effect.gen(function* () {
+        const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
+        const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+        yield* store.set("{}");
+        const before = yield* stored;
+        yield* Ref.set(key, "second");
+
+        const exit = yield* Effect.exit(store.unprotect);
+        assert.isTrue(Exit.isFailure(exit));
+        assert.isTrue(safeStorage.usesKeychain());
+        assert.deepStrictEqual(yield* stored, before);
+      }).pipe(Effect.provide(layerFor(baseDir, true, key)));
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("does not persist when secure storage is unavailable", () =>

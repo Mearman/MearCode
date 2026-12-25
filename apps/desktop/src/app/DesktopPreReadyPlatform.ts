@@ -119,6 +119,19 @@ export const make = Effect.gen(function* () {
     const linux =
       platform === "linux" ? resolveEarlyLinuxElectronOptionsFromProcess(homeDirectory) : null;
 
+    // Chromium reaches the keychain on its own too, so it gets a mock one before it can.
+    if (
+      platform === "darwin" &&
+      !DesktopEarlyElectronStartup.resolveEarlyKeychainEncryption({
+        env: process.env,
+        homeDirectory,
+        joinPath: NodePath.posix.join,
+        readFileString: (path) => NodeFS.readFileSync(path, "utf8"),
+      })
+    ) {
+      Electron.app.commandLine.appendSwitch("use-mock-keychain");
+    }
+
     if (linux !== null) {
       if (readCommandLineSwitchValue(Electron.app.commandLine, "ozone-platform") === "wayland") {
         watchForWaylandWithoutOutputs(linux.isDevelopment);

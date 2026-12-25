@@ -46,6 +46,7 @@ import * as DesktopSnapShot from "../snapShot/DesktopSnapShot.ts";
 import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as DesktopKeychainEncryption from "./DesktopKeychainEncryption.ts";
 import { msg } from "gt-i18n";
 import { m } from "../i18n/messages.ts";
 
@@ -403,6 +404,9 @@ const startup = Effect.gen(function* () {
   yield* electronApp.setPath("userData", userDataPath);
   yield* logStartupInfo("runtime logging configured", { logDir: environment.logDir });
   yield* desktopSettings.load;
+  const keychainEncryption =
+    environment.platform !== "darwin" || (yield* desktopSettings.get).keychainEncryption;
+  yield* safeStorage.setKeychainEncryption(keychainEncryption);
 
   if (linuxElectronOptions !== null) {
     const xdgDesktop = yield* LinuxDesktopSessionConfig;
@@ -433,6 +437,10 @@ const startup = Effect.gen(function* () {
     Effect.catchCause((cause) => fatalStartupCause("whenReady", cause)),
   );
   yield* logStartupInfo("app ready");
+  // Before the window, so the renderer reads an already converted catalog.
+  if (environment.platform === "darwin" && keychainEncryption) {
+    yield* DesktopKeychainEncryption.protectStoredSecrets;
+  }
   if (environment.platform === "linux") {
     const selectedBackend = yield* safeStorage.selectedStorageBackend;
     yield* logStartupInfo("safe storage ready", {

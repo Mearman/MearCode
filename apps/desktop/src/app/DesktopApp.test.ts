@@ -144,9 +144,13 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           relaunch: () => Effect.void,
         }),
         Effect.provideService(DesktopClerk.DesktopClerk, {
+          tokenStorage: () => {
+            throw new Error("unexpected token storage read");
+          },
           configure: () => Effect.void,
         } as DesktopClerk.DesktopClerk["Service"]),
         Effect.provideService(ElectronSafeStorage.ElectronSafeStorage, {
+          setKeychainEncryption: () => Effect.void,
           selectedStorageBackend: Effect.succeedNone,
         } as unknown as ElectronSafeStorage.ElectronSafeStorage["Service"]),
         Effect.provideService(PreviewPasskeys.PreviewPasskeys, {

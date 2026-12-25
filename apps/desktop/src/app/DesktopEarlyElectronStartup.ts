@@ -42,6 +42,7 @@ const trimNonEmpty = (value: string | undefined): string | null => {
 const EarlyDesktopSettingsJson = fromLenientJson(
   Schema.Struct({
     linuxPasswordStore: Schema.optionalKey(Schema.Unknown),
+    keychainEncryption: Schema.optionalKey(Schema.Unknown),
   }),
 );
 const decodeEarlyDesktopSettingsJson = Schema.decodeSync(EarlyDesktopSettingsJson);
@@ -67,6 +68,17 @@ function resolveEarlyDesktopSettingsPath(input: {
     t3Home,
   });
   return input.joinPath(stateDir, "desktop-settings.json");
+}
+
+/** False only when the settings file says so; an unreadable file keeps the keychain. */
+export function resolveEarlyKeychainEncryption(input: EarlyDesktopSettingsInput): boolean {
+  try {
+    const settingsPath = resolveEarlyDesktopSettingsPath(input);
+    const parsed = decodeEarlyDesktopSettingsJson(input.readFileString(settingsPath));
+    return parsed.keychainEncryption !== false;
+  } catch {
+    return true;
+  }
 }
 
 export function resolveEarlyLinuxPasswordStorePreference(

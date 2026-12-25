@@ -271,6 +271,7 @@ const layerDesktopApplication = Layer.mergeAll(
 
 // Clerk resolves userData before Electron is ready, so it gets the synchronous FileSystem.
 const layerDesktopClerk = DesktopClerk.layer.pipe(
+  Layer.provideMerge(ElectronSafeStorage.layer),
   Layer.provide(DesktopPreReadyFileSystem.layer),
   Layer.provideMerge(ElectronShell.layer),
   Layer.provideMerge(layerDesktopEnvironment),
