@@ -1,7 +1,7 @@
 import { resolveEpubLocation } from "@t3tools/client-runtime/preview/epub-location";
 import { trimAsciiWhitespace } from "@t3tools/contracts/baseSchemas";
 import { scriptNumber } from "@t3tools/shared/scriptNumber";
-import { sha1 } from "@noble/hashes/legacy";
+import { sha1 } from "@noble/hashes/legacy.js";
 import { GENERIC_MIME_TYPES } from "@t3tools/shared/image";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 import { parseUrl } from "@t3tools/shared/url";

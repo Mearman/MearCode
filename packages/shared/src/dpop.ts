@@ -1,6 +1,6 @@
 import * as Function from "effect/Function";
-import { p256 } from "@noble/curves/nist";
-import { sha256 } from "@noble/hashes/sha2";
+import { p256 } from "@noble/curves/nist.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -180,15 +180,15 @@ export function verifyDpopProof(input: {
 
     const signature = canonicalBase64UrlToBytes(parts[2]);
     const signatureInputHash = sha256(new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
-    const verified = p256.verify(
-      signature,
-      signatureInputHash,
-      publicKeyBytesFromJwk(header.value.jwk),
-      {
+    // `lowS: false` because platform signers do not normalise `s`. A wrong length throws in
+    // `verify`, and it is an invalid signature like any other.
+    const verified =
+      signature.length === p256.lengths.signature &&
+      p256.verify(signature, signatureInputHash, publicKeyBytesFromJwk(header.value.jwk), {
         prehash: false,
         format: "compact",
-      },
-    );
+        lowS: false,
+      });
     if (!verified) {
       return { ok: false, code: "invalid_signature", reason: "Invalid DPoP signature." };
     }

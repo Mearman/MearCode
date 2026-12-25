@@ -80,6 +80,9 @@ One channel runs from a client, or a linking server, to one target and ends only
 Issue #131 asks for a maintained, audited library. **For the handshake there is none to be had in TypeScript, as far as the package registry, the projects' own documentation and a web search show.** What can be claimed:
 
 - The cryptographic primitives come from the `@noble` packages, whose [curves](https://github.com/paulmillr/noble-curves#security), [ciphers](https://github.com/paulmillr/noble-ciphers#security) and [hashes](https://github.com/paulmillr/noble-hashes#security) have published audits of named versions. Those audits cover the primitives and not a handshake, counter or framing. The versions in use must be ones the maintainer still supports, and may be later than the audited ones.
+  - `@noble/curves`: all of it at 2.3.0 by Trail of Bits (August 2026). Earlier audits covered parts: 1.6.0 by Cure53, 1.2.0 by Kudelski Security and 0.7.3 by Trail of Bits.
+  - `@noble/ciphers`: 1.0.0 by Cure53 (September 2024).
+  - `@noble/hashes`: 1.0.0 by Cure53 (January 2022).
 - The pattern is [published](https://noiseprotocol.org/noise.html), and the implementation is checked against independently published test vectors.
 - The handshake, record and stream code is this project's own and is **not audited**. It is small and kept in one place. A review by someone, or an agent, that did not write it is required, and is described as a review, not as an audit. **No released build can switch the channel on before that review is done:** the endpoint exists only while a feature that needs it is on, and every such feature waits for the review. Those features are off by default.
 

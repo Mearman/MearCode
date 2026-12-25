@@ -2,7 +2,7 @@ import { cbc, ecb } from "@noble/ciphers/aes.js";
 import { sha1 } from "@noble/hashes/legacy.js";
 import { sha256, sha384, sha512 } from "@noble/hashes/sha2.js";
 import { hmac } from "@noble/hashes/hmac.js";
-import { concatBytes } from "@noble/hashes/utils.js";
+import { concatBytes, type CHash } from "@noble/hashes/utils.js";
 import { SaxesParser } from "saxes";
 
 import { readOfficeEncryptedStreams } from "./officeEncryptedStreams";
@@ -12,7 +12,6 @@ const CBC = { disablePadding: true };
 const ENCRYPTION_NS = "http://schemas.microsoft.com/office/2006/encryption";
 const PASSWORD_NS = "http://schemas.microsoft.com/office/2006/keyEncryptor/password";
 const AGILE_HASHES = { SHA1: sha1, SHA256: sha256, SHA384: sha384, SHA512: sha512 };
-type Hash = typeof sha256;
 
 function invalid(): never {
   throw new PreviewError({ code: "office-invalid" });
@@ -45,7 +44,7 @@ function pad(bytes: Uint8Array, length: number) {
   return output;
 }
 
-function passwordHash(hash: Hash, salt: Uint8Array, password: string, spins: number) {
+function passwordHash(hash: CHash, salt: Uint8Array, password: string, spins: number) {
   const utf16 = new Uint8Array(password.length * 2);
   const view = new DataView(utf16.buffer);
   for (let i = 0; i < password.length; i++) view.setUint16(i * 2, password.charCodeAt(i), true);

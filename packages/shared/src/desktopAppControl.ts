@@ -1,4 +1,4 @@
-import { sha256 } from "@noble/hashes/sha2";
+import { sha256 } from "@noble/hashes/sha2.js";
 
 export const MACOS_SOCKET_RECLAIM_INTERVAL_MS = 1_000;
 
