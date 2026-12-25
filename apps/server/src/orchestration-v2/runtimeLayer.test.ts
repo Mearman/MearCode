@@ -1059,6 +1059,13 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           threadId,
           title: "Renamed",
         });
+        yield* orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make("imported-stop"),
+          threadId,
+          runId,
+          holdQueue: true,
+        });
         for (const type of ["thread.settle", "thread.archive", "thread.unarchive"] as const) {
           yield* orchestrator.dispatch({
             type,

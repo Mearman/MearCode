@@ -301,14 +301,23 @@ export const Thread = {
 
   interrupt: (
     threadId: ThreadId,
-    options: { readonly holdQueue?: boolean } = {},
+    options: {
+      readonly holdQueue?: boolean;
+      /** The run to name, by its place in `runs` or its id. Defaults to the active run. */
+      readonly run?: number | RunId;
+    } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
-    label: "run.interrupt",
+    label: options.run === undefined ? "run.interrupt" : `run.interrupt (${String(options.run)})`,
     threadId,
     build: Effect.fn("Story.Thread.interrupt")(function* (ctx, tid) {
+      const projection = yield* projectionOf(ctx.orchestrator, tid);
       const runId = yield* orFail(
-        activeRunId(yield* projectionOf(ctx.orchestrator, tid)),
+        options.run === undefined
+          ? activeRunId(projection)
+          : typeof options.run === "number"
+            ? projection.runs[options.run]?.id
+            : options.run,
         `Thread.interrupt: ${tid} has no run to interrupt`,
       );
       return {

@@ -953,6 +953,175 @@ it.effect(
     }).pipe(Effect.provide(makeLayer())),
 );
 
+const seedRuns = Effect.fnUntraced(function* (
+  name: string,
+  runs: ReadonlyArray<Partial<OrchestrationV2Run> & { readonly name: string }>,
+  options: { readonly continues?: string; readonly writtenBy?: "user" | "agent" } = {},
+) {
+  const sink = yield* EventSink.EventSinkV2;
+  const now = yield* DateTime.now;
+  const thread = makeThread(ThreadId.make(`thread:${name}`), now);
+  const providerThreadId = ProviderThreadId.make(`provider-thread:${name}`);
+  const seeded = runs.map(({ name: runName, ...overrides }, index) =>
+    makeRun(thread.id, RunId.make(runName), now, {
+      ordinal: index + 1,
+      providerThreadId,
+      rootNodeId: NodeId.make(`root:${runName}`),
+      ...overrides,
+    }),
+  );
+  yield* sink.writeWithEffects({
+    events: [
+      threadCreatedEvent("thread", thread),
+      providerThreadUpdatedEvent(
+        "provider-thread",
+        makeProviderThread(thread.id, providerThreadId, now),
+      ),
+      ...seeded.flatMap((run) => [
+        runEvent(`run:${run.id}`, "run.created", run),
+        messageUpdatedEvent(
+          `message:${run.id}`,
+          makeMessage(thread.id, run.userMessageId, now, {
+            role: "user",
+            runId: run.id,
+            createdBy: options.writtenBy ?? "user",
+          }),
+        ),
+      ]),
+    ],
+    effects:
+      options.continues === undefined
+        ? []
+        : [
+            {
+              id: `effect:restart-continuation:${options.continues}`,
+              commandId: CommandId.make("restart"),
+              threadId: thread.id,
+              request: {
+                type: "provider-runtime.continue",
+                sourceRunId: RunId.make(options.continues),
+              },
+            },
+          ],
+  });
+  return thread;
+});
+
+const runsAndStops = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const { runs, turnItems } = yield* orchestrator.getThreadProjection(threadId);
+  return {
+    runs: runs.map((run) => (run.queueHeld === true ? `${run.status}:held` : run.status)),
+    stopped: turnItems.flatMap((item) =>
+      item.type === "run_interrupt_request" ? [item.runId] : [],
+    ),
+  };
+});
+
+it.effect.each([
+  { writtenBy: "user", after: "queued" },
+  { writtenBy: "agent", after: "cancelled" },
+] as const)(
+  "interruptThread naming a message the $writtenBy queued leaves it $after",
+  ({ writtenBy, after }) =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const thread = yield* seedRuns("named-queued", [{ name: "queued", status: "queued" }], {
+        writtenBy,
+      });
+      const refused = yield* threads
+        .interruptThread({
+          projectId: thread.projectId,
+          commandId: CommandId.make("interrupt"),
+          threadId: thread.id,
+          runId: RunId.make("queued"),
+        })
+        .pipe(
+          Effect.as(undefined),
+          Effect.catch((error) => Effect.succeed(error._tag)),
+        );
+      expect(refused).toBe(
+        writtenBy === "user" ? "ThreadManagementThreadNotInterruptibleError" : undefined,
+      );
+      expect((yield* runsAndStops(thread.id)).runs).toEqual([after]);
+    }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect("interruptThread on a run a restart cut ends its continuation and nothing else", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const thread = yield* seedRuns(
+      "interrupt-cut",
+      [
+        { name: "cut", status: "cancelled" },
+        { name: "queued", status: "queued" },
+      ],
+      { continues: "cut" },
+    );
+    const interrupted = yield* threads.interruptThread({
+      projectId: thread.projectId,
+      commandId: CommandId.make("interrupt"),
+      threadId: thread.id,
+      runId: RunId.make("cut"),
+    });
+    expect(interrupted).toMatchObject({ type: "already_terminal", run: { status: "cancelled" } });
+    expect(yield* runsAndStops(thread.id)).toEqual({
+      runs: ["cancelled", "queued"],
+      stopped: ["cut"],
+    });
+  }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect.each([
+  { command: "Stop", queue: "queued:held" },
+  { command: "interruptThread", queue: "queued" },
+])("$command naming a cut run cancels its queued continuation", ({ command, queue }) =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const thread = yield* seedRuns("cut-continuation-queued", [
+      { name: "cut", status: "cancelled" },
+      {
+        name: "continuation",
+        status: "queued",
+        restartContinuationOfRunId: RunId.make("cut"),
+      },
+      { name: "queued", status: "queued" },
+    ]);
+    const target = {
+      commandId: CommandId.make("stop"),
+      threadId: thread.id,
+      runId: RunId.make("cut"),
+    };
+    yield* command === "Stop"
+      ? orchestrator.dispatch({ type: "run.interrupt", ...target, holdQueue: true })
+      : threads.interruptThread({ projectId: thread.projectId, ...target });
+    expect((yield* runsAndStops(thread.id)).runs).toEqual(["cancelled", "cancelled", queue]);
+  }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect("interruptThread leaves alone a run that already continues the named one", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const thread = yield* seedRuns("cut-continuation-running", [
+      { name: "cut", status: "cancelled" },
+      {
+        name: "continuation",
+        status: "running",
+        restartContinuationOfRunId: RunId.make("cut"),
+      },
+    ]);
+    const interrupted = yield* threads.interruptThread({
+      projectId: thread.projectId,
+      commandId: CommandId.make("interrupt"),
+      threadId: thread.id,
+      runId: RunId.make("cut"),
+    });
+    expect(interrupted).toMatchObject({ type: "already_terminal", run: { status: "cancelled" } });
+    expect(yield* runsAndStops(thread.id)).toEqual({ runs: ["cancelled", "running"], stopped: [] });
+  }).pipe(Effect.provide(makeLayer())),
+);
+
 // Every run here has ended; `older` sits below the child's newest run.
 it.effect.each([
   { label: "leaves a finished child alone", stopped: false },
