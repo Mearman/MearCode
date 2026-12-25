@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - reads the server's own sources
+// oxlint-disable effecttsgo/node-builtin-import -- reads the server's own sources
 import * as NodeFS from "node:fs";
 
 import { describe, expect, it } from "vite-plus/test";

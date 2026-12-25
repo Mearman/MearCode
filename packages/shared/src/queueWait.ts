@@ -24,10 +24,17 @@ import {
 } from "./orchestrationV2ThreadError.ts";
 import { isBufferedProviderNotification, queuedRunsInDeliveryOrder } from "./queuedRunOrder.ts";
 
+/** The thread fields a wait depends on, so a client's trimmed thread will do. */
+type QueueWaitThread = Pick<
+  OrchestrationV2ThreadProjection["thread"],
+  "projectId" | "archivedAt" | "deletedAt" | "handoff" | "runtimeMode" | "modelSelection"
+>;
+
 export type QueueWaitProjection = Pick<
   OrchestrationV2ThreadProjection,
-  "thread" | "runs" | "messages" | "providerSessions"
+  "runs" | "messages" | "providerSessions"
 > & {
+  readonly thread: QueueWaitThread;
   /** Only failures are read, so a client may pass turn items it has trimmed. */
   readonly turnItems: Parameters<typeof usageLimitBlockedRun>[1];
 };
@@ -146,7 +153,7 @@ export function followsCurrentConversation(
 }
 
 export function queuedRunModelSelection(
-  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
+  projection: Pick<QueueWaitProjection, "thread" | "messages">,
   run: OrchestrationV2Run,
 ): ModelSelection {
   const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
@@ -202,7 +209,7 @@ export function usageLimitHoldsQueue(
 }
 
 export function threadQueueBlock(
-  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
+  projection: Pick<QueueWaitProjection, "thread" | "runs">,
 ): ThreadQueueBlock | null {
   const { thread } = projection;
   if (thread.archivedAt !== null) return "thread_archived";

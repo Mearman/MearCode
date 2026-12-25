@@ -12,7 +12,7 @@ import * as DateTime from "effect/DateTime";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
-const HELD_BY: Record<QueueHoldCause, ReturnType<typeof msg>> = {
+const HELD_BY: Record<QueueHoldCause, string> = {
   stopped: msg("Held after Stop"),
   provider_failed: msg("Held after the provider failed"),
   provider_disabled: msg("Held because the provider is disabled"),
@@ -22,7 +22,7 @@ const HELD_BY: Record<QueueHoldCause, ReturnType<typeof msg>> = {
   steer_unconfirmed: msg("Held because it may already have reached the agent"),
 };
 
-const WAITING: Record<Exclude<QueueWaitReason, "held">, ReturnType<typeof msg>> = {
+const WAITING: Record<Exclude<QueueWaitReason, "held">, string> = {
   thread_archived: msg("The thread is archived"),
   thread_deleted: msg("The thread is deleted"),
   thread_moving: msg("The thread is moving"),
