@@ -17483,15 +17483,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let named: OrchestrationV2Run | undefined;
     let endedRunIds: ReadonlySet<RunId> = new Set();
     if (command.type === "run.interrupt") {
+      // A person reads the cause as it is, so the ids go to the log.
       const refuse = (cause: string) =>
-        new OrchestratorDispatchError({
+        Effect.logInfo("Stop refused", {
+          threadId: command.threadId,
+          runId: command.runId,
           commandId: command.commandId,
-          commandType: command.type,
-          cause,
-        });
+          reason: cause,
+        }).pipe(
+          Effect.andThen(
+            new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause,
+            }),
+          ),
+        );
       named = projection.runs.find((run) => run.id === command.runId);
       if (named === undefined) {
-        return yield* refuse(`Nothing was stopped: this thread has no run ${command.runId}.`);
+        return yield* refuse("Nothing was stopped: this thread has no such turn.");
       }
       const continuations = projection.runs.some(
         (run) => run.id !== command.runId && run.restartContinuationOfRunId !== undefined,
@@ -17504,13 +17514,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (named.status === "queued") {
         if (hasLiveRun(projection)) {
           return yield* refuse(
-            `Nothing was stopped: run ${command.runId} has not started, and another run is running.`,
+            "Nothing was stopped: that turn has not started, and another one is running.",
           );
         }
       } else if (yield* anotherRunStartedSince(command, named, projection.runs, continuations)) {
-        return yield* refuse(
-          `Nothing was stopped: another run has started since run ${command.runId}.`,
-        );
+        return yield* refuse("Nothing was stopped: a newer turn has already started.");
       }
       endedRunIds = new Set(
         [...continuations, ...(named.restartContinuationOfRunId === undefined ? [] : [named])]
