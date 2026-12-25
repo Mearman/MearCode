@@ -1,5 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Node alone reports its own process starts and collections.
-import * as NodeDiagnostics from "node:diagnostics_channel";
+import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
 import * as NodePerfHooks from "node:perf_hooks";
 
 import * as Effect from "effect/Effect";
@@ -83,14 +82,14 @@ export const makeRecorder = Effect.gen(function* () {
   ] as const;
   const observer = yield* Effect.acquireRelease(
     Effect.sync(() => {
-      for (const [name, listener] of channels) NodeDiagnostics.subscribe(name, listener);
+      for (const [name, listener] of channels) NodeDiagnosticsChannel.subscribe(name, listener);
       const next = new NodePerfHooks.PerformanceObserver((list) => collected(list.getEntries()));
       next.observe({ entryTypes: ["gc"] });
       return next;
     }),
     (next) =>
       Effect.sync(() => {
-        for (const [name, listener] of channels) NodeDiagnostics.unsubscribe(name, listener);
+        for (const [name, listener] of channels) NodeDiagnosticsChannel.unsubscribe(name, listener);
         next.disconnect();
       }),
   );

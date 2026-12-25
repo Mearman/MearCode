@@ -1,5 +1,6 @@
 import * as NodeOS from "node:os";
 import * as NodePerfHooks from "node:perf_hooks";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- waits for a turn of Node's own loop.
 import * as NodeTimers from "node:timers";
 
 import type { ServerEventLoopStall } from "@t3tools/contracts/server";
