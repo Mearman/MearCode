@@ -202,6 +202,11 @@ describe("queue wait reason", () => {
     expect(released).not.toHaveProperty("queueHoldCause");
   });
 
+  // Resume can follow a Send now while the rewind that run waits for is still pending.
+  it("keeps the rewind mark through a release", () => {
+    expect(releaseQueuedRun(run("2", { queueRewinding: true })).queueRewinding).toBe(true);
+  });
+
   it("counts every lane and names the automatic notices ahead", () => {
     const entries = describeQueue(
       projection({
