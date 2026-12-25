@@ -408,6 +408,9 @@ export class ServerSettingsService extends Context.Service<
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /** Provider secrets are left blank, so this never fails because one cannot be read. */
+    readonly getSettingsWithoutSecrets: Effect.Effect<ServerSettings, ServerSettingsError>;
+
     readonly updateSettings: (
       patch: ServerSettingsPatch,
       guard?: (current: ServerSettings) => boolean,
@@ -491,6 +494,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
+    getSettingsWithoutSecrets: getSettings,
     updateSettings: (patch, guard) =>
       updateTestSettings(
         (currentSettings) => Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
@@ -2007,6 +2011,7 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
+    getSettingsWithoutSecrets: getSettingsFromCache.pipe(Effect.map(toEffective)),
     updateSettings: (patch, guard) =>
       updateAndPersistSettings(
         patch,
