@@ -169,6 +169,41 @@ it("still pairs over a Hyper-V external switch, which can carry the LAN", () => 
   ).toBe("http://192.168.1.42:3773");
 });
 
+it("pairs over a Hyper-V switch only after the ordinary adapters", () => {
+  const adapter = (address: string) => [{ ...ipv4(address), mac: "aa:bb:cc:dd:ee:ff" }];
+  const pair = (interfaces: ReturnType<typeof NodeOS.networkInterfaces>) =>
+    resolveHeadlessConnectionString("0.0.0.0", 3773, { interfaces, platform: "win32" });
+  const nat = adapter("172.20.0.1");
+  expect(pair({ "vEthernet (nat)": nat, "Wi-Fi": adapter("192.168.1.42") })).toBe(
+    "http://192.168.1.42:3773",
+  );
+  // An external switch holding the only LAN address beats a tunnel and a guest network.
+  expect(
+    pair({
+      "vEthernet (WSL)": adapter("172.24.0.1"),
+      "Work VPN": [ipv4("10.8.0.2")],
+      "vEthernet (External)": adapter("192.168.1.42"),
+    }),
+  ).toBe("http://192.168.1.42:3773");
+});
+
+it("pairs over a Windows host-only adapter only when nothing else exists", () => {
+  const hostOnly = [{ ...ipv4("192.168.56.1"), mac: "0a:00:27:00:00:01" }];
+  const wifi = [{ ...ipv4("192.168.1.42"), mac: "aa:bb:cc:dd:ee:ff" }];
+  const pair = (
+    interfaces: ReturnType<typeof NodeOS.networkInterfaces>,
+    privateNetworkOnly: boolean,
+  ) =>
+    resolveHeadlessConnectionString("0.0.0.0", 3773, {
+      interfaces,
+      privateNetworkOnly,
+      platform: "win32",
+    });
+  expect(pair({ "Ethernet 2": hostOnly, "Wi-Fi": wifi }, false)).toBe("http://192.168.1.42:3773");
+  expect(pair({ "Ethernet 2": hostOnly }, false)).toBe("http://192.168.56.1:3773");
+  expect(pair({ "Ethernet 2": hostOnly }, true)).toBe("http://127.0.0.1:3773");
+});
+
 it("names the bound loopback address instead of localhost", () => {
   const options = { interfaces: {}, platform: "linux" as const };
   expect(resolveHeadlessConnectionString(undefined, 3773, options)).toBe("http://127.0.0.1:3773");
