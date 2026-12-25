@@ -423,6 +423,12 @@ const make = Effect.gen(function* () {
         outcome = again;
         // A refusal of the repeat does not show what the first attempt did.
         unknown = Result.isFailure(again.success);
+        if (Result.isFailure(again.success)) {
+          const { code, message } = again.success.failure;
+          outcome = Result.succeed(
+            Result.fail(new OrchestratorMcpFailure({ code, message: `${message} ${repeat.hint}` })),
+          );
+        }
       }
       // Otherwise the first failure stands: whatever stopped the repeat, the first may have run.
     }

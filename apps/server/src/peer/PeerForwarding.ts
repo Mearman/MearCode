@@ -54,6 +54,12 @@ export const CLIENT_REQUEST_ID_USE: Readonly<Record<string, "creates" | "repeats
   schedule_task: "creates",
 };
 
+/** `schedule_task` with a `scheduledTaskId` changes that task and creates nothing. */
+const clientRequestIdUse = (toolName: string, args: Record<string, unknown>) =>
+  toolName === "schedule_task" && args.scheduledTaskId !== undefined
+    ? "repeats"
+    : CLIENT_REQUEST_ID_USE[toolName];
+
 /** A key the caller knows the call by, for a call made on its behalf under another. */
 export interface SendKey {
   readonly operation: string;
@@ -299,7 +305,7 @@ const make = Effect.gen(function* () {
         message: "A launch in a linked environment cannot carry attachments yet.",
       });
     }
-    const use = CLIENT_REQUEST_ID_USE[toolName];
+    const use = clientRequestIdUse(toolName, args);
     const { clientRequestId: passed, ...unkeyed } = args;
     const makesKey = use === "creates" || use === "repeats";
     const clientRequestId =
