@@ -392,7 +392,7 @@ export function mergeLearnedRoutes(input: {
       return url === null || isLearned(route) ? [] : [normalized(url)];
     }),
   );
-  const orderedByHand = false;
+  const orderedByHand = saved.some(isHandOrdered);
   // Learned routes whose tunnel mark changed, which puts them in another place.
   const moved: Array<ConnectionRoute> = [];
   const kept = saved.flatMap((route): ReadonlyArray<ConnectionRoute> => {

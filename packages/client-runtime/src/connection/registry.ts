@@ -166,7 +166,7 @@ export class EnvironmentRegistry extends Context.Service<
       | Persistence.ConnectionPersistenceError
       | EnvironmentNotRegisteredError
       | PlatformEnvironmentRemovalError
-      | ConnectionBlockedError
+      | ConnectionAttemptError
     >;
     /** Applies the name a connected server reports for itself, without reconnecting. */
     readonly followServerLabel: (
