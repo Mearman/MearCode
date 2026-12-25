@@ -257,7 +257,10 @@ it("adds the backend from a pairing link after the user confirms its host", asyn
   setup();
   await using _coordinator = await mount(pairLink);
   await vi.waitFor(() =>
-    expect(state.connectPairing).toHaveBeenCalledExactlyOnceWith({ pairingUrl, source: "pairing-link" }),
+    expect(state.connectPairing).toHaveBeenCalledExactlyOnceWith({
+      pairingUrl,
+      source: "pairing-link",
+    }),
   );
   expect(state.confirm).toHaveBeenCalledExactlyOnceWith(
     "Add the backend at https://vps.example.com?",

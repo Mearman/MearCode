@@ -427,7 +427,7 @@ export const Onboarding = {
     return expectStep(`${ref.environmentId} route sources`, (state) => {
       const sources = [...state.storage.profiles.values()].flatMap((profile) =>
         profile._tag === "BearerConnectionProfile" && profile.environmentId === ref.environmentId
-          ? [[profile.httpBaseUrl, profile.source ?? null] as const]
+          ? [[new URL(profile.httpBaseUrl).origin, profile.source ?? null] as const]
           : [],
       );
       expect(Object.fromEntries(sources)).toEqual(expected);
