@@ -54,3 +54,4 @@ export * from "./threadShell.ts";
 export * from "./threadState.ts";
 export * from "./threadTagFilter.ts";
 export * from "./idleThreadPages.ts";
+export * from "./pendingRequests.ts";

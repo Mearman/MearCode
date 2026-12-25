@@ -333,10 +333,9 @@ export function usePendingThreadRequests(input: {
   >([]);
   const setPendingUserInputAnswersByRequestId = usePendingUserInputAnswers.setState;
   const setPendingUserInputQuestionIndexByRequestId = usePendingUserInputQuestionIndex.setState;
+  // Requests can arrive before the thread itself. They are keyed by the route's thread.
   const pendingRequests =
-    serverProjection !== null &&
-    serverProjection.thread.id === activeThreadId &&
-    threadPendingRequests !== null
+    activeThreadId !== null && threadPendingRequests !== null
       ? threadPendingRequests
       : NO_PENDING_REQUESTS;
   // The projection changes on every streamed event, so shared empties keep the

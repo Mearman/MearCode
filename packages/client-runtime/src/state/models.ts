@@ -235,6 +235,8 @@ export interface EnvironmentThreadShell {
   readonly latestUserAuthoredMessageAt?: string | null;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
+  /** Changes when what the thread waits for the person to decide may have. Absent when nothing. */
+  readonly waitingRequestKey?: string;
   readonly pendingUserInputAt?: string | null;
   readonly pendingSubagentRequest?: PendingSubagentRequest | null;
   /** Guest messages waiting for the owner to send or dismiss. */
@@ -429,6 +431,17 @@ export function presentThreadShell(
     // wait on work only the user can finish; that has no card, and its own end wakes the agent.
     hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input" || waitsOnUserAction,
     pendingUserInputAt,
+    // The shell names one request. While that one blocks, the run is stopped, so activity means
+    // another may have arrived or gone. A request the run works past is named by its id alone,
+    // or streaming would read it again on every event.
+    ...(thread.pendingRuntimeRequest === null
+      ? {}
+      : {
+          waitingRequestKey:
+            thread.pendingRuntimeRequest.blocking === false
+              ? thread.pendingRuntimeRequest.id
+              : `${thread.pendingRuntimeRequest.id} ${updatedAt}`,
+        }),
     pendingSubagentRequest,
     pendingGuestMessageCount: thread.pendingGuestMessageCount ?? 0,
     hasActionableProposedPlan: thread.hasActionableProposedPlan,

@@ -2,6 +2,8 @@ import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/th
 import { useAtomMount } from "@effect/atom-react";
 import {
   createEnvironmentThreadDetailAtoms,
+  createPendingRequestAtoms,
+  startPendingRequestLoader,
   createEnvironmentThreadShellAtoms,
   createEnvironmentThreadStateAtoms,
   startIdleThreadPageSaver,
@@ -41,9 +43,18 @@ export const threadEnvironment = createThreadEnvironmentAtoms(
   environmentShell.commandHistoryAtom,
 );
 export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
-export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
-  environmentThreads.stateAtom,
-);
+const threadDetails = createEnvironmentThreadDetailAtoms(environmentThreads.stateAtom);
+const pendingRequestAtoms = createPendingRequestAtoms({
+  runtime: connectionAtomRuntime,
+  threadShellAtom: (ref) => environmentThreadShells.threadShellAtom(ref),
+  detail: threadDetails,
+});
+/** A thread's own atoms; its pending requests are also known before it is opened. */
+export const environmentThreadDetails = {
+  ...threadDetails,
+  pendingRequestsAtom: pendingRequestAtoms.pendingRequestsAtom,
+  waitingCardsAtom: pendingRequestAtoms.waitingCardsAtom,
+};
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
@@ -133,7 +144,7 @@ export const steadyNavigationThreadShellsAtom = steadyNavigationShells.navigatio
 export const searchThreadShellsAtom = environmentThreadShells.liveNavigationThreadShellsAtom;
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
-  pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
+  pendingRequestsAtom: pendingRequestAtoms.waitingRequestsAtom,
 });
 
 // Long enough for the opened screen to subscribe; its subscription keeps the thread after this.
@@ -159,9 +170,12 @@ export function startOpeningEnvironmentThread(environmentId: EnvironmentId, thre
   setTimeout(release, OPENING_THREAD_HOLD_MS);
 }
 
-/** Saves each listed thread's latest page as it stops working, whatever screen shows. */
-export const installIdleThreadPages = () =>
-  startIdleThreadPageSaver({
+/**
+ * Saves each listed thread's latest page as it stops working, and reads what each waiting thread
+ * asks, whatever screen shows.
+ */
+export const installIdleThreadPages = () => {
+  const stopPages = startIdleThreadPageSaver({
     registry: appAtomRegistry,
     threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
     save: ({ environmentId, threadId }) =>
@@ -172,3 +186,13 @@ export const installIdleThreadPages = () =>
         { reportFailure: false },
       ),
   });
+  const stopRequests = startPendingRequestLoader({
+    registry: appAtomRegistry,
+    threadsAtom: environmentThreadShells.threadShellsAtom,
+    readAtom: pendingRequestAtoms.pendingReadAtom,
+  });
+  return () => {
+    stopPages();
+    stopRequests();
+  };
+};

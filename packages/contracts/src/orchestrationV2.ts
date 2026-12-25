@@ -4596,6 +4596,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getWorktreeThreadIds: "orchestration.getWorktreeThreadIds",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
   getThreadProjection: "orchestration.getThreadProjection",
+  getPendingRequests: "orchestration.getPendingRequests",
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
@@ -5329,6 +5330,34 @@ export const OrchestrationV2GetTurnItemInput = Schema.Struct({
 });
 export type OrchestrationV2GetTurnItemInput = typeof OrchestrationV2GetTurnItemInput.Type;
 
+/** `requestId` reads that one request whole; without it, long text is cut. */
+export const OrchestrationV2GetPendingRequestsInput = Schema.Struct({
+  threadId: ThreadId,
+  requestId: Schema.optional(RuntimeRequestId),
+});
+
+/**
+ * What a thread waits for the person to decide, without the thread. Secret and link cards have
+ * no runtime request: each is its turn item, whose id is the request id the shell names.
+ */
+export const OrchestrationV2PendingRequests = Schema.Struct({
+  snapshotSequence: NonNegativeInt,
+  runtimeRequests: Schema.Array(OrchestrationV2RuntimeRequest),
+  turnItems: Schema.Array(OrchestrationV2TurnItem),
+  /** Requests with text left out. An approval among them cannot be accepted until read whole. */
+  cut: Schema.Array(RuntimeRequestId),
+});
+export type OrchestrationV2PendingRequests = typeof OrchestrationV2PendingRequests.Type;
+
+export class OrchestrationV2GetPendingRequestsError extends Schema.TaggedError<OrchestrationV2GetPendingRequestsError>()(
+  "OrchestrationV2GetPendingRequestsError",
+  {
+    threadId: ThreadId,
+    message: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
+
 export const OrchestrationV2GetTurnItemResult = Schema.Struct({
   item: Schema.NullOr(OrchestrationV2TurnItem),
 });
@@ -5478,6 +5507,10 @@ export const OrchestrationV2RpcSchemas = {
   getOlderSettledThreads: {
     input: OrchestrationV2GetOlderSettledThreadsInput,
     output: OrchestrationV2OlderSettledThreadsPage,
+  },
+  getPendingRequests: {
+    input: OrchestrationV2GetPendingRequestsInput,
+    output: OrchestrationV2PendingRequests,
   },
   getThreadProjection: {
     input: OrchestrationV2GetThreadProjectionInput,

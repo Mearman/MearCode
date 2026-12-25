@@ -9,6 +9,7 @@ import { resolveThreadOrigin } from "@t3tools/client-runtime/thread-origin";
 import { useThreadTitle } from "../state/threadTitles";
 import { useThreadAncestors } from "../state/entities";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
+import { WaitingRequestCards } from "./chat/WaitingRequestCards";
 import {
   draftRuntimeModeLimitsInstance,
   draftSupportedRuntimeModes,
@@ -125,7 +126,6 @@ import {
   selectHasDeferredTurnWork,
   selectPendingBackgroundTasks,
   selectPendingHandoffSource,
-  selectPendingRequests,
   selectRowCounts,
   selectStopRequestedRunIds,
   selectThreadStartCheckpointInFullHistory,
@@ -355,6 +355,7 @@ import {
   useEnvironmentSupportsServerBrowser,
   useProject,
   useThreadOutline,
+  useThreadPendingRequests,
   useThreadNodes,
   useThreadStructureValue,
   useQuietThreadProjection,
@@ -731,10 +732,7 @@ export default function ChatView(props: ChatViewProps) {
           runtime: serverRunState.runtime,
           ...fallbackRowCounts,
         });
-  const serverPendingRequests = useThreadStructureValue(
-    routeThreadDetailRef,
-    selectPendingRequests,
-  );
+  const serverPendingRequests = useThreadPendingRequests(routeThreadDetailRef);
   const promptRef = useRef("");
   const localComposerRef = useRef<ChatComposerHandle | null>(null);
   const composerRef = useComposerHandleContext() ?? localComposerRef;
@@ -4509,6 +4507,7 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
+                    {activeThreadRef ? <WaitingRequestCards threadRef={activeThreadRef} /> : null}
                     <ChildThreadApprovals
                       threadRef={activeThreadRef}
                       onOpenThread={onOpenRelatedThreadStable}

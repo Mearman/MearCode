@@ -1,4 +1,5 @@
 import { Button } from "../../components/ui/Button";
+import { approvalDecisionOptions } from "@t3tools/client-runtime/state/threads";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -39,14 +40,17 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
   const m = useMessages();
   const canRememberApproval = useEnvironmentScope(props.environmentId, AuthSettingsWriteScope);
   const locale = useFormattingLocale();
-  const options: ReadonlyArray<ProviderApprovalOption> = props.approval.options ?? [
-    { decision: "accept", label: gt`Allow once` },
-    { decision: "acceptForSession", label: gt`Allow session` },
-    {
-      decision: "decline",
-      label: gt({ context: "verb, rejects the approval request" })`Decline`,
-    },
-  ];
+  const options: ReadonlyArray<ProviderApprovalOption> = approvalDecisionOptions(
+    props.approval,
+    props.approval.options ?? [
+      { decision: "accept", label: gt`Allow once` },
+      { decision: "acceptForSession", label: gt`Allow session` },
+      {
+        decision: "decline",
+        label: gt({ context: "verb, rejects the approval request" })`Decline`,
+      },
+    ],
+  );
   const warning = options.find((option) => option.warning)?.warning;
   const canRespond = props.approval.responseCapability === "live";
   const disabled = !canRespond || props.respondingApprovalId === props.approval.requestId;
@@ -126,6 +130,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
           </T>
         </Text>
       ) : null}
+      {props.approval.cut ? <Text>{gt`Loading…`}</Text> : null}
       {warning ? (
         <Text className="font-sans text-xs leading-normal text-warning-foreground">{warning}</Text>
       ) : null}

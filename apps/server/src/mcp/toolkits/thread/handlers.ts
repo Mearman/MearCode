@@ -30,6 +30,7 @@ import {
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
+import { readPendingRequests } from "../../../orchestration-v2/PendingRequestsRead.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
@@ -360,17 +361,26 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     (input) => input.action !== "respond",
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
+        const { threads, projection } = yield* readThread(input.threadId, []);
+        const pending = (requestId?: RuntimeRequestId) =>
+          readPendingRequests(threads, { threadId: projection.thread.id, requestId }).pipe(
+            Effect.mapError(unavailable),
+          );
         if (input.action === "list") {
-          const { projection } = yield* readThread(input.threadId, ["runtimeRequests"]);
+          const { runtimeRequests } = yield* pending();
           return {
-            requestIds: projection.runtimeRequests
-              .filter((request) => request.kind === "user_input" && request.status === "pending")
+            requestIds: runtimeRequests
+              .filter((request) => request.kind === "user_input")
               .map((request) => request.id),
           };
         }
         const requestId = yield* required(input.requestId, "requestId");
-        const { item } = yield* readQuestion({ threadId: input.threadId, requestId });
-        return { requestId, questions: item.questions };
+        const read = yield* pending(requestId);
+        const item = read.turnItems.find((item) => item.type === "user_input_request");
+        if (item?.type === "user_input_request") return { requestId, questions: item.questions };
+        // Not pending: the lookup that answering uses says why.
+        const answered = yield* readQuestion({ threadId: input.threadId, requestId });
+        return { requestId, questions: answered.item.questions };
       }),
     ),
     writesThread((input) =>

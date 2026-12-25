@@ -12,6 +12,8 @@ import {
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
 import {
   createEnvironmentThreadDetailAtoms,
+  createPendingRequestAtoms,
+  startPendingRequestLoader,
   createEnvironmentThreadShellAtoms,
   createEnvironmentThreadStateAtoms,
   startIdleThreadPageSaver,
@@ -101,7 +103,18 @@ const deliveredThreadStateAtom = Atom.family((key: string) => {
 export const threadStateAtom = (environmentId: EnvironmentId, threadId: ThreadId) =>
   deliveredThreadStateAtom(scopedThreadKey({ environmentId, threadId }));
 
-export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(threadStateAtom);
+const threadDetails = createEnvironmentThreadDetailAtoms(threadStateAtom);
+const pendingRequestAtoms = createPendingRequestAtoms({
+  runtime: connectionAtomRuntime,
+  threadShellAtom: (ref) => environmentThreadShells.threadShellAtom(ref),
+  detail: threadDetails,
+});
+/** A thread's own atoms; its pending requests are also known before it is opened. */
+export const environmentThreadDetails = {
+  ...threadDetails,
+  pendingRequestsAtom: pendingRequestAtoms.pendingRequestsAtom,
+  waitingCardsAtom: pendingRequestAtoms.waitingCardsAtom,
+};
 
 export const threadFamilies = createThreadFamilyAtoms(
   connectionAtomRuntime,
@@ -251,7 +264,7 @@ export const environmentProjects = createEnvironmentProjectAtoms({
 
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
-  pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
+  pendingRequestsAtom: pendingRequestAtoms.waitingRequestsAtom,
 });
 
 const NO_PROJECT = Atom.make<EnvironmentProject | null>(null);
@@ -488,9 +501,12 @@ export function warmThread(input: {
   return appAtomRegistry.mount(threadStateAtom(input.environmentId, input.threadId));
 }
 
-/** Saves each listed thread's latest page as it stops working, whatever screen shows. */
-export const installIdleThreadPages = () =>
-  startIdleThreadPageSaver({
+/**
+ * Saves each listed thread's latest page as it stops working, and reads what each waiting thread
+ * asks, whatever screen shows.
+ */
+export const installIdleThreadPages = () => {
+  const stopPages = startIdleThreadPageSaver({
     registry: appAtomRegistry,
     threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
     save: ({ environmentId, threadId }) =>
@@ -501,3 +517,13 @@ export const installIdleThreadPages = () =>
         { reportFailure: false },
       ),
   });
+  const stopRequests = startPendingRequestLoader({
+    registry: appAtomRegistry,
+    threadsAtom: environmentThreadShells.threadShellsAtom,
+    readAtom: pendingRequestAtoms.pendingReadAtom,
+  });
+  return () => {
+    stopPages();
+    stopRequests();
+  };
+};

@@ -1,0 +1,274 @@
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2PendingRequests,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+
+import type * as EnvironmentRegistry from "../connection/registry.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { request } from "../rpc/client.ts";
+import { parseThreadKey, threadKey } from "./entities.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
+import { createEnvironmentQueryAtomFamily } from "./runtime.ts";
+import {
+  derivePendingThreadRequests,
+  type PendingThreadRequests,
+  type ThreadPendingApproval,
+} from "./threadRequests.ts";
+import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
+
+const NOTHING_PENDING: OrchestrationV2PendingRequests = {
+  snapshotSequence: 0,
+  runtimeRequests: [],
+  turnItems: [],
+  cut: [],
+};
+
+/** The pending requests and their cards in a thread's newest page, which always includes them. */
+export function pendingRequestsInPage(
+  snapshotSequence: number,
+  projection: Pick<OrchestrationV2ThreadProjection, "runtimeRequests" | "turnItems">,
+): OrchestrationV2PendingRequests {
+  const runtimeRequests = projection.runtimeRequests.filter(
+    (entry) => entry.status === "pending",
+  );
+  const pending = new Set<string>(runtimeRequests.map((entry) => entry.id));
+  return {
+    snapshotSequence,
+    runtimeRequests,
+    turnItems: projection.turnItems.filter((item) =>
+      item.type === "approval_request" || item.type === "user_input_request"
+        ? pending.has(item.requestId)
+        : (item.type === "secret_request" || item.type === "link_request") &&
+          item.status === "waiting",
+    ),
+    cut: [],
+  };
+}
+
+/** `read` with each request in `whole` replacing its cut copy. */
+export function withWholeRequest(
+  read: OrchestrationV2PendingRequests,
+  requestId: RuntimeRequestId,
+  whole: OrchestrationV2PendingRequests,
+): OrchestrationV2PendingRequests {
+  const replacements = new Map(whole.turnItems.map((item) => [item.id, item]));
+  return {
+    ...read,
+    turnItems: read.turnItems.map((item) => replacements.get(item.id) ?? item),
+    cut: read.cut.filter((id) => id !== requestId),
+  };
+}
+
+/**
+ * Reads what a thread waits on. A server that has the read is asked for it, and each request it
+ * cut is then loaded whole, `emit` showing the cut copies meanwhile. Any other server is asked
+ * for the thread's newest page once, never subscribed to.
+ */
+export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRequests")(
+  function* (
+    threadId: ThreadId,
+    emit: (value: OrchestrationV2PendingRequests) => Effect.Effect<void>,
+  ) {
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const session = yield* SubscriptionRef.get(supervisor.session);
+    if (Option.isNone(session)) return NOTHING_PENDING;
+    const config = yield* Effect.option(session.value.initialConfig);
+    if (Option.isNone(config)) return NOTHING_PENDING;
+    if (config.value.environment.capabilities.pendingRequestsRead === true) {
+      let read = yield* request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, { threadId });
+      if (read.cut.length > 0) yield* emit(read);
+      for (const requestId of read.cut) {
+        const whole = yield* request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, {
+          threadId,
+          requestId,
+        });
+        read = withWholeRequest(read, requestId, whole);
+      }
+      return read;
+    }
+    // A server that does not page snapshots would answer with the whole thread.
+    if (config.value.threadSnapshotPagination !== true) return NOTHING_PENDING;
+    const prepared = yield* SubscriptionRef.get(supervisor.prepared);
+    if (Option.isNone(prepared)) return NOTHING_PENDING;
+    const loader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
+    const page = yield* loader.load(prepared.value, threadId);
+    return page._tag === "present"
+      ? pendingRequestsInPage(page.snapshot.snapshotSequence, page.snapshot.projection)
+      : NOTHING_PENDING;
+  },
+);
+
+export function pendingRequestsFromRead(read: OrchestrationV2PendingRequests): PendingThreadRequests {
+  const derived = derivePendingThreadRequests(read);
+  if (read.cut.length === 0) return derived;
+  const cut = new Set<string>(read.cut);
+  const mark = <T extends { readonly requestId: RuntimeRequestId }>(entry: T) =>
+    cut.has(entry.requestId) ? { ...entry, cut: true as const } : entry;
+  return {
+    approvals: derived.approvals.map(mark),
+    userInputs: derived.userInputs.map(mark),
+  };
+}
+
+/** A cut approval offers only the decisions that refuse it: nobody approves what they cannot see. */
+export function approvalDecisionOptions<Choice extends { readonly decision: string }>(
+  approval: Pick<ThreadPendingApproval, "cut">,
+  options: ReadonlyArray<Choice>,
+): ReadonlyArray<Choice> {
+  return approval.cut
+    ? options.filter((option) => option.decision === "decline" || option.decision === "cancel")
+    : options;
+}
+
+/** Secret and link cards in `read`, as the timeline rows their card components take. */
+function waitingCardRows(
+  read: OrchestrationV2PendingRequests,
+): ReadonlyArray<OrchestrationV2ProjectedTurnItem> {
+  return read.turnItems.flatMap((item, position) =>
+    item.type === "secret_request" || item.type === "link_request"
+      ? [
+          {
+            position,
+            visibility: "local" as const,
+            sourceThreadId: item.threadId,
+            sourceItemId: item.id,
+            item,
+          },
+        ]
+      : [],
+  );
+}
+
+const NO_CARDS: ReadonlyArray<OrchestrationV2ProjectedTurnItem> = [];
+
+/**
+ * Pending requests that do not need their thread. The read follows the shell: it runs when the
+ * shell first names a waiting request and again when `waitingRequestKey` changes.
+ */
+export function createPendingRequestAtoms<R, E>(input: {
+  readonly runtime: Atom.AtomRuntime<
+    EnvironmentRegistry.EnvironmentRegistry | ThreadSnapshotLoader.ThreadSnapshotLoader | R,
+    E
+  >;
+  readonly threadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThreadShell | null>;
+  /** The atoms read from a thread's own stream. */
+  readonly detail: {
+    readonly pendingRequestsAtom: (ref: ScopedThreadRef) => Atom.Atom<PendingThreadRequests | null>;
+    readonly sequenceAtom: (ref: ScopedThreadRef) => Atom.Atom<number>;
+  };
+}) {
+  const waitingKey = Atom.family((key: string) =>
+    Atom.make(
+      (get) => get(input.threadShellAtom(parseThreadKey(key)))?.waitingRequestKey ?? null,
+    ),
+  );
+  const query = createEnvironmentQueryAtomFamily(input.runtime, {
+    label: "environment-data:thread:pending-requests",
+    execute: (
+      target: { readonly threadId: ThreadId },
+      emit: (value: OrchestrationV2PendingRequests) => Effect.Effect<void>,
+    ) => fetchPendingRequests(target.threadId, emit),
+    refreshTrigger: (target: {
+      readonly environmentId: EnvironmentId;
+      readonly input: { readonly threadId: ThreadId };
+    }) =>
+      waitingKey(
+        threadKey({ environmentId: target.environmentId, threadId: target.input.threadId }),
+      ),
+  });
+
+  /** The last read for a waiting thread; null when it waits on nothing or has not answered. */
+  const readAtomFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    return Atom.make((get): OrchestrationV2PendingRequests | null => {
+      if (get(waitingKey(key)) === null) return null;
+      const result = get(
+        query({ environmentId: ref.environmentId, input: { threadId: ref.threadId } }),
+      );
+      return Option.getOrNull(AsyncResult.value(result));
+    }).pipe(Atom.withLabel(`environment-thread-pending-read:${key}`));
+  });
+
+  /** From the read alone, so reading it never subscribes to the thread. */
+  const waitingRequestsAtomFamily = Atom.family((key: string) =>
+    Atom.make((get) => {
+      const read = get(readAtomFamily(key));
+      return read === null ? null : pendingRequestsFromRead(read);
+    }),
+  );
+
+  // The thread's stream wins once it has applied everything the read saw.
+  const pendingRequestsAtomFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    return Atom.make((get) => {
+      const fromThread = get(input.detail.pendingRequestsAtom(ref));
+      const read = get(readAtomFamily(key));
+      if (read === null) return fromThread;
+      if (fromThread !== null && get(input.detail.sequenceAtom(ref)) >= read.snapshotSequence)
+        return fromThread;
+      return get(waitingRequestsAtomFamily(key));
+    }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-pending-requests:${key}`));
+  });
+
+  /** Secret and link cards to show while the thread's own rows have not caught up with the read. */
+  const waitingCardsAtomFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    return Atom.make((get) => {
+      const read = get(readAtomFamily(key));
+      if (read === null) return NO_CARDS;
+      if (get(input.detail.sequenceAtom(ref)) >= read.snapshotSequence) return NO_CARDS;
+      const cards = waitingCardRows(read);
+      return cards.length === 0 ? NO_CARDS : cards;
+    });
+  });
+
+  return {
+    pendingReadAtom: (ref: ScopedThreadRef) => readAtomFamily(threadKey(ref)),
+    waitingRequestsAtom: (ref: ScopedThreadRef) => waitingRequestsAtomFamily(threadKey(ref)),
+    pendingRequestsAtom: (ref: ScopedThreadRef) => pendingRequestsAtomFamily(threadKey(ref)),
+    waitingCardsAtom: (ref: ScopedThreadRef) => waitingCardsAtomFamily(threadKey(ref)),
+  };
+}
+
+/**
+ * Holds the read of every listed thread that waits on the person, so the request is on the device
+ * before the thread is opened. Returns the stop.
+ */
+export function startPendingRequestLoader(input: {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly threadsAtom: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
+  readonly readAtom: (ref: ScopedThreadRef) => Atom.Atom<unknown>;
+}): () => void {
+  const held = new Map<string, () => void>();
+  const update = (threads: ReadonlyArray<EnvironmentThreadShell>) => {
+    const waiting = new Set<string>();
+    for (const thread of threads) {
+      if (thread.waitingRequestKey === undefined) continue;
+      const ref = { environmentId: thread.environmentId, threadId: thread.id };
+      const key = threadKey(ref);
+      waiting.add(key);
+      if (!held.has(key)) held.set(key, input.registry.mount(input.readAtom(ref)));
+    }
+    for (const [key, release] of held) {
+      if (waiting.has(key)) continue;
+      release();
+      held.delete(key);
+    }
+  };
+  const unsubscribe = input.registry.subscribe(input.threadsAtom, update, { immediate: true });
+  return () => {
+    unsubscribe();
+    for (const release of held.values()) release();
+    held.clear();
+  };
+}
