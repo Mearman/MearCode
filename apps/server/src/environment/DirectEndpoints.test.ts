@@ -269,7 +269,7 @@ describe("resolveBoundEndpoints by interface", () => {
       port: 3773,
       interfaces: { utun3: virtualInterface("10.8.0.2", NO_HARDWARE_ADDRESS) },
     });
-    expect(Schema.decodeUnknownSync(stockEndpoints)(reported)).toEqual([
+    expect(Schema.decodeSync(stockEndpoints)(reported)).toEqual([
       { kind: "lan", httpBaseUrl: "http://10.8.0.2:3773/" },
     ]);
   });

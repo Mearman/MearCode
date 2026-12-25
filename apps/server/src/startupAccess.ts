@@ -194,17 +194,17 @@ const resolveHeadlessConnectionHost = (
   // The private-network filter keeps non-Docker `br-*` bridges, and an isolated one can be listed
   // before the NIC. Unfiltered, a host bridge must stay ahead of `docker0`.
   const isLastResort = (name: string) => privateNetworkOnly && name.startsWith("br-");
-  // A guest network reaches no other device. Without the private-network filter, an external
-  // switch stays, since it can be the only interface with the LAN address.
+  // An external switch can be the only interface with the LAN address.
   const isGuestNetwork = (name: string) =>
     isVirtualInterface(name, platform) &&
-    (privateNetworkOnly || !(platform === "win32" && HYPER_V_EXTERNAL_SWITCH.test(name)));
+    !(platform === "win32" && HYPER_V_EXTERNAL_SWITCH.test(name));
   const interfaceEntries = Object.entries(interfaces)
     .toSorted(([a], [b]) => Number(isLastResort(a)) - Number(isLastResort(b)))
     .flatMap(([name, entries = []]) => {
-      if (isGuestNetwork(name)) return [];
+      if (privateNetworkOnly && isVirtualInterface(name, platform)) return [];
+      const guest = isGuestNetwork(name);
       const tunnel = isUnknownTunnelInterface(name, entries);
-      return entries.map((entry) => ({ ...entry, tunnel }));
+      return entries.map((entry) => ({ ...entry, guest, tunnel }));
     });
   const eligibleIpv4Entries = interfaceEntries.filter(
     (entry) =>
@@ -215,20 +215,24 @@ const resolveHeadlessConnectionHost = (
   );
   // Proxy TUN adapters use 198.18.0.0/15 for fake-IP routing; use one only when nothing else is
   // external, since falling back to loopback would point the scanning device at itself.
-  const routableIpv4Entries = eligibleIpv4Entries.filter(
+  const hostIpv4Entries = eligibleIpv4Entries.filter((entry) => !entry.guest);
+  const routableIpv4Entries = hostIpv4Entries.filter(
     (entry) => !isBenchmarkingAddressHost(entry.address),
   );
   const externalIpv4Entries =
-    routableIpv4Entries.length > 0 ? routableIpv4Entries : eligibleIpv4Entries;
+    routableIpv4Entries.length > 0 ? routableIpv4Entries : hostIpv4Entries;
   // A tunnel nobody can name may work only here, so it is paired over only when alone.
   const ordinaryIpv4Entries = externalIpv4Entries.filter((entry) => !entry.tunnel);
   const rankedIpv4Entries =
     ordinaryIpv4Entries.length > 0 ? ordinaryIpv4Entries : externalIpv4Entries;
   // A tailnet or other CGNAT address reaches fewer devices than the LAN one.
-  const externalIpv4 = privateNetworkOnly
+  const hostIpv4 = privateNetworkOnly
     ? (rankedIpv4Entries.find((entry) => !isSharedAddressSpaceHost(entry.address)) ??
       rankedIpv4Entries[0])
     : rankedIpv4Entries[0];
+  // A guest network is the last resort: another device can be on a hotspot or shared network, and
+  // none can use loopback. The private-network filter has dropped them all above.
+  const externalIpv4 = hostIpv4 ?? eligibleIpv4Entries[0];
   if (externalIpv4) {
     return externalIpv4.address;
   }
