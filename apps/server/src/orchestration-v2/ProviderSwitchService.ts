@@ -82,7 +82,7 @@ export const layer: Layer.Layer<
           const targetInstance = yield* getMetadata(targetModelSelection.instanceId).pipe(
             Effect.asSome,
             Effect.catchIf(
-              (error) => error._tag !== "ProviderAdapterRegistryMetadataError",
+              (error) => error._tag === "ProviderAdapterRegistryLookupError",
               () => Effect.succeedNone,
             ),
           );
