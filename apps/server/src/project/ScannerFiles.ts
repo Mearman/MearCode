@@ -89,7 +89,7 @@ export const DatabaseRows = Context.Reference<
 const STALLED_PATH_RETRY_MS = 5 * 60_000;
 const MAX_STALLED_PATHS = 1024;
 // After this many reads of one operation time out, the rest of it fails without asking.
-const MAX_TIMEOUTS_PER_OPERATION = 3;
+export const MAX_TIMEOUTS_PER_OPERATION = 3;
 // A helper that did not start is not tried again for this long.
 const START_RETRY_MS = 60_000;
 // A process stuck on a dead mount cannot die until the mount answers, so replacing it has a limit.

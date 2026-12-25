@@ -12,7 +12,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as LaunchedChild from "./launchedChild.ts";
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
-import { makeProbeSlots, ProbeDeadline, ProbeSlots } from "./probeSlots.ts";
+import { makeProbeSlots, ProbeDeadline, ProbeSlots, probeWithDeadline } from "./probeSlots.ts";
 
 const hostPath = process.env.PATH;
 
@@ -406,6 +406,61 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
           expect(failure.reason._tag).toBe("Unknown");
         }
         expect(yield* run(healthy)).toBe(0);
+      }).pipe(
+        Effect.provideService(NonBlockingSpawner.AccessProbe, probe),
+        Effect.provideService(ProbeSlots, makeProbeSlots()),
+        Effect.provide(wrapped),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("a stalled folder probe and a stalled directory check leave healthy ones working", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const root = yield* fileSystem.realPath(yield* fileSystem.makeTempDirectoryScoped());
+      const dead = `${root}/dead`;
+      const healthy = `${root}/healthy`;
+      for (const directory of [dead, healthy]) yield* fileSystem.makeDirectory(directory);
+      const release = Promise.withResolvers<void>();
+      yield* Effect.addFinalizer(() => Effect.sync(() => release.resolve()));
+      const deadChecked = Promise.withResolvers<void>();
+      const checked: Array<string> = [];
+      const defaultAccess = NonBlockingSpawner.AccessProbe.defaultValue();
+      const probe: typeof defaultAccess = async (target, mode) => {
+        checked.push(target.toString());
+        if (target.toString() === dead) {
+          deadChecked.resolve();
+          await release.promise;
+        }
+        return defaultAccess(target, mode);
+      };
+      const run = (cwd: string) =>
+        ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+          spawner.exitCode(ChildProcess.make("true", [], { cwd })),
+        );
+      const stalled = Effect.fail("stalled" as const);
+
+      yield* Effect.gen(function* () {
+        const expired = yield* Deferred.make<void>();
+        const folder = yield* probeWithDeadline("path", Effect.never, stalled).pipe(
+          Effect.flip,
+          Effect.provideService(ProbeDeadline, Deferred.await(expired)),
+          Effect.forkChild({ startImmediately: true }),
+        );
+        const launched = yield* run(dead).pipe(
+          Effect.flip,
+          Effect.provideService(ProbeDeadline, Deferred.await(expired)),
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* Effect.promise(() => deadChecked.promise);
+        yield* Deferred.succeed(expired, undefined);
+        yield* Fiber.join(folder);
+        yield* Fiber.join(launched);
+
+        yield* probeWithDeadline("path", Effect.void, stalled);
+        expect(yield* run(healthy)).toBe(0);
+        // Checked, not skipped for want of a slot.
+        expect(checked).toContain(healthy);
       }).pipe(
         Effect.provideService(NonBlockingSpawner.AccessProbe, probe),
         Effect.provideService(ProbeSlots, makeProbeSlots()),

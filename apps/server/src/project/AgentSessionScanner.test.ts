@@ -2878,6 +2878,92 @@ it.layer(NodeServices.layer)("AgentSessionScanner with a stalled project folder"
   );
 });
 
+it.layer(NodeServices.layer)("AgentSessionScanner with several stalled project folders", (it) => {
+  // Enough stalled project folders to use up one operation's timeouts.
+  const stalledProjects = Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+    yield* TestClock.setTime(nowMs);
+    const claudeHomePath = yield* makeTempDir("t3code-many-claude-");
+    const codexHomePath = yield* makeTempDir("t3code-many-codex-");
+    const workspace = yield* makeTempDir("t3code-many-workspace-");
+    const healthy = yield* makeTempDir("t3code-many-healthy-");
+    const dead = yield* Effect.forEach(
+      Array.from({ length: ScannerFiles.MAX_TIMEOUTS_PER_OPERATION }),
+      () => makeTempDir("t3code-many-dead-"),
+    );
+    for (const [name, cwd] of [
+      ["ok", workspace],
+      ["healthy", healthy],
+    ] as const) {
+      yield* writeTranscript({
+        filePath: path.join(claudeHomePath, "projects", `-${name}`, `${name}.jsonl`),
+        contents: claudeTranscript(cwd, name),
+        mtimeMs: nowMs - 1000,
+      });
+    }
+    // As the helper's file system does: a dead path times out and is counted, and once an
+    // operation has used up its timeouts every read in it fails.
+    const read = <A, E, R>(target: string, call: Effect.Effect<A, E, R>) =>
+      Effect.flatMap(ScannerFiles.StallTracker, (tracker) => {
+        const isDead = dead.some((directory) => target.startsWith(directory));
+        const exhausted = (tracker?.timeouts ?? 0) >= ScannerFiles.MAX_TIMEOUTS_PER_OPERATION;
+        if (!isDead && !exhausted) return call;
+        if (tracker !== undefined) {
+          tracker.stalled = true;
+          if (!exhausted) tracker.timeouts += 1;
+        }
+        return Effect.fail(
+          PlatformError.systemError({
+            _tag: "TimedOut",
+            module: "FileSystem",
+            method: "stat",
+            pathOrDescriptor: target,
+          }),
+        );
+      });
+    const stalling: FileSystem.FileSystem = {
+      ...fileSystem,
+      stat: (target) => read(target, fileSystem.stat(target)),
+      realPath: (target) => read(target, fileSystem.realPath(target)),
+      readDirectoryEntries: (target) => read(target, fileSystem.readDirectoryEntries(target)),
+      open: (target, options) => read(target, fileSystem.open(target, options)),
+    };
+    const layer = layerScannerTest({
+      claudeHomePath,
+      codexHomePath,
+      importedWorkspaceRoots: dead,
+    }).pipe(Layer.provide(Layer.succeed(FileSystem.FileSystem, stalling)));
+    return { layer, workspace, healthy };
+  });
+
+  it.effect("scans what answers", () =>
+    Effect.gen(function* () {
+      const { layer, workspace, healthy } = yield* stalledProjects;
+      yield* Effect.gen(function* () {
+        const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+        const result = yield* scanner.scan;
+        expect(result.truncated).toBe(true);
+        expect(result.candidates.map((candidate) => candidate.path).toSorted()).toEqual(
+          [workspace, healthy].toSorted(),
+        );
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("imports without reporting a healthy project's sessions as unread", () =>
+    Effect.gen(function* () {
+      const { layer, workspace } = yield* stalledProjects;
+      yield* Effect.gen(function* () {
+        const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+        const imported = yield* scanner.recentThreads(workspace).pipe(Stream.runCollect);
+        expect(Array.from(imported, (outcome) => outcome._tag)).toEqual(["Importable"]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+});
+
 it.layer(NodeServices.layer)("AgentSessionScanner reading through its helper", (it) => {
   it.effect("scans and imports what an in-process scanner does", () =>
     Effect.gen(function* () {
