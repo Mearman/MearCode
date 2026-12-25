@@ -23,6 +23,7 @@ import { threadIssueKeysEqual } from "@t3tools/contracts/issue";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  type OrchestrationV2RefusalReason,
   type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationV2SearchThreadInput,
   type OrchestrationV2SearchThreadResult,
@@ -178,6 +179,7 @@ import {
   SHARED_WORKSPACE_RESTORE_MESSAGE,
 } from "./CheckpointRestoreSafety.ts";
 import { CheckpointServiceV2 } from "./CheckpointService.ts";
+import { CUT_DURING_SETUP_SUFFIX, isCommandDecision, refusalReason } from "./CommandRefusal.ts";
 import {
   CanRememberProjectApproval,
   CommandPolicyV2,
@@ -322,6 +324,7 @@ export class OrchestratorDispatchError extends Schema.TaggedError<OrchestratorDi
     commandId: CommandId,
     commandType: Schema.String,
     cause: Schema.optional(Schema.Defect()),
+    reason: Schema.optional(Schema.String),
   },
 ) {
   override get message(): string {
@@ -340,7 +343,12 @@ export class OrchestratorThreadAlreadyExistsError extends Schema.TaggedError<Orc
 
 export class OrchestratorCommandRejectedError extends Schema.TaggedError<OrchestratorCommandRejectedError>()(
   "OrchestratorCommandRejectedError",
-  { commandId: CommandId, commandType: Schema.String, cause: Schema.optional(Schema.Defect()) },
+  {
+    commandId: CommandId,
+    commandType: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+    reason: Schema.optional(Schema.String),
+  },
 ) {
   override get message(): string {
     return `Orchestration command ${this.commandType} (${this.commandId}) was rejected before commit.`;
@@ -487,6 +495,7 @@ export class OrchestratorCommandPreviouslyRejectedError extends Schema.TaggedErr
     commandId: CommandId,
     commandType: Schema.String,
     detail: Schema.String,
+    reason: Schema.optional(Schema.String),
   },
 ) {
   override get message(): string {
@@ -501,9 +510,14 @@ export class OrchestratorCommandIdConflictError extends Schema.TaggedError<Orche
     commandType: Schema.String,
     receiptThreadId: ThreadId,
     commandThreadId: ThreadId,
+    /** The type the id was used for, when this command is of another one. */
+    receiptCommandType: Schema.optional(Schema.String),
   },
 ) {
   override get message(): string {
+    if (this.receiptCommandType !== undefined) {
+      return `Command ${this.commandId} was already used for ${this.receiptCommandType} and cannot be replayed as ${this.commandType}.`;
+    }
     return `Command ${this.commandId} was already handled for thread ${this.receiptThreadId} and cannot be replayed for ${this.commandThreadId}.`;
   }
 }
@@ -532,9 +546,21 @@ type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run
   /** As on `thread.stop`: with `holdQueue`, false when the caller stops the delegated tasks itself. */
   readonly stopDelegatedTasks?: false;
 };
+type QueuedRunCancelCommand = Extract<
+  OrchestrationV2Command,
+  { readonly type: "queued-run.cancel" }
+> & {
+  /** The command a caller sent, when this carries it out. Its receipt records that type. */
+  readonly sentAs?: "run.interrupt";
+};
 type DispatchCommand =
-  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
-  | RunInterruptCommand;
+  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" | "queued-run.cancel" }>
+  | RunInterruptCommand
+  | QueuedRunCancelCommand;
+
+/** The type a command was sent as, which its receipt records and a repeat must match. */
+const sentCommandType = (command: DispatchCommand): string =>
+  (command.type === "queued-run.cancel" ? command.sentAs : undefined) ?? command.type;
 
 export interface OrchestratorV2DispatchResult {
   readonly sequence: number;
@@ -7987,6 +8013,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: input.command.commandId,
         commandType: input.command.type,
         cause: `Target run ${input.targetRunId} was not found.`,
+        reason: "run-not-known",
       });
     }
     yield* ensureSteeringMessage(input.command, input);
@@ -8025,6 +8052,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: input.command.commandId,
         commandType: input.command.type,
         cause: `Target run ${targetRun.id} is ${targetRun.status} and cannot be steered.`,
+        reason: yield* runRefusalReason(input.command, input.command.threadId, targetRun),
       });
     }
     // The run reads as running until its provider stops, but a steer accepted
@@ -8034,6 +8062,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: input.command.commandId,
         commandType: input.command.type,
         cause: `Target run ${targetRun.id} is stopping and cannot be steered.`,
+        reason: "run-stopped",
       });
     }
     const providerThread = input.projection.providerThreads.find(
@@ -13907,6 +13936,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /** Why a request that is no longer pending takes no answer. */
+  const closedRequestReason = Effect.fnUntraced(function* (
+    command: Extract<
+      OrchestrationV2Command,
+      { readonly type: "runtime-request.respond" | "thread.user-input.dismiss" }
+    >,
+    request: OrchestrationV2RuntimeRequest,
+  ) {
+    if (request.status === "resolved") return "already-answered" as const;
+    if (request.status === "expired") return "expired" as const;
+    // A cancelled request went with its run.
+    const { node } = yield* projectionStore
+      .getRuntimeResponseContext(command.threadId, command.requestId)
+      .pipe(mapDispatchError(command));
+    const runId = node?.runId;
+    if (runId === undefined || runId === null) return undefined;
+    const { runs } = yield* loadProjectionForCommand(command, ["runs"], { runIds: [runId] });
+    const run = runs.find((candidate) => candidate.id === runId);
+    return run === undefined ? undefined : yield* runRefusalReason(command, command.threadId, run);
+  });
+
   const dispatchRuntimeRequestRespond = Effect.fn("Orchestrator.dispatchRuntimeRequestRespond")(
     function* (
       command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
@@ -13933,6 +13983,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           commandType: command.type,
           cause: `Runtime request ${command.requestId} is ${runtimeRequest.status}.`,
+          reason: yield* closedRequestReason(command, runtimeRequest),
         });
       }
       if (runtimeRequest.responseCapability.type === "not_resumable") {
@@ -13940,6 +13991,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           commandType: command.type,
           cause: runtimeRequest.responseCapability.reason,
+          reason: "expired",
         });
       }
       if (
@@ -14010,6 +14062,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           commandType: command.type,
           cause: "Changing project tool approvals requires permission to change settings.",
+          reason: "not-allowed",
         });
       }
       // Adapters forward answer keys verbatim, so a key that names no question is lost silently.
@@ -14462,6 +14515,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           commandType: command.type,
           cause: "This question has already been answered.",
+          reason: request === undefined ? undefined : yield* closedRequestReason(command, request),
         });
       }
       if (request.kind !== "user_input" || request.responseCapability.type !== "message") {
@@ -14469,6 +14523,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           commandType: command.type,
           cause: "This question needs an answer. Answer it or stop the turn.",
+          reason: "not-allowed",
         });
       }
       yield* dispatchRuntimeRequestRespond(
@@ -16112,6 +16167,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     runId: RunId,
   ) => projectionStore.hasRunInterruptRequest(threadId, runId).pipe(mapDispatchError(command));
 
+  /** Why a command can no longer act on `run`; undefined when the run has not ended for one. */
+  const runRefusalReason = Effect.fnUntraced(function* (
+    command: OrchestrationV2ServerCommand,
+    threadId: ThreadId,
+    run: OrchestrationV2Run,
+  ) {
+    // Ahead of a restart: a person who stopped the run is asked before anything is sent again.
+    if (yield* stopReachedRun(command, threadId, run.id)) return "run-stopped" as const;
+    const signalItem = (signal: string) =>
+      projectionStore
+        .getTurnItem({
+          threadId,
+          itemId: idAllocator.derive.runSignalTurnItem({ runId: run.id, signal }),
+        })
+        .pipe(mapDispatchError(command));
+    if ((yield* signalItem("server-recovery")) !== null) return "run-cut-by-restart" as const;
+    if (run.status === "interrupted") {
+      const result = yield* signalItem("interrupt-result");
+      if (
+        result?.type === "run_interrupt_result" &&
+        result.message.endsWith(CUT_DURING_SETUP_SUFFIX)
+      ) {
+        return "run-cut-by-restart" as const;
+      }
+    }
+    return isActiveRun(run) || run.status === "queued" ? undefined : ("run-ended" as const);
+  });
+
   const markStoppedRun = Effect.fnUntraced(function* (input: {
     readonly command: Extract<
       OrchestrationV2ServerCommand,
@@ -16759,6 +16842,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: `Run ${command.runId} is not interruptible.`,
+        reason:
+          run === undefined
+            ? "run-not-known"
+            : yield* runRefusalReason(command, command.threadId, run),
       });
     }
     const { providerTurns } = yield* loadProjectionForCommand(command, ["providerTurns"], {
@@ -17107,6 +17194,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: `Run ${command.runId} is not interruptible.`,
+        reason: yield* runRefusalReason(command, command.threadId, run),
       });
     }
     const sessionOption =
@@ -17488,7 +17576,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let endedRunIds: ReadonlySet<RunId> = new Set();
     if (command.type === "run.interrupt") {
       // A person reads the cause as it is, so the ids go to the log.
-      const refuse = (cause: string) =>
+      const refuse = (cause: string, reason?: OrchestrationV2RefusalReason) =>
         Effect.logInfo("Stop refused", {
           threadId: command.threadId,
           runId: command.runId,
@@ -17500,12 +17588,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               commandId: command.commandId,
               commandType: command.type,
               cause,
+              reason,
             }),
           ),
         );
       named = projection.runs.find((run) => run.id === command.runId);
       if (named === undefined) {
-        return yield* refuse("Nothing was stopped: this thread has no such turn.");
+        return yield* refuse("Nothing was stopped: this thread has no such turn.", "run-not-known");
       }
       const continuations = projection.runs.some(
         (run) => run.id !== command.runId && run.restartContinuationOfRunId !== undefined,
@@ -17522,7 +17611,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
         }
       } else if (yield* anotherRunStartedSince(command, named, projection.runs, continuations)) {
-        return yield* refuse("Nothing was stopped: a newer turn has already started.");
+        return yield* refuse(
+          "Nothing was stopped: a newer turn has already started.",
+          (yield* runRefusalReason(command, command.threadId, named)) ?? "run-ended",
+        );
       }
       endedRunIds = new Set(
         [...continuations, ...(named.restartContinuationOfRunId === undefined ? [] : [named])]
@@ -19959,17 +20051,42 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     };
   });
 
-  const replayCommandReceipt = Effect.fn("orchestrationV2.dispatch.replayReceipt")(function* (
-    command: OrchestrationV2ServerCommand,
+  /** Fails when the receipt was recorded for a command of another type. */
+  const refuseOtherCommandType = Effect.fnUntraced(function* (
+    command: DispatchCommand,
     receipt: CommandReceiptV2,
   ) {
-    if (receipt.status === "rejected") {
-      return yield* new OrchestratorCommandPreviouslyRejectedError({
-        commandId: command.commandId,
-        commandType: command.type,
-        detail: receipt.error ?? "Previously rejected.",
-      });
-    }
+    if (receipt.commandType === sentCommandType(command)) return;
+    return yield* new OrchestratorCommandIdConflictError({
+      commandId: command.commandId,
+      commandType: sentCommandType(command),
+      receiptThreadId: receipt.threadId,
+      commandThreadId: commandThreadId(command),
+      receiptCommandType: receipt.commandType,
+    });
+  });
+
+  const previouslyRejected = Effect.fnUntraced(function* (
+    command: DispatchCommand,
+    receipt: CommandReceiptV2,
+  ) {
+    const reason = yield* eventSink
+      .readRefusalReason(command.commandId)
+      .pipe(mapDispatchError(command));
+    return yield* new OrchestratorCommandPreviouslyRejectedError({
+      commandId: command.commandId,
+      commandType: command.type,
+      detail: receipt.error ?? "Previously rejected.",
+      reason,
+    });
+  });
+
+  const replayCommandReceipt = Effect.fn("orchestrationV2.dispatch.replayReceipt")(function* (
+    command: DispatchCommand,
+    receipt: CommandReceiptV2,
+  ) {
+    yield* refuseOtherCommandType(command, receipt);
+    if (receipt.status === "rejected") return yield* previouslyRejected(command, receipt);
     const dispatchThreadId = commandThreadId(command);
     // Receipts only prove execution for the thread they were recorded against.
     if (receipt.threadId !== dispatchThreadId) {
@@ -20179,13 +20296,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (command.type === "message.dispatch" && command.steerFollowUpOfRunId !== undefined) {
             return yield* cause;
           }
+          // A fault of the server's own says nothing about the command, so it can be retried.
+          if (!isCommandDecision(cause)) return yield* cause;
+          const reason = refusalReason(cause);
           const rejectedAt = yield* DateTime.now;
           const receipt = yield* eventSink
             .commitRejectedCommand({
               commandId: command.commandId,
               threadId: commandThreadId(command),
-              commandType: command.type,
+              commandType: sentCommandType(command),
               rejectedAt,
+              ...(reason === undefined ? {} : { reason }),
               error:
                 userFacingDispatchErrorMessage(cause) ??
                 (cause instanceof Error ? cause.message : String(cause)),
@@ -20218,6 +20339,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               commandId: cause.commandId,
               commandType: cause.commandType,
               cause: cause.cause,
+              reason: cause.reason,
             });
           }
           return yield* cause;
@@ -20233,7 +20355,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const inserted = yield* commandReceipts.insertIfAbsent({
           commandId: command.commandId,
           threadId: commandThreadId(command),
-          commandType: command.type,
+          commandType: sentCommandType(command),
           acceptedAt: yield* DateTime.now,
           resultSequence: sequence,
           status: "accepted",
@@ -20273,7 +20395,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .commitCommand({
         commandId: command.commandId,
         threadId: commandThreadId(command),
-        commandType: command.type,
+        commandType: sentCommandType(command),
         acceptedAt,
         events:
           cancelledTask === undefined
@@ -20307,12 +20429,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
 
+    // Another command with this id can commit first; its receipt is not this command's result.
+    yield* refuseOtherCommandType(command, committed.receipt);
     if (committed.receipt.status === "rejected") {
-      return yield* new OrchestratorCommandPreviouslyRejectedError({
-        commandId: command.commandId,
-        commandType: command.type,
-        detail: committed.receipt.error ?? "Previously rejected.",
-      });
+      return yield* previouslyRejected(command, committed.receipt);
     }
     // A concurrent command with this id for another thread can commit first,
     // under that thread's lock; its receipt is not this command's result.
@@ -20614,12 +20734,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
           const run = latestRestartContinuation(projection.runs, source);
           const target = { ...command, runId: run.id };
+          // What the first delivery did has changed the states read below, so a repeat replays.
+          if (
+            yield* commandReceipts
+              .getByCommandId(command.commandId)
+              .pipe(Effect.map(Option.isSome), mapDispatchError(command))
+          ) {
+            return { run, dispatch: yield* dispatchWithReceiptEffect(target) };
+          }
           if (run.status === "queued") {
             const dispatch = yield* dispatchWithReceiptEffect({
               type: "queued-run.cancel",
               commandId: command.commandId,
               threadId: command.threadId,
               runId: run.id,
+              sentAs: "run.interrupt",
             });
             return { run, dispatch };
           }

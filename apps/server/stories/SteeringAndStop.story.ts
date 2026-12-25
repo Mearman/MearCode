@@ -1300,8 +1300,7 @@ describe("Regressions: Steering & Stop Safety", () => {
 describe("Spec: Refusals Carry A Reason", () => {
   const story = Story.make({ name: "refusal-reasons" });
   const stays = Story.make({ name: "refusal-reasons-restart" });
-  const refused = (reason: string) =>
-    Story.rejected("OrchestratorDispatchError", /./, reason);
+  const refused = (reason: string) => Story.rejected("OrchestratorDispatchError", /./, reason);
   const repeated = (reason: string) =>
     Story.rejected("OrchestratorCommandPreviouslyRejectedError", /./, reason);
 

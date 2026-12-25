@@ -17,7 +17,7 @@ import { BUILD_MIGRATION_HEAD, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
 const createProbe: ForkMigration = [
-  5,
+  6,
   "Probe",
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql`CREATE TABLE fork_probe (id integer)`),
 ];
@@ -46,6 +46,12 @@ describe("fork migrations", () => {
       const existing = yield* databasePath;
       const upstreamOnly = yield* open(existing, rows("effect_sql_migrations"));
 
+      const withProbe = Effect.provideService(ForkMigrations, [
+        ...(yield* ForkMigrations),
+        createProbe,
+      ]);
+      const names = ["CommandRefusals", "Probe"];
+
       for (const dbPath of [fresh, existing]) {
         const opened = Effect.gen(function* () {
           const ledger = yield* rows("fork_migrations");
@@ -56,9 +62,8 @@ describe("fork migrations", () => {
           assert.deepStrictEqual(yield* runMigrations(), []);
           return ledger.map((row) => row.name);
         });
-        const withProbe = Effect.provideService(ForkMigrations, [createProbe]);
-        assert.deepStrictEqual(yield* withProbe(open(dbPath, opened)), ["Probe"]);
-        assert.deepStrictEqual(yield* withProbe(open(dbPath, opened)), ["Probe"]);
+        assert.deepStrictEqual(yield* withProbe(open(dbPath, opened)), names);
+        assert.deepStrictEqual(yield* withProbe(open(dbPath, opened)), names);
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
@@ -66,7 +71,7 @@ describe("fork migrations", () => {
   it.effect("refuses a history that would skip a fork migration", () =>
     Effect.gen(function* () {
       yield* runForkMigrations().pipe(Effect.provideService(ForkMigrations, [createProbe]));
-      const skipped: ForkMigration = [5, "Other", Effect.void];
+      const skipped: ForkMigration = [6, "Other", Effect.void];
       const exit = yield* runForkMigrations().pipe(
         Effect.provideService(ForkMigrations, [skipped]),
         Effect.exit,
@@ -86,11 +91,11 @@ describe("fork migrations", () => {
       const before = yield* rows("effect_sql_migrations").pipe(Effect.provide(client));
 
       const failure = yield* open(dbPath, Effect.void).pipe(
-        Effect.provideService(ForkMigrations, [[5, "Other", Effect.void]]),
+        Effect.provideService(ForkMigrations, [[6, "Other", Effect.void]]),
         Effect.flip,
       );
 
-      assert.include(failure.message, "5_Other");
+      assert.include(failure.message, "6_Other");
       assert.deepStrictEqual(
         yield* rows("effect_sql_migrations").pipe(Effect.provide(client)),
         before,

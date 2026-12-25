@@ -22,10 +22,29 @@ export const RESERVED_FORK_MIGRATIONS = [
   [4, "PeerLinkMeshAddresses"],
 ] as const;
 
+// The reason a command was refused, beside its receipt. The trigger forgets it with the receipt.
+const commandRefusals: ForkMigration = [
+  5,
+  "CommandRefusals",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE fork_command_refusals (command_id TEXT PRIMARY KEY, reason TEXT NOT NULL)
+    `;
+    yield* sql`
+      CREATE TRIGGER fork_command_refusals_forget
+      AFTER DELETE ON orchestration_command_receipts
+      BEGIN
+        DELETE FROM fork_command_refusals WHERE command_id = OLD.command_id;
+      END
+    `;
+  }),
+];
+
 /** The fork's own migrations, in id order. A reference so that tests can supply their own. */
 export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
   "t3/persistence/ForkMigrations",
-  { defaultValue: () => [] },
+  { defaultValue: () => [commandRefusals] },
 );
 
 /**

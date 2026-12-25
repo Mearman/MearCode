@@ -118,7 +118,9 @@ export const whenBeforeEffects = (command: CommandBuilder, event: ProviderEventB
 });
 
 /** Dispatch errors only differ by cause, so they need a message pattern. */
-export function rejected(errorTag: "OrchestratorDispatchError", message: RegExp,
+export function rejected(
+  errorTag: "OrchestratorDispatchError",
+  message: RegExp,
   reason?: string,
 ): Step;
 export function rejected(
