@@ -67,10 +67,13 @@ export function AddEnvironmentScreen() {
   // Wait for a tap when sign-in comes first, and park the camera after a good scan.
   const [scannerPaused, setScannerPaused] = useState(signInFirst);
   const connectDisabled = connecting || host.trim() === "";
+  // Saved with the route as where its address came from.
+  const [fromLink, setFromLink] = useState(linkedPairingUrl !== "");
 
   const fill = (next: { readonly host: string; readonly code: string }) => {
     setHost(next.host);
     setCode(next.code);
+    setFromLink(true);
     setFieldsKey((key) => key + 1);
   };
   // A second link over the open form replaces its params; refill from it.
@@ -87,7 +90,10 @@ export function AddEnvironmentScreen() {
     const pasted = value.length - host.length > 1;
     const pairing = parsePairingUrl(value);
     if (pasted && pairing.code) fill(pairing);
-    else setHost(value);
+    else {
+      setHost(value);
+      setFromLink(false);
+    }
     setError(null);
   };
 
@@ -128,18 +134,19 @@ export function AddEnvironmentScreen() {
     dismissKeyboard();
     setConnecting(true);
     setError(null);
-    void runAtomCommand(appAtomRegistry, connectPairingUrl, buildPairingUrl(host, code)).then(
-      (result) => {
-        if (!mountedRef.current) return;
-        setConnecting(false);
-        if (result._tag !== "Success") {
-          setError(firstError(result.cause));
-          return;
-        }
-        if (!navigation.isFocused()) return;
-        navigation.goBack();
-      },
-    );
+    void runAtomCommand(appAtomRegistry, connectPairingUrl, {
+      pairingUrl: buildPairingUrl(host, code),
+      source: fromLink ? "pairing-link" : "typed",
+    }).then((result) => {
+      if (!mountedRef.current) return;
+      setConnecting(false);
+      if (result._tag !== "Success") {
+        setError(firstError(result.cause));
+        return;
+      }
+      if (!navigation.isFocused()) return;
+      navigation.goBack();
+    });
   };
 
   const cameraActive = cameraGranted && !scannerPaused;

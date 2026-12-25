@@ -20,14 +20,17 @@ import {
   canRemoveRoute,
   ConnectionOnboarding,
   type ConnectionRoute,
+  type RouteHealthText,
   connectionRouteAddress,
   connectionRouteId,
   connectionRouteLabelText,
   connectionRoutes,
-  isLearned,
   isPairedOverConnect,
   isRelayLearnedRoute,
   pendingRouteOrder,
+  routeHealthText,
+  routeOrigin,
+  routeOriginText,
   signsInThroughConnect,
 } from "@t3tools/client-runtime/connection";
 import { GripVerticalIcon, PlusIcon, XIcon } from "lucide-react";
@@ -42,8 +45,10 @@ import { useState } from "react";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { environmentCatalog } from "~/connection/catalog";
 import { pairRouteDirectly } from "~/connection/onboarding";
+import { useNowMinute } from "~/hooks/useNowMinute";
 import { cn } from "~/lib/utils";
 import type { EnvironmentPresentation } from "~/state/environments";
+import { useRouteHealth } from "~/state/presentation";
 import { usePreparedConnection } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
@@ -70,6 +75,8 @@ export function EnvironmentRoutesList({
   const gt = useGT();
   const messages = useMessages();
   const prepared = usePreparedConnection(environment.environmentId);
+  const health = useRouteHealth(environment.environmentId);
+  const nowMs = Date.parse(`${useNowMinute()}:00Z`);
   const activeRouteId =
     prepared._tag === "Some" && environment.connection.phase === "connected"
       ? connectionRouteId(prepared.value.target)
@@ -150,6 +157,16 @@ ${{ address }}`,
                 route={route}
                 position={index + 1}
                 inUse={connectionRouteId(route.target) === activeRouteId}
+                health={routeHealthText(
+                  {
+                    health,
+                    routeId: connectionRouteId(route.target),
+                    inUse: connectionRouteId(route.target) === activeRouteId,
+                    // A failure newer than the minute tick reads "just now".
+                    nowMs,
+                  },
+                  messages,
+                )}
                 refused={environment.refusedRouteIds.includes(connectionRouteId(route.target))}
                 removable={canRemoveRoute(routes, route)}
                 onRemove={() => void confirmRemove(route)}
@@ -178,6 +195,7 @@ function SortableRouteRow({
   route,
   position,
   inUse,
+  health,
   refused,
   removable,
   onRemove,
@@ -187,6 +205,7 @@ function SortableRouteRow({
   readonly route: ConnectionRoute;
   readonly position: number;
   readonly inUse: boolean;
+  readonly health: RouteHealthText;
   readonly refused: boolean;
   readonly removable: boolean;
   readonly onRemove: () => void;
@@ -231,23 +250,27 @@ function SortableRouteRow({
             </span>
           ) : null}
         </p>
-        {address !== null ? (
-          <p className="truncate text-2xs text-muted-foreground">
-            {address}
-            {isLearned(route) ? ` · ${gt`found automatically`}` : ""}
-            {isPairedOverConnect(route) ? (
-              <>
-                {" · "}
-                <SharedTooltipTrigger
-                  render={<span />}
-                  label={<T>Removed when you sign out of T3 Connect or switch accounts.</T>}
-                >
-                  {gt`paired directly`}
-                </SharedTooltipTrigger>
-              </>
-            ) : null}
-          </p>
-        ) : null}
+        <p className="truncate text-2xs text-muted-foreground">
+          {address === null ? "" : `${address} · `}
+          {routeOriginText(routeOrigin(route), messages)}
+          {isPairedOverConnect(route) ? (
+            <>
+              {" · "}
+              <SharedTooltipTrigger
+                render={<span />}
+                label={<T>Removed when you sign out of T3 Connect or switch accounts.</T>}
+              >
+                {gt`paired directly`}
+              </SharedTooltipTrigger>
+            </>
+          ) : null}
+        </p>
+        {health.lastWorked === null ? null : (
+          <p className="text-2xs text-muted-foreground">{health.lastWorked}</p>
+        )}
+        {health.failure === null ? null : (
+          <p className="text-2xs break-words text-muted-foreground">{health.failure}</p>
+        )}
         {refused && address !== null ? (
           <p className="text-2xs text-muted-foreground">
             <T>The host refused this device's sign-in. Pair this address again with Add route.</T>

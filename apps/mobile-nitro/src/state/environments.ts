@@ -41,10 +41,13 @@ export const updateBearerConnection = createRuntimeCommand(connectionAtomRuntime
 
 export const connectPairingUrl = createRuntimeCommand(connectionAtomRuntime, {
   label: "nitro:connection:connect-pairing-url",
-  concurrency: { mode: "singleFlight", key: (pairingUrl: string) => pairingUrl },
-  execute: (pairingUrl: string) =>
+  concurrency: {
+    mode: "singleFlight",
+    key: (input: ConnectionOnboarding.PairingConnectionInput) => input.pairingUrl ?? "",
+  },
+  execute: (input: ConnectionOnboarding.PairingConnectionInput) =>
     ConnectionOnboarding.ConnectionOnboarding.pipe(
-      Effect.flatMap((onboarding) => onboarding.registerPairing({ pairingUrl })),
+      Effect.flatMap((onboarding) => onboarding.registerPairing(input)),
     ),
 });
 

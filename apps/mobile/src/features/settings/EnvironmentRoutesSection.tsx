@@ -12,10 +12,13 @@ import {
   connectionRouteKind,
   connectionRouteLabelText,
   connectionRoutes,
-  isLearned,
   isPairedOverConnect,
   isRelayLearnedRoute,
   pendingRouteOrder,
+  type RouteHealthText,
+  routeHealthText,
+  routeOrigin,
+  routeOriginText,
   signsInThroughConnect,
 } from "@t3tools/client-runtime/connection";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -38,6 +41,7 @@ import { cn } from "../../lib/cn";
 import { environmentPresentations } from "../../state/presentation";
 import { environmentSession } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useNowMinuteMs } from "../../lib/clock";
 import { connectionTone } from "../connection/connectionTone";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
 import { SessionPermissions } from "./access/SessionPermissions";
@@ -72,6 +76,8 @@ export function EnvironmentRoutesSection({
   const prepared = useAtomValue(environmentSession.preparedConnectionValueAtom(environmentId));
   const refusedRouteIds =
     useAtomValue(environmentPresentations.presentationAtom(environmentId))?.refusedRouteIds ?? [];
+  const health = useAtomValue(environmentPresentations.routeHealthAtom(environmentId));
+  const nowMs = useNowMinuteMs();
   const reorder = useAtomCommand(environmentCatalog.reorderRoutes, "route reorder");
   const removeRoute = useAtomCommand(environmentCatalog.removeRoute, "route removal");
   const pairDirectly = useAtomCommand(pairRouteDirectly, "direct pairing");
@@ -193,6 +199,10 @@ export function EnvironmentRoutesSection({
             position={index + 1}
             count={routes.length}
             inUse={id === activeRouteId}
+            health={routeHealthText(
+              { health, routeId: id, inUse: id === activeRouteId, nowMs },
+              messages,
+            )}
             refused={refusedRouteIds.includes(id)}
             editing={editing}
             offset={index === dragFrom ? (drag?.translation ?? 0) : shift}
@@ -230,6 +240,7 @@ function RouteRow(props: {
   readonly position: number;
   readonly count: number;
   readonly inUse: boolean;
+  readonly health: RouteHealthText;
   readonly refused: boolean;
   readonly editing: boolean;
   readonly offset: number;
@@ -249,6 +260,11 @@ function RouteRow(props: {
   const pairing = props.pairingRouteId === connectionRouteId(route.target);
   const label = connectionRouteLabelText(route, messages);
   const address = connectionRouteAddress(route);
+  const origin = routeOriginText(routeOrigin(route), messages);
+  const { lastWorked, failure } = props.health;
+  const detail = [address, origin, isPairedOverConnect(route) ? gt`paired directly` : null]
+    .filter((part) => part !== null)
+    .join(" · ");
   const refusedHint =
     props.refused && address !== null
       ? gt`The host refused this device's sign-in. Pair this address again with Add route.`
@@ -292,7 +308,7 @@ function RouteRow(props: {
         accessibilityLabel={[
           label,
           address,
-          isLearned(route) ? gt`Found automatically` : null,
+          origin,
           isPairedOverConnect(route) ? gt`Paired directly` : null,
           isPairedOverConnect(route)
             ? gt`Removed when you sign out of T3 Connect or switch accounts.`
@@ -301,6 +317,8 @@ function RouteRow(props: {
           props.refused ? gt`Sign-in refused` : null,
           gt`Route ${{ position: props.position }} of ${{ count: props.count }}`,
           refusedHint,
+          lastWorked,
+          failure,
         ]
           .filter((part) => part !== null)
           .join(", ")}
@@ -337,15 +355,15 @@ function RouteRow(props: {
               />
             ) : null}
           </View>
-          {address !== null ? (
-            <Text numberOfLines={1} className="text-sm text-foreground-muted">
-              {isLearned(route)
-                ? gt`${{ address }} · found automatically`
-                : isPairedOverConnect(route)
-                  ? gt`${{ address }} · paired directly`
-                  : address}
-            </Text>
-          ) : null}
+          <Text numberOfLines={1} className="text-sm text-foreground-muted">
+            {detail}
+          </Text>
+          {lastWorked === null ? null : (
+            <Text className="text-sm text-foreground-muted">{lastWorked}</Text>
+          )}
+          {failure === null ? null : (
+            <Text className="text-sm text-foreground-muted">{failure}</Text>
+          )}
           {refusedHint !== null ? (
             <Text className="text-sm text-foreground-muted">{refusedHint}</Text>
           ) : null}

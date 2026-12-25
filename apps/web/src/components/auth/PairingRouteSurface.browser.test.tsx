@@ -31,6 +31,7 @@ it("sends a link's pairing token only after the user confirms the backend", asyn
     expect(state.connect).toHaveBeenCalledExactlyOnceWith({
       host: "backend.example.com",
       pairingCode: "one-time",
+      source: "pairing-link",
     }),
   );
 });
