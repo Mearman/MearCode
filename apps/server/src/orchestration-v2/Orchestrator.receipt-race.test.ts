@@ -20,7 +20,7 @@ import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 // Holds model-selection planning until both racing commands have read no receipt.
-let capabilityGate: Effect.Effect<void> | undefined;
+let capabilityGate: Effect.Effect<void, Error> | undefined;
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
@@ -159,5 +159,89 @@ it.effect("a command id reused concurrently for two threads succeeds for only on
         winnerExit.value.storedEvents.map((stored) => stored.sequence),
       );
     }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+const createThread = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make(`create:${threadId}`),
+    threadId,
+    projectId: ProjectId.make("project:receipt-race"),
+    title: threadId,
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+});
+
+it.effect("a command that planning could not carry out succeeds under the same id", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:planning-fault");
+    yield* createThread(threadId);
+
+    // A fault from a service that planning calls, wrapped as a dispatch error.
+    const setModel = orchestrator.dispatch({
+      type: "thread.model-selection.set",
+      commandId: CommandId.make("command:set-model"),
+      threadId,
+      modelSelection: { ...modelSelection, model: "gpt-6" },
+    });
+    capabilityGate = Effect.fail(new Error("database is locked"));
+    const first = yield* setModel.pipe(
+      Effect.flip,
+      Effect.ensuring(Effect.sync(() => (capabilityGate = undefined))),
+    );
+    assert.equal(first._tag, "OrchestratorDispatchError");
+    yield* setModel;
+    assert.equal((yield* projections.getThreadShell(threadId))?.modelSelection.model, "gpt-6");
+
+    // A fault reading the thread, which planning reports as a projection error.
+    const closeShare = orchestrator.dispatch({
+      type: "thread.guest-share.close",
+      commandId: CommandId.make("command:close-share"),
+      threadId,
+    });
+    {
+      using _records = vi
+        .spyOn(projections, "getThreadRecords")
+        .mockImplementation(() =>
+          Effect.fail(
+            new ProjectionStore.ProjectionStoreReadError({
+              threadId,
+              cause: new Error("database is locked"),
+            }),
+          ),
+        );
+      yield* Effect.flip(closeShare);
+    }
+    yield* closeShare;
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("refuses a known command id that arrives as another type of command", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:other-type");
+    yield* createThread(threadId);
+    const commandId = CommandId.make("command:reused");
+    yield* orchestrator.dispatch({
+      type: "thread.model-selection.set",
+      commandId,
+      threadId,
+      modelSelection: { ...modelSelection, model: "gpt-6" },
+    });
+
+    const refused = yield* orchestrator
+      .dispatch({ type: "thread.stop", commandId, threadId })
+      .pipe(Effect.flip);
+    assert.equal(refused._tag, "OrchestratorCommandIdConflictError");
   }).pipe(Effect.provide(layerTest)),
 );

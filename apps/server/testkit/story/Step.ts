@@ -36,7 +36,12 @@ export type Step =
       readonly commands: ReadonlyArray<CommandBuilder>;
       readonly beforeEffects?: ProviderEventBuilder;
     }
-  | { readonly _tag: "Rejected"; readonly errorTag: RejectionTag; readonly message?: RegExp }
+  | {
+      readonly _tag: "Rejected";
+      readonly errorTag: RejectionTag;
+      readonly message?: RegExp;
+      readonly reason?: string;
+    }
   | { readonly _tag: "Call"; readonly op: ProviderOp; readonly args?: unknown }
   | {
       readonly _tag: "Answer";
@@ -113,13 +118,21 @@ export const whenBeforeEffects = (command: CommandBuilder, event: ProviderEventB
 });
 
 /** Dispatch errors only differ by cause, so they need a message pattern. */
-export function rejected(errorTag: "OrchestratorDispatchError", message: RegExp): Step;
+export function rejected(errorTag: "OrchestratorDispatchError", message: RegExp,
+  reason?: string,
+): Step;
 export function rejected(
   errorTag: Exclude<RejectionTag, "OrchestratorDispatchError">,
   message?: RegExp,
+  reason?: string,
 ): Step;
-export function rejected(errorTag: RejectionTag, message?: RegExp): Step {
-  return { _tag: "Rejected", errorTag, ...(message === undefined ? {} : { message }) };
+export function rejected(errorTag: RejectionTag, message?: RegExp, reason?: string): Step {
+  return {
+    _tag: "Rejected",
+    errorTag,
+    ...(message === undefined ? {} : { message }),
+    ...(reason === undefined ? {} : { reason }),
+  };
 }
 
 /** Checks that an unchecked pending call matches; only checked calls can be answered. */

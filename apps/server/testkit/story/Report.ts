@@ -35,9 +35,9 @@ export const describeStep = (step: Step): string => {
     case "When":
       return step.commands.map((command) => `${command.threadId}: ${command.label}`).join(" + ");
     case "Rejected":
-      return step.message === undefined
-        ? step.errorTag
-        : `${step.errorTag} ${String(step.message)}`;
+      return [step.errorTag, step.message, step.reason]
+        .filter((part) => part !== undefined)
+        .join(" ");
     case "Call":
       return `${describeOp(step.op)}${step.args === undefined ? "" : ` ${summarize(step.args)}`}`;
     case "Answer":
