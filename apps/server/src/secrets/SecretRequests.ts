@@ -435,8 +435,10 @@ const make = Effect.gen(function* () {
     });
     let removed = 0;
     for (const name of names) {
-      const stored = yield* store.get(name).pipe(Effect.orElseSucceed(Option.none));
-      const decoded = Option.flatMap(stored, (bytes) =>
+      // A value that cannot be read is kept for a later sweep: it may not have expired.
+      const stored = yield* store.get(name).pipe(Effect.option);
+      if (Option.isNone(stored)) continue;
+      const decoded = Option.flatMap(stored.value, (bytes) =>
         decodeStored(new TextDecoder().decode(bytes)),
       );
       if (Option.isSome(decoded) && now - decoded.value.savedAt <= SECRET_REF_TTL_MS) continue;

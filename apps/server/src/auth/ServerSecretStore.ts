@@ -1,6 +1,9 @@
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -12,6 +15,24 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
 import { routineSpan } from "@t3tools/shared/observability";
+
+// A read stuck in open() keeps its libuv thread after every caller has given up. This is half the
+// default pool of 4, so however many names are stuck, threads are left for other work.
+const MAX_CONCURRENT_READS = 2;
+
+/**
+ * Completes when a read has run for too long. It counts real time whatever clock a caller has,
+ * since the file system it bounds does not follow one. Tests replace it.
+ */
+export const ReadDeadline = Context.Reference<Effect.Effect<void>>(
+  "t3/auth/ServerSecretStore/ReadDeadline",
+  {
+    defaultValue: () =>
+      Effect.sleep("10 seconds").pipe(
+        Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+      ),
+  },
+);
 
 const secretStoreErrorContext = {
   resource: Schema.String,
@@ -48,6 +69,17 @@ export class SecretStoreReadError extends Schema.TaggedError<SecretStoreReadErro
 ) {
   override get message(): string {
     return `Failed to read ${this.resource}.`;
+  }
+}
+
+export class SecretStoreReadTimeoutError extends Schema.TaggedError<SecretStoreReadTimeoutError>()(
+  "SecretStoreReadTimeoutError",
+  {
+    resource: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Timed out reading ${this.resource}: the file system did not answer.`;
   }
 }
 
@@ -132,6 +164,7 @@ export const SecretStoreError = Schema.Union([
   SecretStoreSecureError,
   SecretStoreNameError,
   SecretStoreReadError,
+  SecretStoreReadTimeoutError,
   SecretStoreTemporaryPathError,
   SecretStorePersistError,
   SecretStoreRandomGenerationError,
@@ -191,29 +224,106 @@ export const make = Effect.gen(function* () {
   const isMissingOrNonEmpty = (secret: Option.Option<Uint8Array>) =>
     Option.isNone(secret) || secret.value.byteLength > 0;
 
+  type ReadResult = Deferred.Deferred<
+    Option.Option<Uint8Array>,
+    SecretStoreReadError | SecretStoreReadTimeoutError
+  >;
+  // One entry per name from the request for a read until that read ends, which for a blocked file
+  // is long after its callers have failed. `stale` marks a read that a write has overtaken.
+  const reads = new Map<string, { readonly result: ReadResult; stale: boolean }>();
+  const readSlots = yield* Semaphore.make(MAX_CONCURRENT_READS);
+  const readDeadline = yield* ReadDeadline;
+
+  const readFileAt = (name: string, secretPath: string) =>
+    fileSystem.readFile(secretPath).pipe(
+      Effect.asSome,
+      Effect.catch((cause) =>
+        cause.reason._tag === "NotFound"
+          ? Effect.succeedNone
+          : Effect.fail(
+              new SecretStoreReadError({
+                resource: `secret ${name}`,
+                cause,
+              }),
+            ),
+      ),
+    );
+
+  // Detached: no caller's interruption or deadline abandons the read, and a store used after its
+  // layer's scope has closed still answers.
+  const startRead = (name: string, secretPath: string) =>
+    Effect.suspend(() => {
+      const result: ReadResult = Deferred.makeUnsafe();
+      const entry = { result, stale: false };
+      reads.set(name, entry);
+      const release = () => {
+        if (reads.get(name) === entry) reads.delete(name);
+      };
+      return Effect.gen(function* () {
+        const deadline = yield* readDeadline.pipe(
+          Effect.andThen(
+            Deferred.fail(
+              entry.result,
+              new SecretStoreReadTimeoutError({ resource: `secret ${name}` }),
+            ),
+          ),
+          Effect.interruptible,
+          Effect.forkDetach,
+        );
+        yield* Effect.suspend(() => {
+          // Nobody is left waiting for a read that expired in the queue, so it never starts.
+          if (Deferred.isDoneUnsafe(entry.result)) return Effect.sync(release);
+          return Effect.exit(readFileAt(name, secretPath)).pipe(
+            Effect.flatMap((exit) => {
+              release();
+              return Deferred.done(entry.result, exit);
+            }),
+          );
+        }).pipe(
+          readSlots.withPermits(1),
+          Effect.andThen(Fiber.interrupt(deadline)),
+          Effect.interruptible,
+          Effect.forkDetach,
+        );
+        return entry.result;
+      });
+    }).pipe(Effect.uninterruptible);
+
+  const sharedRead = (
+    name: string,
+    secretPath: string,
+  ): Effect.Effect<Option.Option<Uint8Array>, SecretStoreReadError | SecretStoreReadTimeoutError> =>
+    Effect.suspend(() => {
+      const current = reads.get(name);
+      if (current === undefined) {
+        return Effect.flatMap(startRead(name, secretPath), Deferred.await);
+      }
+      if (!current.stale) return Deferred.await(current.result);
+      // Wait for the overtaken read to end rather than holding a second thread for one name.
+      return Deferred.await(current.result).pipe(
+        Effect.catchTags({ SecretStoreReadError: () => Effect.void }),
+        Effect.andThen(sharedRead(name, secretPath)),
+      );
+    });
+
+  // Also after a failed write: AlreadyExists means the file is there for the next read.
+  const overtakeReads = (name: string) =>
+    Effect.sync(() => {
+      const current = reads.get(name);
+      if (current !== undefined) current.stale = true;
+    });
+
   const get: ServerSecretStore["Service"]["get"] = (name) =>
     resolveSecretPath(name).pipe(
-      Effect.flatMap((secretPath) =>
-        fileSystem.readFile(secretPath).pipe(
-          Effect.map((bytes) => Option.some(Uint8Array.from(bytes))),
-          Effect.catch((cause) =>
-            cause.reason._tag === "NotFound"
-              ? Effect.succeedNone
-              : Effect.fail(
-                  new SecretStoreReadError({
-                    resource: `secret ${name}`,
-                    cause,
-                  }),
-                ),
-          ),
-        ),
-      ),
+      Effect.flatMap((secretPath) => sharedRead(name, secretPath)),
+      Effect.map(Option.map((bytes) => Uint8Array.from(bytes))),
       Effect.withSpan("ServerSecretStore.get", { attributes: routineSpan }),
     );
 
   const set: ServerSecretStore["Service"]["set"] = (name, value) =>
     resolveSecretPath(name).pipe(
       Effect.flatMap((secretPath) => setAt(name, secretPath, value)),
+      Effect.ensuring(overtakeReads(name)),
       Effect.withSpan("ServerSecretStore.set"),
     );
 
@@ -249,7 +359,10 @@ export const make = Effect.gen(function* () {
   // `link` publishes the fully written temp file under the final name, or fails with
   // AlreadyExists, so a concurrent reader never observes a partially written secret.
   const create: ServerSecretStore["Service"]["create"] = (name, value) =>
-    resolveSecretPath(name).pipe(Effect.flatMap((secretPath) => createAt(name, secretPath, value)));
+    resolveSecretPath(name).pipe(
+      Effect.flatMap((secretPath) => createAt(name, secretPath, value)),
+      Effect.ensuring(overtakeReads(name)),
+    );
 
   const createAt = (name: string, secretPath: string, value: Uint8Array) =>
     crypto.uuidV4().pipe(
@@ -356,6 +469,7 @@ export const make = Effect.gen(function* () {
           ),
         ),
       ),
+      Effect.ensuring(overtakeReads(name)),
       Effect.withSpan("ServerSecretStore.remove"),
     );
 
