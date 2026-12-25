@@ -71,7 +71,7 @@ export interface ThreadPendingApproval {
   readonly responseCapability: "live" | "not_resumable";
   readonly supportsFeedback?: boolean;
   /** Text was left out of this copy; it cannot be accepted until the whole request loads. */
-  readonly cut?: true;
+  readonly cut?: true | undefined;
 }
 
 export interface ApprovalTextPart {

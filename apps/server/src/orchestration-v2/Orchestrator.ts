@@ -683,9 +683,7 @@ export interface OrchestratorV2Shape {
   readonly getPendingRequestRecords: (
     threadId: ThreadId,
   ) => Effect.Effect<
-    Effect.Success<
-      ReturnType<ProjectionStore.ProjectionStoreV2["Service"]["getPendingRequestRecords"]>
-    >,
+    Effect.Success<ReturnType<ProjectionStoreV2["Service"]["getPendingRequestRecords"]>>,
     OrchestratorV2Error
   >;
   readonly getWorkspaceMoveBlocker: (
