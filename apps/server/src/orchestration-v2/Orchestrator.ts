@@ -16714,6 +16714,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: RunInterruptCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    /** With `holdQueue`, queued runs to cancel instead of hold. */
+    endedRunIds: ReadonlySet<RunId> = new Set(),
   ) {
     const { turnItems } = yield* loadProjectionForCommand(command, ["turnItems"], {
       turnItemTypes: [
@@ -16800,6 +16802,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             events,
             projection,
             cohortRunIds: [completionCohortRunId],
+            endedRunIds,
             now,
           })
         : Effect.gen(function* () {
@@ -17422,29 +17425,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
-  /** Whether a run other than `named` started after it, so a Stop for `named` came too late. */
+  /** Whether another run started after `named`, which has itself started. */
   const anotherRunStartedSince = Effect.fn("Orchestrator.anotherRunStartedSince")(function* (
     command: RunInterruptCommand,
     named: OrchestrationV2Run,
     runs: ReadonlyArray<OrchestrationV2Run>,
     continuations: ReadonlyArray<OrchestrationV2Run>,
   ) {
-    // A restart that puts an unaccepted run back in the queue rewrites its message, not its request time.
-    const queuedAt =
-      named.status === "queued"
-        ? ((yield* loadProjectionForCommand(command, ["turnItems"], {
-            turnItemTypes: ["user_message"],
-            turnItemRunIds: [named.id],
-          })).turnItems[0]?.updatedAt ?? named.requestedAt)
-        : null;
     const later = runs.filter((run) => {
       if (run.id === named.id || run.status === "queued") return false;
       if (run.status === "cancelled" && run.startedAt === null) return false;
       if (isLiveRun(run)) return true;
-      if (queuedAt !== null) {
-        const startedAt = run.startedAt ?? run.completedAt ?? run.requestedAt;
-        return DateTime.isGreaterThan(startedAt, queuedAt);
-      }
       return run.startedAt === null ||
         named.startedAt === null ||
         DateTime.Equivalence(run.startedAt, named.startedAt)
@@ -17465,7 +17456,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return continued.some((run) => !continuationFailedBeforePrompt(run, providerTurns));
   });
 
-  /** Stops the thread. A `run.interrupt` does so only while no run has started since the one it names. */
+  /** Stops the thread. A `run.interrupt` does so only while no run has replaced the one it names. */
   const dispatchThreadStop = Effect.fn("Orchestrator.dispatchThreadStop")(function* (
     command:
       | Extract<OrchestrationV2ServerCommand, { readonly type: "thread.stop" }>
@@ -17510,7 +17501,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             includeRestartContinuations: true,
           })).runs.filter((run) => run.id !== command.runId)
         : [];
-      if (yield* anotherRunStartedSince(command, named, projection.runs, continuations)) {
+      if (named.status === "queued") {
+        if (hasLiveRun(projection)) {
+          return yield* refuse(
+            `Nothing was stopped: run ${command.runId} has not started, and another run is running.`,
+          );
+        }
+      } else if (yield* anotherRunStartedSince(command, named, projection.runs, continuations)) {
         return yield* refuse(
           `Nothing was stopped: another run has started since run ${command.runId}.`,
         );
@@ -17571,6 +17568,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
           interruptEvents,
           interruptEffects,
+          endedRunIds,
         ),
       );
       // A failed interrupt may have written part of its events, so they are kept apart.
