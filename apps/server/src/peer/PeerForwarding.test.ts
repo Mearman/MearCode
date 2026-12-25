@@ -30,6 +30,7 @@ import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -1336,6 +1337,122 @@ it.effect("a lost stop is delivered by the next attempt, over whatever link exis
       const stopped = yield* stop({ stop: true, reason: "Now." });
       expect(stopped.isError, JSON.stringify(stopped.content)).toBe(false);
       expect((yield* Ref.get(seen)).stops.length).toBeGreaterThan(before);
+    }),
+  ),
+);
+
+it.effect("a reused key sends a new stop or change, and repeats only a retry", () =>
+  withLossyLink(({ a, wire }) =>
+    Effect.gen(function* () {
+      const forwarded = () => wire.calls.at(-1)?.args.clientRequestId;
+      const keyOf = (name: string, args: object, send: typeof a.call = a.call) =>
+        send("thread:laptop-full", name, {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          clientRequestId: "one-key",
+          ...args,
+        }).pipe(Effect.map(forwarded));
+      const stopped = yield* keyOf("t3_thread_interrupt", { stop: true });
+      expect(yield* keyOf("t3_thread_interrupt", { stop: true })).toBe(stopped);
+      expect(yield* keyOf("t3_thread_interrupt", { stop: true, runId: boxRun })).not.toBe(stopped);
+      expect(yield* keyOf("t3_thread_interrupt", { stop: true }, a.callAfterRestart)).not.toBe(
+        stopped,
+      );
+      const renamed = yield* keyOf("t3_thread_update", { action: "rename", title: "One" });
+      expect(yield* keyOf("t3_thread_update", { action: "rename", title: "Two" })).not.toBe(
+        renamed,
+      );
+      expect(yield* keyOf("t3_thread_update", { action: "rename", title: "One" })).toBe(renamed);
+    }),
+  ),
+);
+
+/** A `fetch` that holds a tool call until the test says whether it leaves or is refused. */
+const heldCall = (native: typeof globalThis.fetch) => {
+  const arrived = Promise.withResolvers<void>();
+  const ending = Promise.withResolvers<"send" | "refuse">();
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+    const rpc: { id?: number; method?: string } = body.startsWith("{") ? JSON.parse(body) : {};
+    if (rpc.method !== "tools/call") return native(input, init);
+    arrived.resolve();
+    return ending.promise.then((end) =>
+      end === "send"
+        ? native(input, init)
+        : Response.json({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              isError: true,
+              content: [{ type: "text", text: `{"code":"invalid_request","message":"Refused."}` }],
+            },
+          }),
+    );
+  };
+  return {
+    fetch,
+    arrived: Effect.promise(() => arrived.promise),
+    end: (how: "send" | "refuse") => Effect.sync(() => ending.resolve(how)),
+  };
+};
+
+it.effect.each(["before", "after"] as const)(
+  "a call refused %s another of the same key succeeds leaves the key kept",
+  (order) =>
+    withLossyLink(({ a, b, wire }) =>
+      Effect.gen(function* () {
+        const send = (fetch: typeof globalThis.fetch) =>
+          a
+            .call("thread:laptop-full", "t3_thread_send", {
+              environmentId: box.environmentId,
+              threadId: boxThread,
+              message: "Once.",
+              clientRequestId: "one-key",
+            })
+            .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+        const refused = heldCall(wire.fetch);
+        const accepted = heldCall(wire.fetch);
+        const first = yield* send(refused.fetch).pipe(Effect.forkChild);
+        yield* refused.arrived;
+        const second = yield* send(accepted.fetch).pipe(Effect.forkChild);
+        yield* accepted.arrived;
+        const endings = [
+          refused.end("refuse").pipe(Effect.andThen(Fiber.join(first))),
+          accepted.end("send").pipe(Effect.andThen(Fiber.join(second))),
+        ];
+        const results = yield* Effect.all(order === "before" ? endings : endings.toReversed());
+        expect(results.filter((result) => result.isError)).toHaveLength(1);
+        yield* linkTo(a.links, b, "full-access");
+        expect(failureOf(yield* send(wire.fetch))?.message).toContain("may already be there");
+      }),
+    ),
+);
+
+it.effect("a key whose concurrent calls were all refused is free again", () =>
+  withLossyLink(({ a, b, wire }) =>
+    Effect.gen(function* () {
+      const send = (message: string, fetch: typeof globalThis.fetch) =>
+        a
+          .call("thread:laptop-full", "t3_thread_send", {
+            environmentId: box.environmentId,
+            threadId: boxThread,
+            message,
+            clientRequestId: "one-key",
+          })
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+      const one = heldCall(wire.fetch);
+      const two = heldCall(wire.fetch);
+      const first = yield* send("Once.", one.fetch).pipe(Effect.forkChild);
+      yield* one.arrived;
+      const second = yield* send("Once.", two.fetch).pipe(Effect.forkChild);
+      yield* two.arrived;
+      yield* one.end("refuse");
+      expect((yield* Fiber.join(first)).isError).toBe(true);
+      yield* two.end("refuse");
+      expect((yield* Fiber.join(second)).isError).toBe(true);
+      yield* linkTo(a.links, b, "full-access");
+      const sent = yield* send("Another.", wire.fetch);
+      expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
     }),
   ),
 );
