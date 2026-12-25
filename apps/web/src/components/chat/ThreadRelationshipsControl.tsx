@@ -833,11 +833,16 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
 
   // Idle children can be omitted from the shell; opening one loads its own detail.
   const openThread = (threadId: ThreadId) => {
-    const routeRef = resolveThreadOpenRoute(
-      scopeThreadRef(props.environmentId, threadId),
-      graph.nodes.get(threadId)?.thread ?? null,
-      view !== window,
-    );
+    const threadRef = scopeThreadRef(props.environmentId, threadId);
+    // A parent is its own page, also when it is itself a side chat.
+    const routeRef =
+      threadId === parentThreadId
+        ? threadRef
+        : resolveThreadOpenRoute(
+            threadRef,
+            graph.nodes.get(threadId)?.thread ?? null,
+            view !== window,
+          );
     if (routeRef.threadId === ref.threadId) return;
     void navigate({
       to: "/$environmentId/$threadId",

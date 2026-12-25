@@ -4,21 +4,18 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadContextRecord } from "@t3tools/contracts/composerContext";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { MessagesSquareIcon } from "lucide-react";
 import { useGT, useMessages } from "gt-react";
 
 import { useClientSettings } from "~/hooks/useSettings";
 import { useProjectIconFallbacks } from "~/state/projects";
-import { useOwnerWindow } from "~/lib/ownerWindow";
 import { isMacPlatform } from "~/lib/utils";
 import { isThreadWindowModifier } from "~/threadClick";
 import { popOutThread } from "~/threadPopoutActions";
 import { threadPopoutsSupported } from "~/threadPopoutStore";
-import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
 import { textDirection } from "~/textDirection";
-import { buildThreadRouteParams } from "~/threadRoutes";
-import { readThreadShell, useProject } from "~/state/entities";
+import { useProject } from "~/state/entities";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
 import { environmentThreadShells } from "~/state/threads";
@@ -59,8 +56,6 @@ export function ThreadContextChip(props: {
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
   const iconFallbacks = useProjectIconFallbacks(project, groupingSettings);
   const title = shellTitle || metadata?.title.trim() || props.record.title;
-  const navigate = useNavigate();
-  const view = useOwnerWindow();
   const messages = useMessages();
   return (
     <Tooltip>
@@ -86,17 +81,6 @@ export function ThreadContextChip(props: {
                     popOutThread(threadRef, messages);
                     return;
                   }
-                  const shell = readThreadShell(threadRef);
-                  if (shell?.lineage.sideChat !== true || event.button !== 0) return;
-                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                  // A side chat opens as a tab beside its parent, not as its own page.
-                  event.preventDefault();
-                  void navigate({
-                    to: "/$environmentId/$threadId",
-                    params: buildThreadRouteParams(
-                      resolveThreadOpenRoute(threadRef, shell, view !== window),
-                    ),
-                  });
                 }}
                 onAuxClick={(event) => {
                   if (!threadPopoutsSupported || event.button !== 1) return;

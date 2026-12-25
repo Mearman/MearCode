@@ -451,3 +451,35 @@ it("becomes unreachable when its target environment is removed", async () => {
     .element(screen.getByText("Thread on another machine", { exact: true }))
     .toBeVisible();
 });
+
+it("opens a linked side chat as its own page", async () => {
+  const { registry } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  state.remote = {
+    ...(state.remote as object),
+    title: "Aside",
+    lineage: {
+      rootThreadId: ThreadId.make("root"),
+      parentThreadId: ThreadId.make("root"),
+      relationshipToParent: "subagent",
+      sideChat: true,
+    },
+  };
+  const environmentId = EnvironmentId.make("remote");
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <MarkdownThreadLink
+        environmentId={environmentId}
+        link={{ environmentId, threadId: ThreadId.make("older-thread") }}
+        label={null}
+      />
+    </RegistryContext>,
+  );
+
+  await screen.getByRole("link", { name: "Thread, Aside" }).click();
+
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/remote/older-thread"),
+  );
+  expect(panel().surfaces).toEqual([]);
+});

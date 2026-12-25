@@ -139,6 +139,7 @@ On web and desktop, subagents, side chats, and [threads on linked machines](./re
 - Hold `Cmd`/`Ctrl` while clicking (or middle-click) to open in the main view instead.
 - Change the default in **Settings → Chat → Open subagents and side chats in**.
 - From a right-panel tab, choose **Open in main view** to promote it.
+- On web and desktop, a link to a side chat opens it as its own page. So does choosing a thread above the one you are in, from the title bar or **Lineage**. The title bar shows the chain of parents, and right-clicking a name there opens that thread's menu.
 - On mobile, they open in the inspector where available, or full screen otherwise.
 
 ## Pop a thread out into its own window (beta)

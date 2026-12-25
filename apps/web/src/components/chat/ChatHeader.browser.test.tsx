@@ -17,8 +17,16 @@ vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) 
       return { _tag: "Success" };
     }) as never,
 }));
+const openedFor = vi.hoisted(() => [] as string[]);
 vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
-  useThreadActionMenu: () => ({ openMenu, closeMenu: () => {}, readMenu: () => null }),
+  useThreadActionMenu: ({ threadRef }) => ({
+    openMenu: (...args: unknown[]) => {
+      openedFor.push(threadRef?.threadId ?? "");
+      openMenu(...args);
+    },
+    closeMenu: () => {},
+    readMenu: () => null,
+  }),
 }));
 
 import { render } from "../../../test/render";
@@ -86,3 +94,36 @@ it.each(["blur", "Enter"] as const)(
     expect(persisted.title).toBe("My edited title");
   },
 );
+
+it("gives each breadcrumb entry the menu of the thread it names", async () => {
+  openedFor.length = 0;
+  const environmentId = EnvironmentId.make("environment");
+  const ref = (id: string) => ({ environmentId, threadId: ThreadId.make(id) });
+  const opened: string[] = [];
+  await using screen = await render(
+    <ChatHeader
+      activeThreadEnvironmentId={environmentId}
+      activeThreadId={ThreadId.make("child")}
+      activeThreadTitle="Child"
+      isServerThread
+      activeProject={null}
+      originTitle="Parent"
+      originDescription="Open parent thread: Parent"
+      originRef={ref("parent")}
+      ancestors={[{ ref: ref("root"), title: "Root" }]}
+      onOpenAncestor={(threadRef) => void opened.push(threadRef.threadId)}
+      onOpenOrigin={() => {}}
+      rightPanelOpen={false}
+    />,
+  );
+
+  const rightClick = (name: string | RegExp) =>
+    screen.getByRole("button", { name }).click({ button: "right" });
+  await rightClick("Open parent thread: Parent");
+  await rightClick("Open ancestor thread: Root");
+  await rightClick("Thread actions for Child");
+  expect(openedFor).toEqual(["parent", "root", "child"]);
+
+  await screen.getByRole("button", { name: "Open ancestor thread: Root" }).click();
+  expect(opened).toEqual(["root"]);
+});
