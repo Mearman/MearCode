@@ -191,11 +191,12 @@ const make = Effect.gen(function* () {
     [
       `The call may still have run there. Repeat it with clientRequestId "${clientRequestId}"`,
       scope.thread === undefined
-        ? " from this same sign-in, and it happens at most once: the key ends with your sign-in."
-        : " from this same thread, and it happens at most once.",
+        ? " from this same sign-in, since the key ends with your sign-in."
+        : " from this same thread.",
+      // Only a call that creates something is held back after linking again.
       use === "creates"
-        ? " If the machines have been linked again since, nothing is sent: look there instead."
-        : "",
+        ? " It happens at most once: if the machines have been linked again since, nothing is sent, so look there instead."
+        : " It happens at most once while the machines stay linked.",
     ].join("");
 
   /**
