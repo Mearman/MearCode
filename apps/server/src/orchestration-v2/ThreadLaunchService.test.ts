@@ -1067,7 +1067,13 @@ it.live.each([
       workspaceRoot: repo,
       ...(row.ceiling === undefined
         ? {}
-        : { managedPolicy: { organization: "Example Corp", lockedSettings: [], limits: { maxRuntimeMode: row.ceiling } } }),
+        : {
+            managedPolicy: {
+              organization: "Example Corp",
+              lockedSettings: [],
+              limits: { maxRuntimeMode: row.ceiling },
+            },
+          }),
     });
     return Effect.gen(function* () {
       const launches = yield* ThreadLaunch.ThreadLaunchService;

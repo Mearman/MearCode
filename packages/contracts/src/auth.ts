@@ -280,8 +280,8 @@ export type AuthMcpClientAccess = typeof AuthMcpClientAccess.Type;
 export const mcpClientScopes = (access: AuthMcpClientAccess): ReadonlyArray<AuthGrantScope> =>
   access === "read-only"
     ? [AuthOrchestrationReadScope]
-    // oxlint-disable-next-line t3code/no-raw-link-level -- the scopes a level is paired with, not what a link may do
-    : access === "full-access"
+    : // oxlint-disable-next-line t3code/no-raw-link-level -- the scopes a level is paired with, not what a link may do
+      access === "full-access"
       ? [
           AuthOrchestrationReadScope,
           AuthOrchestrationOperateScope,
