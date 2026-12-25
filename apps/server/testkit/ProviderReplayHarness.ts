@@ -196,6 +196,8 @@ export interface ProviderReplayLayerOptions {
   >;
   /** Runs the effect worker's daemon; tests that leave it off claim work with `runOnce`. */
   readonly runEffectWorker?: boolean;
+  /** Runs as each VCS process starts and again as it ends. */
+  readonly onVcsProcess?: Effect.Effect<void>;
   readonly recoverOnStartup?: boolean;
   readonly continueThreadsAfterServerUpdate?: boolean;
   readonly threadGroupsEnabled?: boolean;
@@ -329,6 +331,19 @@ export function layerWithRegistry<Error>(
       ),
     ),
   ).pipe(Layer.orDie);
+  const onVcsProcess = options.onVcsProcess;
+  const layerVcsProcess =
+    onVcsProcess === undefined
+      ? VcsProcess.layer
+      : Layer.effect(
+          VcsProcess.VcsProcess,
+          Effect.map(VcsProcess.VcsProcess, (vcs) =>
+            VcsProcess.VcsProcess.of({
+              run: (input) =>
+                onVcsProcess.pipe(Effect.andThen(vcs.run(input)), Effect.ensuring(onVcsProcess)),
+            }),
+          ),
+        ).pipe(Layer.provide(VcsProcess.layer));
   const wrapProjectionStore = options.wrapProjectionStore;
   // Projection writes go through the event sink's own store; the graph reads through this one.
   const layerProjectionStore =
@@ -384,7 +399,7 @@ export function layerWithRegistry<Error>(
           ).pipe(
             Layer.provide(
               Layer.mergeAll(
-                VcsDriverRegistry.layer.pipe(Layer.provide(VcsProcess.layer)),
+                VcsDriverRegistry.layer.pipe(Layer.provide(layerVcsProcess)),
                 TestSourceControlHost.layer(),
               ),
             ),
@@ -420,7 +435,7 @@ export function layerWithRegistry<Error>(
     Layer.provide(
       CheckpointStore.layer.pipe(
         Layer.provide(VcsDriverRegistry.layer),
-        Layer.provide(VcsProcess.layer),
+        Layer.provide(layerVcsProcess),
       ),
     ),
     Layer.provide(

@@ -35,10 +35,15 @@ import { describeStep, renderReport, StepFailed, type StepReport, StoryFailure }
 import type { ProviderEventBuilder } from "./ProviderEvents.ts";
 import type { Step, Steps } from "./Step.ts";
 import * as StubAdapter from "./StubAdapter.ts";
+import { awaitStall } from "./Watchdog.ts";
 import { type CommandBuilder, type CommandContext, projectionOf } from "./ThreadCommands.ts";
 
-/** Real time a step may take before the story fails with a report instead of hanging. */
-const STEP_TIMEOUT = "5 seconds";
+/**
+ * Real time a step may go without recording an event or starting or finishing a VCS process before
+ * the story fails with a report instead of hanging. A step's total time is not bounded: a turn
+ * start runs a chain of git processes, which takes as long as the machine's load makes it.
+ */
+const STALL_LIMIT = "5 seconds";
 /**
  * Provider events reach the server through untracked stream fibers, so idle is only trusted
  * after this many scheduler turns pass with no new work.
@@ -101,6 +106,7 @@ const run = Effect.fn("Story.run")(function* (
     : undefined;
 
   const layerDatabase = SqlitePersistence.layerMemory;
+  let vcsProgress = 0;
   const runtime = yield* Layer.build(
     Layer.merge(
       layerDatabase,
@@ -115,6 +121,9 @@ const run = Effect.fn("Story.run")(function* (
           ...harnessOptions,
           databaseLayer: layerDatabase,
           runEffectWorker: false,
+          onVcsProcess: Effect.sync(() => {
+            vcsProgress += 1;
+          }),
           settings: {
             ...settings,
             providerInstances: Object.fromEntries(
@@ -460,10 +469,14 @@ const run = Effect.fn("Story.run")(function* (
     }
   });
 
-  const watchdog = TestClock.withLive(Effect.sleep(STEP_TIMEOUT)).pipe(
+  const watchdog = TestClock.withLive(
+    awaitStall(() => recorded.length + vcsProgress, STALL_LIMIT),
+  ).pipe(
     Effect.andThen(
       Effect.fail(
-        new StepFailed({ message: `the step did not finish within ${STEP_TIMEOUT} of real time` }),
+        new StepFailed({
+          message: `the step made no progress for ${STALL_LIMIT} of real time`,
+        }),
       ),
     ),
   );
