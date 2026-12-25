@@ -324,8 +324,8 @@ export const makeHelperClient = (host: {
   ) => {
     const once = send(path, method, request, undefined, onAsked);
     return once.pipe(
-      Effect.catchTag("HelperReplaced", () => once),
-      Effect.catchTag("HelperReplaced", () => stalled(path, method)),
+      Effect.catchTags({ HelperReplaced: () => once }),
+      Effect.catchTags({ HelperReplaced: () => stalled(path, method) }),
     );
   };
 
@@ -383,13 +383,14 @@ export const makeFileSystem = (
         client.askOwned(path, method, message(opened.handle.id), opened.handle.owner),
       );
       return once.pipe(
-        Effect.catchTag("HelperReplaced", () =>
-          openHandle.pipe(
-            Effect.tap((handle) => Effect.sync(() => void (opened.handle = handle))),
-            Effect.andThen(once),
-          ),
-        ),
-        Effect.catchTag("HelperReplaced", () => client.stalled(path, method)),
+        Effect.catchTags({
+          HelperReplaced: () =>
+            openHandle.pipe(
+              Effect.tap((handle) => Effect.sync(() => void (opened.handle = handle))),
+              Effect.andThen(once),
+            ),
+        }),
+        Effect.catchTags({ HelperReplaced: () => client.stalled(path, method) }),
         Effect.map((value) => value as A),
       );
     };
