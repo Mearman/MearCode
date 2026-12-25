@@ -220,3 +220,37 @@ export const linkTo = (
         links.link({ url: peer.url, pairingCode: pairing.credential, access }),
       ),
     );
+
+/**
+ * A `fetch` that can lose the reply to a tool call after the peer has handled it, as a dropped
+ * connection does. `calls` lists the tool calls that left.
+ */
+export const lossyFetch = (native: typeof globalThis.fetch) => {
+  const calls: Array<string> = [];
+  const lost = { tool: "", replies: 0 };
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+    const rpc: { method?: string; params?: { name?: string } } = body.startsWith("{")
+      ? JSON.parse(body)
+      : {};
+    const tool = rpc.method === "tools/call" ? rpc.params?.name : undefined;
+    if (tool === undefined) return native(input, init);
+    calls.push(tool);
+    if (tool !== lost.tool || lost.replies === 0) return native(input, init);
+    lost.replies -= 1;
+    return native(input, init)
+      .then((response) => response.text())
+      .then(() => Promise.reject(new TypeError("The connection was reset.")));
+  };
+  return {
+    fetch,
+    calls,
+    /** Loses the replies to the next `replies` calls of `tool`. */
+    loseReplies: (tool: string, replies: number) => {
+      lost.tool = tool;
+      lost.replies = replies;
+    },
+    /** How many calls of `tool` have left. */
+    sent: (tool: string) => calls.filter((name) => name === tool).length,
+  };
+};

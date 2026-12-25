@@ -60,7 +60,13 @@ import * as SourceControlRepositoryService from "../sourceControl/SourceControlR
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
-import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
+import {
+  descriptorOf,
+  layerLinkingEnvironment,
+  linkTo,
+  lossyFetch,
+  servePeer,
+} from "./PeerLinks.testkit.ts";
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
 const box = descriptorOf("environment-box", "Box");
@@ -597,13 +603,26 @@ const makeLaptop = Effect.gen(function* () {
         ),
         Effect.provideService(McpSchema.McpServerClient, mcpClient),
       );
-  const callAsClient = (name: string, args: Record<string, unknown>) =>
+  const callAsClient = (
+    name: string,
+    args: Record<string, unknown>,
+    access: AuthMcpClientAccess = "read-only",
+  ) =>
     server.callTool({ name, arguments: args }).pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, {
         ...scopeOf("outside-client"),
         requestNamespace: "client:session-1",
         thread: undefined,
-        client: { sessionId: "session-1", label: "claude.ai", access: "read-only" },
+        client: { sessionId: "session-1", label: "claude.ai", access },
+      }),
+      Effect.provideService(McpSchema.McpServerClient, mcpClient),
+    );
+  /** The same thread after its provider session, or the server, was restarted. */
+  const callAfterRestart = (caller: string, name: string, args: Record<string, unknown>) =>
+    server.callTool({ name, arguments: args }).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...scopeOf(caller),
+        requestNamespace: `provider-session:${caller}:restarted`,
       }),
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
     );
@@ -612,6 +631,7 @@ const makeLaptop = Effect.gen(function* () {
     peers: Context.get(linking, PeerMcpClient.PeerMcpClient),
     call,
     callAsClient,
+    callAfterRestart,
   };
 });
 
@@ -1065,4 +1085,205 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
       expect(yield* Ref.get(b.bearers)).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" };
+const creating = [
+  {
+    name: "t3_thread_send",
+    args: (text: string) => ({
+      environmentId: box.environmentId,
+      threadId: boxThread,
+      message: text,
+    }),
+    arrived: (seen: Seen) => seen.sends.map((input) => input.commandId),
+  },
+  {
+    name: "t3_thread_launch",
+    args: (text: string) => ({
+      environmentId: box.environmentId,
+      projectId: boxProject,
+      title: "Run the suite there",
+      modelSelection: codex,
+      message: text,
+    }),
+    arrived: (seen: Seen) => seen.launches.map((input) => input.threadId),
+  },
+] as const;
+
+/** The key an unknown outcome tells the caller to repeat with. */
+const keyNamedIn = (result: McpSchema.CallToolResult) => {
+  const message: string = failureOf(result)?.message ?? "";
+  const key = /clientRequestId "([^"]+)"/.exec(message)?.[1];
+  expect(key, message).toBeDefined();
+  return key!;
+};
+
+/** Runs `test` against a linked box whose tool replies the test can lose. */
+const withLossyLink = <A, E, R>(
+  test: (
+    linked: Effect.Success<ReturnType<typeof setupLinked>> & {
+      readonly wire: ReturnType<typeof lossyFetch>;
+    },
+  ) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const wire = lossyFetch(yield* FetchHttpClient.Fetch);
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const linked = yield* setupLinked("full-access");
+        return yield* test({ ...linked, wire });
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest));
+
+it.effect.each(creating)("$name without a key repeats a lost reply under one key", (tool) =>
+  withLossyLink(({ a, seen, wire }) =>
+    Effect.gen(function* () {
+      wire.loseReplies(tool.name, 1);
+      const result = yield* a.call("thread:laptop-full", tool.name, tool.args("Once."));
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      const arrived = tool.arrived(yield* Ref.get(seen));
+      expect(arrived).toHaveLength(2);
+      expect(new Set(arrived).size).toBe(1);
+    }),
+  ),
+);
+
+it.effect.each(creating)("$name names a key that still works after a restart", (tool) =>
+  withLossyLink(({ a, seen, wire }) =>
+    Effect.gen(function* () {
+      wire.loseReplies(tool.name, 2);
+      const unknown = yield* a.call("thread:laptop-full", tool.name, tool.args("Once."));
+      expect(failureOf(unknown)?.message).toContain("same thread");
+      const repeated = yield* a.callAfterRestart("thread:laptop-full", tool.name, {
+        ...tool.args("Once."),
+        clientRequestId: keyNamedIn(unknown),
+      });
+      expect(repeated.isError, JSON.stringify(repeated.content)).toBe(false);
+      expect(new Set(tool.arrived(yield* Ref.get(seen))).size).toBe(1);
+    }),
+  ),
+);
+
+it.effect.each(
+  creating.flatMap((tool) => [
+    { ...tool, chosen: undefined, made: "made here" },
+    { ...tool, chosen: "chosen-key", made: "the caller chose" },
+  ]),
+)("$name sends nothing over a new link with a key $made", (tool) =>
+  withLossyLink(({ a, b, seen, wire }) =>
+    Effect.gen(function* () {
+      wire.loseReplies(tool.name, 2);
+      const unknown = yield* a.call("thread:laptop-full", tool.name, {
+        ...tool.args("Once."),
+        ...(tool.chosen === undefined ? {} : { clientRequestId: tool.chosen }),
+      });
+      const clientRequestId = keyNamedIn(unknown);
+      yield* linkTo(a.links, b, "full-access");
+      const before = wire.sent(tool.name);
+      const arrived = tool.arrived(yield* Ref.get(seen)).length;
+      const repeated = yield* a.call("thread:laptop-full", tool.name, {
+        ...tool.args("Once."),
+        clientRequestId,
+      });
+      expect(failureOf(repeated)?.message).toContain("may already be there");
+      expect(wire.sent(tool.name)).toBe(before);
+      expect(tool.arrived(yield* Ref.get(seen))).toHaveLength(arrived);
+    }),
+  ),
+);
+
+it.effect.each(creating)("$name refuses a key repeated with another text", (tool) =>
+  withLossyLink(({ a, wire }) =>
+    Effect.gen(function* () {
+      const call = (text: string) =>
+        a.call("thread:laptop-full", tool.name, {
+          ...tool.args(text),
+          clientRequestId: "one-key",
+        });
+      expect((yield* call("Once.")).isError).toBe(false);
+      const before = wire.sent(tool.name);
+      expect(failureOf(yield* call("Another."))).toMatchObject({ code: "invalid_request" });
+      expect(wire.sent(tool.name)).toBe(before);
+    }),
+  ),
+);
+
+it.effect("a key whose call was refused can be used again", () =>
+  withLossyLink(({ a, b }) =>
+    Effect.gen(function* () {
+      const send = (threadId: ThreadId) =>
+        a.call("thread:laptop-full", "t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId,
+          message: "Once.",
+          clientRequestId: "one-key",
+        });
+      expect((yield* send(ThreadId.make("thread:box-missing"))).isError).toBe(true);
+      yield* linkTo(a.links, b, "full-access");
+      const sent = yield* send(boxThread);
+      expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+    }),
+  ),
+);
+
+it.effect("a key that was not known to arrive stays kept when its repeat is refused", () =>
+  withLossyLink(({ a, b, wire }) =>
+    Effect.gen(function* () {
+      const send = () =>
+        a.call("thread:laptop-full", "t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          message: "Once.",
+          clientRequestId: "one-key",
+        });
+      wire.loseReplies("t3_thread_send", 2);
+      expect((yield* send()).isError).toBe(true);
+      // The address goes quiet, so the repeat cannot leave: the first attempt may still be there.
+      const down = yield* send().pipe(
+        Effect.provideService(FetchHttpClient.Fetch, () =>
+          Promise.reject(new TypeError("Nothing answers.")),
+        ),
+      );
+      expect(down.isError).toBe(true);
+      yield* linkTo(a.links, b, "full-access");
+      expect(failureOf(yield* send())?.message).toContain("may already be there");
+    }),
+  ),
+);
+
+it.effect("a caller without a thread is told that its key ends with its sign-in", () =>
+  withLossyLink(({ a, wire }) =>
+    Effect.gen(function* () {
+      wire.loseReplies("t3_thread_send", 2);
+      const unknown = yield* a.callAsClient(
+        "t3_thread_send",
+        { environmentId: box.environmentId, threadId: boxThread, message: "Once." },
+        "full-access",
+      );
+      expect(failureOf(unknown)?.message).toContain("ends with your sign-in");
+    }),
+  ),
+);
+
+it.effect("a lost stop is delivered by the next attempt, over whatever link exists", () =>
+  withLossyLink(({ a, b, seen, wire }) =>
+    Effect.gen(function* () {
+      const stop = (args: Record<string, unknown>) =>
+        a.call("thread:laptop-full", "t3_thread_interrupt", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          clientRequestId: "stop-key",
+          ...args,
+        });
+      wire.loseReplies("t3_thread_interrupt", 2);
+      expect((yield* stop({ stop: true })).isError).toBe(true);
+      yield* linkTo(a.links, b, "full-access");
+      const before = (yield* Ref.get(seen)).stops.length;
+      const stopped = yield* stop({ stop: true, reason: "Now." });
+      expect(stopped.isError, JSON.stringify(stopped.content)).toBe(false);
+      expect((yield* Ref.get(seen)).stops.length).toBeGreaterThan(before);
+    }),
+  ),
 );
