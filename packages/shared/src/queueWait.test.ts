@@ -177,7 +177,11 @@ describe("queue wait reason", () => {
   });
 
   it("shows the rewind over a limit that a Send now has lifted", () => {
-    const limited = run("1", { status: "failed", rootNodeId: "node:1", completedAt: at("01:00:00") });
+    const limited = run("1", {
+      status: "failed",
+      rootNodeId: "node:1",
+      completedAt: at("01:00:00"),
+    });
     const elsewhere = run("2", {
       status: "completed",
       providerInstanceId: "claude",
