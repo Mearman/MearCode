@@ -3158,6 +3158,139 @@ it.layer(NodeServices.layer)("AgentSessionScanner with many dead session folders
       }).pipe(Effect.provide(layer));
     }),
   );
+
+  // Stalls every stat under `dead`, and holds the first stat of `held` until `release` completes.
+  const gatedFileSystem = (input: {
+    readonly fileSystem: FileSystem.FileSystem;
+    readonly dead: (target: string) => boolean;
+    readonly held: string;
+    readonly reached: Deferred.Deferred<void>;
+    readonly release: Deferred.Deferred<void>;
+  }): FileSystem.FileSystem => {
+    let holding = true;
+    return {
+      ...input.fileSystem,
+      stat: (target) => {
+        if (input.dead(target)) {
+          return Effect.flatMap(ScannerFiles.StallTracker, (tracker) => {
+            if (tracker !== undefined) tracker.stalled = true;
+            return Effect.fail(
+              PlatformError.systemError({
+                _tag: "TimedOut",
+                module: "FileSystem",
+                method: "stat",
+                pathOrDescriptor: target,
+              }),
+            );
+          });
+        }
+        if (target !== input.held || !holding) return input.fileSystem.stat(target);
+        holding = false;
+        return Deferred.succeed(input.reached, undefined).pipe(
+          Effect.andThen(Deferred.await(input.release)),
+          Effect.andThen(input.fileSystem.stat(target)),
+        );
+      },
+    };
+  };
+
+  it.effect("finishes a scan while an import fails on a stall", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+      yield* TestClock.setTime(nowMs);
+      const claudeHomePath = yield* makeTempDir("t3code-overlap-claude-");
+      const codexHomePath = yield* makeTempDir("t3code-overlap-codex-");
+      const workspace = yield* makeTempDir("t3code-overlap-workspace-");
+      const dead = path.join(workspace, "dead");
+      yield* fileSystem.makeDirectory(dead);
+      for (const [name, cwd] of [
+        ["healthy", workspace],
+        ["dead", dead],
+      ] as const) {
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", `-${name}`, `${name}.jsonl`),
+          contents: claudeTranscript(cwd, name),
+          mtimeMs: nowMs - 1000,
+        });
+      }
+      const reached = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const stalling = gatedFileSystem({
+        fileSystem,
+        dead: (target) => target.startsWith(dead),
+        held: path.join(workspace, ".git"),
+        reached,
+        release,
+      });
+      const layer = layerScannerTest({ claudeHomePath, codexHomePath }).pipe(
+        Layer.provide(Layer.succeed(FileSystem.FileSystem, stalling)),
+      );
+      yield* Effect.gen(function* () {
+        const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+        const scan = yield* scanner.scan.pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(reached);
+        yield* scanner.recentThreads(workspace).pipe(Stream.runCollect, Effect.flip);
+        yield* Deferred.succeed(release, undefined);
+        const result = yield* Fiber.join(scan);
+        expect(result.candidates.map((candidate) => candidate.path)).toContain(workspace);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("does not reuse the collection of an import that stalled and was interrupted", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+      yield* TestClock.setTime(nowMs);
+      const claudeHomePath = yield* makeTempDir("t3code-reuse-claude-");
+      const codexHomePath = yield* makeTempDir("t3code-reuse-codex-");
+      const workspace = yield* makeTempDir("t3code-reuse-workspace-");
+      const transcripts = ["first", "second"].map((name) =>
+        path.join(claudeHomePath, "projects", "-reuse", `${name}.jsonl`),
+      );
+      for (const filePath of transcripts) {
+        yield* writeTranscript({
+          filePath,
+          contents: claudeTranscript(workspace, path.basename(filePath, ".jsonl")),
+          mtimeMs: nowMs - 1000,
+        });
+      }
+      const reached = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let stalled = true;
+      const stalling = gatedFileSystem({
+        fileSystem,
+        // Only the first import's collection misses the second transcript.
+        dead: (target) => {
+          if (!stalled || target !== transcripts[1]) return false;
+          stalled = false;
+          return true;
+        },
+        held: path.join(workspace, ".git"),
+        reached,
+        release,
+      });
+      const layer = layerScannerTest({ claudeHomePath, codexHomePath }).pipe(
+        Layer.provide(Layer.succeed(FileSystem.FileSystem, stalling)),
+      );
+      yield* Effect.gen(function* () {
+        const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+        const first = yield* scanner
+          .recentThreads(workspace)
+          .pipe(Stream.runCollect, Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(reached);
+        yield* Fiber.interrupt(first);
+        const imported = yield* scanner.recentThreads(workspace).pipe(Stream.runCollect);
+        expect(Array.from(imported, (outcome) => outcome._tag)).toEqual([
+          "Importable",
+          "Importable",
+        ]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
 });
 
 it.layer(NodeServices.layer)("AgentSessionScanner reading through its helper", (it) => {
