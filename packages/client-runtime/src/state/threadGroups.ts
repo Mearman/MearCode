@@ -411,7 +411,7 @@ export interface ThreadHeadingShelfContent<T> {
   readonly open: boolean;
   /** Loaded threads on the shelf. */
   readonly count: number;
-  /** The rows to list: all of them when open, else only the open thread. */
+  /** The rows to list under the label: none while closed. */
   readonly rows: readonly T[];
 }
 
@@ -423,8 +423,13 @@ export interface ThreadHeadingContent<T> {
   readonly shelves: ReadonlyArray<ThreadHeadingShelfContent<T>>;
   /** Threads any shelf holds, so the heading's main rows leave them out. */
   readonly shelved: ReadonlySet<T>;
+  /** The open thread while its shelf is closed. It lists with the main rows. */
+  readonly lifted: ReadonlyArray<{ readonly thread: T; readonly shelf: HeadingShelf }>;
   /** Settled threads not loaded yet, while the Settled shelf is open. */
   readonly olderCount: number;
+  /** What the load-older row would read. */
+  readonly groupId: string | undefined;
+  readonly projects: ReadonlySet<string>;
 }
 
 /**
@@ -444,6 +449,8 @@ export function resolveThreadHeadingShelves<T extends ShelvedThread>(input: {
   readonly openShelfKeys: ReadonlySet<string>;
   /** Settled threads not loaded yet, by `<environment id>:<project id>`. */
   readonly unloadedByProject: ReadonlyMap<string, number>;
+  /** The grouped ones of those, by group id and then `<environment id>:<project id>`. */
+  readonly unloadedByGroup: ReadonlyMap<string, ReadonlyMap<string, number>>;
   readonly selectedThreadKey: string | null;
 }) {
   const project = (thread: T) => `${thread.environmentId}:${thread.projectId}`;
@@ -460,10 +467,33 @@ export function resolveThreadHeadingShelves<T extends ShelvedThread>(input: {
     snoozed: { threads: input.snoozed, ...claimHeadingThreads(input.snoozed, claims) },
     settled: { threads: input.settled, ...claimHeadingThreads(input.settled, claims) },
   };
+  // A group's older threads go to its first open heading, so no folder counts them too.
+  const groupOwners = new Map<string, string>();
+  for (const heading of input.headings) {
+    if (heading.collapsed || heading.groupId === undefined) continue;
+    if (!groupOwners.has(heading.groupId)) groupOwners.set(heading.groupId, heading.key);
+  }
+  const unloadedFor = (heading: ShelvedThreadHeading) => {
+    let unloaded = 0;
+    if (heading.groupId !== undefined) {
+      const owner = groupOwners.get(heading.groupId);
+      if (owner !== undefined && owner !== heading.key) return 0;
+      for (const count of input.unloadedByGroup.get(heading.groupId)?.values() ?? []) {
+        unloaded += count;
+      }
+      return unloaded;
+    }
+    for (const key of heading.projects) {
+      unloaded += input.unloadedByProject.get(key) ?? 0;
+      for (const groupId of groupOwners.keys()) {
+        unloaded -= input.unloadedByGroup.get(groupId)?.get(key) ?? 0;
+      }
+    }
+    return Math.max(0, unloaded);
+  };
   const content = new Map<string, ThreadHeadingContent<T>>(
     input.headings.map((heading) => {
-      let unloaded = 0;
-      for (const key of heading.projects) unloaded += input.unloadedByProject.get(key) ?? 0;
+      const unloaded = unloadedFor(heading);
       const members = (shelf: HeadingShelf) =>
         heading.collapsed
           ? pools[shelf].threads.filter((thread) => lists(heading, thread))
@@ -484,26 +514,50 @@ export function resolveThreadHeadingShelves<T extends ShelvedThread>(input: {
               shelf,
               open: open.has(shelf),
               count: threads.length,
-              rows: open.has(shelf)
-                ? threads
-                : threads.filter(
-                    (thread) => `${thread.environmentId}:${thread.id}` === input.selectedThreadKey,
-                  ),
+              rows: open.has(shelf) ? threads : [],
             };
           });
+      const lifted = heading.collapsed
+        ? []
+        : present.flatMap((shelf) =>
+            open.has(shelf)
+              ? []
+              : members(shelf)
+                  .filter(
+                    (thread) => `${thread.environmentId}:${thread.id}` === input.selectedThreadKey,
+                  )
+                  .map((thread) => ({ thread, shelf })),
+          );
+      const shelved = new Set(heading.collapsed ? [] : HEADING_SHELVES.flatMap(members));
+      for (const { thread } of lifted) shelved.delete(thread);
       return [
         heading.key,
         {
           state: threadHeadingState(heading.collapsed, open, present),
           present,
           shelves,
-          shelved: new Set(heading.collapsed ? [] : HEADING_SHELVES.flatMap(members)),
+          shelved,
+          lifted,
           olderCount: !heading.collapsed && open.has("settled") ? unloaded : 0,
+          groupId: heading.groupId,
+          projects: heading.projects,
         },
       ];
     }),
   );
   return { content, snoozed: pools.snoozed.rest, settled: pools.settled.rest };
+}
+
+/** The load-older rows these headings show, for paging them. */
+export function headingOlderRows<T>(
+  contents: ReadonlyMap<string, ThreadHeadingContent<T>>,
+): ReadonlyArray<Extract<ThreadListHeadingRow, { kind: "older" }>> {
+  return [...contents].flatMap(([headingKey, { olderCount, shelves, groupId, projects }]) => {
+    const settled = shelves.find((shelf) => shelf.shelf === "settled");
+    return olderCount > 0 && settled !== undefined
+      ? [{ kind: "older" as const, headingKey, listed: settled.count, groupId, projects }]
+      : [];
+  });
 }
 
 /** A row under a heading that is not a thread: a shelf's label, or its load-older row. */
@@ -515,7 +569,14 @@ export type ThreadListHeadingRow =
       readonly count: number;
       readonly open: boolean;
     }
-  | { readonly kind: "older"; readonly headingKey: string };
+  | {
+      readonly kind: "older";
+      readonly headingKey: string;
+      /** Settled rows the heading lists now. */
+      readonly listed: number;
+      readonly groupId: string | undefined;
+      readonly projects: ReadonlySet<string>;
+    };
 
 export interface ThreadListHeadingRowPlacement {
   /** Lists before `items[index]`. */
@@ -543,10 +604,17 @@ export function headingBlock<T>(
   const extraRows: ThreadListHeadingRowPlacement[] = [];
   const place = (row: ThreadListHeadingRow) =>
     extraRows.push({ index: startIndex + rows.length, row });
+  // A working thread is still among the main rows; a snoozed or settled one joins them.
+  for (const { thread, shelf } of content?.lifted ?? []) {
+    if (!main.includes(thread)) rows.push({ thread, shelf });
+  }
   for (const { shelf, open, count, rows: listed } of content?.shelves ?? []) {
     place({ kind: "shelf", headingKey, shelf, count, open });
     rows.push(...listed.map((thread) => ({ thread, shelf })));
-    if (shelf === "settled" && content!.olderCount > 0) place({ kind: "older", headingKey });
+    if (shelf === "settled" && content!.olderCount > 0) {
+      const { groupId, projects } = content!;
+      place({ kind: "older", headingKey, listed: count, groupId, projects });
+    }
   }
   return { rows, extraRows };
 }

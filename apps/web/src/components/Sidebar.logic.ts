@@ -247,6 +247,28 @@ export type SidebarListItem =
     }
   | { readonly kind: "marker"; readonly marker: SidebarListMarker };
 
+/**
+ * What a cached list is rebuilt for: every item's place, plus whatever its row draws from the item
+ * itself. A change the key misses keeps the old row on screen.
+ */
+export function sidebarItemsKey(items: readonly SidebarListItem[]): string {
+  return items
+    .map((item) => {
+      if (item.kind === "marker") return item.marker;
+      const state =
+        item.kind === "group"
+          ? item.collapsed
+            ? ":collapsed"
+            : ""
+          : (item.group ? `:${item.group}` : "") +
+            (item.hidden ? ":hidden" : "") +
+            (item.nested ? ":settled" : "") +
+            (item.shelfRow ? `:${item.shelfRow.open}:${item.shelfRow.count}` : "");
+      return `${item.section}:${item.key}${state}`;
+    })
+    .join("\n");
+}
+
 export function sidebarListItemId(item: SidebarListItem): string {
   return item.kind === "marker" ? sidebarMarkerId(item.marker) : item.key;
 }

@@ -3052,6 +3052,14 @@ export const OrchestrationV2OlderSettledCount = Schema.Struct({
 });
 export type OrchestrationV2OlderSettledCount = typeof OrchestrationV2OlderSettledCount.Type;
 
+export const OrchestrationV2OlderSettledGroupCount = Schema.Struct({
+  groupId: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  count: NonNegativeInt,
+});
+export type OrchestrationV2OlderSettledGroupCount =
+  typeof OrchestrationV2OlderSettledGroupCount.Type;
+
 /**
  * Snapshots that leave out older settled threads (`omitOlderSettled`) name the cut and count, per
  * project, every thread `isOlderSettledThreadShell` matches, sent or not. `asOfSequence` is the
@@ -3061,6 +3069,8 @@ export const OrchestrationV2OlderSettledThreads = Schema.Struct({
   before: IsoDateTime,
   asOfSequence: NonNegativeInt,
   counts: Schema.Array(OrchestrationV2OlderSettledCount),
+  /** The grouped ones of those, by group and project. Absent from servers that cannot page a group. */
+  groupCounts: Schema.optionalKey(Schema.Array(OrchestrationV2OlderSettledGroupCount)),
 });
 export type OrchestrationV2OlderSettledThreads = typeof OrchestrationV2OlderSettledThreads.Type;
 
@@ -4828,6 +4838,8 @@ export const OrchestrationV2GetOlderSettledThreadsInput = Schema.Struct({
   before: OrchestrationV2OlderSettledCursor,
   /** Every project when absent. */
   projectIds: Schema.optionalKey(Schema.Array(ProjectId)),
+  /** Only this thread group's threads. Older servers ignore it, so send it only for a group they counted. */
+  groupId: Schema.optionalKey(TrimmedNonEmptyString),
   /** 0 reads only the counts. */
   limit: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 50 })),
   compactShell: Schema.optionalKey(Schema.Boolean),
@@ -4846,6 +4858,7 @@ export const OrchestrationV2OlderSettledThreadsPage = withCompactShellWire(
     snapshotSequence: NonNegativeInt,
     threads: Schema.Array(OrchestrationV2ThreadShell),
     counts: Schema.Array(OrchestrationV2OlderSettledCount),
+    groupCounts: Schema.optionalKey(Schema.Array(OrchestrationV2OlderSettledGroupCount)),
     compactShell: CompactShellMarker,
     idTable: IdTableMarker,
   }),

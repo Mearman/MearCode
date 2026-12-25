@@ -28,7 +28,12 @@ import { useLocale, useMessages } from "gt-react-native";
 import { useMemo, useState, useSyncExternalStore } from "react";
 
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
-import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../../state/olderSettledShelf";
+import {
+  useHeadingOlderSettled,
+  useHeadingOlderSettledGrowth,
+  useOlderSettledShelf,
+  useOlderSettledShelfGrowth,
+} from "../../state/olderSettledShelf";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { resolveThreadListSnoozePresetsByEnvironment } from "./threadList";
 import { computeThreadMoveAvailability } from "./threadOrder";
@@ -44,6 +49,8 @@ function useKeySet(newlineSeparatedKeys: string): ReadonlySet<string> {
     [newlineSeparatedKeys],
   );
 }
+
+const NO_OPEN_SHELVES: ReadonlySet<string> = new Set();
 
 export function useThreadListSnoozePresets(
   settings: ReadonlyMap<EnvironmentId, ReadonlyArray<SnoozePresetSetting> | undefined>,
@@ -281,6 +288,10 @@ export function useThreadList(input: {
   );
   // Settled rows an expanded heading asked for below the ones loaded.
   const [headingOlderTarget, setHeadingOlderTarget] = useState(0);
+  const headingOlder = useHeadingOlderSettled({
+    scopes,
+    openShelfKeys: input.openShelfKeys ?? NO_OPEN_SHELVES,
+  });
   const olderSettledShelf = useOlderSettledShelf({
     scopes,
     expanded: input.settledShelfExpanded || headingOlderTarget > 0,
@@ -290,7 +301,7 @@ export function useThreadList(input: {
         ? Math.max(input.settledShelfExpanded ? input.settledLimit : 0, headingOlderTarget)
         : 0,
   });
-  const { isListed, unloadedCount, unloadedByProject } = olderSettledShelf;
+  const { isListed, unloadedCount, unloadedByProject, unloadedByGroup } = olderSettledShelf;
   const layout = useMemo(
     () =>
       buildThreadListItems({
@@ -320,6 +331,9 @@ export function useThreadList(input: {
         toggledGroupKeys: input.toggledGroupKeys,
         openShelfKeys: input.openShelfKeys,
         unloadedSettledByProject: unloadedByProject(
+          threads.filter((thread) => thread.archivedAt === null),
+        ),
+        unloadedSettledByGroup: unloadedByGroup(
           threads.filter((thread) => thread.archivedAt === null),
         ),
         isListedSettled: isListed,
@@ -360,6 +374,7 @@ export function useThreadList(input: {
       isListed,
       unloadedCount,
       unloadedByProject,
+      unloadedByGroup,
       scopes,
     ],
   );
@@ -392,11 +407,6 @@ export function useThreadList(input: {
     input.activeReorderEnvironmentIds,
     activeReorderDisabled,
   );
-  const olderSettledState = olderSettledShelf.loading
-    ? "loading"
-    : olderSettledFailed
-      ? "failed"
-      : undefined;
   const items = useMemo(() => {
     const visibleReorderEnvironmentIds = visibleReorderEnvironmentIdsForMask(
       layout.items,
@@ -423,7 +433,7 @@ export function useThreadList(input: {
       moveAvailability,
       shelfPreferencesLoading: !input.shelfPreferencesLoaded,
       groupHeadings: layout.groupHeadings,
-      olderSettledState,
+      headingOlderStates: headingOlder.states,
       resolve: messages,
     });
   }, [
@@ -439,18 +449,21 @@ export function useThreadList(input: {
     moveAvailability,
     input.shelfPreferencesLoaded,
     messages,
-    olderSettledState,
+    headingOlder.states,
   ]);
+  useHeadingOlderSettledGrowth(
+    headingOlder,
+    items.flatMap((item) => (item.type === "list-heading-older" ? [item.row] : [])),
+    unloadedByGroup(threads.filter((thread) => thread.archivedAt === null)),
+    scopes,
+  );
   // A recycled cell may hold an earlier press handler, so the target grows from its current value.
   const pageOlder = () =>
     setHeadingOlderTarget(
       (target) =>
         Math.max(target, layout.listedSettledThreads.length) + THREAD_LIST_SETTLED_PAGE_COUNT,
     );
-  const loadOlderHeadingThreads = () => {
-    olderSettledShelf.retry();
-    pageOlder();
-  };
+  const loadOlderHeadingThreads = (headingKey: string) => headingOlder.press(headingKey);
   // Headings can hold every loaded row, so the shelf's own "Show more" may need to page.
   const revealShelfRows = () => {
     if ((layout.listedShelfSettledCount ?? 0) <= input.settledLimit) pageOlder();

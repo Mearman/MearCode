@@ -731,7 +731,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           <ThreadListHeadingOlderRow
             pane={"sidebar"}
             {...(item.state === undefined ? {} : { state: item.state })}
-            onPress={loadOlderHeadingThreads}
+            onPress={() => loadOlderHeadingThreads(item.row.headingKey)}
           />
         );
       case "list-project-folder":

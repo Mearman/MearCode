@@ -1,7 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
+  advanceHeadingOlder,
+  headingOlderEntries,
+  headingOlderScopes,
   isListedSettledThread,
+  pressHeadingOlder,
+  type HeadingOlderRequests,
+  type OlderSettledShelfEnvironment,
+  unloadedOlderSettledByGroup,
   settledShelfFrontier,
   sortOlderSettledScopes,
   unloadedOlderSettledByProject,
@@ -9,12 +16,18 @@ import {
   wantedOlderSettledPages,
   type OlderSettledScope,
 } from "@t3tools/client-runtime/state/threads";
+import { THREAD_LIST_SETTLED_PAGE_COUNT } from "@t3tools/client-runtime/state/thread-list";
+import {
+  headingShelfKey,
+  type ThreadListHeadingRow,
+} from "@t3tools/client-runtime/state/thread-groups";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { appAtomRegistry } from "./registry.ts";
 import { olderSettledThreads, threadFamilies } from "./threads.ts";
 
+const NO_REQUESTS: HeadingOlderRequests = new Map();
 const NO_PAGES: ReadonlyMap<EnvironmentId, number> = new Map();
 
 /**
@@ -87,6 +100,15 @@ export function useOlderSettledShelf(input: {
       }),
     [shelf, scopes],
   );
+  const unloadedByGroup = useCallback(
+    (threads: ReadonlyArray<EnvironmentThreadShell>) =>
+      unloadedOlderSettledByGroup({
+        olderSettled: (environmentId) => shelf.get(environmentId)?.older ?? null,
+        scopes,
+        threads,
+      }),
+    [shelf, scopes],
+  );
   const retry = useCallback(() => {
     for (const { scope, pages } of JSON.parse(shelfKey) as typeof shelfScopes) {
       if (pages > 0) olderSettledThreads.retryPages(appAtomRegistry, scope, pages);
@@ -102,6 +124,8 @@ export function useOlderSettledShelf(input: {
     unloadedCount,
     /** The same, split by `<environment id>:<project id>`. */
     unloadedByProject,
+    /** The grouped ones of those, by group and then project. */
+    unloadedByGroup,
     loading: loaded.some(({ scope }) => pagesOf(scope.environmentId)?.status === "pending"),
     failed: loaded.some(({ scope }) => pagesOf(scope.environmentId)?.status === "failed"),
     retry,
@@ -119,6 +143,120 @@ export function showMoreOlderSettled(
 ) {
   shelf.retry();
   if (!failed) showMore();
+}
+
+/**
+ * Each heading pages its own older settled threads, so a press always brings some of them in. Pages
+ * stay mounted while the heading's Settled shelf is open.
+ */
+export function useHeadingOlderSettled(input: {
+  readonly scopes: ReadonlyArray<OlderSettledScope>;
+  readonly openShelfKeys: ReadonlySet<string>;
+}) {
+  const scopeKey = JSON.stringify(sortOlderSettledScopes(input.scopes));
+  const [state, setState] = useState<{
+    readonly scopeKey: string;
+    readonly requests: HeadingOlderRequests;
+  }>({ scopeKey, requests: NO_REQUESTS });
+  const requests = state.scopeKey === scopeKey ? state.requests : NO_REQUESTS;
+  const entriesKey = JSON.stringify(
+    headingOlderEntries(requests, (headingKey) =>
+      input.openShelfKeys.has(headingShelfKey(headingKey, "settled")),
+    ),
+  );
+  // Rows rebuild when these change identity, so they follow the entries and their pages alone.
+  const entries = useMemo(
+    () => JSON.parse(entriesKey) as ReturnType<typeof headingOlderEntries>,
+    [entriesKey],
+  );
+  const shelvesAtom = useMemo(() => olderSettledThreads.scopedShelvesAtom(entries), [entries]);
+  const shelves = useAtomValue(shelvesAtom);
+  useEffect(() => {
+    const releases = entries.flatMap(({ scope, pages }) =>
+      pages === 0
+        ? []
+        : [
+            threadFamilies.mountRows(
+              appAtomRegistry,
+              scope.environmentId,
+              olderSettledThreads.rowsKey(scope, pages),
+              olderSettledThreads.pageRowsAtom(scope, pages),
+            ),
+          ],
+    );
+    return () => {
+      for (const release of releases) release();
+    };
+  }, [entries]);
+
+  const { states, environments } = useMemo(() => {
+    const states = new Map<string, "loading" | "failed">();
+    const environments = new Map<string, Map<EnvironmentId, OlderSettledShelfEnvironment>>();
+    entries.forEach(({ headingKey, scope, pages }, index) => {
+      const shelf = shelves[index]!;
+      let own = environments.get(headingKey);
+      if (!own) environments.set(headingKey, (own = new Map()));
+      own.set(scope.environmentId, shelf);
+      if (pages === 0) return;
+      if (shelf.pages.status === "pending") states.set(headingKey, "loading");
+      else if (shelf.pages.status === "failed" && !states.has(headingKey)) {
+        states.set(headingKey, "failed");
+      }
+    });
+    return { states, environments };
+  }, [entries, shelves]);
+  const update = useCallback(
+    (next: HeadingOlderRequests) => setState({ scopeKey, requests: next }),
+    [scopeKey],
+  );
+  const press = useCallback(
+    (headingKey: string) => {
+      for (const { headingKey: key, scope, pages } of entries) {
+        if (key === headingKey && pages > 0) {
+          olderSettledThreads.retryPages(appAtomRegistry, scope, pages);
+        }
+      }
+      setState((current) => ({
+        scopeKey,
+        requests: pressHeadingOlder(
+          current.scopeKey === scopeKey ? current.requests : NO_REQUESTS,
+          headingKey,
+        ),
+      }));
+    },
+    [entries, scopeKey],
+  );
+  return useMemo(
+    () => ({ states, requests, environments, update, press }),
+    [states, requests, environments, update, press],
+  );
+}
+
+/** Reads each pressed heading's pages until it lists what it asked for or runs out. */
+export function useHeadingOlderSettledGrowth(
+  headings: ReturnType<typeof useHeadingOlderSettled>,
+  rows: ReadonlyArray<Extract<ThreadListHeadingRow, { kind: "older" }>>,
+  unloadedByGroup: ReadonlyMap<string, ReadonlyMap<string, number>>,
+  scopes: ReadonlyArray<OlderSettledScope>,
+) {
+  const next = advanceHeadingOlder({
+    requests: headings.requests,
+    rows: new Map(
+      rows.map((row) => [
+        row.headingKey,
+        {
+          listed: row.listed,
+          scopes: headingOlderScopes({ heading: row, scopes, unloadedByGroup }),
+        },
+      ]),
+    ),
+    environments: (headingKey) => headings.environments.get(headingKey) ?? new Map(),
+    pageSize: THREAD_LIST_SETTLED_PAGE_COUNT,
+  });
+  const { requests, update } = headings;
+  useEffect(() => {
+    if (next !== requests) update(next);
+  }, [next, requests, update]);
 }
 
 /**

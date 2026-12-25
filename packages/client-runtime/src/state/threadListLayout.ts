@@ -951,6 +951,7 @@ export interface ThreadListHeadingShelfListItem {
 export interface ThreadListHeadingOlderListItem {
   readonly type: "list-heading-older";
   readonly key: string;
+  readonly row: Extract<ThreadListHeadingRow, { kind: "older" }>;
   /** Carried in the item: recycled cells ignore render-closure updates. */
   readonly state: "loading" | "failed" | undefined;
 }
@@ -971,10 +972,15 @@ type HeadingRowItem = ThreadListHeadingShelfListItem | ThreadListHeadingOlderLis
 function toHeadingRowItem(
   row: ThreadListHeadingRow,
   shelfDisabled: boolean,
-  olderState: ThreadListHeadingOlderListItem["state"],
+  olderStates: ReadonlyMap<string, ThreadListHeadingOlderListItem["state"]> | undefined,
 ): HeadingRowItem {
   return row.kind === "older"
-    ? { type: "list-heading-older", key: `list-heading-older:${row.headingKey}`, state: olderState }
+    ? {
+        type: "list-heading-older",
+        key: `list-heading-older:${row.headingKey}`,
+        row,
+        state: olderStates?.get(row.headingKey),
+      }
     : {
         type: "list-heading-shelf",
         key: `list-heading-shelf:${row.shelf}:${row.headingKey}`,
@@ -1015,7 +1021,7 @@ function spliceProjectFolderListItems<Item>(
   activeEnd: number,
   folders: ReadonlyArray<ThreadListProjectFolder>,
   shelfDisabled: boolean,
-  olderState: ThreadListHeadingOlderListItem["state"],
+  olderStates: ReadonlyMap<string, ThreadListHeadingOlderListItem["state"]> | undefined,
 ): Array<Item | ThreadListProjectFolderListItem | HeadingRowItem> {
   const out: Array<Item | ThreadListProjectFolderListItem | HeadingRowItem> = threadItems.slice(
     0,
@@ -1039,7 +1045,7 @@ function spliceProjectFolderListItems<Item>(
         folder.startIndex,
         folder.startIndex + folder.rowCount,
         folder.extraRows,
-        (placement) => toHeadingRowItem(placement.row, shelfDisabled, olderState),
+        (placement) => toHeadingRowItem(placement.row, shelfDisabled, olderStates),
       ),
     );
   }
@@ -1216,7 +1222,8 @@ export function buildThreadListRowItems<P extends ThreadListPendingTask>(input: 
   readonly shelfPreferencesLoading?: boolean;
   readonly groupHeadings?: ThreadListLayout["groupHeadings"];
   /** Older settled threads are loading, or their last read failed. */
-  readonly olderSettledState?: ThreadListHeadingOlderListItem["state"];
+  /** By heading key; a heading with no entry is idle. */
+  readonly headingOlderStates?: ReadonlyMap<string, ThreadListHeadingOlderListItem["state"]>;
   readonly resolve?: M;
 }): ThreadListRowItem<P>[] {
   const resolve = input.resolve ?? mSource;
@@ -1300,7 +1307,7 @@ export function buildThreadListRowItems<P extends ThreadListPendingTask>(input: 
       (placement) =>
         "heading" in placement
           ? toGroupItem(placement.heading)
-          : toHeadingRowItem(placement.row, shelfDisabled, input.olderSettledState),
+          : toHeadingRowItem(placement.row, shelfDisabled, input.headingOlderStates),
     );
   const folders = input.projectFolders;
   // Folders list only the active section, whose rows have no headings.
@@ -1315,7 +1322,7 @@ export function buildThreadListRowItems<P extends ThreadListPendingTask>(input: 
             activeEnd,
             folders,
             shelfDisabled,
-            input.olderSettledState,
+            input.headingOlderStates,
           ).slice(pinnedEnd),
         ]
       : section(0, activeEnd, ["pinned", "active"])),
@@ -1405,6 +1412,7 @@ export function buildThreadListItems(input: {
   readonly openShelfKeys?: ReadonlySet<string>;
   /** Settled threads not loaded yet, by `<environment id>:<project id>`. */
   readonly unloadedSettledByProject?: ReadonlyMap<string, number>;
+  readonly unloadedSettledByGroup?: ReadonlyMap<string, ReadonlyMap<string, number>>;
 }): ThreadListLayout {
   const now = input.now;
   const pending =
@@ -1547,6 +1555,7 @@ export function buildThreadListItems(input: {
     settled: partition.settledThreads,
     openShelfKeys: input.openShelfKeys ?? new Set(),
     unloadedByProject: input.unloadedSettledByProject ?? new Map(),
+    unloadedByGroup: input.unloadedSettledByGroup ?? new Map(),
     selectedThreadKey,
   });
   const shelves = deriveThreadListShelves({

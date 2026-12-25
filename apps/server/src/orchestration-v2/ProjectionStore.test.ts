@@ -3671,6 +3671,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
       readonly workflowStep?: boolean;
       readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
       readonly archived?: boolean;
+      readonly group?: string;
       readonly snoozedUntilDay?: number;
     }) =>
       store.apply(
@@ -3679,6 +3680,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
           makeThread(id(input.name), now, {
             projectId: ProjectId.make(input.project ?? "project:a"),
             title: input.name,
+            ...(input.group === undefined ? {} : { group: { id: input.group, name: input.group } }),
             lineage: {
               parentThreadId: input.subagent === true ? id("b") : null,
               relationshipToParent: input.subagent === true ? "subagent" : null,
@@ -3717,7 +3719,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
     const before = { settledAt: DateTime.formatIso(at(10)) };
     const traced = traceSqlStatements();
     const first = yield* list(before, 2).pipe(Effect.withTracer(traced.tracer));
-    assert.deepEqual(first, { threadIds: [id("a"), id("b")], counts: [] });
+    assert.deepEqual(first, { threadIds: [id("a"), id("b")], counts: [], groupCounts: [] });
     const olderQuery = traced.statements.find((statement) =>
       statement.includes("FROM orchestration_v2_projection_threads t"),
     );
@@ -3749,12 +3751,17 @@ it.effect("SQL list older settled threads below a cursor", () =>
     // The cursor is the last row: the tie on day 4 continues by id.
     const next = yield* list({ settledAt: DateTime.formatIso(at(4)), threadId: id("b") }, 10);
     assert.deepEqual(next.threadIds, [id("c"), id("d"), id("snoozed")]);
-    assert.deepEqual(yield* list(before, 25, []), { threadIds: [], counts: [] });
+    assert.deepEqual(yield* list(before, 25, []), {
+      threadIds: [],
+      counts: [],
+      groupCounts: [],
+    });
     yield* assertShellIndexCoversShells();
     const scoped = yield* list(before, 0, [ProjectId.make("project:b")]);
     assert.deepEqual(scoped, {
       threadIds: [],
       counts: [{ projectId: ProjectId.make("project:b"), count: 1 }],
+      groupCounts: [],
     });
     // Thread lists hide a workflow's steps, so a settled one is neither counted nor paged in.
     yield* createThread({ name: "step", project: "project:b", settledDay: 4, workflowStep: true });
@@ -3762,6 +3769,22 @@ it.effect("SQL list older settled threads below a cursor", () =>
     assert.isTrue(step?.lineage.workflowStep);
     assert.deepEqual(yield* list(before, 0, [ProjectId.make("project:b")]), scoped);
     assert.notInclude((yield* list(before, 10)).threadIds, id("step"));
+    // A group's older threads are counted and paged apart from the rest of their projects'.
+    yield* createThread({ name: "grouped-new", settledDay: 8, group: "g" });
+    yield* createThread({ name: "grouped-old", settledDay: 1, group: "g", project: "project:b" });
+    assert.sameDeepMembers(
+      [...(yield* list(before, 0)).groupCounts],
+      [
+        { groupId: "g", projectId: ProjectId.make("project:a"), count: 1 },
+        { groupId: "g", projectId: ProjectId.make("project:b"), count: 1 },
+      ],
+    );
+    const page = yield* store.listOlderSettledThreads({ before, groupId: "g", limit: 1 });
+    assert.deepEqual(page.threadIds, [id("grouped-new")]);
+    const grouped = (yield* store.listActiveShellIndex()).find(
+      (entry) => entry.id === id("grouped-old"),
+    );
+    assert.strictEqual(grouped?.groupId, "g");
   }).pipe(Effect.provide(layerTest)),
 );
 

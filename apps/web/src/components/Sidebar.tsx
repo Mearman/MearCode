@@ -60,6 +60,7 @@ import {
   stepThreadHeading,
   threadFolderHeadingKey,
   threadGroups,
+  headingOlderRows,
   resolveThreadHeadingShelves,
 } from "@t3tools/client-runtime/state/thread-groups";
 import {
@@ -177,7 +178,12 @@ import { environmentPresentations } from "../state/presentation";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
-import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
+import {
+  useHeadingOlderSettled,
+  useHeadingOlderSettledGrowth,
+  useOlderSettledShelf,
+  useOlderSettledShelfGrowth,
+} from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import {
@@ -231,6 +237,7 @@ import {
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   shouldNavigateAfterThreadPark,
+  sidebarItemsKey,
   sidebarListItemId,
   sidebarThreadKeyAtY,
   useSnoozeWakeClock,
@@ -627,11 +634,16 @@ function useSidebarThreads(input: {
     partition;
   const { isWorking } = partition;
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
+  const olderSettledScopes = resolveOlderSettledScopes({
+    environmentIds: [...serverConfigs.keys()],
+    scopedProjectKeys,
+  });
+  const headingOlder = useHeadingOlderSettled({
+    scopes: olderSettledScopes,
+    openShelfKeys: headingStates.openShelfKeys,
+  });
   const olderSettledShelf = useOlderSettledShelf({
-    scopes: resolveOlderSettledScopes({
-      environmentIds: [...serverConfigs.keys()],
-      scopedProjectKeys,
-    }),
+    scopes: olderSettledScopes,
     expanded: settledShelfExpanded || headingOlderTarget > 0,
     visibleCount: Math.max(settledShelfExpanded ? settledVisibleCount : 0, headingOlderTarget),
   });
@@ -677,8 +689,15 @@ function useSidebarThreads(input: {
     settled: settledThreads,
     openShelfKeys: headingStates.openShelfKeys,
     unloadedByProject: olderSettledShelf.unloadedByProject(partition.visibleThreads),
+    unloadedByGroup: olderSettledShelf.unloadedByGroup(partition.visibleThreads),
     selectedThreadKey: routeRowThreadKey,
   });
+  useHeadingOlderSettledGrowth(
+    headingOlder,
+    headingOlderRows(headingContents),
+    olderSettledShelf.unloadedByGroup(partition.visibleThreads),
+    olderSettledScopes,
+  );
   const listedSettledCount = settledThreads.filter(olderSettledShelf.isListed).length;
   const shelves = deriveThreadListShelves({
     workingThreads,
@@ -730,9 +749,9 @@ function useSidebarThreads(input: {
       const content = headingContents.get(`group:${section}:${groupId}`);
       if (!content) return [thread];
       const main = content.shelved.has(thread) ? [] : [thread];
-      return list[index + 1]?.group?.id === groupId
-        ? main
-        : [...main, ...content.shelves.flatMap((shelf) => shelf.rows)];
+      if (list[index + 1]?.group?.id === groupId) return main;
+      const lifted = content.lifted.map((row) => row.thread).filter((row) => !list.includes(row));
+      return [...main, ...lifted, ...content.shelves.flatMap((shelf) => shelf.rows)];
     });
   const orderedThreads = [
     ...withShelves("pinned", pinnedThreads),
@@ -809,12 +828,9 @@ function useSidebarThreads(input: {
     },
     toggleHeadingShelf: headingStates.toggleShelf,
     headingContents,
-    loadOlderHeadingThreads: () => {
-      if (olderSettledShelf.loading) return;
-      olderSettledShelf.retry();
-      setHeadingOlderTarget(
-        (target) => Math.max(target, listedSettledCount) + THREAD_LIST_SETTLED_PAGE_COUNT,
-      );
+    headingOlderStates: headingOlder.states,
+    loadOlderHeadingThreads: (headingKey: string) => {
+      if (headingOlder.states.get(headingKey) !== "loading") headingOlder.press(headingKey);
     },
     renderedSettledThreads,
     visibleSnoozedThreads,
@@ -1585,6 +1601,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     toggleHeadingShelf,
     headingContents,
     loadOlderHeadingThreads,
+    headingOlderStates,
     renderedSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
@@ -2694,20 +2711,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     return items;
   })();
   // Preserve the list while streamed updates leave order unchanged to retain row memoization.
-  const sidebarListItemsKey = sidebarListItemsFresh
-    .map((item) =>
-      item.kind === "marker"
-        ? item.marker
-        : item.section +
-          ":" +
-          item.key +
-          (item.kind === "thread" && item.group
-            ? ":" + item.group + (item.hidden ? ":hidden" : "") + (item.nested ? ":settled" : "")
-            : item.kind === "group" && item.collapsed
-              ? ":collapsed"
-              : ""),
-    )
-    .join("\n");
+  const sidebarListItemsKey = sidebarItemsKey(sidebarListItemsFresh);
   const [sidebarListItemsState, setSidebarListItems] = useState(sidebarListItemsFresh);
   const [sidebarListItemsKeyState, setSidebarListItemsKeyState] = useState(sidebarListItemsKey);
   let sidebarListItems = sidebarListItemsState;
@@ -4316,20 +4320,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         onToggle={() => toggleHeadingShelf(row.headingKey, row.shelf)}
                       />
                     );
-                    const renderLoadOlderRow = (rowId: string, parentRow: string) => (
+                    const renderLoadOlderRow = (
+                      headingKey: string,
+                      rowId: string,
+                      parentRow: string,
+                    ) => (
                       <li key={`${rowId}:older`} className="list-none">
                         <button
                           type="button"
                           data-sidebar-row={`${rowId}:older`}
                           data-sidebar-parent={parentRow}
-                          aria-disabled={olderSettledShelf.loading}
-                          onClick={loadOlderHeadingThreads}
+                          aria-disabled={headingOlderStates.get(headingKey) === "loading"}
+                          onClick={() => loadOlderHeadingThreads(headingKey)}
                           className={REVEAL_ROW_CLASS_NAME}
                         >
                           <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
-                          {olderSettledShelf.loading
+                          {headingOlderStates.get(headingKey) === "loading"
                             ? gt`Loading`
-                            : olderSettledFailed
+                            : headingOlderStates.get(headingKey) === "failed"
                               ? gt`Could not load older threads. Retry`
                               : gt`Load older settled threads`}
                         </button>
@@ -4456,7 +4464,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             !outline.rows.some((row) => row.shelf === "settled") &&
                             outline.extraRows.some((placement) => placement.row.kind === "older")
                           ) {
-                            items.push(renderLoadOlderRow(outline.id, outline.id));
+                            items.push(renderLoadOlderRow(outline.id, outline.id, outline.id));
                           }
                           continue;
                         }
@@ -4469,7 +4477,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           outline.rows.at(-1)?.thread === thread &&
                           outline.extraRows.some((placement) => placement.row.kind === "older")
                         ) {
-                          items.push(renderLoadOlderRow(outline.id, outline.id));
+                          items.push(renderLoadOlderRow(outline.id, outline.id, outline.id));
                         }
                         continue;
                       }
@@ -4497,7 +4505,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               if (placement.row.kind === "shelf") {
                                 items.push(renderShelfRow(placement.row, folderRow));
                               } else if (dragState === null) {
-                                items.push(renderLoadOlderRow(folderRow, folderRow));
+                                items.push(
+                                  renderLoadOlderRow(
+                                    threadFolderHeadingKey(folder.group.projectKey),
+                                    folderRow,
+                                    folderRow,
+                                  ),
+                                );
                               }
                             }
                             const row = folder.rows[index];
