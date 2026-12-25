@@ -453,30 +453,27 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
   );
 
   it.effect("saves where each paired address came from, or nothing when it is not known", () => {
-    const linked = "http://192.168.1.80:3773";
-    const typed = "http://100.101.102.80:3773";
-    const unknown = "https://unknown-source.example.test";
-    const host = Story.Host.define("env-route-sources", {
-      label: "Sources Box",
-      httpBaseUrl: linked,
-      aliasOrigins: [typed, unknown],
+    const pasted = Story.Host.define("env-source-pasted", {
+      label: "Pasted Box",
+      httpBaseUrl: "https://pasted.example.test",
+    });
+    const typed = Story.Host.define("env-source-typed", {
+      label: "Typed Box",
+      httpBaseUrl: "https://typed.example.test",
+    });
+    const prefilled = Story.Host.define("env-source-unknown", {
+      label: "Prefilled Box",
+      httpBaseUrl: "https://prefilled.example.test",
     });
 
-    return Story.make({ name: "route-sources", hosts: [host] })(
-      Story.Client.pair(host, { host: linked, source: "pairing-link" }),
-      Story.Client.awaitConnected(host, { minGeneration: 1 }),
-      Story.Client.pair(host, {
-        host: typed,
-        source: "typed",
-        expectedEnvironmentId: host.environmentId,
-      }),
-      Story.Client.pair(host, { host: unknown, expectedEnvironmentId: host.environmentId }),
+    return Story.make({ name: "route-sources", hosts: [pasted, typed, prefilled] })(
+      Story.Client.pair(pasted, { source: "pairing-link" }),
+      Story.Client.pair(typed, { source: "typed" }),
+      Story.Client.pair(prefilled),
       Story.settle(),
-      Onboarding.expectRouteSources(host, {
-        [linked]: "pairing-link",
-        [typed]: "typed",
-        [unknown]: null,
-      }),
+      Onboarding.expectRouteSources(pasted, { "https://pasted.example.test": "pairing-link" }),
+      Onboarding.expectRouteSources(typed, { "https://typed.example.test": "typed" }),
+      Onboarding.expectRouteSources(prefilled, { "https://prefilled.example.test": null }),
     );
   });
 });

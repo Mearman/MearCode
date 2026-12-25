@@ -101,7 +101,8 @@ it("does not offer to remove the only route a found-automatically route depends 
 it("shows where each route came from, its latest failure and the route that worked last", async () => {
   const tailnet = direct("tailnet", "http://100.101.102.10:3773/");
   routeHealth.current = {
-    lastConnected: { routeId: "tailnet", at: Date.now() - 3 * 3_600_000 },
+    // Past the hour by more than the minute by which the displayed clock can lag.
+    lastConnected: { routeId: "tailnet", at: Date.now() - (3 * 60 + 5) * 60_000 },
     failures: new Map([
       [
         "lan",

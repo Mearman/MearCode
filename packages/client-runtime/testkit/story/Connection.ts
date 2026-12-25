@@ -171,7 +171,9 @@ export const Connection = {
     box: HostRef,
     expected: {
       /** Every route with a failure, by id, and that failure's reason. */
-      readonly failures: Readonly<Record<string, ConnectionTransientReason | ConnectionBlockedReason>>;
+      readonly failures: Readonly<
+        Record<string, ConnectionTransientReason | ConnectionBlockedReason>
+      >;
       readonly lastRouteId: string | null;
     },
   ): StoryStep {

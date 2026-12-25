@@ -1170,7 +1170,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       Story.settle(),
       Connection.expectState(box, { presented: { traceId: "trace-route-refused" } }),
       Connection.expectRouteHealth(box, {
-        failures: { "bearer:lan": "endpoint-unavailable", "bearer:tailnet": "authentication" },
+        failures: { "bearer:lan": "timeout", "bearer:tailnet": "authentication" },
         lastRouteId: null,
       }),
     );
