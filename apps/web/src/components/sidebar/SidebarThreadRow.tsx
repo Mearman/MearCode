@@ -924,7 +924,7 @@ type SidebarThreadRowProps = {
   projectDisplayName: string | null;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
   timestampFormat: TimestampFormat;
-  onThreadClick: (event: ReactMouseEvent, threadRef: ScopedThreadRef) => void;
+  onThreadClick: (event: ReactMouseEvent | ReactKeyboardEvent, threadRef: ScopedThreadRef) => void;
   onThreadActivate: (threadRef: ScopedThreadRef) => void;
   onStartRename: (threadRef: ScopedThreadRef, title: string) => void;
   onRenameTitleChange: (title: string) => void;
@@ -1201,7 +1201,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     }
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
-    onThreadActivate(threadRef);
+    // A modified Enter does what the same click does. Space stays plain: Alt+Space is the window menu.
+    const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
+    if (event.key === "Enter" && modified) onThreadClick(event, threadRef);
+    else onThreadActivate(threadRef);
   };
   const handleDoubleClick = (event: ReactMouseEvent) => {
     if (
@@ -2385,7 +2388,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   /** The query `searchMatch` was found for, which lags `searchQuery` while a search runs. */
   searchMatchQuery?: string;
   onHighlight: (resultIndex: number) => void;
-  onSelect: (thread: SidebarThreadSummary) => void;
+  onSelect: (thread: SidebarThreadSummary, event: ReactMouseEvent) => void;
   onContextMenu: (
     threadRef: ScopedThreadRef,
     position: { x: number; y: number },
@@ -2513,7 +2516,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
               dragListeners?.onPointerDown?.(event);
               event.preventDefault();
             }}
-            onClick={() => props.onSelect(props.thread)}
+            onClick={(event) => props.onSelect(props.thread, event)}
             onContextMenu={(event) => {
               event.preventDefault();
               props.onContextMenu(

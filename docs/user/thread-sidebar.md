@@ -80,6 +80,12 @@ Enable **Settings → Labs → Boring sidebar (group by project)** on web, deskt
 
 On web and desktop, set **Settings → General → Project order** to **Manual**, then drag a project heading onto another heading to move the folder and its threads. Pinned projects stay above unpinned projects.
 
+## Open threads in new windows and select several
+
+- **New window** (web/desktop): `Cmd+click` (macOS) or `Ctrl+click` (Windows/Linux) a thread link or sidebar row, or press the same modifier with `Enter` on it. The desktop app opens a thread window, even with pop-out windows turned off; a browser opens a new tab.
+- **Select one at a time**: `Option+click` or `Alt+click` a row, or choose **Select** from its menu. While threads are selected, `Cmd/Ctrl+click` adds and removes rows too.
+- **Select a range**: `Shift+click`.
+
 ## Settle, snooze, and archive
 
 | Action      | When to use          | Effect                                                                                                                                         |

@@ -44,6 +44,17 @@ const state = vi.hoisted(() => ({
   > | null,
   catalogAtom: null as Atom.Writable<TestCatalogState> | null,
   phasesAtom: null as Atom.Writable<ReadonlyMap<EnvironmentId, TestConnectionPhase>> | null,
+  popOutThread: vi.fn(),
+  openInNewWindow: vi.fn(),
+}));
+vi.mock(import("../../threadPopoutStore"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  threadPopoutsSupported: true,
+}));
+vi.mock(import("../../threadPopoutActions"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  popOutThread: state.popOutThread,
+  openThreadInNewWindow: state.openInNewWindow,
 }));
 vi.mock(import("../../state/threads"), async () => {
   const { Atom: EffectAtom } = await import("effect/reactivity");
@@ -236,6 +247,14 @@ it("resolves an unloaded thread with its icon and the correct destination", asyn
   const link = screen.getByRole("link", { name: "Thread, Older essay" });
   await expect.element(link).toBeVisible();
   await expect.element(screen.getByRole("img", { name: "Essays project icon" })).toBeVisible();
+  // Cmd/Ctrl+click opens a thread window and leaves this view where it is.
+  const before = screen.router?.state.location.pathname;
+  await link.click({ modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control"] });
+  expect(state.popOutThread).toHaveBeenCalledExactlyOnceWith(
+    { environmentId, threadId },
+    expect.anything(),
+  );
+  expect(screen.router?.state.location.pathname).toBe(before);
   await link.click();
   await vi.waitFor(() =>
     expect(screen.router?.state.location.pathname).toBe("/environment/older-thread"),
@@ -285,11 +304,16 @@ it.for([{ name: "a machine only this environment links to", linkedId: "linked-vm
     await chip.click();
     expect(panel().surfaces).toHaveLength(1);
     expect(screen.router?.state.location.pathname).toBe("/");
-    // The modifier reads it on the main screen instead, through the same environment.
+    // The modifier opens the read in a window of its own, and this view stays.
     await chip.click({ modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control"] });
-    await vi.waitFor(() =>
-      expect(screen.router?.state.location.pathname).toBe(`/linked/environment/${linkedId}/there`),
+    expect(state.openInNewWindow).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        threadRef: link,
+        linked: expect.objectContaining({ viaEnvironmentId: environmentId, ...link }),
+        href: `/linked/environment/${linkedId}/there`,
+      }),
     );
+    expect(screen.router?.state.location.pathname).toBe("/");
     expect(panel().surfaces).toHaveLength(1);
   },
 );

@@ -13,6 +13,7 @@ import { ComposerHandleContext } from "../composerHandleContext";
 import { OwnerWindowContext } from "../lib/ownerWindow";
 import { moveWorkspaceFocus, startWorkspaceFocusIn } from "../lib/workspaceFocus";
 import { usePanelAnimationSettings } from "../panelAnimations";
+import { linkedThreadSurface } from "../linkedThreadSurface";
 import type { AppRouter } from "../router";
 import {
   type CommandHandlers,
@@ -20,6 +21,8 @@ import {
   runMainWindowCommand,
 } from "../shortcuts/dispatcher";
 import { useQuietThreadShell } from "../state/entities";
+import { useEnvironmentConnected } from "../state/environments";
+import { textDirection } from "../textDirection";
 import { useEnvironmentShellStatus } from "../state/shell";
 import { environmentThreadShells, useEnvironmentThread } from "../state/threads";
 import {
@@ -35,12 +38,14 @@ import {
   type ThreadPopout,
 } from "../threadPopoutStore";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
+import { LinkedThread } from "./chat/LinkedThreadPane";
 import { registerOpenFavoriteEditorCommand } from "./chat/OpenInPickerShortcut";
 import { ConfirmDialogHost } from "./ConfirmDialogHost";
 import { QuitHoldOverlay } from "./QuitHoldOverlay";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
+import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import { PortalContainerContext } from "./ui/portal-container";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
 
@@ -132,15 +137,19 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
     threadKey(threadRef),
   );
   // The thread route leaves a thread for the same reasons.
+  const connected = useEnvironmentConnected(threadRef.environmentId);
+  // A linked thread this client cannot reach has no shell, and is not gone for that.
+  const linked = connected ? undefined : popout.linked;
   const gone =
-    hidden ||
-    resolveThreadRouteRenderState({
-      bootstrapComplete: isThreadRouteSnapshotAuthoritative(shellStatus),
-      serverThreadExists: shell !== null,
-      serverThreadDeleted: shell?.deletedAt != null,
-      unlistedThreadDetail: unlistedDetail,
-      draftThreadExists: false,
-    }) === "missing";
+    linked === undefined &&
+    (hidden ||
+      resolveThreadRouteRenderState({
+        bootstrapComplete: isThreadRouteSnapshotAuthoritative(shellStatus),
+        serverThreadExists: shell !== null,
+        serverThreadDeleted: shell?.deletedAt != null,
+        unlistedThreadDetail: unlistedDetail,
+        draftThreadExists: false,
+      }) === "missing");
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the native window once its thread is deleted, archived or hidden by a tag filter
   useEffect(() => {
     if (gone) closeThreadPopout(threadRef);
@@ -159,18 +168,34 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
       style={{ "--panel-animation-duration": `${panelAnimations.durationMs}ms` } as CSSProperties}
     >
       {/* React moves a title to the head of the document it is drawn in: the native window's name. */}
-      <title>{broadcasting ? APP_DISPLAY_NAME : shell?.title}</title>
+      <title>{broadcasting ? APP_DISPLAY_NAME : (shell?.title ?? linked?.title)}</title>
       <RouterContextProvider router={popoutRouter}>
         <OwnerWindowContext value={popout.window}>
           <PortalContainerContext value={popout.popups}>
             <ConfirmDialogHost />
             <SharedTooltipProvider>
               <ComposerHandleContext value={composerRef}>
-                <ChatView
-                  environmentId={threadRef.environmentId}
-                  threadId={threadRef.threadId}
-                  routeKind="server"
-                />
+                {linked ? (
+                  <LinkedThread
+                    panelRef={null}
+                    surface={linkedThreadSurface(linked)}
+                    visible
+                    autoConnect={false}
+                    renderHeader={(title) => (
+                      <WorkspacePageHeader electron className="relative bg-background">
+                        <h1 className="truncate" dir={textDirection(title)}>
+                          {title}
+                        </h1>
+                      </WorkspacePageHeader>
+                    )}
+                  />
+                ) : (
+                  <ChatView
+                    environmentId={threadRef.environmentId}
+                    threadId={threadRef.threadId}
+                    routeKind="server"
+                  />
+                )}
               </ComposerHandleContext>
             </SharedTooltipProvider>
           </PortalContainerContext>

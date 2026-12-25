@@ -5,6 +5,7 @@ import { isMacPlatform } from "@t3tools/shared/keybindings";
 import { create } from "zustand";
 
 import { isElectron } from "./env";
+import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
 import { readAppliedThemeCss, subscribeThemeCss } from "./themeCss";
 import { trackPenPresses } from "./lib/pressPointer";
 
@@ -13,6 +14,8 @@ export interface ThreadPopout {
   /** The window's name, which is how the desktop app finds it. */
   readonly name: string;
   readonly threadRef: ScopedThreadRef;
+  /** Set for a linked environment's thread, shown read-only until this client connects to it. */
+  readonly linked?: LinkedThreadTarget | undefined;
   readonly window: Window;
   /** Where React draws the chat. */
   readonly chat: HTMLElement;
@@ -267,6 +270,7 @@ export async function openThreadPopout(
   // The caller imports the chat. The EPUB preview page bundles this store too, and an import()
   // here makes Rolldown move the main page's modules into extra eagerly loaded chunks.
   loadChat: () => Promise<typeof import("./components/threadPopoutChat")>,
+  linked?: LinkedThreadTarget,
 ): Promise<boolean> {
   if (revealThreadPopout(threadRef)) return true;
   const key = scopedThreadKey(threadRef);
@@ -317,6 +321,7 @@ export async function openThreadPopout(
       key,
       name,
       threadRef,
+      ...(linked ? { linked } : {}),
       window: child,
       chat: createPopoutContainer(child.document),
       popups: createPopoutContainer(child.document),

@@ -2,10 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react";
 import { MessagesSquareIcon } from "lucide-react";
+import type { KeyboardEvent, MouseEvent } from "react";
 import {
   formatHostedThreadLink,
   guessThreadLinkRef,
@@ -20,6 +21,10 @@ import { useThreadRefs } from "../../state/entities";
 import { readPreparedConnection } from "../../state/session";
 import { useEnvironmentConnected, useEnvironmentSaved } from "../../state/environments";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
+import { linkedThreadRouteParams } from "../../linkedThreadSurface";
+import { isMacPlatform } from "../../lib/utils";
+import { isThreadWindowModifier } from "../../threadClick";
+import { openThreadInNewWindow } from "../../threadPopoutActions";
 import { openLinkedThreadRead } from "../../lib/sideChatPane";
 import { useLinkedEnvironmentLabel } from "../../state/peerLinks";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -62,6 +67,7 @@ export function MarkdownThreadLink(props: {
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
+  const router = useRouter();
   const trigger = useSideThreadTrigger();
   const panelRef = props.threadRef ?? null;
   const candidates = threadLinkCandidates(props.link, props.environmentId);
@@ -113,6 +119,34 @@ export function MarkdownThreadLink(props: {
   if (linked && linkedLabel !== undefined) {
     const knownTitle = props.label ?? written?.title ?? null;
     const title = knownTitle ?? gt`Thread on ${{ label: linkedLabel }}`;
+    const handlers = trigger(
+      (intent) =>
+        openLinkedThreadRead({
+          panelRef,
+          target: linkedTarget,
+          intent,
+          navigate,
+        }),
+      // Outside a thread there is no panel to read it in.
+      { panel: panelRef !== null },
+    );
+    const linkedTarget = {
+      viaEnvironmentId: props.environmentId,
+      ...writtenRef,
+      label: linkedLabel,
+      title: knownTitle,
+    };
+    // Cmd/Ctrl+click and Cmd/Ctrl+Enter open a window here, not the other place as elsewhere.
+    const openInWindow = (event: MouseEvent | KeyboardEvent) => {
+      if (!isThreadWindowModifier(event, isMacPlatform(navigator.platform))) return false;
+      event.preventDefault();
+      const { href } = router.buildLocation({
+        to: "/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId",
+        params: linkedThreadRouteParams(linkedTarget),
+      });
+      openThreadInNewWindow({ threadRef: writtenRef, linked: linkedTarget, href, m: messages });
+      return true;
+    };
     return (
       <SharedTooltipTrigger
         render={
@@ -121,22 +155,19 @@ export function MarkdownThreadLink(props: {
             render={
               <button
                 type="button"
-                {...trigger(
-                  (intent) =>
-                    openLinkedThreadRead({
-                      panelRef,
-                      target: {
-                        viaEnvironmentId: props.environmentId,
-                        ...writtenRef,
-                        label: linkedLabel,
-                        title: knownTitle,
+                {...handlers}
+                // A read-only timeline gives no handlers, and then offers nothing to open.
+                {...(handlers.onClick
+                  ? {
+                      onClick: (event: MouseEvent) => {
+                        if (!openInWindow(event)) handlers.onClick?.(event);
                       },
-                      intent,
-                      navigate,
-                    }),
-                  // Outside a thread there is no panel to read it in.
-                  { panel: panelRef !== null },
-                )}
+                      onKeyDown: (event: KeyboardEvent) => {
+                        if (event.key !== "Enter" || !openInWindow(event))
+                          handlers.onKeyDown?.(event);
+                      },
+                    }
+                  : {})}
               />
             }
             aria-label={gt`Thread, ${{ title }}`}
