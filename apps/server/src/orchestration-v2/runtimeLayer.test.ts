@@ -2868,6 +2868,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const stopped = yield* orchestrator.getThreadProjection(threadId);
       const held = stopped.runs.find((run) => run.status === "queued");
       assert.isTrue(held?.queueHeld);
+      assert.equal(held?.queueHoldCause, "stopped");
 
       // An agent can start a turn without releasing the user's queue. The answer must wait its turn.
       yield* orchestrator.dispatch({
@@ -4805,6 +4806,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       );
       assert.equal(runs[1]?.status, "queued");
       assert.isTrue(runs[1]?.queueHeld);
+      assert.equal(runs[1]?.queueHoldCause, "worktree_missing");
       yield* orchestrator.dispatch({
         type: "prepared-run.retry",
         commandId: CommandId.make("retry-setup"),
@@ -4840,7 +4842,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         // Another shutdown cuts the worker before it reaches the provider.
       }
       yield* restart;
-      assert.include(yield* thread.runFor("first"), { status: "queued", queueHeld: true });
+      assert.include(yield* thread.runFor("first"), {
+        status: "queued",
+        queueHeld: true,
+        queueHoldCause: "restart",
+      });
       assert.isTrue(Option.isNone(yield* claim));
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
@@ -4929,7 +4935,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
       }
       yield* recovery.recover;
-      assert.include(yield* thread.runFor("prompt"), { status: "queued", queueHeld: true });
+      assert.include(yield* thread.runFor("prompt"), {
+        status: "queued",
+        queueHeld: true,
+        queueHoldCause: "restart",
+      });
       const resends = yield* outbox.listByCommandId(
         CommandId.make(`command:restart-resend:${run.id}`),
       );
@@ -4937,6 +4947,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         resends.filter((effect) => effect.status === "pending"),
         [],
       );
+      // Stop is from now on why it waits.
+      yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make(`${threadId}:stop-held`),
+        threadId,
+      });
+      assert.equal((yield* thread.runFor("prompt")).queueHoldCause, "stopped");
     }),
   );
 

@@ -21,8 +21,11 @@ import { isBufferedProviderNotification, queuedRunsInDeliveryOrder } from "./que
 
 export type QueueWaitProjection = Pick<
   OrchestrationV2ThreadProjection,
-  "thread" | "runs" | "messages" | "turnItems" | "providerSessions"
->;
+  "thread" | "runs" | "messages" | "providerSessions"
+> & {
+  /** Only failures are read, so a client may pass turn items it has trimmed. */
+  readonly turnItems: Parameters<typeof usageLimitBlockedRun>[1];
+};
 
 /** Why nothing in a thread's queue can start, whatever is queued. */
 export type ThreadQueueBlock =
@@ -167,7 +170,7 @@ export function instanceDisabledForProject(
  * a reported reset still in the future; an unknown reset is lifted, as transient 429s are.
  */
 export function usageLimitHoldsQueue(
-  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems" | "providerSessions">,
+  projection: Pick<QueueWaitProjection, "runs" | "turnItems" | "providerSessions">,
   providerInstanceId: ProviderInstanceId,
   now?: DateTime.Utc,
 ): boolean {
