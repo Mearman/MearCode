@@ -87,6 +87,7 @@ export const FEATURES: Readonly<Record<string, Feature>> = {
   "capabilities.threadPullRequestLinking": flag,
   "capabilities.serverResolvedCommandContext": flag,
   "capabilities.threadStop": flag,
+  "capabilities.queueWaitReasons": flag,
   "capabilities.localServerStop": flag,
   "capabilities.previewTunnelSetting": flag,
   "capabilities.threadPullRequests": flag,
