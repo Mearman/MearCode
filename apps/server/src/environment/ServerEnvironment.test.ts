@@ -358,6 +358,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         const machineName = (yield* serverEnvironment.getDescriptor).label;
 
         yield* settings.updateSettings({ environmentName: "Big Box" });
+        const publicDescriptor = yield* ServerEnvironment.ServerEnvironmentPublicDescriptor;
+        expect((yield* publicDescriptor.get).label).toBe("Big Box");
         expect((yield* serverEnvironment.getDescriptor).label).toBe("Big Box");
 
         yield* settings.updateSettings({ environmentName: "" });
