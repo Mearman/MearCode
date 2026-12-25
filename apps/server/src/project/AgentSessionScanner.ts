@@ -2623,12 +2623,16 @@ export const make = Effect.gen(function* () {
     const directoryProjects = yield* unreported(
       resolveDirectoryProjects(candidateDirectories, explicitRoots),
     );
-    /** Whether a folder's sessions import with this project, and whether that is only a guess. */
+    /**
+     * Whether a folder's sessions are this project's. "unknown" is a folder elsewhere that did not
+     * answer, which may be a worktree of this one. An import lists sessions, so a stall under the
+     * requested folder itself marks its tracker, which fails it rather than miss some of them.
+     */
     const membershipOf = Effect.fn("AgentSessionScanner.membershipOf")(function* (
       resolved: string,
     ) {
       const own = { stalled: false, timeouts: 0 };
-      return yield* Effect.gen(function* () {
+      const answered = yield* Effect.gen(function* () {
         const sameFolder = (yield* directoryIdentity(resolved)) === rootIdentity;
         let answer = directoryProjects.get(resolved);
         if (answer === undefined && !sameFolder) {
@@ -2640,6 +2644,9 @@ export const make = Effect.gen(function* () {
           stalled: own.stalled || answer?.stalled === true,
         };
       }).pipe(Effect.provideService(StallTracker, own));
+      if (answered.stalled && isWithinImportRoot(resolved)) yield* noteStall;
+      if (answered.belongs) return "member" as const;
+      return answered.stalled ? ("unknown" as const) : ("other" as const);
     });
     const worktreesByDirectory = new Map<string, { path: string; branch: string | null } | null>();
     const rootWorktree = Effect.fn("AgentSessionScanner.rootWorktree")(function* (
@@ -2689,11 +2696,8 @@ export const make = Effect.gen(function* () {
       const expanded = expandHomePath(candidate.cwd, homeDir);
       if (!path.isAbsolute(expanded)) continue;
       const resolved = path.resolve(expanded);
-      const { belongs, stalled } = yield* membershipOf(resolved);
-      // An import lists sessions, so it fails rather than miss some of the requested folder's.
-      if (stalled && isWithinImportRoot(resolved)) tracker.stalled = true;
-      const unknown = !belongs && stalled;
-      if (!belongs && !unknown) continue;
+      const membership = yield* membershipOf(resolved);
+      if (membership === "other") continue;
 
       for (const transcript of candidate.transcripts) {
         if (
@@ -2703,7 +2707,7 @@ export const make = Effect.gen(function* () {
         ) {
           continue;
         }
-        if (unknown) {
+        if (membership === "unknown") {
           unanswered += 1;
           continue;
         }
@@ -2878,12 +2882,11 @@ export const make = Effect.gen(function* () {
           );
           const membership = path.isAbsolute(expandedCwd)
             ? yield* membershipOf(path.resolve(expandedCwd))
-            : { belongs: false, stalled: false };
-          if (membership.stalled) yield* noteStall;
-          if (!membership.belongs) {
+            : ("other" as const);
+          if (membership !== "member") {
             return Option.some<AgentSessionRecentThread>({
               _tag: "Skipped",
-              reason: "outside-project",
+              reason: membership === "unknown" ? "unreadable" : "outside-project",
             });
           }
           const worktree = yield* rootWorktree(path.resolve(expandedCwd));
