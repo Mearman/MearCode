@@ -226,17 +226,18 @@ export const linkTo = (
  * handled the call, or the request before it arrives. `calls` lists the tool calls that left.
  */
 export const lossyFetch = (native: typeof globalThis.fetch) => {
-  const calls: Array<string> = [];
+  const calls: Array<{ readonly tool: string; readonly args: Record<string, unknown> }> = [];
   const lost = { tool: "", times: 0, what: "reply" as "reply" | "request" };
   const reset = () => Promise.reject(new TypeError("The connection was reset."));
   const fetch: typeof globalThis.fetch = (input, init) => {
     const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
-    const rpc: { method?: string; params?: { name?: string } } = body.startsWith("{")
-      ? JSON.parse(body)
-      : {};
+    const rpc: {
+      method?: string;
+      params?: { name?: string; arguments?: Record<string, unknown> };
+    } = body.startsWith("{") ? JSON.parse(body) : {};
     const tool = rpc.method === "tools/call" ? rpc.params?.name : undefined;
     if (tool === undefined) return native(input, init);
-    calls.push(tool);
+    calls.push({ tool, args: rpc.params?.arguments ?? {} });
     if (tool !== lost.tool || lost.times === 0) return native(input, init);
     lost.times -= 1;
     if (lost.what === "request") return reset();
@@ -256,6 +257,6 @@ export const lossyFetch = (native: typeof globalThis.fetch) => {
       Object.assign(lost, { tool, times, what: "request" });
     },
     /** How many calls of `tool` have left. */
-    sent: (tool: string) => calls.filter((name) => name === tool).length,
+    sent: (tool: string) => calls.filter((call) => call.tool === tool).length,
   };
 };

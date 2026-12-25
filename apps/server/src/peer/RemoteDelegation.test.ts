@@ -2875,6 +2875,50 @@ it.effect("a lost Stop of a delegated task is delivered after linking again", ()
   }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("a lost Stop is delivered after linking again and after its follow-up started", () =>
+  Effect.gen(function* () {
+    const wire = lossyFetch(yield* FetchHttpClient.Fetch);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const retries = yield* steppedRetries;
+        const { thread, a, b, started, queued, remoteThreadId } = yield* followUpsBehindEachOther(
+          true,
+          true,
+        ).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule));
+        const tasks = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
+        const runOfTask = (id: NodeId) => tasks.find((task) => task.id === id)!.remoteChild!.runId!;
+        // Neither the stop of the queued follow-up nor its repeat arrives.
+        wire.loseRequests("t3_thread_interrupt", Number.POSITIVE_INFINITY);
+        yield* a.call("task_cancel", { taskId: queued! });
+        yield* Queue.take(retries.failed);
+        const lost = wire.calls.filter((call) => call.tool === "t3_thread_interrupt");
+        expect(lost.length).toBeGreaterThanOrEqual(2);
+        for (const { args } of lost) {
+          expect(args).toMatchObject({ runId: runOfTask(queued!) });
+          expect(args).not.toHaveProperty("stop");
+        }
+
+        yield* linkTo(a.links, b, "full-access");
+        // The run ahead of it ends there, so the follow-up starts.
+        yield* a.orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make("command:box:end-run-ahead"),
+          threadId: remoteThreadId,
+          runId: runOfTask(started),
+        });
+        const { runs } = yield* a.orchestrator.getThreadProjection(remoteThreadId);
+        expect(runs.find((run) => run.id === runOfTask(queued!))?.status).toBe("starting");
+        wire.loseRequests("t3_thread_interrupt", 0);
+        yield* Queue.offer(retries.retry, undefined);
+        yield* Deferred.await(thread.interruptedOnce);
+        expect(
+          wire.calls.findLast((call) => call.tool === "t3_thread_interrupt")?.args,
+        ).toMatchObject({ threadId: remoteThreadId, stop: true });
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("a task cancelled while the box is unreachable is stopped there after a restart", () =>
   Effect.scoped(
     Effect.gen(function* () {
