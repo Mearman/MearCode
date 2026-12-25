@@ -17,11 +17,13 @@ import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import type * as Tool from "effect/ai/Tool";
 
 import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
@@ -187,21 +189,30 @@ const make = Effect.gen(function* () {
     );
 
   /** What to do about an unknown outcome. */
-  const repeatHint = (scope: Scope, use: "creates" | "repeats", clientRequestId: string) =>
-    [
-      `The call may still have run there. Repeat it with clientRequestId "${clientRequestId}"`,
+  const repeatHint = (scope: Scope, use: "creates" | "repeats", clientRequestId: string) => {
+    const unknown = "The call may still have run there.";
+    if (use === "repeats") {
+      return `${unknown} Look there, and repeat it with clientRequestId "${clientRequestId}" if it is still needed.`;
+    }
+    const from =
       scope.thread === undefined
-        ? " from this same sign-in, since the key ends with your sign-in."
-        : " from this same thread.",
-      // Only a call that creates something is held back after linking again.
-      use === "creates"
-        ? " It happens at most once: if the machines have been linked again since, nothing is sent, so look there instead."
-        : " It happens at most once while the machines stay linked.",
-    ].join("");
+        ? "from this same sign-in, since the key ends with your sign-in."
+        : "from this same thread.";
+    return `${unknown} Repeat it with clientRequestId "${clientRequestId}" ${from} It happens at most once: if the machines have been linked again since, nothing is sent, so look there instead.`;
+  };
+
+  /**
+   * The calls in flight under each kept key. Calls of one key share its record, so only the last
+   * to end may drop it, and only if none of them can have reached the other machine.
+   */
+  const inFlight = new Map<string, { calls: number; claimed: boolean; spared: boolean }>();
+  // Claiming and releasing a key each read and write both the record and its count.
+  const keys = yield* Semaphore.make(1);
 
   /**
    * Keeps the key with its link before the first attempt, since the other machine knows it only
-   * over that link. Returns the link to send over, and what to run when the call ends.
+   * over that link. Returns the link to send over, and `release`, which every call that got one
+   * must run when it ends.
    */
   const keepKey = Effect.fn("PeerForwarding.keepKey")(function* (
     send: PeerSends.PeerSendKey,
@@ -236,25 +247,41 @@ const make = Effect.gen(function* () {
         });
       }
     }
-    const unknown = yield* Ref.make(false);
+    const id = canonicalJsonDigest([
+      send.sender,
+      send.operation,
+      send.environmentId,
+      send.clientRequestId,
+    ]);
+    const group = inFlight.get(id) ?? { calls: 0, claimed: false, spared: false };
+    group.calls += 1;
+    group.claimed ||= fresh;
+    inFlight.set(id, group);
     return {
       // Empty matches no credential, so a link made just now is not sent over unrecorded.
       secretName: secretName ?? "",
-      onUnknown: Ref.set(unknown, true).pipe(
-        // A concurrent refusal of the same key may have removed it.
-        Effect.andThen(secretName === undefined ? Effect.void : sends.claim(record)),
-        Effect.asVoid,
-      ),
-      settle: Effect.fn("PeerForwarding.settle")(function* (succeeded: boolean) {
-        const row = yield* sends.find(send);
-        if (Option.isNone(row)) return;
-        // A key made here is of no further use once the caller has its result. One whose call
-        // did not run is free again, unless an earlier attempt may have.
-        const done = succeeded ? row.value.madeHere : fresh && !(yield* Ref.get(unknown));
-        if (done) yield* sends.remove(send);
+      onUnknown: Effect.suspend(() => {
+        group.spared = true;
+        // Another call of the same made key may have succeeded and removed it.
+        return secretName === undefined ? Effect.void : Effect.asVoid(sends.claim(record));
       }),
+      release: (exit: Exit.Exit<unknown, unknown>) =>
+        Effect.gen(function* () {
+          group.calls -= 1;
+          // A call that was interrupted may have left.
+          group.spared ||= Exit.isSuccess(exit) || Exit.hasInterrupts(exit);
+          if (group.calls === 0) inFlight.delete(id);
+          const row = yield* sends.find(send);
+          if (Option.isNone(row)) return;
+          // A key made here is of no further use once the caller has its result. One no call
+          // of which ran is free again, unless an earlier attempt may have.
+          const done =
+            (Exit.isSuccess(exit) && row.value.madeHere) ||
+            (group.calls === 0 && group.claimed && !group.spared);
+          if (done) yield* sends.remove(send);
+        }).pipe(keys.withPermits(1)),
     };
-  });
+  }, keys.withPermits(1));
 
   /**
    * The linked environment refuses a mode above the link's access too, but as
@@ -317,21 +344,29 @@ const make = Effect.gen(function* () {
           : undefined;
     const keySender = senderOf(scope);
     if (clientRequestId !== undefined) {
-      args.clientRequestId = yield* scopedRequestId(keySender, clientRequestId);
+      // A stop or change must not be taken for an earlier one that shared its key: it counts as a
+      // repeat only when it says the same within one provider session.
+      args.clientRequestId =
+        use === "repeats"
+          ? yield* scopedRequestId(
+              scope.requestNamespace,
+              `${clientRequestId}\n${canonicalJsonDigest(unkeyed)}`,
+            )
+          : yield* scopedRequestId(keySender, clientRequestId);
     }
     const shownKey = options.sendKey?.clientRequestId ?? clientRequestId;
-    const kept =
+    const keyed =
       use === "creates" && shownKey !== undefined
-        ? yield* keepKey(
-            {
+        ? {
+            send: {
               sender: keySender,
               operation: options.sendKey?.operation ?? toolName,
               environmentId,
               clientRequestId: shownKey,
             },
-            options.sendKey === undefined ? unkeyed : options.sendKey.asked,
-            options.sendKey?.madeHere ?? typeof passed !== "string",
-          )
+            asked: options.sendKey === undefined ? unkeyed : options.sendKey.asked,
+            madeHere: options.sendKey?.madeHere ?? typeof passed !== "string",
+          }
         : undefined;
     // So a message sent there names the thread that sent it, even to a client that cannot reach here.
     const sender =
@@ -342,28 +377,30 @@ const make = Effect.gen(function* () {
             threadId: caller.id,
             title: caller.title,
           };
-    const call = peers.call({
-      environmentId,
-      tool: toolName,
-      questionCursor: options.questionCursor,
-      arguments: args,
-      limits,
-      ...(sender === undefined ? {} : { sender }),
-      ...((use === "creates" || use === "repeats") && shownKey !== undefined
-        ? {
-            repeat: {
-              hint: options.hint ?? repeatHint(scope, use, shownKey),
-              onUnknown: kept?.onUnknown ?? Effect.void,
-            },
-          }
-        : {}),
-      secretName: kept?.secretName,
-      success: success as Schema.Decoder<A>,
-    });
-    if (kept === undefined) return yield* call;
-    return yield* call.pipe(
-      Effect.tap(() => kept.settle(true)),
-      Effect.tapError(() => kept.settle(false)),
+    const attempt = (kept?: Effect.Success<ReturnType<typeof keepKey>>) =>
+      peers.call({
+        environmentId,
+        tool: toolName,
+        questionCursor: options.questionCursor,
+        arguments: args,
+        limits,
+        ...(sender === undefined ? {} : { sender }),
+        ...((use === "creates" || use === "repeats") && shownKey !== undefined
+          ? {
+              repeat: {
+                hint: options.hint ?? repeatHint(scope, use, shownKey),
+                onUnknown: kept?.onUnknown ?? Effect.void,
+              },
+            }
+          : {}),
+        secretName: kept?.secretName,
+        success: success as Schema.Decoder<A>,
+      });
+    if (keyed === undefined) return yield* attempt();
+    return yield* Effect.acquireUseRelease(
+      keepKey(keyed.send, keyed.asked, keyed.madeHere),
+      attempt,
+      (kept, exit) => kept.release(exit),
     );
   });
 
