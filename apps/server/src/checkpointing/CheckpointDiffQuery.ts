@@ -519,11 +519,23 @@ export const make = Effect.gen(function* () {
           )
           .toSorted((left, right) => left.ordinalWithinScope - right.ordinalWithinScope);
         for (const candidate of candidates) {
-          if (
-            candidate.ordinalWithinScope < toCheckpoint.ordinalWithinScope &&
-            (candidate.status === "ready" || (yield* hasRef(candidate.ref)))
-          ) {
+          if (candidate.ordinalWithinScope >= toCheckpoint.ordinalWithinScope) continue;
+          if (candidate.status === "ready" || (yield* hasRef(candidate.ref))) {
             fromCheckpointRef = candidate.ref;
+            break;
+          }
+          // With no end snapshot, the state there is the one the next run started from.
+          const nextRun = projection.runs.find(
+            (run) => run.ordinal === candidate.ordinalWithinScope + 1,
+          );
+          if (nextRun === undefined) continue;
+          const nextBaseline = yield* baselineRefFor(
+            candidate.scopeId,
+            candidate.ordinalWithinScope,
+            nextRun.id,
+          );
+          if (yield* hasRef(nextBaseline)) {
+            fromCheckpointRef = nextBaseline;
             break;
           }
         }

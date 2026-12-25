@@ -897,14 +897,21 @@ it.effect("resolves full-thread and multi-turn diffs after initializing Git mid-
   const secondRef = CheckpointRef.make("refs/t3/test/ordinal/2");
   const thirdRef = CheckpointRef.make("refs/t3/test/ordinal/3");
   const calls: Array<{ readonly from: CheckpointRef; readonly to: CheckpointRef }> = [];
-  const availableRefs = new Set<CheckpointRef>([firstRef, secondRef, thirdRef]);
+  const availableRefs = new Set<CheckpointRef>([secondRef, thirdRef]);
 
   return Effect.gen(function* () {
     const baselineRef = yield* checkpointRefForScopeOrdinal({
       scopeId: firstScopeId,
       ordinalWithinScope: 0,
-      runId: null,
+      runId: firstRunId,
     });
+    // Turn 1 ran outside Git, so its own ref was never captured. Turn 2 kept its starting state.
+    const secondBaselineRef = yield* checkpointRefForScopeOrdinal({
+      scopeId: firstScopeId,
+      ordinalWithinScope: 1,
+      runId: secondRunId,
+    });
+    availableRefs.add(secondBaselineRef);
     yield* seedCheckpointThread({
       runs: [
         makeRun(threadId, firstRunId, NOW, { ordinal: 1, status: "completed" }),
@@ -937,11 +944,11 @@ it.effect("resolves full-thread and multi-turn diffs after initializing Git mid-
     yield* query.getFullThreadDiff({ threadId, toTurnCount: 3 });
     yield* query.getTurnDiff({ threadId, fromTurnCount: 1, toTurnCount: 3 });
     assert.deepEqual(calls, [
-      { from: firstRef, to: thirdRef },
-      { from: firstRef, to: thirdRef },
+      { from: secondBaselineRef, to: thirdRef },
+      { from: secondBaselineRef, to: thirdRef },
     ]);
 
-    availableRefs.delete(firstRef);
+    availableRefs.delete(secondBaselineRef);
     const multiTurnError = yield* query
       .getTurnDiff({ threadId, fromTurnCount: 1, toTurnCount: 3 })
       .pipe(Effect.flip);
