@@ -844,6 +844,38 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
     },
   );
 
+  it.effect("saves a tunnel mark that is the only change in a report", () => {
+    const vpn = "http://10.8.0.2:3773";
+    const box = Story.Host.define("env-tunnel-mark", {
+      label: "Tunnel Mark",
+      httpBaseUrl: "https://tunnel-mark.example.test",
+      aliasOrigins: [vpn],
+      dpopEnabled: true,
+    });
+
+    return Story.make({
+      name: "tunnel-mark-alone-is-saved",
+      initialCloudAccount: { accountId: "account-1" },
+      hosts: [box],
+    })(
+      Story.Relay.linkHost(box, { httpBaseUrl: "https://tunnel-mark.example.test" }),
+      Story.Client.registerRelay(box),
+      Story.Client.awaitConnected(box, { minGeneration: 1 }),
+      Connection.pushDiscovery(box, { directEndpoints: [{ httpBaseUrl: vpn, kind: "lan" }] }),
+      Story.settle(2),
+      Connection.expectStorage(box, {
+        learnedProfile: { httpBaseUrlPrefix: vpn, tunnel: false },
+      }),
+      Connection.pushDiscovery(box, {
+        directEndpoints: [{ httpBaseUrl: vpn, kind: "lan", tunnel: true }],
+      }),
+      Story.settle(2),
+      Connection.expectStorage(box, {
+        learnedProfile: { httpBaseUrlPrefix: vpn, tunnel: true },
+      }),
+    );
+  });
+
   it.effect(
     "keeps the relay session until a better LAN has connected, and reconnects over the last route",
     () => {

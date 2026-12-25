@@ -617,7 +617,11 @@ export const Connection = {
       readonly hasServerConfigCache?: boolean;
       readonly ownedDataCleared?: boolean;
       readonly bearerCredential?: { readonly connectionId: string; readonly token: string };
-      readonly learnedProfile?: { readonly httpBaseUrlPrefix: string; readonly network?: string };
+      readonly learnedProfile?: {
+        readonly httpBaseUrlPrefix: string;
+        readonly network?: string;
+        readonly tunnel?: boolean;
+      };
     },
   ): StoryStep {
     return expectStep(`${box.environmentId} persisted storage`, (state) => {
@@ -650,6 +654,12 @@ export const Connection = {
           learned?._tag === "BearerConnectionProfile"
         ) {
           expect(learned.network).toBe(expected.learnedProfile.network);
+        }
+        if (
+          expected.learnedProfile.tunnel !== undefined &&
+          learned?._tag === "BearerConnectionProfile"
+        ) {
+          expect(learned.tunnel === true).toBe(expected.learnedProfile.tunnel);
         }
       }
     });
