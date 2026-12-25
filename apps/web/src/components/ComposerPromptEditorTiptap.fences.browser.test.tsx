@@ -54,9 +54,7 @@ async function mount(value = "", modes: Modes = { richText: true, literalText: f
   const sent: string[] = [];
   await using stack = new AsyncDisposableStack();
   const screen = stack.use(
-    await render(
-      <Composer value={value} modes={modes} onSend={(prompt) => sent.push(prompt)} />,
-    ),
+    await render(<Composer value={value} modes={modes} onSend={(prompt) => sent.push(prompt)} />),
   );
   const element = screen.container.querySelector<HTMLElement & { editor: Editor }>(".tiptap")!;
   const { editor } = element;
