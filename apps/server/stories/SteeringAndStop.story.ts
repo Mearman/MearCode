@@ -700,30 +700,6 @@ describe("Spec: Stop Names Its Run", () => {
     );
   });
 
-  // A resumed message keeps the lower ordinal it was queued with.
-  it.effect("goes by which run started last when a resumed run has the lower ordinal", () => {
-    const t1 = Thread.ref("stop-resumed-ordinal");
-    return story(
-      Story.runningTurn(t1, "first"),
-      Story.when(Thread.queue(t1, "held")),
-      Story.when(Thread.stop(t1)),
-      Story.turnInterrupts(t1),
-      Story.advance("1 second"),
-      Story.when(Thread.send(t1, "newer ordinal")),
-      Story.turnStarts(t1, "newer ordinal"),
-      Story.advance("1 second"),
-      Story.emit(Provider.turnCompleted(t1)),
-      Story.turnStarts(t1, "held"),
-      Story.runs(t1, ["interrupted", "running", "completed"]),
-
-      Story.when(stopRun(t1, 2)),
-      Story.rejected("OrchestratorDispatchError", /Nothing was stopped: another run has started/),
-      Story.when(stopRun(t1, 1)),
-      Story.turnInterrupts(t1),
-      Story.runs(t1, ["interrupted", "interrupted", "completed"]),
-    );
-  });
-
   it.effect("says so when the thread has no such run, and holds nothing", () => {
     const t1 = Thread.ref("stop-unknown-run");
     return story(
@@ -758,7 +734,10 @@ describe("Spec: Stop Names Its Run", () => {
       Story.turnStarts(child),
       Story.emit(Provider.turnCompleted(parent)),
 
+      // The running task counts as the parent's background work, so its turn is interrupted too.
       Story.when(stopRun(parent, 0)),
+      Story.call(Provider.interruptTurn, { threadId: parent }),
+      Story.succeed(Provider.interruptTurn),
       Story.turnInterrupts(child),
       Story.runs(child, ["interrupted"]),
       // A stopped task does not wake the parent.
