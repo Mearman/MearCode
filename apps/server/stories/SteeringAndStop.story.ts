@@ -1314,6 +1314,8 @@ describe("Spec: Refusals Carry A Reason", () => {
       Story.runningTurn(t1, "first"),
       Story.emit(Provider.approvalRequest(t1, { id: "approval" })),
       Story.when(Thread.respond(t1, "approval", { decision: "accept" })),
+      Story.call(Provider.respondToRuntimeRequest, { threadId: t1 }),
+      Story.succeed(Provider.respondToRuntimeRequest),
       Story.when(second),
       refused("already-answered"),
       Story.when(second),
@@ -1365,6 +1367,8 @@ describe("Spec: Refusals Carry A Reason", () => {
       refused("run-cut-by-restart"),
       Story.when(Thread.steerRun(t1, 0, "too late")),
       refused("run-cut-by-restart"),
+      // The continuation is still due, and starts.
+      Story.turnStarts(t1),
     );
   });
 
