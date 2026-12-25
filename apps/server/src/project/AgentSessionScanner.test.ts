@@ -2906,23 +2906,26 @@ it.layer(NodeServices.layer)("AgentSessionScanner with several stalled project f
     // As the helper's file system does: a dead path times out and is counted, and once an
     // operation has used up its timeouts every read in it fails.
     const read = <A, E, R>(target: string, call: Effect.Effect<A, E, R>) =>
-      Effect.flatMap(ScannerFiles.StallTracker, (tracker) => {
-        const isDead = dead.some((directory) => target.startsWith(directory));
-        const exhausted = (tracker?.timeouts ?? 0) >= ScannerFiles.MAX_TIMEOUTS_PER_OPERATION;
-        if (!isDead && !exhausted) return call;
-        if (tracker !== undefined) {
-          tracker.stalled = true;
-          if (!exhausted) tracker.timeouts += 1;
-        }
-        return Effect.fail(
-          PlatformError.systemError({
-            _tag: "TimedOut",
-            module: "FileSystem",
-            method: "stat",
-            pathOrDescriptor: target,
-          }),
-        );
-      });
+      Effect.flatMap(
+        ScannerFiles.StallTracker,
+        (tracker): Effect.Effect<A, E | PlatformError.PlatformError, R> => {
+          const isDead = dead.some((directory) => target.startsWith(directory));
+          const exhausted = (tracker?.timeouts ?? 0) >= ScannerFiles.MAX_TIMEOUTS_PER_OPERATION;
+          if (!isDead && !exhausted) return call;
+          if (tracker !== undefined) {
+            tracker.stalled = true;
+            if (!exhausted) tracker.timeouts += 1;
+          }
+          return Effect.fail(
+            PlatformError.systemError({
+              _tag: "TimedOut",
+              module: "FileSystem",
+              method: "stat",
+              pathOrDescriptor: target,
+            }),
+          );
+        },
+      );
     const stalling: FileSystem.FileSystem = {
       ...fileSystem,
       stat: (target) => read(target, fileSystem.stat(target)),
