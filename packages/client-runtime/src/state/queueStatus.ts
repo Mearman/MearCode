@@ -41,7 +41,11 @@ function statusLine({ position, wait, ahead }: QueueEntry, resolve: M) {
   const reason =
     wait.reason !== "held"
       ? resolve(WAITING[wait.reason])
-      : resolve(wait.cause === null ? msg({ context: "status of a queued message" })`Held` : HELD_BY[wait.cause]);
+      : resolve(
+          wait.cause === null
+            ? msg({ context: "status of a queued message" })`Held`
+            : HELD_BY[wait.cause],
+        );
   const notices = ahead.map(({ summary }) => summary ?? resolve(msg("Delegated task result")));
   return [
     resolve(msg`Position ${{ position }}`),
