@@ -1,16 +1,22 @@
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
 import * as primaryAuth from "~/environments/primary/auth";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { useSearchQueryHistoryStore } from "~/searchQueryHistoryStore";
 import {
   ENVIRONMENT_ID,
   installFakeEnvironment,
+  serveOlderSettledPages,
   threadWithHistory,
   type FakeDriver,
+  type FakeThread,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
 
@@ -167,3 +173,94 @@ it("widens the header icon buttons' touch targets without covering each other", 
   const edge = projects.getBoundingClientRect();
   expect(hit(edge.right - 2, edge.top + edge.height / 2)).toBe(projects);
 });
+
+const folderProject = ProjectId.make("folder-project");
+const thread = (id: string, extra: Partial<FakeThread> = {}): FakeThread => ({
+  ...threadWithHistory(id, 0),
+  id: ThreadId.make(id),
+  title: id,
+  ...extra,
+});
+const older = (id: string, month: string, extra: Partial<FakeThread> = {}) =>
+  thread(id, {
+    olderSettled: true,
+    settledAt: DateTime.makeUnsafe(`2026-${month}-01T00:00:00.000Z`),
+    ...extra,
+  });
+
+// The member is older than a full page of other threads, so a page by settle time alone misses it.
+it.each(["group", "folder"] as const)(
+  "one press lists a %s's own older settled thread",
+  async (kind) => {
+    const member =
+      kind === "group" ? { group: { id: "deep", name: "Deep" } } : { projectId: folderProject };
+    await using stack = new AsyncDisposableStack();
+    stack.use(
+      installFakeEnvironment(
+        [
+          thread("member-open", member),
+          older("member-older", "01", member),
+          ...Array.from({ length: 60 }, (_, index) => older(`other-${index}`, "02")),
+          thread("shallow-open", { group: { id: "shallow", name: "Shallow" } }),
+        ],
+        {
+          settings: { threadGroupsEnabled: true },
+          extraProjects: [{ id: folderProject, title: "folder" }],
+        },
+      ),
+    );
+    stack.use(serveOlderSettledPages());
+    stack.use(
+      vi
+        .spyOn(primaryAuth, "resolveInitialServerAuthGateState")
+        .mockResolvedValue({ status: "authenticated" }),
+    );
+    for (const key of ["t3code:sidebar:collapsed-groups", "t3code:sidebar:open-heading-shelves"]) {
+      window.localStorage.removeItem(key);
+      stack.defer(() => window.localStorage.removeItem(key));
+    }
+    await page.viewport(1400, 900);
+    const screen = await openApp(`/${ENVIRONMENT_ID}/member-open`, () =>
+      // After `openApp` has set its defaults, and before anything reads them.
+      __setClientSettingsForTests({
+        ...DEFAULT_CLIENT_SETTINGS,
+        onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+        boringSidebarEnabled: kind === "folder",
+      }),
+    );
+    stack.use(screen);
+
+    const heading = () =>
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          kind === "group" ? '[data-sidebar-row="group:active:deep"]' : "[data-project-folder]",
+        ),
+      ].find((element) => kind === "group" || element.textContent.includes("folder"));
+    const under = () => [
+      ...document.querySelectorAll<HTMLElement>(
+        `[data-sidebar-parent="${heading()?.dataset.sidebarRow}"]`,
+      ),
+    ];
+    const listed = () =>
+      under()
+        .map((row) => row.textContent)
+        .join("\n");
+    const shelfLabel = () =>
+      under()
+        .flatMap((row) => [row, ...row.querySelectorAll("button")])
+        .find(
+          (element) => element.tagName === "BUTTON" && element.textContent.startsWith("Settled"),
+        );
+    const loadOlder = page.getByRole("button", { name: "Load older settled threads" });
+
+    await expect.poll(shelfLabel).toBeDefined();
+    shelfLabel()!.click();
+    // One row, although the heading has no settled thread loaded to follow.
+    await expect.poll(() => loadOlder.elements()).toHaveLength(1);
+    expect(listed()).not.toContain("member-older");
+
+    (loadOlder.element() as HTMLButtonElement).click();
+    await expect.poll(listed).toContain("member-older");
+    await expect.element(loadOlder).not.toBeInTheDocument();
+  },
+);

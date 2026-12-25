@@ -4475,6 +4475,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           outline &&
                           dragState === null &&
                           outline.rows.at(-1)?.thread === thread &&
+                          // With no settled row, the load-older row follows the shelf's label.
+                          outline.rows.some((row) => row.shelf === "settled") &&
                           outline.extraRows.some((placement) => placement.row.kind === "older")
                         ) {
                           items.push(renderLoadOlderRow(outline.id, outline.id, outline.id));

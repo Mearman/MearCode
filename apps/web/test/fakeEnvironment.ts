@@ -21,6 +21,7 @@ import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestration
 import {
   OrchestrationV2DispatchCommandError,
   ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2GetOlderSettledThreadsInput,
   type OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProjectedTurnItem,
@@ -243,6 +244,11 @@ export interface FakeThread {
   readonly providerSubagentOf?: ThreadId;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
+  /** Defaults to the environment's one project. */
+  readonly projectId?: ProjectId;
+  readonly group?: OrchestrationV2ThreadShell["group"];
+  /** When an `olderSettled` thread settled; `serveOlderSettledPages` pages newest first. */
+  readonly settledAt?: typeof AT;
   /** Makes this a thread whose snooze has ended, which the sidebar marks Woke until it is visited. */
   readonly woke?: true;
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
@@ -297,7 +303,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const modelSelection = thread.modelSelection ?? MODEL;
   return {
     id: thread.id,
-    projectId: PROJECT_ID,
+    projectId: thread.projectId ?? PROJECT_ID,
+    ...(thread.group ? { group: thread.group } : {}),
     title: thread.title,
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
@@ -333,7 +340,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     updatedAt: AT,
     archivedAt: null,
     settledOverride: thread.olderSettled ? "settled" : null,
-    settledAt: thread.olderSettled ? AT : null,
+    settledAt: thread.olderSettled ? (thread.settledAt ?? AT) : null,
     lastVisitedAt: AT,
     deletedAt: null,
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
@@ -419,6 +426,68 @@ const configSnapshot = () => ({
   type: "snapshot" as const,
   config: serverConfig(),
 });
+let servesOlderSettled = false;
+// Above every fixture's settle time, so all `olderSettled` threads are below the cut.
+const OLDER_SETTLED_CUT = "2099-01-01T00:00:00.000Z";
+const olderThreads = () => threads.filter((thread) => thread.olderSettled && !thread.deleted);
+const countBy = <Key extends object>(
+  rows: ReadonlyArray<FakeThread>,
+  keyOf: (row: FakeThread) => Key | null,
+) => {
+  const counts = new Map<string, Key & { count: number }>();
+  for (const row of rows) {
+    const key = keyOf(row);
+    if (key === null) continue;
+    const id = JSON.stringify(key);
+    counts.set(id, { ...key, count: (counts.get(id)?.count ?? 0) + 1 });
+  }
+  return [...counts.values()];
+};
+const olderSettledCounts = (rows: ReadonlyArray<FakeThread>) => ({
+  counts: countBy(rows, (row) => ({ projectId: row.projectId ?? PROJECT_ID })),
+  groupCounts: countBy(rows, (row) =>
+    row.group ? { groupId: row.group.id, projectId: row.projectId ?? PROJECT_ID } : null,
+  ),
+});
+const olderSettledSummary = () => ({
+  before: OLDER_SETTLED_CUT,
+  asOfSequence: sequence,
+  ...olderSettledCounts(olderThreads()),
+});
+
+/** Leaves `olderSettled` threads counted and pageable, as a server does, until disposed. */
+export function serveOlderSettledPages(): Disposable {
+  servesOlderSettled = true;
+  const handler = answerRpc(
+    ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads,
+    (input: OrchestrationV2GetOlderSettledThreadsInput) => {
+      const settledAt = (thread: FakeThread) => DateTime.formatIso(thread.settledAt ?? AT);
+      const listed = olderThreads()
+        .filter(
+          (thread) =>
+            (input.projectIds?.includes(thread.projectId ?? PROJECT_ID) ?? true) &&
+            (input.groupId === undefined || thread.group?.id === input.groupId) &&
+            (settledAt(thread) < input.before.settledAt ||
+              (input.before.threadId !== undefined &&
+                settledAt(thread) === input.before.settledAt &&
+                thread.id > input.before.threadId)),
+        )
+        .sort((a, b) => settledAt(b).localeCompare(settledAt(a)) || a.id.localeCompare(b.id));
+      return Effect.succeed({
+        snapshotSequence: sequence,
+        threads: listed.slice(0, input.limit).map(shellOf),
+        ...(input.limit === 0 ? olderSettledCounts(listed) : { counts: [] }),
+      });
+    },
+  );
+  publishSnapshots();
+  return {
+    [Symbol.dispose]: () => {
+      servesOlderSettled = false;
+      handler[Symbol.dispose]();
+    },
+  };
+}
 const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
   kind: "snapshot",
   snapshot: {
@@ -427,6 +496,7 @@ const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
     projects,
     threads: threads.filter((thread) => !thread.olderSettled && !thread.deleted).map(shellOf),
     archivedThreads: [],
+    ...(servesOlderSettled ? { olderSettled: olderSettledSummary() } : {}),
   },
 });
 const publishSnapshots = () => {
