@@ -38,7 +38,10 @@ import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts
 import { describeQueue, instanceDisabledForProject } from "@t3tools/shared/queueWait";
 import type { QueueEntry } from "@t3tools/shared/queueWait";
 import * as DateTime from "effect/DateTime";
-import { pullRequestWatchWakeAwaitsRead } from "../../../orchestration-v2/Orchestrator.ts";
+import {
+  threadPullRequestKeysEqual,
+  threadPullRequestsOf,
+} from "../../../sourceControl/threadPullRequests.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
@@ -447,7 +450,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           runtimeModeCeiling: serverSettings.managedPolicy?.limits?.maxRuntimeMode,
           isProviderDisabled: (instanceId) =>
             instanceDisabledForProject(settings, projection.thread.projectId, instanceId),
-          awaitsRead: (run) => pullRequestWatchWakeAwaitsRead(projection, run),
+          pullRequests: { threadPullRequestsOf, threadPullRequestKeysEqual },
         });
         const detailed = (entry: QueueEntry, limit: number) => {
           const base = queueEntry(projection, entry.run.id, limit);

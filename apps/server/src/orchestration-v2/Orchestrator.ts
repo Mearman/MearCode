@@ -31,7 +31,6 @@ import {
   type ThreadGroup,
   type OrchestrationV2InternalCommand,
   type OrchestrationV2LimitRecoveryUpdate,
-  type OrchestrationV2Notification,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2AppThread,
   type OrchestrationV2ContextHandoff,
@@ -274,6 +273,7 @@ import {
   queuedRunsInDeliveryOrder,
 } from "@t3tools/shared/queuedRunOrder";
 import {
+  clearQueueRewinding,
   clearQueueWait,
   followsCurrentConversation,
   holdQueuedRun,
@@ -287,6 +287,10 @@ import {
   type QueueWaitReason,
   usageLimitHoldsQueue,
 } from "@t3tools/shared/queueWait";
+import {
+  makePullRequestWatchWakes,
+  type MonitorPullRequestStamp,
+} from "@t3tools/shared/pullRequestWatchWake";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
   endOrphanedNativeSubagent,
@@ -1411,111 +1415,13 @@ function queueTailModelSelection(
   );
 }
 
-function pullRequestSnapshotEndsWatch(
-  snapshot: ThreadPullRequestLink["snapshot"],
-  watchStartedAt: ThreadPullRequestWatch["startedAt"],
-): boolean {
-  return (
-    snapshot?.state === "merged" ||
-    // A restarted watch can see a closed snapshot from before the PR reopened.
-    (snapshot?.state === "closed" &&
-      DateTime.isGreaterThanOrEqualTo(
-        DateTime.makeUnsafe(snapshot.syncedAt),
-        DateTime.makeUnsafe(watchStartedAt),
-      ))
-  );
-}
-
-type MonitorPullRequestStamp = NonNullable<
-  Extract<OrchestrationV2Notification["source"], { readonly kind: "monitor" }>["pullRequest"]
->;
-
-function monitorPullRequestStamps(
-  source: OrchestrationV2Notification["source"] | undefined,
-): ReadonlyArray<MonitorPullRequestStamp> {
-  if (source?.kind !== "monitor" || source.pullRequest === undefined) return [];
-  return [source.pullRequest, ...(source.otherPullRequests ?? [])];
-}
-
-function isStalePullRequestWatchStamp(
-  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
-  stamp: MonitorPullRequestStamp,
-): boolean {
-  const link = threadPullRequestsOf(projection.thread).find(
-    (candidate) =>
-      candidate.source !== "stack-dismissed" && threadPullRequestKeysEqual(candidate, stamp),
-  );
-  if (link === undefined) return true;
-  if (stamp.watchEnded === true) {
-    // The final notice outlives its watch, but a replacement watch supersedes it.
-    const latestWatch = link.watch ?? link.endedWatch;
-    return latestWatch?.startedAt !== stamp.watchStartedAt;
-  }
-  if (link.watch === undefined) {
-    // A watch the server ended with a final notice still owes the wakes it queued before it.
-    const endedWithNotice = projection.messages.some((message) =>
-      monitorPullRequestStamps(message.notification?.source).some(
-        (ending) =>
-          ending.watchEnded === true &&
-          ending.watchStartedAt === stamp.watchStartedAt &&
-          threadPullRequestKeysEqual(ending, stamp),
-      ),
-    );
-    return (
-      !endedWithNotice ||
-      link.endedWatch?.startedAt !== stamp.watchStartedAt ||
-      pullRequestSnapshotEndsWatch(link.snapshot, stamp.watchStartedAt)
-    );
-  }
-  return (
-    link.watch.startedAt !== stamp.watchStartedAt ||
-    (stamp.headSha !== null && link.watch.headSha !== stamp.headSha) ||
-    pullRequestSnapshotEndsWatch(link.snapshot, link.watch.startedAt)
-  );
-}
-
-/**
- * A push cleared the answer of every watch this wake names, and none has read its new head yet. The
- * wake waits for those reads, which start the queue again; later queued work goes ahead of it. A
- * wake with any current news, such as another pull request's comments, does not wait.
- */
-export function pullRequestWatchWakeAwaitsRead(
-  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
-  run: OrchestrationV2Run,
-): boolean {
-  // Sections already stale are dropped when the wake starts, so only the others decide.
-  const stamps = monitorPullRequestStamps(
-    projection.messages.find((message) => message.id === run.userMessageId)?.notification?.source,
-  ).filter((stamp) => !isStalePullRequestWatchStamp(projection, stamp));
-  return (
-    stamps.length > 0 &&
-    stamps.every(
-      (stamp) =>
-        // A wake with remarks has no head, since a push does not make its news stale.
-        stamp.headSha !== null &&
-        stamp.watchEnded !== true &&
-        threadPullRequestsOf(projection.thread).some(
-          (link) =>
-            link.source !== "stack-dismissed" &&
-            threadPullRequestKeysEqual(link, stamp) &&
-            link.watch?.startedAt === stamp.watchStartedAt &&
-            link.watch.checksPending === undefined,
-        ),
-    )
-  );
-}
-
-function isStalePullRequestWatchWake(
-  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
-  run: OrchestrationV2Run,
-): boolean {
-  const stamps = monitorPullRequestStamps(
-    projection.messages.find((message) => message.id === run.userMessageId)?.notification?.source,
-  );
-  return (
-    stamps.length > 0 && stamps.every((stamp) => isStalePullRequestWatchStamp(projection, stamp))
-  );
-}
+const {
+  isStalePullRequestWatchStamp,
+  isStalePullRequestWatchWake,
+  monitorPullRequestStamps,
+  pullRequestSnapshotEndsWatch,
+  pullRequestWatchWakeAwaitsRead,
+} = makePullRequestWatchWakes({ threadPullRequestsOf, threadPullRequestKeysEqual });
 
 /**
  * A queued wake covering several pull requests, rebuilt from the ones still current, or
@@ -3127,6 +3033,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const threadBlock = threadQueueBlock(projection);
       if (threadBlock !== null) {
         return { _tag: "waiting" as const, reason: threadBlock };
+      }
+
+      const rewound = projection.runs.filter(
+        (run) => run.status === "queued" && run.queueRewinding === true,
+      );
+      if (rewound.length > 0 && (yield* pendingRollback(projection.thread)) === undefined) {
+        const now = yield* DateTime.now;
+        yield* writeSystemEvents(
+          rewound.map((run) => ({
+            type: "run.updated" as const,
+            threadId,
+            runId: run.id,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: now,
+            payload: clearQueueRewinding(run),
+          })),
+        );
+        projection = yield* readCommandProjection(threadId, recentRuns);
       }
 
       if (yield* cancelStaleQuestionWakes(projection)) {

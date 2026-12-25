@@ -12,6 +12,8 @@ import * as DateTime from "effect/DateTime";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
+import { threadPullRequestKeysEqual, threadPullRequestsOf } from "../threadPullRequests.ts";
+
 const HELD_BY: Record<QueueHoldCause, string> = {
   stopped: msg("Held after Stop"),
   provider_failed: msg("Held after the provider failed"),
@@ -66,6 +68,7 @@ export function queuedRunStatusLines(
   if (config?.environment.capabilities.queueWaitReasons !== true) return new Map();
   const entries = describeQueue(projection, {
     now: DateTime.nowUnsafe(),
+    pullRequests: { threadPullRequestsOf, threadPullRequestKeysEqual },
     runtimeModeCeiling: config.managedPolicy?.limits?.maxRuntimeMode,
     isProviderDisabled: (instanceId) =>
       instanceDisabledForProject(config.settings, projection.thread.projectId, instanceId),

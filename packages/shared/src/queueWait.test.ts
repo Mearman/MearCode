@@ -67,6 +67,24 @@ const facts: QueueWaitFacts = {
   now,
   runtimeModeCeiling: undefined,
   isProviderDisabled: () => false,
+  pullRequests: {
+    threadPullRequestsOf: (thread) => thread.pullRequests ?? [],
+    threadPullRequestKeysEqual: () => true,
+  },
+};
+
+// A wake for a head that no watch has read since the push.
+const watchStartedAt = "2026-01-01T00:00:00.000Z";
+const unreadWake = message("2", {
+  createdBy: "agent",
+  creationSource: "provider",
+  notification: {
+    summary: "Checks failed",
+    source: { kind: "monitor", pullRequest: { headSha: "old", watchStartedAt } },
+  },
+});
+const watched = {
+  pullRequests: [{ source: "manual", watch: { startedAt: watchStartedAt, headSha: "old" } }],
 };
 
 const lastWait = (input: QueueWaitProjection, override: Partial<QueueWaitFacts> = {}) =>
@@ -100,8 +118,7 @@ const CASES: Record<
   },
   active_run: { input: projection({ runs: [running, waiting] }) },
   awaiting_checks: {
-    input: projection({ runs: [waiting] }),
-    facts: { awaitsRead: () => true },
+    input: projection({ thread: watched, runs: [waiting], messages: [unreadWake] }),
   },
   usage_limit: {
     input: projection({
@@ -139,6 +156,24 @@ describe("queue wait reason", () => {
         cause: null,
       });
     }
+  });
+
+  it("skips a wake awaiting a read when it explains the messages behind it", () => {
+    const input = projection({
+      thread: watched,
+      runs: [waiting, run("3")],
+      messages: [unreadWake, message("3")],
+    });
+    expect(lastWait(input, { isProviderDisabled: () => true }).reason).toBe("provider_disabled");
+    expect(lastWait(input).reason).toBe("starting");
+  });
+
+  it("shows the rewind for a run chosen from behind the next one", () => {
+    const input = projection({ runs: [waiting, run("3", { queueRewinding: true })] });
+    expect(describeQueue(input, facts).map((entry) => entry.wait.reason)).toEqual([
+      "rewinding",
+      "rewinding",
+    ]);
   });
 
   it("forgets the cause on release", () => {
