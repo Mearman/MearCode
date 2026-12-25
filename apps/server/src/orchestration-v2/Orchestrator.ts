@@ -680,6 +680,14 @@ export interface OrchestratorV2Shape {
     fields: ReadonlyArray<K>,
     filter?: ProjectionRecordFilter,
   ) => Effect.Effect<ProjectionRecords<K>, OrchestratorV2Error>;
+  readonly getPendingRequestRecords: (
+    threadId: ThreadId,
+  ) => Effect.Effect<
+    Effect.Success<
+      ReturnType<ProjectionStore.ProjectionStoreV2["Service"]["getPendingRequestRecords"]>
+    >,
+    OrchestratorV2Error
+  >;
   readonly getWorkspaceMoveBlocker: (
     records: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "runtimeRequests">,
   ) => Effect.Effect<"unfinished-work" | "checkpoint-capture" | null, OrchestratorProjectionError>;
@@ -21645,6 +21653,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       function (threadId, fields, filter) {
         return projectionStore
           .getThreadRecords(threadId, fields, filter)
+          .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+      },
+    ),
+    getPendingRequestRecords: Effect.fn("OrchestratorV2.getPendingRequestRecords")(
+      function (threadId) {
+        return projectionStore
+          .getPendingRequestRecords(threadId)
           .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       },
     ),

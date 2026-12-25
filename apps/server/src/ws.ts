@@ -75,6 +75,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
+  OrchestrationV2GetPendingRequestsError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2ThreadLaunchError,
 } from "@t3tools/contracts/orchestrationV2";
@@ -141,6 +142,7 @@ import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequ
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import { listAgentTools } from "./mcp/resolveAgentTools.ts";
+import { readPendingRequests } from "./orchestration-v2/PendingRequestsRead.ts";
 import { refusalReason } from "./orchestration-v2/CommandRefusal.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import { CanRememberProjectApproval } from "./orchestration-v2/CommandPolicy.ts";
@@ -3134,6 +3136,18 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
             ...(input.compactShell === true ? { compactShell: true as const } : {}),
             ...(input.compactIds === true ? { idTable: true as const } : {}),
           })),
+        ),
+      [ORCHESTRATION_V2_WS_METHODS.getPendingRequests]: (input) =>
+        Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+          Effect.andThen(readPendingRequests(threadManagement, input)),
+          Effect.mapError(
+            (cause) =>
+              new OrchestrationV2GetPendingRequestsError({
+                threadId: input.threadId,
+                message: `Failed to read the requests thread ${input.threadId} waits on`,
+                cause,
+              }),
+          ),
         ),
       [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (input) => {
         const pruneOffWindowMessages = input.acceptPrunedOffWindowMessages === true;

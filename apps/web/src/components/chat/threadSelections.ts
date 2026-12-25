@@ -13,7 +13,6 @@ import {
   deriveThreadStructureRuntime,
   type ProviderDrivers,
 } from "@t3tools/client-runtime/state/thread-execution";
-import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { stopRequestedRunIds } from "@t3tools/client-runtime/state/thread-workflows";
 import { isCompleteTurnItemRow } from "@t3tools/client-runtime/state/threads";
 import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
@@ -62,9 +61,6 @@ export const selectRowCounts = (structure: ThreadStructure | null) =>
         itemCount: structure.turnItems.length,
         visibleItemCount: structure.visibleTurnItems.length,
       };
-
-export const selectPendingRequests = (structure: ThreadStructure | null) =>
-  structure === null ? null : derivePendingThreadRequests(structure);
 
 export const selectStopRequestedRunIds = (structure: ThreadStructure | null) =>
   stopRequestedRunIds(structure);

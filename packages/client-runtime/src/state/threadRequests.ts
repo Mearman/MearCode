@@ -70,6 +70,8 @@ export interface ThreadPendingApproval {
   readonly options?: ReadonlyArray<ProviderApprovalOption>;
   readonly responseCapability: "live" | "not_resumable";
   readonly supportsFeedback?: boolean;
+  /** Text was left out of this copy; it cannot be accepted until the whole request loads. */
+  readonly cut?: true;
 }
 
 export interface ApprovalTextPart {
@@ -350,6 +352,7 @@ export interface ThreadPendingUserInput {
   readonly responseCapability: OrchestrationV2RuntimeRequest["responseCapability"]["type"];
   readonly responseMode?: "message";
   readonly dismissible: boolean;
+  readonly cut?: true;
 }
 
 export function questionAnswerModel(

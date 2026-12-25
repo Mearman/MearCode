@@ -1,4 +1,7 @@
-import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
+import {
+  createChildThreadApprovalsAtom,
+  type PendingThreadRequests,
+} from "@t3tools/client-runtime/state/thread-requests";
 import { useAtomValue } from "@effect/atom-react";
 import {
   type EnvironmentCatalogState,
@@ -7,6 +10,8 @@ import {
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import {
   createEnvironmentThreadDetailAtoms,
+  createPendingRequestAtoms,
+  startPendingRequestLoader,
   createEnvironmentThreadShellAtoms,
   createEnvironmentThreadStateAtoms,
   startIdleThreadPageSaver,
@@ -20,6 +25,7 @@ import { isBranchPullRequestLinkedElsewhere } from "@t3tools/client-runtime/thre
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -51,9 +57,18 @@ export const threadEnvironment = createThreadEnvironmentAtoms(
 );
 const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
 export const environmentThreadStateAtom = environmentThreads.stateAtom;
-export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
-  environmentThreads.stateAtom,
-);
+const threadDetails = createEnvironmentThreadDetailAtoms(environmentThreads.stateAtom);
+const pendingRequestAtoms = createPendingRequestAtoms({
+  runtime: connectionAtomRuntime,
+  threadShellAtom: (ref) => environmentThreadShells.threadShellAtom(ref),
+  detail: threadDetails,
+});
+/** A thread's own atoms; its pending requests are also known before it is opened. */
+export const environmentThreadDetails = {
+  ...threadDetails,
+  pendingRequestsAtom: pendingRequestAtoms.pendingRequestsAtom,
+  waitingCardsAtom: pendingRequestAtoms.waitingCardsAtom,
+};
 
 // The host can finish a message's run before its dispatch reply arrives. An ended run proves the
 // host took the message, so the send settles instead of holding the composer and the thread's queue.
@@ -97,12 +112,22 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
 });
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
-  pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
+  pendingRequestsAtom: pendingRequestAtoms.waitingRequestsAtom,
 });
 
 const EMPTY_THREAD_STATE_ATOM = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE)).pipe(
   Atom.withLabel("web-environment-thread:empty"),
 );
+
+const NO_PENDING_REQUESTS_ATOM = Atom.make<PendingThreadRequests | null>(null).pipe(
+  Atom.withLabel("web-pending-requests:empty"),
+);
+
+export function useThreadPendingRequests(ref: ScopedThreadRef | null) {
+  return useAtomValue(
+    ref === null ? NO_PENDING_REQUESTS_ATOM : environmentThreadDetails.pendingRequestsAtom(ref),
+  );
+}
 
 export function useEnvironmentThread(
   environmentId: EnvironmentId | null,
@@ -233,9 +258,12 @@ export const runningThreadKeepAliveAtom = createRunningThreadKeepAliveAtom({
   stateAtom: environmentThreads.stateAtom,
 });
 
-/** Saves each listed thread's latest page as it stops working, whatever screen shows. */
-export const installIdleThreadPages = () =>
-  startIdleThreadPageSaver({
+/**
+ * Saves each listed thread's latest page as it stops working, and reads what each waiting thread
+ * asks, whatever screen shows.
+ */
+export const installIdleThreadPages = () => {
+  const stopPages = startIdleThreadPageSaver({
     registry: appAtomRegistry,
     threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
     save: ({ environmentId, threadId }) =>
@@ -246,3 +274,13 @@ export const installIdleThreadPages = () =>
         { reportFailure: false },
       ),
   });
+  const stopRequests = startPendingRequestLoader({
+    registry: appAtomRegistry,
+    threadsAtom: environmentThreadShells.threadShellsAtom,
+    readAtom: pendingRequestAtoms.pendingReadAtom,
+  });
+  return () => {
+    stopPages();
+    stopRequests();
+  };
+};

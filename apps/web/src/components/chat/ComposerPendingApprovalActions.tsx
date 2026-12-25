@@ -1,4 +1,5 @@
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { approvalDecisionOptions } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type {
   ProviderApprovalDecision,
@@ -22,6 +23,8 @@ interface ComposerPendingApprovalActionsProps {
   canRespond: boolean;
   disabled?: boolean;
   options?: ReadonlyArray<ProviderApprovalOption> | undefined;
+  /** The request was read in part, so it cannot be accepted yet. */
+  cut?: true | undefined;
   onRespondToApproval: (
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
@@ -51,15 +54,18 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   canRespond,
   disabled = false,
   options: providerOptions,
+  cut,
   onRespondToApproval,
 }: ComposerPendingApprovalActionsProps) {
   const gt = useGT();
   const m = useMessages();
   const canRememberApproval = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   // Provider options carry server-authored labels; only the built-in defaults are translated.
-  const options: ReadonlyArray<ProviderApprovalOption> =
+  const options: ReadonlyArray<ProviderApprovalOption> = approvalDecisionOptions(
+    { cut },
     providerOptions ??
-    DEFAULT_APPROVAL_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
+      DEFAULT_APPROVAL_OPTIONS.map((option) => ({ ...option, label: m(option.label) })),
+  );
   const primaryOptions = options.filter(
     (option) => option.decision === "decline" || option.decision === "accept",
   );
@@ -72,6 +78,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
 
   return (
     <>
+      {cut ? <span className="text-muted-foreground text-xs">{m(msg("Loading…"))}</span> : null}
       {primaryOptions.map((option) => {
         const buttonProps = {
           disabled: disabled || isResponding || !canRespond,

@@ -78,6 +78,7 @@ function ChildApproval({
           canRespond={approval.responseCapability === "live"}
           disabled={!canRespond}
           options={approval.options}
+          cut={approval.cut}
           onRespondToApproval={async (requestId, decision) => {
             if (!canRespond || responding) return;
             setResponding(true);

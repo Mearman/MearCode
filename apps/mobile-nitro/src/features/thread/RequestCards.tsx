@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { approvalDecisionOptions } from "@t3tools/client-runtime/state/threads";
 import { isPendingUserInputOptionSelected } from "@t3tools/client-runtime/state/pending-user-input";
 import {
   approvalTextParts,
@@ -185,14 +186,17 @@ export function PendingApprovalCard(props: {
   );
   const responding = useAtomValue(respondingRequestsAtom)[approval.requestId] === true;
   const [explanationOpen, setExplanationOpen] = useState(false);
-  const options: ReadonlyArray<ProviderApprovalOption> = approval.options ?? [
-    { decision: "accept", label: m(msg("Allow once")) },
-    { decision: "acceptForSession", label: m(msg("Allow session")) },
-    {
-      decision: "decline",
-      label: m(msg({ context: "verb, rejects the approval request" })`Decline`),
-    },
-  ];
+  const options: ReadonlyArray<ProviderApprovalOption> = approvalDecisionOptions(
+    approval,
+    approval.options ?? [
+      { decision: "accept", label: m(msg("Allow once")) },
+      { decision: "acceptForSession", label: m(msg("Allow session")) },
+      {
+        decision: "decline",
+        label: m(msg({ context: "verb, rejects the approval request" })`Decline`),
+      },
+    ],
+  );
   const warning = options.find((option) => option.warning)?.warning;
   const canRespond = approval.responseCapability === "live";
   const { pushHooks } = approval;
@@ -255,6 +259,7 @@ export function PendingApprovalCard(props: {
           {m(NO_LONGER_AVAILABLE)}
         </Text>
       )}
+      {approval.cut ? <Text>{m(msg("Loading…"))}</Text> : null}
       {warning ? (
         <Text fontSize={12} lineHeight={18} color={theme.warningForeground}>
           {warning}
