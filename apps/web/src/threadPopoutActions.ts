@@ -13,6 +13,18 @@ import {
 } from "./threadPopoutStore";
 import { buildThreadRouteParams } from "./threadRoutes";
 
+type LoadThreadPopoutChat = Parameters<typeof openThreadPopout>[1];
+let loadChat: LoadThreadPopoutChat | undefined;
+
+/**
+ * The host that draws pop-outs supplies the import(). The EPUB preview page reaches this module
+ * through thread links, and an import() here makes Rolldown split the main bundle into extra
+ * startup chunks.
+ */
+export function provideThreadPopoutChat(load: LoadThreadPopoutChat): void {
+  loadChat = load;
+}
+
 /** Opens the thread in its own window. A failure leaves the thread where it is and says so. */
 export function popOutThread(threadRef: ScopedThreadRef, m: M, linked?: LinkedThreadTarget): void {
   const reportFailure = (error?: unknown) => {
@@ -22,7 +34,8 @@ export function popOutThread(threadRef: ScopedThreadRef, m: M, linked?: LinkedTh
       ...(error instanceof Error ? { description: error.message } : {}),
     });
   };
-  const loadChat = () => import("./components/threadPopoutChat");
+  // The EPUB preview page has no host, and its links never pop a thread out.
+  if (loadChat === undefined) return reportFailure();
   void openThreadPopout(threadRef, loadChat, linked).then((opened) => {
     if (!opened) reportFailure();
   }, reportFailure);

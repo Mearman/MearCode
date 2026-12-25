@@ -14,6 +14,7 @@ import { OwnerWindowContext } from "../lib/ownerWindow";
 import { moveWorkspaceFocus, startWorkspaceFocusIn } from "../lib/workspaceFocus";
 import { usePanelAnimationSettings } from "../panelAnimations";
 import { linkedThreadSurface } from "../linkedThreadSurface";
+import { provideThreadPopoutChat } from "../threadPopoutActions";
 import type { AppRouter } from "../router";
 import {
   type CommandHandlers,
@@ -47,6 +48,8 @@ import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import { PortalContainerContext } from "./ui/portal-container";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
+
+provideThreadPopoutChat(() => import("./threadPopoutChat"));
 
 /**
  * The router as a pop-out's chat uses it. The app has one router, and its location is what the
