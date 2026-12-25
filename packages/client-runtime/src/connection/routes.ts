@@ -412,18 +412,16 @@ export function mergeLearnedRoutes(input: {
       tailscaleOrigins.has(normalized(url)),
       tunnelOrigins.has(normalized(url)),
     );
-    if (isTunnelRoute(updated) === isTunnelRoute(route)) return [updated];
-    moved.push(updated);
-    return [];
+    if (isTunnelRoute(updated) !== isTunnelRoute(route)) moved.push(updated);
+    return [updated];
   });
-  // Routes can be ordered by hand, so a moved one goes behind the last that does not rank after it,
-  // not ahead of the first that does.
+  // Routes can be ordered by hand, so a moved one goes behind the last other that does not rank
+  // after it. With none, only a person can have put it where it is, and it stays.
   let next = moved.reduce<ReadonlyArray<ConnectionRoute>>((routes, route) => {
+    const others = routes.filter((other) => other !== route);
     const rank = routeRank(route);
-    const last = routes.findLastIndex((existing) => routeRank(existing) <= rank);
-    if (last === -1) return insertRoute(routes, route);
-    // Hermes lacks `toSpliced`.
-    return [...routes.slice(0, last + 1), route, ...routes.slice(last + 1)];
+    const last = others.findLastIndex((other) => routeRank(other) <= rank);
+    return last === -1 ? routes : [...others.slice(0, last + 1), route, ...others.slice(last + 1)];
   }, kept);
   for (const url of reported.values()) {
     if (known.has(url.origin)) continue;
