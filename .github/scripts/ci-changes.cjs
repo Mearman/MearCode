@@ -228,6 +228,7 @@ function decide(files, packages, full) {
       // Reads what contracts encodes with the pinned upstream release.
       stock_decode: has("@t3tools/contracts") || scriptsChanged,
       mobile_native: files === null || files.some((file) => MOBILE_NATIVE.test(file)),
+      mobile_bundle: has("@t3tools/mobile") || has("@t3tools/mobile-nitro"),
     },
   };
 }

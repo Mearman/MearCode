@@ -11,6 +11,8 @@
     "dev:client:preview": "eas env:exec preview 'EXPO_NO_DOTENV=1 APP_VARIANT=preview expo start --dev-client --scheme t3code-preview --lan'",
     "i18n:generate": "gt generate",
     "i18n:translate": "gt translate",
+    "bundle:check:ios": "expo export --platform ios --output-dir dist/bundle-check/ios",
+    "bundle:check:android": "expo export --platform android --output-dir dist/bundle-check/android",
     "start": "expo start",
     "start:dev": "APP_VARIANT=development expo start",
     "start:preview": "APP_VARIANT=preview expo start",
