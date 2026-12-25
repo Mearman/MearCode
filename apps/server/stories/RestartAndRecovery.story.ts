@@ -8,6 +8,7 @@ import * as Path from "effect/Path";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import type { Step } from "../testkit/story/Step.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Server Restart Continuation & Recovery", () => {
@@ -416,10 +417,15 @@ describe("Spec: Restored database", () => {
         Story.run(`write ${contents}`, fs.writeFileString(file, `${contents}\n`));
       const lost: Array<RunId> = [];
       let startRef = "";
-      const completedTurn = (start: string, prompt: string) => [
+      const completedTurn = (
+        start: string,
+        prompt: string,
+        whileRunning: ReadonlyArray<Step> = [],
+      ) => [
         write(`${start}-start`),
         Story.when(Thread.send(thread, prompt)),
         ...Story.turnStarts(thread, prompt),
+        ...whileRunning,
         write(`${start}-end`),
         Story.emit(Provider.turnCompleted(thread)),
       ];
@@ -433,7 +439,22 @@ describe("Spec: Restored database", () => {
         }),
 
         Story.restoreDatabase(),
-        completedTurn("kept", "second"),
+        // The new run is running, so an id shared with the lost run would stop it.
+        completedTurn("kept", "second", [
+          Story.when({
+            _tag: "CommandBuilder",
+            label: "interrupt the lost run",
+            threadId: thread,
+            build: (ctx, threadId) =>
+              Effect.succeed({
+                type: "run.interrupt",
+                commandId: ctx.nextCommandId("interrupt-lost"),
+                threadId,
+                runId: lost[0]!,
+              }),
+          }),
+          Story.rejected("OrchestratorDispatchError", /not interruptible/i),
+        ]),
         Story.projection(thread, ({ runs, checkpoints }) => {
           assert.notEqual(runs[0]!.id, lost[0]);
           startRef = checkpoints.find((checkpoint) => checkpoint.ordinalWithinScope === 0)!.ref;
@@ -446,20 +467,6 @@ describe("Spec: Restored database", () => {
               .pipe(Effect.map((contents) => assert.equal(contents, "kept-start\n"))),
           ),
         ),
-
-        Story.when({
-          _tag: "CommandBuilder",
-          label: "interrupt the lost run",
-          threadId: thread,
-          build: (ctx, threadId) =>
-            Effect.succeed({
-              type: "run.interrupt",
-              commandId: ctx.nextCommandId("interrupt-lost"),
-              threadId,
-              runId: lost[0]!,
-            }),
-        }),
-        Story.rejected("OrchestratorDispatchError", /run/i),
 
         Story.when(Thread.rollback(thread, 0)),
         Story.call(Provider.rollbackThread, { threadId: thread }),
