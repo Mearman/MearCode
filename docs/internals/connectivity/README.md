@@ -80,6 +80,7 @@ Each mechanism is built once and used by every issue it serves.
 | [Agent tools](agent-tools.md): what agents and scripts see and may safely retry                                                          | #70, #48                                           |
 | [Discovery and introductions](discovery-and-introductions.md): finding machines and approving once                                       | #111, #140, #110, #115, #118, #109                 |
 | [Compatibility and measurement](compatibility-and-measurement.md): proof against stock upstream T3 Code, and work done per action        | #103, #82, and the acceptance of every other issue |
+| [Self-healing of stored records](self-healing.md): repair, set aside and report a record that will not decode | Its own nodes, SR1 to SR4 |
 
 ## What is on by default
 
