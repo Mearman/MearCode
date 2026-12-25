@@ -8409,5 +8409,6 @@
   "0308bab3285da649": "Zurückgestellt",
   "8e4718c779c60cce": "Erledigt",
   "a7f8bfc94f9b610f": "Zeigt mehr Threads der Gruppe.",
-  "6aa6f5c0366f2336": [["label"], ", zeigt alle Threads"]
+  "6aa6f5c0366f2336": [["label"], ", zeigt alle Threads"],
+  "33312173e5d08a50": [["label"], ", zeigt arbeitende Threads"]
 }

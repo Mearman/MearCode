@@ -628,7 +628,11 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
             ? gt`${{ project: scope.title }}, working`
             : scope.title;
   const folderLabel =
-    props.state === "expanded" ? gt`${{ label: statusLabel }}, showing all threads` : statusLabel;
+    props.state === "expanded"
+      ? gt`${{ label: statusLabel }}, showing all threads`
+      : props.state === "working"
+        ? gt`${{ label: statusLabel }}, showing working threads`
+        : statusLabel;
   return (
     <View className={cn("mt-2 flex-row items-center", sidebarPane ? "pl-3 pr-1" : "pl-5 pr-3")}>
       <Pressable
@@ -689,6 +693,7 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
         <ThreadListHeadingChevron
           collapsed={props.collapsed}
           expanded={props.state === "expanded"}
+          working={props.state === "working"}
           tint={mutedTint}
         />
       </Pressable>
@@ -950,7 +955,8 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
           accessibilityHint={
             heading.collapsed
               ? gt`Shows the group's threads.`
-              : heading.state === "unsettled" && heading.present.length > 0
+              : (heading.state === "unsettled" || heading.state === "working") &&
+                  heading.present.length > 0
                 ? gt`Shows more of the group's threads.`
                 : gt`Hides the group's threads.`
           }
@@ -966,6 +972,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
             <ThreadListHeadingChevron
               collapsed={heading.collapsed}
               expanded={heading.state === "expanded"}
+              working={heading.state === "working"}
               tint={mutedTint}
             />
           </View>
@@ -1036,20 +1043,31 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
   );
 });
 
-/** Right when collapsed, down when open, doubled when settled threads are listed too. */
+/** Right when collapsed, down when open, dotted with working threads listed, doubled with all. */
 function ThreadListHeadingChevron(props: {
   readonly collapsed: boolean;
   readonly expanded: boolean;
+  readonly working?: boolean;
   readonly tint: string;
 }) {
   return (
-    <SymbolView
-      name={props.expanded ? "chevron.down.2" : "chevron.down"}
-      size={12}
-      tintColorClassName={props.tint}
-      type="monochrome"
-      style={{ transform: [{ rotate: props.collapsed ? "-90deg" : "0deg" }] }}
-    />
+    <View>
+      <SymbolView
+        name={props.expanded ? "chevron.down.2" : "chevron.down"}
+        size={12}
+        tintColorClassName={props.tint}
+        type="monochrome"
+        style={{ transform: [{ rotate: props.collapsed ? "-90deg" : "0deg" }] }}
+      />
+      {props.working ? (
+        <View
+          className={cn(
+            "absolute -right-0.5 -bottom-0.5 h-1 w-1 rounded-full",
+            FOLDER_DOT_CLASS_NAME.working,
+          )}
+        />
+      ) : null}
+    </View>
   );
 }
 

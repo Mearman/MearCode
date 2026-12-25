@@ -312,8 +312,8 @@ export function headingShelfKey(headingKey: string, shelf: HeadingShelf) {
   return `${shelf}:${headingKey}`;
 }
 
-/** Collapsed, open with something still on a closed shelf or nothing to shelve, or all open. */
-export type ThreadHeadingState = "collapsed" | "unsettled" | "expanded";
+/** Collapsed, open, open with the Working shelf but not every shelf, or all shelves open. */
+export type ThreadHeadingState = "collapsed" | "unsettled" | "working" | "expanded";
 
 function threadHeadingState(
   collapsed: boolean,
@@ -321,7 +321,8 @@ function threadHeadingState(
   present: readonly HeadingShelf[],
 ): ThreadHeadingState {
   if (collapsed) return "collapsed";
-  return present.length > 0 && present.every((shelf) => open.has(shelf)) ? "expanded" : "unsettled";
+  if (present.length > 0 && present.every((shelf) => open.has(shelf))) return "expanded";
+  return present.includes("working") && open.has("working") ? "working" : "unsettled";
 }
 
 export interface ThreadHeadingView {
