@@ -1197,6 +1197,20 @@ it.live.each([
         .start({ threadId, environmentId: box.environmentId })
         .pipe(Effect.flip);
       expect(refused.message).toContain("started over a limited link");
+      const unasked = yield* a.handoff
+        .propose(
+          {
+            environmentId: box.environmentId,
+            thread: {
+              threadId,
+              providerSessionId: "provider-session:fenced",
+              providerInstanceId: modelSelection.instanceId,
+            },
+          } as Parameters<typeof a.handoff.propose>[0],
+          {},
+        )
+        .pipe(Effect.flip);
+      expect(unasked.message).toContain("started over a limited link");
       expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff).toBeUndefined();
 
       yield* a.orchestrator.dispatch({

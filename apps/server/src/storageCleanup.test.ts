@@ -61,7 +61,7 @@ import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts
 import * as TerminalManager from "./terminal/Manager.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import { withTurnStartLease } from "./workspace/workspaceLease.ts";
-import { describe, expect, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import { storageCleanupPullRequestMerged, storageCleanupThreadIdle } from "./storageCleanup.ts";
 import { CodexProviderCapabilities } from "./orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -358,6 +358,7 @@ const cleanupFixture = (
     worktreeOnDelete: true,
   },
   sqlOverride?: SqlClient.SqlClient,
+  managedPolicy?: Settings.ServerSettingsService["Service"]["managedPolicy"],
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -428,6 +429,7 @@ const cleanupFixture = (
       Effect.provideService(Settings.ServerSettingsService, {
         getSettings: Effect.sync(() => settings),
         subscribeChanges: Effect.succeed(Stream.empty),
+        managedPolicy,
       } as unknown as Settings.ServerSettingsService["Service"]),
       Effect.provideService(ProjectStore.ProjectStoreV2, {
         list: () => Effect.sync(() => projectRoots.map((workspaceRoot) => ({ workspaceRoot }))),
@@ -4255,3 +4257,70 @@ describe("settled worktree rechecks", () => {
       ),
   );
 });
+
+it.live.each([
+  { ceiling: undefined, commands: "permitted" },
+  { ceiling: "auto", commands: "request-not-permitted" },
+] as const)(
+  "removing a full-access link's task folder under $ceiling: $commands",
+  (row) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, repo, command, setTaskFolders, setThreads } = yield* cleanupFixture(
+          undefined,
+          undefined,
+          row.ceiling === undefined
+            ? undefined
+            : {
+                organization: "Example Corp",
+                lockedSettings: [],
+                limits: { maxRuntimeMode: row.ceiling },
+              },
+        );
+        const api = `${repo}/dist/api`;
+        yield* fs.makeDirectory(api, { recursive: true });
+        yield* command(api, ["init", "-b", "main"]);
+        yield* command(api, ["config", "user.email", "cleanup@example.test"]);
+        yield* command(api, ["config", "user.name", "Cleanup test"]);
+        yield* fs.writeFileString(`${api}/tracked.txt`, "original\n");
+        yield* command(api, ["add", "."]);
+        yield* command(api, ["commit", "-m", "initial"]);
+        const context = yield* Layer.build(
+          layerTaskFoldersWithGit({
+            workspaceRoot: repo,
+            trackedFolders: [{ name: "api", path: api }],
+            thread: null,
+          }).pipe(Layer.provide(NodeCrypto.layer)),
+        );
+        const taskFolders = Context.get(context, TaskFolders.TaskFolders);
+        const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
+        const { taskFolder } = yield* taskFolders.create({
+          plan: plan!,
+          branch: "task",
+          projectStart: { refName: "main", baseRefName: "main" },
+          startFromOrigin: false,
+          projectCommands: "permitted",
+        });
+        const asked: Array<TaskFolders.ProjectCommandsNow | undefined> = [];
+        setTaskFolders({
+          find: taskFolders.find,
+          remove: (input) =>
+            Effect.suspend(() => {
+              asked.push(input.projectCommands);
+              return taskFolders.remove(input);
+            }),
+        });
+        setThreads([
+          shell({
+            branch: "task",
+            worktreePath: taskFolder.root,
+            linkOrigin: { sessionId: "mcp-session:linked", label: "Laptop", access: "full-access" },
+          }),
+        ]);
+
+        yield* service.runNow;
+
+        assert.deepEqual(asked, [row.commands]);
+      }),
+    ),
+);

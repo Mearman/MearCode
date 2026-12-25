@@ -506,3 +506,48 @@ it.effect.each([
         : retry.pipe(Effect.provide(Layer.fresh(layerRestore)));
     }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect.each([
+  { ceiling: undefined, commands: "permitted" },
+  { ceiling: "auto", commands: "request-not-permitted" },
+] as const)("restoring a full-access link's task folder under $ceiling: $commands", (row) =>
+  Effect.gen(function* () {
+    const { path, workspaceRoot, worktreePath, thread } = yield* fixture;
+    const store = yield* TaskFolderStore.TaskFolderStore;
+    yield* store.put({
+      root: worktreePath,
+      projectId: thread.projectId,
+      projectRoot: workspaceRoot,
+      anchor: workspaceRoot,
+      projectPath: worktreePath,
+      projectIsWorktree: true,
+      repositories: [],
+    });
+    const taskFolders = yield* TaskFolders.TaskFolders;
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const asked: Array<TaskFolders.ProjectCommandsNow> = [];
+    const restore = yield* WorktreeRestore.makeRestoreMissingWorktree(() => Effect.void).pipe(
+      Effect.provideService(TaskFolders.TaskFolders, {
+        ...taskFolders,
+        restore: (input) =>
+          Effect.suspend(() => {
+            asked.push(input.projectCommands);
+            return taskFolders.restore(input);
+          }),
+      }),
+      Effect.provideService(ServerSettings.ServerSettingsService, {
+        ...settings,
+        managedPolicy:
+          row.ceiling === undefined
+            ? undefined
+            : { organization: "Example Corp", lockedSettings: [], limits: { maxRuntimeMode: row.ceiling } },
+      }),
+    );
+    yield* restore({
+      ...thread,
+      linkOrigin: { sessionId: "mcp-session:linked", label: "Laptop", access: "full-access" },
+    });
+    assert.deepEqual(asked, [row.commands]);
+    assert.isTrue(path.isAbsolute(worktreePath));
+  }).pipe(Effect.provide(layerTest)),
+);

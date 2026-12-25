@@ -20,6 +20,7 @@ import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
@@ -55,6 +56,10 @@ const clientLaunchHarness = (input: {
   readonly isScratchProject?: (projectId: ProjectId) => boolean;
   readonly onDeleteProject?: (projectId: ProjectId) => void;
   readonly importThread?: ThreadImportService.ThreadImportService["Service"]["importThread"];
+  readonly handoffImport?: HandoffImport.HandoffImport["Service"];
+  /** The administrator's limit on the request, where the client's own level is higher. */
+  readonly scopeCeiling?: RuntimeMode;
+  readonly clientAccess?: RuntimeMode;
 }) => {
   const projectId = ProjectId.make("project:client-target");
   const modelSelection = {
@@ -239,7 +244,11 @@ const clientLaunchHarness = (input: {
     layerWrappedProjects,
     layerWrappedManagedFolders,
     layerWrappedImport,
+    input.handoffImport === undefined
+      ? Layer.empty
+      : Layer.succeed(HandoffImport.HandoffImport, input.handoffImport),
     Layer.succeed(McpInvocationContext.McpInvocationContext, {
+      ...(input.scopeCeiling === undefined ? {} : { runtimeModeCeiling: input.scopeCeiling }),
       environmentId,
       requestNamespace: "client:session-1",
       thread:
@@ -255,7 +264,7 @@ const clientLaunchHarness = (input: {
           ? {
               sessionId: "session-1",
               label: "Claude Code",
-              access: input.runtimeModeCeiling,
+              access: input.clientAccess ?? input.runtimeModeCeiling,
               ...(input.linked ? { linked: true } : {}),
               hostedAppUrl: input.hostedAppUrl,
             }
@@ -1074,4 +1083,53 @@ it.effect("a project read reports the automatic pull that Settings applies", () 
       expect(result.at(-1)?.result).toMatchObject({ id: projectId, autoPull: true });
     }),
   ),
+);
+
+it.effect.each([
+  { ceiling: undefined, fenced: false },
+  { ceiling: "auto", fenced: true },
+] as const)("a bundle from a full-access link under $ceiling arrives fenced: $fenced", (row) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fenced: Array<boolean> = [];
+      const { projectId, modelSelection, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "auto",
+        clientAccess: "full-access",
+        ...(row.ceiling === undefined ? {} : { scopeCeiling: row.ceiling }),
+        launched: [],
+        linked: true,
+        handoffImport: HandoffImport.HandoffImport.of({
+          destination: (input) => Effect.succeed({ projectId: input.projectId! }),
+          applyBundle: (input) =>
+            Effect.suspend(() => {
+              fenced.push(input.fenced);
+              return Effect.die("the bundle is not applied here");
+            }),
+        }),
+        importThread: (input) =>
+          input.workspace!(ThreadId.make("thread:import:test")).pipe(
+            Effect.exit,
+            Effect.as({
+              threadId: ThreadId.make("thread:import:test"),
+              projectId: input.projectId,
+              created: true,
+              runId: null,
+            }),
+          ),
+      });
+      yield* call("t3_thread_import", {
+        source: {
+          environmentId: EnvironmentId.make("elsewhere"),
+          threadId: ThreadId.make("thread-there"),
+          handoffId: "handoff-bundle",
+        },
+        projectId,
+        title: "Moved",
+        modelSelection,
+        messages: [],
+        bundle: { attachmentId: "pending-bundle", branch: "feature", tip: "a", snapshot: "b" },
+      });
+      expect(fenced).toEqual([row.fenced]);
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
 );
