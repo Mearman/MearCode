@@ -446,7 +446,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         // A pull request wake is judged against the notice that ended a watch, delivered earlier.
         const judged = queuedMessages.some(
           ({ notification }) =>
-            notification?.source.kind === "monitor" && notification.source.pullRequest !== undefined,
+            notification?.source.kind === "monitor" &&
+            notification.source.pullRequest !== undefined,
         )
           ? (yield* threads
               .getProjectThreadRecords(
