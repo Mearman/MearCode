@@ -2,7 +2,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ForwardCompatibleArray } from "@t3tools/contracts/baseSchemas";
+import { ServerDirectEndpointKind } from "@t3tools/contracts/server";
 import { it as effectIt } from "@effect/vitest";
 import * as NodeNet from "node:net";
 import type * as NodeOS from "node:os";
@@ -11,6 +12,7 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -256,6 +258,21 @@ describe("resolveBoundEndpoints by interface", () => {
       ]);
     },
   );
+
+  it("keeps a marked address in a client that does not know the mark", () => {
+    const stockEndpoints = ForwardCompatibleArray(
+      Schema.Struct({ kind: ServerDirectEndpointKind, httpBaseUrl: Schema.String }),
+    );
+    const reported = resolveBoundEndpoints({
+      platform: "darwin",
+      host: "0.0.0.0",
+      port: 3773,
+      interfaces: { utun3: virtualInterface("10.8.0.2", NO_HARDWARE_ADDRESS) },
+    });
+    expect(Schema.decodeUnknownSync(stockEndpoints)(reported)).toEqual([
+      { kind: "lan", httpBaseUrl: "http://10.8.0.2:3773/" },
+    ]);
+  });
 
   it("does not mark an address a LAN interface also has, or one bound explicitly", () => {
     const interfaces = { utun3: nic, en0: nic };
