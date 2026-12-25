@@ -81,9 +81,7 @@ import {
 import { orchestratorMcpQuestionBlocksSend } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderInstanceId, type ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import {
-  resolveProjectProviderInstanceEnabled,
-} from "@t3tools/contracts/settings";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import {
   type ThreadPullRequestLink,
   type ThreadPullRequestWatch,

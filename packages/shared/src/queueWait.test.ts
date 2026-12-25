@@ -76,6 +76,8 @@ const running = run("1", { status: "running", queuePosition: null });
 const waiting = run("2");
 const limitFailure = {
   type: "error",
+  status: "failed",
+  updatedAt: now,
   runId: "run:1",
   nodeId: "node:1",
   ordinal: 1,
