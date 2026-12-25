@@ -10,11 +10,14 @@ import {
   GuestMessageId,
   GuestShareId,
   MessageId,
+  ProjectId,
   RunId,
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type {
   OrchestrationV2Command,
   OrchestrationV2ServerCommand,
@@ -32,8 +35,10 @@ import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "./EventSink.ts";
 import { OrchestratorDispatchError } from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
@@ -175,6 +180,98 @@ it.effect("retains claimed copies when dispatch failure may have been accepted",
     );
     expect(threadFiles).toHaveLength(1);
     expect(NodeFS.existsSync(NodePath.join(config.attachmentsDir, `${pendingId}.png`))).toBe(true);
+  }).pipe(Effect.provide(layerIntakeTest)),
+);
+
+it.effect("releases the copies of a send that a planning fault stopped, and takes it again", () =>
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const threadId = ThreadId.make("thread-planning-fault");
+    const instanceId = ProviderInstanceId.make("codex");
+    const modelSelection = { instanceId, model: "gpt-5.1-codex" };
+    const pendingId = ChatAttachmentId.make(createPendingAttachmentId()!);
+    NodeFS.writeFileSync(
+      NodePath.join(config.attachmentsDir, `${pendingId}.png`),
+      new Uint8Array([1, 2, 3]),
+    );
+    const copies = () =>
+      NodeFS.readdirSync(config.attachmentsDir).filter((entry) => entry.startsWith(`${threadId}-`));
+    let storageFails = false;
+    const runtime = ProviderReplayHarness.layerWithRegistry(
+      { name: "thread-message-intake-planning-fault" },
+      ProviderAdapterRegistry.layerFromAdapters([
+        {
+          instanceId,
+          driver: ProviderDriverKind.make("codex"),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+          openSession: () => Effect.die("No provider process needed to take a message"),
+        } as ProviderAdapter.ProviderAdapter["Service"],
+      ]),
+      {
+        databaseLayer: SqlitePersistence.layerMemory,
+        runEffectWorker: false,
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getMessageCount: (id) =>
+            storageFails
+              ? Effect.fail(
+                  new ProjectionStore.ProjectionStoreReadError({
+                    threadId: id,
+                    cause: new Error("database is locked"),
+                  }),
+                )
+              : store.getMessageCount(id),
+        }),
+      },
+    );
+
+    yield* Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      yield* threads.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-planning-fault"),
+        threadId,
+        projectId: ProjectId.make("project:planning-fault"),
+        title: "Planning fault",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const send = dispatchCommand({
+        type: "message.dispatch",
+        commandId: CommandId.make("send-planning-fault"),
+        threadId,
+        messageId: MessageId.make("message:planning-fault"),
+        text: "Look at this",
+        titleSeed: "Look at this",
+        attachments: [
+          {
+            type: "image",
+            id: pendingId,
+            name: "screen.png",
+            mimeType: "image/png",
+            sizeBytes: 3,
+          },
+        ],
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      storageFails = true;
+      expect((yield* Effect.flip(send))._tag).toBe("OrchestratorDispatchError");
+      expect(copies()).toEqual([]);
+
+      storageFails = false;
+      yield* send;
+      expect(copies()).toHaveLength(1);
+    }).pipe(Effect.provide(runtime));
   }).pipe(Effect.provide(layerIntakeTest)),
 );
 
