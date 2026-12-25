@@ -34,13 +34,11 @@ const NOTHING_PENDING: OrchestrationV2PendingRequests = {
 };
 
 /** The pending requests and their cards in a thread's newest page, which always includes them. */
-export function pendingRequestsInPage(
+function pendingRequestsInPage(
   snapshotSequence: number,
   projection: Pick<OrchestrationV2ThreadProjection, "runtimeRequests" | "turnItems">,
 ): OrchestrationV2PendingRequests {
-  const runtimeRequests = projection.runtimeRequests.filter(
-    (entry) => entry.status === "pending",
-  );
+  const runtimeRequests = projection.runtimeRequests.filter((entry) => entry.status === "pending");
   const pending = new Set<string>(runtimeRequests.map((entry) => entry.id));
   return {
     snapshotSequence,
@@ -56,7 +54,7 @@ export function pendingRequestsInPage(
 }
 
 /** `read` with each request in `whole` replacing its cut copy. */
-export function withWholeRequest(
+function withWholeRequest(
   read: OrchestrationV2PendingRequests,
   requestId: RuntimeRequestId,
   whole: OrchestrationV2PendingRequests,
@@ -74,41 +72,41 @@ export function withWholeRequest(
  * cut is then loaded whole, `emit` showing the cut copies meanwhile. Any other server is asked
  * for the thread's newest page once, never subscribed to.
  */
-export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRequests")(
-  function* (
-    threadId: ThreadId,
-    emit: (value: OrchestrationV2PendingRequests) => Effect.Effect<void>,
-  ) {
-    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-    const session = yield* SubscriptionRef.get(supervisor.session);
-    if (Option.isNone(session)) return NOTHING_PENDING;
-    const config = yield* Effect.option(session.value.initialConfig);
-    if (Option.isNone(config)) return NOTHING_PENDING;
-    if (config.value.environment.capabilities.pendingRequestsRead === true) {
-      let read = yield* request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, { threadId });
-      if (read.cut.length > 0) yield* emit(read);
-      for (const requestId of read.cut) {
-        const whole = yield* request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, {
-          threadId,
-          requestId,
-        });
-        read = withWholeRequest(read, requestId, whole);
-      }
-      return read;
+export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRequests")(function* (
+  threadId: ThreadId,
+  emit: (value: OrchestrationV2PendingRequests) => Effect.Effect<void>,
+) {
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  const session = yield* SubscriptionRef.get(supervisor.session);
+  if (Option.isNone(session)) return NOTHING_PENDING;
+  const config = yield* Effect.option(session.value.initialConfig);
+  if (Option.isNone(config)) return NOTHING_PENDING;
+  if (config.value.environment.capabilities.pendingRequestsRead === true) {
+    let read = yield* request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, { threadId });
+    if (read.cut.length > 0) yield* emit(read);
+    for (const requestId of read.cut) {
+      const whole = yield* request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, {
+        threadId,
+        requestId,
+      });
+      read = withWholeRequest(read, requestId, whole);
     }
-    // A server that does not page snapshots would answer with the whole thread.
-    if (config.value.threadSnapshotPagination !== true) return NOTHING_PENDING;
-    const prepared = yield* SubscriptionRef.get(supervisor.prepared);
-    if (Option.isNone(prepared)) return NOTHING_PENDING;
-    const loader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
-    const page = yield* loader.load(prepared.value, threadId);
-    return page._tag === "present"
-      ? pendingRequestsInPage(page.snapshot.snapshotSequence, page.snapshot.projection)
-      : NOTHING_PENDING;
-  },
-);
+    return read;
+  }
+  // A server that does not page snapshots would answer with the whole thread.
+  if (config.value.threadSnapshotPagination !== true) return NOTHING_PENDING;
+  const prepared = yield* SubscriptionRef.get(supervisor.prepared);
+  if (Option.isNone(prepared)) return NOTHING_PENDING;
+  const loader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
+  const page = yield* loader.load(prepared.value, threadId);
+  return page._tag === "present"
+    ? pendingRequestsInPage(page.snapshot.snapshotSequence, page.snapshot.projection)
+    : NOTHING_PENDING;
+});
 
-export function pendingRequestsFromRead(read: OrchestrationV2PendingRequests): PendingThreadRequests {
+export function pendingRequestsFromRead(
+  read: OrchestrationV2PendingRequests,
+): PendingThreadRequests {
   const derived = derivePendingThreadRequests(read);
   if (read.cut.length === 0) return derived;
   const cut = new Set<string>(read.cut);
@@ -168,9 +166,7 @@ export function createPendingRequestAtoms<R, E>(input: {
   };
 }) {
   const waitingKey = Atom.family((key: string) =>
-    Atom.make(
-      (get) => get(input.threadShellAtom(parseThreadKey(key)))?.waitingRequestKey ?? null,
-    ),
+    Atom.make((get) => get(input.threadShellAtom(parseThreadKey(key)))?.waitingRequestKey ?? null),
   );
   const query = createEnvironmentQueryAtomFamily(input.runtime, {
     label: "environment-data:thread:pending-requests",
