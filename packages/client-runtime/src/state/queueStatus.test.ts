@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import { mSource } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -16,6 +17,7 @@ const projection = {
     ordinal,
     status: "queued",
     queueHeld: true,
+    requestedAt: DateTime.makeUnsafe(`2026-01-01T00:00:0${ordinal}Z`),
     ...(ordinal === 2 ? { queueHoldCause: "stopped" } : {}),
     userMessageId: `message:${ordinal}`,
     providerInstanceId: "codex",
