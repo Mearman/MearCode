@@ -528,7 +528,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       }
       if (!(yield* isLiveLease(lease))) return;
       const fingerprint = reported
-        .map((endpoint) => `${endpoint.kind ?? ""}\0${endpoint.httpBaseUrl}`)
+        .map(
+          (endpoint) =>
+            `${endpoint.kind ?? ""}\0${endpoint.httpBaseUrl}\0${endpoint.tunnel === true}`,
+        )
         .join("\n");
       if (fingerprint === handled) {
         if (pendingHttpOriginCheck && !options.requestHttpOriginCheck) {
