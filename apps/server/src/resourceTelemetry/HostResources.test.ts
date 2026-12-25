@@ -15,6 +15,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Config from "../config.ts";
+import { makeProbeSlots, ProbeSlots } from "../process/probeSlots.ts";
 import * as HostResources from "./HostResources.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import * as WindowsFixedDrives from "./windowsFixedDrives.ts";
@@ -159,6 +160,8 @@ const linuxHost = (
         }),
         Layer.succeed(HostProcess.Platform, "linux"),
         probes.layer,
+        // Its hung probes must not hold the slots of later tests.
+        Layer.succeed(ProbeSlots, makeProbeSlots()),
         NativeTelemetryClient.layerTest(),
         layerConfig,
         Layer.succeed(
@@ -303,14 +306,14 @@ describe("HostResources.layer", () => {
       yield* TestClock.adjust("3 seconds");
       const snapshot = yield* Fiber.join(first);
       expect(snapshot.cpuCount).toBe(8);
-      // Primary T3 paths (2) + optional discovery (1) stay strictly below libuv's 4-worker default.
-      expect(probes.statfsCalls()).toBe(3);
+      // The primary T3 paths hold both path slots, so optional discovery never starts.
+      expect(probes.statfsCalls()).toBe(2);
       expect(probes.realpathCalls() + probes.statfsCalls()).toBeLessThanOrEqual(3);
       yield* TestClock.adjust("6 seconds");
       const second = yield* Effect.forkChild(hostResources.read);
       yield* TestClock.adjust("200 millis");
       yield* Fiber.join(second);
-      expect(probes.statfsCalls()).toBe(3);
+      expect(probes.statfsCalls()).toBe(2);
       expect(probes.realpathCalls() + probes.statfsCalls()).toBeLessThanOrEqual(3);
     }).pipe(
       Effect.provide(
