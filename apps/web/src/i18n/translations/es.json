@@ -1027,7 +1027,7 @@
   "fc91c1eb7377cc01": "Retenido porque falló el proveedor",
   "38d72d6926faad4d": "Retenido porque el proveedor está desactivado",
   "27f20711d83f906e": "Retenido porque falta el worktree",
-  "039771c191b662df": "Retenido mientras hay trabajo en segundo plano",
+  "cc6557ebe558e995": "Retenido porque había trabajo en segundo plano",
   "95074a5a3c4b753e": "Retenido tras un reinicio",
   "3be5b6d34d4899d9": "Retenido porque quizá ya llegó al agente",
   "f64e24d7f4fb68e1": "El hilo está archivado",

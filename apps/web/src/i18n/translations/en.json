@@ -1008,7 +1008,7 @@
   "fc91c1eb7377cc01": "Held after the provider failed",
   "38d72d6926faad4d": "Held because the provider is disabled",
   "27f20711d83f906e": "Held because the worktree is missing",
-  "039771c191b662df": "Held while background work runs",
+  "cc6557ebe558e995": "Held because background work was running",
   "95074a5a3c4b753e": "Held after a restart",
   "3be5b6d34d4899d9": "Held because it may already have reached the agent",
   "f64e24d7f4fb68e1": "The thread is archived",

@@ -1040,7 +1040,7 @@
   "fc91c1eb7377cc01": "Pausad efter att leverantören misslyckades",
   "38d72d6926faad4d": "Pausad eftersom leverantören är inaktiverad",
   "27f20711d83f906e": "Pausad eftersom arbetsträdet saknas",
-  "039771c191b662df": "Pausad medan bakgrundsarbete pågår",
+  "cc6557ebe558e995": "Pausad eftersom bakgrundsarbete pågick",
   "95074a5a3c4b753e": "Pausad efter en omstart",
   "3be5b6d34d4899d9": "Pausad eftersom det redan kan ha nått agenten",
   "f64e24d7f4fb68e1": "Tråden är arkiverad",

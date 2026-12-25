@@ -1376,7 +1376,7 @@
   "fc91c1eb7377cc01": "Wstrzymane po błędzie dostawcy",
   "38d72d6926faad4d": "Wstrzymane, bo dostawca jest wyłączony",
   "27f20711d83f906e": "Wstrzymane, bo brakuje drzewa roboczego",
-  "039771c191b662df": "Wstrzymane na czas pracy w tle",
+  "cc6557ebe558e995": "Wstrzymane, ponieważ trwała praca w tle",
   "95074a5a3c4b753e": "Wstrzymane po ponownym uruchomieniu",
   "3be5b6d34d4899d9": "Wstrzymane, bo mogła już dotrzeć do agenta",
   "f64e24d7f4fb68e1": "Wątek jest zarchiwizowany",
