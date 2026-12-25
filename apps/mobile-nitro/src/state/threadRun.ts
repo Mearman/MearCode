@@ -79,6 +79,7 @@ import {
   reviewCommentThreadKeysAtom,
   waitForReviewCommentsLoaded,
 } from "./reviewComments.ts";
+import { shownRunStop } from "./shownRunStop.ts";
 import {
   environmentProjects,
   environmentThreadDetails,
@@ -173,10 +174,7 @@ export function armLiveActivityForThread(ref: ThreadRef, fallbackTitle = "") {
 }
 
 export function stopThread(ref: ThreadRef, runId: RunId) {
-  return runAtomCommand(appAtomRegistry, threadEnvironment.interruptTurn, {
-    environmentId: ref.environmentId,
-    input: { threadId: ref.threadId, runId },
-  });
+  return runAtomCommand(appAtomRegistry, threadEnvironment.interruptTurn, shownRunStop(ref, runId));
 }
 
 /** apps/mobile's Resume: continues a stopped or usage-limited run, else releases the held queue. */
