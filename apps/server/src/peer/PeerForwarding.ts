@@ -11,13 +11,16 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import type { PeerLinkError } from "@t3tools/contracts/peerLink";
 import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Tool from "effect/ai/Tool";
 
@@ -34,8 +37,31 @@ import {
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
+import * as PeerSends from "./PeerSends.ts";
 
 type Scope = McpInvocationContext.McpInvocationScope;
+
+/**
+ * What a forwarded tool does with its `clientRequestId`. `creates` starts something there, so its
+ * key is kept with its link; `repeats` is safe to send over any link; `finds` only reads with it.
+ */
+export const CLIENT_REQUEST_ID_USE: Readonly<Record<string, "creates" | "repeats" | "finds">> = {
+  t3_thread_send: "creates",
+  t3_thread_launch: "creates",
+  t3_thread_interrupt: "repeats",
+  t3_thread_update: "repeats",
+  t3_thread_list: "finds",
+};
+
+/** A key the caller knows the call by, for a call made on its behalf under another. */
+export interface SendKey {
+  readonly operation: string;
+  readonly clientRequestId: string;
+  /** The caller passed none, so it was made here. */
+  readonly madeHere: boolean;
+  /** What the caller asked for, which a repeat must match. */
+  readonly asked: unknown;
+}
 
 /**
  * Runs T3 MCP tools in a linked environment for an agent here. The tool's own
@@ -55,6 +81,7 @@ export class PeerForwarding extends Context.Service<
       tool: T,
       environmentId: EnvironmentId,
       params: Tool.Parameters<T>,
+      sendKey?: SendKey,
     ) => Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure>;
     /** `t3_thread_read` there. */
     readonly readThread: (
@@ -117,6 +144,8 @@ const make = Effect.gen(function* () {
   const peers = yield* PeerMcpClient.PeerMcpClient;
   const links = yield* PeerLinks.PeerLinks;
   const crypto = yield* Digest.Digest;
+  const random = yield* SecureRandom.SecureRandom;
+  const sends = yield* PeerSends.make;
   const threads = yield* ThreadManagement.ThreadManagementService;
 
   /**
@@ -133,15 +162,92 @@ const make = Effect.gen(function* () {
     );
 
   /**
+   * Whose key it is. A thread keeps its keys across provider sessions and restarts; a caller
+   * without one has them only as long as its sign-in.
+   */
+  const senderOf = (scope: Scope) =>
+    scope.thread === undefined ? scope.requestNamespace : `thread:${scope.thread.threadId}`;
+
+  /**
    * Every caller here reaches the peer as the one link session, so a retry
    * key is scoped to its caller before it leaves: two agents here reusing a
    * key never collide there, and one agent retrying gets its first result.
    */
-  const scopedRequestId = (namespace: string, clientRequestId: string) =>
-    crypto.digest(Digest.sha256, new TextEncoder().encode(`${namespace}\n${clientRequestId}`)).pipe(
+  const scopedRequestId = (sender: string, clientRequestId: string) =>
+    crypto.digest(Digest.sha256, new TextEncoder().encode(`${sender}\n${clientRequestId}`)).pipe(
       Effect.map((digest) => `fwd:${Hex.encode(digest)}`),
       Effect.orDie,
     );
+
+  /** What to do about an unknown outcome. */
+  const repeatHint = (scope: Scope, use: "creates" | "repeats", clientRequestId: string) =>
+    [
+      `The call may still have run there. Repeat it with clientRequestId "${clientRequestId}"`,
+      scope.thread === undefined
+        ? " from this same sign-in, and it happens at most once: the key ends with your sign-in."
+        : " from this same thread, and it happens at most once.",
+      use === "creates"
+        ? " If the machines have been linked again since, nothing is sent: look there instead."
+        : "",
+    ].join("");
+
+  /**
+   * Keeps the key with its link before the first attempt, since the other machine knows it only
+   * over that link. Returns the link to send over, and what to run when the call ends.
+   */
+  const keepKey = Effect.fn("PeerForwarding.keepKey")(function* (
+    send: PeerSends.PeerSendKey,
+    asked: unknown,
+    madeHere: boolean,
+  ) {
+    const secretName = Option.getOrUndefined(
+      yield* links.secretName(send.environmentId).pipe(Effect.mapError(linkStorageFailure)),
+    );
+    const record = {
+      ...send,
+      sentHash: canonicalJsonDigest(asked),
+      secretName: secretName ?? "",
+      madeHere,
+    };
+    // Without a link nothing can leave, so only an earlier record matters.
+    const { kept, fresh } =
+      secretName === undefined
+        ? { kept: yield* sends.find(send), fresh: false }
+        : yield* sends.claim(record);
+    if (Option.isSome(kept)) {
+      if (kept.value.sentHash !== record.sentHash) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `clientRequestId ${send.clientRequestId} was already used for a different ${send.operation} call, so nothing was sent. Use a new clientRequestId.`,
+        });
+      }
+      if (kept.value.secretName !== record.secretName) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `clientRequestId ${send.clientRequestId} was first sent over an earlier link to that environment, which cannot recognise it now, so nothing was sent. The first attempt may already be there: look before sending it under a new clientRequestId.`,
+        });
+      }
+    }
+    const unknown = yield* Ref.make(false);
+    return {
+      // Empty matches no credential, so a link made just now is not sent over unrecorded.
+      secretName: secretName ?? "",
+      onUnknown: Ref.set(unknown, true).pipe(
+        // A concurrent refusal of the same key may have removed it.
+        Effect.andThen(secretName === undefined ? Effect.void : sends.claim(record)),
+        Effect.asVoid,
+      ),
+      settle: (succeeded: boolean) =>
+        Effect.gen(function* () {
+          const row = yield* sends.find(send);
+          if (Option.isNone(row)) return;
+          // A key made here is of no further use once the caller has its result. One whose call
+          // did not run is free again, unless an earlier attempt may have.
+          const done = succeeded ? row.value.madeHere : fresh && !(yield* Ref.get(unknown));
+          if (done) yield* sends.remove(send);
+        }),
+    };
+  });
 
   /**
    * The linked environment refuses a mode above the link's access too, but as
@@ -173,7 +279,12 @@ const make = Effect.gen(function* () {
     success: Schema.Top,
     environmentId: EnvironmentId,
     params: unknown,
-    questionCursor?: string,
+    options: {
+      readonly questionCursor?: string | undefined;
+      readonly sendKey?: SendKey | undefined;
+      /** Said of an unknown outcome when the key is not one the caller can repeat. */
+      readonly hint?: string;
+    } = {},
   ) {
     const { caller, limits } = yield* forwardingCaller(scope);
     const encoded = (yield* Schema.encodeUnknownEffect(parameters as Schema.Encoder<unknown>)(
@@ -188,9 +299,33 @@ const make = Effect.gen(function* () {
         message: "A launch in a linked environment cannot carry attachments yet.",
       });
     }
-    if (typeof args.clientRequestId === "string") {
-      args.clientRequestId = yield* scopedRequestId(scope.requestNamespace, args.clientRequestId);
+    const use = CLIENT_REQUEST_ID_USE[toolName];
+    const { clientRequestId: passed, ...unkeyed } = args;
+    const makesKey = use === "creates" || use === "repeats";
+    const clientRequestId =
+      typeof passed === "string"
+        ? passed
+        : makesKey
+          ? yield* random.uuidV4().pipe(Effect.orDie)
+          : undefined;
+    const keySender = senderOf(scope);
+    if (clientRequestId !== undefined) {
+      args.clientRequestId = yield* scopedRequestId(keySender, clientRequestId);
     }
+    const shownKey = options.sendKey?.clientRequestId ?? clientRequestId;
+    const kept =
+      use === "creates" && shownKey !== undefined
+        ? yield* keepKey(
+            {
+              sender: keySender,
+              operation: options.sendKey?.operation ?? toolName,
+              environmentId,
+              clientRequestId: shownKey,
+            },
+            options.sendKey === undefined ? unkeyed : options.sendKey.asked,
+            options.sendKey?.madeHere ?? typeof passed !== "string",
+          )
+        : undefined;
     // So a message sent there names the thread that sent it, even to a client that cannot reach here.
     const sender =
       caller === undefined
@@ -200,15 +335,29 @@ const make = Effect.gen(function* () {
             threadId: caller.id,
             title: caller.title,
           };
-    return yield* peers.call({
+    const call = peers.call({
       environmentId,
       tool: toolName,
-      questionCursor,
+      questionCursor: options.questionCursor,
       arguments: args,
       limits,
       ...(sender === undefined ? {} : { sender }),
+      ...((use === "creates" || use === "repeats") && shownKey !== undefined
+        ? {
+            repeat: {
+              hint: options.hint ?? repeatHint(scope, use, shownKey),
+              onUnknown: kept?.onUnknown ?? Effect.void,
+            },
+          }
+        : {}),
+      secretName: kept?.secretName,
       success: success as Schema.Decoder<A>,
     });
+    if (kept === undefined) return yield* call;
+    return yield* call.pipe(
+      Effect.tap(() => kept.settle(true)),
+      Effect.tapError(() => kept.settle(false)),
+    );
   });
 
   const readThread: PeerForwarding["Service"]["readThread"] = (scope, environmentId, input) =>
@@ -233,6 +382,8 @@ const make = Effect.gen(function* () {
       OrchestratorMcpThreadInterruptResult,
       environmentId,
       input,
+      // The key is this environment's own, and the stop is sent again until it gets there.
+      { hint: "The stop may still have run there. Stopping again is safe." },
     );
 
   const waitForThread: PeerForwarding["Service"]["waitForThread"] = (
@@ -254,7 +405,7 @@ const make = Effect.gen(function* () {
           Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
         ),
       },
-      questionCursor,
+      { questionCursor },
     );
 
   // While a policy turns links off, agents start nothing over them. Tasks already running there
@@ -271,11 +422,13 @@ const make = Effect.gen(function* () {
       : undefined;
   };
 
-  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params) => {
+  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params, sendKey) => {
     const forwardTool = (
       args: unknown,
     ): Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure> =>
-      forward(scope, tool.name, tool.parametersSchema, tool.successSchema, environmentId, args);
+      forward(scope, tool.name, tool.parametersSchema, tool.successSchema, environmentId, args, {
+        sendKey,
+      });
     const newest = newestPage(tool.name, params);
     const forwarded: Effect.Effect<
       Tool.Success<typeof tool>,

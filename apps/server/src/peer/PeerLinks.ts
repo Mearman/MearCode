@@ -86,6 +86,8 @@ export interface ResolvedPeerLink {
   /** The first address that answered as this peer. */
   readonly url: string;
   readonly token: string;
+  /** Names the stored credential. Linking again makes a new one, and so a new session there. */
+  readonly secretName: string;
   /** What the peer said it can do when it answered. */
   readonly capabilities: ExecutionEnvironmentCapabilities;
 }
@@ -127,6 +129,10 @@ export class PeerLinks extends Context.Service<
     readonly resolve: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<ResolvedPeerLink, PeerLinkError>;
+    /** The `secretName` of the present link, without reaching the peer. */
+    readonly secretName: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<Option.Option<string>, PeerLinkError>;
     /** Records the outcome of a call, so listing shows whether the peer answered last time. */
     readonly recordOutcome: (
       environmentId: EnvironmentId,
@@ -841,6 +847,7 @@ const make = Effect.gen(function* () {
         link: yield* withLabel(link, peer.label),
         url,
         token: new TextDecoder().decode(stored.value),
+        secretName: row.value.secret_name,
         capabilities: peer.capabilities,
       };
     },
@@ -879,6 +886,8 @@ const make = Effect.gen(function* () {
     get,
     unlink,
     resolve,
+    secretName: (environmentId) =>
+      readRow(environmentId).pipe(Effect.map(Option.map((row) => row.secret_name))),
     recordOutcome,
     recordExpiry,
   });
