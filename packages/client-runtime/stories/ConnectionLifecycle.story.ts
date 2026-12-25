@@ -1144,7 +1144,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
     );
   });
 
-  it.effect("explains the failure with a refusal over a silent route listed first", () => {
+  it.effect("lists a silent route and a refusing one listed after it", () => {
     const lan = "http://192.168.1.72:3773";
     const tailnet = "http://100.101.102.72:3773";
     const box = Story.Host.define("env-refusal-over-silence", {
@@ -1154,7 +1154,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
     });
 
     return Story.make({
-      name: "a-refusal-explains-over-silence",
+      name: "a-silent-route-before-a-refusing-one",
       initialNetworkStatus: "offline",
       hosts: [box],
     })(
@@ -1193,6 +1193,45 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       Story.Client.restart(),
       Story.settle(),
       Connection.expectRouteHealth(box, { failures: {}, lastRouteId: "bearer:lan" }),
+    );
+  });
+
+  it.effect("explains with a refusal when a silent route and another error come first", () => {
+    const lan = "http://192.168.1.74:3773";
+    const tailnet = "http://100.101.102.74:3773";
+    const tunnel = "https://refusing-route.example.test";
+    const box = Story.Host.define("env-silent-error-refusal", {
+      label: "Silent, Failing and Refusing Box",
+      httpBaseUrl: lan,
+      aliasOrigins: [tailnet, tunnel],
+    });
+
+    return Story.make({
+      name: "a-refusal-explains-over-silence-and-an-error",
+      initialNetworkStatus: "offline",
+      hosts: [box],
+    })(
+      Connection.setEndpoint(box, { origin: lan, httpSilent: true }),
+      Connection.setEndpoint(box, { origin: tailnet, failSocketOpen: true }),
+      Connection.refuseSignIn(box, tunnel),
+      Story.Client.registerBearer(box, { httpBaseUrl: lan, connectionId: "bearer:lan" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: tailnet, connectionId: "bearer:tailnet" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: tunnel, connectionId: "bearer:tunnel" }),
+      Story.settle(),
+      Story.Network.setStatus("online"),
+      Story.settle(),
+      Story.advance("1 second"),
+      Story.advance("5 seconds"),
+      Story.settle(),
+      Connection.expectState(box, { presented: { traceId: "trace-route-refused" } }),
+      Connection.expectRouteHealth(box, {
+        failures: {
+          "bearer:lan": "endpoint-unavailable",
+          "bearer:tailnet": "transport",
+          "bearer:tunnel": "authentication",
+        },
+        lastRouteId: null,
+      }),
     );
   });
 });
