@@ -98,7 +98,11 @@ export default defineConfig({
         extends: true,
         test: {
           name: "unit",
-          include: ["**/*.test.{ts,tsx,mjs}"],
+          include: [
+            "**/*.test.{ts,tsx,mjs}",
+            // The shared vectors for what this client takes from `@noble`.
+            "../../packages/shared/src/cryptoVectors.test.ts",
+          ],
           exclude: ["**/node_modules/**", ...reactTests],
           setupFiles: [
             "./src/i18n/testing.ts",

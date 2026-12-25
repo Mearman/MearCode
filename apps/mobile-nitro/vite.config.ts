@@ -20,6 +20,11 @@ export default defineConfig({
       "../../packages/shared/src/testing/i18n.ts",
       "../../packages/shared/src/testing/gitEnv.ts",
     ],
-    include: ["src/**/*.test.ts", "scripts/**/*.test.ts"],
+    include: [
+      "src/**/*.test.ts",
+      "scripts/**/*.test.ts",
+      // The shared vectors for what this client takes from `@noble`.
+      "../../packages/shared/src/cryptoVectors.test.ts",
+    ],
   },
 });
