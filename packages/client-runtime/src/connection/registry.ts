@@ -59,6 +59,7 @@ import {
   routesAfterSignOut,
   routesWithLabel,
   upsertRoute,
+  handOrderedRoute,
   type ReportedEndpoint,
 } from "./routes.ts";
 
@@ -1207,7 +1208,12 @@ export const make = Effect.gen(function* () {
         if (reordered.every((route, index) => route === routes[index])) return;
         yield* forgetLastConnectedRoute(environmentId);
         yield* registrations.setLastConnectedRoute(environmentId, null);
-        yield* replaceRoutesLocked(entry, reordered);
+        const chosen = reordered.map(handOrderedRoute);
+        for (const [index, route] of chosen.entries()) {
+          const profile = Option.getOrNull(route.profile);
+          if (route !== reordered[index] && profile !== null) yield* profiles.put(profile);
+        }
+        yield* replaceRoutesLocked(entry, chosen);
       }),
     );
   });

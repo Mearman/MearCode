@@ -392,6 +392,7 @@ export function mergeLearnedRoutes(input: {
       return url === null || isLearned(route) ? [] : [normalized(url)];
     }),
   );
+  const orderedByHand = saved.some(isHandOrdered);
   // Learned routes whose tunnel mark changed, which puts them in another place.
   const moved: Array<ConnectionRoute> = [];
   const kept = saved.flatMap((route): ReadonlyArray<ConnectionRoute> => {
@@ -412,11 +413,11 @@ export function mergeLearnedRoutes(input: {
       tailscaleOrigins.has(normalized(url)),
       tunnelOrigins.has(normalized(url)),
     );
-    if (isTunnelRoute(updated) !== isTunnelRoute(route)) moved.push(updated);
+    if (!orderedByHand && isTunnelRoute(updated) !== isTunnelRoute(route)) moved.push(updated);
     return [updated];
   });
-  // Routes can be ordered by hand, so a change of mark only ever moves a route later: behind the
-  // last one that does not rank after it, which is the route itself when nothing later does.
+  // A change of mark only ever moves a route later: behind the last one that does not rank after it,
+  // which is the route itself when nothing later does.
   let next = moved.reduce<ReadonlyArray<ConnectionRoute>>((routes, route) => {
     const from = routes.indexOf(route);
     const rank = routeRank(route);
@@ -548,6 +549,21 @@ export interface ReportedEndpoint {
   readonly tunnel?: boolean;
 }
 
+function isHandOrdered(route: ConnectionRoute): boolean {
+  const profile = Option.getOrNull(route.profile);
+  return profile?._tag === "BearerConnectionProfile" && profile.handOrdered === true;
+}
+
+/** `route` as part of an order the person chose. A route without a saved address is left as it is. */
+export function handOrderedRoute(route: ConnectionRoute): ConnectionRoute {
+  const profile = Option.getOrNull(route.profile);
+  if (profile?._tag !== "BearerConnectionProfile" || profile.handOrdered === true) return route;
+  return {
+    target: route.target,
+    profile: Option.some(new BearerConnectionProfile({ ...profile, handOrdered: true })),
+  };
+}
+
 function withNetwork(route: ConnectionRoute, tailscale: boolean, tunnel: boolean): ConnectionRoute {
   const profile = Option.getOrNull(route.profile);
   if (profile?._tag !== "BearerConnectionProfile") return route;
@@ -568,6 +584,7 @@ function withNetwork(route: ConnectionRoute, tailscale: boolean, tunnel: boolean
         ...(tailscale ? { network: "tailscale" as const } : {}),
         ...(tunnel ? { tunnel: true as const } : {}),
         ...(profile.pairedOver === undefined ? {} : { pairedOver: profile.pairedOver }),
+        ...(profile.handOrdered === undefined ? {} : { handOrdered: profile.handOrdered }),
       }),
     ),
   };
