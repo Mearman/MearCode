@@ -187,7 +187,8 @@ export const parseGitmodulesPaths = (text: string): ReadonlyArray<string> => {
 const readRegularFile = Effect.fnUntraced(function* (filePath: string) {
   const fileSystem = yield* FileSystem.FileSystem;
   return yield* probe(
-    filePath,
+    // By folder, so that no other file there is tried while this one is stuck.
+    filePath.replace(/[\\/][^\\/]*$/, ""),
     fileSystem.stat(filePath).pipe(
       Effect.filterOrFail((info) => info.type === "File"),
       Effect.flatMap(() => fileSystem.readFileString(filePath)),
@@ -841,11 +842,19 @@ const make = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
     );
 
+  const failingStalled =
+    <Input, A, E, R>(
+      operation: "list" | "scan",
+      method: (input: Input) => Effect.Effect<A, E, R>,
+    ) =>
+    (input: Input) =>
+      method(input).pipe(failStalled(operation));
+
   return WorkspaceFolders.of({
-    forThread: (input) => forThread(input).pipe(failStalled("list")),
-    submodules: (input) => submodules(input).pipe(failStalled("list")),
-    list: (input) => list(input).pipe(failStalled("list")),
-    scan: (input) => scan(input).pipe(failStalled("scan")),
+    forThread: failingStalled("list", forThread),
+    submodules: failingStalled("list", submodules),
+    list: failingStalled("list", list),
+    scan: failingStalled("scan", scan),
   });
 });
 

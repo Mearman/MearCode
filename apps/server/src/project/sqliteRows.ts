@@ -1,4 +1,3 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Codex's state is SQLite and Effect has no read-only client for it.
 import * as NodeSqlite from "node:sqlite";
 
 /** The rows of a read-only query of another program's database. Synchronous. */

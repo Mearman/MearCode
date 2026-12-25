@@ -15,6 +15,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -2841,169 +2842,179 @@ it.layer(NodeServices.layer)("AgentSessionScanner with a stalled project folder"
           mtimeMs: nowMs - 1000,
         });
       }
+      const stall = (method: string, target: string) =>
+        Effect.flatMap(ScannerFiles.StallTracker, (tracker) => {
+          if (tracker !== undefined) tracker.stalled = true;
+          return Effect.fail(
+            PlatformError.systemError({
+              _tag: "TimedOut",
+              module: "FileSystem",
+              method,
+              pathOrDescriptor: target,
+            }),
+          );
+        });
       const stalling: FileSystem.FileSystem = {
         ...fileSystem,
         stat: (target) =>
+          target.startsWith(stalledWorkspace) ? stall("stat", target) : fileSystem.stat(target),
+        realPath: (target) =>
           target.startsWith(stalledWorkspace)
-            ? Effect.flatMap(ScannerFiles.StallTracker, (tracker) => {
-                if (tracker !== undefined) tracker.stalled = true;
-                return Effect.fail(
-                  PlatformError.systemError({
-                    _tag: "TimedOut",
-                    module: "FileSystem",
-                    method: "stat",
-                    pathOrDescriptor: target,
-                  }),
-                );
-              })
-            : fileSystem.stat(target),
+            ? stall("realPath", target)
+            : fileSystem.realPath(target),
       };
-      const layer = layerScannerTest({ claudeHomePath, codexHomePath }).pipe(
-        Layer.provide(Layer.succeed(FileSystem.FileSystem, stalling)),
-      );
+      const layer = layerScannerTest({
+        claudeHomePath,
+        codexHomePath,
+        importedWorkspaceRoots: [stalledWorkspace],
+      }).pipe(Layer.provide(Layer.succeed(FileSystem.FileSystem, stalling)));
       yield* Effect.gen(function* () {
         const scanner = yield* AgentSessionScanner.AgentSessionScanner;
         const imported = yield* scanner.recentThreads(workspace).pipe(Stream.runCollect);
-        expect(Array.from(imported, (outcome) => outcome._tag)).toEqual(["Importable"]);
+        // The other folder cannot be ruled out as a worktree, so its session shows as unread.
+        expect(Array.from(imported, (outcome) => outcome._tag)).toEqual(["Importable", "Skipped"]);
       }).pipe(Effect.provide(layer));
     }),
   );
 });
 
 it.layer(NodeServices.layer)("AgentSessionScanner reading through its helper", (it) => {
-  it.effect(
-    "scans and imports what an in-process scanner does",
-    () =>
-      Effect.gen(function* () {
-        const path = yield* Path.Path;
-        const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
-        yield* TestClock.setTime(nowMs);
-        const claudeHomePath = yield* makeTempDir("t3code-helper-claude-");
-        const codexHomePath = yield* makeTempDir("t3code-helper-codex-");
-        const piAgentDir = yield* makeTempDir("t3code-helper-pi-");
-        const workspace = yield* makeTempDir("t3code-helper-workspace-");
-        const message = (text: string) => ({
-          type: "event_msg",
-          payload: { type: "user_message", message: text },
-        });
-        yield* writeTranscript({
-          filePath: path.join(claudeHomePath, "projects", "-ok", "claude.jsonl"),
-          contents: [
-            { type: "user", cwd: workspace, sessionId: "claude", message: { content: "Fix" } },
-            { type: "assistant", message: { content: "Done" } },
-          ]
-            .map((record) => encodeTranscriptRecord(record))
-            .join("\n"),
-          mtimeMs: nowMs - 1000,
-        });
-        // Left in a scratch folder and moved to the workspace, which only Codex's database says.
-        const threadId = "019c0000-0000-7000-8000-000000000001";
-        yield* writeCompressedTranscript({
-          filePath: path.join(
-            codexHomePath,
-            "sessions",
-            "2026",
-            "08",
-            "24",
-            `rollout-2026-08-24T00-00-00-${threadId}.jsonl.zst`,
-          ),
-          contents: [
-            { type: "session_meta", payload: { id: threadId, cwd: NodeOS.tmpdir() } },
-            message("Review"),
-          ]
-            .map((record) => encodeTranscriptRecord(record))
-            .join("\n"),
-          mtimeMs: nowMs - 2000,
-        });
-        const database = new NodeSqlite.DatabaseSync(path.join(codexHomePath, "state_5.sqlite"));
-        database.exec(
-          "CREATE TABLE threads (id TEXT, project_id TEXT); CREATE TABLE project_roots (project_id TEXT, path TEXT, position INTEGER)",
-        );
-        database.prepare("INSERT INTO threads VALUES (?, 'p')").run(threadId);
-        database.prepare("INSERT INTO project_roots VALUES ('p', ?, 0)").run(workspace);
-        database.close();
-        yield* writeTranscript({
-          filePath: path.join(piAgentDir, "sessions", "--ok--", "pi.jsonl"),
-          contents: [
-            { type: "session", version: 3, id: "pi", cwd: workspace },
-            { type: "message", message: { role: "user", content: "Plan" } },
-          ]
-            .map((record) => encodeTranscriptRecord(record))
-            .join("\n"),
-          mtimeMs: nowMs - 3000,
-        });
-        const input = { claudeHomePath, codexHomePath, piAgentDir };
-        const run = (scannerLayer: typeof AgentSessionScanner.layer) =>
-          Effect.gen(function* () {
-            const scanner = yield* AgentSessionScanner.AgentSessionScanner;
-            const { scannedAt: _scannedAt, ...scan } = yield* scanner.scan;
-            const imported = yield* scanner.recentThreads(workspace).pipe(Stream.runCollect);
-            return { scan, imported: Array.from(imported) };
-          }).pipe(Effect.provide(layerScannerTest(input, scannerLayer)));
+  it.effect("scans and imports what an in-process scanner does", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+      yield* TestClock.setTime(nowMs);
+      const claudeHomePath = yield* makeTempDir("t3code-helper-claude-");
+      const codexHomePath = yield* makeTempDir("t3code-helper-codex-");
+      const piAgentDir = yield* makeTempDir("t3code-helper-pi-");
+      const workspace = yield* makeTempDir("t3code-helper-workspace-");
+      const message = (text: string) => ({
+        type: "event_msg",
+        payload: { type: "user_message", message: text },
+      });
+      yield* writeTranscript({
+        filePath: path.join(claudeHomePath, "projects", "-ok", "claude.jsonl"),
+        contents: [
+          { type: "user", cwd: workspace, sessionId: "claude", message: { content: "Fix" } },
+          { type: "assistant", message: { content: "Done" } },
+        ]
+          .map((record) => encodeTranscriptRecord(record))
+          .join("\n"),
+        mtimeMs: nowMs - 1000,
+      });
+      // Left in a scratch folder and moved to the workspace, which only Codex's database says.
+      const threadId = "019c0000-0000-7000-8000-000000000001";
+      yield* writeCompressedTranscript({
+        filePath: path.join(
+          codexHomePath,
+          "sessions",
+          "2026",
+          "08",
+          "24",
+          `rollout-2026-08-24T00-00-00-${threadId}.jsonl.zst`,
+        ),
+        contents: [
+          { type: "session_meta", payload: { id: threadId, cwd: NodeOS.tmpdir() } },
+          message("Review"),
+        ]
+          .map((record) => encodeTranscriptRecord(record))
+          .join("\n"),
+        mtimeMs: nowMs - 2000,
+      });
+      const database = new NodeSqlite.DatabaseSync(path.join(codexHomePath, "state_5.sqlite"));
+      database.exec(
+        "CREATE TABLE threads (id TEXT, project_id TEXT); CREATE TABLE project_roots (project_id TEXT, path TEXT, position INTEGER)",
+      );
+      database.prepare("INSERT INTO threads VALUES (?, 'p')").run(threadId);
+      database.prepare("INSERT INTO project_roots VALUES ('p', ?, 0)").run(workspace);
+      database.close();
+      yield* writeTranscript({
+        filePath: path.join(piAgentDir, "sessions", "--ok--", "pi.jsonl"),
+        contents: [
+          { type: "session", version: 3, id: "pi", cwd: workspace },
+          { type: "message", message: { role: "user", content: "Plan" } },
+        ]
+          .map((record) => encodeTranscriptRecord(record))
+          .join("\n"),
+        mtimeMs: nowMs - 3000,
+      });
+      const input = { claudeHomePath, codexHomePath, piAgentDir };
+      const run = (scannerLayer: typeof AgentSessionScanner.layer) =>
+        Effect.gen(function* () {
+          const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+          yield* Effect.logInfo("scanner built");
+          const { scannedAt: _scannedAt, ...scan } = yield* scanner.scan;
+          yield* Effect.logInfo("scanned", scan);
+          const imported = yield* scanner.recentThreads(workspace).pipe(Stream.runCollect);
+          return { scan, imported: Array.from(imported) };
+        }).pipe(Effect.provide(layerScannerTest(input, scannerLayer)));
 
-        const inProcess = yield* run(AgentSessionScanner.layer);
-        const throughHelper = yield* run(
-          AgentSessionScanner.layer.pipe(Layer.provide(ScannerFiles.layer)),
-        );
+      const inProcess = yield* run(AgentSessionScanner.layer);
+      yield* Effect.logInfo("in-process scanner done", inProcess.imported.length);
+      const throughHelper = yield* run(
+        AgentSessionScanner.layer.pipe(Layer.provide(ScannerFiles.layer)),
+      );
 
-        expect(inProcess.imported.map((outcome) => outcome._tag)).toEqual([
-          "Importable",
-          "Importable",
-          "Importable",
-        ]);
-        expect(throughHelper).toEqual(inProcess);
-      }),
-    60_000,
+      expect(inProcess.imported.map((outcome) => outcome._tag)).toEqual([
+        "Importable",
+        "Importable",
+        "Importable",
+      ]);
+      expect(throughHelper).toEqual(inProcess);
+    }),
   );
 });
 
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles helper", () => {
-  it.live(
-    "answers as the file system does, and is replaced after a read that never returns",
-    () =>
-      Effect.gen(function* () {
-        const inProcess = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const directory = yield* makeTempDir("t3code-scanner-helper-");
-        const file = path.join(directory, "a.txt");
-        yield* inProcess.writeFileString(file, "contents");
-        const gate = path.join(directory, "gate");
-        yield* makeOpenGate(gate);
+  it.live("answers as the file system does, and is replaced after a read that never returns", () =>
+    Effect.gen(function* () {
+      const inProcess = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* makeTempDir("t3code-scanner-helper-");
+      const file = path.join(directory, "a.txt");
+      yield* inProcess.writeFileString(file, "contents");
+      const gate = path.join(directory, "gate");
+      yield* makeOpenGate(gate);
 
-        const client = ScannerFiles.makeHelperClient({
-          executable: process.execPath,
-          isExecutable: false,
-          environment: process.env,
-        });
-        yield* Effect.addFinalizer(() => Effect.sync(client.close));
-        const isolated = ScannerFiles.makeFileSystem(client, inProcess);
+      const client = ScannerFiles.makeHelperClient({
+        executable: process.execPath,
+        isExecutable: false,
+        environment: process.env,
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(client.close));
+      const isolated = ScannerFiles.makeFileSystem(client, inProcess);
 
-        // Identity fields must survive the channel: imports compare them with stored ones.
-        expect(yield* isolated.stat(file)).toEqual(yield* inProcess.stat(file));
-        expect(yield* isolated.realPath(file)).toBe(yield* inProcess.realPath(file));
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const opened = yield* isolated.open(file, { flag: "r" });
-            yield* opened.seek(3n, "start");
-            const bytes = Option.getOrThrow(yield* opened.readAlloc(64));
-            expect(new TextDecoder().decode(bytes)).toBe("tents");
-          }),
+      // Identity fields must survive the channel: imports compare them with stored ones.
+      expect(yield* isolated.stat(file)).toEqual(yield* inProcess.stat(file));
+      expect(yield* isolated.realPath(file)).toBe(yield* inProcess.realPath(file));
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const opened = yield* isolated.open(file, { flag: "r" });
+          yield* opened.seek(3n, "start");
+          const bytes = Option.getOrThrow(yield* opened.readAlloc(64));
+          expect(new TextDecoder().decode(bytes)).toBe("tents");
+        }),
+      );
+
+      const first = client.pid();
+      const tracker = { stalled: false, timeouts: 0 };
+      const expired = yield* Deferred.make<void>();
+      const stuck = yield* isolated
+        .readFileString(gate)
+        .pipe(
+          Effect.flip,
+          Effect.provideService(ScannerFiles.StallTracker, tracker),
+          Effect.provideService(ScannerFiles.AnswerDeadline, Deferred.await(expired)),
+          Effect.forkChild({ startImmediately: true }),
         );
-
-        const first = client.pid();
-        const tracker = { stalled: false };
-        const failure = yield* isolated
-          .readFileString(gate)
-          .pipe(
-            Effect.flip,
-            Effect.provideService(ScannerFiles.StallTracker, tracker),
-            Effect.provideService(ScannerFiles.AnswerDeadline, Effect.sleep("1 second")),
-          );
-        expect(failure.reason._tag).toBe("TimedOut");
-        expect(tracker.stalled).toBe(true);
-        expect(yield* isolated.readFileString(file)).toBe("contents");
-        expect(client.pid()).not.toBe(first);
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    60_000,
+      // Answered after the read above was sent, so the helper is inside it.
+      yield* isolated.stat(file);
+      yield* Deferred.succeed(expired, undefined);
+      const failure = yield* Fiber.join(stuck);
+      expect(failure.reason._tag).toBe("TimedOut");
+      expect(tracker.stalled).toBe(true);
+      expect(yield* isolated.readFileString(file)).toBe("contents");
+      expect(client.pid()).not.toBe(first);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

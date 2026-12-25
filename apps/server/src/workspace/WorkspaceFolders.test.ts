@@ -818,18 +818,21 @@ it.effect("reports a folder the file system never answers for as an error, not a
       layerFor({
         workspaceRoot: "/stalled",
         trackedFolders: [{ path: "/stalled/added", name: "added" }],
-      }),
+      }).pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            FileSystem.layerNoop({
+              stat: () => Effect.never,
+              exists: () => Effect.never,
+              realPath: () => Effect.never,
+              readFileString: () => Effect.never,
+              readDirectoryEntries: () => Effect.never,
+            }),
+            Path.layer,
+          ),
+        ),
+      ),
     ),
-    Effect.provide(
-      FileSystem.layerNoop({
-        stat: () => Effect.never,
-        exists: () => Effect.never,
-        realPath: () => Effect.never,
-        readFileString: () => Effect.never,
-        readDirectoryEntries: () => Effect.never,
-      }),
-    ),
-    Effect.provide(Path.layer),
     Effect.provideService(ProbeSlots, makeProbeSlots()),
     Effect.provideService(ProbeDeadline, Effect.void),
   ),

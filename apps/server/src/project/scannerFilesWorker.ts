@@ -1,4 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- the helper answers over Node's process channel and queries SQLite directly.
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -149,6 +148,7 @@ export function runScannerFilesWorker(): void {
     );
   });
   // The server ended or gave up on this process; a stuck call must not keep it alive.
-  process.on("disconnect", () => process.exit(0));
+  // Exiting normally would wait for that thread.
+  process.on("disconnect", () => process.kill(process.pid, "SIGKILL"));
   send({ ready: true });
 }

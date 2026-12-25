@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/global-timers -- a stuck native call is timed outside any fiber.
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect has no free-space query.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -370,6 +371,8 @@ function heaviestAgents(
 
 const CGROUP_ROOT = "/sys/fs/cgroup";
 const MAX_REPORTED_DISKS = 16;
+// A probe still running after this long counts as stuck.
+const PROBE_OVERDUE_MS = 10_000;
 // Primary probes cover baseDir and worktreesDir.
 const MAX_IN_FLIGHT_PRIMARY_PROBES = 2;
 const MAX_IN_FLIGHT_OPTIONAL_PROBES = 1;
@@ -788,6 +791,20 @@ const make = Effect.fn("makeHostResources")(function* () {
     } satisfies CpuReading;
   });
 
+  // Tells other probes not to wait for a slot this call is unlikely to give back. Returns the
+  // undo, for when the call settles.
+  const markIfOverdue = () => {
+    let clear: (() => void) | undefined;
+    const timer = setTimeout(() => {
+      clear = slots.overdue("path");
+    }, PROBE_OVERDUE_MS);
+    timer.unref();
+    return () => {
+      clearTimeout(timer);
+      clear?.();
+    };
+  };
+
   // libuv cannot cancel started `statfs`/`realpath` calls. Each takes a process-wide probe slot, and
   // optional discovery is limited further so it cannot hold the slots primary T3 storage needs.
   type StatfsResult = {
@@ -834,10 +851,12 @@ const make = Effect.fn("makeHostResources")(function* () {
       };
       const entry = { promise: settled.promise, timedOut: false };
       const leave = slots.acquire("path", (release) => {
+        const clearLater = markIfOverdue();
         void probes
           .statfs(directory)
           .catch(() => null)
           .then((stats) => {
+            clearLater();
             release();
             finish(stats);
           });
@@ -923,10 +942,12 @@ const make = Effect.fn("makeHostResources")(function* () {
         settled.resolve(resolved);
       };
       const leave = slots.acquire("path", (release) => {
+        const clearLater = markIfOverdue();
         void probes
           .realpath(directory)
           .catch(() => null)
           .then((resolved) => {
+            clearLater();
             release();
             finish(resolved);
           });
