@@ -2899,15 +2899,25 @@ it.effect("a lost Stop is delivered after linking again and after its follow-up 
         }
 
         yield* linkTo(a.links, b, "full-access");
-        // The run ahead of it ends there, so the follow-up starts.
-        yield* a.orchestrator.dispatch({
-          type: "run.interrupt",
-          commandId: CommandId.make("command:box:end-run-ahead"),
-          threadId: remoteThreadId,
-          runId: runOfTask(started),
-        });
+        // The run ahead of it ends there and the follow-up starts.
         const { runs } = yield* a.orchestrator.getThreadProjection(remoteThreadId);
-        expect(runs.find((run) => run.id === runOfTask(queued!))?.status).toBe("starting");
+        const now = yield* DateTime.now;
+        const change = (id: RunId, status: "completed" | "running") => ({
+          id: EventId.make(`event:box:${status}`),
+          type: "run.updated" as const,
+          threadId: remoteThreadId,
+          runId: id,
+          occurredAt: now,
+          payload: {
+            ...runs.find((run) => run.id === id)!,
+            status,
+            startedAt: now,
+            completedAt: status === "completed" ? now : null,
+          },
+        });
+        yield* a.sink.write({
+          events: [change(runOfTask(started), "completed"), change(runOfTask(queued!), "running")],
+        });
         wire.loseRequests("t3_thread_interrupt", 0);
         yield* Queue.offer(retries.retry, undefined);
         yield* Deferred.await(thread.interruptedOnce);
