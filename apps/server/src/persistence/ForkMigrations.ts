@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
 
 // Upstream's migrator skips every id at or below the highest in its ledger, so a fork entry there
 // would suppress the upstream migration that later takes the id. Name fork tables `fork_*`.
@@ -10,7 +11,7 @@ const LEDGER = "fork_migrations";
 export type ForkMigration = readonly [
   id: number,
   name: string,
-  migration: Effect.Effect<unknown, unknown, SqlClient.SqlClient>,
+  migration: Effect.Effect<unknown, SqlError.SqlError, SqlClient.SqlClient>,
 ];
 
 /** Recorded by builds made before the fork was rebuilt on upstream, so never to be issued again. */
