@@ -250,7 +250,7 @@ function SortableRouteRow({
             </span>
           ) : null}
         </p>
-        <p className="truncate text-2xs text-muted-foreground">
+        <p className="text-2xs wrap-anywhere text-muted-foreground">
           {address === null ? "" : `${address} · `}
           {routeOriginText(routeOrigin(route), messages)}
           {isPairedOverConnect(route) ? (
@@ -273,7 +273,7 @@ function SortableRouteRow({
         )}
         {refused && address !== null ? (
           <p className="text-2xs text-muted-foreground">
-            <T>The host refused this device's sign-in. Pair this address again with Add route.</T>
+            <T>Pair this address again with Add route.</T>
           </p>
         ) : null}
       </div>
