@@ -79,7 +79,13 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
-import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
+import {
+  descriptorOf,
+  layerLinkingEnvironment,
+  linkTo,
+  lossyFetch,
+  servePeer,
+} from "./PeerLinks.testkit.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
 
 // The laptop's agent delegates a task to the box through a link. The box is
@@ -1666,7 +1672,8 @@ it.effect("a task whose thread there waits on its own task ends with the answer 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("the same key from another provider session is another task", () =>
+// A key belongs to the sending thread, so a repeat after its session was restarted is the same task.
+it.effect("the same key from the thread's next provider session is the same task", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { a } = yield* setupDelegation();
@@ -1676,21 +1683,95 @@ it.effect("the same key from another provider session is another task", () =>
         "delegate_task",
         {
           task: "Run the full suite on the box.",
-          target: { environmentId: box.environmentId },
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: instanceId,
+            model: "gpt-5.4",
+          },
+          mode: "async",
           clientRequestId: "suite-on-box",
         },
         { ...parentScope, requestNamespace: "provider-session:laptop-parent-2" },
       );
       expect(later.isError, JSON.stringify(later.content)).toBe(false);
-      const second = later.structuredContent as {
-        taskId: NodeId;
-        remoteChild: { threadId: ThreadId };
-      };
-      expect(second.taskId).not.toBe(first.taskId);
-      expect(second.remoteChild.threadId).not.toBe(first.remoteChild.threadId);
-      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(2);
+      expect(later.structuredContent).toMatchObject({ taskId: first.taskId });
+      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(1);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const delegation = (task: string, clientRequestId?: string) => ({
+  task,
+  target: { environmentId: box.environmentId },
+  mode: "async",
+  ...(clientRequestId === undefined ? {} : { clientRequestId }),
+});
+
+const failureMessage = (result: McpSchema.CallToolResult): string => {
+  const content = result.content[0];
+  expect(result.isError, JSON.stringify(result.content)).toBe(true);
+  return content?.type === "text" ? content.text : "";
+};
+
+it.effect.each([
+  ["made here", undefined],
+  ["the caller chose", "suite-on-box"],
+] as const)("a delegation with a key %s is launched once across a lost reply", ([, chosen]) =>
+  Effect.gen(function* () {
+    const wire = lossyFetch(yield* FetchHttpClient.Fetch);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { a, b } = yield* setupDelegation();
+        wire.loseReplies("t3_thread_launch", 2);
+        const unknown = failureMessage(
+          yield* a.call("delegate_task", delegation("Run it.", chosen)),
+        );
+        // The key the caller can use, not the one the launch there is made under.
+        const key = /clientRequestId \\?"([^"\\]+)\\?"/.exec(unknown)?.[1];
+        expect(key, unknown).toBeDefined();
+        if (chosen !== undefined) expect(key).toBe(chosen);
+
+        const changed = failureMessage(
+          yield* a.call("delegate_task", delegation("Run something else.", key)),
+        );
+        expect(changed).toContain("already used");
+        expect(wire.sent("t3_thread_launch")).toBe(2);
+
+        yield* linkTo(a.links, b, "full-access");
+        const relinked = failureMessage(yield* a.call("delegate_task", delegation("Run it.", key)));
+        expect(relinked).toContain("may already be there");
+        expect(wire.sent("t3_thread_launch")).toBe(2);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(
+          0,
+        );
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a delegation repeated after the parent was renamed records one task", () =>
+  Effect.gen(function* () {
+    const wire = lossyFetch(yield* FetchHttpClient.Fetch);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { a } = yield* setupDelegation();
+        wire.loseReplies("t3_thread_launch", 2);
+        failureMessage(yield* a.call("delegate_task", delegation("Run it.", "suite-on-box")));
+        // The title there defaults to the parent's, which may be generated in between.
+        yield* a.threads.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("command:rename-parent"),
+          threadId: parentThreadId,
+          title: "A title generated in between",
+        });
+        const repeated = yield* a.call("delegate_task", delegation("Run it.", "suite-on-box"));
+        expect(repeated.isError, JSON.stringify(repeated.content)).toBe(false);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(
+          1,
+        );
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("reports the failed remote run's error instead of its earlier reply", () =>
