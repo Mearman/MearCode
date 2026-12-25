@@ -16,6 +16,9 @@ vi.mock(import("~/state/session"), async (importOriginal) => ({
   usePreparedConnection: (() => Option.none()) as never,
 }));
 
+const NOW = Date.UTC(2030, 0, 1, 12, 0);
+vi.mock(import("~/hooks/useNowMinute"), () => ({ useNowMinute: () => "2030-01-01T12:00" }));
+
 const routeHealth = vi.hoisted(() => ({
   current: { failures: new Map(), lastConnected: null } as RouteHealth,
 }));
@@ -101,14 +104,13 @@ it("does not offer to remove the only route a found-automatically route depends 
 it("shows where each route came from, its latest failure and the route that worked last", async () => {
   const tailnet = direct("tailnet", "http://100.101.102.10:3773/");
   routeHealth.current = {
-    // Past the hour by more than the minute by which the displayed clock can lag.
-    lastConnected: { routeId: "tailnet", at: Date.now() - (3 * 60 + 5) * 60_000 },
+    lastConnected: { routeId: "tailnet", at: NOW - 3 * 3_600_000 },
     failures: new Map([
       [
         "lan",
         {
           error: new ConnectionTransientError({ reason: "timeout", detail: "It timed out." }),
-          at: Date.now() - 5 * 60_000,
+          at: NOW - 5 * 60_000,
           answered: false,
         },
       ],
