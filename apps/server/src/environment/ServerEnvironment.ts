@@ -207,14 +207,27 @@ export const make = Effect.gen(function* () {
   const hostLibc = hostPlatform === "linux" ? yield* HostProcess.LinuxLibc : undefined;
   const environmentId = yield* identity.getEnvironmentId;
   const cwdBaseName = path.basename(serverConfig.cwd).trim();
-  // Host label and machine probes spawn OS commands; run them concurrently with startup and join on descriptor reads.
-  const hostMetadataFiber = yield* Effect.all(
+  // Host label and machine probes spawn OS commands; run them concurrently with startup. The full
+  // descriptor joins them, and the public one serves the host name until they finish.
+  const probeHostMetadata = Effect.all(
     {
       label: resolveServerEnvironmentLabel({ cwdBaseName }),
       machine: detectServerEnvironmentMachineKind(),
     },
     { concurrency: "unbounded" },
-  ).pipe(Effect.forkScoped);
+  );
+  let knownHostMetadata: Effect.Success<typeof probeHostMetadata> = {
+    label: (yield* HostProcess.Hostname).trim() || cwdBaseName || "T3 environment",
+    machine: null,
+  };
+  const hostMetadataFiber = yield* probeHostMetadata.pipe(
+    Effect.tap((metadata) =>
+      Effect.sync(() => {
+        knownHostMetadata = metadata;
+      }),
+    ),
+    Effect.forkScoped,
+  );
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const launcher = yield* resolveServiceLauncherMode();
   const serverSelfUpdate = resolveServerSelfUpdateCapability({
@@ -402,28 +415,50 @@ export const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => lastEnvironmentName),
   );
 
+  const describe = (
+    hostMetadata: typeof knownHostMetadata,
+    { agentActivityPublishing, alwaysOn }: RuntimeFields,
+    name: string,
+  ): ExecutionEnvironmentDescriptor => ({
+    ...baseDescriptor,
+    label: name || hostMetadata.label,
+    platform: {
+      os: platformOs(hostPlatform),
+      arch: platformArch(hostArchitecture),
+      ...(hostMetadata.machine === null ? {} : { machine: hostMetadata.machine }),
+    },
+    ...(alwaysOn === undefined ? {} : { alwaysOn }),
+    capabilities: { ...baseDescriptor.capabilities, agentActivityPublishing },
+  });
+
+  // Starts a read of everything that can change, so a later public read finds it.
+  const refresh = Effect.all(
+    [startRead, Effect.forkIn(environmentName, scope, { startImmediately: true })],
+    { discard: true },
+  );
+  yield* refresh;
+
   const environment = ServerEnvironment.of({
     getEnvironmentId: Effect.succeed(environmentId),
     getDescriptor: Effect.gen(function* () {
-      const [{ label: machineLabel, machine }, { agentActivityPublishing, alwaysOn }, name] =
-        yield* Effect.all([Fiber.join(hostMetadataFiber), runtimeFields, environmentName], {
-          concurrency: "unbounded",
-        });
-      return {
-        ...baseDescriptor,
-        label: name || machineLabel,
-        platform: {
-          os: platformOs(hostPlatform),
-          arch: platformArch(hostArchitecture),
-          ...(machine === null ? {} : { machine }),
-        },
-        ...(alwaysOn === undefined ? {} : { alwaysOn }),
-        capabilities: { ...baseDescriptor.capabilities, agentActivityPublishing },
-      };
+      const [hostMetadata, fields, name] = yield* Effect.all(
+        [Fiber.join(hostMetadataFiber), runtimeFields, environmentName],
+        { concurrency: "unbounded" },
+      );
+      return describe(hostMetadata, fields, name);
     }),
   });
+  // Cached settings answer before the fork returns, so a rename shows at once. Secrets are files,
+  // so a change to them shows from the read after the one that notices it.
+  const publicDescriptor = ServerEnvironmentPublicDescriptor.of({
+    get: refresh.pipe(
+      Effect.andThen(
+        Effect.sync(() => describe(knownHostMetadata, lastRuntimeFields, lastEnvironmentName)),
+      ),
+    ),
+  });
   return Context.make(ServerEnvironment, environment).pipe(
-    Context.add(ServerEnvironmentPublicDescriptor, { get: environment.getDescriptor }),
+    Context.add(ServerEnvironmentPublicDescriptor, publicDescriptor),
   );
 });
 

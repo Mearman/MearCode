@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- a start waits for a turn of Node's own loop.
+import * as NodeTimers from "node:timers";
+
 import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
@@ -19,12 +22,25 @@ export class ProcessLauncher extends Context.Reference<{
   defaultValue: () => ({ currentPid: Effect.undefined }),
 }) {}
 
+// A native start blocks the event loop, and a batch of them would run back to back in one turn.
+// Each caller takes a later turn than the one before, so I/O is served between any two starts.
+const startingOnePerTurn = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) => {
+  let turns = Promise.resolve();
+  const nextTurn = Effect.promise(
+    () =>
+      (turns = turns.then(
+        () => new Promise<void>((resolve) => void NodeTimers.setImmediate(resolve)),
+      )),
+  );
+  return ChildProcessSpawner.make((command) => Effect.andThen(nextTurn, spawner.spawn(command)));
+};
+
 // On Linux, libuv forks the whole server for every spawn and blocks the event loop while the
 // kernel copies its page tables, so commands are launched by a small long-lived helper instead.
 const make = Effect.fn("ProcessLauncher.make")(function* (responseTimeout?: Duration.Input) {
   const fallback = Context.make(
     ChildProcessSpawner.ChildProcessSpawner,
-    yield* ChildProcessSpawner.ChildProcessSpawner,
+    startingOnePerTurn(yield* ChildProcessSpawner.ChildProcessSpawner),
   ).pipe(Context.add(ProcessLauncher, { currentPid: Effect.undefined }));
   if ((yield* HostProcess.Platform) !== "linux") return fallback;
 
@@ -49,7 +65,7 @@ const make = Effect.fn("ProcessLauncher.make")(function* (responseTimeout?: Dura
       const proxy = Context.get(context, NodeChildProcessSpawner.ProxyProcess);
       return Context.make(
         ChildProcessSpawner.ChildProcessSpawner,
-        Context.get(context, ChildProcessSpawner.ChildProcessSpawner),
+        startingOnePerTurn(Context.get(context, ChildProcessSpawner.ChildProcessSpawner)),
       ).pipe(
         Context.add(ProcessLauncher, {
           currentPid: Effect.map(proxy.currentPid, Option.getOrUndefined),
