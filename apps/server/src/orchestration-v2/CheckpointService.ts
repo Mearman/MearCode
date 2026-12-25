@@ -1266,14 +1266,24 @@ export const layer: Layer.Layer<
           const cleanAtStart = known?.cleanHead ?? null;
           const unchanged = { changed: false as const, cleanHead };
           if (cleanHead !== null && cleanAtStart === cleanHead) return unchanged;
+          const baselineRuns = {
+            scope: input.scope,
+            ordinalWithinScope: baselineOrdinal,
+            runId: input.runId,
+            previousRunId: input.previousRunId,
+          };
+          // A failed lookup is a baseline that is not there.
           const baseline =
             known?.ref === undefined
-              ? yield* resolveBaselineRef({
-                  scope: input.scope,
-                  ordinalWithinScope: baselineOrdinal,
-                  runId: input.runId,
-                  previousRunId: input.previousRunId,
-                })
+              ? yield* resolveBaselineRef(baselineRuns).pipe(
+                  Effect.catch(() =>
+                    checkpointRefFor({
+                      scopeId: id,
+                      ordinalWithinScope: baselineOrdinal,
+                      runId: input.runId,
+                    }).pipe(Effect.map((ref) => ({ ref, exists: false }))),
+                  ),
+                )
               : { ref: known.ref, exists: true };
           const baselineRef = baseline.ref;
           // Uncommitted work the turn left alone is the baseline's snapshot again, so its ref is

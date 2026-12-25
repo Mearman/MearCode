@@ -259,7 +259,8 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             (checkpoint_id, thread_id, scope_id, node_id, ordinal_within_scope, status,
               captured_at, payload_json)
           SELECT 'checkpoint:history:' || ordinal, ${threadId}, ${scopeId}, ${rootNodeId},
-            ordinal, 'ready', ${DateTime.formatIso(now)}, '{}' FROM history`;
+            ordinal, 'ready', ${DateTime.formatIso(now)},
+            json_object('ref', 'checkpoint-ref:history:' || ordinal) FROM history`;
         }
         const baselineContext = yield* projectionStore.getCheckpointCaptureContext(
           threadId,
