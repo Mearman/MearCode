@@ -19,12 +19,14 @@ A thread's rows, including waiting ones, are drawn from the outbox and not from 
 
 ### When a machine leaves the list
 
-A machine can leave an app's list because a person takes it or its last route off, because they sign out of T3 Connect, because an introducer removed it, or because an introduction was withdrawn. What was written for it is waiting entries, drafts in the composer and in cards, and unsent comments on issues, each with its attachments.
+A machine can leave an app's list because a person takes it or its last route off, because an introducer removed it, or because an introduction was withdrawn. What was written for it is waiting entries, drafts in the composer and in cards, and unsent comments on issues, each with its attachments.
 
 - **When a person does it,** the app asks first, names what is unsent and offers to copy or keep it.
 - **When nobody is asked,** everything unsent is kept.
 - What is kept moves into a list of unsent text that belongs to the app and to no machine. It says which machine and thread each was for, and stays until the person copies, sends or deletes it.
 - **Nothing in that list is delivered by itself,** also when a machine with the same identifier is added again. The person sends it where they choose.
+
+**Signing out of T3 Connect is not such a removal.** What is unsent for the machines that leave with the account is kept under that account, out of sight of any other. When the same account signs in again, drafts are back in their threads and entries are delivered once, as the mobile app does today for drafts and queued messages.
 
 A session that ran out or was revoked does not take a machine off the list. Its entries and drafts wait for the person to pair again. Neither does a local backend that the desktop app stops finding, such as WSL while it restarts: it is a disconnected machine, its saved copy, drafts and entries stay, and the entries are delivered when it returns. It leaves the list only when a person turns it off or removes it.
 
