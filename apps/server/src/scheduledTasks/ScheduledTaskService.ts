@@ -1453,7 +1453,7 @@ export const layer = Layer.effect(
     // A failed read reads as not moving: the orchestrator checks the send again.
     const threadHandoff = (threadId: string | null) =>
       threadId === null
-        ? Effect.succeed(undefined)
+        ? Effect.undefined
         : threadManagement.getThreadShell(ThreadId.make(threadId)).pipe(
             Effect.map((shell) => shell?.handoff),
             Effect.orElseSucceed(() => undefined),
