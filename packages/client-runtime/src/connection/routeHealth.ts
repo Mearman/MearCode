@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import * as Option from "effect/Option";
@@ -88,7 +89,7 @@ export function routeHealthText(
   resolve: M = mSource,
 ): RouteHealthText {
   const ago = (at: number) =>
-    formatRelativeTimeLabel(new Date(at).toISOString(), resolve, input.nowMs);
+    formatRelativeTimeLabel(DateTime.formatIso(DateTime.makeUnsafe(at)), resolve, input.nowMs);
   const last = input.health.lastConnected;
   const failed = input.health.failures.get(input.routeId);
   return {
