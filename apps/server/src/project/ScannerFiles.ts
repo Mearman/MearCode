@@ -58,16 +58,31 @@ export const OwnFileSystem = Context.Reference<FileSystem.FileSystem | undefined
   { defaultValue: () => undefined },
 );
 
+class ScannerDatabaseError extends Schema.TaggedError<ScannerDatabaseError>()(
+  "ScannerDatabaseError",
+  { databasePath: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `Could not query ${this.databasePath}.`;
+  }
+}
+
 /** The rows of a Codex database; in this process unless the helper replaces it. */
 export const DatabaseRows = Context.Reference<
   (
     databasePath: string,
     query: string,
     limit: number,
-  ) => Effect.Effect<ReadonlyArray<Record<string, unknown>>, unknown>
+  ) => Effect.Effect<
+    ReadonlyArray<Record<string, unknown>>,
+    ScannerDatabaseError | PlatformError.PlatformError
+  >
 >("t3/project/ScannerFiles/DatabaseRows", {
   defaultValue: () => (databasePath, query, limit) =>
-    Effect.try(() => queryRows(databasePath, query, limit)),
+    Effect.try({
+      try: () => queryRows(databasePath, query, limit),
+      catch: (cause) => new ScannerDatabaseError({ databasePath, cause }),
+    }),
 });
 
 // A stalled path, and everything below it, is not asked about again for this long.
@@ -185,82 +200,87 @@ export const makeHelperClient = (host: {
   };
 
   /** Asks the helper. `path` names what is read, for the error and to remember a stall. */
-  const ask = (path: string, method: string, request: ScannerFileRequest, owner?: Helper) =>
-    Effect.gen(function* () {
-      const tracker = yield* StallTracker;
-      const deadline = yield* AnswerDeadline;
-      const now = yield* Clock.currentTimeMillis;
-      const stalled = Effect.suspend(() => {
-        if (tracker !== undefined) tracker.stalled = true;
-        return Effect.fail(
-          PlatformError.systemError({
-            _tag: "TimedOut",
-            module: "FileSystem",
-            method,
-            pathOrDescriptor: path,
-            cause: new ScannerFileStalledError({ path }),
-          }),
-        );
-      });
-      if (isStalledPath(path, now)) return yield* stalled;
-      if ((tracker?.timeouts ?? 0) >= MAX_TIMEOUTS_PER_OPERATION) return yield* stalled;
-      if (startFailedAt !== undefined && now - startFailedAt < START_RETRY_MS) {
-        return yield* stalled;
-      }
-      if (owner === undefined && helper === undefined && unreaped >= MAX_UNREAPED_HELPERS) {
-        return yield* stalled;
-      }
-      const current = owner ?? (helper ??= start());
-      // A handle belongs to the helper that opened it.
-      if (current !== helper) return yield* stalled;
-      clearTimeout(idleTimer);
-      const id = nextId++;
-      const reply = yield* Effect.callback<ScannerFileReply | undefined>((resume) => {
-        current.asked.set(id, (answer) => resume(Effect.succeed(answer)));
-        void current.ready.then((ready) => {
-          if (!ready) {
-            startFailedAt = now;
-            return replace(current);
-          }
-          if (current.asked.has(id)) current.process.send({ id, request }, () => {});
-        });
-        return Effect.sync(() => void current.asked.delete(id));
-      }).pipe(
-        // Interruptible so that the losing side ends at once inside an acquire or release.
-        Effect.interruptible,
-        // The deadline covers the read, not the start of the process.
-        Effect.raceFirst(
-          Effect.promise(() => current.ready).pipe(
-            Effect.andThen(deadline),
-            Effect.andThen(
-              Effect.sync(() => {
-                if (stalledPaths.size >= MAX_STALLED_PATHS) {
-                  stalledPaths.delete(stalledPaths.keys().next().value!);
-                }
-                stalledPaths.set(path, now + STALLED_PATH_RETRY_MS);
-                if (tracker !== undefined) tracker.timeouts += 1;
-                replace(current);
-                return undefined;
-              }),
-            ),
-            Effect.interruptible,
-          ),
-        ),
+  // Untraced: called once per chunk inside the scanner's traced read.
+  const ask = Effect.fnUntraced(function* (
+    path: string,
+    method: string,
+    request: ScannerFileRequest,
+    owner?: Helper,
+    onAsked?: (helper: Helper) => void,
+  ) {
+    const tracker = yield* StallTracker;
+    const deadline = yield* AnswerDeadline;
+    const now = yield* Clock.currentTimeMillis;
+    const stalled = Effect.suspend(() => {
+      if (tracker !== undefined) tracker.stalled = true;
+      return Effect.fail(
+        PlatformError.systemError({
+          _tag: "TimedOut",
+          module: "FileSystem",
+          method,
+          pathOrDescriptor: path,
+          cause: new ScannerFileStalledError({ path }),
+        }),
       );
-      if (reply === undefined || "ready" in reply) return yield* stalled;
-      if ("error" in reply) {
-        return yield* Effect.fail(
-          PlatformError.systemError({
-            _tag: reply.error.tag,
-            module: "FileSystem",
-            method: reply.error.method,
-            pathOrDescriptor: path,
-            description: reply.error.message,
-          }),
-        );
-      }
-      return reply.value;
     });
+    if (isStalledPath(path, now)) return yield* stalled;
+    if ((tracker?.timeouts ?? 0) >= MAX_TIMEOUTS_PER_OPERATION) return yield* stalled;
+    if (startFailedAt !== undefined && now - startFailedAt < START_RETRY_MS) {
+      return yield* stalled;
+    }
+    if (owner === undefined && helper === undefined && unreaped >= MAX_UNREAPED_HELPERS) {
+      return yield* stalled;
+    }
+    const current = owner ?? (helper ??= start());
+    // A handle belongs to the helper that opened it.
+    if (current !== helper) return yield* stalled;
+    onAsked?.(current);
+    clearTimeout(idleTimer);
+    const id = nextId++;
+    const reply = yield* Effect.callback<ScannerFileReply | undefined>((resume) => {
+      current.asked.set(id, (answer) => resume(Effect.succeed(answer)));
+      void current.ready.then((ready) => {
+        if (!ready) {
+          startFailedAt = now;
+          return replace(current);
+        }
+        if (current.asked.has(id)) current.process.send({ id, request }, () => {});
+      });
+      return Effect.sync(() => void current.asked.delete(id));
+    }).pipe(
+      // Interruptible so that the losing side ends at once inside an acquire or release.
+      Effect.interruptible,
+      // The deadline covers the read, not the start of the process.
+      Effect.raceFirst(
+        Effect.promise(() => current.ready).pipe(
+          Effect.andThen(deadline),
+          Effect.andThen(
+            Effect.sync(() => {
+              if (stalledPaths.size >= MAX_STALLED_PATHS) {
+                stalledPaths.delete(stalledPaths.keys().next().value!);
+              }
+              stalledPaths.set(path, now + STALLED_PATH_RETRY_MS);
+              if (tracker !== undefined) tracker.timeouts += 1;
+              replace(current);
+              return undefined;
+            }),
+          ),
+          Effect.interruptible,
+        ),
+      ),
+    );
+    if (reply === undefined || "ready" in reply) return yield* stalled;
+    if ("error" in reply) {
+      return yield* PlatformError.systemError({
+        _tag: reply.error.tag,
+        module: "FileSystem",
+        method: reply.error.method,
+        pathOrDescriptor: path,
+        description: reply.error.message,
+      });
+    }
+    return reply.value;
+  });
 
   const close = () => {
     clearTimeout(idleTimer);
@@ -285,42 +305,44 @@ export const makeFileSystem = (
   const readFileString = (path: string) =>
     request<string>(path, "readFileString", { op: "readFileString", path });
 
-  const open = (path: string) =>
-    Effect.gen(function* () {
-      const handle = yield* Effect.acquireRelease(
-        request<number>(path, "open", { op: "open", path }).pipe(
-          Effect.map((id) => ({ id, owner: client.current()! })),
-        ),
-        ({ id, owner }) =>
-          client.ask(path, "close", { op: "close", handle: id }, owner).pipe(Effect.ignore),
-      );
-      let offset = 0n;
-      const ask = <A>(method: string, message: ScannerFileRequest) =>
-        client.ask(path, method, message, handle.owner).pipe(Effect.map((value) => value as A));
-      const file: Pick<FileSystem.File, "stat" | "seek" | "readAlloc"> = {
-        stat: ask<ReturnType<typeof encodeInfo>>("stat", { op: "fstat", handle: handle.id }).pipe(
-          Effect.map(decodeInfo),
-        ),
-        seek: (position, from) =>
-          Effect.sync(() => {
-            offset = from === "start" ? BigInt(position) : offset + BigInt(position);
-            return offset;
+  const open = Effect.fn("ScannerFiles.open")(function* (path: string) {
+    let owner: ReturnType<typeof client.current>;
+    const handle = yield* Effect.acquireRelease(
+      client
+        .ask(path, "open", { op: "open", path }, undefined, (helper) => {
+          owner = helper;
+        })
+        .pipe(Effect.map((id) => ({ id: id as number, owner: owner! }))),
+      ({ id, owner }) =>
+        client.ask(path, "close", { op: "close", handle: id }, owner).pipe(Effect.ignore),
+    );
+    let offset = 0n;
+    const ask = <A>(method: string, message: ScannerFileRequest) =>
+      client.ask(path, method, message, handle.owner).pipe(Effect.map((value) => value as A));
+    const file: Pick<FileSystem.File, "stat" | "seek" | "readAlloc"> = {
+      stat: ask<ReturnType<typeof encodeInfo>>("stat", { op: "fstat", handle: handle.id }).pipe(
+        Effect.map(decodeInfo),
+      ),
+      seek: (position, from) =>
+        Effect.sync(() => {
+          offset = from === "start" ? BigInt(position) : offset + BigInt(position);
+          return offset;
+        }),
+      readAlloc: (size) =>
+        ask<Uint8Array | null>("readAlloc", {
+          op: "read",
+          handle: handle.id,
+          offset,
+          size: Number(size),
+        }).pipe(
+          Effect.map((bytes) => {
+            offset += BigInt(bytes?.byteLength ?? 0);
+            return Option.fromNullOr(bytes);
           }),
-        readAlloc: (size) =>
-          ask<Uint8Array | null>("readAlloc", {
-            op: "read",
-            handle: handle.id,
-            offset,
-            size: Number(size),
-          }).pipe(
-            Effect.map((bytes) => {
-              offset += BigInt(bytes?.byteLength ?? 0);
-              return Option.fromNullOr(bytes);
-            }),
-          ),
-      };
-      return file as FileSystem.File;
-    });
+        ),
+    };
+    return file as FileSystem.File;
+  });
 
   // Every method is replaced by a defect; the ones the scanner uses are then defined below.
   const unsupported: FileSystem.FileSystem = { ...inProcess };

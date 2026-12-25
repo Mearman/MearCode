@@ -38,17 +38,17 @@ interface PendingCheck {
   readonly run: () => Promise<NodeJS.ErrnoException | undefined>;
   readonly resume: (error: NodeJS.ErrnoException | undefined) => void;
   readonly slots: ProbeSlots;
+  /** Clears the mark of a call that outlived its caller's deadline. */
+  clearOverdue?: () => void;
+  settled?: boolean;
   /** Set once the check holds a slot and has called the file system. */
   running?: boolean;
   /** Leaves the slot queue; true when the check had not started. */
   leave?: () => boolean;
 }
 
-// A check on a hung mount holds a libuv threadpool thread until the mount answers. Checks run one
-// at a time per directory, each in a process-wide probe slot; the rest wait without holding a
-// thread. Interruption drops a waiting check, but a running one keeps its slot and directory until
-// its call returns.
-// A directory has an entry while one of its checks runs or waits for a slot.
+// A directory has an entry while one of its checks runs or waits for a probe slot. Checks run one
+// at a time per directory, and a running one keeps both until its call returns.
 const directoryWaiters = new Map<string, Set<PendingCheck>>();
 
 // The `#!` interpreter of a script.
@@ -123,6 +123,8 @@ const enqueue = (entry: PendingCheck) => {
   entry.leave = entry.slots.acquire("path", (release) => {
     entry.running = true;
     void entry.run().then((error) => {
+      entry.settled = true;
+      entry.clearOverdue?.();
       releaseDirectory(entry.directory);
       release();
       entry.resume(error);
@@ -169,24 +171,30 @@ const check = (directory: string, path: string, mode: number, cwd?: string) =>
       });
       // Skipping an unstarted check is safe: the child that enters the directory or runs the file
       // meets the same error and can be killed.
+      const skipped = Effect.undefined;
       const gaveUp: Effect.Effect<NodeJS.ErrnoException | undefined> = Effect.suspend(() => {
-        const releases = slots.releases();
+        const releases = slots.releases("path");
         const running = current?.running === true;
+        // Not in the slot queue: waiting behind this directory's own check.
+        const behind = current?.leave === undefined;
         return deadline.pipe(
           Effect.andThen(
             Effect.suspend(() => {
               if (running) {
+                if (current !== undefined && current.settled !== true) {
+                  current.clearOverdue ??= slots.overdue("path");
+                }
                 return Effect.succeed(
                   Object.assign(new Error(`access '${path}' timed out`), { code: "ETIMEDOUT" }),
                 );
               }
-              return current?.running !== true && slots.releases() === releases
-                ? Effect.succeed(undefined)
-                : gaveUp;
+              if (current?.running === true) return gaveUp;
+              return behind || slots.releases("path") === releases ? skipped : gaveUp;
             }),
           ),
         );
       });
+      if (slots.blocked("path")) return skipped;
       return Effect.raceFirst(Effect.interruptible(probed), Effect.interruptible(gaveUp));
     },
   );

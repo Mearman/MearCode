@@ -2433,6 +2433,10 @@ export const make = Effect.gen(function* () {
   }) {
     const { projects: importedProjects, roots: explicitRoots } = yield* listProjects();
     cachedCandidates = yield* collectCandidates();
+    // A stalled read left this collection short, so an import must collect again.
+    if (tracker.stalled) {
+      cachedCandidates = { ...cachedCandidates, truncated: true, metadataTruncated: true };
+    }
     const { candidates: raw } = cachedCandidates;
 
     const merged = new Map<
@@ -2522,8 +2526,6 @@ export const make = Effect.gen(function* () {
       return right.lastActiveAt.localeCompare(left.lastActiveAt);
     });
 
-    // A stalled read leaves this collection short, so an import must collect again.
-    if (tracker.stalled) cachedCandidates = { ...cachedCandidates, metadataTruncated: true };
     return {
       candidates,
       scannedAt: DateTime.formatIso(yield* DateTime.now),
@@ -2552,7 +2554,11 @@ export const make = Effect.gen(function* () {
     completedSources: ReadonlyArray<AgentSessionImportSource>,
     tracker: { stalled: boolean; timeouts: number },
   ) {
-    const { roots: explicitRoots } = yield* listProjects();
+    // A stall in another project's folder must not fail this import, so it is counted apart.
+    const bystanders = { stalled: false, timeouts: 0 };
+    const elsewhere = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(Effect.provideService(StallTracker, bystanders));
+    const { roots: explicitRoots } = yield* elsewhere(listProjects());
     const root = path.resolve(expandHomePath(workspaceRoot, homeDir));
     const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
     if (
@@ -2589,25 +2595,24 @@ export const make = Effect.gen(function* () {
       const expanded = expandHomePath(candidate.cwd, homeDir);
       return path.isAbsolute(expanded) ? [path.resolve(expanded)] : [];
     });
-    // A stall in another project's folder must not fail this import, so only reads at or below
-    // the requested root count against it.
     const isWithinImportRoot = (directory: string) =>
       normalizeForWorktreeMatch(directory, foldWorktreeCase).startsWith(
         normalizeForWorktreeMatch(root, foldWorktreeCase),
       );
-    const elsewhere = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      effect.pipe(Effect.provideService(StallTracker, { stalled: false, timeouts: 0 }));
     const directoryProjects = yield* resolveDirectoryProjects(
       candidateDirectories.filter(isWithinImportRoot),
       explicitRoots,
     );
-    for (const [directory, project] of yield* elsewhere(
+    const others = yield* elsewhere(
       resolveDirectoryProjects(
         candidateDirectories.filter((directory) => !isWithinImportRoot(directory)),
         explicitRoots,
       ),
-    )) {
-      directoryProjects.set(directory, project);
+    );
+    // After a stall the batch cannot say which answers are sound, so each is asked again below;
+    // what stalled is remembered and fails at once.
+    if (!bystanders.stalled) {
+      for (const [directory, project] of others) directoryProjects.set(directory, project);
     }
     const belongsToRoot = Effect.fn("AgentSessionScanner.belongsToRoot")(function* (
       resolved: string,
@@ -2662,17 +2667,23 @@ export const make = Effect.gen(function* () {
       readonly candidate: RawCandidate;
       readonly transcript: RawCandidate["transcripts"][number] & { readonly mtimeMs: number };
     }> = [];
+    // Transcripts whose folder did not answer: they may belong to a worktree of this project.
+    let unanswered = 0;
     for (const candidate of candidates) {
       const expanded = expandHomePath(candidate.cwd, homeDir);
       if (!path.isAbsolute(expanded)) continue;
       const resolved = path.resolve(expanded);
-      if (
-        !(yield* isWithinImportRoot(resolved)
-          ? belongsToRoot(resolved)
-          : elsewhere(belongsToRoot(resolved)))
-      ) {
-        continue;
+      let belongs: boolean;
+      let unknown = false;
+      if (isWithinImportRoot(resolved)) {
+        belongs = yield* belongsToRoot(resolved);
+      } else {
+        const own = { stalled: false, timeouts: bystanders.timeouts };
+        belongs = yield* belongsToRoot(resolved).pipe(Effect.provideService(StallTracker, own));
+        bystanders.timeouts = own.timeouts;
+        unknown = !belongs && own.stalled;
       }
+      if (!belongs && !unknown) continue;
 
       for (const transcript of candidate.transcripts) {
         if (
@@ -2680,6 +2691,10 @@ export const make = Effect.gen(function* () {
           transcript.mtimeMs < cutoffMs ||
           transcript.mtimeMs > nowMs
         ) {
+          continue;
+        }
+        if (unknown) {
+          unanswered += 1;
           continue;
         }
         eligibleTranscripts.push({
@@ -2941,6 +2956,14 @@ export const make = Effect.gen(function* () {
       ),
       Stream.map(Option.toArray),
       Stream.flattenIterable,
+      Stream.concat(
+        Stream.fromIterable(
+          Array.from({ length: unanswered }, (): AgentSessionRecentThread => ({
+            _tag: "Skipped",
+            reason: "unreadable",
+          })),
+        ),
+      ),
     );
   });
 

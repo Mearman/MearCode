@@ -8,19 +8,27 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Path from "effect/Path";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as ScannerFiles from "../project/ScannerFiles.ts";
+import * as HostResources from "../resourceTelemetry/HostResources.ts";
+import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 import { makeProbeSlots, ProbeDeadline, ProbeSlots, probeWithDeadline } from "./probeSlots.ts";
 
 const stalled = Effect.fail("stalled" as const);
@@ -37,6 +45,8 @@ it.effect("never starts more calls than leave a thread free, however their calle
       (kind) =>
         probeWithDeadline(kind, never, stalled).pipe(Effect.forkChild({ startImmediately: true })),
     );
+    // Lets the detached calls start.
+    yield* TestClock.adjust(0);
     expect(started).toBe(3);
     yield* Effect.forEach(fibers, Fiber.interrupt);
     const late = yield* probeWithDeadline("path", never, stalled).pipe(
@@ -44,17 +54,44 @@ it.effect("never starts more calls than leave a thread free, however their calle
       Effect.provideService(ProbeDeadline, Effect.void),
     );
     expect(late).toBe("stalled");
+    yield* TestClock.adjust(0);
     expect(started).toBe(3);
   }).pipe(Effect.provideService(ProbeSlots, makeProbeSlots()));
 });
+
+it.effect("gives up on a stuck kind while the other kind keeps releasing", () =>
+  Effect.gen(function* () {
+    const stuck = yield* Effect.forEach([1, 2], () =>
+      probeWithDeadline("path", Effect.never, stalled).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      ),
+    );
+    const waiting = yield* probeWithDeadline("path", Effect.void, stalled).pipe(
+      Effect.flip,
+      Effect.forkChild({ startImmediately: true }),
+    );
+    for (let round = 0; round < 3; round++) {
+      yield* probeWithDeadline("secret", Effect.void, stalled);
+      yield* TestClock.adjust("1 second");
+    }
+    expect(yield* Fiber.join(waiting)).toBe("stalled");
+    yield* Effect.forEach(stuck, Fiber.interrupt);
+  }).pipe(
+    Effect.provideService(ProbeSlots, makeProbeSlots()),
+    Effect.provideService(ProbeDeadline, Effect.sleep("1 second")),
+  ),
+);
 
 const Ping = Rpc.make("ping", { success: Schema.String });
 const PingGroup = RpcGroup.make(Ping);
 
 it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "reads, compresses and replies to an RPC while the server's probes are stuck in open()",
-  () =>
-    Effect.gen(function* () {
+  () => {
+    // Every deadline: completed by the test once the probes are under way.
+    const expired = Deferred.makeUnsafe<void>();
+    const deadline = Deferred.await(expired);
+    return Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const config = yield* ServerConfig.ServerConfig;
@@ -78,8 +115,35 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           }
         }),
       );
+      let diskGates = 0;
+      const makeGateOnce = () => makeGate(path.join(directory, `disk-${diskGates++}`));
       const ordinary = path.join(directory, "ordinary");
       yield* fileSystem.writeFileString(ordinary, "readable");
+
+      // A launch in a folder whose check never returns.
+      const dead = path.join(directory, "dead");
+      yield* fileSystem.makeDirectory(dead);
+      const deadGate = makeGate(path.join(directory, "spawn"));
+      const defaultAccess = NonBlockingSpawner.AccessProbe.defaultValue();
+      const deadChecked = Promise.withResolvers<void>();
+      const probeAccess: typeof defaultAccess = (target, mode) => {
+        if (target.toString() !== dead) return defaultAccess(target, mode);
+        deadChecked.resolve();
+        return NodeFS.promises.open(deadGate, "r").then((file) => file.close());
+      };
+      const launch = (cwd: string) =>
+        ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+          spawner.exitCode(ChildProcess.make("true", [], { cwd })),
+        ).pipe(
+          Effect.provide(NonBlockingSpawner.layer),
+          Effect.provideService(NonBlockingSpawner.AccessProbe, probeAccess),
+        );
+      const deadLaunch = yield* launch(dead).pipe(
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      );
+      // First in, so that it holds a slot rather than queueing for one.
+      yield* Effect.promise(() => deadChecked.promise);
 
       const secrets = yield* ServerSecretStore.make;
       for (const name of ["first", "second", "third"]) {
@@ -108,8 +172,59 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         { concurrency: "unbounded" },
       ).pipe(Effect.forkChild({ startImmediately: true }));
 
-      yield* Fiber.join(discoveries);
+      // Disk probes, the scanner's helper and, where it checks paths itself, the spawner.
+      const hostResources = yield* HostResources.HostResources.pipe(
+        Effect.provide(
+          HostResources.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(HostProcess.Platform, "linux"),
+                Layer.succeed(HostResources.HostSystemProbes, {
+                  realpath: (target) => Promise.resolve(target),
+                  statfs: () =>
+                    NodeFS.promises.open(makeGateOnce(), "r").then(() => {
+                      throw new Error("released");
+                    }),
+                  totalmem: () => 4 * 1024 ** 3,
+                  freemem: () => 2 * 1024 ** 3,
+                  loadavg: () => [0, 0, 0],
+                  availableParallelism: () => 4,
+                  cpus: () => [],
+                }),
+                NativeTelemetryClient.layerTest(),
+                Layer.succeed(
+                  ChildProcessSpawner.ChildProcessSpawner,
+                  ChildProcessSpawner.make(() => Effect.die("spawned")),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      const disks = yield* hostResources.read.pipe(Effect.forkChild({ startImmediately: true }));
+
+      const helper = ScannerFiles.makeHelperClient({
+        executable: process.execPath,
+        isExecutable: false,
+        environment: process.env,
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(helper.close));
+      const scannerRead = yield* ScannerFiles.makeFileSystem(helper, fileSystem)
+        .readFileString(makeGate(path.join(directory, "scanner")))
+        .pipe(
+          Effect.flip,
+          Effect.provideService(ScannerFiles.AnswerDeadline, deadline),
+          Effect.forkChild({ startImmediately: true }),
+        );
+
+      yield* Deferred.succeed(expired, undefined);
       yield* Fiber.join(secretReads);
+      yield* Fiber.join(discoveries);
+      yield* Fiber.join(deadLaunch);
+      yield* Fiber.join(disks);
+      yield* Fiber.join(scannerRead);
+      // Dead calls hold every slot, so this launch skips its check rather than queueing.
+      expect(yield* launch(directory)).toBe(0);
 
       expect(yield* fileSystem.readFileString(ordinary)).toBe("readable");
       const compressed = yield* Effect.promise(() => NodeUtil.promisify(NodeZlib.gzip)("frame"));
@@ -125,12 +240,13 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     }).pipe(
       Effect.scoped,
       Effect.provideService(ProbeSlots, makeProbeSlots()),
-      Effect.provideService(ProbeDeadline, Effect.sleep("300 millis")),
-      Effect.provideService(ServerSecretStore.ReadDeadline, Effect.sleep("300 millis")),
+      Effect.provideService(ProbeDeadline, deadline),
+      Effect.provideService(ServerSecretStore.ReadDeadline, deadline),
       Effect.provide(
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-probe-slots-" }).pipe(
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         ),
       ),
-    ),
+    );
+  },
 );

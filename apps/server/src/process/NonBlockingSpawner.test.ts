@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -379,7 +380,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
       const release = Promise.withResolvers<void>();
       yield* Effect.addFinalizer(() => Effect.sync(() => release.resolve()));
       const defaultAccess = NonBlockingSpawner.AccessProbe.defaultValue();
+      const called = new Map(dead.map((directory) => [directory, Promise.withResolvers<void>()]));
       const probe: typeof defaultAccess = async (target, mode) => {
+        called.get(target.toString())?.resolve();
         if (dead.includes(target.toString())) await release.promise;
         return defaultAccess(target, mode);
       };
@@ -390,14 +393,22 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
 
       yield* Effect.gen(function* () {
         for (const directory of dead) {
-          const failure = yield* run(directory).pipe(Effect.flip);
+          // Its deadline passes once its check is under way.
+          const expired = yield* Deferred.make<void>();
+          const launched = yield* run(directory).pipe(
+            Effect.flip,
+            Effect.provideService(ProbeDeadline, Deferred.await(expired)),
+            Effect.forkChild({ startImmediately: true }),
+          );
+          yield* Effect.promise(() => called.get(directory)!.promise);
+          yield* Deferred.succeed(expired, undefined);
+          const failure = yield* Fiber.join(launched);
           expect(failure.reason._tag).toBe("Unknown");
         }
         expect(yield* run(healthy)).toBe(0);
       }).pipe(
         Effect.provideService(NonBlockingSpawner.AccessProbe, probe),
         Effect.provideService(ProbeSlots, makeProbeSlots()),
-        Effect.provideService(ProbeDeadline, Effect.sleep("200 millis")),
         Effect.provide(wrapped),
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

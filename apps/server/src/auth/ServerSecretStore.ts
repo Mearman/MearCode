@@ -270,25 +270,34 @@ export const make = Effect.gen(function* () {
         if (reads.get(name) === entry) reads.delete(name);
       };
       return Effect.gen(function* () {
-        const armDeadline = readDeadline.pipe(
-          Effect.andThen(
-            Deferred.fail(
-              entry.result,
-              new SecretStoreReadTimeoutError({ resource: `secret ${name}` }),
+        const armDeadline = (onExpiry: () => void) =>
+          readDeadline.pipe(
+            Effect.andThen(Effect.sync(onExpiry)),
+            Effect.andThen(
+              Deferred.fail(
+                entry.result,
+                new SecretStoreReadTimeoutError({ resource: `secret ${name}` }),
+              ),
             ),
-          ),
-          Effect.interruptible,
-          Effect.forkDetach,
-        );
-        const queueDeadline = yield* armDeadline;
+            Effect.interruptible,
+            Effect.forkDetach,
+          );
+        const queueDeadline = yield* armDeadline(() => {});
         // Time spent waiting for a slot is not the file's fault, so the read gets a deadline of
         // its own.
         const read = Effect.gen(function* () {
           yield* Fiber.interrupt(queueDeadline);
           // Nobody is left waiting for a read that expired in the queue, so it never starts.
           if (Deferred.isDoneUnsafe(entry.result)) return release();
-          const deadline = yield* armDeadline;
+          let settled = false;
+          let clearOverdue: (() => void) | undefined;
+          // Other probes stop waiting for a slot while this read is unlikely to give its one back.
+          const deadline = yield* armDeadline(() => {
+            if (!settled) clearOverdue = slots.overdue("secret");
+          });
           const exit = yield* Effect.exit(readFileAt(name, secretPath));
+          settled = true;
+          clearOverdue?.();
           release();
           yield* Deferred.done(entry.result, exit);
           yield* Fiber.interrupt(deadline);
