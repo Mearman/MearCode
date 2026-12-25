@@ -98,7 +98,36 @@ describe("check:changed", () => {
     expect(withTask.filter((entry) => !entry.hasTest).map((entry) => entry.name)).toEqual([]);
   });
 
-  it("opens the built desktop app only for startup, settlement, and sidebar changes", () => {
+  // An output left undeclared at either level reads as empty, and `!= 'false'` then never skips
+  // its job.
+  it("passes every gate from the detection script to the workflow", () => {
+    const root = NodePath.resolve(import.meta.dirname, "..");
+    const read = (file: string) => NodeFS.readFileSync(NodePath.join(root, file), "utf8");
+    const action = read(".github/actions/ci-changes/action.yml");
+    const workflow = read(".github/workflows/ci.yml");
+    for (const gate of Object.keys(decide([], readWorkspace(), false).outputs)) {
+      const value = `value: \${{ steps.detect.outputs.${gate} }}`;
+      expect(action).toContain(`\n  ${gate}:\n    ${value}\n`);
+      expect(workflow).toContain(`\n      ${gate}: \${{ steps.detect.outputs.${gate} }}\n`);
+    }
+  });
+
+  it("bundles the mobile clients only for changes that reach them", () => {
+    const packages = readWorkspace();
+    const bundles = (file: string) => decide([file], packages, false).outputs.mobile_bundle;
+    for (const file of [
+      "packages/shared/src/dpop.ts",
+      "apps/mobile/src/features/cloud/dpop.ts",
+      "apps/mobile-nitro/src/cloud/dpop.ts",
+      "pnpm-lock.yaml",
+    ]) {
+      assert.isTrue(bundles(file), file);
+    }
+    for (const file of ["docs/README.md", "apps/server/src/auth/dpop.ts"]) {
+      assert.isFalse(bundles(file), file);
+    }
+  });
+
     const packages = readWorkspace();
     const launches = (file: string) => decide([file], packages, false).outputs.desktop_launch;
     for (const file of [
