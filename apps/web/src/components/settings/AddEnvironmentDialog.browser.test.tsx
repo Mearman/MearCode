@@ -105,6 +105,26 @@ describe("AddEnvironmentDialog", () => {
 
     await vi.waitFor(() => expect(mocks.connectPairing).toHaveBeenCalledOnce());
     expect(mocks.connectPairing.mock.calls[0]![0]).toMatchObject({ expectedEnvironmentId: vm });
+    // Nobody typed the prefilled address.
+    expect(mocks.connectPairing.mock.calls[0]![0]).not.toHaveProperty("source");
+  });
+
+  it.each([
+    ["typed", "vm.example.ts.net"],
+    ["pairing-link", "https://vm.example.ts.net/pair#token=PAIRCODE"],
+  ])("records an address as %s", async (source, entered) => {
+    using _bridge = setup();
+    await using _screen = await render(<Owner />);
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+
+    await userEvent.fill(page.getByPlaceholder("backend.example.com"), entered);
+    await userEvent.fill(page.getByPlaceholder("PAIRCODE"), "PAIRCODE");
+    await userEvent.click(
+      page.getByRole("dialog").getByRole("button", { name: "Add environment" }),
+    );
+
+    await vi.waitFor(() => expect(mocks.connectPairing).toHaveBeenCalledOnce());
+    expect(mocks.connectPairing.mock.calls[0]![0]).toMatchObject({ source });
   });
 
   it("connects over SSH to a machine chosen elsewhere only if it answers as that machine", async () => {

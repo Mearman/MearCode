@@ -257,7 +257,7 @@ it("adds the backend from a pairing link after the user confirms its host", asyn
   setup();
   await using _coordinator = await mount(pairLink);
   await vi.waitFor(() =>
-    expect(state.connectPairing).toHaveBeenCalledExactlyOnceWith({ pairingUrl }),
+    expect(state.connectPairing).toHaveBeenCalledExactlyOnceWith({ pairingUrl, source: "pairing-link" }),
   );
   expect(state.confirm).toHaveBeenCalledExactlyOnceWith(
     "Add the backend at https://vps.example.com?",
@@ -275,5 +275,8 @@ it("does not spend the pairing token when the user declines", async () => {
   );
   await vi.waitFor(() => expect(state.connectPairing).toHaveBeenCalled());
   expect(state.confirm).toHaveBeenCalledTimes(2);
-  expect(state.connectPairing).toHaveBeenCalledExactlyOnceWith({ pairingUrl: otherPairingUrl });
+  expect(state.connectPairing).toHaveBeenCalledExactlyOnceWith({
+    pairingUrl: otherPairingUrl,
+    source: "pairing-link",
+  });
 });

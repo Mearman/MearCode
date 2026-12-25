@@ -68,12 +68,14 @@ export function AddEnvironmentScreen() {
   const [scannerPaused, setScannerPaused] = useState(signInFirst);
   const connectDisabled = connecting || host.trim() === "";
   // Saved with the route as where its address came from.
-  const [fromLink, setFromLink] = useState(linkedPairingUrl !== "");
+  const [source, setSource] = useState<"typed" | "pairing-link" | undefined>(
+    linkedPairingUrl === "" ? undefined : "pairing-link",
+  );
 
   const fill = (next: { readonly host: string; readonly code: string }) => {
     setHost(next.host);
     setCode(next.code);
-    setFromLink(true);
+    setSource("pairing-link");
     setFieldsKey((key) => key + 1);
   };
   // A second link over the open form replaces its params; refill from it.
@@ -92,7 +94,7 @@ export function AddEnvironmentScreen() {
     if (pasted && pairing.code) fill(pairing);
     else {
       setHost(value);
-      setFromLink(false);
+      setSource("typed");
     }
     setError(null);
   };
@@ -136,7 +138,7 @@ export function AddEnvironmentScreen() {
     setError(null);
     void runAtomCommand(appAtomRegistry, connectPairingUrl, {
       pairingUrl: buildPairingUrl(host, code),
-      source: fromLink ? "pairing-link" : "typed",
+      ...(source === undefined ? {} : { source }),
     }).then((result) => {
       if (!mountedRef.current) return;
       setConnecting(false);

@@ -122,8 +122,8 @@ export function AddEnvironmentDialog({
   const [savedBackendMode, setSavedBackendMode] = useState<"remote" | "ssh">("remote");
   const [savedBackendHost, setSavedBackendHost] = useState(prefill?.host ?? "");
   const [savedBackendPairingCode, setSavedBackendPairingCode] = useState("");
-  // Saved with the route as where its address came from.
-  const [savedBackendFromLink, setSavedBackendFromLink] = useState(false);
+  // Saved with the route as where its address came from. Unknown for a prefilled address.
+  const [savedBackendSource, setSavedBackendSource] = useState<"typed" | "pairing-link">();
   const [savedBackendSshHost, setSavedBackendSshHost] = useState("");
   const [savedBackendSshUsername, setSavedBackendSshUsername] = useState("");
   const [savedBackendSshPort, setSavedBackendSshPort] = useState("");
@@ -166,7 +166,7 @@ export function AddEnvironmentDialog({
       setSavedBackendMode("remote");
       setSavedBackendHost(prefill?.host ?? "");
       setSavedBackendPairingCode("");
-      setSavedBackendFromLink(false);
+      setSavedBackendSource(undefined);
       setSavedBackendSshHost("");
       setSavedBackendSshUsername("");
       setSavedBackendSshPort("");
@@ -259,7 +259,7 @@ export function AddEnvironmentDialog({
     const expected = routeTarget ?? prefill;
     const result = await connectPairing({
       ...remotePairingInput,
-      source: savedBackendFromLink ? "pairing-link" : "typed",
+      ...(savedBackendSource === undefined ? {} : { source: savedBackendSource }),
       ...(expected ? { expectedEnvironmentId: expected.environmentId } : {}),
     });
     if (result._tag === "Failure") {
@@ -382,11 +382,11 @@ export function AddEnvironmentDialog({
     if (parsedPairingUrl) {
       setSavedBackendHost(parsedPairingUrl.host);
       setSavedBackendPairingCode(parsedPairingUrl.pairingCode);
-      setSavedBackendFromLink(true);
+      setSavedBackendSource("pairing-link");
       return;
     }
     setSavedBackendHost(value);
-    setSavedBackendFromLink(false);
+    setSavedBackendSource("typed");
   };
   const renderConnectionModeCard = (input: {
     readonly mode: "remote" | "ssh";

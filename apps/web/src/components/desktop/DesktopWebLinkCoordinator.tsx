@@ -140,7 +140,7 @@ export function DesktopWebLinkCoordinator() {
     }
     const confirmed = (await requestConfirmDialog(gt`Add the backend at ${{ origin }}?`)) ?? false;
     if (!confirmed) return;
-    const result = await connectPairingEnvironment({ pairingUrl });
+    const result = await connectPairingEnvironment({ pairingUrl, source: "pairing-link" });
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) reportPairingFailure(squashAtomCommandFailure(result));
       return;
