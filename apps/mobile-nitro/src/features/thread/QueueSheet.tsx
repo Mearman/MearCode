@@ -4,6 +4,8 @@ import {
   composerModelMentionsToPlainText,
 } from "@t3tools/client-runtime/composer-model-mentions";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
+import { queuedRunStatusLines } from "@t3tools/client-runtime/state/queue-status";
+import { messageSenderReference, threadReferenceRef } from "@t3tools/client-runtime/thread-origin";
 import { queuedRunMoves } from "@t3tools/client-runtime/state/thread-workflows";
 import {
   resolveUserMessagePresentation,
@@ -48,6 +50,7 @@ import {
   useQueuedRunEdit,
   useQueuedRunEditSaving,
 } from "../../state/threadRun.ts";
+import { environmentServerConfigsAtom } from "../../state/threadList.ts";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GlassSurface } from "../../ui/GlassSurface.tsx";
@@ -64,6 +67,7 @@ type QueueTarget = { readonly environmentId: EnvironmentId; readonly threadId: T
 type QueueAction = "steer" | "edit" | "moveUp" | "moveDown" | "remove";
 
 const targetAtom = Atom.make<QueueTarget | null>(null).pipe(Atom.keepAlive);
+const noShellAtom = Atom.make(null).pipe(Atom.keepAlive);
 
 function QueuedAutomationSender(props: {
   readonly environmentId: EnvironmentId;
@@ -86,6 +90,31 @@ function QueuedAutomationSender(props: {
         {taskTitle ?? m(msg("Automation"))}
       </Text>
     </View>
+  );
+}
+
+/** The thread whose agent sent a queued message, by its title where this device knows it. */
+function QueuedAgentSender(props: {
+  readonly environmentId: EnvironmentId;
+  readonly message: Parameters<typeof messageSenderReference>[0];
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const sender = messageSenderReference(props.message);
+  const ref = sender === null ? null : threadReferenceRef(sender, props.environmentId);
+  const shell = useAtomValue(
+    ref === null ? noShellAtom : environmentThreadShells.threadShellAtom(ref),
+  );
+  return (
+    <Text
+      fontSize={11}
+      fontWeight="medium"
+      color={theme.muted}
+      numberOfLines={1}
+      iosRenderer="label"
+    >
+      {shell?.title.trim() || sender?.title?.trim() || m(msg("Agent"))}
+    </Text>
   );
 }
 
@@ -120,6 +149,11 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
   const [resuming, setResuming] = useState(false);
   const [failure, setFailure] = useState<{ reason: string; move?: boolean } | null>(null);
   const queuedRuns = workflow?.queuedRuns ?? [];
+  const projection = useAtomValue(environmentThreadDetails.quietThreadAtom(target))?.projection;
+  const serverConfig = useAtomValue(environmentServerConfigsAtom).get(target.environmentId) ?? null;
+  const statusLines = projection
+    ? queuedRunStatusLines(projection, serverConfig, m)
+    : new Map<RunId, string>();
   const mentionedModels = useMentionedModels(
     target.environmentId,
     queuedRuns.map(({ text, message }) => message?.text ?? text).join("\n"),
@@ -293,6 +327,8 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
                       environmentId={target.environmentId}
                       scheduledTaskId={presentation?.scheduledTaskId}
                     />
+                  ) : attribution === "agent" && message ? (
+                    <QueuedAgentSender environmentId={target.environmentId} message={message} />
                   ) : attribution === "t3code" ? (
                     <Text fontSize={11} fontWeight="medium" color={theme.muted}>
                       {m(msg("Sent by T3 Code"))}
@@ -306,6 +342,11 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
                   >
                     {context?.guest === undefined ? title : `${context.guest.name}  ${title}`}
                   </Text>
+                  {statusLines.has(run.id) ? (
+                    <Text fontSize={11} color={theme.muted} numberOfLines={2}>
+                      {statusLines.get(run.id) ?? ""}
+                    </Text>
+                  ) : null}
                 </View>
                 {isEditing ? (
                   <Text fontSize={11} color={theme.primary}>
