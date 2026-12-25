@@ -59,6 +59,15 @@ export class ServerEnvironment extends Context.Service<
   }
 >()("t3/environment/ServerEnvironment") {}
 
+/**
+ * The descriptor as `/.well-known/t3/environment` serves it. A busy machine has to be recognised
+ * as busy, so this read must not wait for a process, a file or the database.
+ */
+export class ServerEnvironmentPublicDescriptor extends Context.Service<
+  ServerEnvironmentPublicDescriptor,
+  { readonly get: Effect.Effect<ExecutionEnvironmentDescriptor> }
+>()("t3/environment/ServerEnvironment/ServerEnvironmentPublicDescriptor") {}
+
 export class ServerEnvironmentIdentity extends Context.Service<
   ServerEnvironmentIdentity,
   {
@@ -393,7 +402,7 @@ export const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => lastEnvironmentName),
   );
 
-  return ServerEnvironment.of({
+  const environment = ServerEnvironment.of({
     getEnvironmentId: Effect.succeed(environmentId),
     getDescriptor: Effect.gen(function* () {
       const [{ label: machineLabel, machine }, { agentActivityPublishing, alwaysOn }, name] =
@@ -413,11 +422,14 @@ export const make = Effect.gen(function* () {
       };
     }),
   });
+  return Context.make(ServerEnvironment, environment).pipe(
+    Context.add(ServerEnvironmentPublicDescriptor, { get: environment.getDescriptor }),
+  );
 });
 
 export const layerIdentity = Layer.effect(ServerEnvironmentIdentity, makeIdentity);
 
-export const layer = Layer.effect(ServerEnvironment, make).pipe(
+export const layer = Layer.effectContext(make).pipe(
   Layer.provideMerge(layerIdentity),
   Layer.provide(ProcessRunner.layer),
 );

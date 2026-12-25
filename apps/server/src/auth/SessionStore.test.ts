@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -588,5 +589,61 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
         expect(revokedClientWebSocket.revokedAt.epochMilliseconds).toBeGreaterThanOrEqual(0);
       }
     }).pipe(Effect.provide(layerSessionStore())),
+  );
+
+  // A busy machine has to be told from one that refuses, so these wait for no stored row.
+  it.effect("refuses a malformed or badly signed token while the database is held", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore.SessionStore;
+      const sql = yield* SqlClient.SqlClient;
+      const issued = yield* sessions.issue({ subject: "owner" });
+      const ticket = yield* sessions.issueWebSocketToken(issued.sessionId);
+      const badlySigned = (token: string) => `${token.split(".")[0]}.${"A".repeat(43)}`;
+      const held = yield* Deferred.make<void>();
+      yield* sql
+        .withTransaction(
+          Deferred.succeed(held, undefined).pipe(Effect.andThen(Effect.never)),
+        )
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(held);
+
+      const signed = yield* sessions.verify(issued.token).pipe(Effect.forkChild);
+      const refusals = yield* Effect.all([
+        sessions.verify("malformed").pipe(Effect.flip),
+        sessions.verify(badlySigned(issued.token)).pipe(Effect.flip),
+        sessions.verifyWebSocketToken("malformed").pipe(Effect.flip),
+        sessions.verifyWebSocketToken(badlySigned(ticket.token)).pipe(Effect.flip),
+      ]);
+
+      expect(refusals.map((error) => error._tag)).toEqual([
+        "MalformedSessionTokenError",
+        "InvalidSessionTokenSignatureError",
+        "MalformedWebSocketTokenError",
+        "InvalidWebSocketTokenSignatureError",
+      ]);
+      // The control: a correctly signed token is still judged from its row, which is held.
+      for (let turn = 0; turn < 10; turn++) yield* Effect.yieldNow;
+      expect(signed.pollUnsafe()).toBeUndefined();
+      yield* Fiber.interrupt(signed);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(layerSessionStore().pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
+    ),
+  );
+
+  // `t3` writes sessions straight to the database without telling the running server.
+  it.effect("accepts a session another process issued on its first request", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-session-cli-" });
+      const layerStore = yield* makeDiskSessionStoreLayer(baseDir, "unused-dev-token");
+      const server = yield* Layer.build(Layer.fresh(layerStore));
+      const cli = yield* Layer.build(Layer.fresh(layerStore));
+
+      const issued = yield* Context.get(cli, SessionStore.SessionStore).issue({ subject: "cli" });
+      const verified = yield* Context.get(server, SessionStore.SessionStore).verify(issued.token);
+
+      expect(verified.sessionId).toBe(issued.sessionId);
+    }).pipe(Effect.scoped),
   );
 });
