@@ -20,11 +20,14 @@ import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
-// These failures precede commitCommand; generic dispatch errors can follow commits and remain ambiguous.
+// These failures precede commitCommand. A generic dispatch error can follow a commit, so it is
+// ambiguous unless it says that nothing was committed.
 function dispatchWasNotAccepted(
   error: Orchestrator.OrchestratorV2Error | ThreadManagement.ThreadManagementError,
 ) {
   switch (error._tag) {
+    case "OrchestratorDispatchError":
+      return error.nothingCommitted === true;
     case "OrchestratorCommandRejectedError":
     case "OrchestratorThreadAlreadyExistsError":
     case "OrchestratorProjectionError":

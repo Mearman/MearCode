@@ -325,6 +325,8 @@ export class OrchestratorDispatchError extends Schema.TaggedError<OrchestratorDi
     commandType: Schema.String,
     cause: Schema.optional(Schema.Defect()),
     reason: Schema.optional(Schema.String),
+    /** Set when planning failed, so that nothing of the command was stored. */
+    nothingCommitted: Schema.optional(Schema.Boolean),
   },
 ) {
   override get message(): string {
@@ -20297,7 +20299,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             return yield* cause;
           }
           // A fault of the server's own says nothing about the command, so it can be retried.
-          if (!isCommandDecision(cause)) return yield* cause;
+          if (!isCommandDecision(cause)) {
+            return yield* cause._tag === "OrchestratorDispatchError"
+              ? new OrchestratorDispatchError({
+                  commandId: cause.commandId,
+                  commandType: cause.commandType,
+                  cause: cause.cause,
+                  nothingCommitted: true,
+                })
+              : cause;
+          }
           const reason = refusalReason(cause);
           const rejectedAt = yield* DateTime.now;
           const receipt = yield* eventSink
@@ -20318,6 +20329,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     commandId: command.commandId,
                     commandType: command.type,
                     cause: receiptCause,
+                    nothingCommitted: true,
                   }),
               ),
             );
