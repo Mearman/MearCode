@@ -36,9 +36,8 @@ export function KeychainEncryptionSetting() {
           description: error instanceof Error ? error.message : String(error),
         }),
       );
-    } finally {
-      setSaving(false);
     }
+    setSaving(false);
   };
 
   return (
