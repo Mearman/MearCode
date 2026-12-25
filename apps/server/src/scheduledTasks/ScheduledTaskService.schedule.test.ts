@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   ProjectId,
@@ -10,6 +11,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { OrchestrationV2ThreadHandoff } from "@t3tools/contracts/orchestrationV2";
 import { ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -20,6 +22,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -680,4 +683,215 @@ it.effect("a dispatch that never returns does not stop other due tasks", () =>
       expect(yield* Ref.get(launched)).toContain("Healthy");
     }).pipe(Effect.provide(serviceLayer));
   }),
+);
+
+const movingTo = {
+  handoffId: "handoff:scheduled",
+  environmentId: EnvironmentId.make("environment:laptop"),
+  label: "Work laptop",
+} as const;
+
+/** A scheduled task bound to an idle thread, with the poll pass and gate processes in hand. */
+const withMovableThread = <A, E>(
+  body: (input: {
+    readonly service: ScheduledTaskService.ScheduledTaskService["Service"];
+    readonly poll: Effect.Effect<void>;
+    readonly gateRuns: Ref.Ref<number>;
+    readonly duringGate: Ref.Ref<Effect.Effect<void>>;
+    readonly setHandoff: (handoff: OrchestrationV2ThreadHandoff | null) => Effect.Effect<void>;
+    readonly sends: Effect.Effect<number>;
+    readonly schedule: (
+      schedule: Record<string, unknown>,
+    ) => ReturnType<ScheduledTaskService.ScheduledTaskService["Service"]["upsert"]>;
+    readonly awaitTask: (
+      matches: (task: {
+        readonly enabled: boolean;
+        readonly lastRunStatus: string;
+        readonly nextRunAt: string | null;
+      }) => boolean,
+    ) => Effect.Effect<void>;
+  }) => Effect.Effect<A, E>,
+) =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:movable");
+    const projectId = ProjectId.make("project-movable");
+    const sql = yield* SqlClient.SqlClient;
+    const runDueWork = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+    const gateRuns = yield* Ref.make(0);
+    const duringGate = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+    const serviceLayer = makeScheduledTaskServiceLayer({
+      sql,
+      scheduler: {
+        register: (name, work) =>
+          name !== "scheduled-tasks"
+            ? Effect.void
+            : Effect.context<Effect.Services<typeof work>>().pipe(
+                Effect.flatMap((context) =>
+                  Ref.set(runDueWork, work.pipe(Effect.provideContext(context), Effect.ignore)),
+                ),
+              ),
+      },
+      processRunner: {
+        run: () =>
+          Ref.update(gateRuns, (count) => count + 1).pipe(
+            Effect.andThen(Effect.flatten(Ref.get(duringGate))),
+            Effect.as({
+              stdout: "",
+              stderr: "",
+              code: ChildProcessSpawner.ExitCode(0),
+              timedOut: false,
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              stdoutInvalidUtf8: false,
+              stderrInvalidUtf8: false,
+            }),
+          ),
+      },
+    });
+
+    return yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("seed:movable:thread"),
+            type: "thread.created",
+            threadId,
+            occurredAt: now,
+            // A folder of its own, so a gate script can start without a project record.
+            payload: makeThread(threadId, now, { projectId, worktreePath: "/worktree" }),
+          },
+        ],
+      });
+      let current: OrchestrationV2ThreadHandoff["state"] | null = null;
+      let changes = 0;
+      return yield* body({
+        service,
+        poll: Effect.flatten(Ref.get(runDueWork)),
+        gateRuns,
+        duringGate,
+        setHandoff: (handoff) =>
+          Effect.suspend(() => {
+            const expected = current;
+            current = handoff?.state ?? null;
+            return threadManagement.dispatch({
+              type: "thread.handoff.update",
+              commandId: CommandId.make(`command:test:handoff:${changes++}`),
+              threadId,
+              expected,
+              handoff,
+            });
+          }).pipe(Effect.asVoid, Effect.orDie),
+        sends: threadManagement.getThreadRecords(threadId, ["messages"]).pipe(
+          Effect.map(({ messages }) => messages.length),
+          Effect.orDie,
+        ),
+        schedule: (schedule) =>
+          decodeUpsertInput({
+            id: "scheduled-task:movable",
+            title: "Check progress",
+            prompt: "Check progress",
+            enabled: true,
+            schedule,
+            projectId,
+            threadId,
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            gateScript: "test -f ready",
+          }).pipe(Effect.orDie, Effect.flatMap(service.upsert)),
+        awaitTask: (matches) =>
+          service.subscribeList().pipe(
+            Stream.filter(({ tasks }) => tasks[0] !== undefined && matches(tasks[0])),
+            Stream.runHead,
+            Effect.asVoid,
+            Effect.orDie,
+          ),
+      });
+    }).pipe(Effect.provide(serviceLayer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+
+it.effect("starts no gate script for a thread that moved away", () =>
+  withMovableThread(({ service, poll, gateRuns, setHandoff, sends, schedule, awaitTask }) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+      yield* schedule({ type: "interval", everyMs: 60_000 });
+      yield* setHandoff({
+        ...movingTo,
+        state: "departed",
+        threadId: ThreadId.make("thread:on-laptop"),
+      });
+      yield* TestClock.adjust("61 seconds");
+      yield* poll;
+      yield* awaitTask((task) => !task.enabled);
+
+      expect(yield* Ref.get(gateRuns)).toBe(0);
+      expect(yield* sends).toBe(0);
+      expect((yield* service.list()).tasks[0]?.lastRunError).toMatch(/moved to Work laptop/);
+    }),
+  ),
+);
+
+it.effect.each([
+  { state: "pending", startsDuringGate: false },
+  { state: "departing", startsDuringGate: false },
+  { state: "departing", startsDuringGate: true },
+] as const)(
+  "a task due while its thread is $state waits for the move (started during the gate: $startsDuringGate)",
+  ({ state, startsDuringGate }) =>
+    withMovableThread(
+      ({ service, poll, gateRuns, duringGate, setHandoff, sends, schedule, awaitTask }) =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+          const { task } = yield* schedule({ type: "once", runAt: "2026-07-01T09:01:00.000Z" });
+          const startMove = setHandoff({ ...movingTo, state });
+          if (startsDuringGate) yield* Ref.set(duringGate, startMove);
+          else yield* startMove;
+          yield* TestClock.adjust("61 seconds");
+          yield* poll;
+
+          const [held] = (yield* service.list()).tasks;
+          expect(held?.lastRunStatus).toBe("never");
+          expect(held?.lastRunError).toBeNull();
+          expect(held?.nextRunAt).toBe(task.nextRunAt);
+          expect(yield* sends).toBe(0);
+          expect(yield* Ref.get(gateRuns)).toBe(startsDuringGate ? 1 : 0);
+
+          yield* Ref.set(duringGate, Effect.void);
+          yield* setHandoff(null);
+          yield* TestClock.adjust("5 seconds");
+          yield* poll;
+          yield* awaitTask((current) => current.lastRunStatus === "succeeded");
+          expect(yield* sends).toBe(1);
+        }),
+    ),
+);
+
+it.effect("a move that outlasts a fixed-time slot's grace period records no missed run", () =>
+  withMovableThread(({ service, poll, setHandoff, sends, schedule, awaitTask }) =>
+    Effect.gen(function* () {
+      const at = (hour: number, minute: number) =>
+        DateTime.toEpochMillis(
+          DateTime.makeZonedUnsafe(
+            { year: 2026, month: 7, day: 1, hour, minute, second: 0, millisecond: 0 },
+            { timeZone: DateTime.zoneMakeLocal(), adjustForTimeZone: true },
+          ),
+        );
+      yield* TestClock.setTime(at(8, 0));
+      const { task } = yield* schedule({ type: "fixed_time", timeOfDay: "09:00" });
+      yield* setHandoff({ ...movingTo, state: "departing" });
+      yield* TestClock.setTime(at(9, 30));
+      yield* poll;
+      yield* awaitTask((current) => current.nextRunAt !== task.nextRunAt);
+
+      const [skipped] = (yield* service.list()).tasks;
+      expect(skipped?.lastRunStatus).toBe("never");
+      expect(skipped?.lastRunError).toBeNull();
+      expect(yield* sends).toBe(0);
+    }),
+  ),
 );

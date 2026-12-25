@@ -2,8 +2,15 @@
 import * as NodeCrypto from "node:crypto";
 
 import { assert, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  EventId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
+import type { OrchestrationV2ThreadHandoff } from "@t3tools/contracts/orchestrationV2";
 import { ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
 import { SecretRequestError } from "@t3tools/contracts/secretRequest";
 import * as DateTime from "effect/DateTime";
@@ -16,7 +23,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import type * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { makeThread } from "../../testkit/PersistenceFixtures.ts";
 import {
   makeScheduledTaskServiceLayer,
   makeStubLaunchResult,
@@ -847,5 +858,178 @@ it.effect("checks filters after the signature and max age, and runs only matchin
         [true, "Filter 2 (body.action) did not match."],
       ]);
     }),
+  ),
+);
+
+const movedThreadId = ThreadId.make("thread:hooked");
+const movingTo = {
+  handoffId: "handoff:hooked",
+  environmentId: EnvironmentId.make("environment:laptop"),
+  label: "Work laptop",
+} as const;
+
+const changeHandoff = (
+  step: string,
+  expected: "departing" | null,
+  handoff: OrchestrationV2ThreadHandoff | null,
+) =>
+  Effect.gen(function* () {
+    const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+    yield* threadManagement.dispatch({
+      type: "thread.handoff.update",
+      commandId: CommandId.make(`command:test:handoff:${step}`),
+      threadId: movedThreadId,
+      expected,
+      handoff,
+    });
+  });
+
+/** A webhook task bound to a thread that is moving, over a database that outlives each server. */
+const withMovingHookedThread = <A, E>(
+  body: (input: {
+    readonly withServer: <B, F>(
+      effect: (input: {
+        readonly service: ScheduledTaskService.ScheduledTaskService["Service"];
+        readonly drainHeld: Effect.Effect<void>;
+      }) => Effect.Effect<
+        B,
+        F,
+        | EventSink.EventSinkV2
+        | ThreadManagementService.ThreadManagementService
+        | SqlClient.SqlClient
+      >,
+    ) => Effect.Effect<B, unknown>;
+  }) => Effect.Effect<A, E>,
+) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const withServer = <B, F>(
+      effect: (input: {
+        readonly service: ScheduledTaskService.ScheduledTaskService["Service"];
+        readonly drainHeld: Effect.Effect<void>;
+      }) => Effect.Effect<
+        B,
+        F,
+        | EventSink.EventSinkV2
+        | ThreadManagementService.ThreadManagementService
+        | SqlClient.SqlClient
+      >,
+    ) => {
+      const workers = new Map<string, Effect.Effect<void>>();
+      return Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        return yield* effect({
+          service,
+          drainHeld: Effect.suspend(() =>
+            waitForSpan(
+              workers.get("webhook-coalescing")!,
+              "ScheduledTaskService.dispatchPendingWebhook",
+            ),
+          ),
+        });
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(
+            makeScheduledTaskServiceLayer({
+              sql,
+              scheduler: {
+                register: <Err, R>(name: string, work: Effect.Effect<void, Err, R>) =>
+                  Effect.gen(function* () {
+                    const context = yield* Effect.context<R>();
+                    workers.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
+                  }),
+              },
+            }),
+          ),
+        ),
+      );
+    };
+    return yield* body({ withServer });
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+
+const seedMovingThreadTask = (service: ScheduledTaskService.ScheduledTaskService["Service"]) =>
+  Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const projectId = ProjectId.make("project-webhook");
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("seed:hooked:thread"),
+          type: "thread.created",
+          threadId: movedThreadId,
+          occurredAt: now,
+          payload: makeThread(movedThreadId, now, { projectId }),
+        },
+      ],
+    });
+    const { task } = yield* service.upsert(yield* webhookTaskInput({ threadId: movedThreadId }));
+    yield* changeHandoff("start", null, { ...movingTo, state: "departing" });
+    return task;
+  });
+
+const deliverWhileMoving = (
+  service: ScheduledTaskService.ScheduledTaskService["Service"],
+  task: Parameters<typeof requestFor>[0],
+) =>
+  waitForSpan(service.triggerWebhook(requestFor(task)), "ScheduledTaskService.holdWebhookDelivery");
+
+const sentMessages = Effect.gen(function* () {
+  const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  return (yield* threadManagement.getThreadRecords(movedThreadId, ["messages"])).messages.length;
+});
+
+it.effect("a delivery accepted during a move survives a restart and runs once", () =>
+  withMovingHookedThread(({ withServer }) =>
+    Effect.gen(function* () {
+      yield* withServer(({ service }) =>
+        Effect.gen(function* () {
+          const task = yield* seedMovingThreadTask(service);
+          assert.equal((yield* deliverWhileMoving(service, task))._tag, "accepted");
+        }),
+      );
+      yield* withServer(({ service, drainHeld }) =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* drainHeld;
+          assert.equal(yield* sentMessages, 0);
+          const [held] = (yield* service.list()).tasks;
+          assert.equal(held?.lastRunStatus, "never");
+
+          yield* changeHandoff("stop", "departing", null);
+          yield* drainHeld;
+          assert.equal(yield* sentMessages, 1);
+          assert.equal((yield* sql`SELECT 1 FROM scheduled_task_webhook_pending`).length, 0);
+        }),
+      );
+    }),
+  ),
+);
+
+it.effect("deliveries held for a thread that then moves away fail with that reason", () =>
+  withMovingHookedThread(({ withServer }) =>
+    withServer(({ service, drainHeld }) =>
+      Effect.gen(function* () {
+        const task = yield* seedMovingThreadTask(service);
+        yield* deliverWhileMoving(service, task);
+        yield* deliverWhileMoving(service, task);
+        yield* changeHandoff("departed", "departing", {
+          ...movingTo,
+          state: "departed",
+          threadId: ThreadId.make("thread:on-laptop"),
+        });
+        yield* drainHeld;
+
+        const { deliveries } = yield* service.listWebhookDeliveries({
+          id: task.id,
+          acceptAnyOutcome: true,
+        });
+        assert.lengthOf(deliveries, 2);
+        for (const delivery of deliveries) {
+          assert.match(delivery.error ?? "", /moved to Work laptop/);
+        }
+        assert.equal(yield* sentMessages, 0);
+      }),
+    ),
   ),
 );
