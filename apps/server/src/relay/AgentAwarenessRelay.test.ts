@@ -19,6 +19,7 @@ import type {
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { RelayAgentActivityState } from "@t3tools/contracts/relay";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1010,6 +1011,60 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 });
+
+it.effect.each([
+  { unreadable: 1, stored: ["earlier-thread", THREAD_ID] },
+  { unreadable: Number.POSITIVE_INFINITY, stored: ["earlier-thread"] },
+])(
+  "a blocked read of the pending removals never drops the stored ones ($unreadable)",
+  ({ unreadable, stored }) =>
+    Effect.gen(function* () {
+      let relayReachable = true;
+      const context = yield* Layer.build(
+        ServerSecretStore.layer.pipe(
+          Layer.provide(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3code-agent-awareness-blocked-" }),
+          ),
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      );
+      const real = Context.get(context, ServerSecretStore.ServerSecretStore);
+      for (const [name, value] of [
+        [PUBLISH_AGENT_ACTIVITY_SECRET, "true"],
+        [RELAY_URL_SECRET, "https://relay.example.test"],
+        [RELAY_ISSUER_SECRET, "https://relay.example.test"],
+        [RELAY_ENVIRONMENT_CREDENTIAL_SECRET, "credential-1"],
+        [AGENT_ACTIVITY_PENDING_REMOVALS_SECRET, `["earlier-thread"]`],
+      ] as const) {
+        yield* real.set(name, new TextEncoder().encode(value));
+      }
+      let failures = unreadable;
+      const sharedSecrets = ServerSecretStore.ServerSecretStore.of({
+        ...real,
+        get: (name) =>
+          name === AGENT_ACTIVITY_PENDING_REMOVALS_SECRET && failures-- > 0
+            ? Effect.fail(new ServerSecretStore.SecretStoreReadTimeoutError({ resource: name }))
+            : real.get(name),
+      });
+
+      const test = yield* makeTestRelay({
+        respond: () =>
+          relayReachable
+            ? Response.json({ ok: true, deliveries: [] })
+            : new Response("unavailable", { status: 503 }),
+        sharedSecrets,
+      });
+      yield* test.relay.publishThread(THREAD_ID);
+      relayReachable = false;
+      yield* Ref.set(test.currentShell, null);
+      yield* test.relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* test.relay.drain;
+
+      const saved = Option.getOrThrow(yield* real.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET));
+      assert.deepEqual(JSON.parse(new TextDecoder().decode(saved)).sort(), [...stored].sort());
+    }),
+);
 
 it.effect("sends a deleted thread's failed removal after a restart", () =>
   Effect.gen(function* () {

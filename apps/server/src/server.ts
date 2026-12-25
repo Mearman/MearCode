@@ -1339,6 +1339,7 @@ export const layerApplication = Layer.unwrap(
             }).pipe(Effect.forkScoped);
             const wantsCliLink = hasCloudPublicConfig
               ? yield* CloudCliState.readCliDesiredCloudLink.pipe(
+                  ServerSecretStore.waitOutReadTimeouts,
                   Effect.catch((cause) =>
                     Effect.logWarning("Failed to read the desired T3 Connect link", { cause }).pipe(
                       Effect.as(false),
@@ -1349,6 +1350,8 @@ export const layerApplication = Layer.unwrap(
             // Recover reads so this fiber still registers and consumes recovery requests.
             const desiredCliLinkMode = wantsCliLink
               ? yield* CloudCliState.readCliDesiredLinkMode.pipe(
+                  // "managed" on a blocked read would expose the host of a publish-only link.
+                  ServerSecretStore.waitOutReadTimeouts,
                   Effect.catch((cause) =>
                     Effect.logWarning("Failed to read the desired T3 Connect link mode", {
                       cause,

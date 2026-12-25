@@ -99,12 +99,12 @@ const gatedReads = () => {
       },
     })),
   ).pipe(Layer.provide(NodeServices.layer));
-  const layer = ServerSecretStore.layer.pipe(
+  const layerWithDefaultDeadline = ServerSecretStore.layer.pipe(
     Layer.provide(layerServerConfig()),
     Layer.provide(layerFileSystem),
-    Layer.provide(layerTestReadDeadline),
   );
-  return { reads, gate, layer };
+  const layer = layerWithDefaultDeadline.pipe(Layer.provide(layerTestReadDeadline));
+  return { reads, gate, layer, layerWithDefaultDeadline };
 };
 
 const readTag = <A, E extends { readonly _tag: string }, R>(effect: Effect.Effect<A, E, R>) =>
@@ -279,6 +279,62 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerSecretStor
       assert.deepEqual(reads, ["a", "b", "c", "b"]);
       yield* Deferred.succeed(first.release, void 0);
     }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("time queued for a slot does not count against the read", () => {
+    const { gate, layer } = gatedReads();
+    return Effect.gen(function* () {
+      const secretStore = yield* ServerSecretStore.ServerSecretStore;
+      const first = gate("a");
+      const second = gate("b");
+      const queued = gate("c");
+
+      const others = yield* Effect.forEach(["a", "b"], (name) =>
+        Effect.forkChild(Effect.exit(secretStore.get(name))),
+      );
+      yield* Deferred.await(first.held);
+      yield* Deferred.await(second.held);
+      const waiting = yield* Effect.forkChild(secretStore.get("c"));
+      yield* TestClock.adjust("8 seconds");
+      yield* Deferred.succeed(first.release, void 0);
+      yield* Deferred.await(queued.held);
+      yield* TestClock.adjust("8 seconds");
+      yield* Deferred.succeed(queued.release, void 0);
+
+      assert.isTrue(Option.isNone(yield* Fiber.join(waiting)));
+      yield* Deferred.succeed(second.release, void 0);
+      yield* Effect.forEach(others, Fiber.join);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("a caller that waits out timeouts gets the value once the read ends", () => {
+    const { gate, layer } = gatedReads();
+    return Effect.gen(function* () {
+      const secretStore = yield* ServerSecretStore.ServerSecretStore;
+      const held = gate("a");
+
+      const waiting = yield* Effect.forkChild(
+        ServerSecretStore.waitOutReadTimeouts(secretStore.get("a")),
+      );
+      yield* Deferred.await(held.held);
+      yield* TestClock.adjust("30 seconds");
+      yield* Deferred.succeed(held.release, void 0);
+      yield* TestClock.adjust("1 second");
+
+      assert.isTrue(Option.isNone(yield* Fiber.join(waiting)));
+    }).pipe(Effect.provide(layer));
+  });
+
+  // Nothing moves the TestClock here, so only a deadline on real time can end this read.
+  it.effect("the default read deadline runs on real time", () => {
+    const { gate, layerWithDefaultDeadline } = gatedReads();
+    return Effect.gen(function* () {
+      const secretStore = yield* ServerSecretStore.ServerSecretStore;
+      const held = gate("a");
+
+      assert.equal(yield* readTag(secretStore.get("a")), "SecretStoreReadTimeoutError");
+      yield* Deferred.succeed(held.release, void 0);
+    }).pipe(Effect.provide(layerWithDefaultDeadline));
   });
 
   it.effect("a read after a write does not join a read that began before it", () => {

@@ -10,6 +10,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as PlatformError from "effect/PlatformError";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
@@ -21,7 +22,7 @@ import { routineSpan } from "@t3tools/shared/observability";
 const MAX_CONCURRENT_READS = 2;
 
 /**
- * Completes when a read has run for too long. It counts real time whatever clock a caller has,
+ * Completes when a read has waited too long for a slot, or has run too long once it has one. It counts real time whatever clock a caller has,
  * since the file system it bounds does not follow one. Tests replace it.
  */
 export const ReadDeadline = Context.Reference<Effect.Effect<void>>(
@@ -175,6 +176,17 @@ export const SecretStoreError = Schema.Union([
 ]);
 export type SecretStoreError = typeof SecretStoreError.Type;
 export const isSecretStoreError = Schema.is(SecretStoreError);
+export const isSecretStoreReadTimeoutError = Schema.is(SecretStoreReadTimeoutError);
+
+/**
+ * Repeats a read until the file system has answered, for a caller whose fallback would be wrong
+ * and who has no request to fail. Repeating does not hold another thread.
+ */
+export const waitOutReadTimeouts = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    // oxlint-disable-next-line t3code/no-unbounded-retry -- giving up would take the wrong fallback; the reads end when the file system answers.
+    Effect.retry({ while: isSecretStoreReadTimeoutError, schedule: Schedule.spaced("1 second") }),
+  );
 
 const isPlatformError = (value: unknown): value is PlatformError.PlatformError =>
   Predicate.isTagged(value, "PlatformError");
@@ -260,7 +272,7 @@ export const make = Effect.gen(function* () {
         if (reads.get(name) === entry) reads.delete(name);
       };
       return Effect.gen(function* () {
-        const deadline = yield* readDeadline.pipe(
+        const armDeadline = readDeadline.pipe(
           Effect.andThen(
             Deferred.fail(
               entry.result,
@@ -270,21 +282,20 @@ export const make = Effect.gen(function* () {
           Effect.interruptible,
           Effect.forkDetach,
         );
-        yield* Effect.suspend(() => {
+        const queueDeadline = yield* armDeadline;
+        // Time spent waiting for a slot is not the file's fault, so the read gets a deadline of
+        // its own.
+        const read = Effect.gen(function* () {
+          yield* Fiber.interrupt(queueDeadline);
           // Nobody is left waiting for a read that expired in the queue, so it never starts.
-          if (Deferred.isDoneUnsafe(entry.result)) return Effect.sync(release);
-          return Effect.exit(readFileAt(name, secretPath)).pipe(
-            Effect.flatMap((exit) => {
-              release();
-              return Deferred.done(entry.result, exit);
-            }),
-          );
-        }).pipe(
-          readSlots.withPermits(1),
-          Effect.andThen(Fiber.interrupt(deadline)),
-          Effect.interruptible,
-          Effect.forkDetach,
-        );
+          if (Deferred.isDoneUnsafe(entry.result)) return release();
+          const deadline = yield* armDeadline;
+          const exit = yield* Effect.exit(readFileAt(name, secretPath));
+          release();
+          yield* Deferred.done(entry.result, exit);
+          yield* Fiber.interrupt(deadline);
+        });
+        yield* read.pipe(readSlots.withPermits(1), Effect.interruptible, Effect.forkDetach);
         return entry.result;
       });
     }).pipe(Effect.uninterruptible);

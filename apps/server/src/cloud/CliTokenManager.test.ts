@@ -130,6 +130,7 @@ const layerSeededSecretStore = ServerSecretStore.layer.pipe(
 const provideRefreshManager = (
   httpClient: HttpClient.HttpClient,
   secrets: Layer.Layer<ServerSecretStore.ServerSecretStore> = layerSeededSecretStore,
+  launcher = ExternalLauncher.layer.pipe(Layer.provide(NodeServices.layer)),
 ) =>
   Effect.provide(
     CliTokenManager.layer.pipe(
@@ -137,7 +138,7 @@ const provideRefreshManager = (
         Layer.mergeAll(
           Layer.succeed(HttpClient.HttpClient, httpClient),
           secrets,
-          ExternalLauncher.layer.pipe(Layer.provide(NodeServices.layer)),
+          launcher,
           NodeServices.layer,
           NodeCrypto.layer,
         ),
@@ -238,6 +239,41 @@ it.effect(
         provideRefreshManager(httpClient, secrets),
       );
     }),
+);
+
+it.effect("a blocked token read fails instead of starting a new sign-in", () =>
+  Effect.gen(function* () {
+    const manager = yield* CliTokenManager.CloudCliTokenManager;
+    const error = yield* manager.get.pipe(Effect.flip);
+    assert.equal(error._tag, "CloudCliCredentialReadError");
+  }).pipe(
+    provideRefreshManager(
+      HttpClient.make(() => Effect.die("must not call the token endpoint")),
+      Layer.effect(
+        ServerSecretStore.ServerSecretStore,
+        Effect.map(ServerSecretStore.ServerSecretStore, (real) =>
+          ServerSecretStore.ServerSecretStore.of({
+            ...real,
+            get: (name) =>
+              Effect.fail(new ServerSecretStore.SecretStoreReadTimeoutError({ resource: name })),
+          }),
+        ),
+      ).pipe(Layer.provide(layerSeededSecretStore)),
+      // A sign-in would open the browser through this.
+      Layer.succeed(
+        ExternalLauncher.ExternalLauncher,
+        // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- a regression would open a real browser on the machine running the test.
+        ExternalLauncher.ExternalLauncher.of({
+          resolveAvailableEditors: () => Effect.die("unused"),
+          resolveFileManagerRevealKind: () => Effect.die("unused"),
+          resolveSettledAvailableEditors: () => Effect.die("unused"),
+          resolveSettledFileManagerRevealKind: () => Effect.die("unused"),
+          launchBrowser: () => Effect.die("must not open a browser"),
+          launchEditor: () => Effect.die("unused"),
+        }),
+      ),
+    ),
+  ),
 );
 
 it.effect.each([
