@@ -56,8 +56,11 @@ export const isLoopbackHost = (host: string | undefined): boolean => {
 const VIRTUAL_INTERFACE =
   /^(docker|br-[0-9a-f]{12}$|veth|virbr|vmnet|vmenet|vnic\d|vboxnet|vEthernet|podman|nerdctl|cni|cilium_|flannel|cali|tunl|kube-ipvs|lxcbr|lxdbr|incusbr|mpqemubr|bridge[1-9]\d\d)|\* \d+$/;
 
-/** A Hyper-V external switch is named `vEthernet (<name>)` too, and carries the host's LAN address. */
-const HYPER_V_EXTERNAL_SWITCH = /^vEthernet \((?!WSL|Default Switch)/;
+/**
+ * A Hyper-V switch other than WSL's and the default one. Its name does not show whether it is
+ * external, carrying the host's LAN address, or one that only guests are on.
+ */
+const HYPER_V_SWITCH = /^vEthernet \((?!WSL|Default Switch)/;
 
 // VirtualBox and VMware host-only adapters on Windows. Their names are mutable; Linux bridges can inherit these MACs.
 export const WINDOWS_HOST_ADAPTER_MAC = /^(0a:00:27|00:50:56:c0:00):/i;
@@ -194,24 +197,25 @@ const resolveHeadlessConnectionHost = (
   // The private-network filter keeps non-Docker `br-*` bridges, and an isolated one can be listed
   // before the NIC. Unfiltered, a host bridge must stay ahead of `docker0`.
   const isLastResort = (name: string) => privateNetworkOnly && name.startsWith("br-");
-  // An external switch can be the only interface with the LAN address.
-  const isGuestNetwork = (name: string) =>
-    isVirtualInterface(name, platform) &&
-    !(platform === "win32" && HYPER_V_EXTERNAL_SWITCH.test(name));
   const interfaceEntries = Object.entries(interfaces)
     .toSorted(([a], [b]) => Number(isLastResort(a)) - Number(isLastResort(b)))
     .flatMap(([name, entries = []]) => {
       if (privateNetworkOnly && isVirtualInterface(name, platform)) return [];
-      const guest = isGuestNetwork(name);
+      const hyperVSwitch = platform === "win32" && HYPER_V_SWITCH.test(name);
+      const guestName = isVirtualInterface(name, platform) && !hyperVSwitch;
       const tunnel = isUnknownTunnelInterface(name, entries);
-      return entries.map((entry) => ({ ...entry, guest, tunnel }));
+      return entries.map((entry) => ({
+        ...entry,
+        guest: guestName || (platform === "win32" && WINDOWS_HOST_ADAPTER_MAC.test(entry.mac)),
+        hyperVSwitch,
+        tunnel,
+      }));
     });
   const eligibleIpv4Entries = interfaceEntries.filter(
     (entry) =>
       !entry.internal &&
       isIpv4Family(entry.family) &&
-      !(platform === "win32" && WINDOWS_HOST_ADAPTER_MAC.test(entry.mac)) &&
-      (!privateNetworkOnly || isPrivateNetworkAddress(entry.address)),
+      (!privateNetworkOnly || (!entry.guest && isPrivateNetworkAddress(entry.address))),
   );
   // Proxy TUN adapters use 198.18.0.0/15 for fake-IP routing; use one only when nothing else is
   // external, since falling back to loopback would point the scanning device at itself.
@@ -221,17 +225,19 @@ const resolveHeadlessConnectionHost = (
   );
   const externalIpv4Entries =
     routableIpv4Entries.length > 0 ? routableIpv4Entries : hostIpv4Entries;
-  // A tunnel nobody can name may work only here, so it is paired over only when alone.
-  const ordinaryIpv4Entries = externalIpv4Entries.filter((entry) => !entry.tunnel);
-  const rankedIpv4Entries =
-    ordinaryIpv4Entries.length > 0 ? ordinaryIpv4Entries : externalIpv4Entries;
+  // Ordinary adapters first, then Hyper-V switches, which may reach only guests but may hold the
+  // only LAN address, then tunnels nobody can name, which may work only here.
+  const preference = (entry: (typeof externalIpv4Entries)[number]) =>
+    entry.hyperVSwitch ? 1 : entry.tunnel ? 2 : 0;
+  const best = Math.min(...externalIpv4Entries.map(preference));
+  const rankedIpv4Entries = externalIpv4Entries.filter((entry) => preference(entry) === best);
   // A tailnet or other CGNAT address reaches fewer devices than the LAN one.
   const hostIpv4 = privateNetworkOnly
     ? (rankedIpv4Entries.find((entry) => !isSharedAddressSpaceHost(entry.address)) ??
       rankedIpv4Entries[0])
     : rankedIpv4Entries[0];
   // A guest network is the last resort: another device can be on a hotspot or shared network, and
-  // none can use loopback. The private-network filter has dropped them all above.
+  // none can use loopback. The private-network filter leaves none here.
   const externalIpv4 = hostIpv4 ?? eligibleIpv4Entries[0];
   if (externalIpv4) {
     return externalIpv4.address;

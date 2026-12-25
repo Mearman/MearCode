@@ -416,10 +416,15 @@ export function mergeLearnedRoutes(input: {
     moved.push(updated);
     return [];
   });
-  let next = moved.reduce<ReadonlyArray<ConnectionRoute>>(
-    (routes, route) => insertRoute(routes, route),
-    kept,
-  );
+  // Routes can be ordered by hand, so a moved one goes behind the last that does not rank after it,
+  // not ahead of the first that does.
+  let next = moved.reduce<ReadonlyArray<ConnectionRoute>>((routes, route) => {
+    const rank = routeRank(route);
+    const last = routes.findLastIndex((existing) => routeRank(existing) <= rank);
+    if (last === -1) return insertRoute(routes, route);
+    // Hermes lacks `toSpliced`.
+    return [...routes.slice(0, last + 1), route, ...routes.slice(last + 1)];
+  }, kept);
   for (const url of reported.values()) {
     if (known.has(url.origin)) continue;
     if (
