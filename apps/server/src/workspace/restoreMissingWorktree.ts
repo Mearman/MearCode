@@ -22,6 +22,8 @@ import * as ProjectService from "../project/ProjectService.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
+import { linkCeilingOf } from "../policy/linkAccess.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import { TerminalCwdRecovery } from "../terminal/Manager.ts";
 
@@ -148,6 +150,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const projects = yield* ProjectService.ProjectService;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+  const maxRuntimeMode = linkCeilingOf(yield* ServerSettings.ServerSettingsService);
   const serverConfig = yield* ServerConfig.ServerConfig;
 
   // Storage cleanup prunes idle No project folders, which have no branch to restore from.
@@ -345,7 +348,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
         .restore({
           taskFolder,
           branch,
-          projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
+          projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin, maxRuntimeMode),
           recreate: (checkout) =>
             Effect.logWarning("recreating missing worktree", {
               threadId: thread.id,

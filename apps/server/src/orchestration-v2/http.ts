@@ -36,8 +36,11 @@ import {
 } from "./threadHistoryPaging.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import { linkCeilingOf } from "../policy/linkAccess.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import {
   loadShellUnlessResumable,
+  shellEventLogId,
   loadSubscriberShellSnapshot,
   projectIdentitiesDigest,
 } from "./ShellStream.ts";
@@ -74,6 +77,7 @@ export const layer = HttpApiBuilder.group(
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
     const digest = yield* Digest.Digest;
+    const linkCeiling = linkCeilingOf(yield* ServerSettings.ServerSettingsService);
 
     const enrichProjectShells = Effect.fn("http.orchestration.enrichProjectShells")(
       (projects: ReadonlyArray<OrchestrationProjectShell>) =>
@@ -113,7 +117,7 @@ export const layer = HttpApiBuilder.group(
         const projects = yield* enrichProjectShells(snapshot.projects);
         return {
           ...snapshot,
-          eventLogId: applicationEvents.eventLogId,
+          eventLogId: shellEventLogId(applicationEvents.eventLogId, linkCeiling),
           projects,
           projectIdentities: projectIdentitiesDigest(projects),
           ...(options.compactShell ? { compactShell: true as const } : {}),
@@ -136,6 +140,7 @@ export const layer = HttpApiBuilder.group(
         events: applicationEvents,
         resumeFrom: Number.isSafeInteger(resumeFrom) && resumeFrom >= 0 ? resumeFrom : undefined,
         eventLogId: query.eventLogId,
+        linkCeiling,
         loadSnapshot: loadShellSnapshot({
           omitIdleSubagents: query.omitIdleSubagents === "1",
           omitOlderSettled: query.omitOlderSettled === "1",

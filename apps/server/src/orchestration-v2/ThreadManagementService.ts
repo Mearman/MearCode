@@ -96,6 +96,7 @@ import {
 } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
+import { linkCeilingOf, withLinkAnswer, withLinkAnswers } from "../policy/linkAccess.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
@@ -738,6 +739,7 @@ const make = Effect.gen(function* () {
   const agentScope = yield* AgentScope;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const linkCeiling = linkCeilingOf(serverSettings);
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
 
@@ -2668,14 +2670,23 @@ const make = Effect.gen(function* () {
     getThreadSnapshotWindow,
     getProjectThreadRecords,
     getAgentAwarenessSnapshot: orchestrator.getAgentAwarenessSnapshot,
-    getShellSnapshot: orchestrator.getShellSnapshot,
+    // Clients do not apply the managed policy, so every shell carries the answer for them.
+    getShellSnapshot: Effect.fn("ThreadManagementService.getShellSnapshot")(function* (options) {
+      return withLinkAnswers(yield* orchestrator.getShellSnapshot(options), linkCeiling);
+    }),
     listActiveSubagentThreadIds: orchestrator.listActiveSubagentThreadIds,
     countThreads: orchestrator.countThreads,
     listActiveShellIndex: orchestrator.listActiveShellIndex,
     listActiveThreadPage: orchestrator.listActiveThreadPage,
     listOlderSettledThreads: orchestrator.listOlderSettledThreads,
-    readShellSnapshot: orchestrator.readShellSnapshot,
-    getThreadShell: orchestrator.getThreadShell,
+    readShellSnapshot: Effect.fn("ThreadManagementService.readShellSnapshot")(function* (options) {
+      const decode = yield* orchestrator.readShellSnapshot(options);
+      return Effect.map(decode, (snapshot) => withLinkAnswers(snapshot, linkCeiling));
+    }),
+    getThreadShell: Effect.fn("ThreadManagementService.getThreadShell")(function* (threadId) {
+      const shell = yield* orchestrator.getThreadShell(threadId);
+      return shell && withLinkAnswer(shell, linkCeiling);
+    }),
     findAppOwnedTaskThreadId: orchestrator.findAppOwnedTaskThreadId,
     listAppOwnedChildThreadIds: Effect.fn("ThreadManagementService.listAppOwnedChildThreadIds")(
       function (threadId) {

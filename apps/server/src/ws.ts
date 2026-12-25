@@ -212,6 +212,7 @@ import {
   shellStreamItemsFromInitialSnapshot,
   loadSubscriberShellSnapshot,
   planShellResume,
+  shellEventLogId,
   resumeIdentityRoots,
   shellStreamItemsFromResumeSnapshot,
   shouldPublishShellApplicationEvent,
@@ -274,6 +275,7 @@ import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ManagedProviders from "./policy/managedProviders.ts";
+import { linkCeilingOf } from "./policy/linkAccess.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
@@ -1866,6 +1868,8 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const projects = yield* ProjectStore.ProjectStoreV2;
     const projectService = yield* ProjectService.ProjectService;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
+    const linkCeiling = linkCeilingOf(yield* ServerSettings.ServerSettingsService);
+    const shellLogId = shellEventLogId(applicationEvents.eventLogId, linkCeiling);
     let subagentThreadIds = new Set<string>();
     const filterSubagentTranscript = (stored: ApplicationStoredEvent) =>
       shouldPublishShellApplicationEvent(stored, subagentThreadIds);
@@ -1907,7 +1911,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       return {
         snapshot: {
           ...forSubscriber.snapshot,
-          eventLogId: applicationEvents.eventLogId,
+          eventLogId: shellLogId,
           projects: enriched.projects,
         } as OrchestrationV2ShellSnapshot,
         resolvedRepositoryIdentityRoots: enriched.resolvedRepositoryIdentityRoots,
@@ -2048,9 +2052,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         ? Stream.make({
             kind: "synchronized" as const,
             ...(throughSequence === undefined ? {} : { throughSequence }),
-            ...(input.eventLogId === applicationEvents.eventLogId
-              ? {}
-              : { eventLogId: applicationEvents.eventLogId }),
+            ...(input.eventLogId === shellLogId ? {} : { eventLogId: shellLogId }),
           })
         : Stream.empty;
     const initialSnapshotItems = (loaded: {
@@ -2122,6 +2124,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         input.afterSequence,
         yield* applicationEvents.latestApplicationSequence,
         input.eventLogId,
+        linkCeiling,
       );
       yield* Effect.annotateCurrentSpan({
         "orchestration_v2.shell_resume": resume.kind,

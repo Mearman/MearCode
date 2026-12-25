@@ -135,11 +135,13 @@ export const OrchestrationV2LinkOrigin = Schema.Struct({
 export type OrchestrationV2LinkOrigin = typeof OrchestrationV2LinkOrigin.Type;
 
 /**
- * Work from a link paired below full access may change only work from the same link; a
- * full-access link's agents already run as this environment's user. An origin without a
- * recorded access stays fenced, and a moved thread its user here adopted is not.
+ * Whether the origin's own level leaves it below full access: an origin without a recorded
+ * access does, and a moved thread its user here adopted does not. Only for a client reading a
+ * shell without `linkLimited`. A server decides with `linkHasFullAccessHere`, which also counts
+ * the managed policy.
  */
 export const linkOriginIsFenced = (origin: OrchestrationV2LinkOrigin) =>
+  // oxlint-disable-next-line t3code/no-raw-link-level -- what the origin records, for the client's fallback.
   origin.access !== "full-access" && origin.adopted !== true;
 
 /** Whether a thread arrived here through a move from a linked environment. */
@@ -2837,6 +2839,11 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
+  /**
+   * The server holds this thread's `linkOrigin` below full access here, which `linkOrigin.access`
+   * alone does not show under a managed policy. Worked out for each read and never stored.
+   */
+  linkLimited: Schema.optional(Schema.Literal(true)),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
@@ -2952,6 +2959,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   activityRunStatus: OrchestrationV2ThreadShell.fields.activityRunStatus,
   blockedOnThreadWait: OrchestrationV2ThreadShell.fields.blockedOnThreadWait,
   handoffBlocked: OrchestrationV2ThreadShell.fields.handoffBlocked,
+  linkLimited: OrchestrationV2ThreadShell.fields.linkLimited,
   status: Schema.optionalKey(OrchestrationV2ThreadShell.fields.status),
   lastError: OrchestrationV2ThreadShell.fields.lastError,
   lastErrorClass: OrchestrationV2ThreadShell.fields.lastErrorClass,

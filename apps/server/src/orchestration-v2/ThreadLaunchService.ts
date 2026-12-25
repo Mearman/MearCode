@@ -408,7 +408,7 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
   ) {
     if (input.askedByAgent === undefined)
-      return TaskFolders.projectCommandsForLink(input.linkOrigin);
+      return TaskFolders.projectCommandsForLink(input.linkOrigin, maxRuntimeMode);
     const live = (id: ThreadId) =>
       threads.getThreadShell(id).pipe(
         Effect.map((shell) => (shell === null || shell.deletedAt !== null ? null : shell)),

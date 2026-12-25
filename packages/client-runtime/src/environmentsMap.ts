@@ -671,6 +671,7 @@ export function fleetLinkOffer(
         edge.kind === "link" &&
         edge.to === target.id &&
         edge.from !== source.id &&
+        // oxlint-disable-next-line t3code/no-raw-link-level -- sending side: only that environment knows its policy, and it decides.
         edge.link.access === "full-access" &&
         edge.health.kind === "reachable" &&
         graph.nodes.some(

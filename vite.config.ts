@@ -544,6 +544,7 @@ export default defineConfig({
       // Test files only (the rule checks the filename).
       "t3code/no-polling-loop-in-tests": "error",
       "t3code/no-layout-command-approval-writes": "error",
+      "t3code/no-raw-link-level": "error",
       "t3code/no-raw-mcp-registration": "error",
       "t3code/no-real-time-wait-in-tests": "error",
       "t3code/no-test-in-loop": "error",
@@ -689,6 +690,11 @@ export default defineConfig({
       {
         files: ["apps/server/src/mcp/McpHttpServer.ts"],
         rules: { "t3code/no-raw-mcp-registration": "off" },
+      },
+      {
+        // The function itself, and tests, which read what was stored.
+        files: ["apps/server/src/policy/linkAccess.ts", "**/*.test.ts", "**/*.test.tsx"],
+        rules: { "t3code/no-raw-link-level": "off" },
       },
       {
         // The client RPC, the layer that builds it, and the tests that stand in for a person.

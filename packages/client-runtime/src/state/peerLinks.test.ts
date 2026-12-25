@@ -27,7 +27,11 @@ import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import type { LinkedThreadView } from "../linkedThread.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { v2MessageRow, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
-import { createPeerLinkEnvironmentAtoms, linkThroughRoutes } from "./peerLinks.ts";
+import {
+  createPeerLinkEnvironmentAtoms,
+  linkThroughRoutes,
+  threadAwaitsAdoption,
+} from "./peerLinks.ts";
 
 // regression: #40544 earlier messages vanished when a linked thread's view opened again
 it.effect(
@@ -200,5 +204,19 @@ describe("linkThroughRoutes", () => {
         urls: ["https://open.example"],
       },
     ]);
+  });
+});
+
+describe("threadAwaitsAdoption", () => {
+  const moved = (access: "full-access" | "auto", linkLimited?: true) => ({
+    id: "thread:import:moved",
+    linkOrigin: { sessionId: "session", label: "Laptop", access },
+    source: linkLimited === undefined ? {} : { linkLimited },
+  });
+
+  it("goes by the server's answer, and by the link's level where it gave none", () => {
+    expect(threadAwaitsAdoption(moved("full-access", true))).toBe(true);
+    expect(threadAwaitsAdoption(moved("full-access"))).toBe(false);
+    expect(threadAwaitsAdoption(moved("auto"))).toBe(true);
   });
 });

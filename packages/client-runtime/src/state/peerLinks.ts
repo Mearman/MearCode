@@ -2,6 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   isMovedThreadId,
+  // oxlint-disable-next-line t3code/no-raw-link-level -- imported for the client's fallback below.
   linkOriginIsFenced,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
@@ -247,8 +248,17 @@ type ThreadHandoff = NonNullable<OrchestrationV2ThreadShell["handoff"]>;
 export const threadAwaitsAdoption = (thread: {
   readonly id: string;
   readonly linkOrigin?: OrchestrationV2ThreadShell["linkOrigin"] | null;
+  readonly source: Pick<OrchestrationV2ThreadShell, "linkLimited">;
 }): boolean =>
-  isMovedThreadId(thread.id) && thread.linkOrigin != null && linkOriginIsFenced(thread.linkOrigin);
+  isMovedThreadId(thread.id) &&
+  thread.linkOrigin != null &&
+  threadLinkIsLimited(thread.linkOrigin, thread.source);
+
+/** The server's answer where it gave one, since it alone applies its managed policy. */
+const threadLinkIsLimited = (
+  linkOrigin: NonNullable<OrchestrationV2ThreadShell["linkOrigin"]>,
+  shell: Pick<OrchestrationV2ThreadShell, "linkLimited">,
+): boolean => shell.linkLimited === true || linkOriginIsFenced(linkOrigin);
 
 /**
  * Takes unsent drafts along when their thread moves to another machine. The thread continues
@@ -318,7 +328,8 @@ export const threadCanMoveNow = (
   >,
 ): boolean =>
   thread.archivedAt === null &&
-  (thread.source.linkOrigin === undefined || !linkOriginIsFenced(thread.source.linkOrigin)) &&
+  (thread.source.linkOrigin === undefined ||
+    !threadLinkIsLimited(thread.source.linkOrigin, thread.source)) &&
   threadCanStartHandoff(thread.handoff) &&
   !threadRuntimeIsActive(thread.runtime) &&
   thread.source.handoffBlocked !== true &&
@@ -403,6 +414,7 @@ export function linkThroughRoutes(input: {
     for (const link of host.links) {
       if (
         link.environmentId === input.sourceEnvironmentId ||
+        // oxlint-disable-next-line t3code/no-raw-link-level -- sending side: only the host knows its policy, and it decides.
         link.access !== "full-access" ||
         routes.has(link.environmentId) ||
         peerLinkHealth(link, input.now).kind !== "reachable"

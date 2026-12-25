@@ -175,6 +175,7 @@ const serveOrchestrationHttp = (
         ),
         OrchestrationEventStore.layer,
         ProjectStore.layer,
+        ServerSettings.layerTest({}),
       ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
     );
     const eventSink = Context.get(services, EventSinkV2);

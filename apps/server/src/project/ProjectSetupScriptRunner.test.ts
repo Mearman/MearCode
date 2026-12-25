@@ -4,7 +4,10 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
+import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { TerminalEvent, TerminalSessionSnapshot } from "@t3tools/contracts/terminal";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
@@ -105,6 +108,8 @@ const makeHarness = Effect.fn(function* (options: {
   readonly opening?: Deferred.Deferred<void>;
   readonly previousSessionHistory?: string;
   readonly shell?: string;
+  /** The thread came over a link paired with this level, on a server with this ceiling. */
+  readonly link?: { readonly access: AuthMcpClientAccess; readonly ceiling?: RuntimeMode };
 }) {
   const layerNode = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
   const nodeContext = yield* Layer.build(layerNode);
@@ -216,7 +221,16 @@ const makeHarness = Effect.fn(function* (options: {
   );
 
   const layerDatabase = SqlitePersistence.layerMemory;
-  const layerSettings = ServerSettings.layerTest();
+  const layerSettings = ServerSettings.layerTest(
+    {},
+    options.link?.ceiling === undefined
+      ? undefined
+      : {
+          organization: "Example Corp",
+          lockedSettings: [],
+          limits: { maxRuntimeMode: options.link.ceiling },
+        },
+  );
   const layerWorkspacePaths = WorkspacePaths.layer.pipe(Layer.provide(NodeServices.layer));
   const layerConfig = ServerConfig.layerTest(projectRoot, {
     prefix: "t3-setup-runner-config-",
@@ -225,6 +239,23 @@ const makeHarness = Effect.fn(function* (options: {
     Layer.provide(NodeCrypto.layerDigest),
     Layer.provide(layerDatabase),
   );
+  // The runner reads only the thread's link origin.
+  const link = options.link;
+  const layerRunnerProjections =
+    link === undefined
+      ? layerProjectionStore
+      : Layer.effect(
+          ProjectionStore.ProjectionStoreV2,
+          Effect.map(ProjectionStore.ProjectionStoreV2, (store) =>
+            ProjectionStore.ProjectionStoreV2.of({
+              ...store,
+              getThreadShell: () =>
+                Effect.succeed({
+                  linkOrigin: { sessionId: "session", label: "Laptop", access: link.access },
+                } as OrchestrationV2ThreadShell),
+            }),
+          ),
+        ).pipe(Layer.provide(layerProjectionStore));
   const layerEventSink = EventSink.layerFromStores.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -279,7 +310,7 @@ const makeHarness = Effect.fn(function* (options: {
         Layer.mergeAll(
           terminals,
           layerProjectService,
-          layerProjectionStore,
+          layerRunnerProjections,
           layerSettings,
           layerNode,
         ),
@@ -430,6 +461,22 @@ describe("ProjectSetupScriptRunner", () => {
       expect(sentinel).toBeDefined();
       yield* emitOutput(`${sentinel}0\r\n% `);
       expect(yield* completion).toMatchObject({ exitCode: 0 });
+    }),
+  );
+
+  it.effect.each([
+    ["full-access", undefined, "started"],
+    ["full-access", "full-access", "started"],
+    ["full-access", "auto", "skipped-for-link"],
+    ["full-access", "auto-accept-edits", "skipped-for-link"],
+    ["full-access", "approval-required", "skipped-for-link"],
+    ["auto", undefined, "skipped-for-link"],
+  ] as const)("a %s link under %s: setup %s", ([access, ceiling, status]) =>
+    Effect.gen(function* () {
+      const { start } = yield* makeHarness({
+        link: { access, ...(ceiling === undefined ? {} : { ceiling }) },
+      });
+      expect((yield* start).status).toBe(status);
     }),
   );
 
