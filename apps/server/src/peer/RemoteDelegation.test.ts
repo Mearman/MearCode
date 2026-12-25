@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -247,10 +248,12 @@ const boxProjects: ReadonlyArray<Project> = [
 interface BoxOptions {
   readonly defaultThreadEnvMode?: "local" | "worktree";
   readonly workspaceRoot?: string;
+  /** Serves a second machine with the box's projects and threads. */
+  readonly descriptor?: ReturnType<typeof descriptorOf>;
 }
 
 const serveBox = (thread: BoxThread, options?: BoxOptions) =>
-  servePeer(box, boxToolkitLayer(thread, options)).pipe(
+  servePeer(options?.descriptor ?? box, boxToolkitLayer(thread, options)).pipe(
     Effect.tap((peer) =>
       options?.defaultThreadEnvMode === undefined
         ? Effect.void
@@ -773,8 +776,8 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
     openSession: () => Effect.die("No provider process needed"),
   };
   const layerBoxEnv = Layer.succeed(ServerEnvironment.ServerEnvironment, {
-    getEnvironmentId: Effect.succeed(box.environmentId),
-    getDescriptor: Effect.succeed(box),
+    getEnvironmentId: Effect.succeed((options?.descriptor ?? box).environmentId),
+    getDescriptor: Effect.succeed(options?.descriptor ?? box),
   });
   const layerBoxPeerLinks = PeerMcpClient.layer.pipe(
     Layer.provideMerge(PeerLinks.layer),
@@ -1696,6 +1699,64 @@ it.effect("the same key from the thread's next provider session is the same task
       expect(later.isError, JSON.stringify(later.content)).toBe(false);
       expect(later.structuredContent).toMatchObject({ taskId: first.taskId });
       expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("the same key delegated to another machine is another task, tracked here", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a } = yield* setupDelegation();
+      const cellar = descriptorOf("environment-cellar", "Cellar", { runScopedThreadWait: true });
+      yield* linkTo(
+        a.links,
+        yield* serveBox(yield* makeBoxThread, { descriptor: cellar }),
+        "full-access",
+      );
+      const delegateTo = (environmentId: EnvironmentId) =>
+        a.call("delegate_task", {
+          task: "Run the full suite.",
+          target: { environmentId, providerInstanceId: instanceId, model: "gpt-5.4" },
+          mode: "async",
+          clientRequestId: "one-key",
+        });
+      for (const environmentId of [box.environmentId, cellar.environmentId]) {
+        const delegated = yield* delegateTo(environmentId);
+        expect(delegated.isError, JSON.stringify(delegated.content)).toBe(false);
+      }
+      const { subagents } = yield* a.orchestrator.getThreadProjection(parentThreadId);
+      expect(subagents.map((task) => task.remoteChild?.environmentId)).toEqual([
+        box.environmentId,
+        cellar.environmentId,
+      ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a cancel key reused for the thread's follow-up task stops the follow-up too", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation({ startRemote: true });
+      const delegated = yield* delegateToBox(a);
+      yield* Ref.set(thread.reply, "All green.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      yield* taskResult(a, delegated.taskId);
+      const cancel = (taskId: NodeId) =>
+        a.call("task_cancel", { taskId, clientRequestId: "one-key" });
+      yield* cancel(delegated.taskId);
+      const before = yield* Ref.get(thread.interrupted);
+
+      const sent = yield* a.call("t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId: delegated.remoteChild.threadId,
+        message: "Now run the slow suite too.",
+      });
+      const followUpId = (sent.structuredContent as { taskId: NodeId }).taskId;
+      yield* Deferred.succeed(thread.laterFinished, undefined);
+      yield* taskResult(a, followUpId);
+      yield* cancel(followUpId);
+      expect(yield* Ref.get(thread.interrupted)).toBe(before + 1);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
