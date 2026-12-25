@@ -35,8 +35,12 @@ import {
   restartContinuationRun,
   restartStopRequested,
 } from "./RestartContinuation.ts";
-import { isBufferedProviderNotification, isUnreadSteer } from "./NotificationMailbox.ts";
-import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
+import { isUnreadSteer } from "./NotificationMailbox.ts";
+import {
+  isBufferedProviderNotification,
+  queuedRunsInDeliveryOrder,
+} from "@t3tools/shared/queuedRunOrder";
+import { joinQueueHold } from "@t3tools/shared/queueWait";
 import {
   endOrphanedNativeSubagent,
   endRunlessRootTurns,
@@ -662,9 +666,8 @@ export const make = Effect.gen(function* () {
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
           payload: {
-            ...run,
+            ...joinQueueHold(run, "restart"),
             status: "queued",
-            queueHeld: true,
             ...(retryableRuns.length === 0 ? {} : { queuePosition: index + 1 }),
           },
         });

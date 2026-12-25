@@ -976,6 +976,18 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+/** Why a queue is held. A closed list here, an open string on the wire. */
+export const QUEUE_HOLD_CAUSES = [
+  "stopped",
+  "provider_failed",
+  "provider_disabled",
+  "worktree_missing",
+  "background_work",
+  "restart",
+  "steer_unconfirmed",
+] as const;
+export type QueueHoldCause = (typeof QUEUE_HOLD_CAUSES)[number];
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -989,6 +1001,10 @@ export const OrchestrationV2Run = Schema.Struct({
   status: OrchestrationV2RunStatus,
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
+  /** A `QueueHoldCause`. A string, so a cause from a newer server never fails the run's decode. */
+  queueHoldCause: Schema.optional(Schema.String),
+  /** The queued run waits for a rewind of the thread to finish. */
+  queueRewinding: Schema.optional(Schema.Literal(true)),
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),

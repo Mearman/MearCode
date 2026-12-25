@@ -17,6 +17,8 @@
     "./changedFileKind": "./src/changedFileKind.ts",
     "./authScopeOptions": "./src/authScopeOptions.ts",
     "./orchestrationV2ThreadError": "./src/orchestrationV2ThreadError.ts",
+    "./queuedRunOrder": "./src/queuedRunOrder.ts",
+    "./queueWait": "./src/queueWait.ts",
     "./delimitedPreview": "./src/delimitedPreview.ts",
     "./rtf": "./src/rtf.ts",
     "./rtfFormField": "./src/rtfFormField.ts",
