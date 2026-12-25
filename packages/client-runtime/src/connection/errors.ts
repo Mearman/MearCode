@@ -3,6 +3,7 @@ import type { EnvironmentAuthInvalidError } from "@t3tools/contracts/environment
 import type { RelayProtectedError } from "@t3tools/contracts/relay";
 import type { ManagedRelayClientError } from "../relay/managedRelay.ts";
 import { msg } from "gt-i18n";
+import * as HttpClientError from "effect/http/HttpClientError";
 import { dpopFailureText, relayProtectedErrorText } from "../relay/errorPresentation.ts";
 import type { RemoteEnvironmentAuthError } from "../authorization/remote.ts";
 import { NETWORK_BLOCKING_HINT } from "../errors/network.ts";
@@ -11,6 +12,7 @@ import {
   errorI18nMessage,
   markedTextEnglish,
   translatableDetail,
+  translatableMessage,
 } from "../errors/translatable.ts";
 import {
   ConnectionBlockedError,
