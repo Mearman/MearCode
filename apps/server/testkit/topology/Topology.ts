@@ -1,0 +1,361 @@
+import * as NodeOS from "node:os";
+import * as NodeProcess from "node:process";
+
+import { AuthGrantScope, AuthStandardClientScopes } from "@t3tools/contracts/auth";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NetService from "@t3tools/shared/Net";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpApiClient from "effect/http-api/HttpApiClient";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+import { makeLink, type Link } from "./Link.ts";
+
+/** What a client may hold that only looks. */
+export const READ_ONLY_SCOPES = AuthGrantScope.literals.filter((scope) => scope.endsWith(":read"));
+
+/** Drivers a server falls back to for generated text. All are off, so no test reaches a model. */
+const REAL_PROVIDERS = [
+  "codex",
+  "claudeAgent",
+  "cursor",
+  "muse",
+  "pi",
+  "opencode",
+  "githubCopilot",
+  "antigravity",
+];
+const REPLAY_MODEL = { instanceId: "devReplay", model: "showcase" };
+/** A dev URL makes a server register the replay agent. Nothing has to answer at it. */
+const DEV_URL = "http://127.0.0.1:9";
+const DATABASE_FILES = ["statev2.sqlite", "statev2.sqlite-wal", "statev2.sqlite-shm"];
+const LOG_TAIL_CHARACTERS = 4_000;
+
+export class NotTemporaryError extends Schema.TaggedError<NotTemporaryError>()(
+  "NotTemporaryError",
+  { directory: Schema.String, temporaryRoot: Schema.String },
+) {
+  override get message(): string {
+    return `Refusing to start: ${this.directory} is not inside ${this.temporaryRoot}.`;
+  }
+}
+
+export class EnvironmentProcessError extends Schema.TaggedError<EnvironmentProcessError>()(
+  "EnvironmentProcessError",
+  { environment: Schema.String, problem: Schema.String, output: Schema.optional(Schema.String) },
+) {
+  override get message(): string {
+    return `Environment ${this.environment} ${this.problem}.${this.output ? `\n${this.output}` : ""}`;
+  }
+}
+
+export interface EnvironmentOptions {
+  /** Holds the server's data and its home folder. Has to be inside the system's temporary folder. */
+  readonly baseDir?: string;
+}
+
+/** A copy of an environment's database at one moment. */
+export interface DatabaseBackup {
+  readonly directory: string;
+}
+
+const encodeSettings = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+/** The real path of `directory`, which need not exist, or a refusal if it is not temporary. */
+const requireTemporary = Effect.fn("Topology.requireTemporary")(function* (directory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const temporaryRoot = yield* fs.realPath(NodeOS.tmpdir());
+  const missing: Array<string> = [];
+  let existing = path.resolve(directory);
+  while (!(yield* fs.exists(existing))) {
+    missing.unshift(path.basename(existing));
+    existing = path.dirname(existing);
+  }
+  const real = path.join(yield* fs.realPath(existing), ...missing);
+  const [first = ""] = path.relative(temporaryRoot, real).split(path.sep);
+  if (first === "" || first === ".." || path.isAbsolute(first)) {
+    return yield* new NotTemporaryError({ directory: real, temporaryRoot });
+  }
+  return real;
+});
+
+const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
+  name: string,
+  baseDir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const topologyScope = yield* Effect.scope;
+  const node = yield* HostProcess.ExecutablePath;
+  const hostEnvironment = yield* HostProcess.Environment;
+  const entry = yield* path.fromFileUrl(new URL("../../src/bin.ts", import.meta.url));
+  const port = yield* NetService.NetService.pipe(
+    Effect.flatMap((net) => net.reserveLoopbackPort()),
+    Effect.provide(NetService.layer),
+  );
+  const origin = `http://127.0.0.1:${port}`;
+  const stateDir = path.join(baseDir, "userdata");
+  const home = path.join(baseDir, "home");
+  const workspace = path.join(baseDir, "workspace");
+  for (const directory of [stateDir, home, workspace]) {
+    yield* fs.makeDirectory(directory, { recursive: true });
+  }
+  yield* fs.writeFileString(
+    path.join(stateDir, "settings.json"),
+    yield* encodeSettings({
+      defaultModelSelection: REPLAY_MODEL,
+      providerInstances: Object.fromEntries(
+        REAL_PROVIDERS.map((driver) => [
+          driver,
+          {
+            driver,
+            enabled: false,
+            // Codex is the last resort even while off, so its command does not exist.
+            ...(driver === "codex" ? { config: { binaryPath: path.join(home, "no-model") } } : {}),
+          },
+        ]),
+      ),
+    }),
+  );
+
+  const command = (args: ReadonlyArray<string>) =>
+    ChildProcess.make(node, [entry, ...args, "--base-dir", baseDir], {
+      cwd: workspace,
+      extendEnv: false,
+      env: {
+        PATH: hostEnvironment.PATH,
+        TMPDIR: hostEnvironment.TMPDIR,
+        HOME: home,
+        USERPROFILE: home,
+        OTEL_SDK_DISABLED: "true",
+        T3CODE_TELEMETRY_ENABLED: "false",
+        T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "0",
+        T3CODE_ENVIRONMENT_LABEL: name,
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      forceKillAfter: "20 seconds",
+    });
+  const problem = (description: string, output?: string) =>
+    new EnvironmentProcessError({ environment: name, problem: description, output });
+
+  let running:
+    | {
+        readonly pid: number;
+        readonly scope: Scope.Closeable;
+        readonly exitStatus: ChildProcessSpawner.ChildProcessHandle["exitStatus"];
+      }
+    | undefined;
+  let suspended = false;
+  const whileRunning = Effect.suspend(() =>
+    running === undefined ? Effect.fail(problem("is not running")) : Effect.succeed(running),
+  );
+  const whileStopped = Effect.suspend(() =>
+    running === undefined ? Effect.void : Effect.fail(problem("has to be stopped first")),
+  );
+  /** Signals the server and the processes it started, which share its process group. */
+  const signal = (pid: number, kind: NodeJS.Signals) =>
+    Effect.sync(() => {
+      NodeProcess.kill(-pid, kind);
+    });
+
+  const wake = Effect.gen(function* () {
+    const { pid } = yield* whileRunning;
+    yield* signal(pid, "SIGCONT");
+    suspended = false;
+  });
+
+  const end = Effect.gen(function* () {
+    const { scope, exitStatus } = yield* whileRunning;
+    yield* Scope.close(scope, Exit.void);
+    running = undefined;
+    return yield* exitStatus;
+  });
+
+  const wasKilled = (status: Effect.Success<typeof end>) =>
+    status._tag === "Signaled" && status.signal === "SIGKILL";
+
+  const stop = Effect.gen(function* () {
+    if (wasKilled(yield* end)) {
+      return yield* problem("did not shut down when asked to");
+    }
+  });
+
+  const start = Effect.gen(function* () {
+    yield* whileStopped;
+    const scope = yield* Scope.fork(topologyScope);
+    const listening = yield* Deferred.make<void>();
+    let output = "";
+    const child = yield* spawner
+      .spawn(
+        command(["serve", "--host", "127.0.0.1", "--port", String(port), "--dev-url", DEV_URL]),
+      )
+      .pipe(Scope.provide(scope));
+    const pid = Number(child.pid);
+    // A stopped process cannot act on the signal that ends it.
+    yield* Scope.addFinalizer(
+      scope,
+      Effect.suspend(() => (suspended ? Effect.ignore(wake) : Effect.void)),
+    );
+    yield* child.all.pipe(
+      Stream.decodeText(),
+      Stream.splitLines,
+      Stream.runForEach((line) => {
+        output = `${output}\n${line}`.slice(-LOG_TAIL_CHARACTERS);
+        return line.startsWith("Token:") ? Deferred.succeed(listening, undefined) : Effect.void;
+      }),
+      Effect.ignore,
+      Effect.forkIn(scope),
+    );
+    running = { pid, scope, exitStatus: child.exitStatus };
+    const exited = child.exitStatus.pipe(
+      Effect.flatMap(() => Effect.fail(problem("exited while starting", output))),
+    );
+    yield* Effect.raceFirst(Deferred.await(listening), exited).pipe(
+      Effect.onError(() => Effect.ignore(end)),
+    );
+  });
+
+  const kill = Effect.gen(function* () {
+    const { pid } = yield* whileRunning;
+    yield* signal(pid, "SIGKILL");
+    suspended = false;
+    if (!wasKilled(yield* end)) {
+      return yield* problem("had ended before it was killed");
+    }
+  });
+
+  const cli = Effect.fn("Topology.cli")(function* (args: ReadonlyArray<string>) {
+    const child = yield* spawner.spawn(command(args));
+    const [stdout, stderr, exitCode] = yield* Effect.all(
+      [
+        Stream.mkString(Stream.decodeText(child.stdout)),
+        Stream.mkString(Stream.decodeText(child.stderr)),
+        child.exitCode,
+      ],
+      { concurrency: "unbounded" },
+    );
+    if (Number(exitCode) !== 0) {
+      return yield* problem(`refused \`${args.slice(0, 2).join(" ")}\``, stderr || stdout);
+    }
+    return stdout;
+  }, Effect.scoped);
+
+  const client = Effect.fn("Topology.client")(function* (options: {
+    /** The link its requests take. Without one they go straight to the server. */
+    readonly through?: Link;
+    /** Defaults to what a paired client gets. */
+    readonly scopes?: ReadonlyArray<AuthGrantScope>;
+  }) {
+    const url = options.through?.url ?? origin;
+    const scopes = options.scopes ?? AuthStandardClientScopes;
+    const token = yield* cli([
+      "auth",
+      "session",
+      "issue",
+      "--token-only",
+      ...scopes.flatMap((scope) => ["--scope", scope]),
+    ]);
+    const api = yield* HttpApiClient.make(EnvironmentHttpApi, { baseUrl: url }).pipe(
+      Effect.provide(FetchHttpClient.layer),
+    );
+    return { url, api, headers: { authorization: `Bearer ${token.trim()}` } };
+  });
+
+  const copyDatabase = Effect.fn("Topology.copyDatabase")(function* (from: string, to: string) {
+    yield* whileStopped;
+    for (const file of DATABASE_FILES) {
+      yield* fs.remove(path.join(to, file), { force: true });
+      if (yield* fs.exists(path.join(from, file))) {
+        yield* fs.copyFile(path.join(from, file), path.join(to, file));
+      }
+    }
+  });
+
+  return {
+    name,
+    baseDir,
+    /** An empty folder for projects. */
+    workspace,
+    /** The server itself, past every link. */
+    origin,
+    /** The server's process id while it runs. */
+    pid: Effect.map(whileRunning, ({ pid }) => pid),
+    /** Starts it again on the same data and port, and returns once it listens. */
+    start,
+    /** Lets it shut down in order. */
+    stop,
+    /**
+     * Ends it at once, as a crash does: the system still closes its connections. To lose power,
+     * where the other side hears nothing, hold both directions of its links first.
+     */
+    kill,
+    /** Stops it where it is, as a sleeping machine: connections stay and nothing answers. */
+    suspend: Effect.gen(function* () {
+      const { pid } = yield* whileRunning;
+      suspended = true;
+      yield* signal(pid, "SIGSTOP");
+    }),
+    wake,
+    /** Runs `t3` on its data. The server need not be running. Returns what was printed. */
+    cli,
+    /** Signs in to a session of its own. */
+    client,
+    /** Needs the server stopped or killed, as does `restoreDatabase`. */
+    backUpDatabase: Effect.gen(function* () {
+      const directory = yield* fs.makeTempDirectory({ directory: baseDir, prefix: "backup-" });
+      yield* copyDatabase(stateDir, directory);
+      return { directory } satisfies DatabaseBackup;
+    }),
+    /** Puts an earlier database back and leaves every other file as it is. */
+    restoreDatabase: (backup: DatabaseBackup) => copyDatabase(backup.directory, stateDir),
+  };
+});
+
+export type TopologyEnvironment = Effect.Success<ReturnType<typeof makeEnvironment>>;
+
+/**
+ * Starts one real server for each name, a process of its own, and stops them with the scope.
+ * It refuses a base directory that is not temporary before it writes to any or starts a server.
+ */
+export const make = Effect.fn("Topology.make")(function* <Name extends string>(
+  options: Readonly<Record<Name, EnvironmentOptions>>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const entries = Object.entries<EnvironmentOptions>(options);
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-topology-" });
+  const places = yield* Effect.forEach(entries, ([name, { baseDir }]) =>
+    Effect.map(requireTemporary(baseDir ?? path.join(root, name)), (real) => [name, real] as const),
+  );
+  const started = yield* Effect.forEach(
+    places,
+    ([name, baseDir]) =>
+      makeEnvironment(name, baseDir).pipe(
+        Effect.tap((environment) => environment.start),
+        Effect.map((environment) => [name, environment] as const),
+      ),
+    { concurrency: "unbounded" },
+  );
+  return {
+    // `Object.fromEntries` forgets the names, which are exactly the keys of `options`.
+    environments: Object.fromEntries(started) as Record<Name, TopologyEnvironment>,
+    /** A new way to reach `environment`, with conditions and counts of its own. */
+    link: (environment: Pick<TopologyEnvironment, "origin">) =>
+      makeLink(Effect.succeed(Number(new URL(environment.origin).port))),
+    /** A saved address of a machine that is gone: takes connections and never answers. */
+    deadRoute: makeLink(undefined),
+  };
+});
