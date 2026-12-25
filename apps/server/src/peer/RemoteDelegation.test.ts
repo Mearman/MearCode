@@ -1708,11 +1708,13 @@ it.effect("the same key delegated to another machine is another task, tracked he
     Effect.gen(function* () {
       const { a } = yield* setupDelegation();
       const cellar = descriptorOf("environment-cellar", "Cellar", { runScopedThreadWait: true });
-      yield* linkTo(
-        a.links,
-        yield* serveBox(yield* makeBoxThread, { descriptor: cellar }),
-        "full-access",
+      // A second machine needs a socket of its own.
+      const apart = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest));
+      const second = yield* serveBox(yield* makeBoxThread, { descriptor: cellar }).pipe(
+        Effect.provideContext(apart),
       );
+      yield* linkTo(a.links, second, "full-access");
+
       const delegateTo = (environmentId: EnvironmentId) =>
         a.call("delegate_task", {
           task: "Run the full suite.",

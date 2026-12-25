@@ -438,8 +438,9 @@ const make = Effect.gen(function* () {
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),
       );
+      // Named for the machine too: the same key delegated to another is another task.
       const commandId = CommandId.make(
-        `command:mcp:thread:${encodeURIComponent(scope.thread.threadId)}:remote-delegate:${encodeURIComponent(key)}`,
+        `command:mcp:thread:${encodeURIComponent(scope.thread.threadId)}:remote-delegate:${encodeURIComponent(target.environmentId)}:${encodeURIComponent(key)}`,
       );
       const remoteChild: OrchestrationV2RemoteTaskChild = {
         environmentId: target.environmentId,
@@ -1215,8 +1216,9 @@ const make = Effect.gen(function* () {
       }
       const { reason } = input;
       const there = followScope(scope.thread, remote);
-      // A later cancel stops what started there since; a retry of this one, nothing new.
-      const key = `cancel:${encodeURIComponent(scope.thread.threadId)}:${
+      // A later cancel stops what started there since; a retry of this one, nothing new. Named for
+      // the task, since follow-up tasks share the thread there.
+      const key = `cancel:${encodeURIComponent(scope.thread.threadId)}:${encodeURIComponent(task.id)}:${
         input.clientRequestId ?? (yield* random.uuidV4())
       }`;
       if (task.result !== null) {
