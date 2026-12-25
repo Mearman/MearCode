@@ -700,6 +700,20 @@ describe("Spec: Stop Names Its Run", () => {
     );
   });
 
+  it.effect("says a queued run has not started when Stop names it behind a running one", () => {
+    const t1 = Thread.ref("stop-queued-run");
+    return story(
+      Story.runningTurn(t1, "first"),
+      Story.when(Thread.queue(t1, "second")),
+      Story.when(stopRun(t1, 1)),
+      Story.rejected(
+        "OrchestratorDispatchError",
+        /Nothing was stopped: run .* has not started, and another run is running/,
+      ),
+      Story.runs(t1, ["running", "queued"]),
+    );
+  });
+
   it.effect("says so when the thread has no such run, and holds nothing", () => {
     const t1 = Thread.ref("stop-unknown-run");
     return story(
