@@ -80,10 +80,10 @@ export const layer: Layer.Layer<
           const currentInstance = yield* Effect.option(getMetadata(current.instanceId));
           // A fault reading what the target can do refuses nothing, so it stays an error.
           const targetInstance = yield* getMetadata(targetModelSelection.instanceId).pipe(
-            Effect.map(Option.some),
+            Effect.asSome,
             Effect.catchIf(
               (error) => error._tag !== "ProviderAdapterRegistryMetadataError",
-              () => Effect.succeed(Option.none()),
+              () => Effect.succeedNone,
             ),
           );
           const targetAdapter = yield* Effect.option(adapters.get(targetModelSelection.instanceId));
