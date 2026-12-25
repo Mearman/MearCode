@@ -618,7 +618,12 @@ export const make = Effect.gen(function* () {
   const get = semaphore.withPermits(1)(
     Effect.gen(function* () {
       const token = yield* getExistingNoLock().pipe(
-        Effect.orElseSucceed(() => Option.none<PersistedToken>()),
+        Effect.catch((cause) =>
+          // A token that could not be read may still be good, and signing in would replace it.
+          ServerSecretStore.isSecretStoreReadTimeoutError(cause)
+            ? Effect.fail(new CloudCliCredentialReadError({ cause }))
+            : Effect.succeed(Option.none<PersistedToken>()),
+        ),
       );
       if (Option.isSome(token)) {
         return { _tag: "Authorized", token: token.value } as const;

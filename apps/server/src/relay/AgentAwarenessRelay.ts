@@ -484,27 +484,40 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   // Android keys alerts by phase and time. Keep each child's first alert time
   // even when a sibling's newer request temporarily takes over the parent row.
   const subagentRequests = new Map<ThreadId, WaitingChild>();
+  // Bumped when the link is forgotten, so nothing armed or in flight under it reaches the next.
+  let linkGeneration = 0;
   // Removals and terminal updates the relay has not confirmed. Persisted because a restart loses
   // the hold and retry timers, and nothing else re-sends them; the relay would show a live row
   // as running until its TTL.
-  const pendingRemovals = new Set<ThreadId>(
-    yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET).pipe(
-      Effect.map((bytes) =>
-        Option.isSome(bytes)
-          ? Option.getOrElse(decodePendingRemovals(new TextDecoder().decode(bytes.value)), () => [])
-          : [],
-      ),
-      Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []),
-    ),
-  );
-  const savePendingRemovals = Effect.suspend(() =>
-    encodePendingRemovals([...pendingRemovals]),
-  ).pipe(
+  const pendingRemovals = new Set<ThreadId>();
+  // Set until the stored list has been read. Saving before then would overwrite it.
+  let storedRemovalsUnread = true;
+  const loadStoredRemovals = Effect.suspend(() => {
+    if (!storedRemovalsUnread) return Effect.void;
+    const generation = linkGeneration;
+    return secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET).pipe(
+      Effect.map((bytes) => {
+        // The link was forgotten meanwhile, and its removals with it.
+        if (generation !== linkGeneration) return;
+        storedRemovalsUnread = false;
+        if (Option.isNone(bytes)) return;
+        const stored = decodePendingRemovals(new TextDecoder().decode(bytes.value));
+        for (const threadId of Option.getOrElse(stored, () => [])) pendingRemovals.add(threadId);
+      }),
+    );
+  });
+  const savePendingRemovals = loadStoredRemovals.pipe(
+    Effect.andThen(Effect.suspend(() => encodePendingRemovals([...pendingRemovals]))),
     Effect.flatMap((json) =>
       secrets.set(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET, new TextEncoder().encode(json)),
     ),
     Effect.catch((error) =>
       Effect.logWarning("failed to save pending agent activity removals", { error }),
+    ),
+  );
+  yield* loadStoredRemovals.pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("failed to read pending agent activity removals", { error }),
     ),
   );
   const setPendingRemoval = (threadId: ThreadId, pending: boolean) =>
@@ -559,8 +572,6 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   // Threads whose confirmation holds a completion, so a thread that settles during the hold still alerts.
   const heldCompletions = new Set<ThreadId>();
   let schedulePublishConfirm: (threadId: ThreadId) => Effect.Effect<void> = () => Effect.void;
-  // Bumped when the link is forgotten, so nothing armed or in flight under it reaches the next.
-  let linkGeneration = 0;
   const publishRetries = new Map<
     ThreadId,
     { readonly attempts: number; timer: Fiber.Fiber<void> | undefined }
@@ -620,6 +631,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   const forgetLink = Effect.suspend(() => {
     linkGeneration += 1;
     pendingRemovals.clear();
+    storedRemovalsUnread = false;
     pausedThreads.clear();
     return Effect.all(
       [
@@ -1100,6 +1112,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       yield* Effect.logDebug("agent activity snapshot skipped; relay link credentials unavailable");
       return "unlinked" as const;
     }
+    // A list that could not be read at startup is sent once it can be.
+    yield* loadStoredRemovals.pipe(Effect.ignore);
     const environmentId = yield* serverEnvironment.getEnvironmentId;
     const projectSnapshot = yield* projects.snapshot;
     const activitySnapshot = yield* threads.getAgentAwarenessSnapshot(undefined, {
