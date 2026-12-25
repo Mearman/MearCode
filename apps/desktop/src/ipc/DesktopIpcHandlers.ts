@@ -17,6 +17,7 @@ import {
   getLocalEnvironmentEnabled,
   setLocalEnvironmentEnabled,
 } from "./methods/localEnvironment.ts";
+import { getKeychainEncryption, setKeychainEncryption } from "./methods/keychainEncryption.ts";
 import {
   getAdvertisedEndpoints,
   getServerExposureState,
@@ -127,6 +128,8 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handleSync(getLocalEnvironmentBootstraps);
   yield* ipc.handleSync(getLocalEnvironmentEnabled);
   yield* ipc.handle(setLocalEnvironmentEnabled);
+  yield* ipc.handle(getKeychainEncryption);
+  yield* ipc.handle(setKeychainEncryption);
   yield* ipc.handle(getHostEnvironmentId);
   yield* ipc.handle(getLocalEnvironmentBearerToken);
 

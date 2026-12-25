@@ -35,6 +35,8 @@ export type CustomFrontend = typeof CustomFrontend.Type;
 
 export interface DesktopSettings {
   readonly customFrontend: CustomFrontend | null;
+  /** macOS only: whether saved connections and tokens are encrypted with the login keychain. */
+  readonly keychainEncryption: boolean;
   readonly localEnvironmentEnabled: boolean;
   readonly linuxPasswordStore: LinuxPasswordStorePreference;
   readonly mainWindowBounds: DesktopWindowBounds | null;
@@ -77,6 +79,7 @@ export const DEFAULT_MAIN_WINDOW_SIZE = {
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   customFrontend: null,
+  keychainEncryption: true,
   localEnvironmentEnabled: true,
   linuxPasswordStore: DEFAULT_LINUX_PASSWORD_STORE,
   mainWindowBounds: null,
@@ -105,6 +108,7 @@ const optionalReadableKey = <S extends Schema.Top>(schema: S) =>
 
 const DesktopSettingsDocument = Schema.Struct({
   customFrontend: optionalReadableKey(CustomFrontend),
+  keychainEncryption: optionalReadableKey(Schema.Boolean),
   localEnvironmentEnabled: optionalReadableKey(Schema.Boolean),
   linuxPasswordStore: optionalReadableKey(Schema.Unknown),
   mainWindowBounds: optionalReadableKey(Schema.NullOr(DesktopWindowBoundsDocument)),
@@ -165,6 +169,9 @@ export class DesktopAppSettings extends Context.Service<
     readonly getPreferences: Effect.Effect<DesktopSettings>;
     readonly setCustomFrontend: (
       frontend: CustomFrontend | null,
+    ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setKeychainEncryption: (
+      enabled: boolean,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setLocalEnvironmentEnabled: (
       enabled: boolean,
@@ -240,6 +247,7 @@ function normalizeDesktopSettingsDocument(
 
   return {
     customFrontend: parsed.customFrontend ?? null,
+    keychainEncryption: parsed.keychainEncryption !== false,
     localEnvironmentEnabled: parsed.localEnvironmentEnabled !== false,
     linuxPasswordStore: normalizeLinuxPasswordStorePreference(parsed.linuxPasswordStore),
     mainWindowBounds,
@@ -265,6 +273,9 @@ function toDesktopSettingsDocument(
   const document: Mutable<DesktopSettingsDocument> = {};
 
   if (settings.customFrontend) document.customFrontend = settings.customFrontend;
+  if (settings.keychainEncryption !== defaults.keychainEncryption) {
+    document.keychainEncryption = settings.keychainEncryption;
+  }
   if (settings.localEnvironmentEnabled !== defaults.localEnvironmentEnabled) {
     document.localEnvironmentEnabled = settings.localEnvironmentEnabled;
   }
@@ -623,6 +634,13 @@ export const make = Effect.gen(function* () {
     setCustomFrontend: Effect.fn("desktop.settings.setCustomFrontend")((customFrontend) =>
       persist((settings) => ({ ...settings, customFrontend })),
     ),
+    setKeychainEncryption: Effect.fn("desktop.settings.setKeychainEncryption")((enabled) =>
+      persist((settings) =>
+        settings.keychainEncryption === enabled
+          ? settings
+          : { ...settings, keychainEncryption: enabled },
+      ),
+    ),
     setLocalEnvironmentEnabled: Effect.fn("desktop.settings.setLocalEnvironmentEnabled")(
       function* (enabled) {
         yield* Effect.annotateCurrentSpan({ enabled });
@@ -721,6 +739,13 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
         }),
         setCustomFrontend: Effect.fn("DesktopAppSettings.setCustomFrontend")((customFrontend) =>
           update((settings) => ({ ...settings, customFrontend })),
+        ),
+        setKeychainEncryption: Effect.fn("DesktopAppSettings.setKeychainEncryption")((enabled) =>
+          update((settings) =>
+            settings.keychainEncryption === enabled
+              ? settings
+              : { ...settings, keychainEncryption: enabled },
+          ),
         ),
         setLocalEnvironmentEnabled: Effect.fn("DesktopAppSettings.setLocalEnvironmentEnabled")(
           function (enabled) {

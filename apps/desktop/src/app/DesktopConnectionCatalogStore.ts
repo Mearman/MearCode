@@ -25,6 +25,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
 import * as DesktopSavedEnvironments from "../settings/DesktopSavedEnvironments.ts";
@@ -172,6 +173,30 @@ export class DesktopConnectionCatalogStore extends Context.Service<
       boolean,
       DesktopConnectionCatalogStoreWriteError | DesktopConnectionCatalogStoreProtectionError
     >;
+    /**
+     * Turns keychain encryption off and rewrites the catalog as plain text. Fails leaving both
+     * as they were if the keychain refuses to read it.
+     */
+    readonly unprotect: Effect.Effect<
+      void,
+      | DesktopConnectionCatalogStoreReadError
+      | DesktopConnectionCatalogStoreDocumentDecodeError
+      | DesktopConnectionCatalogStoreDecodeError
+      | DesktopConnectionCatalogStoreMigrationError
+      | DesktopConnectionCatalogStoreProtectionError
+      | DesktopConnectionCatalogStoreWriteError
+      | ElectronSafeStorage.ElectronSafeStorageDecryptError
+    >;
+    /** Encrypts a plain catalog, keeping it plain unless the encrypted one reads back. */
+    readonly protect: Effect.Effect<
+      void,
+      | DesktopConnectionCatalogStoreReadError
+      | DesktopConnectionCatalogStoreDocumentDecodeError
+      | DesktopConnectionCatalogStoreDecodeError
+      | DesktopConnectionCatalogStoreProtectionError
+      | DesktopConnectionCatalogStoreWriteError
+      | ElectronSafeStorage.ElectronSafeStorageDecryptError
+    >;
   }
 >()("@t3tools/desktop/app/DesktopConnectionCatalogStore") {}
 
@@ -240,7 +265,8 @@ const writeDocument = Effect.fn("desktop.connectionCatalogStore.writeDocument")(
     ),
   );
   yield* Effect.gen(function* () {
-    yield* input.fileSystem.writeFileString(tempPath, input.contents).pipe(
+    // Plain when the keychain is off, so only the user may read it.
+    yield* input.fileSystem.writeFileString(tempPath, input.contents, { mode: 0o600 }).pipe(
       Effect.mapError(
         (cause) =>
           new DesktopConnectionCatalogStoreWriteError({
@@ -558,7 +584,57 @@ export const make = Effect.gen(function* () {
     return Option.some(encoded);
   });
 
+  // A save that lands while the catalog is being converted would be overwritten.
+  const lock = yield* Semaphore.make(1);
+
+  const unprotect = Effect.gen(function* () {
+    let document = yield* readDocument(fileSystem, catalogPath);
+    if (Option.isNone(document)) {
+      yield* migrateLegacyCatalog;
+      document = yield* readDocument(fileSystem, catalogPath);
+    }
+    if (Option.isNone(document)) {
+      yield* safeStorage.setKeychainEncryption(false);
+      return;
+    }
+    // Not `decryptDocument`, which reads a refusal as an empty catalog.
+    const catalog = yield* safeStorage.decryptString(
+      yield* decodeSecretBytes(catalogPath, document.value.document.encryptedCatalog),
+    );
+    yield* safeStorage.setKeychainEncryption(false);
+    yield* writeCatalog(catalog).pipe(
+      Effect.tapError(() => safeStorage.setKeychainEncryption(true)),
+    );
+  });
+
+  const protect = Effect.gen(function* () {
+    const document = yield* readDocument(fileSystem, catalogPath);
+    if (Option.isNone(document) || !(yield* encryptionAvailable)) return;
+    const bytes = yield* decodeSecretBytes(catalogPath, document.value.document.encryptedCatalog);
+    if (!ElectronSafeStorage.isPlainSecret(bytes)) return;
+    yield* writeCatalog(yield* safeStorage.decryptString(bytes));
+    const written = yield* readDocument(fileSystem, catalogPath);
+    if (Option.isNone(written)) return;
+    yield* safeStorage
+      .decryptString(yield* decodeSecretBytes(catalogPath, written.value.document.encryptedCatalog))
+      .pipe(
+        Effect.tapError(() =>
+          Effect.gen(function* () {
+            const suffix = (yield* random.uuidV4()).replace(/-/g, "");
+            const contents = document.value.raw;
+            yield* writeDocument({ fileSystem, path, catalogPath, contents, suffix });
+          }).pipe(Effect.ignore),
+        ),
+      );
+  });
+
   return DesktopConnectionCatalogStore.of({
+    unprotect: lock
+      .withPermit(unprotect)
+      .pipe(Effect.withSpan("desktop.connectionCatalogStore.unprotect")),
+    protect: lock
+      .withPermit(protect)
+      .pipe(Effect.withSpan("desktop.connectionCatalogStore.protect")),
     get: Effect.gen(function* () {
       const document = yield* readDocument(fileSystem, catalogPath);
       if (Option.isNone(document)) {
@@ -568,7 +644,7 @@ export const make = Effect.gen(function* () {
         return Option.none<string>();
       }
       return yield* decryptDocument(document.value);
-    }).pipe(Effect.withSpan("desktop.connectionCatalogStore.get")),
+    }).pipe(lock.withPermit, Effect.withSpan("desktop.connectionCatalogStore.get")),
     set: Effect.fn("desktop.connectionCatalogStore.set")(function* (catalog) {
       if (!(yield* encryptionAvailable)) {
         return false;
@@ -576,7 +652,7 @@ export const make = Effect.gen(function* () {
       yield* keepUnreadableCatalog;
       yield* writeCatalog(catalog);
       return true;
-    }),
+    }, lock.withPermit),
   });
 });
 

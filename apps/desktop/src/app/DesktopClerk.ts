@@ -28,6 +28,8 @@ import { appLinkScheme } from "@t3tools/shared/productIdentity";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import * as DesktopTokenStorage from "./DesktopTokenStorage.ts";
+import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
 import * as DesktopUserData from "./DesktopUserData.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopState from "./DesktopState.ts";
@@ -64,6 +66,8 @@ export class DesktopClerkBridgeCleanupError extends Schema.TaggedError<DesktopCl
 export class DesktopClerk extends Context.Service<
   DesktopClerk,
   {
+    /** Where Clerk's tokens live; available as soon as the bridge exists. */
+    readonly tokenStorage: () => DesktopTokenStorage.DesktopTokenStorage;
     readonly configure: (options?: {
       readonly relaunch?: (
         reason: string,
@@ -112,22 +116,25 @@ const decodeLaunchInstanceMetadata = Schema.decodeUnknownOption(
 
 // The bridge asks the OS to route its window scheme to this app, and that scheme is upstream's. A
 // fork registers its own link scheme in its place, for as long as the bridge takes to start.
-function createDesktopClerkBridge(tokenDirectory: string, isDevelopment: boolean) {
-  if (!IS_FORK_PRODUCT) return startClerkBridge(tokenDirectory, isDevelopment);
+function createDesktopClerkBridge(
+  tokens: DesktopTokenStorage.DesktopTokenStorage,
+  isDevelopment: boolean,
+) {
+  if (!IS_FORK_PRODUCT) return startClerkBridge(tokens, isDevelopment);
   const app = Electron.app;
   const register = app.setAsDefaultProtocolClient;
   app.setAsDefaultProtocolClient = (_scheme, path, args) =>
     register.call(app, appLinkScheme(isDevelopment), path, args);
   try {
-    return startClerkBridge(tokenDirectory, isDevelopment);
+    return startClerkBridge(tokens, isDevelopment);
   } finally {
     app.setAsDefaultProtocolClient = register;
   }
 }
 
-function startClerkBridge(tokenDirectory: string, isDevelopment: boolean) {
+function startClerkBridge(tokens: DesktopTokenStorage.DesktopTokenStorage, isDevelopment: boolean) {
   return createClerkBridge({
-    storage: storage({ path: tokenDirectory }),
+    storage: tokens,
     manageSingleInstanceLock: false,
     passkeys: true,
     renderer: {
@@ -197,13 +204,17 @@ export const make = Effect.gen(function* () {
     handleOpenFile(file);
   });
 
+  const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+  const tokenDirectory = path.resolve(environment.stateDir, "clerk");
+  const tokens = DesktopTokenStorage.makeDesktopTokenStorage({
+    directory: tokenDirectory,
+    keychain: storage({ path: tokenDirectory }),
+    usesKeychain: safeStorage.usesKeychain,
+  });
+
   yield* Effect.acquireRelease(
     Effect.try({
-      try: () =>
-        createDesktopClerkBridge(
-          path.resolve(environment.stateDir, "clerk"),
-          environment.isDevelopment,
-        ),
+      try: () => createDesktopClerkBridge(tokens, environment.isDevelopment),
       catch: (cause) =>
         new DesktopClerkBridgeInitializationError({
           stateDir: environment.stateDir,
@@ -224,6 +235,7 @@ export const make = Effect.gen(function* () {
   );
 
   return DesktopClerk.of({
+    tokenStorage: () => tokens,
     configure: Effect.fn("desktop.clerk.configure")(function* (options) {
       const electronApp = yield* ElectronApp.ElectronApp;
       const electronDialog = yield* ElectronDialog.ElectronDialog;

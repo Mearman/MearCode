@@ -42,6 +42,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
+import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopClerk from "./DesktopClerk.ts";
@@ -123,6 +124,9 @@ const layerDesktopClerk = (
         Layer.succeed(DesktopEnvironment.DesktopEnvironment, environment),
         Layer.succeed(ElectronApp.ElectronApp, electronApp),
         Layer.succeed(ElectronShell.ElectronShell, shell),
+        Layer.succeed(ElectronSafeStorage.ElectronSafeStorage, {
+          usesKeychain: () => true,
+        } as unknown as ElectronSafeStorage.ElectronSafeStorage["Service"]),
         fileSystemLayer,
       ),
     ),
@@ -184,7 +188,9 @@ describe("DesktopClerk", () => {
       assert.deepEqual(storageMock.mock.calls, [
         [{ path: NodePath.join(NodePath.resolve(clerkStateDir), "clerk") }],
       ]);
-      assert.strictEqual(createClerkBridgeMock.mock.calls[0]?.[0]?.storage, storageAdapter);
+      // The bridge gets a wrapper that reaches the keychain storage while the setting is on.
+      void createClerkBridgeMock.mock.calls[0]?.[0]?.storage.removeItem("session");
+      assert.deepEqual(storageAdapter.removeItem.mock.lastCall, ["session"]);
     },
   );
 

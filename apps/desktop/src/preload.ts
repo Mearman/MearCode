@@ -183,6 +183,9 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     cachedLocalEnvironmentEnabled = undefined;
     return ipcRenderer.invoke(IpcChannels.SET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL, enabled);
   },
+  getKeychainEncryption: () => ipcRenderer.invoke(IpcChannels.GET_KEYCHAIN_ENCRYPTION_CHANNEL),
+  setKeychainEncryption: (enabled) =>
+    ipcRenderer.invoke(IpcChannels.SET_KEYCHAIN_ENCRYPTION_CHANNEL, enabled),
   getHostEnvironmentId: () => ipcRenderer.invoke(IpcChannels.GET_HOST_ENVIRONMENT_ID_CHANNEL),
   getClientSettings: () => ipcRenderer.invoke(IpcChannels.GET_CLIENT_SETTINGS_CHANNEL),
   setClientSettings: (settings) =>
