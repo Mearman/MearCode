@@ -4749,6 +4749,40 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
+  it.effect("drops a queued run's rewinding mark once no rewind is pending", () =>
+    Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("runtime-layer-wait-rewound");
+      const thread = yield* queueTestThread(threadId);
+      const witness = yield* queueTestThread(ThreadId.make(`${threadId}:witness`));
+      yield* thread.send("first", "agent", true);
+      yield* thread.send("second", "agent", false);
+      const second = yield* thread.runFor("second");
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`${threadId}:rewinding`),
+            type: "run.updated",
+            threadId,
+            runId: second.id,
+            providerInstanceId: second.providerInstanceId,
+            occurredAt: yield* DateTime.now,
+            payload: { ...second, queueRewinding: true },
+          },
+        ],
+      });
+      // A usage limit leaves the run queued, so only the starter's own cleanup can drop the mark.
+      yield* thread.end("first", "failed", "", {}, "usage_limit");
+      yield* witness.send("active", "agent", true);
+      yield* witness.send("queued", "agent", false);
+      yield* witness.end("active", "completed");
+      yield* Queue.take(witness.startedRunIds);
+      const after = yield* thread.runFor("second");
+      assert.equal(after.status, "queued");
+      assert.isUndefined(after.queueRewinding);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
   it.effect("keeps held agent messages while the thread's worktree setup is unresolved", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
