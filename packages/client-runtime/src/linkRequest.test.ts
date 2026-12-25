@@ -63,6 +63,8 @@ const presentation = (
   options: {
     readonly saved?: ReadonlyArray<string>;
     readonly reported?: ReadonlyArray<string>;
+    /** Reported after `reported`, marked as unknown tunnels. */
+    readonly tunnels?: ReadonlyArray<string>;
     readonly connected?: boolean;
   } = {},
 ): EnvironmentPresentation & { readonly environmentId: EnvironmentId } => {
@@ -102,10 +104,14 @@ const presentation = (
         ? null
         : ({
             environment: { platform: { machine: "laptop" } },
-            directEndpoints: options.reported.map((httpBaseUrl) => ({
-              kind: "tailnet",
-              httpBaseUrl,
-            })),
+            directEndpoints: [
+              ...options.reported.map((httpBaseUrl) => ({ kind: "tailnet", httpBaseUrl })),
+              ...(options.tunnels ?? []).map((httpBaseUrl) => ({
+                kind: "lan",
+                httpBaseUrl,
+                tunnel: true,
+              })),
+            ],
           } as unknown as ServerConfig),
     refusedRouteIds: [],
   };
@@ -212,6 +218,26 @@ describe("linkableMachines", () => {
         saved: { enabled: mini.entry.enabled, connection: mini.connection },
         urls: [],
       },
+    ]);
+  });
+
+  it("lists an unknown tunnel after the saved addresses", () => {
+    const here = presentation("environment-here", "Here", { saved: ["http://localhost:3773"] });
+    const vps = presentation("environment-vps", "VPS", {
+      saved: ["https://vps.example.com"],
+      reported: ["http://10.0.0.2:3773"],
+      tunnels: ["http://10.8.0.2:3773"],
+    });
+    const [listed] = linkableMachines({
+      environments: [here, vps],
+      threadEnvironmentId: here.environmentId,
+      links: [],
+      connect: new Map(),
+    });
+    expect(listed?.urls).toEqual([
+      "http://10.0.0.2:3773",
+      "https://vps.example.com",
+      "http://10.8.0.2:3773",
     ]);
   });
 

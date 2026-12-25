@@ -149,7 +149,11 @@ it("pairs over an unknown tunnel only when no ordinary network exists", () => {
       "http://100.101.102.103:3773",
     );
     expect(pair({ docker0: ethernet("172.17.0.1"), wg0: tunnel })).toBe("http://10.8.0.2:3773");
-    expect(pair({ docker0: ethernet("172.17.0.1") })).toBe("http://127.0.0.1:3773");
+    // Loopback would point the other device at itself, and a hotspot or shared network is a guest
+    // network another device can be on. The private-network filter never offers one.
+    expect(pair({ docker0: ethernet("172.17.0.1") })).toBe(
+      privateNetworkOnly ? "http://127.0.0.1:3773" : "http://172.17.0.1:3773",
+    );
   }
 });
 

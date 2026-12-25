@@ -139,6 +139,20 @@ describe("connectedPairingEndpoints", () => {
       hostedAppUrl: "https://app.t3.codes",
     }).map(({ url }) => url);
 
+  it("offers an unknown tunnel as a VPN, after every other direct address", () => {
+    const endpoints = connectedPairingEndpoints({
+      entry: { ...bearer("http://192.168.1.5:3773/"), enabled: true },
+      directEndpoints: [{ kind: "lan", httpBaseUrl: "http://10.8.0.2:3773/", tunnel: true }],
+      prepared: null,
+      connectHttpBaseUrl: "https://host.t3.example/",
+    });
+    expect(endpoints.map(({ httpBaseUrl, reachability }) => [httpBaseUrl, reachability])).toEqual([
+      ["http://192.168.1.5:3773/", "lan"],
+      ["http://10.8.0.2:3773/", "private-network"],
+      ["https://host.t3.example/", "public"],
+    ]);
+  });
+
   it("offers no benchmarking address an older machine reports", () => {
     expect(
       share({
