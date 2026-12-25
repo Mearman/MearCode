@@ -8,6 +8,7 @@ import {
   isBenchmarkingAddressHost,
   isPrivateNetworkHost,
   isSharedAddressSpaceHost,
+  isTailnetHost,
   isWildcardHost,
 } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -53,7 +54,10 @@ export const isLoopbackHost = (host: string | undefined): boolean => {
  * Windows hotspot adapters are named `Local Area Connection* 2`, with the asterisk in every language.
  */
 const VIRTUAL_INTERFACE =
-  /^(docker|br-[0-9a-f]{12}$|veth|virbr|vmnet|vboxnet|vEthernet|podman|cni|flannel|cali|tunl|kube-ipvs|lxcbr|lxdbr|bridge[1-9]\d\d)|\* \d+$/;
+  /^(docker|br-[0-9a-f]{12}$|veth|virbr|vmnet|vmenet|vnic\d|vboxnet|vEthernet|podman|nerdctl|cni|cilium_|flannel|cali|tunl|kube-ipvs|lxcbr|lxdbr|incusbr|mpqemubr|bridge[1-9]\d\d)|\* \d+$/;
+
+/** A Hyper-V external switch is named `vEthernet (<name>)` too, and carries the host's LAN address. */
+const HYPER_V_EXTERNAL_SWITCH = /^vEthernet \((?!WSL|Default Switch)/;
 
 // VirtualBox and VMware host-only adapters on Windows. Their names are mutable; Linux bridges can inherit these MACs.
 export const WINDOWS_HOST_ADAPTER_MAC = /^(0a:00:27|00:50:56:c0:00):/i;
@@ -67,6 +71,29 @@ const LINUX_CONTAINER_INTERFACE = /^(ve-|vb-|vz-)/;
 
 export const isVirtualInterface = (name: string, platform: NodeJS.Platform): boolean =>
   VIRTUAL_INTERFACE.test(name) || (platform === "linux" && LINUX_CONTAINER_INTERFACE.test(name));
+
+// macOS utun names need Tailscale's IPv6 range to identify them; WARP shares its IPv4 range.
+export const isTailscaleInterface = (
+  name: string,
+  entries: ReadonlyArray<NodeOS.NetworkInterfaceInfo>,
+): boolean =>
+  /^tailscale/i.test(name) ||
+  entries.some((entry) => entry.family === "IPv6" && isTailnetHost(entry.address));
+
+// TAP and ZeroTier devices have a hardware address, so only their names show what they are.
+const TUNNEL_INTERFACE = /^(utun|tun|tap|wg|ppp|ipsec|zt)|TAP-Windows|ZeroTier/i;
+
+/**
+ * A tunnel or point-to-point interface that is not Tailscale's: a VPN the machine cannot name. Node
+ * reports no interface flags, so this goes by name, or by the missing hardware address that layer 3
+ * tunnels have under any name.
+ */
+export const isUnknownTunnelInterface = (
+  name: string,
+  entries: ReadonlyArray<NodeOS.NetworkInterfaceInfo>,
+): boolean =>
+  !isTailscaleInterface(name, entries) &&
+  (TUNNEL_INTERFACE.test(name) || entries.every((entry) => entry.mac === "00:00:00:00:00:00"));
 
 /**
  * Loopback or private-range IPv4 (LAN, tailnet, CGNAT), not link-local, in
@@ -167,18 +194,24 @@ const resolveHeadlessConnectionHost = (
   // The private-network filter keeps non-Docker `br-*` bridges, and an isolated one can be listed
   // before the NIC. Unfiltered, a host bridge must stay ahead of `docker0`.
   const isLastResort = (name: string) => privateNetworkOnly && name.startsWith("br-");
+  // A guest network reaches no other device. Without the private-network filter, an external
+  // switch stays, since it can be the only interface with the LAN address.
+  const isGuestNetwork = (name: string) =>
+    isVirtualInterface(name, platform) &&
+    (privateNetworkOnly || !(platform === "win32" && HYPER_V_EXTERNAL_SWITCH.test(name)));
   const interfaceEntries = Object.entries(interfaces)
     .toSorted(([a], [b]) => Number(isLastResort(a)) - Number(isLastResort(b)))
-    .flatMap(([name, entries]) =>
-      privateNetworkOnly && isVirtualInterface(name, platform) ? [] : (entries ?? []),
-    );
+    .flatMap(([name, entries = []]) => {
+      if (isGuestNetwork(name)) return [];
+      const tunnel = isUnknownTunnelInterface(name, entries);
+      return entries.map((entry) => ({ ...entry, tunnel }));
+    });
   const eligibleIpv4Entries = interfaceEntries.filter(
     (entry) =>
       !entry.internal &&
       isIpv4Family(entry.family) &&
-      (!privateNetworkOnly ||
-        (isPrivateNetworkAddress(entry.address) &&
-          !(platform === "win32" && WINDOWS_HOST_ADAPTER_MAC.test(entry.mac)))),
+      !(platform === "win32" && WINDOWS_HOST_ADAPTER_MAC.test(entry.mac)) &&
+      (!privateNetworkOnly || isPrivateNetworkAddress(entry.address)),
   );
   // Proxy TUN adapters use 198.18.0.0/15 for fake-IP routing; use one only when nothing else is
   // external, since falling back to loopback would point the scanning device at itself.
@@ -187,11 +220,15 @@ const resolveHeadlessConnectionHost = (
   );
   const externalIpv4Entries =
     routableIpv4Entries.length > 0 ? routableIpv4Entries : eligibleIpv4Entries;
+  // A tunnel nobody can name may work only here, so it is paired over only when alone.
+  const ordinaryIpv4Entries = externalIpv4Entries.filter((entry) => !entry.tunnel);
+  const rankedIpv4Entries =
+    ordinaryIpv4Entries.length > 0 ? ordinaryIpv4Entries : externalIpv4Entries;
   // A tailnet or other CGNAT address reaches fewer devices than the LAN one.
   const externalIpv4 = privateNetworkOnly
-    ? (externalIpv4Entries.find((entry) => !isSharedAddressSpaceHost(entry.address)) ??
-      externalIpv4Entries[0])
-    : externalIpv4Entries[0];
+    ? (rankedIpv4Entries.find((entry) => !isSharedAddressSpaceHost(entry.address)) ??
+      rankedIpv4Entries[0])
+    : rankedIpv4Entries[0];
   if (externalIpv4) {
     return externalIpv4.address;
   }

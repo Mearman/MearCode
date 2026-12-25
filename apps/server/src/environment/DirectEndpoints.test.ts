@@ -245,9 +245,7 @@ describe("resolveBoundEndpoints by interface", () => {
   it.each(PLATFORM_INTERFACES)(
     "leaves guest networks out on $platform and names unknown tunnels last, marked",
     ({ platform, interfaces, tunnels }) => {
-      expect(
-        resolveBoundEndpoints({ platform, host: "0.0.0.0", port: 3773, interfaces }),
-      ).toEqual([
+      expect(resolveBoundEndpoints({ platform, host: "0.0.0.0", port: 3773, interfaces })).toEqual([
         { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" },
         { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
         ...tunnels.map((address) => ({

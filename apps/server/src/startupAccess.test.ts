@@ -137,7 +137,7 @@ it("pairs over an unknown tunnel only when no ordinary network exists", () => {
   const ethernet = (address: string) => [{ ...ipv4(address), mac: "aa:bb:cc:dd:ee:ff" }];
   const tunnel = [ipv4("10.8.0.2")];
   for (const privateNetworkOnly of [false, true]) {
-    const pair = (interfaces: Parameters<typeof resolveHeadlessConnectionString>[2]["interfaces"]) =>
+    const pair = (interfaces: ReturnType<typeof NodeOS.networkInterfaces>) =>
       resolveHeadlessConnectionString("0.0.0.0", 3773, {
         interfaces,
         privateNetworkOnly,

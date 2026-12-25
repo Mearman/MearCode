@@ -26,7 +26,7 @@ import {
   routeEntry,
   routeHttpBaseUrl,
   routeKeepsItsHost,
-  sendsTokenInClear,
+  isUnusableRoute,
   usableRoutes,
 } from "./routes.ts";
 import { issueRemoteWebSocketTicket } from "../authorization/remote.ts";
@@ -514,7 +514,7 @@ export const make = Effect.gen(function* () {
 
   const preflight = (entry: ConnectionCatalogEntry, route: ConnectionRoute) =>
     preflightRoute(
-      sendsTokenInClear(connectionRoutes(entry), route)
+      isUnusableRoute(connectionRoutes(entry), route)
         ? Effect.succeed("silent" as const)
         : checkRoute(entry, route),
       resolver.prepare(routeEntry(entry, route)),

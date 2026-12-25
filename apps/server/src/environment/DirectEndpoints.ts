@@ -35,6 +35,8 @@ import { isLinuxVirtualMachine } from "./ServerEnvironmentMachine.ts";
 import {
   isLoopbackHost,
   isPrivateNetworkAddress,
+  isTailscaleInterface,
+  isUnknownTunnelInterface,
   isVirtualInterface,
   WINDOWS_HOST_ADAPTER_MAC,
 } from "../startupAccess.ts";
@@ -57,14 +59,6 @@ export class DirectEndpoints extends Context.Service<
 const isAdvertisableAddress = (address: string): boolean =>
   NodeNet.isIPv4(address) && !address.startsWith("127.") && isPrivateNetworkAddress(address);
 
-// macOS utun names need Tailscale's IPv6 range to identify them; WARP shares its IPv4 range.
-const isTailscaleInterface = (
-  name: string,
-  entries: ReadonlyArray<NodeOS.NetworkInterfaceInfo>,
-): boolean =>
-  /^tailscale/i.test(name) ||
-  entries.some((entry) => entry.family === "IPv6" && isTailnetHost(entry.address));
-
 export function resolveBoundEndpoints(input: {
   readonly platform: NodeJS.Platform;
   readonly host: string | undefined;
@@ -80,32 +74,40 @@ export function resolveBoundEndpoints(input: {
       isTailscaleInterface(name, entries) ? entries.map((entry) => entry.address) : [],
     ),
   );
-  const addresses = isWildcardHost(input.host)
-    ? Object.entries(input.interfaces)
-        .flatMap(([name, entries]) =>
-          isVirtualInterface(name, input.platform) || input.isolatedBridges?.has(name)
-            ? []
-            : (entries ?? []),
-        )
+  const candidates = isWildcardHost(input.host)
+    ? Object.entries(input.interfaces).flatMap(([name, entries = []]) => {
+        if (isVirtualInterface(name, input.platform) || input.isolatedBridges?.has(name)) return [];
+        const tunnel = isUnknownTunnelInterface(name, entries);
+        return entries
+          .filter(
+            (entry) =>
+              !entry.internal &&
+              entry.family === "IPv4" &&
+              isAdvertisableAddress(entry.address) &&
+              // VPN and proxy clients number their tunnels here, so it is never a LAN.
+              !isBenchmarkingAddressHost(entry.address) &&
+              !(input.platform === "win32" && WINDOWS_HOST_ADAPTER_MAC.test(entry.mac)),
+          )
+          .map((entry) => ({ address: entry.address, tunnel }));
+      })
+    : [input.host!]
         .filter(
-          (entry) =>
-            !entry.internal &&
-            entry.family === "IPv4" &&
-            isAdvertisableAddress(entry.address) &&
-            // VPN and proxy clients number their tunnels here, so it is never a LAN.
-            !isBenchmarkingAddressHost(entry.address) &&
-            !(input.platform === "win32" && WINDOWS_HOST_ADAPTER_MAC.test(entry.mac)),
+          (address) =>
+            isAdvertisableAddress(address) || (NodeNet.isIPv6(address) && isTailnetHost(address)),
         )
-        .map((entry) => entry.address)
-    : [input.host!].filter(
-        (address) =>
-          isAdvertisableAddress(address) || (NodeNet.isIPv6(address) && isTailnetHost(address)),
-      );
-  return [...new Set(addresses)]
-    .filter((address) => !input.onCloudVm || tailscaleAddresses.has(address))
-    .map((address) => ({
+        .map((address) => ({ address, tunnel: false }));
+  // An address that an ordinary interface has too is not a tunnel's alone.
+  const tunnelOnly = new Map<string, boolean>();
+  for (const { address, tunnel } of candidates) {
+    tunnelOnly.set(address, tunnel && (tunnelOnly.get(address) ?? true));
+  }
+  return [...tunnelOnly]
+    .filter(([address]) => !input.onCloudVm || tailscaleAddresses.has(address))
+    .toSorted(([, a], [, b]) => Number(a) - Number(b))
+    .map(([address, tunnel]) => ({
       kind: tailscaleAddresses.has(address) ? "tailnet" : "lan",
       httpBaseUrl: `http://${formatHostForUrl(address)}:${input.port}/`,
+      ...(tunnel ? { tunnel: true as const } : {}),
     }));
 }
 
@@ -278,9 +280,13 @@ export const make = Effect.gen(function* () {
       ? resolveConnectOnly
       : resolveBound(config.host);
     const servedUrl = yield* Ref.get(servedEndpoint);
-    return Option.isSome(servedUrl)
-      ? [...endpoints, { kind: "tailnet" as const, httpBaseUrl: servedUrl.value }]
-      : endpoints;
+    if (Option.isNone(servedUrl)) return endpoints;
+    // Unknown tunnels stay last.
+    const firstTunnel = endpoints.findIndex((endpoint) => endpoint.tunnel === true);
+    return endpoints.toSpliced(firstTunnel === -1 ? endpoints.length : firstTunnel, 0, {
+      kind: "tailnet" as const,
+      httpBaseUrl: servedUrl.value,
+    });
   });
 
   const resolve = Effect.gen(function* () {

@@ -1,4 +1,5 @@
 import {
+  isBenchmarkingAddressHost,
   isLocalLoopbackHost,
   isPrivateNetworkHost,
   isSharedAddressSpaceHost,
@@ -143,6 +144,7 @@ export function connectionRouteKind(route: ConnectionRoute): ConnectionRouteKind
       const hostname = routeHostname(route);
       if (hostname === null) return "public";
       const profile = Option.getOrNull(route.profile);
+      if (isTunnelRoute(route)) return "vpn";
       return directAddressKind(
         hostname,
         profile?._tag === "BearerConnectionProfile" && profile.network === "tailscale",
@@ -213,17 +215,29 @@ const ROUTE_KIND_RANK: Record<ConnectionRouteKind, number> = {
   relay: 5,
 };
 
+function isTunnelRoute(route: ConnectionRoute): boolean {
+  const profile = Option.getOrNull(route.profile);
+  return profile?._tag === "BearerConnectionProfile" && profile.tunnel === true;
+}
+
+// A tunnel nobody can name goes after every other address, but ahead of the forwarded and relayed
+// routes: it can be somebody's own VPN, and only routes above the live one are checked again.
+const TUNNEL_ROUTE_RANK = (ROUTE_KIND_RANK.public + ROUTE_KIND_RANK.ssh) / 2;
+
+const routeRank = (route: ConnectionRoute): number =>
+  isTunnelRoute(route) ? TUNNEL_ROUTE_RANK : ROUTE_KIND_RANK[connectionRouteKind(route)];
+
 export function insertRoute(
   routes: ReadonlyArray<ConnectionRoute>,
   route: ConnectionRoute,
   { aheadOfSameKind = false }: { readonly aheadOfSameKind?: boolean } = {},
 ): ReadonlyArray<ConnectionRoute> {
   const kind = connectionRouteKind(route);
-  const rank = ROUTE_KIND_RANK[kind];
-  const index = routes.findIndex((existing) => {
-    const existingKind = connectionRouteKind(existing);
-    return ROUTE_KIND_RANK[existingKind] > rank || (aheadOfSameKind && existingKind === kind);
-  });
+  const rank = routeRank(route);
+  const index = routes.findIndex(
+    (existing) =>
+      routeRank(existing) > rank || (aheadOfSameKind && connectionRouteKind(existing) === kind),
+  );
   return index === -1
     ? [...routes, route]
     : [...routes.slice(0, index), route, ...routes.slice(index)];
@@ -353,6 +367,7 @@ export function mergeLearnedRoutes(input: {
       : undefined;
   const reported = new Map<string, URL>();
   const tailscaleOrigins = new Set<string>();
+  const tunnelOrigins = new Set<string>();
   for (const endpoint of input.reported) {
     let url: URL;
     try {
@@ -364,8 +379,11 @@ export function mergeLearnedRoutes(input: {
     if (url.protocol === "http:" && !input.allowInsecure) continue;
     // A loopback address names whichever device opens it, never the server.
     if (isLocalLoopbackHost(url.hostname)) continue;
+    // Older servers report the addresses VPN and proxy clients use inside their own machine.
+    if (isBenchmarkingAddressHost(url.hostname)) continue;
     reported.set(url.origin, url);
     if (endpoint.kind === "tailnet") tailscaleOrigins.add(url.origin);
+    if (endpoint.tunnel === true) tunnelOrigins.add(url.origin);
   }
   const normalized = (url: string) => url.replace(/\/+$/, "");
   const known = new Set(
@@ -374,21 +392,34 @@ export function mergeLearnedRoutes(input: {
       return url === null || isLearned(route) ? [] : [normalized(url)];
     }),
   );
+  // Learned routes whose tunnel mark changed, which puts them in another place.
+  const moved: Array<ConnectionRoute> = [];
   const kept = saved.flatMap((route): ReadonlyArray<ConnectionRoute> => {
     const url = routeHttpBaseUrl(route);
     if (!isLearned(route)) {
       return [
         url === null || !reported.has(normalized(url))
           ? route
-          : withNetwork(route, tailscaleOrigins.has(normalized(url))),
+          : // A typed or paired address keeps its place, so it is never marked.
+            withNetwork(route, tailscaleOrigins.has(normalized(url)), false),
       ];
     }
     if (url === null || !reported.has(normalized(url)) || known.has(normalized(url))) return [];
     if (sendsTokenInClear(saved, route, tailscaleOrigins.has(normalized(url)))) return [];
     known.add(normalized(url));
-    return [withNetwork(route, tailscaleOrigins.has(normalized(url)))];
+    const updated = withNetwork(
+      route,
+      tailscaleOrigins.has(normalized(url)),
+      tunnelOrigins.has(normalized(url)),
+    );
+    if (isTunnelRoute(updated) === isTunnelRoute(route)) return [updated];
+    moved.push(updated);
+    return [];
   });
-  let next: ReadonlyArray<ConnectionRoute> = kept;
+  let next = moved.reduce<ReadonlyArray<ConnectionRoute>>(
+    (routes, route) => insertRoute(routes, route),
+    kept,
+  );
   for (const url of reported.values()) {
     if (known.has(url.origin)) continue;
     if (
@@ -421,6 +452,7 @@ export function mergeLearnedRoutes(input: {
           learned: true,
           ...(authorization === undefined ? {} : { authorization }),
           ...(tailscaleOrigins.has(url.origin) ? { network: "tailscale" as const } : {}),
+          ...(tunnelOrigins.has(url.origin) ? { tunnel: true as const } : {}),
         }),
       ),
     });
@@ -429,7 +461,7 @@ export function mergeLearnedRoutes(input: {
     routes
       .map(
         (route) =>
-          `${connectionRouteId(route.target)} ${routeHttpBaseUrl(route) ?? ""} ${connectionRouteKind(route)}`,
+          `${connectionRouteId(route.target)} ${routeHttpBaseUrl(route) ?? ""} ${connectionRouteKind(route)} ${isTunnelRoute(route)}`,
       )
       .join("\n");
   return signature(saved) === signature(next) ? null : next;
@@ -474,21 +506,50 @@ export function sendsTokenInClear(
   );
 }
 
-/** Routes a connect may use: none sends a paired token over plain HTTP it wasn't paired over. */
+/** An address in 198.18.0.0/15, which no other device can reach. */
+export function isBenchmarkingUrl(httpBaseUrl: string): boolean {
+  const url = parseUrl(httpBaseUrl);
+  return url !== null && isBenchmarkingAddressHost(url.hostname);
+}
+
+/**
+ * A learned route to such an address, saved from an older server. It is pruned only after a
+ * connection, so it is skipped until then. A typed address is the person's choice.
+ */
+export function isUnreachableLearnedRoute(route: ConnectionRoute): boolean {
+  const url = routeHttpBaseUrl(route);
+  return url !== null && isLearned(route) && isBenchmarkingUrl(url);
+}
+
+/** Whether no connect may use `route`, one of `routes`. */
+export function isUnusableRoute(
+  routes: ReadonlyArray<ConnectionRoute>,
+  route: ConnectionRoute,
+): boolean {
+  return isUnreachableLearnedRoute(route) || sendsTokenInClear(routes, route);
+}
+
+/**
+ * Routes a connect may use: none sends a paired token over plain HTTP it wasn't paired over, and no
+ * learned one points where no other device can be reached.
+ */
 export function usableRoutes(entry: ConnectionCatalogEntry): ReadonlyArray<ConnectionRoute> {
   const routes = connectionRoutes(entry);
-  return routes.filter((route) => !sendsTokenInClear(routes, route));
+  return routes.filter((route) => !isUnusableRoute(routes, route));
 }
 
 export interface ReportedEndpoint {
   readonly httpBaseUrl: string;
   readonly kind?: string;
+  readonly tunnel?: boolean;
 }
 
-function withNetwork(route: ConnectionRoute, tailscale: boolean): ConnectionRoute {
+function withNetwork(route: ConnectionRoute, tailscale: boolean, tunnel: boolean): ConnectionRoute {
   const profile = Option.getOrNull(route.profile);
   if (profile?._tag !== "BearerConnectionProfile") return route;
-  if ((profile.network === "tailscale") === tailscale) return route;
+  if ((profile.network === "tailscale") === tailscale && (profile.tunnel === true) === tunnel) {
+    return route;
+  }
   return {
     target: route.target,
     profile: Option.some(
@@ -501,6 +562,7 @@ function withNetwork(route: ConnectionRoute, tailscale: boolean): ConnectionRout
         ...(profile.learned === undefined ? {} : { learned: profile.learned }),
         ...(profile.authorization === undefined ? {} : { authorization: profile.authorization }),
         ...(tailscale ? { network: "tailscale" as const } : {}),
+        ...(tunnel ? { tunnel: true as const } : {}),
         ...(profile.pairedOver === undefined ? {} : { pairedOver: profile.pairedOver }),
       }),
     ),
