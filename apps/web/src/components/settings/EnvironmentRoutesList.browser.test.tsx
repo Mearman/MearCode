@@ -34,6 +34,7 @@ vi.mock(import("~/state/use-atom-command"), async (importOriginal) => ({
 }));
 
 import { page } from "vite-plus/test/browser";
+import "~/index.css";
 import { render } from "../../../test/render";
 import type { EnvironmentPresentation } from "~/state/environments";
 import { EnvironmentRoutesList } from "./EnvironmentRoutesList";
