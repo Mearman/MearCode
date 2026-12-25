@@ -49,10 +49,15 @@ const box = descriptorOf("environment-box", "Box", {
 });
 const NoTools = Toolkit.make();
 
-const serveBox = (descriptor: ExecutionEnvironmentDescriptor = box) =>
+const serveBox = (
+  descriptor: ExecutionEnvironmentDescriptor = box,
+  policy?: Parameters<typeof servePeer>[3],
+) =>
   servePeer(
     descriptor,
     McpHttpServer.toolkitRegistration(NoTools, McpToolAccess.toLayer(NoTools, {})),
+    undefined,
+    policy,
   );
 
 /** The laptop: its links, its own clients, and what answers a client asking to pair with a link. */
@@ -248,6 +253,25 @@ it.effect("a linked environment from before link pairing is never asked for one"
         ),
       ).toMatchObject({ type: "unsupported", reason: "version" });
       expect(yield* Ref.get(b.bearers)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  { ceiling: undefined, status: 200 },
+  { ceiling: "auto", status: 403 },
+] as const)("a full-access link asking the box under $ceiling gets $status", (row) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveBox(
+        box,
+        row.ceiling === undefined
+          ? undefined
+          : { organization: "Example Corp", lockedSettings: [], limits: { maxRuntimeMode: row.ceiling } },
+      );
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b, "full-access");
+      expect(yield* askBox(b, yield* linkTokenOf(a))).toBe(row.status);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

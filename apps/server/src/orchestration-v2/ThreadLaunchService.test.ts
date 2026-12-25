@@ -20,7 +20,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
-import type * as ServerSettings from "../serverSettings.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -57,6 +57,7 @@ interface LaunchFixtureOptions {
   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
   readonly generateBranchName?: TextGeneration.TextGeneration["Service"]["generateBranchName"];
   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
+  readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
 }
 
 const makeLaunchFixture = (options: LaunchFixtureOptions) => {
@@ -86,6 +87,9 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
     ...(options.serverSettings === undefined ? {} : { settings: options.serverSettings }),
   });
   const overrides = Layer.mergeAll(
+    options.managedPolicy === undefined
+      ? Layer.empty
+      : ServerSettings.layerTest({}, options.managedPolicy),
     Layer.effect(
       ProjectService.ProjectService,
       Effect.map(ProjectService.ProjectService, (service) =>
@@ -1050,4 +1054,36 @@ it.live(
         }).pipe(Effect.provide(layerTaskFolders));
       }),
     ),
+);
+
+it.live.each([
+  { ceiling: undefined, createdBy: "agent", setups: 1 },
+  { ceiling: "auto", createdBy: "agent", setups: 0 },
+  { ceiling: undefined, createdBy: "user", setups: 1 },
+  { ceiling: "auto", createdBy: "user", setups: 0 },
+] as const)("a full-access link's $createdBy launch under $ceiling runs $setups setups", (row) =>
+  withGitRepo("launch-link-policy-", ({ repo }) => {
+    const fixture = makeLaunchFixture({
+      workspaceRoot: repo,
+      ...(row.ceiling === undefined
+        ? {}
+        : { managedPolicy: { organization: "Example Corp", lockedSettings: [], limits: { maxRuntimeMode: row.ceiling } } }),
+    });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const launched = yield* launches.launch({
+        ...launchInput({
+          command: "launch:link-policy",
+          thread: "thread:link-policy",
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main", branch: "feature/link-policy" },
+        }),
+        createdBy: row.createdBy,
+        creationSource: "mcp",
+        linkOrigin: { sessionId: "mcp-session:linked", label: "Laptop", access: "full-access" },
+      });
+      assert.equal((yield* preparationSettled(launched.threadId)).runs[0]?.status, "starting");
+      assert.equal(fixture.setupCalls.length, row.setups);
+    }).pipe(Effect.provide(fixture.layer));
+  }),
 );

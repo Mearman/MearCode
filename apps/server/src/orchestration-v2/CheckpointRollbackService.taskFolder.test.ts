@@ -13,7 +13,10 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2LinkOrigin,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -65,6 +68,10 @@ interface Options {
 /** What the test supplies before the layer is built; the last commit's events land in `committed`. */
 interface State extends TaskFoldersTestState {
   readonly committed: Array<OrchestrationV2DomainEvent>;
+  readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
+  readonly linkOrigin?: OrchestrationV2LinkOrigin;
+  /** What the rewind allowed the project's commands when it restored the task folder. */
+  readonly restoreCommands?: Array<TaskFolders.ProjectCommandsNow>;
 }
 
 const layerFor = (state: State) => {
@@ -184,10 +191,22 @@ const layerFor = (state: State) => {
           layerWorkflow,
           IdAllocator.layer,
           layerProjects,
-          layerTaskFolders,
+          Layer.effect(
+            TaskFolders.TaskFolders,
+            Effect.map(TaskFolders.TaskFolders, (real) =>
+              TaskFolders.TaskFolders.of({
+                ...real,
+                restore: (input) =>
+                  Effect.suspend(() => {
+                    state.restoreCommands?.push(input.projectCommands);
+                    return real.restore(input);
+                  }),
+              }),
+            ),
+          ).pipe(Layer.provide(layerTaskFolders)),
           layerConfig,
           layerNode,
-          ServerSettings.layerTest(),
+          ServerSettings.layerTest({}, state.managedPolicy),
           ThreadCommandExecutor.layer,
         ),
       ),
@@ -293,6 +312,7 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
       branch,
       worktreePath,
       activeProviderThreadId: providerThreadId,
+      ...(state.linkOrigin === undefined ? {} : { linkOrigin: state.linkOrigin }),
     }),
   });
   yield* apply({
@@ -449,8 +469,15 @@ const withThread = <A, E>(
   test: (
     thread: Effect.Success<ReturnType<typeof taskFolderThread>>,
   ) => Effect.Effect<A, E, Layer.Success<ReturnType<typeof layerFor>>>,
+  link: Pick<State, "linkOrigin" | "managedPolicy" | "restoreCommands"> = {},
 ) => {
-  const state: State = { workspaceRoot: "/unset", trackedFolders: [], thread: null, committed: [] };
+  const state: State = {
+    workspaceRoot: "/unset",
+    trackedFolders: [],
+    thread: null,
+    committed: [],
+    ...link,
+  };
   return taskFolderThread(state, options).pipe(
     Effect.flatMap(test),
     Effect.provide(layerFor(state)),
@@ -747,3 +774,34 @@ it.live("a rewind marks a linked project folder's discarded root checkpoints sta
     }),
   ),
 );
+
+it.live.each([
+  { ceiling: undefined, commands: "permitted" },
+  { ceiling: "auto", commands: "request-not-permitted" },
+] as const)("a rewind for a full-access link under $ceiling restores folders: $commands", (row) => {
+  const restoreCommands: Array<TaskFolders.ProjectCommandsNow> = [];
+  return withThread(
+    { projectIsRepository: true },
+    (thread) =>
+      Effect.gen(function* () {
+        const { path, folders, write } = thread;
+        yield* thread.turn(1, write(path.join(folders.api, "a.txt"), "1"));
+        yield* thread.turn(2, write(path.join(folders.api, "a.txt"), "2"));
+        yield* thread.rewind(1);
+        assert.deepEqual(restoreCommands, [row.commands]);
+      }),
+    {
+      restoreCommands,
+      linkOrigin: { sessionId: "mcp-session:linked", label: "Laptop", access: "full-access" },
+      ...(row.ceiling === undefined
+        ? {}
+        : {
+            managedPolicy: {
+              organization: "Example Corp",
+              lockedSettings: [],
+              limits: { maxRuntimeMode: row.ceiling },
+            },
+          }),
+    },
+  );
+});
