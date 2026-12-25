@@ -128,6 +128,7 @@ describe("check:changed", () => {
     }
   });
 
+  it("opens the built desktop app only for startup, settlement, and sidebar changes", () => {
     const packages = readWorkspace();
     const launches = (file: string) => decide([file], packages, false).outputs.desktop_launch;
     for (const file of [
