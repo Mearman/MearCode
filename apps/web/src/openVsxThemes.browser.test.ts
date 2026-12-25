@@ -1,4 +1,4 @@
-import { sha256 } from "@noble/hashes/sha2";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { getMessages, setLocale } from "gt-react";
 import JSZip from "jszip";

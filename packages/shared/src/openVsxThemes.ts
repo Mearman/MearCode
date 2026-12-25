@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/global-fetch, effecttsgo/global-timers -- Plain-promise browser clients call this; it is not an Effect service.
-import { sha256 } from "@noble/hashes/sha2";
-import { bytesToHex } from "@noble/hashes/utils";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import JSZip from "jszip";
 import { parse, type ParseError } from "jsonc-parser";
 import { mSource, msg } from "gt-i18n";

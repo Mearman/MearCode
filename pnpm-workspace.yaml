@@ -65,8 +65,8 @@ catalog:
   "@formatjs/intl-locale": 4.2.13
   "@formatjs/intl-pluralrules": 5.4.6
   "@legendapp/list": 3.9.0
-  "@noble/curves": 1.9.1
-  "@noble/hashes": 1.8.0
+  "@noble/curves": 2.5.1
+  "@noble/hashes": 2.5.1
   "@pierre/diffs": 1.7.0-beta.4
   "@pierre/highlights": 0.5.0
   "@pierre/icons": 2.0.0-beta.6
@@ -162,7 +162,7 @@ overrides:
   "@opencode-ai/sdk": 1.15.13
   expo-modules-core: 58.1.0
   # Keep jsdom's optional peer consistent so Vite+ has one test-runner instance.
-  "@exodus/bytes>@noble/hashes": "1.8.0"
+  "@exodus/bytes>@noble/hashes": "catalog:"
   # Earlier React Navigation declarations create a circular type alias in TypeScript 7.
   # Move this with @react-navigation/native: an older core than it requires crashes
   # every native stack at launch.
