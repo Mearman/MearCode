@@ -415,13 +415,14 @@ export function mergeLearnedRoutes(input: {
     if (isTunnelRoute(updated) !== isTunnelRoute(route)) moved.push(updated);
     return [updated];
   });
-  // Routes can be ordered by hand, so a moved one goes behind the last other that does not rank
-  // after it. With none, only a person can have put it where it is, and it stays.
+  // Routes can be ordered by hand, so a change of mark only ever moves a route later: behind the
+  // last one that does not rank after it, which is the route itself when nothing later does.
   let next = moved.reduce<ReadonlyArray<ConnectionRoute>>((routes, route) => {
-    const others = routes.filter((other) => other !== route);
+    const from = routes.indexOf(route);
     const rank = routeRank(route);
-    const last = others.findLastIndex((other) => routeRank(other) <= rank);
-    return last === -1 ? routes : [...others.slice(0, last + 1), route, ...others.slice(last + 1)];
+    const to = routes.findLastIndex((other) => routeRank(other) <= rank);
+    const ahead = [...routes.slice(0, from), ...routes.slice(from + 1, to + 1)];
+    return [...ahead, route, ...routes.slice(to + 1)];
   }, kept);
   for (const url of reported.values()) {
     if (known.has(url.origin)) continue;
