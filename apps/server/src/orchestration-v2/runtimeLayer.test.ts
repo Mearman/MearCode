@@ -4821,7 +4821,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* thread.end("first", "completed");
         // The same setup without the background work starts, so only that exit holds it.
         if (!busy) {
-          assert.equal(yield* Queue.take(thread.startedRunIds), (yield* thread.runFor("second")).id);
+          const startedId = yield* Queue.take(thread.startedRunIds);
+          assert.equal(startedId, (yield* thread.runFor("second")).id);
           return;
         }
         yield* thread.awaitHeld("second");
