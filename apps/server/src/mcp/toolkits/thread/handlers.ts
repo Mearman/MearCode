@@ -442,7 +442,21 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             stored.runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
           )
           .pipe(Effect.mapError(unavailable));
-        const projection = { ...stored, messages: [...messages.values()] };
+        const queuedMessages = [...messages.values()];
+        // A pull request wake is judged against the notice that ended a watch, delivered earlier.
+        const judged = queuedMessages.some(
+          ({ notification }) =>
+            notification?.source.kind === "monitor" && notification.source.pullRequest !== undefined,
+        )
+          ? (yield* threads
+              .getProjectThreadRecords(
+                { projectId: stored.thread.projectId, threadId: stored.thread.id },
+                ["messages"],
+                { messageRoles: ["user"] },
+              )
+              .pipe(Effect.mapError(unavailable))).messages
+          : queuedMessages;
+        const projection = { ...stored, messages: judged };
         const serverSettings = yield* ServerSettings.ServerSettingsService;
         const settings = yield* serverSettings.getSettings.pipe(Effect.mapError(unavailable));
         const entries = describeQueue(projection, {
