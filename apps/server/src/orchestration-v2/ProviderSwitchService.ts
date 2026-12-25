@@ -78,7 +78,14 @@ export const layer: Layer.Layer<
                   ),
                 );
           const currentInstance = yield* Effect.option(getMetadata(current.instanceId));
-          const targetInstance = yield* Effect.option(getMetadata(targetModelSelection.instanceId));
+          // A fault reading what the target can do refuses nothing, so it stays an error.
+          const targetInstance = yield* getMetadata(targetModelSelection.instanceId).pipe(
+            Effect.map(Option.some),
+            Effect.catchIf(
+              (error) => error._tag !== "ProviderAdapterRegistryMetadataError",
+              () => Effect.succeed(Option.none()),
+            ),
+          );
           const targetAdapter = yield* Effect.option(adapters.get(targetModelSelection.instanceId));
           const currentSessions = projection.providerSessions
             .filter((session) => session.providerInstanceId === current.instanceId)

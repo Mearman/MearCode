@@ -14,13 +14,13 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 // Holds model-selection planning until both racing commands have read no receipt.
-let capabilityGate: Effect.Effect<void> | undefined;
+let capabilityGate: Effect.Effect<void, ProviderAdapter.ProviderAdapterError> | undefined;
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
@@ -207,6 +207,25 @@ it.effect("a command that planning could not carry out succeeds under the same i
     }
     yield* setModel;
     assert.equal((yield* projections.getThreadShell(threadId))?.modelSelection.model, "gpt-6");
+
+    // A fault reading what the provider can do, which planning a model change asks it.
+    const setNextModel = orchestrator.dispatch({
+      type: "thread.model-selection.set",
+      commandId: CommandId.make("command:set-next-model"),
+      threadId,
+      modelSelection: { ...modelSelection, model: "gpt-7" },
+    });
+    capabilityGate = Effect.fail(
+      new ProviderAdapter.ProviderAdapterProtocolError({
+        driver: ProviderDriverKind.make("codex"),
+        detail: "The provider did not answer.",
+      }),
+    );
+    yield* Effect.flip(setNextModel).pipe(
+      Effect.ensuring(Effect.sync(() => (capabilityGate = undefined))),
+    );
+    yield* setNextModel;
+    assert.equal((yield* projections.getThreadShell(threadId))?.modelSelection.model, "gpt-7");
 
     // A fault reading the thread, which planning reports as a projection error.
     const closeShare = orchestrator.dispatch({
