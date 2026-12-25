@@ -382,6 +382,81 @@ it.effect("shares the turn and full-thread diff budget across real Git batches",
   }).pipe(Effect.provide(layerTest));
 });
 
+it.effect("diffs a run from its own starting snapshot, not one a lost run left behind", () => {
+  const layerVcsProcess = VcsProcess.layer.pipe(Layer.provide(NodeServices.layer));
+  const layerStore = Layer.fresh(CheckpointStore.layer).pipe(
+    Layer.provide(Layer.fresh(VcsDriverRegistry.layer).pipe(Layer.provide(layerVcsProcess))),
+    Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
+  );
+  const layerTest = Layer.mergeAll(layerProjectionRuntime(), layerStore, layerVcsProcess);
+
+  return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const process = yield* VcsProcess.VcsProcess;
+    const store = yield* CheckpointStore.CheckpointStore;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-diff-restored-" });
+    const git = (args: ReadonlyArray<string>) =>
+      process.run({ operation: "CheckpointDiffQuery.test.git", command: "git", cwd, args });
+    const state = path.join(cwd, "state.txt");
+    yield* git(["init"]);
+    yield* git(["config", "user.email", "test@test.com"]);
+    yield* git(["config", "user.name", "Test"]);
+    yield* fs.writeFileString(state, "initial\n");
+    yield* git(["add", "."]);
+    yield* git(["commit", "-m", "initial"]);
+
+    const runId = RunId.make("run:thread:thread%3Arestored-diff:ordinal:1:kept");
+    const restoredThreadId = ThreadId.make("thread:restored-diff");
+    const scopeId = CheckpointScopeId.make("scope:restored-diff");
+    const capture = (contents: string, checkpointRef: CheckpointRef) =>
+      fs
+        .writeFileString(state, `${contents}\n`)
+        .pipe(Effect.andThen(store.captureCheckpoint({ cwd, checkpointRef })));
+    // The lost run's snapshot keeps the name made from the ordinal alone.
+    yield* capture(
+      "lost-start",
+      yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 0, runId: null }),
+    );
+    yield* capture(
+      "kept-start",
+      yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 0, runId }),
+    );
+    const endRef = CheckpointRef.make("refs/t3/test/restored-end");
+    yield* capture("kept-end", endRef);
+
+    yield* seedCheckpointThread({
+      threadId: restoredThreadId,
+      runs: [makeRun(restoredThreadId, runId, NOW, { ordinal: 1, status: "completed" })],
+      scopes: [makeCheckpointScope(restoredThreadId, scopeId, NOW, { runId, cwd })],
+      checkpoints: [
+        makeCheckpoint(restoredThreadId, scopeId, 1, NOW, {
+          runId,
+          appRunOrdinal: 1,
+          ref: endRef,
+        }),
+      ],
+    });
+
+    const query = yield* CheckpointDiffQuery.make.pipe(
+      Effect.provideService(CheckpointStore.CheckpointStore, store),
+    );
+    const turn = yield* query.getTurnDiff({
+      threadId: restoredThreadId,
+      fromTurnCount: 0,
+      toTurnCount: 1,
+    });
+    const fullThread = yield* query.getFullThreadDiff({
+      threadId: restoredThreadId,
+      toTurnCount: 1,
+    });
+    for (const { diff } of [turn, fullThread]) {
+      assert.include(diff, "-kept-start");
+      assert.notInclude(diff, "lost-start");
+    }
+  }).pipe(Effect.provide(layerTest));
+});
+
 it.effect("adds a patch for each tracked repository that changed in the range", () => {
   const seed = defaultSeed();
   const thirdRunId = RunId.make("run:checkpoint-diff-v2:3");
