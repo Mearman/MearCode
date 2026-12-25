@@ -24,5 +24,6 @@ export function decide(
     release_smoke: boolean;
     stock_decode: boolean;
     mobile_native: boolean;
+    mobile_bundle: boolean;
   };
 };

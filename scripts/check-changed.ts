@@ -755,6 +755,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     build: outputs.build,
     rust: outputs.rust,
     "mobile native lint": outputs.mobile_native,
+    "mobile bundles": outputs.mobile_bundle,
     "release smoke": outputs.release_smoke,
     "stock decode": outputs.stock_decode,
   }).flatMap(([job, runs]) => (runs ? [job] : []));
