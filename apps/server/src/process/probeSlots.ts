@@ -6,10 +6,11 @@ import * as Fiber from "effect/Fiber";
 /**
  * A native call that can block for good (a stalled mount, a privacy prompt) keeps its libuv thread
  * until it returns, and that pool also compresses every WebSocket frame. Every such call that stays
- * in this process takes a slot here first. A "secret" read and every other "path" check are limited
- * separately, so neither can take all the slots.
+ * in this process takes a slot here first. Each kind is limited separately, so none can take all
+ * the slots, and a stall in one does not use up another's: "path" is a folder probe, "spawn" a
+ * launch's check, "disk" a host disk probe and "secret" a secret read.
  */
-export type ProbeKind = "path" | "secret";
+export type ProbeKind = "path" | "spawn" | "disk" | "secret";
 
 export interface ProbeSlots {
   /**
@@ -31,22 +32,26 @@ const poolSize = Number(process.env.UV_THREADPOOL_SIZE ?? 4);
 const TOTAL_SLOTS = Math.max(2, poolSize - 1);
 const SLOTS_PER_KIND = TOTAL_SLOTS - 1;
 
+const noneOfEach = (): Record<ProbeKind, number> => ({ path: 0, spawn: 0, disk: 0, secret: 0 });
+const total = (counts: Record<ProbeKind, number>) =>
+  counts.path + counts.spawn + counts.disk + counts.secret;
+
 const isAtOrBelow = (path: string, parent: string) =>
   path === parent || path.startsWith(`${parent}/`) || path.startsWith(`${parent}\\`);
 
 export const makeProbeSlots = (): ProbeSlots => {
-  const held: Record<ProbeKind, number> = { path: 0, secret: 0 };
+  const held = noneOfEach();
   const waiting = new Set<{
     readonly kind: ProbeKind;
     readonly granted: (release: () => void) => void;
   }>();
-  const releases: Record<ProbeKind, number> = { path: 0, secret: 0 };
-  const late: Record<ProbeKind, number> = { path: 0, secret: 0 };
+  const releases = noneOfEach();
+  const late = noneOfEach();
   const latePaths = new Set<{ readonly path: string }>();
 
   const admit = () => {
     for (const request of waiting) {
-      if (held.path + held.secret >= TOTAL_SLOTS) return;
+      if (total(held) >= TOTAL_SLOTS) return;
       if (held[request.kind] >= SLOTS_PER_KIND) continue;
       waiting.delete(request);
       held[request.kind] += 1;
@@ -80,7 +85,7 @@ export const makeProbeSlots = (): ProbeSlots => {
     },
     blocked: (kind, path) =>
       late[kind] >= SLOTS_PER_KIND ||
-      late.path + late.secret >= TOTAL_SLOTS ||
+      total(late) >= TOTAL_SLOTS ||
       (path !== undefined && [...latePaths].some((entry) => isAtOrBelow(path, entry.path))),
   };
 };
