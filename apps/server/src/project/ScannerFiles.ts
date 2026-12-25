@@ -328,13 +328,16 @@ export const makeFileSystem = (
           offset = from === "start" ? BigInt(position) : offset + BigInt(position);
           return offset;
         }),
+      // Suspended: a stream runs one read effect again and again, each from the latest offset.
       readAlloc: (size) =>
-        ask<Uint8Array | null>("readAlloc", {
-          op: "read",
-          handle: handle.id,
-          offset,
-          size: Number(size),
-        }).pipe(
+        Effect.suspend(() =>
+          ask<Uint8Array | null>("readAlloc", {
+            op: "read",
+            handle: handle.id,
+            offset,
+            size: Number(size),
+          }),
+        ).pipe(
           Effect.map((bytes) => {
             offset += BigInt(bytes?.byteLength ?? 0);
             return Option.fromNullOr(bytes);
