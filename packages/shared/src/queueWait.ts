@@ -295,12 +295,13 @@ export function describeQueue(
   const threadBlock = threadQueueBlock(projection);
   const nextBlock = (): QueueStartBlock | null => {
     if (next === undefined || threadBlock !== null) return null;
+    // The starter flags a run it has already cleared to start, so the rewind is all it waits for. Send
+    // now can flag one behind `next`, and lifts a limit that an automatic start still reads.
+    if (ordered.some((run) => run.queueRewinding === true)) return "rewinding";
     const { instanceId } = queuedRunModelSelection(projection, next);
     return (
       queueStartBlock(projection, { providerInstanceId: instanceId }, facts) ??
-      (facts.isProviderDisabled?.(instanceId) === true ? "provider_disabled" : null) ??
-      // The starter flags the run it chose, which Send now can pick from behind the next one.
-      (ordered.some((run) => run.queueRewinding === true) ? "rewinding" : null)
+      (facts.isProviderDisabled?.(instanceId) === true ? "provider_disabled" : null)
     );
   };
   const startBlock = nextBlock();
