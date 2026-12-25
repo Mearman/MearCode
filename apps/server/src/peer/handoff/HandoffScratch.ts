@@ -21,7 +21,8 @@ const invalidName = (name: string) =>
   name === ".." ||
   name.toLowerCase() === ".git" ||
   name.includes("\\") ||
-  name.includes(":");
+  name.includes(":") ||
+  name.includes("\0");
 
 const unsupported = new ThreadHandoffError({
   reason: "refused",
