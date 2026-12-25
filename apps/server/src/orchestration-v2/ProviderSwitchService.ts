@@ -81,7 +81,7 @@ export const layer: Layer.Layer<
           // A fault reading what the target can do refuses nothing, so it stays an error.
           const targetInstance = yield* getMetadata(targetModelSelection.instanceId).pipe(
             Effect.asSome,
-            Effect.catchTag("ProviderAdapterRegistryLookupError", () => Effect.succeedNone),
+            Effect.catchTags({ ProviderAdapterRegistryLookupError: () => Effect.succeedNone }),
           );
           const targetAdapter = yield* Effect.option(adapters.get(targetModelSelection.instanceId));
           const currentSessions = projection.providerSessions
