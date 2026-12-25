@@ -909,7 +909,10 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       Story.settle(2),
       Connection.expectEntry(box, { routeAddresses: [`${lan}/`, `${vpn}/`, null] }),
       Connection.reverseRoutes(box),
+      // New routes restart the connection, and a report pushed before it is back is lost.
       Story.settle(2),
+      Story.advance("2 seconds"),
+      Story.Client.awaitConnected(box),
       order,
       // Newly marked, then on an ordinary card again.
       report(true),
