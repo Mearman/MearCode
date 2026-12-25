@@ -1234,4 +1234,37 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       }),
     );
   });
+
+  it.effect("drops a standby route's failure once a check of that route succeeds", () => {
+    const lan = "http://192.168.1.75:3773";
+    const tailnet = "http://100.101.102.75:3773";
+    const box = Story.Host.define("env-standby-recovers", {
+      label: "Standby Box",
+      httpBaseUrl: lan,
+      aliasOrigins: [tailnet],
+    });
+
+    return Story.make({
+      name: "a-recovered-standby-route",
+      initialNetworkStatus: "offline",
+      hosts: [box],
+    })(
+      Connection.setEndpoint(box, { origin: lan, httpSilent: true }),
+      Connection.setEndpoint(box, { origin: tailnet, httpSilent: true }),
+      Story.Client.registerBearer(box, { httpBaseUrl: lan, connectionId: "bearer:lan" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: tailnet, connectionId: "bearer:tailnet" }),
+      Story.settle(),
+      Story.Network.setStatus("online"),
+      Story.settle(),
+      Story.advance("5 seconds"),
+      // The preferred route answers again and connects, while the standby is still silent.
+      Connection.setEndpoint(box, { origin: lan, httpSilent: false }),
+      Story.advance("30 seconds"),
+      Story.Client.awaitConnected(box, { minGeneration: 1 }),
+      Connection.setEndpoint(box, { origin: tailnet, httpSilent: false }),
+      Story.advance("61 seconds"),
+      Story.settle(),
+      Connection.expectRouteHealth(box, { failures: {}, lastRouteId: "bearer:lan" }),
+    );
+  });
 });
