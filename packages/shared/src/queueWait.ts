@@ -142,8 +142,10 @@ export function clearQueueRewinding(run: OrchestrationV2Run): OrchestrationV2Run
   return rest;
 }
 
+/** Lifts the hold and its cause. A pending rewind is not a hold, so its mark stays. */
 export function releaseQueuedRun(run: OrchestrationV2Run): OrchestrationV2Run {
-  return { ...clearQueueWait(run), queueHeld: false };
+  const { queueHoldCause: _cause, ...rest } = run;
+  return { ...rest, queueHeld: false };
 }
 
 /** Delegated completions, monitor notifications and messages naming no model follow the thread. */
@@ -295,8 +297,8 @@ export function describeQueue(
   const threadBlock = threadQueueBlock(projection);
   const nextBlock = (): QueueStartBlock | null => {
     if (next === undefined || threadBlock !== null) return null;
-    // The starter flags a run it has already cleared to start, so the rewind is all it waits for. Send
-    // now can flag one behind `next`, and lifts a limit that an automatic start still reads.
+    // The starter flags a run only once it has passed the limit, mode and provider checks. Send now
+    // can flag one behind `next`, and lifts a limit that an automatic start still reads.
     if (ordered.some((run) => run.queueRewinding === true)) return "rewinding";
     const { instanceId } = queuedRunModelSelection(projection, next);
     return (
