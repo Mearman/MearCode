@@ -105,7 +105,9 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         data-sidebar-row={rowId}
         data-project-folder={group.projectKey}
         aria-expanded={!collapsed}
-        data-sidebar-more={state === "unsettled" && props.hasShelves ? "" : undefined}
+        data-sidebar-more={
+          (state === "unsettled" || state === "working") && props.hasShelves ? "" : undefined
+        }
         draggable={!!props.onDragProject}
         onDragStart={(event) => {
           event.dataTransfer.setData(PROJECT_DRAG_TYPE, "");

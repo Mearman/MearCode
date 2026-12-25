@@ -9,15 +9,29 @@ export function sidebarHeadingStep(value: string | undefined) {
   return value === "up" || value === "down" ? value : undefined;
 }
 
-/** Right when collapsed, down when open, doubled when settled threads are listed too. */
+/** Right when collapsed, down when open, dotted with working threads listed, doubled with all. */
 export function SidebarHeadingChevron(props: { state: ThreadHeadingState; className: string }) {
   const Icon = props.state === "expanded" ? ChevronsDownIcon : ChevronDownIcon;
   return (
     <>
-      <Icon
-        aria-hidden
-        className={cn(props.className, props.state === "collapsed" && "-rotate-90")}
-      />
+      <span className="relative inline-flex shrink-0">
+        <Icon
+          aria-hidden
+          className={cn(props.className, props.state === "collapsed" && "-rotate-90")}
+        />
+        {props.state === "working" ? (
+          <span
+            aria-hidden
+            data-heading-working-dot=""
+            className="absolute -right-0.5 -bottom-0.5 size-1 rounded-full bg-info"
+          />
+        ) : null}
+      </span>
+      {props.state === "working" ? (
+        <span className="sr-only">
+          <T>Showing working threads</T>
+        </span>
+      ) : null}
       {props.state === "expanded" ? (
         <span className="sr-only">
           <T>Showing settled threads</T>

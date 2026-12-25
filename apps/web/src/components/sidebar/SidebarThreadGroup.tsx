@@ -419,7 +419,9 @@ export function SidebarThreadGroup(props: {
         }
         aria-expanded={!collapsed}
         data-sidebar-more={
-          state === "unsettled" && props.outline.present.length > 0 ? "" : undefined
+          (state === "unsettled" || state === "working") && props.outline.present.length > 0
+            ? ""
+            : undefined
         }
         onClick={(event) =>
           props.onToggle(sidebarHeadingStep(event.currentTarget.dataset.sidebarStep))

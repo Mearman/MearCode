@@ -175,3 +175,28 @@ describe("resolveThreadHeadingShelves", () => {
     expect(olderCounts(3)).toEqual([3, 37]);
   });
 });
+
+describe("heading state", () => {
+  const stateOf = (collapsed: boolean, ...open: HeadingShelf[]) => {
+    const thread = { environmentId: "e", id: "t", projectId: "p" };
+    const { content } = resolveThreadHeadingShelves({
+      headings: [{ key: "h", collapsed, projects: new Set(["e:p"]) }],
+      active: [{ ...thread, id: "busy" }],
+      isWorking: () => true,
+      snoozed: [],
+      settled: [{ ...thread, id: "done" }],
+      openShelfKeys: new Set(open.map((shelf) => headingShelfKey("h", shelf))),
+      unloadedByProject: new Map(),
+      unloadedByGroup: new Map(),
+      selectedThreadKey: null,
+    });
+    return content.get("h")?.state;
+  };
+
+  it("tells the four steps apart", () => {
+    expect(stateOf(true)).toBe("collapsed");
+    expect(stateOf(false)).toBe("unsettled");
+    expect(stateOf(false, "working")).toBe("working");
+    expect(stateOf(false, ...all)).toBe("expanded");
+  });
+});
