@@ -13,14 +13,28 @@ import {
 
 const editorRef = createRef<ComposerPromptEditorHandle>();
 
-function Composer({ value, onSend }: { value: string; onSend: (prompt: string) => void }) {
+interface Modes {
+  readonly richText: boolean;
+  readonly literalText: boolean;
+}
+
+function Composer({
+  value,
+  onSend,
+  modes,
+}: {
+  value: string;
+  onSend: (prompt: string) => void;
+  modes: Modes;
+}) {
   const [prompt, setPrompt] = useState({ value, cursor: value.length });
   return (
     <ComposerPromptEditor
       editorRef={editorRef}
       value={prompt.value}
       cursor={prompt.cursor}
-      richTextEnabled
+      richTextEnabled={modes.richText}
+      literalText={modes.literalText}
       contextRecords={new Map()}
       skills={[]}
       disabled={false}
@@ -36,9 +50,9 @@ function Composer({ value, onSend }: { value: string; onSend: (prompt: string) =
   );
 }
 
-async function mount(value = "") {
+async function mount(value = "", modes: Modes = { richText: true, literalText: false }) {
   const sent: string[] = [];
-  const screen = await render(<Composer value={value} onSend={(prompt) => sent.push(prompt)} />);
+  const screen = await render(<Composer value={value} modes={modes} onSend={(prompt) => sent.push(prompt)} />);
   const element = screen.container.querySelector<HTMLElement & { editor: Editor }>(".tiptap")!;
   const { editor } = element;
   await act(async () => {
@@ -159,9 +173,11 @@ describe("completing a pair", () => {
     expect(blocks(screen.editor)).toEqual(["code():", ""]);
   });
 
-  it("the message after a typed pair sends as typed", async () => {
+  it("an Enter straight after typing the closing fence does not send; the next one does", async () => {
     await using screen = await mount();
     await type("```\none\n```");
+    await enter();
+    expect(screen.sent).toEqual([]);
     await enter();
     expect(screen.sent).toEqual(["```\none\n```\n"]);
   });
@@ -182,15 +198,12 @@ describe("fence forms", () => {
     { name: "a language tag", open: "```ts", close: "```", language: "ts" },
     { name: "tildes", open: "~~~", close: "~~~", language: "" },
     { name: "a longer fence", open: "````", close: "````", language: "" },
-    { name: "a longer closing fence", open: "```", close: "````", language: "" },
-    { name: "spaces after the closing fence", open: "```", close: "```  ", language: "" },
     { name: "an indented pair", open: "  ```", close: "  ```", language: "" },
     { name: "an indented closing fence", open: "```", close: "   ```", language: "" },
   ])("pairs $name", async ({ open, close, language }) => {
     await using screen = await mount();
     const { editor } = screen;
     await type(`before\n${open}\none\ntwo\n${close}`);
-    // A longer closer pairs once long enough; the extra characters still belong to it.
     await type("after");
     expect(blocks(editor).slice(0, 2)).toEqual(["before", `code(${language}):one\ntwo`]);
     expect(value(editor).startsWith(`before\n${open}\none\ntwo\n`)).toBe(true);
@@ -200,7 +213,6 @@ describe("fence forms", () => {
   it.each([
     { name: "a tilde closer for backticks", open: "```", close: "~~~", language: "" },
     { name: "a shorter closer", open: "````", close: "```", language: "" },
-    { name: "a closer with a language", open: "```ts", close: "```js", language: "ts" },
   ])("keeps $name as code", async ({ open, close, language }) => {
     await using screen = await mount();
     const { editor } = screen;
@@ -213,6 +225,24 @@ describe("fence forms", () => {
     const { editor } = screen;
     await type("~~~\n```js\none\n```\n~~~");
     expect(blocks(editor)).toEqual(["code():```js\none\n```", ""]);
+  });
+
+  it("accepts a closing fence carried in by a deeper indent", async () => {
+    await using screen = await mount();
+    const { editor } = screen;
+    await type("```\n    four\n```");
+    expect(value(editor).replace(/\n$/, "")).toBe("```\n    four\n```");
+    expect(blocks(editor)[0]).toBe("code():    four");
+  });
+
+  it("keeps a closing line above other code until Enter", async () => {
+    await using screen = await mount("```\none\n\ntwo\n```");
+    const { editor } = screen;
+    await act(async () => {
+      editor.commands.setTextSelection(1 + "one\n".length);
+    });
+    await type("```");
+    expect(blocks(editor)).toEqual(["code():one\n```\ntwo"]);
   });
 
   it("reads a fence after text as text", async () => {
@@ -279,6 +309,13 @@ describe("paste", () => {
     expect(blocks(screen.editor)[0]).toBe("code():one");
   });
 
+  it("keeps Markdown pasted into an open block as code", async () => {
+    await using screen = await mount();
+    await type("````\n");
+    await paste(screen.editor, "```js\none\n````");
+    expect(blocks(screen.editor)).toEqual(["code():```js\none\n````"]);
+  });
+
   it("pasting an opening fence above a literal closing one pairs them", async () => {
     await using screen = await mount();
     const { editor } = screen;
@@ -297,6 +334,8 @@ describe("restored drafts and reload", () => {
     "````\n```\n````",
     "  ```\none\n  ```",
     "```\none\n   ```",
+    "```\none\n````",
+    "```\none\n```  ",
   ])("restores %j as a block and keeps its source", async (draft) => {
     await using screen = await mount(draft);
     expect(blocks(screen.editor).some((block) => block.startsWith("code"))).toBe(true);
@@ -318,6 +357,16 @@ describe("restored drafts and reload", () => {
 });
 
 describe("where fences cannot pair", () => {
+  it.each([
+    { name: "rich text is off", props: { richText: false, literalText: false } },
+    { name: "text is literal", props: { richText: true, literalText: true } },
+  ])("leaves fences alone when $name", async ({ props }) => {
+    await using screen = await mount("", props);
+    await type("```\none\n```");
+    expect(value(screen.editor)).toBe("```\none\n```");
+    expect(blocks(screen.editor).some((block) => block.startsWith("code"))).toBe(false);
+  });
+
   it.each([
     { name: "a list item", text: "- ```\none\n```" },
     { name: "a quote", text: "> ```\none\n```" },
