@@ -17,7 +17,12 @@ import {
   type EnvironmentConnectionPresentation,
   type EnvironmentPresentation,
 } from "./connection/presentation.ts";
-import { connectionRoutes, routeHttpBaseUrl } from "./connection/routes.ts";
+import {
+  connectionRoutes,
+  isBenchmarkingUrl,
+  isUnreachableLearnedRoute,
+  routeHttpBaseUrl,
+} from "./connection/routes.ts";
 import type { RelayDiscoveredEnvironment } from "./relay/discovery.ts";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -144,11 +149,14 @@ export function linkableMachines(input: {
   const saved = input.environments
     .filter((environment) => environment.environmentId !== input.threadEnvironmentId)
     .map((environment) => {
-      const reported = (environment.serverConfig?.directEndpoints ?? []).map(
-        (endpoint) => endpoint.httpBaseUrl,
-      );
+      const reported = (environment.serverConfig?.directEndpoints ?? [])
+        .map((endpoint) => endpoint.httpBaseUrl)
+        .filter((url) => !isBenchmarkingUrl(url));
       const routes = connectionRoutes(environment.entry).flatMap((route) => {
-        const url = route.target._tag === "RelayConnectionTarget" ? null : routeHttpBaseUrl(route);
+        const url =
+          route.target._tag === "RelayConnectionTarget" || isUnreachableLearnedRoute(route)
+            ? null
+            : routeHttpBaseUrl(route);
         return url === null ? [] : [url];
       });
       const connect = input.connect.get(environment.environmentId)?.environment.endpoint;

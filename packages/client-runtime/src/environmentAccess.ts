@@ -38,6 +38,7 @@ import {
   connectionRoutes,
   directAddressKind,
   isLearned,
+  isBenchmarkingUrl,
   routeHttpBaseUrl,
   T3_CONNECT_NAME,
 } from "./connection/routes.ts";
@@ -609,7 +610,10 @@ export function connectedPairingEndpoints(
   resolve: M = mSource,
 ): ReadonlyArray<AdvertisedEndpoint> {
   const { prepared } = input;
-  const reported = input.directEndpoints ?? [];
+  // Older servers report addresses that no other device can reach.
+  const reported = (input.directEndpoints ?? []).filter(
+    ({ httpBaseUrl }) => !isBenchmarkingUrl(httpBaseUrl),
+  );
   const candidates = [
     ...(prepared === null
       ? []

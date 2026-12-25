@@ -1181,6 +1181,12 @@ export type ServerDirectEndpointKind = typeof ServerDirectEndpointKind.Type;
 export const ServerDirectEndpoint = Schema.Struct({
   kind: ServerDirectEndpointKind,
   httpBaseUrl: TrimmedNonEmptyString,
+  /**
+   * The address of a tunnel that is not Tailscale's, which may work only on the machine itself or be
+   * the only one that works away from home. Listed after the others. A key beside `kind`, so a
+   * client that does not know it keeps the route.
+   */
+  tunnel: Schema.optionalKey(Schema.Literal(true)),
 });
 export type ServerDirectEndpoint = typeof ServerDirectEndpoint.Type;
 
