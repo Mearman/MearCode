@@ -65,7 +65,12 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
     }),
   });
 
-const runAllMigrations = () => Effect.andThen(runMigrations(), runForkMigrations());
+// The fork check comes first, so a history this build refuses is never migrated by upstream.
+const runAllMigrations = Effect.fn("SqlitePersistence.runAllMigrations")(function* () {
+  yield* pendingForkMigrations();
+  yield* runMigrations();
+  yield* runForkMigrations();
+});
 
 // CLI commands open the server's database from another process; migrating behind its owner changes the schema it runs on.
 const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")(function* () {
@@ -107,8 +112,9 @@ const makeLayerSetup = <E, R>(
       // CLI and server write from separate processes; wait rather than fail with SQLITE_BUSY.
       yield* sql`PRAGMA busy_timeout = 5000;`;
       const { latest } = yield* checkMigrations();
-      const migrationsPending =
-        latest < BUILD_MIGRATION_HEAD || (yield* pendingForkMigrations()).length > 0;
+      // Read before anything is written: it also refuses a fork history this build cannot run.
+      const forkPending = yield* pendingForkMigrations();
+      const migrationsPending = latest < BUILD_MIGRATION_HEAD || forkPending.length > 0;
       yield* sql`PRAGMA foreign_keys = ON;`;
       // FULL fsyncs every event commit; NORMAL syncs only at WAL checkpoints.
       // App crashes lose nothing; OS crashes or power loss can roll back post-checkpoint commits without corruption.
