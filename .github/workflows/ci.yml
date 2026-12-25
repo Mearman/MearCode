@@ -130,6 +130,10 @@ jobs:
       - name: Check i18n catalogs
         run: vp run i18n:check
 
+      # A documentation-only change skips the tests, so the branding rule is checked here.
+      - name: Check documentation branding
+        run: node scripts/rebrand-mearcode.ts --check
+
       # Format, lint and type errors in one pass, with the Effect diagnostics.
       - name: Check
         run: vpr check
