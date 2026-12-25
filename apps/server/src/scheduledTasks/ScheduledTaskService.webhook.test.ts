@@ -898,7 +898,7 @@ const withMovingHookedThread = <A, E>(
         | ThreadManagementService.ThreadManagementService
         | SqlClient.SqlClient
       >,
-    ) => Effect.Effect<B, unknown>;
+    ) => Effect.Effect<B, F>;
   }) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
@@ -929,17 +929,19 @@ const withMovingHookedThread = <A, E>(
         });
       }).pipe(
         Effect.provide(
-          Layer.fresh(
-            makeScheduledTaskServiceLayer({
-              sql,
-              scheduler: {
-                register: <Err, R>(name: string, work: Effect.Effect<void, Err, R>) =>
-                  Effect.gen(function* () {
-                    const context = yield* Effect.context<R>();
-                    workers.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
-                  }),
-              },
-            }),
+          Layer.orDie(
+            Layer.fresh(
+              makeScheduledTaskServiceLayer({
+                sql,
+                scheduler: {
+                  register: <Err, R>(name: string, work: Effect.Effect<void, Err, R>) =>
+                    Effect.gen(function* () {
+                      const context = yield* Effect.context<R>();
+                      workers.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
+                    }),
+                },
+              }),
+            ),
           ),
         ),
       );
