@@ -17,6 +17,15 @@ const ConnectionProfileBase = {
   label: Schema.String,
 };
 
+/** How a route with a profile got saved. A T3 Connect or primary route needs no record. */
+export const ConnectionRouteSource = Schema.Literals([
+  "typed",
+  "pairing-link",
+  "reported",
+  "this-app",
+]);
+export type ConnectionRouteSource = typeof ConnectionRouteSource.Type;
+
 export class BearerConnectionProfile extends Schema.TaggedClass<BearerConnectionProfile>()(
   "BearerConnectionProfile",
   {
@@ -39,6 +48,7 @@ export class BearerConnectionProfile extends Schema.TaggedClass<BearerConnection
      * holds it for the signed-in account, so signing out or switching accounts removes it.
      */
     pairedOver: Schema.optionalKey(Schema.Literal("t3-connect")),
+    source: Schema.optionalKey(ConnectionRouteSource),
   },
 ) {}
 
@@ -47,6 +57,7 @@ export class SshConnectionProfile extends Schema.TaggedClass<SshConnectionProfil
   {
     ...ConnectionProfileBase,
     target: DesktopSshEnvironmentTargetSchema,
+    source: Schema.optionalKey(ConnectionRouteSource),
   },
 ) {}
 

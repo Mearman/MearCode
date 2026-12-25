@@ -11,7 +11,11 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
-import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "../connection/model.ts";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  NO_ROUTE_HEALTH,
+  type SupervisorConnectionState,
+} from "../connection/model.ts";
 import {
   connectionCatalogDisplayUrl,
   presentConnectionState,
@@ -165,6 +169,16 @@ export function createEnvironmentPresentationAtoms<E>(input: {
     }).pipe(Atom.withLabel(`environment-presentation:${environmentId}`)),
   );
 
+  // Apart from the presentation: a failing route changes its time on every retry, which should
+  // wake only the screens that list routes.
+  const routeHealthAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(
+      (get) =>
+        AsyncResult.getOrElse(get(input.stateAtom(environmentId)), () => AVAILABLE_CONNECTION_STATE)
+          .routeHealth ?? NO_ROUTE_HEALTH,
+    ).pipe(Atom.withLabel(`environment-route-health:${environmentId}`)),
+  );
+
   const connectionPhaseAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => get(presentationAtom(environmentId))?.connection.phase),
   );
@@ -250,6 +264,7 @@ export function createEnvironmentPresentationAtoms<E>(input: {
     presentationAtom,
     connectionAtom,
     connectionPhaseAtom,
+    routeHealthAtom,
     presentationsAtom,
     serverConfigsAtom,
     providersByEnvironmentAtom,

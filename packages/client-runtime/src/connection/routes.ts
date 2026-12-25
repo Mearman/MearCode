@@ -455,6 +455,7 @@ export function mergeLearnedRoutes(input: {
           httpBaseUrl,
           wsBaseUrl: `${url.protocol === "https:" ? "wss:" : "ws:"}//${url.host}/`,
           learned: true,
+          source: "reported",
           ...(authorization === undefined ? {} : { authorization }),
           ...(tailscaleOrigins.has(url.origin) ? { network: "tailscale" as const } : {}),
           ...(tunnelOrigins.has(url.origin) ? { tunnel: true as const } : {}),
@@ -570,21 +571,14 @@ function withNetwork(route: ConnectionRoute, tailscale: boolean, tunnel: boolean
   if ((profile.network === "tailscale") === tailscale && (profile.tunnel === true) === tunnel) {
     return route;
   }
+  const { network: _network, tunnel: _tunnel, ...rest } = profile;
   return {
     target: route.target,
     profile: Option.some(
       new BearerConnectionProfile({
-        connectionId: profile.connectionId,
-        environmentId: profile.environmentId,
-        label: profile.label,
-        httpBaseUrl: profile.httpBaseUrl,
-        wsBaseUrl: profile.wsBaseUrl,
-        ...(profile.learned === undefined ? {} : { learned: profile.learned }),
-        ...(profile.authorization === undefined ? {} : { authorization: profile.authorization }),
+        ...rest,
         ...(tailscale ? { network: "tailscale" as const } : {}),
         ...(tunnel ? { tunnel: true as const } : {}),
-        ...(profile.pairedOver === undefined ? {} : { pairedOver: profile.pairedOver }),
-        ...(profile.handOrdered === undefined ? {} : { handOrdered: profile.handOrdered }),
       }),
     ),
   };

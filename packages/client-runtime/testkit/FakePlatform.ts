@@ -138,6 +138,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
   const removedEnvs = new Set<EnvironmentId>();
   const pinnedEnvs = new Set<EnvironmentId>();
   const lastConnectedRoutes = new Map<EnvironmentId, string>();
+  const lastConnectedTimes = new Map<EnvironmentId, number>();
   const lastConnectedRouteWaiters = new Set<() => void>();
   const notifyLastConnectedRouteWaiters = () => {
     for (const notify of lastConnectedRouteWaiters) notify();
@@ -214,7 +215,13 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
           listRemoved: Effect.sync(() => Array.from(removedEnvs)),
           listPinned: Effect.sync(() => Array.from(pinnedEnvs)),
           listLastConnectedRoutes: Effect.sync(
-            () => new Map<EnvironmentId, string>(lastConnectedRoutes),
+            () =>
+              new Map(
+                [...lastConnectedRoutes].map(([environmentId, routeId]) => [
+                  environmentId,
+                  { routeId, at: lastConnectedTimes.get(environmentId) ?? null },
+                ]),
+              ),
           ),
         }),
       );
@@ -326,7 +333,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
               if (pinned) pinnedEnvs.add(environmentId);
               else pinnedEnvs.delete(environmentId);
             }),
-          setLastConnectedRoute: (environmentId, routeId) =>
+          setLastConnectedRoute: (environmentId, routeId, connectedAt) =>
             Effect.sync(() => {
               if (routeId === null) {
                 lastConnectedRoutes.delete(environmentId);
@@ -336,6 +343,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
               const routes = targetsByEnv.get(environmentId) ?? [];
               if (routes.some((route) => connectionRouteId(route) === routeId)) {
                 lastConnectedRoutes.set(environmentId, routeId);
+                if (connectedAt !== undefined) lastConnectedTimes.set(environmentId, connectedAt);
                 notifyLastConnectedRouteWaiters();
               }
             }),

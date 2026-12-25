@@ -120,9 +120,11 @@ export const layer = Layer.effectContext(
       ),
       setLastConnectedRoute: Effect.fn(
         "Persistence.ConnectionRegistrationStore.setLastConnectedRoute",
-      )((environmentId, routeId) =>
+      )((environmentId, routeId, connectedAt) =>
         catalog
-          .update((document) => setLastConnectedRouteInCatalog(document, environmentId, routeId))
+          .update((document) =>
+            setLastConnectedRouteInCatalog(document, environmentId, routeId, connectedAt),
+          )
           .pipe(Effect.mapError((error) => targetPersistenceError("set-connection-routes", error))),
       ),
     });

@@ -192,6 +192,32 @@ export type SupervisorConnectionPhase =
 
 export type ConnectionAttemptStage = "preparing" | "opening" | "synchronizing";
 
+/** The latest failure of one saved route. */
+export interface RouteFailure {
+  readonly error: ConnectionAttemptError;
+  readonly at: number;
+  /** The host answered this route's check before the route failed. */
+  readonly answered: boolean;
+}
+
+export interface LastConnectedRoute {
+  readonly routeId: string;
+  /** When the route last carried a session; null when saved before this was recorded. */
+  readonly at: number | null;
+}
+
+/** What is known about an environment's saved routes. */
+export interface RouteHealth {
+  /** By route id. A route leaves once it connects. */
+  readonly failures: ReadonlyMap<string, RouteFailure>;
+  readonly lastConnected: LastConnectedRoute | null;
+}
+
+export const NO_ROUTE_HEALTH: RouteHealth = Object.freeze({
+  failures: new Map<string, RouteFailure>(),
+  lastConnected: null,
+});
+
 export interface SupervisorConnectionState {
   readonly desired: boolean;
   readonly network: NetworkStatus;
@@ -208,6 +234,13 @@ export interface SupervisorConnectionState {
    * probe, so it had delivered every earlier update. Missing until the first.
    */
   readonly confirmedResumes?: number;
+  /** Missing until something is known about a route. */
+  readonly routeHealth?: RouteHealth;
+  /**
+   * What to show for `lastFailure` when another route of the same attempt got further, such as
+   * to a refusal. Retries follow `lastFailure`.
+   */
+  readonly shownFailure?: ConnectionAttemptError | null;
 }
 
 export const NO_REFUSED_ROUTES: ReadonlyArray<string> = Object.freeze([]);

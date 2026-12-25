@@ -27,6 +27,9 @@ import * as ConnectionDriver from "./driver.ts";
 import {
   type ConnectionAttemptError,
   type ConnectionTarget,
+  type LastConnectedRoute,
+  type RouteFailure,
+  type RouteHealth,
   ConnectionTransientError,
   type NetworkStatus,
   NO_REFUSED_ROUTES,
@@ -38,6 +41,7 @@ import type { ConnectionPersistenceError } from "../platform/persistence.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import { NETWORK_BLOCKING_HINT } from "../errors/network.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
+import { explainingFailure } from "./routeHealth.ts";
 import {
   connectionRouteId,
   connectionRouteKind,
@@ -233,8 +237,13 @@ export interface EnvironmentSupervisorOptions {
   readonly followLabel?: (
     label: string,
   ) => Effect.Effect<Option.Option<ConnectionCatalogEntry>, ConnectionPersistenceError>;
-  /** Records the active route id after connecting so future cold starts skip dead routes. */
-  readonly rememberConnectedRoute?: (routeId: string) => Effect.Effect<void>;
+  /** When `initialPreferredRouteId` last carried a session, if that was recorded. */
+  readonly initialConnectedAt?: number;
+  /**
+   * Records the active route and the time, after connecting and again when the session ends, so
+   * future cold starts skip dead routes and can say when the route last worked.
+   */
+  readonly rememberConnectedRoute?: (routeId: string, at: number) => Effect.Effect<void>;
 }
 
 function retryDelayMs(failureCount: number, random: number): number {
@@ -396,12 +405,22 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const signals = yield* Queue.unbounded<SupervisorSignal>();
   const resetRetryState = yield* Ref.make(false);
   const probeUnanswered = yield* Ref.make(false);
+  // What is known about the saved routes outlives sessions and phases.
+  const initialRouteId = Option.getOrUndefined(options?.initialPreferredRouteId ?? Option.none());
+  let routeHealth: RouteHealth | undefined =
+    initialRouteId === undefined
+      ? undefined
+      : {
+          failures: new Map(),
+          lastConnected: { routeId: initialRouteId, at: options?.initialConnectedAt ?? null },
+        };
+  const initialState = !initialIntent.desired
+    ? availableState(initialIntent, 0)
+    : initialIntent.network === "offline"
+      ? offlineState(initialIntent, 0, 0, null)
+      : connectingState(initialIntent, 0, 1, null);
   const state = yield* SubscriptionRef.make<SupervisorConnectionState>(
-    !initialIntent.desired
-      ? availableState(initialIntent, 0)
-      : initialIntent.network === "offline"
-        ? offlineState(initialIntent, 0, 0, null)
-        : connectingState(initialIntent, 0, 1, null),
+    routeHealth === undefined ? initialState : { ...initialState, routeHealth },
   );
   const session = yield* SubscriptionRef.make<Option.Option<RpcSession.RpcSession>>(Option.none());
   const openingSession = yield* SubscriptionRef.make<Option.Option<RpcSession.RpcSession>>(
@@ -677,9 +696,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       });
     const results = yield* Effect.forEach(
       better,
-      (route: ConnectionRoute) => driver.preflight(latest, route),
+      (route: ConnectionRoute) => driver.preflight(latest, route, onRouteFailure),
       { concurrency: "unbounded" },
     );
+    yield* publishRouteHealth;
     yield* Ref.update(silentRoutes, (previous) => {
       if (previous.generation !== silent.generation) return previous;
       const routes = new Map(previous.routes);
@@ -740,9 +760,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     if (alternates.length === 0) return;
     const results = yield* Effect.forEach(
       alternates,
-      (route: ConnectionRoute) => driver.preflight(latest, route),
+      (route: ConnectionRoute) => driver.preflight(latest, route, onRouteFailure),
       { concurrency: "unbounded" },
     );
+    yield* publishRouteHealth;
     if (!(yield* isLiveLease(lease))) return;
     yield* recordRefusedRoutes(lease, alternates, results);
     const pickReadyRouteId = () =>
@@ -799,14 +820,59 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   // Thread lists compare `confirmedResumes` with the count they saw last, so every later state
   // keeps it.
   let confirmedResumes = 0;
+  // The failure the last attempt ended in, and what to show for it.
+  let explained:
+    | { readonly failure: ConnectionAttemptError; readonly shown: ConnectionAttemptError }
+    | undefined;
   // These and `reportProgress` are untraced: they run per event inside the attempt's span, and
   // a traced call captures a stack each time.
   const setState = (next: SupervisorConnectionState) =>
     setIfChanged(
       state,
-      confirmedResumes === 0 ? next : { ...next, confirmedResumes },
+      {
+        ...next,
+        ...(confirmedResumes === 0 ? {} : { confirmedResumes }),
+        ...(routeHealth === undefined ? {} : { routeHealth }),
+        ...(explained === undefined
+          ? {}
+          : { shownFailure: next.lastFailure === explained.failure ? explained.shown : null }),
+      },
       sameConnectionState,
     );
+  const publishRouteHealth = SubscriptionRef.updateSome(state, (current) =>
+    routeHealth === undefined || current.routeHealth === routeHealth
+      ? Option.none()
+      : Option.some({ ...current, routeHealth }),
+  );
+  const changeRouteHealth = (change: (current: RouteHealth) => RouteHealth) => {
+    routeHealth = change(routeHealth ?? { failures: new Map(), lastConnected: null });
+  };
+  const recordRouteFailure = (
+    routeId: string,
+    failure: Omit<RouteFailure, "at">,
+  ): Effect.Effect<void> =>
+    Clock.currentTimeMillis.pipe(
+      Effect.map((at) =>
+        changeRouteHealth((current) => ({
+          ...current,
+          failures: new Map(current.failures).set(routeId, { ...failure, at }),
+        })),
+      ),
+    );
+  /** Drops the failures of routes that are no longer saved, and of `connectedId`. */
+  const pruneRouteFailures = (
+    routes: ReadonlyArray<ConnectionRoute>,
+    connectedId: string,
+    lastConnected: LastConnectedRoute,
+  ) => {
+    const saved = new Set(routes.map((route) => connectionRouteId(route.target)));
+    changeRouteHealth((current) => ({
+      failures: new Map(
+        [...current.failures].filter(([id]) => id !== connectedId && saved.has(id)),
+      ),
+      lastConnected,
+    }));
+  };
   const confirmResume = Effect.suspend(() => {
     confirmedResumes += 1;
     return SubscriptionRef.update(state, (current) => ({ ...current, confirmedResumes }));
@@ -863,6 +929,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     );
   });
 
+  // Failures of the attempt under way, which explain it if it fails.
+  const attemptFailures = new Map<string, Pick<RouteFailure, "error" | "answered">>();
+  const onRouteFailure: ConnectionDriver.RouteFailureListener = ({ routeId, error, answered }) =>
+    recordRouteFailure(routeId, { error, answered });
+
   const establishConnection = Effect.fnUntraced(function* (
     attempt: number,
     nextGeneration: number,
@@ -878,7 +949,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           ? Ref.update(synchronizedRoutes, (count) => count + 1)
           : Effect.void
         ).pipe(Effect.andThen(reportProgress(attempt, nextGeneration, lastFailure, progress))),
-      { ...plan.options, silentRouteOffset: Math.max(0, attempt - 1) },
+      {
+        ...plan.options,
+        silentRouteOffset: Math.max(0, attempt - 1),
+        onRouteFailure: (failed) => {
+          attemptFailures.set(failed.routeId, failed);
+          return onRouteFailure(failed);
+        },
+      },
     );
   });
 
@@ -1013,7 +1091,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   ) {
     const scope = yield* Scope.make();
     return yield* traceEstablishment(
-      driver.connect(target, onProgress, connectOptions),
+      driver.connect(target, onProgress, { ...connectOptions, onRouteFailure }),
       1,
       lease.generation + 1,
       Option.none(),
@@ -1103,6 +1181,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           return yield* signal({ _tag: "BetterRouteAvailable", routeId });
         }
         yield* closeReplacement(dial);
+        yield* publishRouteHealth;
         if (live && !connected) yield* coolDownRoute(routeId);
       }),
     );
@@ -1521,6 +1600,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     pendingRetry: Option.Option<PendingRetryTrace>,
     ignoreOffline: boolean,
   ) {
+    attemptFailures.clear();
     const ledWithLastRoute = Option.isSome(yield* Ref.get(lastRouteId));
     const pending = replacement;
     const seamless = replacementReady;
@@ -1659,6 +1739,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       ),
     );
     const connectedAt = yield* Clock.currentTimeMillis;
+    pruneRouteFailures(routes, activeRouteId, { routeId: activeRouteId, at: connectedAt });
     generation = nextGeneration;
     yield* Ref.set(activeLease, Option.some(connectedLease));
     yield* setLease(prepared, Option.some(connectedLease.prepared));
@@ -1683,7 +1764,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     });
     yield* Ref.set(lastRouteId, Option.some(activeRouteId));
     if (options?.rememberConnectedRoute !== undefined) {
-      yield* options.rememberConnectedRoute(activeRouteId).pipe(Effect.forkIn(supervisorScope));
+      yield* options
+        .rememberConnectedRoute(activeRouteId, connectedAt)
+        .pipe(Effect.forkIn(supervisorScope));
     }
     if (ledWithLastRoute && active.upgraded !== true) {
       yield* requestBetterRouteCheck(connectedLease);
@@ -1703,7 +1786,19 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         })),
       ),
     ).pipe(Effect.exit);
-    const connectedForMs = (yield* Clock.currentTimeMillis) - connectedAt;
+    const endedAt = yield* Clock.currentTimeMillis;
+    const connectedForMs = endedAt - connectedAt;
+    // The route worked until now, however long ago it connected.
+    changeRouteHealth((current) => ({
+      ...current,
+      lastConnected: { routeId: activeRouteId, at: endedAt },
+    }));
+    yield* publishRouteHealth;
+    if (options?.rememberConnectedRoute !== undefined) {
+      yield* options
+        .rememberConnectedRoute(activeRouteId, endedAt)
+        .pipe(Effect.forkIn(supervisorScope));
+    }
     const stable = connectedForMs >= BACKOFF_RESET_AFTER_MS;
     if (Exit.isSuccess(connectedExit)) {
       return {
@@ -1720,6 +1815,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     }
     yield* logUnexpectedFailure("attempt", connectedExit.cause);
     const outcome = failureFromCause(target, connectedExit.cause, true, stable);
+    yield* recordRouteFailure(activeRouteId, { error: outcome.failure.error, answered: true });
+    yield* publishRouteHealth;
     yield* Effect.void.pipe(
       Effect.withSpan("EnvironmentSupervisor.connectionLost", {
         root: true,
@@ -1862,6 +1959,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       const error: ConnectionAttemptError = outcome.failure.error;
       if (!outcome.established) {
         latestFailure = error;
+        explained = {
+          failure: error,
+          shown: explainingFailure(attemptFailures.values(), error),
+        };
       }
       if (error._tag === "ConnectionBlockedError") {
         const blockedIntent = yield* Ref.get(intent);

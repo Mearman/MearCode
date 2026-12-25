@@ -64,6 +64,11 @@ export interface PairingConnectionInput {
   readonly host?: string;
   readonly pairingCode?: string;
   readonly expectedEnvironmentId?: EnvironmentId;
+  /**
+   * How the person gave the address. Defaults to a pairing link when `pairingUrl` is set, so a
+   * form that builds that URL from typed fields says "typed".
+   */
+  readonly source?: "typed" | "pairing-link";
 }
 
 export interface SshConnectionInput {
@@ -173,6 +178,7 @@ const preparePairingRegistration = Effect.fn(
       label: descriptor.label,
       httpBaseUrl: target.httpBaseUrl,
       wsBaseUrl: target.wsBaseUrl,
+      source: input.source ?? (input.pairingUrl?.trim() ? "pairing-link" : "typed"),
     }),
   };
   // The registry checks again under its lease; this early check keeps a refused code unspent.
@@ -358,6 +364,8 @@ const pairDirectlyConnection = Effect.fn("clientRuntime.connection.onboarding.pa
       profile: new BearerConnectionProfile({
         ...paired.profile,
         ...(learned.network === undefined ? {} : { network: learned.network }),
+        // The address is still the one the machine reported; only the credential is new.
+        source: "reported",
         pairedOver: "t3-connect",
       }),
     });
@@ -470,6 +478,11 @@ export const prepareBearerConnectionUpdate = Effect.fn(
       label,
       httpBaseUrl,
       wsBaseUrl: deriveWsBaseUrl(httpBaseUrl),
+      ...(httpBaseUrl === entry.profile.value.httpBaseUrl
+        ? entry.profile.value.source === undefined
+          ? {}
+          : { source: entry.profile.value.source }
+        : { source: "typed" as const }),
       ...(entry.profile.value.pairedOver === undefined
         ? {}
         : { pairedOver: entry.profile.value.pairedOver }),
@@ -497,6 +510,7 @@ const provisionSshRegistration = Effect.fn(
       environmentId: provisioned.environmentId,
       label,
       target: provisioned.bootstrap.target,
+      source: "typed",
     }),
     credential: new BearerConnectionCredential({ token: provisioned.bearerToken }),
   });
