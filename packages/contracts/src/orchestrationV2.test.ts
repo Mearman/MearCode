@@ -812,20 +812,22 @@ describe("checkpoint scope and turn diff repository paths", () => {
   });
 });
 
-describe("a dispatch error with a refusal reason", () => {
-  /** The error as upstream T3 Code declares it, which knows no reason. */
-  class StockDispatchCommandError extends Schema.TaggedError<StockDispatchCommandError>()(
-    "OrchestrationV2DispatchCommandError",
-    {
-      commandId: CommandId,
-      commandType: Schema.String,
-      message: Schema.String,
-      detail: Schema.optional(Schema.String),
-      code: Schema.optional(Schema.String),
-      cause: Schema.optional(Schema.Defect()),
-    },
-  ) {}
+/** The error as upstream T3 Code declares it, which knows no reason. */
+class StockDispatchCommandError extends Schema.TaggedError<StockDispatchCommandError>()(
+  "OrchestrationV2DispatchCommandError",
+  {
+    commandId: CommandId,
+    commandType: Schema.String,
+    message: Schema.String,
+    detail: Schema.optional(Schema.String),
+    code: Schema.optional(Schema.String),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
+const decodeStockDispatchCommandError = Schema.decodeUnknownSync(StockDispatchCommandError);
+const decodeDispatchCommandError = Schema.decodeUnknownSync(OrchestrationV2DispatchCommandError);
 
+describe("a dispatch error with a refusal reason", () => {
   it("is still decoded by a stock client, also with a reason added later", () => {
     const wire = {
       _tag: "OrchestrationV2DispatchCommandError",
@@ -834,9 +836,7 @@ describe("a dispatch error with a refusal reason", () => {
       message: "Nothing was stopped.",
       reason: "a-reason-added-later",
     };
-    expect(Schema.decodeUnknownSync(StockDispatchCommandError)(wire).message).toBe(wire.message);
-    expect(Schema.decodeUnknownSync(OrchestrationV2DispatchCommandError)(wire).reason).toBe(
-      wire.reason,
-    );
+    expect(decodeStockDispatchCommandError(wire).message).toBe(wire.message);
+    expect(decodeDispatchCommandError(wire).reason).toBe(wire.reason);
   });
 });
