@@ -1224,6 +1224,84 @@ it.live.each([
   ).pipe(Effect.provide(layerTestHost)),
 );
 
+it.live.each([
+  { ceiling: undefined, state: "pending", confirming: false, ends: "departed" },
+  { ceiling: "auto", state: "pending", confirming: false, ends: "failed" },
+  { ceiling: "auto", state: "departing", confirming: false, ends: "failed" },
+  // The import may already have landed, so the retry goes on to find out.
+  { ceiling: "auto", state: "departing", confirming: true, ends: "departed" },
+] as const)(
+  "a stored $state move of a full-access link's thread, resumed under $ceiling, ends $ends (confirming: $confirming)",
+  (row) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+        // The server that restarted: the move was accepted before the policy applied.
+        const a = yield* makeLaptop(
+          laptopRepo,
+          turns,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          row.ceiling === undefined
+            ? undefined
+            : {
+                organization: "Example Corp",
+                lockedSettings: [],
+                limits: { maxRuntimeMode: row.ceiling },
+              },
+        );
+        yield* linkTo(a.links, b, "full-access");
+        yield* a.orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make("command:create:stored"),
+          threadId,
+          projectId: ProjectId.make("project:laptop"),
+          title: "Came over a full-access link",
+          modelSelection,
+          runtimeMode: "auto",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: laptopRepo,
+          linkOrigin: { sessionId: "session-elsewhere", label: "Elsewhere", access: "full-access" },
+        });
+        yield* a.orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make("command:handoff:stored"),
+          threadId,
+          expected: null,
+          handoff: {
+            state: row.state,
+            handoffId: "stored-move",
+            environmentId: box.environmentId,
+            label: "Box",
+            projectId: ProjectId.make("project:box"),
+            ...(row.confirming ? { confirmingImport: true } : {}),
+          },
+        });
+
+        yield* a.handoff.settle(threadId);
+
+        const { thread } = yield* a.orchestrator.getThreadProjection(threadId);
+        expect(thread.handoff?.state).toBe(row.ends);
+        if (thread.handoff?.state === "failed") {
+          expect(thread.handoff.lastError).toContain("started over a limited link");
+        }
+        expect((yield* b.orchestrator.getShellSnapshot()).threads).toHaveLength(
+          row.ends === "departed" ? 1 : 0,
+        );
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
+);
+
 it.live("a move refused because the branch diverged releases the source thread", () =>
   Effect.scoped(
     Effect.gen(function* () {
