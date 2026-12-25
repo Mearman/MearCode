@@ -269,11 +269,8 @@ export const Thread = {
 
   /** Sends `command` under a fixed id, as a client repeating a command whose reply it lost. */
   withId: (command: CommandBuilder, commandId: string): CommandBuilder => {
-    const build: (
-      ctx: CommandContext,
-      threadId: ThreadId,
-      peerId: ThreadId,
-    ) => Built = command.build;
+    const build: (ctx: CommandContext, threadId: ThreadId, peerId: ThreadId) => Built =
+      command.build;
     return {
       ...command,
       build: (ctx: CommandContext, threadId: ThreadId, peerId: ThreadId) =>

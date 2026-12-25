@@ -5081,6 +5081,22 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
 );
 export type OrchestrationV2ThreadStreamItem = typeof OrchestrationV2ThreadStreamItem.Type;
 
+/**
+ * Why a command was refused, for a client that must not read the text. A server that knows more
+ * reasons sends them as they are, so read `reason` as open.
+ */
+export const ORCHESTRATION_V2_REFUSAL_REASONS = [
+  "already-answered",
+  "expired",
+  "run-ended",
+  "run-cut-by-restart",
+  "run-stopped",
+  "run-not-known",
+  "moved",
+  "not-allowed",
+] as const;
+export type OrchestrationV2RefusalReason = (typeof ORCHESTRATION_V2_REFUSAL_REASONS)[number];
+
 export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<OrchestrationV2DispatchCommandError>()(
   "OrchestrationV2DispatchCommandError",
   {
@@ -5090,6 +5106,8 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     detail: Schema.optional(Schema.String),
     /** Absent from older servers. */
     code: Schema.optional(Schema.String),
+    /** One of `ORCHESTRATION_V2_REFUSAL_REASONS`, or a newer one. Absent when none applies. */
+    reason: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}

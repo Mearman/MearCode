@@ -2015,6 +2015,7 @@ const make = Effect.gen(function* () {
         commandId: input.commandId,
         threadId: input.threadId,
         runId: explicitRun.id,
+        sentAs: "run.interrupt",
       });
       return { type: "interrupt_requested", run: explicitRun, dispatch } as const;
     }

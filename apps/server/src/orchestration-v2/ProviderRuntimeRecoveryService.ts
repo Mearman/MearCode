@@ -23,6 +23,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { CUT_DURING_SETUP_SUFFIX } from "./CommandRefusal.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -944,7 +945,7 @@ export const make = Effect.gen(function* () {
                   type: "run_interrupt_result" as const,
                   status,
                   title: "Interrupted",
-                  message: `The server ${trigger === "startup" ? "restarted" : "shut down"} during worktree setup.`,
+                  message: `The server ${trigger === "startup" ? "restarted" : "shut down"} ${CUT_DURING_SETUP_SUFFIX}`,
                 }
               : {
                   id: ids.derive.runSignalTurnItem({ runId: run.id, signal: "server-recovery" }),

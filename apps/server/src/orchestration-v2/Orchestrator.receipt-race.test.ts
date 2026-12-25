@@ -20,7 +20,7 @@ import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 // Holds model-selection planning until both racing commands have read no receipt.
-let capabilityGate: Effect.Effect<void, Error> | undefined;
+let capabilityGate: Effect.Effect<void> | undefined;
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
@@ -187,19 +187,24 @@ it.effect("a command that planning could not carry out succeeds under the same i
     const threadId = ThreadId.make("thread:planning-fault");
     yield* createThread(threadId);
 
-    // A fault from a service that planning calls, wrapped as a dispatch error.
+    // A storage fault that planning wraps as a dispatch error.
     const setModel = orchestrator.dispatch({
       type: "thread.model-selection.set",
       commandId: CommandId.make("command:set-model"),
       threadId,
       modelSelection: { ...modelSelection, model: "gpt-6" },
     });
-    capabilityGate = Effect.fail(new Error("database is locked"));
-    const first = yield* setModel.pipe(
-      Effect.flip,
-      Effect.ensuring(Effect.sync(() => (capabilityGate = undefined))),
-    );
-    assert.equal(first._tag, "OrchestratorDispatchError");
+    const fault = () =>
+      Effect.fail(
+        new ProjectionStore.ProjectionStoreReadError({
+          threadId,
+          cause: new Error("database is locked"),
+        }),
+      );
+    {
+      using _context = vi.spyOn(projections, "getThreadProviderContext").mockImplementation(fault);
+      assert.equal((yield* Effect.flip(setModel))._tag, "OrchestratorDispatchError");
+    }
     yield* setModel;
     assert.equal((yield* projections.getThreadShell(threadId))?.modelSelection.model, "gpt-6");
 
@@ -210,16 +215,7 @@ it.effect("a command that planning could not carry out succeeds under the same i
       threadId,
     });
     {
-      using _records = vi
-        .spyOn(projections, "getThreadRecords")
-        .mockImplementation(() =>
-          Effect.fail(
-            new ProjectionStore.ProjectionStoreReadError({
-              threadId,
-              cause: new Error("database is locked"),
-            }),
-          ),
-        );
+      using _records = vi.spyOn(projections, "getThreadRecords").mockImplementation(fault);
       yield* Effect.flip(closeShare);
     }
     yield* closeShare;

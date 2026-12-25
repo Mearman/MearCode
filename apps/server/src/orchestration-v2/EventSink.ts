@@ -266,7 +266,12 @@ export interface EventSinkV2Shape {
     readonly commandType: string;
     readonly rejectedAt: DateTime.Utc;
     readonly error: string;
+    readonly reason?: string;
   }) => Effect.Effect<CommandReceiptStore.CommandReceiptV2, EventSinkV2Error>;
+  /** The reason stored with a rejected receipt, if it had one. */
+  readonly readRefusalReason: (
+    commandId: CommandId,
+  ) => Effect.Effect<string | undefined, EventSinkV2Error>;
   readonly commitProjectCommand: (input: {
     readonly commandId: CommandId;
     readonly projectId: ProjectId;
@@ -1466,6 +1471,12 @@ const layerBase: Layer.Layer<
           };
           const inserted = yield* commandReceipts.insertIfAbsent(receipt);
           if (inserted) {
+            if (input.reason !== undefined) {
+              yield* sql`
+                INSERT OR REPLACE INTO fork_command_refusals (command_id, reason)
+                VALUES (${input.commandId}, ${input.reason})
+              `;
+            }
             return receipt;
           }
           const existing = yield* commandReceipts.getByCommandId(input.commandId);
@@ -1900,6 +1911,13 @@ const layerBase: Layer.Layer<
                 cause,
               }),
           ),
+        ),
+      readRefusalReason: (commandId) =>
+        sql<{ readonly reason: string }>`
+          SELECT reason FROM fork_command_refusals WHERE command_id = ${commandId}
+        `.pipe(
+          Effect.map((rows) => rows[0]?.reason),
+          Effect.mapError((cause) => new EventSinkStreamError({ cause })),
         ),
       readByCommandId: (input) =>
         eventStore.readByCommandId(input).pipe(
