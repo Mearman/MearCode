@@ -22,6 +22,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
@@ -871,7 +872,7 @@ it.effect.each([
     ),
 );
 
-it.effect("a move that outlasts a fixed-time slot's grace period records no missed run", () =>
+it.effect("a fixed-time run held past its grace period goes out once the move ends", () =>
   withMovableThread(({ service, poll, setHandoff, sends, schedule, awaitTask }) =>
     Effect.gen(function* () {
       const at = (hour: number, minute: number) =>
@@ -885,13 +886,34 @@ it.effect("a move that outlasts a fixed-time slot's grace period records no miss
       const { task } = yield* schedule({ type: "fixed_time", timeOfDay: "09:00" });
       yield* setHandoff({ ...movingTo, state: "departing" });
       yield* TestClock.setTime(at(9, 30));
-      yield* poll;
-      yield* awaitTask((current) => current.nextRunAt !== task.nextRunAt);
 
-      const [skipped] = (yield* service.list()).tasks;
-      expect(skipped?.lastRunStatus).toBe("never");
-      expect(skipped?.lastRunError).toBeNull();
+      const held = yield* Deferred.make<void>();
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          const end = span.end.bind(span);
+          span.end = (...args) => {
+            end(...args);
+            if (span.name === "ScheduledTaskService.holdForMove") {
+              Deferred.doneUnsafe(held, Effect.void);
+            }
+          };
+          return span;
+        },
+      });
+      yield* poll.pipe(Effect.withTracer(tracer));
+      yield* Deferred.await(held);
+
+      const [waiting] = (yield* service.list()).tasks;
+      expect(waiting?.lastRunStatus).toBe("never");
+      expect(waiting?.lastRunError).toBeNull();
+      expect(waiting?.nextRunAt).toBe(task.nextRunAt);
       expect(yield* sends).toBe(0);
+
+      yield* setHandoff(null);
+      yield* poll;
+      yield* awaitTask((current) => current.lastRunStatus === "succeeded");
+      expect(yield* sends).toBe(1);
     }),
   ),
 );
