@@ -677,6 +677,9 @@ describe("Spec: Stop Names Its Run", () => {
   const stopRun = (threadId: ThreadId, run: number | RunId) =>
     Thread.interrupt(threadId, { run, holdQueue: true });
 
+  /** The whole sentence, since a person reads it: it names no run id. */
+  const refusal = (reason: string) => new RegExp(`Nothing was stopped: ${reason}\\.`);
+
   const stopReached = (threadId: ThreadId, run: number, expected = true) =>
     Story.projection(threadId, (p) => {
       const reached = p.turnItems.some(
@@ -694,7 +697,7 @@ describe("Spec: Stop Names Its Run", () => {
       Story.turnStarts(t1, "second"),
 
       Story.when(stopRun(t1, 0)),
-      Story.rejected("OrchestratorDispatchError", /Nothing was stopped: another run has started/),
+      Story.rejected("OrchestratorDispatchError", refusal("a newer turn has already started")),
       Story.runs(t1, ["completed", "running", "queued"]),
       stopReached(t1, 0, false),
     );
@@ -708,7 +711,7 @@ describe("Spec: Stop Names Its Run", () => {
       Story.when(stopRun(t1, 1)),
       Story.rejected(
         "OrchestratorDispatchError",
-        /Nothing was stopped: run .* has not started, and another run is running/,
+        refusal("that turn has not started, and another one is running"),
       ),
       Story.runs(t1, ["running", "queued"]),
     );
@@ -720,7 +723,7 @@ describe("Spec: Stop Names Its Run", () => {
       Story.runningTurn(t1, "first"),
       Story.when(Thread.queue(t1, "second")),
       Story.when(stopRun(t1, RunId.make("run:elsewhere"))),
-      Story.rejected("OrchestratorDispatchError", /Nothing was stopped: this thread has no run/),
+      Story.rejected("OrchestratorDispatchError", refusal("this thread has no such turn")),
       Story.runs(t1, ["running", "queued"]),
     );
   });
@@ -825,7 +828,7 @@ describe("Spec: Stop Names Its Run", () => {
       Story.turnStarts(t1),
 
       Story.when(stopRun(t1, 0)),
-      Story.rejected("OrchestratorDispatchError", /Nothing was stopped: another run has started/),
+      Story.rejected("OrchestratorDispatchError", refusal("a newer turn has already started")),
       Story.projection(t1, (p) => {
         assert.isTrue(
           p.runs.some(
