@@ -5,12 +5,6 @@ import { render } from "../../test/render";
 import { useThreadPopoutStore } from "../threadPopoutStore";
 import { ThreadPopoutHost } from "./ThreadPopoutHost";
 
-vi.mock(import("./chat/LinkedThreadPane"), () => ({
-  LinkedThread: ((props: { surface: { title: string | null } }) => (
-    <p>Read of {props.surface.title}</p>
-  )) as never,
-}));
-
 it("draws a linked thread's read in its window and keeps the window without a shell", async () => {
   const threadRef = {
     environmentId: EnvironmentId.make("away"),
@@ -36,6 +30,9 @@ it("draws a linked thread's read in its window and keeps the window without a sh
         chat,
         popups,
         ChatView: (() => <p>Live chat</p>) as never,
+        LinkedThread: ((props: { surface: { title: string | null } }) => (
+          <p>Read of {props.surface.title}</p>
+        )) as never,
         stopMirroringStyles: () => {},
       },
     ],
