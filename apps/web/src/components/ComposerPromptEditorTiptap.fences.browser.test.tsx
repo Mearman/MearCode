@@ -52,7 +52,9 @@ function Composer({
 
 async function mount(value = "", modes: Modes = { richText: true, literalText: false }) {
   const sent: string[] = [];
-  const screen = await render(<Composer value={value} modes={modes} onSend={(prompt) => sent.push(prompt)} />);
+  const screen = await render(
+    <Composer value={value} modes={modes} onSend={(prompt) => sent.push(prompt)} />,
+  );
   const element = screen.container.querySelector<HTMLElement & { editor: Editor }>(".tiptap")!;
   const { editor } = element;
   await act(async () => {
