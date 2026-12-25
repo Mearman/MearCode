@@ -2453,12 +2453,14 @@ export const make = Effect.gen(function* () {
     timeouts: number;
   }) {
     const { projects: importedProjects, roots: explicitRoots } = yield* listProjects();
-    cachedCandidates = yield* collectCandidates();
+    const collected = yield* collectCandidates();
     // A stalled read left this collection short, so an import must collect again.
-    if (tracker.stalled) {
-      cachedCandidates = { ...cachedCandidates, truncated: true, metadataTruncated: true };
-    }
-    const { candidates: raw } = cachedCandidates;
+    const collection = tracker.stalled
+      ? { ...collected, truncated: true, metadataTruncated: true }
+      : collected;
+    // Other requests replace the cache while this one waits, so it keeps reading its own collection.
+    cachedCandidates = collection;
+    const { candidates: raw } = collection;
 
     const merged = new Map<
       string,
@@ -2550,7 +2552,7 @@ export const make = Effect.gen(function* () {
     return {
       candidates,
       scannedAt: DateTime.formatIso(yield* DateTime.now),
-      ...(cachedCandidates.truncated || tracker.stalled ? { truncated: true } : {}),
+      ...(collection.truncated || tracker.stalled ? { truncated: true } : {}),
     };
   });
 
@@ -2596,8 +2598,10 @@ export const make = Effect.gen(function* () {
     const cached = cachedCandidates;
     let candidates: RawCandidate[];
     if (cached === null || cached.metadataTruncated) {
-      cachedCandidates = yield* collectCandidates();
-      candidates = cachedCandidates.candidates;
+      const collected = yield* collectCandidates();
+      // Never published short: another import would take it for the whole of the sessions.
+      if (!tracker.stalled) cachedCandidates = collected;
+      candidates = collected.candidates;
     } else {
       const homes = yield* resolveHomes();
       candidates = cached.candidates.filter((candidate) =>
@@ -2718,7 +2722,6 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    if (tracker.stalled) cachedCandidates = null;
     yield* failIfStalled(tracker, workspaceRoot);
 
     eligibleTranscripts.sort((left, right) =>
