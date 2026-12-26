@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { subagentCardDetail } from "@t3tools/client-runtime/state/subagent-display";
 import { presentPendingBackgroundWork } from "@t3tools/client-runtime/state/thread-execution";
 import {
@@ -27,9 +28,10 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { cn } from "../../lib/cn";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
-import { useChildThreadInputs } from "../../state/entities";
+import { useChildThreadInputs, useServerConfigs } from "../../state/entities";
 import { useLinkedThreadReach } from "../../state/linkedThread";
 import { useReconciledThreadPullRequests } from "../../state/pull-request-observations";
+import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
 import { PullRequestDiffStats } from "../pull-requests/PullRequestPresentation";
 import { pullRequestListReviewStatus } from "../pull-requests/pullRequestList";
@@ -39,6 +41,7 @@ import {
   pullRequestStatus,
 } from "../pull-requests/pullRequestStatus";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { PullRequestWatchFilter } from "./PullRequestWatchFilter";
 import { useSubagentElapsed } from "./ThreadAgentsSheet";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation";
 import { ThreadCommandOutput, useCommandOutputStreaming } from "./thread-command-output";
@@ -71,6 +74,10 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   const streams = useCommandOutputStreaming(target.environmentId);
   const { themeAppearance } = useAppearancePreferences();
   const openPr = useOpenPullRequest({ replace: true, context: thread ?? undefined });
+  const canOperate = useEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
+  const canFilter =
+    useServerConfigs().get(target.environmentId)?.environment.capabilities
+      .threadPullRequestWatchMute === true && canOperate;
   const links = useReconciledThreadPullRequests(target.environmentId, thread?.pullRequests ?? []);
   const [expanded, setExpanded] = useState(true);
   const byTask = new Map(pendingTasks.map((task) => [task.taskId, task]));
@@ -284,12 +291,12 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
               </View>
               {(expanded ? watches : watches.slice(0, 3)).map(({ link, item }) =>
                 link ? (
-                  <WatchRow
-                    key={item.taskId}
-                    link={link}
-                    showRepository={showRepository}
-                    onOpen={openPr}
-                  />
+                  <View key={item.taskId}>
+                    <WatchRow link={link} showRepository={showRepository} onOpen={openPr} />
+                    {canFilter ? (
+                      <PullRequestWatchFilter threadRef={threadRef} link={link} />
+                    ) : null}
+                  </View>
                 ) : (
                   <Text key={item.taskId} className="py-2 text-sm">
                     {item.label}

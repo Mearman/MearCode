@@ -88,6 +88,29 @@ const decodeCodexProgress = Schema.decodeUnknownOption(
 const botLogin = (remark: PullRequestComment) =>
   remark.author?.login.toLowerCase().replace(/\[bot\]$/, "");
 
+/** The fields of a watch that say which remarks wake it, leaving out the defaults. */
+export const pullRequestWatchRemarkFilter = ({
+  remarksFrom,
+  mutedAuthors,
+}: Pick<ThreadPullRequestWatch, "remarksFrom" | "mutedAuthors">) => ({
+  ...(remarksFrom !== undefined && { remarksFrom }),
+  ...(mutedAuthors !== undefined && { mutedAuthors }),
+});
+
+const mutedName = (login: string) => login.toLowerCase().replace(/\[bot\]$/, "");
+
+/** Whether the watch's filter lets a remark wake it. A request for changes always does. */
+function isHeard(remark: PullRequestComment, watch: ThreadPullRequestWatch): boolean {
+  if (remark.reviewState?.toUpperCase() === "CHANGES_REQUESTED") return true;
+  if (watch.remarksFrom === "none") return false;
+  const { author } = remark;
+  if (author === null) return true;
+  const name = mutedName(author.login);
+  if (watch.mutedAuthors?.some((muted) => mutedName(muted) === name)) return false;
+  if (watch.remarksFrom !== "people") return true;
+  return author.isBot !== true && !author.login.endsWith("[bot]");
+}
+
 /** Identifies the failed pre-merge checks in a CodeRabbit summary; null when it lists none. */
 function preMergeFailuresDigest(body: string): string | null {
   const start = body.indexOf("Failed checks");
@@ -360,8 +383,10 @@ export function evaluatePullRequestWatch(
     );
   });
   let reportedPreMergeFailures = watch.reportedPreMergeFailures;
+  // Muted remarks still advance the watermark below, so lifting a filter does not replay them.
   const actionable = fresh.filter(
-    (remark) => !isReviewAcknowledgement(remark, watch.reportedPreMergeFailures),
+    (remark) =>
+      isHeard(remark, watch) && !isReviewAcknowledgement(remark, watch.reportedPreMergeFailures),
   );
   for (const remark of actionable) {
     if (remark.kind !== "issue-comment" || botLogin(remark) !== "coderabbitai") continue;
@@ -438,6 +463,7 @@ export function evaluatePullRequestWatch(
       checksPending,
       ...(checksExpected && { checksExpected }),
       ...(watch.until !== undefined && { until: watch.until }),
+      ...pullRequestWatchRemarkFilter(watch),
     },
     exhausted: commentsOnly && wakes >= PULL_REQUEST_WATCH_WAKE_LIMIT,
   };

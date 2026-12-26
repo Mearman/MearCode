@@ -1,5 +1,6 @@
 import { pullRequestAuthorPriority } from "@t3tools/client-runtime/thread-pull-requests";
 import { useAtomValue } from "@effect/atom-react";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2PendingBackgroundTask } from "@t3tools/contracts/orchestrationV2";
@@ -13,7 +14,8 @@ import { useState, type MouseEvent } from "react";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
-import { useProjects, useQuietThreadShell } from "~/state/entities";
+import { useProjects, useServerConfigs, useQuietThreadShell } from "~/state/entities";
+import { useEnvironmentScope } from "~/state/session";
 import {
   linkedThreadPullRequestReference,
   sharedPullRequestSummaryAtom,
@@ -27,6 +29,7 @@ import {
 } from "../pullRequest/pullRequestPresentation";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { InlineButton } from "../ui/button";
+import { PullRequestWatchFilter } from "./PullRequestWatchFilter";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
   BACKGROUND_WORK_TOOLTIP,
@@ -183,6 +186,10 @@ export function WatchedPullRequests({
   const thread = useQuietThreadShell(threadRef);
   const projects = useProjects();
   const openLink = useOpenPrLink(threadRef);
+  const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
+  const canFilter =
+    useServerConfigs().get(threadRef.environmentId)?.environment.capabilities
+      .threadPullRequestWatchMute === true && canOperate;
   const links = new Map(thread?.pullRequests?.map((link) => [pullRequestWatchTaskId(link), link]));
   const rows = tasks.map((task) => {
     const link = links.get(task.taskId);
@@ -240,17 +247,19 @@ export function WatchedPullRequests({
             </div>
           );
         return (
-          <WatchedPullRequest
-            key={task.taskId}
-            threadRef={threadRef}
-            link={link}
-            reference={reference}
-            pr={pr}
-            showRepository={showRepository}
-            onOpen={(event) => {
-              if (openLink(event, link.url)) onClose?.();
-            }}
-          />
+          <div key={task.taskId}>
+            <WatchedPullRequest
+              threadRef={threadRef}
+              link={link}
+              reference={reference}
+              pr={pr}
+              showRepository={showRepository}
+              onOpen={(event) => {
+                if (openLink(event, link.url)) onClose?.();
+              }}
+            />
+            {canFilter ? <PullRequestWatchFilter threadRef={threadRef} link={link} /> : null}
+          </div>
         );
       })}
     </section>

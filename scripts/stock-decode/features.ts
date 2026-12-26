@@ -93,6 +93,7 @@ export const FEATURES: Readonly<Record<string, Feature>> = {
   "capabilities.previewTunnelSetting": flag,
   "capabilities.threadPullRequests": flag,
   "capabilities.threadPullRequestWatch": flag,
+  "capabilities.threadPullRequestWatchMute": flag,
   "capabilities.pullRequestStackActions": flag,
   "capabilities.serverSelfUpdate": advertised(...ServerSelfUpdateCapability.literals),
   "capabilities.serverReleaseRepository": advertised("owner/name"),

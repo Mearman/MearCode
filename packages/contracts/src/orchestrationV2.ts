@@ -76,6 +76,7 @@ import {
   ThreadPullRequestSnapshot,
   ThreadPullRequestStack,
   ThreadPullRequestWatch,
+  PullRequestWatchRemarks,
   PullRequestWatchUntil,
 } from "./threadPullRequest.ts";
 import {
@@ -3955,6 +3956,10 @@ export const OrchestrationV2Command = Schema.Union([
     watching: Schema.Boolean,
     /** With `watching`, sets how long the watch holds its thread; absent keeps the current one. */
     until: Schema.optional(PullRequestWatchUntil),
+    /** With `watching`, replaces which remarks wake the watch; absent keeps the current answer. */
+    remarksFrom: Schema.optional(PullRequestWatchRemarks),
+    /** With `watching`, replaces the muted logins (empty unmutes all); absent keeps them. */
+    mutedAuthors: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     /** Whether CI was pending with no failure yet when the watch started, so any failure is news. */
     checksPending: Schema.optional(Schema.Boolean),
     /**
