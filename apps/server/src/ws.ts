@@ -232,6 +232,7 @@ import {
   ProjectionStoreThreadNotFoundError,
 } from "./orchestration-v2/ProjectionStore.ts";
 import { isHealNote } from "./orchestration-v2/healNote.ts";
+import { readServerIssues } from "./orchestration-v2/RecordHealing.ts";
 import {
   coalesceLiveUpdatedEvents,
   coalesceThreadLiveStream,
@@ -358,6 +359,7 @@ import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewG
 import { listLinkedPullRequestThreads } from "./pullRequest/linkedThreads.ts";
 import { pullRequestSyncKey } from "./pullRequest/pullRequestSyncKey.ts";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.ts";
 import * as OtlpEndpointCheck from "./observability/OtlpEndpointCheck.ts";
@@ -2405,6 +2407,12 @@ export const layerServerConfigWsRpc = (options: {
                 : { ...provider, mcpStartupFailures };
             });
 
+      const sql = yield* SqlClient.SqlClient;
+      const recordIssues = readServerIssues(sql).pipe(
+        NodeSqliteClient.readOnly,
+        Effect.tapError((cause) => Effect.logWarning("Could not count unreadable records", cause)),
+        Effect.orElseSucceed(() => []),
+      );
       const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (loadOptions: {
         readonly usageLimitsCommand: boolean;
         readonly workspaceSnapshotsOnDemand: boolean;
@@ -2423,8 +2431,10 @@ export const layerServerConfigWsRpc = (options: {
           scratchWorkspaceRoot,
           lastEventLoopStall,
           refusedUpdates,
+          unreadableRecords,
         } = yield* Effect.all(
           {
+            unreadableRecords: recordIssues,
             keybindingsConfig: loadOptions.omitKeybindings
               ? Effect.succeed({ keybindings: [], issues: [] })
               : keybindings.loadConfigState,
@@ -2490,7 +2500,7 @@ export const layerServerConfigWsRpc = (options: {
           homeDirectory: yield* HostProcess.HomeDirectory,
           keybindingsConfigPath: config.keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,
-          issues: keybindingsConfig.issues,
+          issues: [...keybindingsConfig.issues, ...unreadableRecords],
           providers,
           ...discovery,
           observability: {

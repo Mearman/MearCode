@@ -63,7 +63,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
-import { HealingBuild } from "./RecordHealing.ts";
+import { HealingBuild, readServerIssues } from "./RecordHealing.ts";
 import { THREAD_FIELDS, UNREADABLE_WORKTREE_PATH } from "./ThreadRow.ts";
 import {
   isUndecodableRecord,
@@ -415,6 +415,15 @@ it.effect.each(DAMAGED)("one record with $kind does not close its thread", ({ pa
       yield* orchestrator.getShellSnapshot();
       assert.deepEqual(yield* sql`SELECT count(*) AS count FROM orchestration_events`, events);
     }
+    const [hidden] = yield* sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS count FROM fork_healed_records WHERE replacement_json IS NULL
+    `;
+    const issues = yield* readServerIssues(sql);
+    assert.equal(issues.length, 1);
+    assert.equal(
+      issues[0]?.records.reduce((sum, record) => sum + record.count, 0),
+      hidden?.count,
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -555,6 +564,10 @@ it.effect("sets aside in an imported home what it would rebuild elsewhere", () =
       [ids.message],
     );
     assert.equal((yield* originals(threadId, "messages")).length, 1);
+    yield* damageThread(threadId);
+    const { thread } = yield* orchestrator.getThreadProjection(threadId);
+    assert.isTrue(thread.importedCopy);
+    assert.deepEqual(yield* refusalOf(threadId), blockingUnreadableFields(thread));
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -661,10 +674,27 @@ it.effect("a different build puts back the finished originals that it can read, 
     const first = yield* faulty.pipe(Effect.provide(serverOf("a")));
     yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+      const afterSequence = yield* store.latestAgentSequence(threadId);
       const projection = yield* orchestrator.getThreadProjection(threadId);
       assert.deepEqual(
         projection.runs.map((run) => [run.id, run.status]),
         [[first.run, "completed"]],
+      );
+      const resumed = yield* subscribeOrchestrationV2Thread({
+        threadId,
+        afterSequence,
+        requestCompletionMarker: true,
+      }).pipe(
+        Stream.unwrap,
+        Stream.takeUntil((item) => item.kind === "synchronized"),
+        Stream.runCollect,
+      );
+      assert.deepEqual(
+        resumed.flatMap((item) =>
+          item.kind === "snapshot" ? [item.projection.runs.map((run) => run.id)] : [],
+        ),
+        [[first.run]],
       );
       assert.deepEqual(
         projection.messages.map((message) => message.id),
