@@ -22,7 +22,6 @@ import {
 } from "@t3tools/client-runtime/state/thread-subagents";
 import { pullRequestAuthorPriority } from "@t3tools/client-runtime/thread-pull-requests";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isOrchestrationV2WorkActive } from "@t3tools/contracts/orchestrationV2";
@@ -52,7 +51,6 @@ import type { DetailRoutes } from "../../routes.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { useReconciledThreadPullRequests } from "../../state/pullRequestObservations.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { useEnvironmentScope } from "../../state/server.ts";
 import { environmentServerConfigsAtom } from "../../state/threadList.ts";
 import {
   environmentThreadDetails,
@@ -480,8 +478,7 @@ function WatchedPullRequests(props: {
   readonly showRepository: boolean;
   readonly divided: boolean;
   readonly onOpen: (link: ThreadPullRequestLink) => void;
-  /** Set where the server takes a remark filter and this client may change it. */
-  readonly filterThread: ScopedThreadRef | null;
+  readonly threadRef: ScopedThreadRef;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -532,9 +529,7 @@ function WatchedPullRequests(props: {
           ) : (
             <View key={item.taskId}>
               <WatchRow link={link} showRepository={props.showRepository} onOpen={props.onOpen} />
-              {props.filterThread === null ? null : (
-                <PullRequestWatchFilter threadRef={props.filterThread} link={link} />
-              )}
+              <PullRequestWatchFilter threadRef={props.threadRef} link={link} />
             </View>
           ),
       )}
@@ -572,13 +567,6 @@ export function ThreadBackgroundWorkScreen() {
     (configs) =>
       configs.get(environmentId)?.environment.capabilities.commandOutputStreaming === true,
   );
-  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const takesFilter = useAtomValue(
-    environmentServerConfigsAtom,
-    (configs) =>
-      configs.get(environmentId)?.environment.capabilities.threadPullRequestWatchMute === true,
-  );
-  const canFilter = canOperate && takesFilter;
   const { empty, agents, work, watches, showRepository } = useMemo(() => {
     const items = presentPendingBackgroundWork(tasks, m)?.items;
     return {
@@ -689,7 +677,7 @@ export function ThreadBackgroundWorkScreen() {
             showRepository={showRepository}
             divided={agents.length + work.length > 0}
             onOpen={openPullRequest}
-            filterThread={canFilter ? threadRef : null}
+            threadRef={threadRef}
           />
         ) : null}
       </ScrollPage>

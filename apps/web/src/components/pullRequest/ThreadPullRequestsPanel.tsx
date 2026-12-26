@@ -20,6 +20,7 @@ import {
 } from "@t3tools/client-runtime/thread-pull-requests";
 import { canStartThreadPullRequestWatch } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import { isPullRequestWatchFiltered } from "@t3tools/client-runtime/pull-request-watch-filter";
+import { PullRequestWatchFilter } from "../chat/PullRequestWatchFilter";
 import * as Schema from "effect/Schema";
 import {
   ArrowDownUpIcon,
@@ -193,7 +194,7 @@ function LinkRowImpl({
       : null;
   const hasQuickActions =
     actionEntry !== null && pullRequestQuickActions(actionEntry, linkHostActions).length > 0;
-  return (
+  const row = (
     <div
       className={cn(PULL_REQUEST_ROW_CLASS, "relative hover:bg-accent/60")}
       onPointerEnter={() => {
@@ -482,6 +483,12 @@ function LinkRowImpl({
         </Menu>
       </span>
     </div>
+  );
+  return (
+    <>
+      {row}
+      <PullRequestWatchFilter threadRef={threadRef} link={link} />
+    </>
   );
 }
 

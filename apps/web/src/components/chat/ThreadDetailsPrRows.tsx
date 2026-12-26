@@ -11,7 +11,7 @@ import {
 } from "@t3tools/client-runtime/thread-pull-requests";
 import { isPullRequestWatchFiltered } from "@t3tools/client-runtime/pull-request-watch-filter";
 import { useMessages } from "gt-react";
-import type { ComponentProps, MouseEvent as ReactMouseEvent } from "react";
+import { Fragment, type ComponentProps, type MouseEvent as ReactMouseEvent } from "react";
 
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
@@ -32,6 +32,7 @@ import {
   useThreadDisplayedPullRequest,
 } from "../ThreadStatusIndicators";
 
+import { PullRequestWatchFilter } from "./PullRequestWatchFilter";
 import { ThreadDetailsPrRow } from "./ThreadDetailsPrRow";
 
 function ThreadDetailsPrLinkRow({
@@ -114,11 +115,14 @@ function ThreadDetailsPrRows({
             },
           });
   const currentRow = (
-    <ThreadDetailsPrRow
-      {...row}
-      onStopWatching={stopWatching(currentLink)}
-      watchFiltered={isPullRequestWatchFiltered(currentLink)}
-    />
+    <>
+      <ThreadDetailsPrRow
+        {...row}
+        onStopWatching={stopWatching(currentLink)}
+        watchFiltered={isPullRequestWatchFiltered(currentLink)}
+      />
+      {currentLink ? <PullRequestWatchFilter threadRef={threadRef} link={currentLink} /> : null}
+    </>
   );
   const rest =
     currentLink === null
@@ -141,17 +145,19 @@ function ThreadDetailsPrRows({
       {expanded ? (
         <div data-thread-details-pr-list className="flex flex-col">
           {rest.map((link) => (
-            <ThreadDetailsPrLinkRow
-              key={threadPullRequestKeyOf(link)}
-              environmentId={row.environmentId}
-              projectId={projectId}
-              link={link}
-              onOpen={(event) => onOpenLink(event, link.url)}
-              onActed={row.onActed}
-              onStopWatching={stopWatching(link)}
-              watchFiltered={isPullRequestWatchFiltered(link)}
-              composerTarget={row.composerTarget}
-            />
+            <Fragment key={threadPullRequestKeyOf(link)}>
+              <ThreadDetailsPrLinkRow
+                environmentId={row.environmentId}
+                projectId={projectId}
+                link={link}
+                onOpen={(event) => onOpenLink(event, link.url)}
+                onActed={row.onActed}
+                onStopWatching={stopWatching(link)}
+                watchFiltered={isPullRequestWatchFiltered(link)}
+                composerTarget={row.composerTarget}
+              />
+              <PullRequestWatchFilter threadRef={threadRef} link={link} />
+            </Fragment>
           ))}
         </div>
       ) : null}

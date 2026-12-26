@@ -53,6 +53,7 @@ import {
   pullRequestStatus,
   toneColor,
 } from "../pull-requests/pullRequestPresentation.ts";
+import { PullRequestWatchFilter } from "./PullRequestWatchFilter.tsx";
 
 const isOpenLink = (link: ThreadPullRequestLink) =>
   link.snapshot === null || link.snapshot.state === "open";
@@ -69,6 +70,7 @@ function LinkedPullRequestRow(props: {
   readonly menu: ReadonlyArray<MenuEntry>;
   readonly onOpen: (link: ThreadPullRequestLink) => void;
   readonly onMenu: (link: ThreadPullRequestLink, id: string) => void;
+  readonly threadRef: ScopedThreadRef;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -123,13 +125,20 @@ function LinkedPullRequestRow(props: {
     </Pressable>
   );
   return (
-    <ContextMenu
-      title={`#${link.number} · ${link.repository}`}
-      items={props.menu}
-      onSelect={(id) => props.onMenu(link, id)}
-    >
-      {row}
-    </ContextMenu>
+    <View>
+      <ContextMenu
+        title={`#${link.number} · ${link.repository}`}
+        items={props.menu}
+        onSelect={(id) => props.onMenu(link, id)}
+      >
+        {row}
+      </ContextMenu>
+      {isOpenLink(link) ? (
+        <View layout={{ paddingHorizontal: 16 }}>
+          <PullRequestWatchFilter threadRef={props.threadRef} link={link} />
+        </View>
+      ) : null}
+    </View>
   );
 }
 
@@ -359,6 +368,7 @@ export function ThreadPullRequestsScreen() {
                 menu={menu(line.link)}
                 onOpen={open}
                 onMenu={onMenu}
+                threadRef={threadRef}
               />
             ))}
           </>

@@ -35,14 +35,28 @@ export function pullRequestWatchFilterSummary(link: Pick<ThreadPullRequestLink, 
   return `${label} · ${m(msg`Muted: ${{ names: mutedAuthors.join(", ") }}`)}`;
 }
 
-/** Logins typed as one line: separated by commas or spaces, without "@", each once. */
+/**
+ * Names typed as one line, separated by commas, without a leading "@", each once whatever its case.
+ * Spaces are kept: some hosts use a display name as the login.
+ */
 export function parseMutedAuthors(text: string): ReadonlyArray<string> {
-  const logins = new Map<string, string>();
-  for (const entry of text.split(/[\s,]+/)) {
-    const login = entry.replace(/^@/, "");
-    if (login !== "") logins.set(login.toLowerCase(), login);
+  const names = new Map<string, string>();
+  for (const entry of text.split(",")) {
+    const name = entry.trim().replace(/^@/, "");
+    if (name !== "") names.set(name.toLowerCase(), name);
   }
-  return [...logins.values()];
+  return [...names.values()];
+}
+
+/** The list to save from a field that started as `stored`, or null when it was not changed. */
+export function editedMutedAuthors(
+  text: string,
+  stored: ReadonlyArray<string>,
+): ReadonlyArray<string> | null {
+  const shown = stored.join(", ");
+  if (text === shown) return null;
+  const next = parseMutedAuthors(text);
+  return next.join(", ") === shown ? null : next;
 }
 
 /**
