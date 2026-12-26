@@ -6,12 +6,12 @@ import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
 
 /**
- * Whether the current work holds a thread lock. An object, because a fiber forked under the lock
- * inherits this and can outlive it.
+ * The thread whose lock the current work took. A fiber forked under the lock inherits this and can
+ * outlive it, so the lock is held only while `activeKeys` has the thread too.
  */
-export const HeldThreadLock = Context.Reference<{ held: boolean }>(
+export const HeldThreadLock = Context.Reference<ThreadId | undefined>(
   "t3/orchestration-v2/HeldThreadLock",
-  { defaultValue: () => ({ held: false }) },
+  { defaultValue: () => undefined },
 );
 
 export class ThreadCommandExecutor extends Context.Service<
@@ -32,16 +32,7 @@ export const make = Effect.gen(function* () {
   return ThreadCommandExecutor.of({
     activeKeys: locks.activeKeys,
     withLock: (threadId, effect) =>
-      locks.withLock(
-        threadId,
-        Effect.suspend(() => {
-          const lock = { held: true };
-          return effect.pipe(
-            Effect.provideService(HeldThreadLock, lock),
-            Effect.ensuring(Effect.sync(() => (lock.held = false))),
-          );
-        }),
-      ),
+      locks.withLock(threadId, Effect.provideService(effect, HeldThreadLock, threadId)),
     withDeletionLock: Effect.fn("ThreadCommandExecutor.withDeletionLock")(function* <A, E, R>(
       effect: Effect.Effect<A, E, R>,
     ) {

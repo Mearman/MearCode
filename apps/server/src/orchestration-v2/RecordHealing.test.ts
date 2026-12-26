@@ -25,8 +25,11 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
 
 import {
   makeMessage,
@@ -58,6 +61,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import { HealingBuild } from "./RecordHealing.ts";
 import {
+  isUndecodableRecord,
   STORED_RECORD_NAMES,
   storedRecordSqlName,
   storedRecordTable,
@@ -362,69 +366,69 @@ it.effect("states what a heal does to every table that stores a record", () =>
   }).pipe(Effect.provide(layerDatabase)),
 );
 
-for (const [kind, payload] of [
-  ["a value its contract refuses", REFUSED],
-  ["broken JSON", BROKEN],
-] as const) {
-  it.effect(`one record with ${kind} does not close its thread`, () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const sql = yield* SqlClient.SqlClient;
-      for (const name of HEALED_NAMES) {
-        const threadId = ThreadId.make(`thread:${name}`);
-        yield* createThread(threadId);
-        yield* storeTurn(threadId);
-        const damaged = yield* Effect.exit(damage(name, threadId, payload));
-        if (payload === BROKEN && REFUSES_BROKEN_JSON.includes(name)) {
-          assert.isTrue(Exit.isFailure(damaged), name);
-          continue;
-        }
-        assert.isTrue(Exit.isSuccess(damaged), name);
-        const id = Exit.isSuccess(damaged) ? damaged.value : "";
+const DAMAGED = [
+  { kind: "a value its contract refuses", payload: REFUSED },
+  { kind: "broken JSON", payload: BROKEN },
+];
 
-        const sent = yield* Effect.exit(send(threadId));
-        assert.isTrue(Exit.isSuccess(sent), `${name}: ${String(sent)}`);
+it.effect.each(DAMAGED)("one record with $kind does not close its thread", ({ payload }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    for (const name of HEALED_NAMES) {
+      const threadId = ThreadId.make(`thread:${name}`);
+      yield* createThread(threadId);
+      yield* storeTurn(threadId);
+      const damaged = yield* Effect.exit(damage(name, threadId, payload));
+      if (payload === BROKEN && REFUSES_BROKEN_JSON.includes(name)) {
+        assert.isTrue(Exit.isFailure(damaged), name);
+        continue;
+      }
+      assert.isTrue(Exit.isSuccess(damaged), name);
+      const id = Exit.isSuccess(damaged) ? damaged.value : "";
 
-        const projection = yield* orchestrator.getThreadProjection(threadId);
-        assert.isTrue(
-          projection.messages.some((message) => message.text === "Go on"),
-          name,
-        );
-        assert.equal((yield* healNotes(threadId)).length, 1, name);
-        assert.deepInclude(
-          yield* originals(threadId, name),
-          { record_id: id, payload_json: payload },
-          name,
-        );
-        const events = yield* sql`SELECT count(*) AS count FROM orchestration_events`;
-        yield* orchestrator.getThreadSnapshot(threadId);
-        yield* orchestrator.getShellSnapshot();
-        assert.deepEqual(yield* sql`SELECT count(*) AS count FROM orchestration_events`, events);
-      }
-    }).pipe(Effect.provide(layerTest)),
-  );
+      const sent = yield* Effect.exit(send(threadId));
+      assert.isTrue(Exit.isSuccess(sent), `${name}: ${String(sent)}`);
 
-  it.effect(`lists and starts with ${kind} in every table`, () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
-      const threadIds = HEALED_NAMES.map((name) => ThreadId.make(`thread:${name}`));
-      for (const [index, name] of HEALED_NAMES.entries()) {
-        const threadId = threadIds[index]!;
-        yield* createThread(threadId);
-        yield* storeTurn(threadId);
-        yield* Effect.exit(damage(name, threadId, payload));
-      }
-      yield* recovery.recover;
-      yield* orchestrator.recoverDelegatedTasks;
-      const shells = yield* orchestrator.getShellSnapshot();
-      assert.deepEqual(shells.threads.map((thread) => thread.id).toSorted(), threadIds.toSorted());
-      for (const threadId of threadIds) {
-        assert.equal((yield* orchestrator.getThreadProjection(threadId)).thread.id, threadId);
-      }
-    }).pipe(Effect.provide(layerTest)),
-  );
-}
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.isTrue(
+        projection.messages.some((message) => message.text === "Go on"),
+        name,
+      );
+      assert.equal((yield* healNotes(threadId)).length, 1, name);
+      assert.deepInclude(
+        yield* originals(threadId, name),
+        { record_id: id, payload_json: payload },
+        name,
+      );
+      const events = yield* sql`SELECT count(*) AS count FROM orchestration_events`;
+      yield* orchestrator.getThreadSnapshot(threadId);
+      yield* orchestrator.getShellSnapshot();
+      assert.deepEqual(yield* sql`SELECT count(*) AS count FROM orchestration_events`, events);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(DAMAGED)("lists and starts with $kind in every table", ({ payload }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+    const threadIds = HEALED_NAMES.map((name) => ThreadId.make(`thread:${name}`));
+    for (const [index, name] of HEALED_NAMES.entries()) {
+      const threadId = threadIds[index]!;
+      yield* createThread(threadId);
+      yield* storeTurn(threadId);
+      yield* Effect.exit(damage(name, threadId, payload));
+    }
+    yield* recovery.recover;
+    yield* orchestrator.recoverDelegatedTasks;
+    const shells = yield* orchestrator.getShellSnapshot();
+    assert.deepEqual(shells.threads.map((thread) => thread.id).toSorted(), threadIds.toSorted());
+    for (const threadId of threadIds) {
+      assert.equal((yield* orchestrator.getThreadProjection(threadId)).thread.id, threadId);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
 
 const damageRecord = Effect.fnUntraced(function* (
   name: StoredRecordName,
@@ -492,43 +496,41 @@ it.effect("stops the turn that needed the record, holds the queue and grants not
   }).pipe(Effect.provide(layerTest)),
 );
 
-for (const [name, damaged, shown] of [
-  ["the turn that it started from", [2], ["Question 1", "Question 3"]],
-  ["every turn", [1, 2], ["Question 3"]],
-] as const) {
-  it.effect(`a fork opens and goes on after its deleted source lost ${name}`, () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const source = ThreadId.make("thread:source");
-      const target = ThreadId.make("thread:fork");
-      yield* createThread(source);
-      yield* storeTurn(source, 1);
-      yield* storeTurn(source, 2);
-      yield* fork(source, target, turnIds(source, 2).run);
-      yield* storeTurn(target, 3);
-      yield* orchestrator.dispatch({
-        type: "thread.delete",
-        commandId: CommandId.make("delete-source"),
-        threadId: source,
-      });
-      for (const ordinal of damaged) {
-        yield* damageRecord("run_attempts", turnIds(source, ordinal).attempt);
-      }
-      yield* damageRecord("nodes", turnIds(target, 3).node, BROKEN);
+it.effect.each([
+  { name: "the turn that it started from", damaged: [2], shown: ["Question 1", "Question 3"] },
+  { name: "every turn", damaged: [1, 2], shown: ["Question 3"] },
+])("a fork opens and goes on after its deleted source lost $name", ({ damaged, shown }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const source = ThreadId.make("thread:source");
+    const target = ThreadId.make("thread:fork");
+    yield* createThread(source);
+    yield* storeTurn(source, 1);
+    yield* storeTurn(source, 2);
+    yield* fork(source, target, turnIds(source, 2).run);
+    yield* storeTurn(target, 3);
+    yield* orchestrator.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("delete-source"),
+      threadId: source,
+    });
+    for (const ordinal of damaged) {
+      yield* damageRecord("run_attempts", turnIds(source, ordinal).attempt);
+    }
+    yield* damageRecord("nodes", turnIds(target, 3).node, BROKEN);
 
-      const projection = yield* orchestrator.getThreadProjection(target);
-      assert.deepEqual(
-        projection.visibleTurnItems.flatMap(({ item }) =>
-          item.type === "user_message" ? [item.text] : [],
-        ),
-        shown,
-      );
-      const hidden = `${damaged.length * 2} messages`;
-      assert.isTrue((yield* healNotes(target)).some((note) => note.message.includes(hidden)));
-      yield* send(target);
-    }).pipe(Effect.provide(layerTest)),
-  );
-}
+    const projection = yield* orchestrator.getThreadProjection(target);
+    assert.deepEqual(
+      projection.visibleTurnItems.flatMap(({ item }) =>
+        item.type === "user_message" ? [item.text] : [],
+      ),
+      shown,
+    );
+    const hidden = `${damaged.length * 2} messages`;
+    assert.isTrue((yield* healNotes(target)).some((note) => note.message.includes(hidden)));
+    yield* send(target);
+  }).pipe(Effect.provide(layerTest)),
+);
 
 it.effect("sets aside in an imported home what it would rebuild elsewhere", () =>
   Effect.gen(function* () {
@@ -560,6 +562,12 @@ it.effect("starts a new conversation in every thread of a session that went", ()
     assert.equal(run?.ordinal, 2);
     assert.notEqual(run?.providerThreadId, ids.conversation);
     assert.isTrue((yield* healNotes(threadId))[0]?.message.includes("new agent session"));
+
+    // The next session can take the id of the one that went, and a later heal must leave it alone.
+    yield* storeTurn(threadId, 3);
+    yield* damageRecord("nodes", ids.node);
+    const later = yield* orchestrator.getThreadProjection(threadId);
+    assert.isTrue(later.providerThreads.some((thread) => thread.id === ids.conversation));
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -716,3 +724,106 @@ it.effect("a client at the newest event before a heal gets a snapshot, connected
     }
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
+
+it.effect("ends the work of a delegated task whose record was set aside", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const parent = ThreadId.make("thread:parent");
+    yield* createThread(parent);
+    const ids = yield* storeTurn(parent, 1, "running");
+    yield* orchestrator.dispatch({
+      type: "delegated_task.request",
+      commandId: CommandId.make("delegate"),
+      parentThreadId: parent,
+      parentRunId: ids.run,
+      parentNodeId: ids.node,
+      task: "Review",
+      modelSelection: TEST_MODEL_SELECTION,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    const [task] = yield* sql<{ readonly subagent_id: string; readonly child_thread_id: string }>`
+      SELECT subagent_id, child_thread_id FROM orchestration_v2_projection_subagents
+    `;
+    assert.isDefined(task);
+    yield* damageRecord("subagents", task.subagent_id);
+    yield* orchestrator.getThreadProjection(parent);
+    const child = yield* orchestrator.getThreadProjection(ThreadId.make(task.child_thread_id));
+    assert.isFalse(child.runs.some((run) => ["starting", "running"].includes(run.status)));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("delivers once a message that is sent while its thread heals", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:concurrent");
+    yield* createThread(threadId);
+    const ids = yield* storeTurn(threadId);
+    yield* damageRecord("nodes", ids.node);
+    const [, first, second] = yield* Effect.all(
+      [orchestrator.getThreadProjection(threadId), send(threadId), send(threadId)],
+      { concurrency: "unbounded" },
+    );
+    assert.equal(first.sequence, second.sequence);
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    assert.equal(projection.messages.filter((message) => message.text === "Go on").length, 1);
+    assert.equal(projection.runs.length, 2);
+    assert.equal((yield* healNotes(threadId)).length, 1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a command to a side chat heals while its parent is deleted", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const parent = ThreadId.make("thread:side-parent");
+    const side = ThreadId.make("thread:side");
+    yield* createThread(parent);
+    const ids = yield* storeTurn(parent);
+    yield* orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("side-chat"),
+      sourceThreadId: parent,
+      targetThreadId: side,
+      sourcePoint: { type: "run", runId: ids.run },
+      sideChat: true,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* storeTurn(side, 2);
+    yield* damageRecord("nodes", ids.node);
+    yield* damageRecord("nodes", turnIds(side, 2).node);
+    const [, deleted] = yield* Effect.all(
+      [
+        Effect.exit(send(side)),
+        Effect.exit(
+          orchestrator.dispatch({
+            type: "thread.delete",
+            commandId: CommandId.make("delete-parent"),
+            threadId: parent,
+          }),
+        ),
+      ],
+      { concurrency: "unbounded" },
+    );
+    assert.isTrue(Exit.isSuccess(deleted), String(deleted));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it("heals only for a stored value", () => {
+  const read = (cause: unknown) =>
+    new ProjectionStore.ProjectionStoreReadError({ threadId: ThreadId.make("thread"), cause });
+  const refused = Schema.decodeUnknownResult(Schema.String)(1);
+  assert.isTrue(Result.isFailure(refused));
+  if (!Result.isFailure(refused)) return;
+  assert.isTrue(isUndecodableRecord(read(refused.failure)));
+  assert.isFalse(isUndecodableRecord(refused.failure));
+  for (const message of ["database is locked", "database or disk is full", "disk I/O error"]) {
+    const reason = new SqlError.UnknownError({ cause: new Error(message) });
+    assert.isFalse(isUndecodableRecord(read(new SqlError.SqlError({ reason }))));
+  }
+  const reason = new SqlError.UnknownError({ cause: new Error("malformed JSON") });
+  assert.isTrue(isUndecodableRecord(read(new SqlError.SqlError({ reason }))));
+});

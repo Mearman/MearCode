@@ -242,7 +242,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { isUndecodableRecord } from "./StoredRecords.ts";
+import { isUndecodableRecord, threadsNamedBy } from "./StoredRecords.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import {
   DispatchModeLimit,
@@ -21903,28 +21903,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   let threadsToRetry: Set<ThreadId> | undefined;
 
   const healRecords = Effect.fn("Orchestrator.healRecords")(function* (
-    threadId: ThreadId | undefined,
+    threadIds: ReadonlyArray<ThreadId>,
   ) {
-    const plans =
-      threadId === undefined ? [] : [...(yield* projectionStore.getHealPlans(threadId))];
-    if (plans.length === 0) {
-      // The record is in a thread that the read met but did not name.
-      for (const unreadableId of yield* projectionStore.getUnreadableThreadIds()) {
-        for (const plan of yield* projectionStore.getHealPlans(unreadableId)) {
-          if (!plans.some((known) => known.threadId === plan.threadId)) plans.push(plan);
+    const plans = new Map<
+      ThreadId,
+      Effect.Success<ReturnType<ProjectionStoreV2["Service"]["getHealPlans"]>>[number]
+    >();
+    const addPlans = Effect.fnUntraced(function* (ids: ReadonlyArray<ThreadId>) {
+      for (const threadId of ids) {
+        for (const plan of yield* projectionStore.getHealPlans(threadId)) {
+          if (!plans.has(plan.threadId)) plans.set(plan.threadId, plan);
         }
       }
-    }
-    let healed = false;
-    for (const plan of plans) {
-      const changed = yield* threadDispatch.withLock(
+    });
+    yield* addPlans(threadIds);
+    // The record is in a thread that the read met but did not name.
+    if (plans.size === 0) yield* addPlans(yield* projectionStore.getUnreadableThreadIds());
+    for (const plan of plans.values()) {
+      const heal = yield* threadDispatch.withLock(
         plan.threadId,
         Effect.gen(function* () {
           // An agent still at work would write to the records that are about to move.
           for (const sessionId of plan.sessionIds) yield* providerSessions.close(sessionId);
           const heal = yield* eventSink.healThread(plan.threadId);
-          if (heal === undefined) return false;
-          if (heal.stopped) {
+          if (heal?.stopped) {
             yield* dispatchWithReceiptEffect({
               type: "thread.stop",
               commandId: yield* idAllocator.allocate.command({
@@ -21941,41 +21943,78 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ),
             );
           }
-          return true;
+          return heal;
         }),
       );
-      healed ||= changed;
+      for (const abandonedId of heal?.abandoned ?? []) {
+        yield* service
+          .dispatch({
+            type: "thread.stop",
+            commandId: yield* idAllocator.allocate.command({
+              fixtureName: "record-healing",
+              commandName: "stop-task",
+            }),
+            threadId: abandonedId,
+          })
+          .pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Could not stop the work of a delegated task that was set aside", {
+                threadId: abandonedId,
+                cause,
+              }),
+            ),
+          );
+      }
     }
-    return healed;
   });
 
-  const healOrLog = (threadId: ThreadId | undefined) =>
-    healRecords(threadId).pipe(
+  const healOrLog = (threadIds: ReadonlyArray<ThreadId>) =>
+    healRecords(threadIds).pipe(
+      Effect.as(true),
       Effect.catch((cause) =>
-        Effect.logWarning("Could not heal the records of a thread", { threadId, cause }).pipe(
+        Effect.logWarning("Could not heal the records of a thread", { threadIds, cause }).pipe(
           Effect.as(false),
         ),
       ),
     );
 
-  /** `retry` runs in place of `effect` the second time, for a read whose first half is done. */
-  const withHealing = <A, E, R>(
+  const holdsThreadLock = Effect.gen(function* () {
+    const threadId = yield* ThreadCommandExecutor.HeldThreadLock;
+    return threadId !== undefined && (yield* threadDispatch.activeKeys).includes(threadId);
+  });
+
+  // `retry` runs in place of `effect` after a heal, for a read whose first half is done. A read of
+  // many threads can stop at each in turn, so it goes on while a heal gets it past one.
+  const withHealing = Effect.fn("Orchestrator.withHealing")(function* <A, E, R>(
     threadId: ThreadId | undefined,
     effect: Effect.Effect<A, E, R>,
     retry: Effect.Effect<A, E, R> = effect,
-  ): Effect.Effect<A, E, R> =>
-    Effect.gen(function* () {
-      if ((yield* ThreadCommandExecutor.HeldThreadLock).held) return yield* effect;
-      threadsToRetry ??= new Set(
-        yield* projectionStore
-          .getThreadsToRetry()
-          .pipe(Effect.orElseSucceed((): ReadonlySet<ThreadId> => new Set())),
+  ) {
+    if (yield* holdsThreadLock) return yield* effect;
+    threadsToRetry ??= new Set(
+      yield* projectionStore
+        .getThreadsToRetry()
+        .pipe(Effect.orElseSucceed((): ReadonlySet<ThreadId> => new Set())),
+    );
+    if (threadId !== undefined && threadsToRetry.delete(threadId)) yield* healOrLog([threadId]);
+    const seen = new Set<ThreadId>();
+    const attempt = (read: Effect.Effect<A, E, R>, isFirst: boolean): Effect.Effect<A, E, R> =>
+      Effect.catchIf(read, isUndecodableRecord, (error) =>
+        Effect.gen(function* () {
+          const named = new Set([
+            ...(threadId === undefined ? [] : [threadId]),
+            ...threadsNamedBy(error),
+          ]);
+          const threadIds = [...named].filter((id) => !seen.has(id));
+          // Another caller may have healed the thread first, so what counts is a new thread to
+          // read past, not whether this heal found anything to do.
+          if (!isFirst && threadIds.length === 0) return yield* Effect.fail(error);
+          for (const id of threadIds) seen.add(id);
+          return yield* (yield* healOrLog(threadIds)) ? attempt(retry, false) : Effect.fail(error);
+        }),
       );
-      if (threadId !== undefined && threadsToRetry.delete(threadId)) yield* healOrLog(threadId);
-      return yield* Effect.catchIf(effect, isUndecodableRecord, (error) =>
-        Effect.flatMap(healOrLog(threadId), (healed) => (healed ? retry : Effect.fail(error))),
-      );
-    });
+    return yield* attempt(effect, true);
+  });
 
   const service = OrchestratorV2.of({
     resumeQueuedRuns,

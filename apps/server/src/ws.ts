@@ -1651,12 +1651,14 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     ) =>
       Stream.suspend(() => {
         let coveredThrough = -1;
+        const together = (items: ReadonlyArray<OrchestrationV2ThreadStreamItem>) =>
+          [items] as const;
         return Stream.mapArrayEffect(stream, (items) => {
           if (
             coveredThrough < 0 &&
             !items.some((item) => item.kind === "event" && isHealNote(item.event))
           )
-            return Effect.succeed([items]);
+            return Effect.succeed(together(items));
           return Effect.gen(function* () {
             const delivered: Array<OrchestrationV2ThreadStreamItem> = [];
             for (const item of items) {
@@ -1672,7 +1674,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
               }
               delivered.push(item);
             }
-            return [delivered];
+            return together(delivered);
           });
         }).pipe(Stream.flattenIterable);
       });

@@ -48,6 +48,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import type { ThreadHeal } from "./RecordHealing.ts";
 import { isImportedHome } from "../homeImport/importedHome.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -251,10 +252,9 @@ export interface EventSinkV2Shape {
    * when there was nothing to heal.
    */
   readonly healThread: (threadId: ThreadId) => Effect.Effect<
-    | {
-        readonly stopped: boolean;
+    | (Pick<ThreadHeal, "stopped" | "abandoned"> & {
         readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
-      }
+      })
     | undefined,
     EventSinkV2Error
   >;
@@ -1861,7 +1861,7 @@ const layerBase: Layer.Layer<
                 reason: "A record of the work under way could not be read.",
               })
             : [];
-          return { stopped: heal.stopped, storedEvents, outcomes, cancelledEffectIds };
+          return { ...heal, storedEvents, outcomes, cancelledEffectIds };
         }),
         (healed) =>
           Effect.gen(function* () {
@@ -1871,9 +1871,7 @@ const layerBase: Layer.Layer<
             yield* publishStoredEvents(healed.storedEvents, healed.outcomes);
           }),
       );
-      return result === undefined
-        ? undefined
-        : { stopped: result.stopped, storedEvents: result.storedEvents };
+      return result;
     });
 
     return EventSinkV2.of({
