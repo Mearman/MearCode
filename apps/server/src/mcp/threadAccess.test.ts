@@ -332,7 +332,7 @@ const agent: McpInvocationContext.McpInvocationScope = {
 const peer: McpInvocationContext.McpInvocationScope = {
   ...client,
   environmentId: here,
-  client: { ...claudeCode, linked: true },
+  client: { ...claudeCode, linked: true, access: "approval-required" },
 };
 
 const decodeReply = Schema.decodeUnknownEffect(

@@ -209,8 +209,14 @@ it("names every parameter that takes a thread id", () => {
       collect(advertisedJsonSchema(tool), [tool.name]);
     }
   }
+  // Set by a linked environment to name a thread of its own, never a link a person passes on.
+  const sentByMachines = [
+    "t3_thread_launch.delegatedFrom.threadId",
+    "t3_thread_import.source.threadId",
+  ];
   const unknown = [...found].filter(
     (parameter) =>
+      !sentByMachines.includes(parameter) &&
       // A review thread belongs to a pull request on the forge.
       !parameter.endsWith(".reviewThreadId") &&
       !THREAD_ID_PARAMETERS.some((name) => parameter.split(".").slice(1).join(".") === name),
