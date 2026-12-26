@@ -200,6 +200,27 @@ const layerReleaseRecordedEventSink = (recorded: Deferred.Deferred<void>) =>
     }),
   ).pipe(Layer.provide(layerTestEventSink));
 
+const layerWorkNoteEventSink = (recorded: Queue.Queue<void>) =>
+  Layer.effect(
+    EventSink.EventSinkV2,
+    Effect.gen(function* () {
+      const delegate = yield* EventSink.EventSinkV2;
+      return EventSink.EventSinkV2.of({
+        ...delegate,
+        writeWithEffects: (input) =>
+          delegate
+            .writeWithEffects(input)
+            .pipe(
+              Effect.tap(() =>
+                input.events.some((event) => event.type === "run.background-work-cancelled")
+                  ? Queue.offer(recorded, undefined)
+                  : Effect.void,
+              ),
+            ),
+      });
+    }),
+  ).pipe(Layer.provide(layerTestEventSink));
+
 // Holds the first stopped/error session write before it persists.
 const layerPausingReleaseStatusEventSink = (pause: {
   readonly paused: Deferred.Deferred<void>;
@@ -749,24 +770,27 @@ function layerTest(input: {
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly commandOutputLayer?: Layer.Layer<CommandOutputHub.CommandOutputHub>;
   readonly toolCallSweepGate?: ToolCallSweepGate;
+  readonly workNotes?: Queue.Queue<void>;
 }) {
   const layerConfiguredEventSink =
-    input.flakyReleaseWrites !== undefined
-      ? layerFlakyReleaseEventSink(input.flakyReleaseWrites)
-      : input.pauseAttachWrite !== undefined
-        ? layerPausingAttachEventSink(input.pauseAttachWrite)
-        : input.beforeUnchangedWrite !== undefined
-          ? layerBeforeUnchangedWriteEventSink(
-              input.beforeUnchangedWrite,
-              input.beforeTurnItemsWrite,
-            )
-          : input.failReleaseEventWrites
-            ? layerFailingReleaseEventSink
-            : input.releaseRecorded !== undefined
-              ? layerReleaseRecordedEventSink(input.releaseRecorded)
-              : input.pauseReleaseStatusWrite !== undefined
-                ? layerPausingReleaseStatusEventSink(input.pauseReleaseStatusWrite)
-                : layerTestEventSink;
+    input.workNotes !== undefined
+      ? layerWorkNoteEventSink(input.workNotes)
+      : input.flakyReleaseWrites !== undefined
+        ? layerFlakyReleaseEventSink(input.flakyReleaseWrites)
+        : input.pauseAttachWrite !== undefined
+          ? layerPausingAttachEventSink(input.pauseAttachWrite)
+          : input.beforeUnchangedWrite !== undefined
+            ? layerBeforeUnchangedWriteEventSink(
+                input.beforeUnchangedWrite,
+                input.beforeTurnItemsWrite,
+              )
+            : input.failReleaseEventWrites
+              ? layerFailingReleaseEventSink
+              : input.releaseRecorded !== undefined
+                ? layerReleaseRecordedEventSink(input.releaseRecorded)
+                : input.pauseReleaseStatusWrite !== undefined
+                  ? layerPausingReleaseStatusEventSink(input.pauseReleaseStatusWrite)
+                  : layerTestEventSink;
   const layerRegistry = Layer.unwrap(
     makeProviderAdapter(input.state, {
       failEventStream: input.failEventStream ?? false,
@@ -2237,6 +2261,8 @@ it.effect.each([
 ])("a session that dies before the run is finalised $name", ({ terminal, queued }) =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
+    const closeGate = yield* Deferred.make<void>();
+    const recorded = yield* Queue.unbounded<void>();
     yield* Effect.gen(function* () {
       const eventSink = yield* EventSink.EventSinkV2;
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -2312,11 +2338,27 @@ it.effect.each([
         });
       }
       yield* Queue.end(events);
-      // The work is recorded before subscribers are failed.
       yield* Fiber.join(consumer);
-      const effect = yield* outbox.get(`effect:restart-continuation:${runId}`);
-      assert.equal(Option.isSome(effect), queued);
-    }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })), Effect.scoped);
+      // Nothing is queued while the run can still be finalising.
+      const id = `effect:restart-continuation:${runId}`;
+      assert.isTrue(Option.isNone(yield* outbox.get(id)));
+      // The release records its work once the session scope has closed.
+      yield* Deferred.succeed(closeGate, undefined);
+      yield* Queue.take(recorded);
+      yield* Queue.take(recorded);
+      assert.equal(Option.isSome(yield* outbox.get(id)), queued);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          hangSessionScopeClose: true,
+          scopeCloseGate: closeGate,
+          workNotes: recorded,
+        }),
+      ),
+      Effect.scoped,
+    );
   }),
 );
 

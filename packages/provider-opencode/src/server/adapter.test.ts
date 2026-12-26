@@ -1961,6 +1961,27 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         }),
     );
 
+    it.effect.each([
+      { server: "its own", owned: true },
+      { server: "an external", owned: false },
+    ])("says a turn was lost with the event stream only for $server server", ({ owned }) =>
+      Effect.gen(function* () {
+        const { thread, push, promptIds, nativeEvents } = yield* openHarness({
+          suffix: `lost-stream-${String(owned)}`,
+          ...(owned ? { exitCode: Effect.never } : {}),
+        });
+        const turn = yield* thread.startTurn("hello");
+        yield* push(ev.user(promptIds[0]!), ev.status("busy"));
+        nativeEvents.close();
+        const terminal = yield* turn.awaitTerminal();
+        // An external server may still be running the turn, so continuing could run it twice.
+        assert.equal(
+          terminal.status === "failed" ? terminal.runtimeLost : undefined,
+          owned ? true : undefined,
+        );
+      }),
+    );
+
     it.effect.each(["owned-exit", "closed"] as const)("isolates wake teardown on %s", (mode) =>
       Effect.gen(function* () {
         const fx = yield* openWakeFixture({ ownedExit: mode === "owned-exit" });

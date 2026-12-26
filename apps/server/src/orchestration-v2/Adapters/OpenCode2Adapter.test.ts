@@ -2743,7 +2743,13 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         yield* TestClock.adjust("2 seconds");
       }
       yield* Queue.take(q);
-      assert.equal((yield* turn.awaitTerminal()).status, "failed");
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      // An external server may still be running the turn, so continuing could run it twice.
+      assert.equal(
+        terminal.status === "failed" ? terminal.runtimeLost : undefined,
+        external ? undefined : true,
+      );
     }),
   );
 

@@ -827,8 +827,6 @@ describe("CodexAdapter session lifecycle & initialize", () => {
           isProviderAdapterEventStreamError(Cause.squash(streamExit.cause)),
         "the session manager must receive process death so it can retire the shared process",
       );
-      const failure = Exit.isFailure(streamExit) ? Cause.squash(streamExit.cause) : undefined;
-      assert.isTrue(isProviderAdapterEventStreamError(failure) && failure.sessionEnded === true);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

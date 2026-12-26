@@ -11968,7 +11968,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       }),
                     Result.isSuccess(error) &&
                       (error.success._tag === "AcpProcessExitedError" ||
-                        error.success._tag === "AcpInputStreamEndedError")
+                        error.success._tag === "AcpInputStreamEndedError" ||
+                        error.success._tag === "AcpTransportError")
                       ? { runtimeLost: true }
                       : undefined,
                   ).pipe(

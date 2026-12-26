@@ -1793,6 +1793,9 @@ export const layerWithOptions = (
                 ),
               },
             });
+            // The pass before subscribers fail only records: a continuation queued then could be
+            // claimed before the run is finalised, and the later pass cannot queue it again.
+            if (options?.activeRunsOnly === true) continue;
             // A turn the loss cut is settled by its own consumer, which queues this effect with the
             // loss count. Queued from here it could run first and find nothing to continue.
             if (

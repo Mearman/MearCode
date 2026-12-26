@@ -88,6 +88,8 @@ AdapterContract.suite("CursorAdapter", {
         });
       },
     }),
+  // The SDK runs in this process.
+  crashKeepsRuntime: true,
   transportCrashMidTurn: () =>
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>();

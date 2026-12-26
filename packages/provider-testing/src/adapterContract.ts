@@ -130,6 +130,11 @@ export interface AdapterContractDriver<R = never, E = never, LE = never> {
   readonly usageLimitFailure: ContractScenario<ContractFixture, R, E>;
   /** Underlying transport/process dies mid-turn -> settles cleanly without hanging. */
   readonly transportCrashMidTurn: ContractScenario<CrashFixture, R, E>;
+  /**
+   * Set by an adapter with no runtime of its own to lose. Otherwise a terminal that the crash
+   * fails says `runtimeLost`, so that the turn is continued.
+   */
+  readonly crashKeepsRuntime?: true;
   /** Hung handshake during `openSession` -> fails with `ProviderAdapterOpenSessionError` under `TestClock`. */
   readonly hungOpen: ContractScenario<HungOpenFixture, R, E>;
   /** Optional live steering test when the driver supports steering. */
@@ -526,6 +531,8 @@ export function suite<R = never, E = never, LE = never>(
                 assert.isNotNull(terminal.failure);
                 if (terminal.status === "failed") {
                   assert.isAbove(terminal.failure.message.trim().length, 0);
+                  // The provider reported this itself, so nothing was lost to continue.
+                  assert.isUndefined(terminal.runtimeLost);
                 }
                 yield* harness.assertCanonicalInvariants();
                 if (fixture.verify) yield* fixture.verify(harness);
@@ -602,9 +609,15 @@ export function suite<R = never, E = never, LE = never>(
                     .pipe(Effect.map((exit) => ({ kind: "stream" as const, exit }))),
                 );
 
+                const assertLost = (terminal: ReturnType<typeof harness.terminals>[number]) =>
+                  assert.equal(
+                    terminal.status === "failed" && terminal.runtimeLost === true,
+                    driver.crashKeepsRuntime !== true,
+                  );
                 if (outcome.kind === "terminal") {
                   assert.equal(outcome.terminal.status, "failed");
                   assert.isNotNull(outcome.terminal.failure);
+                  assertLost(outcome.terminal);
                 } else {
                   const completedTerminal = harness
                     .terminals()
@@ -621,7 +634,9 @@ export function suite<R = never, E = never, LE = never>(
                   const failedTerminal = harness
                     .terminals()
                     .find((terminal) => terminal.status === "failed");
-                  if (failedTerminal === undefined) {
+                  if (failedTerminal !== undefined) {
+                    assertLost(failedTerminal);
+                  } else {
                     assert.isTrue(
                       Exit.isFailure(outcome.exit),
                       `transport crash ended stream cleanly with no failed terminal\n${harness.formatEventLog()}`,

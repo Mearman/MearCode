@@ -2692,7 +2692,8 @@ describe("PiAdapter", () => {
       const messageId = yield* turn.steer("Queued behind a tool");
       yield* harness.awaitEventOf("steer.updated", (event) => event.status === "pending");
       yield* fake.closeStdout;
-      assert.equal((yield* turn.awaitTerminal()).status, "failed");
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status === "failed" && terminal.runtimeLost, true);
       assert.deepInclude(
         yield* harness.awaitEventOf("steer.updated", (event) => event.status !== "pending"),
         { messageId, status: "cancelled" },

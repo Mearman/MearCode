@@ -333,7 +333,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           Effect.catchTags({
             // The enclosing operation owns the span for this inline handler.
             TimeoutError: Effect.fnUntraced(function* (cause) {
-              yield* eventPermit.withPermits(1)(failHost(cause));
+              // T3 closes a host that stopped answering, so its turn is lost with it.
+              yield* eventPermit.withPermits(1)(failHost(cause, true));
               return yield* protocolError(`Muse ${method} timed out; its host was closed`, cause);
             }),
           }),
