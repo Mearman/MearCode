@@ -2782,6 +2782,8 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           >;
           readonly failure?: OrchestrationV2ProviderFailure;
           readonly threadDisposition?: "reusable" | "broken";
+          /** The run is over because its connection or worker went, not because of its work. */
+          readonly runtimeLost?: boolean;
         }) {
           if (input.context.finalized) {
             return;
@@ -2797,6 +2799,26 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             });
           }
           input.context.tools.clear();
+          // Said before the turn ends, which starts its continuation.
+          const lostSubagents = input.runtimeLost
+            ? Array.from(input.context.subagents.values()).filter((subagent) =>
+                isOrchestrationV2WorkActive(subagent.task.status),
+              )
+            : [];
+          const appThreadId = input.context.input.providerThread.appThreadId;
+          if (lostSubagents.length > 0 && appThreadId !== null) {
+            yield* emitProviderEvent({
+              type: "background_work.lost",
+              driver: CursorAgentSdk.CURSOR_PROVIDER,
+              threadId: appThreadId,
+              providerThreadId: input.context.input.providerThread.id,
+              tasks: lostSubagents.map((subagent) => ({
+                taskId: subagent.callId,
+                kind: "subagent" as const,
+                ...(subagent.task.title?.trim() ? { description: subagent.task.title.trim() } : {}),
+              })),
+            });
+          }
           for (const subagent of input.context.subagents.values()) {
             if (!isOrchestrationV2WorkActive(subagent.task.status)) continue;
             yield* emitSubagent({
@@ -2873,6 +2895,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   status: input.status,
                   failure: input.failure ?? makeProviderFailure({ class: "provider_error" }),
                   threadDisposition,
+                  ...(input.runtimeLost ? { runtimeLost: true as const } : {}),
                   ...(promptDropped ? { promptDropped: true as const } : {}),
                 }
               : {
@@ -3503,6 +3526,11 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                     yield* finalizeTurn({
                       context,
                       status,
+                      // Cursor's run has returned, so nothing is left running it.
+                      runtimeLost:
+                        transportFailure !== undefined &&
+                        !context.interrupted &&
+                        !context.repeatStopped,
                       ...(status === "failed"
                         ? {
                             failure:
@@ -3530,6 +3558,11 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   if (context !== null) {
                     yield* finalizeTurn({
                       context,
+                      runtimeLost:
+                        !context.interrupted &&
+                        !context.repeatStopped &&
+                        CursorAgentSdk.isCursorAgentSdkRunnerError(cause) &&
+                        cause.workerExited === true,
                       status: context.interrupted
                         ? "interrupted"
                         : context.repeatStopped
