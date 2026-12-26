@@ -59,6 +59,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as TerminalManager from "./Manager.ts";
+import { recordStartTurns } from "../process/startTurns.testkit.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
@@ -3363,3 +3364,17 @@ it.layer(
       }),
   );
 });
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "starts each shell probe in an event-loop turn of its own",
+  () =>
+    Effect.gen(function* () {
+      const startedIn = yield* recordStartTurns;
+      const found = yield* Effect.all(
+        Array.from({ length: 5 }, () => TerminalManager.probeShellExecutable(["/bin/sh"])),
+        { concurrency: "unbounded" },
+      );
+      assert.deepStrictEqual(found, Array.from({ length: 5 }, () => "/bin/sh"));
+      assert.strictEqual(new Set(startedIn).size, 5);
+    }).pipe(Effect.scoped),
+);

@@ -16,6 +16,7 @@ import { docxFixture, docxParagraph } from "../../testkit/docxFixture.ts";
 import { extractedTextPath } from "../attachmentPaths.ts";
 import * as ServerConfig from "../config.ts";
 import * as DocumentText from "./DocumentText.ts";
+import { recordStartTurns } from "../process/startTurns.testkit.ts";
 
 const layer = Layer.merge(
   ServerConfig.layerTest(process.cwd(), { prefix: "t3-document-text-" }),
@@ -135,6 +136,34 @@ describe("DocumentText", () => {
         }),
       );
     }).pipe(Effect.provide(layer)),
+  );
+
+  it.live("starts each extraction in an event-loop turn of its own", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const paths = ["one", "two"].map((name) =>
+        NodePath.join(config.attachmentsDir, `${name}.docx`),
+      );
+      for (const path of paths)
+        NodeFS.writeFileSync(path, docxFixture(docxParagraph(NodePath.basename(path))));
+      const info = yield* fs.stat(paths[0]!);
+      const startedIn = yield* recordStartTurns;
+      yield* Effect.gen(function* () {
+        const documents = yield* DocumentText.DocumentText;
+        yield* Effect.forEach(paths, documents.ensure, { concurrency: "unbounded" });
+      }).pipe(
+        Effect.provide(Layer.fresh(DocumentText.layer)),
+        // Checks that resume at once leave nothing but the starts themselves to take turns.
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          exists: (file) => Effect.sync(() => NodeFS.existsSync(file)),
+          stat: () => Effect.succeed(info),
+        }),
+      );
+      expect(startedIn).toHaveLength(paths.length);
+      expect(new Set(startedIn).size).toBe(paths.length);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
   it.effect("limits the child heap", () =>

@@ -227,6 +227,7 @@ it.effect(
           ServerRuntimeStartup.ServerRuntimeStartup.of({
             awaitCommandReady: Effect.void,
             markHttpListening: Effect.void,
+            awaitDescribable: Effect.void,
             enqueueCommand: (effect) => effect,
           }),
         ),

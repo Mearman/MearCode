@@ -65,7 +65,16 @@ export interface EnvironmentOptions {
    * and so does whatever the links in it lead to.
    */
   readonly baseDir?: string;
+  /**
+   * Keeps the server starting: it listens, reads nothing from its keybindings and never gets to
+   * take commands until `releaseStartup`. The process commands on its `PATH` never return. POSIX
+   * only.
+   */
+  readonly holdStartup?: boolean;
 }
+
+/** Commands a starting server runs to describe its machine. */
+const HOST_COMMANDS = ["hostnamectl", "scutil", "ioreg", "sysctl"];
 
 /** A copy of an environment's database at one moment. */
 export interface DatabaseBackup {
@@ -120,6 +129,7 @@ const requireTemporaryTree = Effect.fn("Topology.requireTemporaryTree")(function
 const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
   name: string,
   baseDir: string,
+  { holdStartup = false }: EnvironmentOptions,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -157,19 +167,33 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
     }),
   );
 
+  // A pipe with no writer holds the server's read of it for as long as the test likes.
+  const keybindings = path.join(stateDir, "keybindings.json");
+  const commands = path.join(baseDir, "held-commands");
+  if (holdStartup) {
+    yield* fs.makeDirectory(commands, { recursive: true });
+    for (const held of HOST_COMMANDS) {
+      yield* fs.writeFileString(path.join(commands, held), "#!/bin/sh\nexec sleep 600\n");
+      yield* fs.chmod(path.join(commands, held), 0o755);
+    }
+    yield* spawner.exitCode(ChildProcess.make("mkfifo", [keybindings]));
+  }
+  const releaseStartup = fs.writeFileString(keybindings, "[]", { flag: "r+" });
+
   const command = (args: ReadonlyArray<string>) =>
     ChildProcess.make(node, [entry, ...args, "--base-dir", baseDir], {
       cwd: workspace,
       extendEnv: false,
       env: {
-        PATH: hostEnvironment.PATH,
+        PATH: holdStartup ? `${commands}:${hostEnvironment.PATH}` : hostEnvironment.PATH,
         TMPDIR: hostEnvironment.TMPDIR,
         HOME: home,
         USERPROFILE: home,
         OTEL_SDK_DISABLED: "true",
         T3CODE_TELEMETRY_ENABLED: "false",
         T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "0",
-        T3CODE_ENVIRONMENT_LABEL: name,
+        // A given label would spare the server a process it has to wait for.
+        ...(holdStartup ? {} : { T3CODE_ENVIRONMENT_LABEL: name }),
       },
       stdin: "ignore",
       stdout: "pipe",
@@ -242,7 +266,9 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
       Stream.splitLines,
       Stream.runForEach((line) => {
         output = `${output}\n${line}`.slice(-LOG_TAIL_CHARACTERS);
-        return line.startsWith("Token:") ? Deferred.succeed(listening, undefined) : Effect.void;
+        // The token is printed once the server takes commands, which a held one does not.
+        const up = holdStartup ? line.includes("Listening on") : line.startsWith("Token:");
+        return up ? Deferred.succeed(listening, undefined) : Effect.void;
       }),
       Effect.ignore,
       Effect.forkIn(scope),
@@ -323,6 +349,8 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
     pid: Effect.map(whileRunning, ({ pid }) => pid),
     /** Starts it again on the same data and port, and returns once it listens. */
     start,
+    /** Lets a server started with `holdStartup` finish starting. */
+    releaseStartup,
     /** Lets it shut down in order. */
     stop,
     /**
@@ -366,16 +394,16 @@ export const make = Effect.fn("Topology.make")(function* <Name extends string>(
   const path = yield* Path.Path;
   const entries = Object.entries<EnvironmentOptions>(options);
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-topology-" });
-  const places = yield* Effect.forEach(entries, ([name, { baseDir }]) =>
+  const places = yield* Effect.forEach(entries, ([name, environment]) =>
     Effect.map(
-      requireTemporaryTree(baseDir ?? path.join(root, name)),
-      (real) => [name, real] as const,
+      requireTemporaryTree(environment.baseDir ?? path.join(root, name)),
+      (real) => [name, real, environment] as const,
     ),
   );
   const started = yield* Effect.forEach(
     places,
-    ([name, baseDir]) =>
-      makeEnvironment(name, baseDir).pipe(
+    ([name, baseDir, environmentOptions]) =>
+      makeEnvironment(name, baseDir, environmentOptions).pipe(
         Effect.tap((environment) => environment.start),
         Effect.map((environment) => [name, environment] as const),
       ),
