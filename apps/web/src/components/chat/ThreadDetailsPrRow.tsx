@@ -100,6 +100,7 @@ export function ThreadDetailsPrRow({
   onOpen,
   onActed,
   onStopWatching,
+  watchFiltered = false,
   composerTarget,
 }: {
   environmentId: EnvironmentId;
@@ -112,6 +113,8 @@ export function ThreadDetailsPrRow({
   onOpen: (event: ReactMouseEvent<HTMLElement>) => void;
   onActed?: () => void;
   onStopWatching?: (() => void) | undefined;
+  /** The watch mutes some comments. */
+  watchFiltered?: boolean | undefined;
   /** Fix and Resolve write here instead of checking the pull request out in a new thread. */
   composerTarget?: ComposerThreadTarget | undefined;
 }) {
@@ -532,10 +535,17 @@ export function ThreadDetailsPrRow({
         }
         label={
           <>
-            <T>
-              Watching: the agent wakes when checks finish, the branch conflicts, or an unmuted
-              comment arrives. Click to stop.
-            </T>
+            {watchFiltered ? (
+              <T>
+                Watching: the agent wakes when checks finish, the branch conflicts, or an unmuted
+                comment arrives. Click to stop.
+              </T>
+            ) : (
+              <T>
+                Watching: the agent wakes when checks finish, someone comments, or the branch
+                conflicts. Click to stop.
+              </T>
+            )}
           </>
         }
       >

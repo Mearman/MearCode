@@ -19,6 +19,7 @@ import {
   visibleThreadPullRequests,
 } from "@t3tools/client-runtime/thread-pull-requests";
 import { canStartThreadPullRequestWatch } from "@t3tools/client-runtime/thread-pull-request-compatibility";
+import { isPullRequestWatchFiltered } from "@t3tools/client-runtime/pull-request-watch-filter";
 import * as Schema from "effect/Schema";
 import {
   ArrowDownUpIcon,
@@ -295,10 +296,17 @@ function LinkRowImpl({
                     render={<span className="inline-flex shrink-0" />}
                     label={
                       <>
-                        <T>
-                          Watching: the agent wakes when checks finish, the branch conflicts, or an
-                          unmuted comment arrives
-                        </T>
+                        {isPullRequestWatchFiltered(link) ? (
+                          <T>
+                            Watching: the agent wakes when checks finish, the branch conflicts, or
+                            an unmuted comment arrives
+                          </T>
+                        ) : (
+                          <T>
+                            Watching: the agent wakes when checks finish, someone comments, or the
+                            branch conflicts
+                          </T>
+                        )}
                       </>
                     }
                   >
