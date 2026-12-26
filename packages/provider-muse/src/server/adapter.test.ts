@@ -645,44 +645,62 @@ describe("MuseAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
-  it.effect("uses the latest native approval requirement and waits for its resolution event", () =>
+  it.effect("asks each approval requirement as a request of its own", () =>
     Effect.gen(function* () {
       const fake = yield* makeMuse();
       const { harness, thread } = yield* openMuse(fake);
       const { turn, nativeId } = yield* startTurn(thread, fake);
+      const requirement = (sourceIndex: number, command: string) => ({
+        ...approval(nativeId),
+        currentRequirementId: { approvalId: "approval-1", sourceIndex },
+        subject: { kind: "shell", command },
+      });
+      const nextPending = () => {
+        const seen = new Set(harness.eventsOf("runtime_request.updated"));
+        return (params: ReturnType<typeof requirement>) =>
+          fake
+            .emit("approval/updated", params)
+            .pipe(
+              Effect.andThen(
+                awaitNext(
+                  harness,
+                  "runtime_request.updated",
+                  seen,
+                  (event) => event.runtimeRequest.status === "pending",
+                ),
+              ),
+            );
+      };
+      const statusOf = (id: string) =>
+        harness.requests().findLast((request) => request.id === id)?.status;
+
       yield* fake.emit("approval/requested", approval(nativeId));
       const first = yield* turn.awaitRequest();
-      const seenPending = new Set(harness.eventsOf("runtime_request.updated"));
-      yield* fake.emit("approval/updated", {
-        ...approval(nativeId),
-        currentRequirementId: { approvalId: "approval-1", sourceIndex: 1 },
-      });
-      const refreshed = yield* awaitNext(
-        harness,
-        "runtime_request.updated",
-        seenPending,
-        (event) => event.runtimeRequest.status === "pending",
-      );
-      assert.strictEqual(refreshed.runtimeRequest.id, first.id);
-      yield* turn.respond({ requestId: first.id, decision: "accept" });
+      // Superseded before an answer: the old prompt is withdrawn and cannot be allowed.
+      const second = (yield* nextPending()(requirement(1, "rm -r build"))).runtimeRequest;
+      assert.notStrictEqual(second.id, first.id);
+      assert.strictEqual(statusOf(first.id), "cancelled");
+      yield* assertFails(turn.respond({ requestId: first.id, decision: "accept" }));
+
+      yield* turn.respond({ requestId: second.id, decision: "accept" });
       const decision = yield* fake.takeCall("approval/decide");
       assert.deepStrictEqual(decision.params.requirementId, {
         approvalId: "approval-1",
         sourceIndex: 1,
       });
-      assert.strictEqual(decision.params.choiceId, "once");
-      assert.isFalse(
-        harness
-          .eventsOf("runtime_request.updated")
-          .some((event) => event.runtimeRequest.status === "resolved"),
-      );
+      // Asked again after an answer: the answered request stays settled.
+      const third = (yield* nextPending()(requirement(2, "git push"))).runtimeRequest;
+      assert.notStrictEqual(third.id, second.id);
+      assert.strictEqual(statusOf(second.id), "resolved");
+
       yield* fake.emit("approval/resolved", { approvalId: "approval-1", turnId: nativeId });
       const resolved = yield* harness.awaitEventOf(
         "runtime_request.updated",
-        (event) => event.runtimeRequest.status === "resolved",
+        (event) =>
+          event.runtimeRequest.id === third.id && event.runtimeRequest.status === "resolved",
       );
-      assert.strictEqual(resolved.runtimeRequest.id, first.id);
-      yield* assertFails(turn.respond({ requestId: first.id, decision: "accept" }));
+      assert.strictEqual(resolved.runtimeRequest.id, third.id);
+      yield* assertFails(turn.respond({ requestId: third.id, decision: "accept" }));
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
