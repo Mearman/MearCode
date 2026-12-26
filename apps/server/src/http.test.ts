@@ -39,7 +39,10 @@ import {
 } from "@t3tools/shared/mcpApp";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { ORCHESTRATION_PROTOCOL_HEADER } from "@t3tools/contracts/environment";
-import { ENVIRONMENT_DESCRIPTOR_PATH, EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import {
+  ENVIRONMENT_DESCRIPTOR_PATH,
+  EnvironmentHttpApi,
+} from "@t3tools/contracts/environmentHttp";
 import { layerOtlpSerialization } from "@t3tools/shared/observability";
 import {
   DESKTOP_READINESS_PROOF_PATH,
