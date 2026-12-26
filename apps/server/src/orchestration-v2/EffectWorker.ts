@@ -171,8 +171,7 @@ export const layerExecutor: Layer.Layer<
     return OrchestrationEffectExecutorV2.of({
       settled: Effect.fn("OrchestrationEffectExecutorV2.settled")(function* (effect) {
         if (effect.request.type !== "provider-runtime.continue") return;
-        if (effect.request.cause !== "provider_exit") return;
-        yield* threads.settleLossContinuation({
+        yield* threads.settleRestartContinuation({
           threadId: effect.threadId,
           sourceRunId: effect.request.sourceRunId,
         });
