@@ -2171,7 +2171,25 @@ const make = Effect.gen(function* () {
         runId: explicitRun.id,
       });
     }
-    if (interruptibleRun === undefined) return { type: "no_active_run" } as const;
+    if (interruptibleRun === undefined) {
+      const { runs } = yield* getProjectThreadRecords(input, ["runs"]);
+      // A cut turn has ended, but its continuation is still to come.
+      const cut = latestRun({ runs });
+      if (cut !== undefined && (yield* orchestrator.restartContinuationPending(cut))) {
+        const { run, dispatch } = yield* orchestrator.interruptRunFollowingRestart({
+          type: "run.interrupt",
+          threadId: input.threadId,
+          commandId: input.commandId,
+          runId: cut.id,
+          ...(input.reason === undefined ? {} : { reason: input.reason }),
+          ...(input.stoppedBy === undefined ? {} : { stoppedBy: input.stoppedBy }),
+        });
+        if (dispatch !== undefined) {
+          return { type: "interrupt_requested", run, dispatch } as const;
+        }
+      }
+      return { type: "no_active_run" } as const;
+    }
     return yield* requestStop(interruptibleRun, {
       type: "run.interrupt",
       commandId: input.commandId,
