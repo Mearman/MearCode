@@ -8517,6 +8517,7 @@
   "32f50e2de26da758": "Version",
   "7bc4713b617218c1": "serveur",
   "a6fb12d3c1a0859c": "Réessayer la mise à jour",
+  "9fa72c06f5051a89": "Les agents peuvent déplacer leur fil de cette machine vers un environnement lié sans vous demander d'abord.",
   "72dea87608e4858d": ["Mettre à jour vers ", ["version"]],
   "8989a7161d9ee018": "Permet à d’autres appareils d’ouvrir les serveurs locaux de cette machine : onglets de navigateur chargés sur l’appareil, Ouvrir sur cet appareil et redirection de ports. Désactivé : les onglets du navigateur sont diffusés depuis cette machine.",
   "5eb790ca0f90e09a": "Autoriser le tunnel d’aperçu",

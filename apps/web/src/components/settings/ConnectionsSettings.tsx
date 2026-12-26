@@ -1119,6 +1119,10 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
     />
   ) : null;
   const accessPolicy = accessServerConfig?.managedPolicy;
+  const moveThreadsDenial =
+    accessPolicy !== undefined && isManagedSettingPath(accessPolicy, "moveThreadsWithoutApproval")
+      ? gt`Managed by ${{ organization: accessPolicy.organization }}.`
+      : undefined;
   const previewTunnelDenial =
     managedCapabilityDenial(accessPolicy, "previewTunnel", m) ??
     (accessPolicy !== undefined && isManagedSettingPath(accessPolicy, "enablePreviewTunnel")
@@ -1290,6 +1294,23 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             ) : null}
             {isPrimaryAccess && accessEnvironment ? (
               <LocalEnvironmentMcpUrlRow entry={accessEnvironment.entry} />
+            ) : null}
+            {accessServerConfig?.environment.capabilities.threadMoveApprovalSetting ? (
+              <SettingsRow
+                title={searchableSetting("move-threads-without-asking").title}
+                description={gt`Agents can move their thread from this machine to a linked environment without asking you first.`}
+                managed={moveThreadsDenial}
+                control={
+                  <Switch
+                    checked={accessServerConfig.settings.moveThreadsWithoutApproval}
+                    disabled={!canWriteAccess}
+                    aria-label={gt`Move threads without asking`}
+                    onCheckedChange={(enabled) =>
+                      void updateAccessSettings({ moveThreadsWithoutApproval: enabled })
+                    }
+                  />
+                }
+              />
             ) : null}
             {accessServerConfig?.environment.capabilities.previewTunnelSetting ? (
               <SettingsRow
