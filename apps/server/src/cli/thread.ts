@@ -759,12 +759,13 @@ const runResultText = Effect.fn("cli.thread.runResultText")(function* (
 /** The latest run's last error once it ended without completing, else null. */
 const latestRunError = Effect.fn("cli.thread.latestRunError")(function* (
   tools: ThreadTools,
-  thread: Pick<OrchestratorMcpThreadDetail, "threadId" | "status" | "latestRunId">,
+  // The thread as it was asked for: once it moved, the id in its reply belongs to another machine.
+  threadId: ThreadId,
+  { status, latestRunId }: Pick<OrchestratorMcpThreadDetail, "status" | "latestRunId">,
 ) {
-  const { status, latestRunId } = thread;
   if (latestRunId === null || status === "idle" || status === "completed") return null;
   if (!TERMINAL_RUN_STATUSES.has(status)) return null;
-  return yield* runResultText(tools, thread.threadId, latestRunId, "error");
+  return yield* runResultText(tools, threadId, latestRunId, "error");
 });
 
 type WaitOutcome =
@@ -1433,7 +1434,7 @@ const threadShowCommand = Command.make("show", {
               })),
             ),
           );
-          const error = yield* latestRunError(tools, thread);
+          const error = yield* latestRunError(tools, threadId, thread);
           if (flags.json) {
             return yield* printJson({
               thread: yield* withAllPullRequests(tools, thread, threadId),
@@ -1467,7 +1468,11 @@ const threadShowCommand = Command.make("show", {
   ),
 );
 
-const ThreadConfiguration = Schema.Struct({ threadId: ThreadId, modelSelection: ModelSelection });
+const ThreadConfiguration = Schema.Struct({
+  threadId: ThreadId,
+  modelSelection: ModelSelection,
+  moved: OrchestratorMcpThreadMoved,
+});
 const ThreadConfigured = Schema.Struct({ sequence: NonNegativeInt });
 
 const threadConfigureCommand = Command.make("configure", {
@@ -1504,8 +1509,12 @@ const threadConfigureCommand = Command.make("configure", {
             ThreadConfiguration,
           );
           if (flags.json) {
-            return yield* printJson(configuration.modelSelection);
+            return yield* printJson({
+              ...configuration.modelSelection,
+              ...(configuration.moved === undefined ? {} : { moved: configuration.moved }),
+            });
           }
+          if (configuration.moved !== undefined) yield* Console.log(configuration.moved.note);
           const { instanceId, model, options = [] } = configuration.modelSelection;
           yield* Console.log(
             [
