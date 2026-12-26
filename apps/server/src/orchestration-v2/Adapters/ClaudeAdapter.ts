@@ -8146,6 +8146,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             if (adoptedId === fromId) clearedNativeSessions.set(originId, toId);
           }
           clearedNativeSessions.set(fromId, toId);
+          for (const key of [...listedBackgroundTaskIds]) {
+            if (!key.startsWith(`${fromId}\0`)) continue;
+            listedBackgroundTaskIds.delete(key);
+            listedBackgroundTaskIds.add(`${toId}${key.slice(fromId.length)}`);
+          }
           moveMapKey(pdfBudgets, fromId, toId);
           moveMapKey(deliveredAppContext, fromId, toId);
           moveMapKey(heldTurnNotificationsByNativeThread, fromId, toId);
@@ -19484,13 +19489,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               );
               const requested = [...new Set(taskIds)];
               const matched = requested.filter((taskId) => roster.has(taskId));
-              // Work listed before a session id was adopted is filed under the earlier one.
               const finished = requested.filter(
                 (taskId) =>
                   !roster.has(taskId) &&
-                  [nativeThreadId, requestedNativeThreadId].some((id) =>
-                    listedBackgroundTaskIds.has(`${id}\0${taskId}`),
-                  ),
+                  listedBackgroundTaskIds.has(`${nativeThreadId}\0${taskId}`),
               );
               const ended = finished.length === 0 ? {} : { finished };
               if (matched.length === 0) {
