@@ -3,6 +3,7 @@ import { GitCommandFailureReason, GitManagerFailureReason } from "@t3tools/contr
 import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  OrchestratorMcpThreadMoved,
 } from "@t3tools/contracts/orchestratorMcp";
 import { McpCapabilityUnavailableError } from "@t3tools/contracts/previewAutomation";
 import {
@@ -391,6 +392,7 @@ export const ThreadPullRequestEntry = Schema.Struct({
 export type ThreadPullRequestEntry = typeof ThreadPullRequestEntry.Type;
 
 export const ListThreadPullRequestsResult = Schema.Struct({
+  moved: OrchestratorMcpThreadMoved,
   pullRequests: Schema.Array(ThreadPullRequestEntry),
   chains: Schema.Array(
     Schema.Struct({

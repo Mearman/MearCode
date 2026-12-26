@@ -9,7 +9,8 @@ import {
   IssueUnavailableError,
   ThreadIssueLinkSource,
 } from "@t3tools/contracts/issue";
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { OrchestratorMcpFailure   OrchestratorMcpThreadMoved,
+} from "@t3tools/contracts/orchestratorMcp";
 import { McpCapabilityUnavailableError } from "@t3tools/contracts/previewAutomation";
 import * as Schema from "effect/Schema";
 import * as Tool from "effect/ai/Tool";
@@ -235,6 +236,7 @@ export const UnlinkIssueResult = Schema.Struct({
 export type UnlinkIssueResult = typeof UnlinkIssueResult.Type;
 
 export const ListThreadIssuesResult = Schema.Struct({
+  moved: OrchestratorMcpThreadMoved,
   issues: Schema.Array(ThreadIssueEntry),
 });
 export type ListThreadIssuesResult = typeof ListThreadIssuesResult.Type;

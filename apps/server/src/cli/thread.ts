@@ -22,6 +22,7 @@ import {
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadStatus,
   type OrchestratorMcpThreadTimelineItem,
+  OrchestratorMcpThreadMoved,
 } from "@t3tools/contracts/orchestratorMcp";
 import { ProjectTrackedFolders } from "@t3tools/contracts/project";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -353,7 +354,7 @@ const ThreadPullRequestPage = Schema.Struct({
 /** Thread results preview at most 5 open pull requests; --json prints every linked one. */
 const withAllPullRequests = Effect.fn("cli.thread.withAllPullRequests")(function* <
   T extends Pick<OrchestratorMcpThreadListRow, "threadId" | "pullRequests" | "pullRequestCount">,
->(tools: ThreadTools, thread: T) {
+>(tools: ThreadTools, thread: T, reference: string = thread.threadId) {
   const preview = thread.pullRequests ?? [];
   if ((thread.pullRequestCount ?? 0) <= preview.length) return thread;
   const linked: Array<(typeof ThreadPullRequestPage.Type)["pullRequests"][number]> = [];
@@ -361,7 +362,8 @@ const withAllPullRequests = Effect.fn("cli.thread.withAllPullRequests")(function
   do {
     const page: typeof ThreadPullRequestPage.Type = yield* tools.call(
       "list_thread_pull_requests",
-      { threadId: thread.threadId, ...(cursor === null ? {} : { cursor }) },
+      // A linked or followed thread is found by what the caller named, not by its id there.
+      { threadId: reference, ...(cursor === null ? {} : { cursor }) },
       ThreadPullRequestPage,
     );
     linked.push(...page.pullRequests);
@@ -656,12 +658,12 @@ export const readLatestMessages = Effect.fn("cli.thread.readLatestMessages")(fun
   threadId: ThreadId,
   count: number,
 ) {
-  let { thread } = yield* tools.call(
+  let { thread, moved } = yield* tools.call(
     "t3_thread_read",
     { threadId, limit: 1, runLimit: 1 },
     OrchestratorMcpThreadReadResult,
   );
-  if (count === 0) return { thread, messages: [] };
+  if (count === 0) return { thread, moved, messages: [] };
   let messages: Array<OrchestratorMcpThreadTimelineItem> = [];
   // The newest window has no upper bound, so items added since the first
   // read are still shown.
@@ -704,7 +706,7 @@ export const readLatestMessages = Effect.fn("cli.thread.readLatestMessages")(fun
     before = start;
     span *= 2;
   } while (messages.length < count && start > 0);
-  return { thread, messages: messages.slice(Math.max(0, messages.length - count)) };
+  return { thread, moved, messages: messages.slice(Math.max(0, messages.length - count)) };
 });
 
 /** Item text past the read's per-item cap. */
@@ -1219,7 +1221,10 @@ const threadStartCommand = Command.make("start", {
   ),
 );
 
-const PendingRequestList = Schema.Struct({ requestIds: Schema.Array(RuntimeRequestId) });
+const PendingRequestList = Schema.Struct({
+  moved: OrchestratorMcpThreadMoved,
+  requestIds: Schema.Array(RuntimeRequestId),
+});
 const PendingQuestions = Schema.Struct({
   requestId: RuntimeRequestId,
   questions: Schema.Array(
@@ -1275,13 +1280,14 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   message: string,
   fresh: boolean,
 ) {
-  const { requestIds } = yield* tools.call(
+  const { requestIds, moved } = yield* tools.call(
     "t3_pending_request",
     { action: "list", threadId },
     PendingRequestList,
   );
   const [requestId, ...others] = requestIds;
-  if (requestId === undefined) return null;
+  // A moved thread's questions are answered where it is; the send that follows says where.
+  if (requestId === undefined || moved !== undefined) return null;
   if (fresh) {
     return yield* new ThreadUsageError({
       detail: `Thread ${threadId} is waiting on a question, so --fresh can't start a new session. Answer the question first (send without --fresh, or in T3 Code).`,
@@ -1405,7 +1411,11 @@ const threadShowCommand = Command.make("show", {
       yield* withThreadTools(
         flags,
         Effect.fn("cli.thread.show")(function* (tools) {
-          const { thread, messages: latest } = yield* readLatestMessages(
+          const {
+            thread,
+            moved,
+            messages: latest,
+          } = yield* readLatestMessages(
             tools,
             threadId,
             flags.messages,
@@ -1430,12 +1440,14 @@ const threadShowCommand = Command.make("show", {
           const error = yield* latestRunError(tools, thread);
           if (flags.json) {
             return yield* printJson({
-              thread: yield* withAllPullRequests(tools, thread),
+              thread: yield* withAllPullRequests(tools, thread, threadId),
+              ...(moved === undefined ? {} : { moved }),
               messages,
               error,
             });
           }
           yield* Console.log(thread.title);
+          if (moved !== undefined) yield* Console.log(moved.note);
           yield* Console.log(
             [thread.threadId, thread.status, `${thread.providerInstanceId}/${thread.model}`].join(
               "  ",

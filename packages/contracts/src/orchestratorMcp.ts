@@ -259,11 +259,29 @@ export const orchestratorMcpThreadReadOnly = (
 ): { readonly readOnly?: true } =>
   isProviderNativeSubagentThread(thread) ? { readOnly: true } : {};
 
+const movedThreadDestination = {
+  environmentId: EnvironmentId,
+  label: Schema.String,
+  threadId: ThreadId,
+};
+
 const OrchestratorMcpThreadMovedTo = Schema.optional(
-  Schema.Struct({ environmentId: EnvironmentId, label: Schema.String, threadId: ThreadId }),
+  Schema.Struct(movedThreadDestination),
 ).annotate({
   description:
     "This thread moved to a linked environment and continues there as `threadId`. This is the old copy: its status and settled state are out of date.",
+});
+
+/** Set on a read of a thread that had moved, whether or not the reply could be read there. */
+export const OrchestratorMcpThreadMoved = Schema.optional(
+  Schema.Struct({
+    ...movedThreadDestination,
+    followed: Schema.Boolean,
+    note: Schema.String,
+  }),
+).annotate({
+  description:
+    "The thread asked for moved. It continues as `threadId` in `environmentId`; `followed` says whether this reply was read there.",
 });
 
 /** `movedTo` for a list or read result: set only on the copy a finished move left behind. */
@@ -560,7 +578,7 @@ export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListRe
 export const OrchestratorMcpThreadReadInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId.annotate({
-    description: "Thread id (last segment of `t3-thread://v2/<envId>/<threadId>`).",
+    description: "Thread id, or its `t3-thread://` link.",
   }),
   itemId: Schema.optional(TurnItemId),
   textOffset: Schema.optional(NonNegativeInt),
@@ -668,6 +686,7 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
 
 export const OrchestratorMcpThreadReadResult = Schema.Struct({
+  moved: OrchestratorMcpThreadMoved,
   thread: OrchestratorMcpThreadDetail,
   recentRuns: Schema.Array(OrchestratorMcpThreadRun),
   items: Schema.Array(OrchestratorMcpThreadTimelineItem),
@@ -737,6 +756,7 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
 export type OrchestratorMcpThreadWaitInput = typeof OrchestratorMcpThreadWaitInput.Type;
 
 export const OrchestratorMcpThreadWaitResult = Schema.Struct({
+  moved: OrchestratorMcpThreadMoved,
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),

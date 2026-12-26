@@ -21,6 +21,7 @@ import {
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
   clampedPositiveInt,
+  OrchestratorMcpThreadMoved,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
   RuntimeMode,
@@ -156,8 +157,12 @@ const QueueTool = Tool.make("t3_queue", {
     limit: Schema.optional(clampedPositiveInt(100)),
   }),
   success: Schema.Union([
-    Schema.Struct({ items: Schema.Array(queueEntry), nextCursor: Schema.NullOr(NonNegativeInt) }),
-    queueEntry,
+    Schema.Struct({
+      moved: OrchestratorMcpThreadMoved,
+      items: Schema.Array(queueEntry),
+      nextCursor: Schema.NullOr(NonNegativeInt),
+    }),
+    Schema.Struct({ ...queueEntry.fields, moved: OrchestratorMcpThreadMoved }),
     OrchestrationV2DispatchCommandResult,
   ]),
   dependencies: [...commandTool.dependencies, ServerSettings.ServerSettingsService],
@@ -193,8 +198,15 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
     answers: Schema.optional(ProviderUserInputAnswers),
   }),
   success: Schema.Union([
-    Schema.Struct({ requestIds: Schema.Array(RuntimeRequestId) }),
-    Schema.Struct({ requestId: RuntimeRequestId, questions: Schema.Array(question) }),
+    Schema.Struct({
+      moved: OrchestratorMcpThreadMoved,
+      requestIds: Schema.Array(RuntimeRequestId),
+    }),
+    Schema.Struct({
+      moved: OrchestratorMcpThreadMoved,
+      requestId: RuntimeRequestId,
+      questions: Schema.Array(question),
+    }),
     OrchestrationV2DispatchCommandResult,
   ]),
 })
@@ -202,6 +214,7 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
   .annotate(Tool.OpenWorld, true);
 
 const threadConfiguration = Schema.Struct({
+  moved: OrchestratorMcpThreadMoved,
   threadId: ThreadId,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -235,6 +248,7 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
   success: Schema.Union([
     Schema.Struct({ sequence: NonNegativeInt, targetThreadId: ThreadId }),
     Schema.Struct({
+      moved: OrchestratorMcpThreadMoved,
       transfers: Schema.Array(
         Schema.Struct({
           id: OrchestrationV2ContextTransfer.fields.id,
