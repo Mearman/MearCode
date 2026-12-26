@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 
 import { assert, describe, it } from "@effect/vitest";
+import * as Shell from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
 
 import * as BlockingWork from "./blockingWork.ts";
@@ -48,10 +49,10 @@ describe("attribute", () => {
 
 it("leaves the process figures out where Node does not report them", () => {
   assert.deepStrictEqual(
-    ["22.16.0", "24.15.0", "24.16.0", "25.8.0", "25.9.0", "26.0.0"].filter(
+    ["22.16.0", "24.14.1", "24.15.0", "25.7.0", "25.8.0", "26.0.0"].filter(
       BlockingWork.reportsProcessStarts,
     ),
-    ["24.16.0", "25.9.0", "26.0.0"],
+    ["24.15.0", "25.8.0", "26.0.0"],
   );
   assert.notProperty(BlockingWork.attribute([], gap, 100, false), "processStarts");
 });
@@ -63,6 +64,18 @@ it.live("records a process start", () =>
     yield* Effect.callback<void>((resume) => {
       child.once("close", () => resume(Effect.void));
     });
+    const starts = recorder.take().filter((entry) => entry.kind === "processStart");
+    assert.strictEqual(starts.length, 1);
+  }).pipe(Effect.scoped),
+);
+
+// `execFileSync` publishes nothing of Node's own. Where there is no xcrun the start fails, and
+// still has to be recorded.
+it.live("records the synchronous xcrun lookup", () =>
+  Effect.gen(function* () {
+    const recorder = yield* BlockingWork.makeRecorder;
+    const locate = yield* Shell.XcodeGitLocation;
+    locate({});
     const starts = recorder.take().filter((entry) => entry.kind === "processStart");
     assert.strictEqual(starts.length, 1);
   }).pipe(Effect.scoped),
