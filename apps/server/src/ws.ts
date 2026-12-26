@@ -232,7 +232,7 @@ import {
   ProjectionStoreThreadNotFoundError,
 } from "./orchestration-v2/ProjectionStore.ts";
 import { isHealNote } from "./orchestration-v2/healNote.ts";
-import { readServerIssues } from "./orchestration-v2/RecordHealing.ts";
+import { readUnreadableRecords } from "./orchestration-v2/RecordHealing.ts";
 import {
   coalesceLiveUpdatedEvents,
   coalesceThreadLiveStream,
@@ -2408,10 +2408,10 @@ export const layerServerConfigWsRpc = (options: {
             });
 
       const sql = yield* SqlClient.SqlClient;
-      const recordIssues = readServerIssues(sql).pipe(
+      const countUnreadableRecords = readUnreadableRecords(sql).pipe(
         NodeSqliteClient.readOnly,
         Effect.tapError((cause) => Effect.logWarning("Could not count unreadable records", cause)),
-        Effect.orElseSucceed(() => []),
+        Effect.orElseSucceed(() => undefined),
       );
       const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (loadOptions: {
         readonly usageLimitsCommand: boolean;
@@ -2434,7 +2434,7 @@ export const layerServerConfigWsRpc = (options: {
           unreadableRecords,
         } = yield* Effect.all(
           {
-            unreadableRecords: recordIssues,
+            unreadableRecords: countUnreadableRecords,
             keybindingsConfig: loadOptions.omitKeybindings
               ? Effect.succeed({ keybindings: [], issues: [] })
               : keybindings.loadConfigState,
@@ -2500,7 +2500,7 @@ export const layerServerConfigWsRpc = (options: {
           homeDirectory: yield* HostProcess.HomeDirectory,
           keybindingsConfigPath: config.keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,
-          issues: [...keybindingsConfig.issues, ...unreadableRecords],
+          issues: keybindingsConfig.issues,
           providers,
           ...discovery,
           observability: {
@@ -2565,6 +2565,7 @@ export const layerServerConfigWsRpc = (options: {
           }),
           newProjectsRoot: managedFolders.namedProjectsRoot,
           ...(lastEventLoopStall === undefined ? {} : { lastEventLoopStall }),
+          ...(unreadableRecords === undefined ? {} : { unreadableRecords }),
           serverTime: DateTime.formatIso(yield* DateTime.now),
         };
       });

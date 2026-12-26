@@ -57,17 +57,9 @@ const KeybindingsInvalidEntryIssue = Schema.Struct({
   index: Schema.Number,
 });
 
-/** Stored records that this build cannot read. Says how many of each kind, never whose. */
-const RecordsUnreadableIssue = Schema.Struct({
-  kind: Schema.Literal("records.unreadable"),
-  message: TrimmedNonEmptyString,
-  records: Schema.Array(Schema.Struct({ kind: Schema.String, count: NonNegativeInt })),
-});
-
 export const ServerConfigIssue = Schema.Union([
   KeybindingsMalformedConfigIssue,
   KeybindingsInvalidEntryIssue,
-  RecordsUnreadableIssue,
 ]);
 export type ServerConfigIssue = typeof ServerConfigIssue.Type;
 
@@ -1213,6 +1205,13 @@ export const ServerEventLoopStall = Schema.Struct({
 });
 export type ServerEventLoopStall = typeof ServerEventLoopStall.Type;
 
+/** Stored records that the server cannot read. Says how many of each kind, never whose. */
+export const ServerUnreadableRecords = Schema.Struct({
+  message: TrimmedNonEmptyString,
+  records: Schema.Array(Schema.Struct({ kind: Schema.String, count: NonNegativeInt })),
+});
+export type ServerUnreadableRecords = typeof ServerUnreadableRecords.Type;
+
 /** The boolean `T3CODE_FEATURE_FLAGS` a server started with. Unset flags are off. */
 export const ServerFeatureFlags = Schema.Struct({
   secretProviders: Schema.optionalKey(Schema.Boolean),
@@ -1287,6 +1286,8 @@ export const ServerConfig = Schema.Struct({
    * answering. Clients do not cache it, since it describes the host at connect.
    */
   lastEventLoopStall: Schema.optionalKey(ServerEventLoopStall),
+  /** Absent while the server can read every record it stored. */
+  unreadableRecords: Schema.optionalKey(ServerUnreadableRecords),
   /**
    * The host's clock when it built the config, so clients can count live
    * elapsed times against host timestamps despite clock skew. Only a

@@ -63,7 +63,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
-import { HealingBuild, readServerIssues } from "./RecordHealing.ts";
+import { HealingBuild, readUnreadableRecords } from "./RecordHealing.ts";
 import { THREAD_FIELDS, UNREADABLE_WORKTREE_PATH } from "./ThreadRow.ts";
 import {
   isUndecodableRecord,
@@ -418,10 +418,9 @@ it.effect.each(DAMAGED)("one record with $kind does not close its thread", ({ pa
     const [hidden] = yield* sql<{ readonly count: number }>`
       SELECT COUNT(*) AS count FROM fork_healed_records WHERE replacement_json IS NULL
     `;
-    const issues = yield* readServerIssues(sql);
-    assert.equal(issues.length, 1);
+    const unreadable = yield* readUnreadableRecords(sql);
     assert.equal(
-      issues[0]?.records.reduce((sum, record) => sum + record.count, 0),
+      unreadable?.records.reduce((sum, record) => sum + record.count, 0),
       hidden?.count,
     );
   }).pipe(Effect.provide(layerTest)),
