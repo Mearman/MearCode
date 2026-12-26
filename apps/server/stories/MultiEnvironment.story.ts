@@ -375,32 +375,28 @@ describe("a topology", () => {
 });
 
 describe("a server that is still starting", () => {
-  it.live.skipIf(isWindows)(
-    "describes itself while its startup is held",
-    () =>
-      Effect.gen(function* () {
-        const { environments } = yield* Topology.make({ starting: { holdStartup: true } });
-        const { starting } = environments;
-        const http = yield* HttpClient.HttpClient;
+  it.live.skipIf(isWindows)("describes itself while its startup is held", () =>
+    Effect.gen(function* () {
+      const { environments } = yield* Topology.make({ starting: { holdStartup: true } });
+      const { starting } = environments;
+      const http = yield* HttpClient.HttpClient;
 
-        // Asked first, and left waiting: this route takes a server that is ready.
-        const gated = yield* http
-          .get(`${starting.origin}/api/auth/session`)
-          .pipe(Effect.forkScoped);
-        const description = yield* http.get(`${starting.origin}/.well-known/t3/environment`).pipe(
-          Effect.timeoutOrElse({
-            duration: "60 seconds",
-            orElse: () => Effect.die("the description waited for the held startup"),
-          }),
-        );
-        assert.strictEqual(description.status, 200);
-        assert.isUndefined(gated.pollUnsafe());
+      // Asked first, and left waiting: this route takes a server that is ready.
+      const gated = yield* http.get(`${starting.origin}/api/auth/session`).pipe(Effect.forkScoped);
+      const description = yield* http.get(`${starting.origin}/.well-known/t3/environment`).pipe(
+        Effect.timeoutOrElse({
+          duration: "60 seconds",
+          orElse: () => Effect.die("the description waited for the held startup"),
+        }),
+      );
+      assert.strictEqual(description.status, 200);
+      assert.isUndefined(gated.pollUnsafe());
 
-        yield* starting.releaseStartup;
-        assert.strictEqual((yield* Fiber.join(gated)).status, 200);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
-      ),
+      yield* starting.releaseStartup;
+      assert.strictEqual((yield* Fiber.join(gated)).status, 200);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
+    ),
   );
 });
