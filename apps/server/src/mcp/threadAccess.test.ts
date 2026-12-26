@@ -209,6 +209,7 @@ const LinkProbeToolkit = Toolkit.make(
   Tool.make("writes_owner_work", targeted),
   Tool.make("writes_with_capability", targeted),
   Tool.make("writes_threads", targeted),
+  Tool.make("writes_departed_copies", targeted),
   Tool.make("starts_threads", targeted),
   Tool.make("writes_environment", targeted),
   Tool.make("either_write", targeted),
@@ -231,6 +232,7 @@ const ranWith = (input: {
   threadId?: ThreadId | undefined;
   targetThreadId?: ThreadId | undefined;
   runId?: RunId | undefined;
+  clientRequestId?: string | undefined;
 }) =>
   input.runId !== undefined && input.runId !== runHere
     ? Effect.fail(runNotFound)
@@ -399,6 +401,15 @@ const makeLinkServer = (movedAgain?: MovedAgain, older = false) => {
       writes_threads: McpToolAccess.writesThreads(
         (input) => [input.threadId, input.targetThreadId],
         ranWith,
+      ),
+      writes_departed_copies: McpToolAccess.writesThreads(
+        (input) => [input.threadId, input.targetThreadId],
+        ranWith,
+        {
+          accepts: (input, parameter) =>
+            parameter === "threadId" && input.clientRequestId !== "refuse",
+          refusalHint: "File the copy in the app.",
+        },
       ),
       starts_threads: McpToolAccess.startsThreads(() => ({}), ranWith, "stamped"),
       writes_environment: McpToolAccess.writesEnvironment(ranWith),
@@ -777,4 +788,24 @@ it.effect("follows a run an older peer lacks to where the thread went from there
       makeLinkServer({ environmentId: attic, label: "Attic", threadId: furtherId }, true),
     ),
   ),
+);
+
+it.effect("acts on a copy a move left here only where the tool's rule accepts it", () =>
+  Effect.gen(function* () {
+    const accepted = yield* call("writes_departed_copies", { threadId: departedId }, outsideClient);
+    expect(accepted).toMatchObject({
+      ran: `here ${departedId}`,
+      moved: { environmentId: box, threadId: there, followed: false },
+    });
+    for (const args of [
+      { threadId: departedId, clientRequestId: "refuse" },
+      { threadId: departedId, targetThreadId: departedId },
+    ]) {
+      const refused = yield* call("writes_departed_copies", args, outsideClient);
+      expect(refused.code).toBe("thread_not_sendable");
+      expect(refused.message).toContain("File the copy in the app.");
+    }
+    const linked = yield* call("writes_departed_copies", { threadId: departedFullAccessId });
+    expect(linked.code).toBe("runtime_mode_escalation_denied");
+  }).pipe(Effect.provide(makeLinkServer())),
 );

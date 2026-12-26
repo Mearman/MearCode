@@ -153,6 +153,8 @@ interface BoxThread {
   readonly gone: Ref.Ref<boolean>;
   /** The thread there has moved on to another machine. */
   readonly departed: Ref.Ref<boolean>;
+  /** The copy it left there still runs a background command. */
+  readonly workLeft: Ref.Ref<boolean>;
   readonly interrupted: Ref.Ref<number>;
   /** What each interrupt or stop there did, once per command id. */
   readonly stops: Ref.Ref<ReadonlyArray<"interrupt" | "thread.stop" | "delegated-tasks">>;
@@ -200,6 +202,7 @@ const makeBoxThread = Effect.gen(function* () {
     nestedSettled: yield* Deferred.make<void>(),
     gone: yield* Ref.make(false),
     departed: yield* Ref.make(false),
+    workLeft: yield* Ref.make(false),
     interrupted: yield* Ref.make(0),
     stops: yield* Ref.make<ReadonlyArray<"interrupt" | "thread.stop" | "delegated-tasks">>([]),
     runless: yield* Ref.make(false),
@@ -288,6 +291,9 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
         ...liveThreadShell(threadId, { runtimeMode: "full-access" }),
         projectId: boxProject,
         ...(linkOrigin === null ? {} : { linkOrigin }),
+        ...((yield* Ref.get(thread.workLeft))
+          ? { pendingBackgroundTasks: [{ taskId: "dev-server", kind: "command" as const }] }
+          : {}),
         ...((yield* Ref.get(thread.departed))
           ? {
               handoff: {
@@ -2224,6 +2230,24 @@ it.effect("stopping a task whose thread moved on from there has nothing left to 
 
       expect((yield* stoppedThere(a, delegated.taskId, null))?.status).toBe("interrupted");
       expect(yield* Ref.get(thread.interrupted)).toBe(0);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("stopping a task whose thread moved on stops the work it left running there", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation();
+      const delegated = yield* delegateToBox(a);
+      yield* Ref.set(thread.departed, true);
+      yield* Ref.set(thread.workLeft, true);
+      yield* a.threads.stopDelegatedTasks({
+        threadId: parentThreadId,
+        commandId: CommandId.make("command:stop:work-left"),
+      });
+
+      expect((yield* stoppedThere(a, delegated.taskId, null))?.status).toBe("interrupted");
+      expect(yield* Ref.get(thread.stops)).toEqual(["thread.stop", "delegated-tasks"]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

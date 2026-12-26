@@ -6,6 +6,7 @@ import {
   MessageId,
   NodeId,
   ProjectId,
+  ProviderThreadId,
   RunId,
   ScheduledTaskId,
   ThreadId,
@@ -36,8 +37,12 @@ import * as McpServer from "effect/ai/McpServer";
 
 import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
 import {
+  makeNode,
+  makeProviderThread,
   makeRun,
   makeTurnItem,
+  nodeUpdatedEvent,
+  providerThreadUpdatedEvent,
   runEvent,
   threadCreatedEvent,
 } from "../../../testkit/PersistenceFixtures.ts";
@@ -1359,6 +1364,126 @@ it.effect("t3_queue judges a pull request wake against the notices already deliv
           getMessagesById: () => Effect.succeed(new Map([[wake.id, wake as never]])),
         }),
       }),
+    ),
+  );
+});
+
+it.effect("stops, forks and refuses to file the copy a moved thread left here", () => {
+  const box = EnvironmentId.make("environment-box");
+  const movedTo = ThreadId.make("thread:on-box");
+  const busy = ThreadId.make("thread:moved-with-work-left");
+  const idle = ThreadId.make("thread:moved-with-nothing-left");
+  const movedCopy = (id: ThreadId) => ({
+    ...McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "auto" }),
+    handoff: {
+      state: "departed" as const,
+      handoffId: `handoff:${id}`,
+      environmentId: box,
+      label: "Box",
+      threadId: movedTo,
+    },
+  });
+  const endedRun = (id: ThreadId) => RunId.make(`run:${id}`);
+  const layerSupport = layerCoreSupport();
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const eventSink = yield* EventSink.EventSinkV2;
+    yield* eventSink.write({
+      events: [busy, idle].flatMap((id) => {
+        const copy = movedCopy(id);
+        const { thread } = McpToolAccessTestkit.idleThreadProjection(copy);
+        const providerThreadId = ProviderThreadId.make(`provider-thread:${id}`);
+        const rootNodeId = NodeId.make(`node:${id}`);
+        return [
+          threadCreatedEvent(`seed:${id}`, {
+            ...thread,
+            handoff: copy.handoff,
+            activeProviderThreadId: providerThreadId,
+          }),
+          providerThreadUpdatedEvent(
+            `seed:provider:${id}`,
+            makeProviderThread(id, providerThreadId, copy.createdAt, {
+              pendingBackgroundTasks:
+                id === busy ? [{ taskId: "dev-server", kind: "command" as const }] : [],
+            }),
+          ),
+          runEvent(
+            `seed:run:${id}`,
+            "run.created",
+            makeRun(id, endedRun(id), copy.createdAt, { providerThreadId, rootNodeId }),
+          ),
+          nodeUpdatedEvent(
+            `seed:node:${id}`,
+            makeNode(id, rootNodeId, copy.createdAt, {
+              runId: endedRun(id),
+              kind: "root_turn",
+              status: "completed",
+            }),
+          ),
+        ];
+      }),
+    });
+    const call = (name: string, args: Record<string, unknown>) =>
+      server.callTool({ name, arguments: args }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...clientScope("full-access"),
+          threadGroups: true,
+        }),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    const moved = { environmentId: box, threadId: movedTo, followed: false };
+
+    for (const [name, args] of [
+      ["t3_thread_interrupt", { stop: true }],
+      ["t3_thread_force_stop", { runId: endedRun(idle) }],
+    ] as const) {
+      expect(declaredFailure(yield* call(name, { threadId: idle, ...args }))).toMatchObject({
+        code: "thread_not_sendable",
+      });
+    }
+    // Interrupting asks for a turn to end, and the thread's turns run where it went.
+    expect(declaredFailure(yield* call("t3_thread_interrupt", { threadId: busy }))).toMatchObject({
+      code: "thread_not_sendable",
+    });
+    const stopped = yield* call("t3_thread_interrupt", { threadId: busy, stop: true });
+    expect(stopped.structuredContent).toMatchObject({ threadId: busy, moved });
+    const { turnItems } = yield* threads.getThreadRecords(busy, ["turnItems"]);
+    expect(turnItems.map((item) => [item.type, item.runId])).toContainEqual([
+      "run_interrupt_request",
+      endedRun(busy),
+    ]);
+
+    const forked = yield* call("t3_thread_transfer", {
+      action: "fork",
+      threadId: idle,
+      sourcePoint: { type: "run", runId: endedRun(idle) },
+    });
+    expect(declaredFailure(forked)).toBeUndefined();
+    expect(forked.structuredContent).toMatchObject({ moved });
+    const { targetThreadId } = forked.structuredContent as { targetThreadId: ThreadId };
+    expect((yield* threads.getThreadShell(targetThreadId))?.handoff).toBeUndefined();
+    const merged = yield* call("t3_thread_transfer", {
+      action: "merge_back",
+      threadId: targetThreadId,
+      targetThreadId: idle,
+    });
+    expect(declaredFailure(merged)).toMatchObject({ code: "thread_not_sendable" });
+
+    for (const [name, args] of [
+      ["t3_thread_organize", { action: "archive" }],
+      ["t3_thread_group", { action: "ungroup" }],
+    ] as const) {
+      const refused = declaredFailure(yield* call(name, { threadId: idle, ...args }));
+      expect(refused.code).toBe("thread_not_sendable");
+      expect(refused.message).toContain("the copy left here in the app");
+    }
+  }).pipe(
+    Effect.provide(
+      Layer.merge(McpHttpServer.layerThreadToolkit, McpHttpServer.layerOrchestratorToolkit).pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(layerSupport),
+      ),
     ),
   );
 });

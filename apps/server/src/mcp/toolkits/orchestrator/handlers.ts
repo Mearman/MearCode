@@ -1,3 +1,4 @@
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
@@ -26,6 +27,10 @@ const UNMATCHED_WAIT_CODES = {
   never_listed: "task_not_found_never_listed",
   foreground_subagent: "task_owned_by_foreground_subagent",
 } as const;
+
+/** A move waits for turns and subagents to end, but not for other background work, such as a server. */
+const stillHasWork = (copy: OrchestrationV2ThreadShell) =>
+  (copy.pendingBackgroundTasks?.length ?? 0) > 0;
 
 const handlers = {
   orchestrator_capabilities: McpToolAccess.reads((input) =>
@@ -325,6 +330,7 @@ const handlers = {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         return yield* service.interruptThread(scope, input);
       }),
+    { accepts: (input, _parameter, copy) => input.stop === true && stillHasWork(copy) },
   ),
   t3_thread_force_stop: McpToolAccess.writesThreads(
     (input) => [input.threadId],
@@ -334,6 +340,7 @@ const handlers = {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         return yield* service.forceStopThread(scope, input);
       }),
+    { accepts: (_input, _parameter, copy) => stillHasWork(copy) },
   ),
 } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
 

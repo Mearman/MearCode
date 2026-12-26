@@ -158,7 +158,10 @@ const isModeRefusal = (error: OrchestratorMcpFailure) =>
   error.code === "runtime_mode_escalation_denied" ||
   error.code === "interaction_mode_escalation_denied";
 
-/** Nothing runs in the copy a move left there: a thread moves only once its turns have ended. */
+/**
+ * A stop is refused on the copy a move left there only when nothing still runs in it, and a move
+ * waits for its turns to end, so there is nothing left to stop.
+ */
 const isMovedOn = (error: OrchestratorMcpFailure) => error.code === "thread_not_sendable";
 
 /**

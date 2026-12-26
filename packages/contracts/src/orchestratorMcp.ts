@@ -790,6 +790,7 @@ export const OrchestratorMcpThreadInterruptInput = Schema.Struct({
 export type OrchestratorMcpThreadInterruptInput = typeof OrchestratorMcpThreadInterruptInput.Type;
 
 export const OrchestratorMcpThreadInterruptResult = Schema.Struct({
+  moved: OrchestratorMcpThreadMoved,
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
   status: Schema.Union([

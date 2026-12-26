@@ -35,6 +35,7 @@ import {
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadListInput,
   OrchestratorMcpThreadListResult,
+  OrchestratorMcpThreadMoved,
   OrchestratorMcpThreadReadInput,
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadSendInput,
@@ -337,7 +338,10 @@ const ThreadForceStopTool = Tool.make("t3_thread_force_stop", {
   description:
     "Force stop a thread's specified run after it ignores Stop. Can kill the thread's agent process. Use only when the user asks to force stop. For a delegate, use `task_cancel`.",
   parameters: OrchestratorMcpThreadForceStopInput,
-  success: OrchestrationV2ForceStopThreadResult,
+  success: Schema.Struct({
+    ...OrchestrationV2ForceStopThreadResult.fields,
+    moved: OrchestratorMcpThreadMoved,
+  }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
