@@ -1,6 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- a start waits for a turn of Node's own loop.
-import * as NodeTimers from "node:timers";
-
 import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
@@ -11,6 +8,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
+import { nextStartTurn } from "./startTurns.ts";
 
 /**
  * Exposes the active Linux process-launcher helper PID so callers such as port discovery can
@@ -22,18 +20,8 @@ export class ProcessLauncher extends Context.Reference<{
   defaultValue: () => ({ currentPid: Effect.undefined }),
 }) {}
 
-// A native start blocks the event loop, and a batch of them would run back to back in one turn.
-// Each caller takes a later turn than the one before, so I/O is served between any two starts.
-const startingOnePerTurn = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) => {
-  let turns = Promise.resolve();
-  const nextTurn = Effect.promise(
-    () =>
-      (turns = turns.then(
-        () => new Promise<void>((resolve) => void NodeTimers.setImmediate(resolve)),
-      )),
-  );
-  return ChildProcessSpawner.make((command) => Effect.andThen(nextTurn, spawner.spawn(command)));
-};
+const startingOnePerTurn = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
+  ChildProcessSpawner.make((command) => Effect.andThen(nextStartTurn, spawner.spawn(command)));
 
 // On Linux, libuv forks the whole server for every spawn and blocks the event loop while the
 // kernel copies its page tables, so commands are launched by a small long-lived helper instead.
