@@ -1,5 +1,6 @@
 import { AudioPreview } from "../files/AudioPreview";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { RegistryContext } from "@effect/atom-react";
 import {
   CheckpointId,
@@ -3241,4 +3242,36 @@ it("fills a secret request field that holds only whitespace from a composer past
   );
   expect(filled).toBe(true);
   expect(input.value).toBe("sk-test-dummy-value");
+});
+
+describe("jumping to where a message was sent", () => {
+  const filler = (from: number) =>
+    Array.from({ length: 40 }, (_, index) =>
+      message(`Line ${from + index}`, {}, `m${from + index}`),
+    );
+  const call = (id: string) =>
+    work(id, { label: id, tone: "tool", itemType: "dynamic_tool_call", toolName: id });
+
+  it.each([
+    { name: "a call on its own", calls: ["send"] },
+    { name: "a call folded into a tool group", calls: ["read", "grep", "send", "edit"] },
+  ])("scrolls to $name", async ({ calls }) => {
+    const props = baseProps();
+    await using screen = await renderTimeline(
+      [...filler(0), ...calls.map(call), ...filler(100)],
+      props,
+    );
+    const viewport = () => props.listRef.current!.getScrollableNode()!;
+    await vi.waitFor(() => expect(props.listRef.current?.getScrollableNode()).toBeTruthy());
+    await act(async () => requestThreadMessageJump(props.routeThreadKey, MessageId.make("send")));
+    await vi.waitFor(() => {
+      const target =
+        screen.container.querySelector('[data-work-entry-id="send"]') ??
+        screen.container.querySelector('[data-timeline-row-id="send"]');
+      expect(target).not.toBeNull();
+      const box = target!.getBoundingClientRect();
+      expect(box.top).toBeGreaterThanOrEqual(viewport().getBoundingClientRect().top);
+      expect(box.bottom).toBeLessThanOrEqual(viewport().getBoundingClientRect().bottom);
+    });
+  });
 });
