@@ -40,6 +40,7 @@ import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as RecordHealing from "./RecordHealing.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import {
   makeDynamicToolItem,
@@ -896,8 +897,10 @@ it.effect("a deleted source stays while a live thread names a place that cannot 
     const folder = (payload: Statement.Fragment) => sql`json_set(${payload}, '$.worktreePath', 7)`;
     assert.equal(yield* withPayload(fork, folder, other), 0);
     // Its own row can be beyond repair, which must not keep what a person deleted.
+    yield* RecordHealing.keepThreadRow(sql, other.id, "a");
     assert.isAbove(yield* withPayload(other, () => sql`'{broken'`, other), 0);
     assert.equal(yield* contentRowCount(other.id), 0);
+    assert.deepEqual(yield* sql`SELECT * FROM fork_healed_records`, []);
   }).pipe(Effect.provide(layerTest)),
 );
 
