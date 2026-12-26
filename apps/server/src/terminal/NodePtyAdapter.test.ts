@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
+import * as BlockingWork from "../observability/blockingWork.ts";
 import * as NodePtyAdapter from "./NodePtyAdapter.ts";
 import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
 
@@ -288,5 +289,15 @@ it.live("starts at most one terminal in each event-loop turn", () =>
 
     assert.strictEqual(startedIn.length, 20);
     assert.strictEqual(new Set(startedIn).size, 20);
+  }).pipe(Effect.scoped, Effect.provide(layerTestFor("darwin"))),
+);
+
+it.live("records a terminal start in the stall record", () =>
+  Effect.gen(function* () {
+    const adapter = yield* PtyAdapter.PtyAdapter;
+    const recorder = yield* BlockingWork.makeRecorder;
+    yield* Effect.scoped(adapter.spawn(spawnInput));
+    const starts = recorder.take().filter((entry) => entry.kind === "processStart");
+    assert.strictEqual(starts.length, 1);
   }).pipe(Effect.scoped, Effect.provide(layerTestFor("darwin"))),
 );
