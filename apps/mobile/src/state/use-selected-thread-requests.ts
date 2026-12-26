@@ -44,6 +44,7 @@ import {
   unsentCustomAnswers,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
+import { mayDecide } from "@t3tools/client-runtime/state/threads";
 import * as Atom from "effect/reactivity/Atom";
 
 import { environmentThreadDetails, threadEnvironment } from "./threads";
@@ -384,10 +385,8 @@ export function useSelectedThreadRequests() {
     ) {
       return;
     }
-    if (
-      activePendingApprovals.find((approval) => approval.requestId === requestId)
-        ?.responseCapability !== "live"
-    ) {
+    const approval = activePendingApprovals.find((entry) => entry.requestId === requestId);
+    if (approval?.responseCapability !== "live" || !mayDecide(approval, decision)) {
       return;
     }
 

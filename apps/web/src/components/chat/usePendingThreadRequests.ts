@@ -15,6 +15,7 @@ import {
   seedUserInputDraftAnswers,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
+import { mayDecide } from "@t3tools/client-runtime/state/threads";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -382,6 +383,8 @@ export function usePendingThreadRequests(input: {
     setRespondingRequestIds((existing) =>
       existing.includes(requestId) ? existing : [...existing, requestId],
     );
+    const approval = activePendingApprovals.find((entry) => entry.requestId === requestId);
+    if (approval && !mayDecide(approval, decision)) return;
     const result = await respondToThreadApproval({
       environmentId,
       input: {

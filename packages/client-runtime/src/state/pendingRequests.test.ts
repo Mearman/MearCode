@@ -18,7 +18,10 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -26,15 +29,20 @@ import {
   type PreparedConnection,
   type SupervisorConnectionState,
 } from "../connection/model.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { respondToThreadUserInput } from "../operations/commands.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type * as RpcSession from "../rpc/session.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
 import {
   approvalDecisionOptions,
+  createPendingRequestAtoms,
   fetchPendingRequests,
   pendingRequestsFromRead,
+  startPendingRequestLoader,
 } from "./pendingRequests.ts";
+import type { PendingThreadRequests } from "./threadRequests.ts";
 import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
 
 const threadId = ThreadId.make("thread-waiting");
@@ -103,6 +111,9 @@ const makeSupervisor = Effect.fn("TestPendingRequests.makeSupervisor")(function*
   readonly reads: OrchestrationV2GetPendingRequestsInput[];
   readonly commands: OrchestrationV2Command[];
   readonly capability: boolean;
+  readonly serve?: (
+    requested: OrchestrationV2GetPendingRequestsInput,
+  ) => OrchestrationV2PendingRequests;
 }) {
   const client = {
     [ORCHESTRATION_V2_WS_METHODS.getPendingRequests]: (
@@ -110,6 +121,7 @@ const makeSupervisor = Effect.fn("TestPendingRequests.makeSupervisor")(function*
     ) =>
       Effect.sync(() => {
         input.reads.push(requested);
+        if (input.serve) return input.serve(requested);
         return requested.requestId === undefined ? read("rm", true) : read("rm -r build", false);
       }),
     [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
@@ -232,4 +244,119 @@ describe("pending requests without their thread", () => {
       expect(pendingRequestsFromRead(value).approvals).toHaveLength(1);
     }).pipe(Effect.provide(pageLoader(loads)));
   });
+
+  it.effect("drops a request resolved before its cut text loaded", () =>
+    Effect.gen(function* () {
+      const supervisor = yield* makeSupervisor({
+        reads: [],
+        commands: [],
+        capability: true,
+        serve: (requested) =>
+          requested.requestId === undefined
+            ? read("rm", true)
+            : { snapshotSequence: 2, runtimeRequests: [], turnItems: [], cut: [] },
+      });
+      const value = yield* fetchPendingRequests(threadId, () => Effect.void).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      );
+      expect(pendingRequestsFromRead(value).approvals).toEqual([]);
+      expect(pendingRequestsFromRead(value).userInputs).toHaveLength(1);
+    }).pipe(Effect.provide(pageLoader([]))),
+  );
+
+  it.effect("follows the shell without subscribing to the thread", () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("environment-1");
+      const ref = { environmentId, threadId };
+      const both = read("rm -r build", false);
+      const only = (id: "question" | "approval", sequence: number) => ({
+        snapshotSequence: sequence,
+        runtimeRequests: both.runtimeRequests.filter((entry) => entry.id === id),
+        turnItems: both.turnItems.filter((item) => item.requestId === id),
+        cut: [],
+      });
+      let served: OrchestrationV2PendingRequests = only("question", 1);
+      const supervisor = yield* makeSupervisor({
+        reads: [],
+        commands: [],
+        capability: true,
+        serve: () => served,
+      });
+      const runtime = Atom.runtime(
+        Layer.merge(
+          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, {
+            run: <A, E, R>(_id: EnvironmentId, effect: Effect.Effect<A, E, R>) =>
+              Effect.provideService(
+                effect,
+                EnvironmentSupervisor.EnvironmentSupervisor,
+                supervisor,
+              ),
+            followStream: <A, E, R>(_id: EnvironmentId, stream: Stream.Stream<A, E, R>) =>
+              Stream.provideService(
+                stream,
+                EnvironmentSupervisor.EnvironmentSupervisor,
+                supervisor,
+              ),
+            stateChanges: () => SubscriptionRef.changes(supervisor.state),
+          } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+          pageLoader([]),
+        ),
+      );
+      const waiting = (requestId: string, version: number) =>
+        ({
+          environmentId,
+          id: threadId,
+          waitingRequestId: requestId,
+          waitingRequestKey: `${requestId} ${version}`,
+        }) as EnvironmentThreadShell;
+      const shell = Atom.make<EnvironmentThreadShell>(waiting("question", 1)).pipe(Atom.keepAlive);
+      const fromThread = Atom.make<PendingThreadRequests | null>(null).pipe(Atom.keepAlive);
+      const sequence = Atom.make(0).pipe(Atom.keepAlive);
+      const noRows = Atom.make([]);
+      const atoms = createPendingRequestAtoms({
+        runtime,
+        threadShellAtom: () => shell,
+        detail: {
+          pendingRequestsAtom: () => fromThread,
+          sequenceAtom: () => sequence,
+          visibleTurnItemsAtom: () => noRows,
+        },
+      });
+      const registry = AtomRegistry.make();
+      const stop = startPendingRequestLoader({
+        registry,
+        threadsAtom: Atom.make((get) => [get(shell)]),
+        readAtom: atoms.pendingReadAtom,
+      });
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          stop();
+          registry.dispose();
+        }),
+      );
+      const shows = (ids: ReadonlyArray<string>) =>
+        AtomRegistry.toStream(registry, atoms.pendingRequestsAtom(ref)).pipe(
+          Stream.filter((value) => {
+            const shown = [...(value?.approvals ?? []), ...(value?.userInputs ?? [])]
+              .map((entry) => String(entry.requestId))
+              .toSorted();
+            return shown.join() === ids.join();
+          }),
+          Stream.runHead,
+        );
+
+      yield* shows(["question"]);
+      served = { ...both, snapshotSequence: 2 };
+      registry.set(shell, waiting("approval", 2));
+      yield* shows(["approval", "question"]);
+      served = only("approval", 3);
+      registry.set(shell, waiting("approval", 3));
+      yield* shows(["approval"]);
+
+      // The thread's stream takes over once it has applied what the read saw.
+      registry.set(fromThread, { approvals: [], userInputs: [] });
+      registry.set(sequence, 3);
+      yield* shows([]);
+    }),
+  );
 });

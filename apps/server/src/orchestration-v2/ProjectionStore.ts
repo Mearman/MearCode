@@ -10685,86 +10685,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         sql.withTransaction(effect).pipe(Effect.mapError(controlReadError(threadId))),
     );
 
-    const getPendingRequestRecords: ProjectionStoreV2Shape["getPendingRequestRecords"] = (
-      threadId,
-    ) =>
-      sql
-        .withTransaction(
-          Effect.gen(function* () {
-            const { thread } = yield* getThreadRecords(threadId, []);
-            if (thread.deletedAt !== null)
-              return yield* new ProjectionStoreThreadNotFoundError({ threadId });
-            const requestRows = yield* sql<PayloadRow>`
-              SELECT payload_json FROM orchestration_v2_projection_runtime_requests
-              WHERE thread_id = ${threadId} AND status = 'pending'
-              ORDER BY created_at, runtime_request_id
-            `;
-            const runtimeRequests = yield* Effect.forEach(requestRows, (row) =>
-              decodeRuntimeRequestPayload(row.payload_json),
-            );
-            const requestCards = yield* decodeRows(
-              decodeTurnItemPayload,
-              threadId,
-            )(
-              yield* sql<PayloadRow>`
-                SELECT item.payload_json
-                FROM orchestration_v2_projection_runtime_requests AS request
-                CROSS JOIN orchestration_v2_projection_turn_items AS item
-                  ON item.node_id = request.node_id
-                  AND item.type IN ('approval_request', 'user_input_request')
-                  AND json_extract(item.payload_json, '$.requestId') = request.runtime_request_id
-                WHERE request.thread_id = ${threadId} AND request.status = 'pending'
-                  AND item.thread_id = ${threadId}
-                ORDER BY item.ordinal, item.turn_item_id
-              `,
-            );
-            const userCards = yield* decodeRows(
-              decodeTurnItemPayload,
-              threadId,
-            )(
-              yield* sql<PayloadRow>`
-                SELECT item.payload_json
-                FROM orchestration_v2_projection_turn_items item
-                WHERE item.thread_id = ${threadId} AND item.status = 'waiting'
-                  AND (
-                    (item.type = 'secret_request' AND item.run_id IN (
-                      SELECT run_id FROM orchestration_v2_projection_runs
-                      WHERE thread_id = ${threadId}
-                        AND status IN ('preparing', 'starting', 'running', 'waiting')
-                    ))
-                    OR (item.type = 'link_request' AND NOT EXISTS (
-                      SELECT 1 FROM orchestration_v2_projection_runs later
-                      WHERE later.thread_id = ${threadId} AND later.status = 'completed'
-                        AND later.requested_at > COALESCE(
-                          json_extract(item.payload_json, '$.startedAt'), item.updated_at
-                        )
-                    ))
-                  )
-                ORDER BY item.ordinal, item.turn_item_id
-              `,
-            );
-            const rows = yield* sql<{ readonly snapshot_sequence: number | null }>`
-              SELECT MAX(sequence) AS snapshot_sequence
-              FROM orchestration_events
-              WHERE application_event_version = 2
-                AND aggregate_kind = 'thread'
-                AND stream_id = ${threadId}
-            `;
-            return {
-              snapshotSequence: rows[0]?.snapshot_sequence ?? 0,
-              runtimeRequests,
-              turnItems: [...requestCards, ...userCards],
-            };
-          }),
-        )
-        .pipe(
-          Effect.mapError((cause) =>
-            isProjectionStoreThreadNotFoundError(cause) || isProjectionStoreReadError(cause)
-              ? cause
-              : controlReadError(threadId)(cause),
-          ),
-        );
-
     const getThreadSnapshot: ProjectionStoreV2Shape["getThreadSnapshot"] = (threadId) =>
       sql
         .withTransaction(
@@ -13338,6 +13258,116 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       WHERE link.thread_id = t.thread_id
         AND link.type = 'link_request' AND link.status = 'waiting'
     ) THEN ${latestUserAuthoredMessageAt} END`;
+
+    const getPendingRequestRecords: ProjectionStoreV2Shape["getPendingRequestRecords"] = (
+      threadId,
+    ) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const { thread } = yield* getThreadRecords(threadId, []);
+            if (thread.deletedAt !== null)
+              return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+            const requestRows = yield* sql<PayloadRow>`
+              SELECT payload_json FROM orchestration_v2_projection_runtime_requests
+              WHERE thread_id = ${threadId} AND status = 'pending'
+              ORDER BY created_at, runtime_request_id
+            `;
+            const runtimeRequests = yield* Effect.forEach(requestRows, (row) =>
+              decodeRuntimeRequestPayload(row.payload_json),
+            );
+            const requestCards = yield* decodeRows(
+              decodeTurnItemPayload,
+              threadId,
+            )(
+              yield* sql<PayloadRow>`
+                SELECT item.payload_json
+                FROM orchestration_v2_projection_runtime_requests AS request
+                CROSS JOIN orchestration_v2_projection_turn_items AS item
+                  ON item.node_id = request.node_id
+                  AND item.type IN ('approval_request', 'user_input_request')
+                  AND json_extract(item.payload_json, '$.requestId') = request.runtime_request_id
+                WHERE request.thread_id = ${threadId} AND request.status = 'pending'
+                  AND item.thread_id = ${threadId}
+                ORDER BY item.ordinal, item.turn_item_id
+              `,
+            );
+            // Shaped like the shell's card queries, so both read through the same partial indexes.
+            const secretCards = yield* decodeRows(
+              decodeTurnItemPayload,
+              threadId,
+            )(
+              yield* sql<PayloadRow>`
+                SELECT secret.payload_json
+                FROM orchestration_v2_projection_runs r
+                CROSS JOIN orchestration_v2_projection_turn_items secret
+                  INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
+                WHERE r.thread_id = ${threadId}
+                  AND r.status IN ('preparing', 'starting', 'running', 'waiting')
+                  AND secret.thread_id = ${threadId} AND secret.run_id = r.run_id
+                  AND secret.status IN ('pending', 'running', 'waiting')
+                  AND secret.type = 'secret_request' AND secret.status = 'waiting'
+                ORDER BY secret.ordinal, secret.turn_item_id
+              `,
+            );
+            const linkCards = yield* decodeRows(
+              decodeTurnItemPayload,
+              threadId,
+            )(
+              yield* sql<PayloadRow>`
+                SELECT link.payload_json
+                FROM orchestration_v2_projection_turn_items link
+                  INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
+                WHERE link.thread_id = ${threadId}
+                  AND link.type = 'link_request' AND link.status = 'waiting'
+                  -- linkCardStillAsks: a later completed run has moved past the card.
+                  AND NOT EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs later
+                    WHERE later.thread_id = ${threadId} AND later.status = 'completed'
+                      AND later.requested_at > COALESCE(
+                        json_extract(link.payload_json, '$.startedAt'), link.updated_at
+                      )
+                      AND NOT ${isSilentShellRun("later")}
+                  )
+                ORDER BY link.ordinal, link.turn_item_id
+              `,
+            );
+            // And so has a message the user wrote after it.
+            const written =
+              linkCards.length === 0
+                ? []
+                : yield* sql<{ readonly written_at: string | null }>`
+                    SELECT ${latestUserMessage(true)} AS written_at
+                    FROM orchestration_v2_projection_threads t
+                    WHERE t.thread_id = ${threadId}
+                  `;
+            const writtenAt = written[0]?.written_at ?? null;
+            const movedOnAt = writtenAt === null ? null : DateTime.makeUnsafe(writtenAt);
+            const rows = yield* sql<{ readonly snapshot_sequence: number | null }>`
+              SELECT MAX(sequence) AS snapshot_sequence
+              FROM orchestration_events
+              WHERE application_event_version = 2
+                AND aggregate_kind = 'thread'
+                AND stream_id = ${threadId}
+            `;
+            return {
+              snapshotSequence: rows[0]?.snapshot_sequence ?? 0,
+              runtimeRequests,
+              turnItems: [
+                ...requestCards,
+                ...secretCards,
+                ...linkCards.filter((item) => linkCardStillAsks(item, movedOnAt)),
+              ],
+            };
+          }),
+        )
+        .pipe(
+          Effect.mapError((cause) =>
+            isProjectionStoreThreadNotFoundError(cause) || isProjectionStoreReadError(cause)
+              ? cause
+              : controlReadError(threadId)(cause),
+          ),
+        );
 
     const selectShellThreadRows = (
       threadId?: ThreadId,

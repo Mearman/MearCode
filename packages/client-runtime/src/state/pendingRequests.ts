@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as Semaphore from "effect/Semaphore";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import type * as EnvironmentRegistry from "../connection/registry.ts";
@@ -59,6 +60,17 @@ function withWholeRequest(
   requestId: RuntimeRequestId,
   whole: OrchestrationV2PendingRequests,
 ): OrchestrationV2PendingRequests {
+  // Resolved between the two reads: a cut copy left behind would offer to approve cut text.
+  if (!whole.runtimeRequests.some((request) => request.id === requestId)) {
+    return {
+      ...read,
+      runtimeRequests: read.runtimeRequests.filter((request) => request.id !== requestId),
+      turnItems: read.turnItems.filter(
+        (item) => !("requestId" in item) || item.requestId !== requestId,
+      ),
+      cut: read.cut.filter((id) => id !== requestId),
+    };
+  }
   const replacements = new Map(whole.turnItems.map((item) => [item.id, item]));
   return {
     ...read,
@@ -66,6 +78,8 @@ function withWholeRequest(
     cut: read.cut.filter((id) => id !== requestId),
   };
 }
+
+const pageLocks = new WeakMap<object, Semaphore.Semaphore>();
 
 /**
  * Reads what a thread waits on. A server that has the read is asked for it, and each request it
@@ -98,7 +112,10 @@ export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRe
   const prepared = yield* SubscriptionRef.get(supervisor.prepared);
   if (Option.isNone(prepared)) return NOTHING_PENDING;
   const loader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
-  const page = yield* loader.load(prepared.value, threadId);
+  // One page at a time per environment; a read superseded while queued is interrupted unsent.
+  const lock = pageLocks.get(supervisor) ?? Semaphore.makeUnsafe(1);
+  pageLocks.set(supervisor, lock);
+  const page = yield* lock.withPermits(1)(loader.load(prepared.value, threadId));
   return page._tag === "present"
     ? pendingRequestsInPage(page.snapshot.snapshotSequence, page.snapshot.projection)
     : NOTHING_PENDING;
@@ -118,14 +135,16 @@ export function pendingRequestsFromRead(
   };
 }
 
-/** A cut approval offers only the decisions that refuse it: nobody approves what they cannot see. */
+/** A cut approval takes only the decisions that refuse it: nobody approves what they cannot see. */
+export function mayDecide(approval: Pick<ThreadPendingApproval, "cut">, decision: string): boolean {
+  return !approval.cut || decision === "decline" || decision === "cancel";
+}
+
 export function approvalDecisionOptions<Choice extends { readonly decision: string }>(
   approval: Pick<ThreadPendingApproval, "cut">,
   options: ReadonlyArray<Choice>,
 ): ReadonlyArray<Choice> {
-  return approval.cut
-    ? options.filter((option) => option.decision === "decline" || option.decision === "cancel")
-    : options;
+  return approval.cut ? options.filter((option) => mayDecide(approval, option.decision)) : options;
 }
 
 /** Secret and link cards in `read`, as the timeline rows their card components take. */
@@ -163,6 +182,9 @@ export function createPendingRequestAtoms<R, E>(input: {
   readonly detail: {
     readonly pendingRequestsAtom: (ref: ScopedThreadRef) => Atom.Atom<PendingThreadRequests | null>;
     readonly sequenceAtom: (ref: ScopedThreadRef) => Atom.Atom<number>;
+    readonly visibleTurnItemsAtom: (
+      ref: ScopedThreadRef,
+    ) => Atom.Atom<ReadonlyArray<OrchestrationV2ProjectedTurnItem>>;
   };
 }) {
   const waitingKey = Atom.family((key: string) =>
@@ -191,7 +213,15 @@ export function createPendingRequestAtoms<R, E>(input: {
       const result = get(
         query({ environmentId: ref.environmentId, input: { threadId: ref.threadId } }),
       );
-      return Option.getOrNull(AsyncResult.value(result));
+      const read = Option.getOrNull(AsyncResult.value(result));
+      // The previous answer stays while the next loads. Without the request the shell now names it
+      // is out of date, and would show what has been answered.
+      const named = get(input.threadShellAtom(ref))?.waitingRequestId;
+      return read !== null &&
+        (read.runtimeRequests.some((request) => request.id === named) ||
+          read.turnItems.some((item) => item.id === named))
+        ? read
+        : null;
     }).pipe(Atom.withLabel(`environment-thread-pending-read:${key}`));
   });
 
@@ -223,7 +253,13 @@ export function createPendingRequestAtoms<R, E>(input: {
       const read = get(readAtomFamily(key));
       if (read === null) return NO_CARDS;
       if (get(input.detail.sequenceAtom(ref)) >= read.snapshotSequence) return NO_CARDS;
-      const cards = waitingCardRows(read);
+      const rows = waitingCardRows(read);
+      if (rows.length === 0) return NO_CARDS;
+      // A card the timeline already has, from its cache, never shows twice.
+      const shown = new Set(
+        get(input.detail.visibleTurnItemsAtom(ref)).map((row) => row.sourceItemId),
+      );
+      const cards = rows.filter((row) => !shown.has(row.sourceItemId));
       return cards.length === 0 ? NO_CARDS : cards;
     });
   });

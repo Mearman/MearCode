@@ -15430,3 +15430,148 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       }),
   );
 });
+
+it.effect("reads what a thread waits on without the thread", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:waiting-read");
+    const thread = makeThread(threadId, now, {
+      projectId: ProjectId.make("project:waiting-read"),
+      title: "Waiting read",
+    });
+    yield* store.apply(threadCreatedEvent("event:waiting-read:thread", thread));
+    const runId = RunId.make("run:waiting-read");
+    const nodeId = NodeId.make("node:waiting-read");
+    yield* store.apply(
+      runEvent(
+        "event:waiting-read:run",
+        "run.created",
+        makeRun(threadId, runId, now, { status: "running", rootNodeId: nodeId }),
+      ),
+    );
+    let ordinal = 0;
+    const itemBase = (id: string) => ({
+      id: TurnItemId.make(`item:waiting-read:${id}`),
+      threadId,
+      runId,
+      nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: ++ordinal,
+      status: "waiting" as const,
+      title: null,
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+    });
+    const questions = [
+      {
+        id: "scope",
+        header: "Scope",
+        question: "Which scope?",
+        options: [{ label: "All", description: "Everything" }],
+      },
+    ];
+    const requestId = (id: string) => RuntimeRequestId.make(`request:waiting-read:${id}`);
+    const items: ReadonlyArray<OrchestrationV2TurnItem> = [
+      {
+        ...itemBase("question"),
+        type: "user_input_request",
+        requestId: requestId("question"),
+        questions,
+      },
+      {
+        ...itemBase("approval"),
+        type: "approval_request",
+        requestId: requestId("approval"),
+        requestKind: "command",
+        prompt: "rm -r build",
+      },
+      {
+        ...itemBase("answered"),
+        type: "user_input_request",
+        requestId: requestId("answered"),
+        questions,
+      },
+      {
+        ...itemBase("secret"),
+        type: "secret_request",
+        label: "Token",
+        reason: "To sign in",
+        secretStatus: "pending",
+      },
+      { ...itemBase("link"), type: "link_request", reason: "To reach it", linkStatus: "pending" },
+    ];
+    for (const item of items) {
+      yield* store.apply(turnItemUpdatedEvent(`event:${item.id}`, item, now));
+    }
+    for (const [id, kind, status] of [
+      ["question", "user_input", "pending"],
+      ["approval", "command", "pending"],
+      ["answered", "user_input", "resolved"],
+    ] as const) {
+      yield* store.apply({
+        id: EventId.make(`event:waiting-read:request:${id}`),
+        type: "runtime-request.updated",
+        threadId,
+        nodeId,
+        driver,
+        occurredAt: now,
+        payload: {
+          id: requestId(id),
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind,
+          status,
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("session:waiting-read"),
+          },
+          createdAt: now,
+          resolvedAt: status === "pending" ? null : now,
+        },
+      });
+    }
+    const itemIds = (records: { readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem> }) =>
+      records.turnItems.map((item) => item.id.slice("item:waiting-read:".length));
+
+    const records = yield* store.getPendingRequestRecords(threadId);
+    assert.sameMembers(
+      records.runtimeRequests.map((request) => request.id),
+      [requestId("question"), requestId("approval")],
+    );
+    assert.deepEqual(itemIds(records), ["question", "approval", "secret", "link"]);
+    assert.isAbove(records.snapshotSequence, 0);
+
+    // A message the user wrote after the link card moves past it.
+    yield* store.apply(
+      messageUpdatedEvent(
+        "event:waiting-read:message",
+        makeMessage(threadId, MessageId.make("message:waiting-read"), now, {
+          role: "user",
+          updatedAt: DateTime.add(now, { seconds: 1 }),
+        }),
+        now,
+      ),
+    );
+    assert.deepEqual(itemIds(yield* store.getPendingRequestRecords(threadId)), [
+      "question",
+      "approval",
+      "secret",
+    ]);
+
+    yield* store.apply({
+      id: EventId.make("event:waiting-read:deleted"),
+      type: "thread.deleted",
+      threadId,
+      occurredAt: now,
+      payload: { ...thread, deletedAt: now },
+    });
+    const gone = yield* Effect.flip(store.getPendingRequestRecords(threadId));
+    assert.equal(gone._tag, "ProjectionStoreThreadNotFoundError");
+  }).pipe(Effect.provide(layerTest)),
+);
