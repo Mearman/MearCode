@@ -1,9 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 
 import { createImageStore } from "./imageStore.ts";
+import { createSyncStampStore } from "./syncStampStore.ts";
 import { createEnvironmentQueryStore, hashQueryKey } from "./queryCache.ts";
 
 describe("createEnvironmentQueryStore", () => {
@@ -151,4 +154,59 @@ describe("createImageStore", () => {
     await open().load("m");
     expect(stored().sort().join("")).toBe("ghijklm");
   });
+});
+
+describe("createSyncStampStore", () => {
+  const environmentId = EnvironmentId.make("env-a");
+  const stamp = { confirmedAt: 1_000, snapshotSequence: 3, eventLogId: "log" };
+  const backend = (files: Map<string, string>) => ({
+    read: (path: string) => Effect.sync(() => files.get(path)),
+    write: (path: string, contents: string) =>
+      Effect.sync(() => {
+        files.set(path, contents);
+      }),
+    remove: (path: string) =>
+      Effect.sync(() => {
+        files.delete(path);
+      }),
+  });
+
+  it.effect("keeps shell and thread stamps apart, inside the environment's cache folder", () =>
+    Effect.gen(function* () {
+      const files = new Map<string, string>();
+      const store = createSyncStampStore({ ...backend(files), waitUntilIdle: Effect.void });
+
+      yield* store.save(environmentId, null, stamp);
+      yield* store.save(environmentId, "thread/1", { ...stamp, confirmedAt: 2_000 });
+      expect([...files.keys()].sort()).toEqual([
+        "env-a/shell.stamp.json",
+        "env-a/stamps/thread%2F1.json",
+      ]);
+      expect(yield* store.load(environmentId, null)).toEqual(Option.some(stamp));
+
+      yield* store.remove(environmentId, "thread/1");
+      expect(yield* store.load(environmentId, "thread/1")).toEqual(Option.none());
+      expect(yield* store.load(environmentId, null)).toEqual(Option.some(stamp));
+    }),
+  );
+
+  it.effect("writes only once scrolling is idle", () =>
+    Effect.gen(function* () {
+      const files = new Map<string, string>();
+      const idle = yield* Deferred.make<void>();
+      const store = createSyncStampStore({
+        ...backend(files),
+        waitUntilIdle: Deferred.await(idle),
+      });
+
+      const saving = yield* store
+        .save(environmentId, null, stamp)
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Effect.yieldNow;
+      expect(files.size).toBe(0);
+      yield* Deferred.succeed(idle, undefined);
+      yield* Fiber.join(saving);
+      expect(files.size).toBe(1);
+    }),
+  );
 });

@@ -24,6 +24,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -145,6 +146,8 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   readonly saveThread?: Persistence.EnvironmentCacheStore["Service"]["saveThread"];
   /** The store's sync stamps, shared between harnesses to model reopening. */
   readonly stamps?: Map<ThreadId, SyncStamp>;
+  /** Runs after a stamp is recorded; `Effect.never` models a write that hangs. */
+  readonly stampWrite?: Effect.Effect<void>;
   readonly historyPaging?: "enabled" | "no-http" | "no-controller";
   readonly socketSnapshots?: true;
   readonly initialConfig?: Effect.Effect<object>;
@@ -281,7 +284,9 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     saveSyncStamp: (_environmentId, threadId, stamp) =>
       Effect.suspend(() => {
         if (threadId !== null) stamps.set(threadId, stamp);
-        return Queue.offer(stampWrites, stamp);
+        return Queue.offer(stampWrites, stamp).pipe(
+          Effect.andThen(options?.stampWrite ?? Effect.void),
+        );
       }),
     loadServerConfig: () => Effect.succeedNone,
     saveServerConfig: () => Effect.void,
@@ -837,6 +842,70 @@ describe("EnvironmentThreads", () => {
       });
       const shown = yield* awaitThreadState(harness.observed, (value) => Option.isSome(value.data));
       expect(shown.lastConfirmedAt).toBeUndefined();
+    }),
+  );
+
+  const makeHangingStampHarness = Effect.fnUntraced(function* () {
+    const release = yield* Deferred.make<void>();
+    const harness = yield* makeHarness({
+      cached: BASE_PROJECTION,
+      completionMarker: true,
+      stampWrite: Deferred.await(release),
+    });
+    yield* Queue.offer(harness.inputs, synchronized());
+    yield* Queue.take(harness.stampWrites);
+    yield* awaitThreadState(harness.observed, (value) => value.status === "live");
+    return { harness, release: Deferred.succeed(release, undefined) };
+  });
+
+  it.effect("keeps applying live items while a sync time write hangs", () =>
+    Effect.gen(function* () {
+      const { harness, release } = yield* makeHangingStampHarness();
+      yield* Queue.offer(harness.inputs, titleUpdated("Live title", CACHED_SNAPSHOT_SEQUENCE + 1));
+      yield* awaitThreadState(
+        harness.observed,
+        (value) => Option.isSome(value.data) && value.data.value.thread.title === "Live title",
+      );
+      yield* release;
+    }),
+  );
+
+  it.effect("keeps following the connection while a sync time write hangs", () =>
+    Effect.gen(function* () {
+      const { harness, release } = yield* makeHangingStampHarness();
+      yield* SubscriptionRef.set(harness.supervisorState, AVAILABLE_CONNECTION_STATE);
+      yield* awaitThreadState(harness.observed, (value) => value.status === "cached");
+      yield* SubscriptionRef.set(harness.supervisorState, {
+        ...AVAILABLE_CONNECTION_STATE,
+        desired: true,
+        phase: "connecting",
+      } satisfies SupervisorConnectionState);
+      yield* awaitThreadState(harness.observed, (value) => value.status === "synchronizing");
+      yield* release;
+    }),
+  );
+
+  it.effect("counts live items as confirming the thread", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ cached: BASE_PROJECTION, completionMarker: true });
+      yield* TestClock.setTime(1_000);
+      yield* Queue.offer(harness.inputs, synchronized());
+      yield* awaitThreadState(harness.observed, (value) => value.status === "live");
+
+      yield* TestClock.setTime(5_000);
+      yield* Queue.offer(harness.inputs, titleUpdated("Live title", CACHED_SNAPSHOT_SEQUENCE + 1));
+      yield* awaitThreadState(
+        harness.observed,
+        (value) => Option.isSome(value.data) && value.data.value.thread.title === "Live title",
+      );
+      yield* TestClock.setTime(9_000);
+      yield* SubscriptionRef.set(harness.supervisorState, AVAILABLE_CONNECTION_STATE);
+      yield* SubscriptionRef.set(harness.supervisorSession, Option.none());
+      const dropped = yield* awaitThreadState(
+        harness.observed,
+        (value) => value.status === "cached",
+      );
+      expect(dropped.lastConfirmedAt).toBe(5_000);
     }),
   );
 
@@ -2320,7 +2389,12 @@ describe("EnvironmentThreads", () => {
         },
         history: { historyCursor: "opaque-cursor", hasMoreHistory: true },
       };
-      const harness = yield* makeHarness({ socketSnapshots: true, httpSnapshot: latestPage });
+      const stamps = new Map<ThreadId, SyncStamp>();
+      const harness = yield* makeHarness({
+        socketSnapshots: true,
+        httpSnapshot: latestPage,
+        stamps,
+      });
       yield* awaitSubscriptionCount(harness, 1);
       const ref = { environmentId: TARGET.environmentId, threadId: THREAD_ID };
       const threads = yield* harness.threads;
@@ -2347,9 +2421,24 @@ describe("EnvironmentThreads", () => {
         },
       ]);
 
-      // A reader that opens while the page is on its way keeps the saved copy to itself.
-      yield* harness.saveLatestThreadPage(() => false);
+      const savedAt = yield* Clock.currentTimeMillis;
+      expect(stamps.get(THREAD_ID)).toEqual({ confirmedAt: savedAt, snapshotSequence: 11 });
+
+      // A reader that opens while the page is on its way keeps the saved copy to itself. The
+      // fetch still confirms a copy already at that position, and no other one.
+      const openedMidway = () => {
+        let checks = 0;
+        return () => checks++ === 0;
+      };
+      yield* TestClock.adjust("1 minute");
+      yield* harness.saveLatestThreadPage(openedMidway());
       expect(yield* Ref.get(harness.backgroundSaves)).toHaveLength(1);
+      expect(stamps.get(THREAD_ID)?.confirmedAt).toBe(savedAt + 60_000);
+
+      const older = { confirmedAt: savedAt, snapshotSequence: 10 };
+      stamps.set(THREAD_ID, older);
+      yield* harness.saveLatestThreadPage(openedMidway());
+      expect(stamps.get(THREAD_ID)).toEqual(older);
 
       // The shell can list a finished thread over HTTP before the socket is ready.
       yield* SubscriptionRef.set(harness.supervisorSession, Option.none());

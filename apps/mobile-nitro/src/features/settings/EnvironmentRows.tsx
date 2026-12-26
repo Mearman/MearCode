@@ -336,7 +336,7 @@ export function ConnectionEnvironmentRow(props: {
       lastConfirmedAt: useAtomValue(environmentShell.lastConfirmedAtAtom(environmentId)),
     },
     m,
-    useNowMinuteMs(),
+    useNowMinuteMs(connection.phase !== "connected"),
   );
   const statusLabel =
     !entry.enabled && !status.unsupported

@@ -487,7 +487,7 @@ function useSavedThreadCopyLabel(threadRef: ScopedThreadRef, hasDetail: boolean)
   const label = savedCopyLabel(
     { hasContent: hasDetail, connected, lastConfirmedAt },
     m,
-    useNowMinuteMs(),
+    useNowMinuteMs(!connected),
   );
   return retrying && !retriedLong ? null : label;
 }
