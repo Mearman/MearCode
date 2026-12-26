@@ -38,7 +38,7 @@ const notLoaded = {
 
 describe("loadCitedHistory", () => {
   it("pages history toward a response outside the loaded window", async () => {
-    const history = scriptedHistory([notLoaded, notLoaded, { ...notLoaded, message: "assistant" }]);
+    const history = scriptedHistory([notLoaded, notLoaded, { ...notLoaded, message: "loaded" }]);
     await expect(history.run()).resolves.toEqual({ _tag: "found" });
     expect(history.loads).toBe(2);
   });
@@ -102,7 +102,7 @@ describe("loadCitedHistory", () => {
     const history = scriptedHistory([{ ...notLoaded, deferredTurnFolds: 3 }]);
     await expect(history.run()).resolves.toMatchObject({
       _tag: "failed",
-      title: "Could not load the cited response",
+      title: "Could not load the cited message",
     });
     expect(history.loads).toBe(20);
   });
@@ -111,7 +111,7 @@ describe("loadCitedHistory", () => {
     const history = scriptedHistory([notLoaded, { ...notLoaded, hasMoreHistory: false }]);
     await expect(history.run()).resolves.toMatchObject({
       _tag: "failed",
-      title: "The cited response is unavailable",
+      title: "The cited message is unavailable",
     });
   });
 });

@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   type AssistantCitation,
+  type CitedMessageAuthor,
 } from "@t3tools/contracts/assistantCitations";
 import { MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -39,6 +40,7 @@ export function AssistantSelectionToolbar({
   viewport,
   isWorking,
   threadRef,
+  authorOf,
   onCite,
   getShortcutContext,
   onAskInSideChat,
@@ -47,6 +49,8 @@ export function AssistantSelectionToolbar({
   viewport: HTMLElement | null;
   isWorking: boolean;
   threadRef: ScopedThreadRef;
+  /** Who sent a message that is not an assistant response. */
+  authorOf?: (messageId: MessageId) => CitedMessageAuthor | undefined;
   onCite?: (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => boolean;
   getShortcutContext?: ((target?: EventTarget | null) => ShortcutMatchContext) | undefined;
   /** Starts a side chat whose unsent draft cites the selection; false keeps the selection. */
@@ -219,6 +223,10 @@ export function AssistantSelectionToolbar({
 
   if (!selection) return null;
   const tooLong = selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
+  const citationWithAuthor = (): AssistantCitation => {
+    const author = authorOf?.(selection.citation.messageId);
+    return author === undefined ? selection.citation : { ...selection.citation, author };
+  };
   const dismiss = () => {
     actionsRef.current?.cancel();
     setSelection(null);
@@ -236,13 +244,13 @@ export function AssistantSelectionToolbar({
         clickedAt: { x: event.clientX - source.left, y: event.clientY - source.top },
       };
     }
-    if (tooLong || !onCite?.(selection.citation, sourceAnchor)) return false;
+    if (tooLong || !onCite?.(citationWithAuthor(), sourceAnchor)) return false;
     view.getSelection()?.removeAllRanges();
     dismiss();
     return true;
   };
   const askInSideChat = () => {
-    if (tooLong || !onAskInSideChat?.(selection.citation)) return;
+    if (tooLong || !onAskInSideChat?.(citationWithAuthor())) return;
     view.getSelection()?.removeAllRanges();
     dismiss();
   };

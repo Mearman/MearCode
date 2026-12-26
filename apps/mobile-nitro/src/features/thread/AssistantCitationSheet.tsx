@@ -6,6 +6,7 @@ import {
   ASSISTANT_CITATION_MAX_COMMENT_LENGTH,
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   type AssistantCitation,
+  type CitedMessageAuthor,
 } from "@t3tools/contracts/assistantCitations";
 import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ReviewCommentContextRecord } from "@t3tools/contracts/composerContext";
@@ -78,6 +79,7 @@ type CitationSheetTarget =
       readonly environmentId: EnvironmentId;
       readonly threadId: ThreadId;
       readonly messageId: MessageId;
+      readonly author?: CitedMessageAuthor | undefined;
       readonly markdown: string;
       readonly onCite: (citation: AssistantCitation) => void;
     };
@@ -150,11 +152,12 @@ export function goToCitedMessage(
   });
 }
 
-/** Opens a picker sheet to quote a passage from an assistant message into the composer. */
+/** Opens a picker sheet to quote a passage from a message into the composer. */
 export function openQuoteAssistantMessageSheet(input: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly messageId: MessageId;
+  readonly author?: CitedMessageAuthor | undefined;
   readonly markdown: string;
   readonly onCite: (citation: AssistantCitation) => void;
 }): void {
@@ -303,6 +306,7 @@ function CitationSheetHost() {
       environmentId={target.environmentId}
       threadId={target.threadId}
       messageId={target.messageId}
+      author={target.author}
       markdown={target.markdown}
       onCite={(citation) => {
         dismissCitationSheet(target.session);
@@ -476,7 +480,10 @@ function AssistantCitationSheetContent(props: {
   );
 }
 
-type CitationSource = Pick<AssistantCitation, "environmentId" | "threadId" | "messageId">;
+type CitationSource = Pick<
+  AssistantCitation,
+  "environmentId" | "threadId" | "messageId" | "author"
+>;
 
 function passageCitation(
   source: CitationSource,
@@ -505,6 +512,7 @@ function passageCitation(
     environmentId: source.environmentId,
     threadId: source.threadId,
     messageId: source.messageId,
+    ...(source.author !== undefined && { author: source.author }),
     ...selector,
   };
 }
@@ -523,6 +531,7 @@ function QuoteAssistantMessageContent(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly messageId: MessageId;
+  readonly author: CitedMessageAuthor | undefined;
   readonly markdown: string;
   readonly onCite: (citation: AssistantCitation) => void;
   readonly onClose: () => void;

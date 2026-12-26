@@ -18,6 +18,8 @@ import type { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrati
 import { isThreadMoveMessage } from "@t3tools/contracts/orchestratorMcp";
 import { messageSenderReference, threadReferenceRef } from "@t3tools/client-runtime/thread-origin";
 import {
+  citableUserMessageText,
+  citedMessageAuthor,
   resolveUserMessageDelivery,
   resolveUserMessagePresentation,
   splitUserMessageFileQuotes,
@@ -117,6 +119,8 @@ import {
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useShowSendPoint } from "./useShowSendPoint";
 import { MessageLinkButton } from "./MessageLinkButton";
+import { MessageReplyButton } from "./MessageReplyButton";
+import { AssistantCitationSource } from "./AssistantCitationSource";
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
 const MEDIA_EDGE_CLASS_NAME =
@@ -492,6 +496,7 @@ function AutomationMessageRow({
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
   const revealRef = findRevealRef(() => setExpanded(true));
+  useRevealForCitation(row.message.id, () => setExpanded(true));
   const { text, scheduledTaskId } = resolveUserMessagePresentation(row.message);
   const summary =
     useScheduledTaskTitle(ctx.activeThreadEnvironmentId, scheduledTaskId) ??
@@ -531,8 +536,14 @@ function AutomationMessageRow({
               hidden={!expanded}
               className={cn("px-3 pb-3", !ctx.findActive && "max-h-96 overflow-auto")}
               data-thread-find-text="true"
+              data-citation-scroll-box
             >
-              <UserMessageBody text={text} skills={ctx.skills} markdownCwd={ctx.markdownCwd} />
+              <UserMessageBody
+                text={text}
+                skills={ctx.skills}
+                markdownCwd={ctx.markdownCwd}
+                row={row}
+              />
             </div>
           </div>
         ) : null}
@@ -561,6 +572,7 @@ function AutomationMessageRow({
               )}
               <MessageCopyButton text={text} variant="ghost" />
               <MessageLinkButton messageId={row.message.id} />
+              <UserMessageReplyButton row={row} text={text} />
               {promptLink !== null && (
                 <MessageCopyButton
                   text={promptLink}
@@ -714,6 +726,7 @@ function UserTimelineRow({
   const folded = userMessage.attribution === "agent";
   const [expanded, setExpanded] = useState(false);
   const revealFoldRef = findRevealRef(() => setExpanded(true));
+  useRevealForCitation(row.message.id, () => setExpanded(true));
   const canOpenThreads = use(SideThreadsOpenContext);
   const showSendPoint = useShowSendPoint();
   const senderTitle =
@@ -1126,6 +1139,7 @@ function UserTimelineRow({
           />
         )}
         <MessageLinkButton messageId={row.message.id} />
+        {fileCardsOnly || audioOnly ? null : <UserMessageReplyButton row={row} text={body.text} />}
         {promptLink !== null && (
           <MessageCopyButton
             text={promptLink}
@@ -1246,6 +1260,7 @@ function UserTimelineRow({
               ref={folded ? revealFoldRef : undefined}
               hidden={folded && !expanded}
               dir={markdownProseDirection(resolvedContext.text)}
+              data-citation-scroll-box={folded ? "" : undefined}
               className={cn(
                 folded && "px-3 pb-3",
                 folded && !ctx.findActive && "max-h-96 overflow-auto",
@@ -1381,6 +1396,7 @@ function UserTimelineRow({
                     skills={ctx.skills}
                     markdownCwd={ctx.markdownCwd}
                     collapsible={!folded}
+                    row={row}
                   />
                 </div>
               )}
@@ -1413,6 +1429,32 @@ function UserTimelineRow({
 // An open tooltip sets aria-describedby on its trigger; hovering its portaled popup ends group-hover.
 const ACTIONS_REVEAL_CLASS_NAME =
   "items-center text-xs tabular-nums opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover:opacity-100 has-[[aria-describedby]]:opacity-100";
+
+type UserMessageTimelineRow = Extract<TimelineRow, { kind: "message" }>;
+
+/** Unfolds a message once each time a citation of it is opened; it can be folded again. */
+function useRevealForCitation(messageId: MessageId, reveal: () => void) {
+  const { citationRequest } = use(TimelineRowCtx);
+  const activation = citationRequest?.citation.messageId === messageId ? citationRequest.key : null;
+  const [revealedFor, setRevealedFor] = useState<string | null>(null);
+  if (activation !== revealedFor) {
+    setRevealedFor(activation);
+    if (activation !== null) reveal();
+  }
+}
+
+function UserMessageReplyButton({ row, text }: { row: UserMessageTimelineRow; text: string }) {
+  const { citesUserMessages } = use(TimelineRowCtx);
+  if (!citesUserMessages || !row.projectedItem) return null;
+  return (
+    <MessageReplyButton
+      messageId={row.message.id}
+      text={citableUserMessageText(text)}
+      itemId={row.projectedItem.sourceItemId}
+      author={citedMessageAuthor(row.message)}
+    />
+  );
+}
 
 function UserMessageDeliveryMarker({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const gt = useGT();
@@ -1504,8 +1546,10 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
   skills: ReadonlyArray<ProviderMentionSkill>;
   markdownCwd: string | undefined;
   collapsible?: boolean;
+  row: UserMessageTimelineRow;
 }) {
   const [expanded, setExpanded] = useState(false);
+  useRevealForCitation(props.row.message.id, () => setExpanded(true));
   const revealForFind = () => setExpanded(true);
   const revealRef = findRevealRef(revealForFind);
   const hasVisibleBody = props.text.trim().length > 0 || props.quotes.length > 0;
@@ -1545,6 +1589,7 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
               renderContextReference={props.renderContextReference}
               skills={props.skills}
               markdownCwd={props.markdownCwd}
+              row={props.row}
             />
             {props.quotes.map(({ record, start }) => (
               <div key={start} className="min-w-0">
@@ -1582,6 +1627,7 @@ const UserMessageBody = memo(function UserMessageBody(props: {
   renderContextReference?: (reference: ChatMarkdownContextReference) => ReactNode;
   skills: ReadonlyArray<ProviderMentionSkill>;
   markdownCwd: string | undefined;
+  row: UserMessageTimelineRow;
 }) {
   const ctx = use(TimelineRowCtx);
   if (props.text.length === 0) {
@@ -1603,7 +1649,7 @@ const UserMessageBody = memo(function UserMessageBody(props: {
     }
     return props.renderContextReference ? props.renderContextReference(reference) : reference.label;
   };
-  return (
+  const markdown = (
     <ChatMarkdown
       text={text}
       cwd={props.markdownCwd}
@@ -1616,5 +1662,18 @@ const UserMessageBody = memo(function UserMessageBody(props: {
       renderContextReference={secrets.length ? renderReference : props.renderContextReference}
       headingLevelOffset={MESSAGE_HEADING_LEVEL}
     />
+  );
+  // An unsent message has no place in the thread yet for a citation to name.
+  if (!ctx.citesUserMessages || !props.row.projectedItem) return markdown;
+  return (
+    <AssistantCitationSource
+      messageId={props.row.message.id}
+      {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
+      itemKey={props.row.id}
+      request={ctx.citationRequest}
+      listRef={ctx.listRef}
+    >
+      {markdown}
+    </AssistantCitationSource>
   );
 });

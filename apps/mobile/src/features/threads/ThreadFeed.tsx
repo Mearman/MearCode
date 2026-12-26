@@ -25,7 +25,10 @@ import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { Sheet } from "../../components/ui/Sheet";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListSection } from "../../components/ui/ListSection";
-import { collectMobileAssistantTextSelectors } from "../../lib/assistantCitationSelection";
+import {
+  collectMobileAssistantTextSelectors,
+  collectMobileUserTextSelectors,
+} from "../../lib/assistantCitationSelection";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import {
@@ -111,6 +114,7 @@ import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
 import {
   IDLE_COMPACTING_LABELS,
   fileQuotePreview,
+  citedMessageAuthor,
   resolveUserMessageDelivery,
   resolveUserMessageFileCards,
   resolveUserMessagePresentation,
@@ -1495,10 +1499,84 @@ function useFileLinkCheckpoints(
   return atom === null ? undefined : checkpoints;
 }
 
+type CitationSource = Pick<AssistantCitation, "threadId" | "messageId" | "author">;
+
+/** Cites text selected in a message, asking which passage it was when the text repeats. */
+function useQuoteCitation(props: {
+  /** The text the choices were found in; they lapse once it changes. */
+  readonly markdown: string;
+  readonly environmentId: EnvironmentId;
+  readonly source: CitationSource | undefined;
+  readonly onCite: ((citation: AssistantCitation) => void) | undefined;
+}) {
+  const gt = useGT();
+  const locale = useFormattingLocale();
+  const { source, onCite } = props;
+  const [quoteSelection, setQuoteSelection] = useState<{
+    markdown: string;
+    selectors: ReturnType<typeof collectMobileAssistantTextSelectors>;
+  } | null>(null);
+  if (quoteSelection !== null && quoteSelection.markdown !== props.markdown)
+    setQuoteSelection(null);
+  if (!source || !onCite) return { cite: undefined, chooser: null };
+
+  const quoteChoices = quoteSelection?.selectors ?? [];
+  const citeChoice = ({ selector }: (typeof quoteChoices)[number]) => {
+    setQuoteSelection(null);
+    onCite({ version: 1, environmentId: props.environmentId, ...source, ...selector });
+  };
+  const cite = (
+    text: string,
+    collectSelectors: () => ReturnType<typeof collectMobileAssistantTextSelectors>,
+  ) => {
+    if (!text.trim()) return;
+    if (text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH) {
+      Dialog.alert(
+        gt`Quote is too long`,
+        gt`Select up to ${{ max: ASSISTANT_CITATION_MAX_TEXT_LENGTH.toLocaleString(locale) }} characters to cite.`,
+      );
+      return;
+    }
+    const selectors = collectSelectors();
+    if (selectors.length === 0) {
+      Dialog.alert(
+        gt`Unable to locate quote`,
+        gt`Select more surrounding text to cite its source accurately.`,
+      );
+      return;
+    }
+    if (selectors.length === 1) citeChoice(selectors[0]!);
+    else setQuoteSelection({ markdown: props.markdown, selectors });
+  };
+  const chooser =
+    quoteChoices.length > 0 ? (
+      <Sheet title={gt`Choose quote source`} onClose={() => setQuoteSelection(null)}>
+        <ScrollView
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={{ padding: 20 }}
+        >
+          <ListSection
+            title={gt`This text appears more than once. Choose the passage you selected.`}
+          >
+            {quoteChoices.map((choice) => (
+              <ListActionRow
+                key={choice.selector.start}
+                label={gt`Occurrence ${{ index: choice.index + 1 }} of ${{ count: choice.count }}`}
+                description={`${choice.selector.prefix}${choice.selector.text}${choice.selector.suffix}`}
+                onPress={() => citeChoice(choice)}
+              />
+            ))}
+          </ListSection>
+        </ScrollView>
+      </Sheet>
+    ) : null;
+  return { cite, chooser };
+}
+
 const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   readonly markdown: string;
   readonly environmentId: EnvironmentId;
-  readonly citationSource?: Pick<AssistantCitation, "threadId" | "messageId">;
+  readonly citationSource?: CitationSource;
   readonly onCopyThought?: () => void;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
   readonly markdownStyles: MarkdownStyleSet;
@@ -1513,8 +1591,6 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   readonly readAloudReadable?: boolean;
 }) {
   const m = useMessages();
-  const gt = useGT();
-  const locale = useFormattingLocale();
   const liveMarkdown = useLiveThreadLinkLabels(
     props.markdown,
     props.environmentId,
@@ -1523,22 +1599,12 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
       linkedThreadEnvironmentIds(props.markdown, props.environmentId),
     ),
   );
-  const [quoteSelection, setQuoteSelection] = useState<{
-    markdown: string;
-    selectors: ReturnType<typeof collectMobileAssistantTextSelectors>;
-  } | null>(null);
-  if (quoteSelection !== null && quoteSelection.markdown !== liveMarkdown) setQuoteSelection(null);
-  const quoteChoices = quoteSelection?.selectors ?? [];
-  const cite = ({ selector }: (typeof quoteChoices)[number]) => {
-    if (!props.citationSource || !props.onCiteAssistantText) return;
-    setQuoteSelection(null);
-    props.onCiteAssistantText({
-      version: 1,
-      environmentId: props.environmentId,
-      ...props.citationSource,
-      ...selector,
-    });
-  };
+  const citation = useQuoteCitation({
+    markdown: liveMarkdown,
+    environmentId: props.environmentId,
+    source: props.citationSource,
+    onCite: props.onCiteAssistantText,
+  });
   const models = useModelMentions(props.environmentId, props.markdown);
   const threadIcons = useThreadChipIcons(props.environmentId, liveMarkdown);
   const withGallery = useFilePreviewGallery();
@@ -1561,28 +1627,11 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
         markdown={liveMarkdown}
         onCopyThought={props.onCopyThought}
         onCiteText={
-          props.onCiteAssistantText && props.citationSource
-            ? (text, path) => {
-                if (!text.trim()) return;
-                if (text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH) {
-                  Dialog.alert(
-                    gt`Quote is too long`,
-                    gt`Select up to ${{ max: ASSISTANT_CITATION_MAX_TEXT_LENGTH.toLocaleString(locale) }} characters to cite.`,
-                  );
-                  return;
-                }
-                const selectors = collectMobileAssistantTextSelectors(liveMarkdown, path, text, m);
-                if (selectors.length === 0) {
-                  Dialog.alert(
-                    gt`Unable to locate quote`,
-                    gt`Select more surrounding text to cite its source accurately.`,
-                  );
-                  return;
-                }
-                if (selectors.length === 1) cite(selectors[0]!);
-                else setQuoteSelection({ markdown: liveMarkdown, selectors });
-              }
-            : undefined
+          citation.cite &&
+          ((text, path) =>
+            citation.cite?.(text, () =>
+              collectMobileAssistantTextSelectors(liveMarkdown, path, text, m),
+            ))
         }
         markdownStyles={props.markdownStyles}
         linkHandlers={linkHandlers}
@@ -1600,27 +1649,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
             : undefined
         }
       />
-      {quoteChoices.length > 0 && props.onCiteAssistantText ? (
-        <Sheet title={gt`Choose quote source`} onClose={() => setQuoteSelection(null)}>
-          <ScrollView
-            contentInsetAdjustmentBehavior="automatic"
-            contentContainerStyle={{ padding: 20 }}
-          >
-            <ListSection
-              title={gt`This text appears more than once. Choose the passage you selected.`}
-            >
-              {quoteChoices.map((choice) => (
-                <ListActionRow
-                  key={choice.selector.start}
-                  label={gt`Occurrence ${{ index: choice.index + 1 }} of ${{ count: choice.count }}`}
-                  description={`${choice.selector.prefix}${choice.selector.text}${choice.selector.suffix}`}
-                  onPress={() => cite(choice)}
-                />
-              ))}
-            </ListSection>
-          </ScrollView>
-        </Sheet>
-      ) : null}
+      {citation.chooser}
     </>
   );
 });
@@ -1947,6 +1976,8 @@ function ThreadAutomationMessageRow(props: {
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly linkHandlers: MarkdownLinkHandlers;
   readonly renderImage: MarkdownImageRenderer;
+  readonly citationSource?: CitationSource | undefined;
+  readonly onCiteAssistantText?: ((citation: AssistantCitation) => void) | undefined;
   readonly onCancelPendingWorkRowCopy: () => void;
   readonly note: ReactNode;
 }) {
@@ -2016,6 +2047,8 @@ function ThreadAutomationMessageRow(props: {
                 skills={props.skills}
                 linkHandlers={props.linkHandlers}
                 renderImage={props.renderImage}
+                citationSource={props.citationSource}
+                onCiteAssistantText={props.onCiteAssistantText}
                 onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
               />
             </MarkdownImageAvailableWidthContext>
@@ -2371,6 +2404,7 @@ function renderFeedEntry(
     readonly setupDetailsOpen: boolean;
     readonly onOpenSetupDetails: () => void;
     readonly pendingFoldMessageId: string | null;
+    readonly citesUserMessages: boolean;
     readonly formatMessageTime: (input: string) => string;
     readonly copiedRowId: string | null;
     readonly expandedWorkRows: Record<string, boolean>;
@@ -2833,6 +2867,15 @@ function renderFeedEntry(
     const collapsedProblem = intentBadge?.problemLabel ? (
       <View className="mt-1 flex-row justify-end pr-0.5">{deliveryBadge}</View>
     ) : null;
+    // An unsent message has no place in the thread yet for a citation to name.
+    const citationSource =
+      isUser && props.citesUserMessages && message.projectedItem
+        ? {
+            threadId: props.threadId,
+            messageId: message.id,
+            author: citedMessageAuthor(message),
+          }
+        : undefined;
     if (isUser && presentation.attribution === "automation") {
       const rowId = `automation:${message.id}`;
       return (
@@ -2853,6 +2896,8 @@ function renderFeedEntry(
           skills={props.skills}
           linkHandlers={props.markdownLinkHandlers}
           renderImage={props.renderMarkdownImage}
+          citationSource={citationSource}
+          onCiteAssistantText={props.onCiteAssistantText}
           onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
           note={
             <>
@@ -3118,6 +3163,8 @@ function renderFeedEntry(
                           skills={props.skills}
                           linkHandlers={props.markdownLinkHandlers}
                           renderImage={props.renderMarkdownImage}
+                          citationSource={citationSource}
+                          onCiteAssistantText={props.onCiteAssistantText}
                           onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
                           reply={message.projectedItem}
                         />
@@ -3281,6 +3328,8 @@ type UserMessageContentProps = {
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly linkHandlers: MarkdownLinkHandlers;
   readonly renderImage: MarkdownImageRenderer;
+  readonly citationSource?: CitationSource | undefined;
+  readonly onCiteAssistantText?: ((citation: AssistantCitation) => void) | undefined;
   readonly onCancelPendingWorkRowCopy: () => void;
   /** The message's own item: inherited history belongs to the thread it came from. */
   readonly reply?: MarkdownLinkReply | undefined;
@@ -3499,26 +3548,44 @@ function UserMessageMarkdownContent(props: UserMessageContentProps) {
         records: props.context.records,
       }) ?? undefined)
     : undefined;
+  const citation = useQuoteCitation({
+    markdown: text,
+    environmentId: props.environmentId,
+    source: props.citationSource,
+    onCite: props.onCiteAssistantText,
+  });
+  // Only the sender's own prose can be cited, so a review comment holds its place as an empty block.
+  const proseBlocks = segments.map((segment) =>
+    segment.kind === "review-comment" ? "" : segment.text.trim(),
+  );
+  const citeBlock = (blocks: ReadonlyArray<string>, index: number) =>
+    citation.cite &&
+    ((quote: string) =>
+      citation.cite?.(quote, () => collectMobileUserTextSelectors(blocks, index, quote)));
   if (!text) return null;
   if (!hasReviewComment) {
     return (
-      <SelectableMarkdownText
-        markdown={text}
-        userMessage
-        contextClipboardFragment={contextClipboardFragment}
-        skills={props.skills}
-        models={models}
-        textStyle={props.markdownStyles.nativeTextStyle}
-        preserveSoftBreaks
-        {...props.linkHandlers}
-        renderImage={props.renderImage}
-      />
+      <>
+        <SelectableMarkdownText
+          markdown={text}
+          userMessage
+          contextClipboardFragment={contextClipboardFragment}
+          skills={props.skills}
+          models={models}
+          textStyle={props.markdownStyles.nativeTextStyle}
+          preserveSoftBreaks
+          onCiteText={citeBlock([text], 0)}
+          {...props.linkHandlers}
+          renderImage={props.renderImage}
+        />
+        {citation.chooser}
+      </>
     );
   }
 
   return (
     <View className="w-full gap-2">
-      {segments.map((segment) => {
+      {segments.map((segment, index) => {
         if (segment.kind === "review-comment") {
           return (
             <ReviewCommentCard
@@ -3544,11 +3611,13 @@ function UserMessageMarkdownContent(props: UserMessageContentProps) {
             models={models}
             textStyle={props.markdownStyles.nativeTextStyle}
             preserveSoftBreaks
+            onCiteText={citeBlock(proseBlocks, index)}
             {...props.linkHandlers}
             renderImage={props.renderImage}
           />
         );
       })}
+      {citation.chooser}
     </View>
   );
 }
@@ -4268,6 +4337,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     serverEnvironment.configValueAtom(props.environmentId),
     (config) => config?.environment.capabilities.windowsDrivePaths,
   );
+  const citesUserMessages = useAtomValue(
+    serverEnvironment.configValueAtom(props.environmentId),
+    (config) => config?.environment.capabilities.userMessageCitations === true,
+  );
   const resolveImageSource = useMarkdownImageSource({
     environmentId: props.environmentId,
     threadId: props.threadId,
@@ -4610,6 +4683,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setupDetailsOpen,
     disclosureLayout,
     canCiteInThread: props.canCiteInThread,
+    citesUserMessages,
     onCiteAssistantText: props.onCiteAssistantText,
     formatMessageTime,
     worktreeSetup: props.worktreeSetup,
@@ -5499,6 +5573,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onOpenAgents: props.onOpenAgents,
             onUseArtifactTemplate: props.onUseArtifactTemplate,
             canCiteInThread: props.canCiteInThread === true,
+            citesUserMessages,
             onCiteAssistantText: props.onCiteAssistantText,
             threadId: props.threadId,
             copiedRowId,

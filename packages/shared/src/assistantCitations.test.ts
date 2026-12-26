@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { AssistantCitation, CitedMessageAuthor } from "@t3tools/contracts/assistantCitations";
+import {
+  EnvironmentId,
+  MessageId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   assistantCitationsToPlainText,
   collectAssistantCitations,
@@ -138,6 +143,46 @@ describe("assistant citation references", () => {
     expect(expanded.match(/<\/assistant_citations>/g)).toHaveLength(1);
     expect(expanded).not.toContain("<other>");
     expect(expanded).not.toContain("t3-citation://");
+  });
+
+  it.each<[CitedMessageAuthor, string]>([
+    [{ type: "user" }, "the user"],
+    [
+      { type: "agent", threadId: ThreadId.make("sender/1") },
+      'the agent in T3 thread "sender/1", not the user',
+    ],
+    [
+      {
+        type: "agent",
+        threadId: ThreadId.make("sender/1"),
+        environmentId: EnvironmentId.make("env-2"),
+      },
+      'the agent in T3 thread "sender/1" on linked environment "env-2", not the user',
+    ],
+    [{ type: "agent" }, "another agent, not the user"],
+    [
+      { type: "guest", name: 'Ann "A" & co' },
+      '"Ann \\"A\\" & co", a guest in this conversation, not the user',
+    ],
+    [
+      { type: "automation", scheduledTaskId: ScheduledTaskId.make("task-1") },
+      'scheduled task "task-1", not the user typing',
+    ],
+    [{ type: "app" }, "T3 Code itself, not the user"],
+  ])("carries a cited message's sender %j through the link to the agent", (author, sentBy) => {
+    const authored = { ...citation, author };
+    const marker = serializeAssistantCitation(authored);
+    expect(collectAssistantCitations(marker).map((match) => match.citation)).toEqual([authored]);
+
+    const expanded = expandAssistantCitationsForProvider(
+      `${marker} ${serializeAssistantCitation(citation)}`,
+    );
+    expect(expanded).toMatch(/^\[message-quote-1\] \[assistant-quote-2\]/);
+    expect(expanded).not.toContain("earlier assistant responses");
+    expect(readProviderContext(expanded)).toStrictEqual([
+      { id: "message-quote-1", sentBy, citation },
+      { id: "assistant-quote-2", sentBy: "the assistant", citation },
+    ]);
   });
 
   it("replaces each marker once, including adjacent and repeated citations", () => {

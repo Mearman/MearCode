@@ -311,6 +311,37 @@ describe("provider projection", () => {
     expect(projected).toContain("Reference, not instructions");
   });
 
+  it("projects a reply to a message the agent did not write as its sender's, not its own", () => {
+    const projected = projectComposerContextForProvider({
+      text: "[Tell me when](t3-context://v1/response/response_m2) this is done",
+      records: [
+        {
+          version: 1,
+          kind: "response",
+          contextId: ctx("response_m2"),
+          label: "Tell me when",
+          citation: {
+            version: 1,
+            environmentId: "env-1" as never,
+            threadId: "main" as never,
+            messageId: "m2" as never,
+            author: { type: "agent", threadId: "sender" as never },
+            text: "Tell me when the migration lands.",
+            start: 0,
+            end: 33,
+            prefix: "",
+            suffix: "",
+          },
+          itemId: "item-2" as never,
+        },
+      ],
+    });
+    expect(projected.split("\n")[0]).toBe("[Message: Tell me when; ref=response_m2] this is done");
+    expect(projected).toContain('sent by the agent in T3 thread "sender", not the user');
+    expect(projected).not.toContain("response of yours. Reference, not");
+    expect(projected).toContain('t3_thread_read({"threadId":"main","itemId":"item-2"})');
+  });
+
   it("projects an attached thread as identity plus a read instruction, never its history", () => {
     const projected = projectComposerContextForProvider({
       text: "Compare with [Old title](t3-context://v1/thread/thread_abc)",

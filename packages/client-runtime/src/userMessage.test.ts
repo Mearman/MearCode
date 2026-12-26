@@ -1,9 +1,21 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { GuestMessageId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  GuestMessageId,
+  MessageId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
 
-import { resolveUserMessageFileCards, resolveUserMessagePresentation } from "./userMessage.ts";
+import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
+import {
+  citableUserMessageText,
+  citedMessageAuthor,
+  resolveUserMessageFileCards,
+  resolveUserMessagePresentation,
+} from "./userMessage.ts";
 
 describe("resolveUserMessageFileCards", () => {
   const file = {
@@ -91,4 +103,67 @@ describe("resolveUserMessagePresentation", () => {
       }),
     ).toEqual({ text: "Why?", attribution: "guest", scheduledTaskId: undefined, guestName: "Sam" });
   });
+});
+
+describe("citedMessageAuthor", () => {
+  const sent = { role: "user", text: "Rebase it" };
+  const senderThreadId = ThreadId.make("sender");
+  const environmentId = EnvironmentId.make("env-2");
+
+  it.each([
+    [{ role: "assistant" }, undefined],
+    [{ createdBy: "user" }, { type: "user" }],
+    [
+      { createdBy: "agent", senderThreadId },
+      { type: "agent", threadId: "sender" },
+    ],
+    [
+      {
+        createdBy: "agent",
+        linkedSender: { environmentId, threadId: senderThreadId, title: "Sender" },
+      },
+      { type: "agent", threadId: "sender", environmentId: "env-2" },
+    ],
+    [{ createdBy: "agent", creationSource: "mcp" }, { type: "agent" }],
+    [{ createdBy: "agent", creationSource: "server" }, { type: "app" }],
+    [
+      { createdBy: "user", scheduledTaskId: ScheduledTaskId.make("task-1") },
+      { type: "automation", scheduledTaskId: "task-1" },
+    ],
+    [
+      {
+        createdBy: "user",
+        context: {
+          guest: {
+            guestMessageId: GuestMessageId.make("guest-message:1"),
+            name: "Sam",
+            text: "Hi",
+          },
+        },
+      },
+      { type: "guest", name: "Sam" },
+    ],
+  ] as const)("names who sent %j", (message, author) => {
+    expect(citedMessageAuthor({ ...sent, ...message })).toEqual(author);
+  });
+});
+
+it("cites a sender's own words, not the responses their message quotes or replies to", () => {
+  const quote = serializeAssistantCitation({
+    version: 1,
+    environmentId: EnvironmentId.make("env"),
+    threadId: ThreadId.make("thread"),
+    messageId: MessageId.make("response"),
+    text: "The assistant said this.",
+    comment: "Why?",
+    start: 0,
+    end: 24,
+    prefix: "",
+    suffix: "",
+  });
+  expect(
+    citableUserMessageText(
+      `[It is done](t3-context://v1/response/response_1) ${quote} Check [app.ts](t3-context://v1/mention/app)`,
+    ),
+  ).toBe(" Why? Check app.ts");
 });

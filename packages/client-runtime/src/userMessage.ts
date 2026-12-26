@@ -1,3 +1,4 @@
+import type { CitedMessageAuthor } from "@t3tools/contracts/assistantCitations";
 import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment, ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
 import type {
@@ -13,6 +14,7 @@ import type {
   OrchestrationV2TurnItem,
   OrchestrationV2UserMessageInputIntent,
 } from "@t3tools/contracts/orchestrationV2";
+import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import {
   collectComposerContextReferences,
   isAttachmentOnlyBootstrapPrompt,
@@ -24,6 +26,8 @@ import { isFileQuoteReviewComment } from "@t3tools/shared/reviewCommentFormat";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { videoMimeType } from "@t3tools/shared/video";
 import { msg } from "gt-i18n";
+
+import { messageSenderReference } from "./threadOrigin.ts";
 
 /** The working row while T3 Code's own compaction runs. */
 export const IDLE_COMPACTING_LABELS = {
@@ -236,4 +240,50 @@ export function resolveUserMessageGrouping(
     groupedWithNext: isOwnMessage(message) && isOwnMessage(next),
     continuesSteer: groupedWithPrevious && isSteer(message) && isSteer(previous),
   };
+}
+
+/**
+ * Who sent a message, for a citation of it. Undefined for an assistant response, which a citation
+ * names by leaving its author out.
+ */
+export function citedMessageAuthor(
+  message: Parameters<typeof resolveUserMessagePresentation>[0] &
+    Parameters<typeof messageSenderReference>[0],
+): CitedMessageAuthor | undefined {
+  if (message.role !== "user") return undefined;
+  const { attribution, guestName, scheduledTaskId } = resolveUserMessagePresentation(message);
+  switch (attribution) {
+    case null:
+      return { type: "user" };
+    case "guest":
+      return guestName === undefined ? undefined : { type: "guest", name: guestName };
+    case "automation":
+      return { type: "automation", ...(scheduledTaskId !== undefined && { scheduledTaskId }) };
+    case "t3code":
+      return { type: "app" };
+    case "agent": {
+      const sender = messageSenderReference(message);
+      return {
+        type: "agent",
+        ...(sender !== null && { threadId: sender.threadId }),
+        ...(sender?.environmentId !== undefined && { environmentId: sender.environmentId }),
+      };
+    }
+  }
+}
+
+/**
+ * What a message's sender wrote in it, as people read it: context chips by their labels, without
+ * the responses it quotes or replies to. Blank when there is nothing of their own to cite.
+ */
+export function citableUserMessageText(text: string): string {
+  let own = "";
+  let cursor = 0;
+  for (const { citation, start, end } of collectAssistantCitations(text)) {
+    own += text.slice(cursor, start) + (citation.comment ?? "");
+    cursor = end;
+  }
+  return replaceComposerContextReferences(own + text.slice(cursor), (reference) =>
+    reference.kind === "response" ? "" : reference.label || reference.kind,
+  );
 }
