@@ -54,6 +54,7 @@ import {
   confirmedAtFor,
   makeSyncStamp,
   syncPosition,
+  syncStampMatches,
   type SyncPosition,
 } from "../platform/syncStamp.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
@@ -524,14 +525,18 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       resumeCache.snapshot = (yield* isEnvironmentRegistered) ? committed : undefined;
     }
   });
-  let stampedAt = cachedConfirmedAt;
+  let stamped =
+    cachedConfirmedAt === undefined || Option.isNone(cached)
+      ? undefined
+      : makeSyncStamp(cachedConfirmedAt, cached.value);
   // Only a saved copy that matches what is shown can be stamped: unsaved changes (a running
   // turn, an expanded history) leave the copy with its older time.
   const stampSaved = Effect.suspend(() => {
     const at = committed.confirmedAt;
     const position = committed.saved;
-    if (at === undefined || at === stampedAt || position === undefined || !committed.persisted)
-      return Effect.void;
+    if (at === undefined || position === undefined || !committed.persisted) return Effect.void;
+    // A stamp counts for one position, so a moved copy needs it again even at the same time.
+    if (stamped?.confirmedAt === at && syncStampMatches(stamped, position)) return Effect.void;
     if (committed.state.status === "deleted") return Effect.void;
     if (resumeCache !== undefined && resumeCache.owner !== owner) return Effect.void;
     return isEnvironmentRegistered.pipe(
@@ -540,7 +545,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           ? cache.saveSyncStamp(environmentId, threadId, makeSyncStamp(at, position)).pipe(
               Effect.tap(() =>
                 Effect.sync(() => {
-                  stampedAt = at;
+                  stamped = makeSyncStamp(at, position);
                 }),
               ),
             )

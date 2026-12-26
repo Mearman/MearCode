@@ -39,6 +39,7 @@ import {
   confirmedAtFor,
   makeSyncStamp,
   syncPosition,
+  syncStampMatches,
   type SyncPosition,
 } from "../platform/syncStamp.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
@@ -342,18 +343,24 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     cached.value.loadPullRequests === undefined
       ? { snapshot: cachedSnapshot.value, origin: cachedOrigin, confirmedAt: cachedConfirmedAt }
       : undefined;
-  // Where the saved rows stand in the server's history, and the time last written for them.
+  // Where the saved rows stand in the server's history, and the stamp last written.
   let savedPosition: SyncPosition | undefined = Option.getOrUndefined(
     Option.map(cachedSnapshot, syncPosition),
   );
-  let stampedAt = cachedConfirmedAt;
+  let stamped =
+    cachedConfirmedAt === undefined || savedPosition === undefined
+      ? undefined
+      : makeSyncStamp(cachedConfirmedAt, savedPosition);
   // Only rows the cache holds can be stamped: a save that has not happened keeps the old time.
   const stampSaved = Effect.fnUntraced(function* (at: number | undefined) {
-    if (at === undefined || at === stampedAt || savedPosition === undefined) return;
-    yield* cache.saveSyncStamp(environmentId, null, makeSyncStamp(at, savedPosition)).pipe(
+    if (at === undefined || savedPosition === undefined) return;
+    // A stamp counts for one position, so rows that moved need it again even at the same time.
+    if (stamped?.confirmedAt === at && syncStampMatches(stamped, savedPosition)) return;
+    const stamp = makeSyncStamp(at, savedPosition);
+    yield* cache.saveSyncStamp(environmentId, null, stamp).pipe(
       Effect.tap(() =>
         Effect.sync(() => {
-          stampedAt = at;
+          stamped = stamp;
         }),
       ),
       Effect.catch((error) =>
