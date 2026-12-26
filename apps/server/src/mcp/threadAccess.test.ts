@@ -178,7 +178,11 @@ const furtherId = ThreadId.make("thread:further");
 const link = (environmentId: EnvironmentId, threadId: string) =>
   `t3-thread://v2/${environmentId}/${threadId}`;
 
-const Ran = Schema.Struct({ ran: Schema.String, moved: OrchestratorMcpThreadMoved });
+const Ran = Schema.Struct({
+  ran: Schema.String,
+  moved: OrchestratorMcpThreadMoved,
+  note: Schema.optional(Schema.String),
+});
 const probeFields = {
   success: Ran,
   failure: OrchestratorMcpFailure,
@@ -481,6 +485,7 @@ const decodeReply = Schema.decodeUnknownEffect(
       code: Schema.optional(Schema.String),
       message: Schema.optional(Schema.String),
       moved: OrchestratorMcpThreadMoved,
+      note: Schema.optional(Schema.String),
     }),
   ),
 );
@@ -725,13 +730,16 @@ it.effect("does not take an older peer's copy for the latest state of a thread t
 
 it.effect("keeps the latest state a peer gave when it cannot then say if the thread moved on", () =>
   Effect.gen(function* () {
-    expect(yield* call("reads_latest", { threadId: departedId })).toMatchObject({
+    const followed = yield* call("reads_latest", { threadId: departedId });
+    expect(followed).toMatchObject({
       ran: `${box} ${there}`,
       moved: { environmentId: box, threadId: there, followed: true },
     });
+    expect(followed.note).toContain("could not be confirmed as the thread's latest copy");
     const direct = yield* call("reads_latest", { environmentId: box, threadId: openId });
     expect(direct.ran).toBe(`${box} ${openId}`);
     expect(direct.moved).toBeUndefined();
+    expect(direct.note).toContain("did not match this version");
   }).pipe(
     Effect.provide(
       makeLinkServer(
@@ -748,10 +756,12 @@ it.effect("keeps the latest state a peer gave when it cannot then say if the thr
 
 it.effect("follows a thread an older peer sent on to where its latest state is", () =>
   Effect.gen(function* () {
-    expect(yield* call("reads_latest", { threadId: departedId })).toMatchObject({
+    const reply = yield* call("reads_latest", { threadId: departedId });
+    expect(reply).toMatchObject({
       ran: `${box} ${chainedThere}`,
       moved: { threadId: chainedThere, followed: true },
     });
+    expect(reply.note).toBeUndefined();
   }).pipe(
     Effect.provide(
       makeLinkServer({ environmentId: box, label: "Box", threadId: chainedThere }, true),
