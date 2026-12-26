@@ -1923,6 +1923,9 @@ type ShellThreadRow = {
   readonly pending_request_payload_json: string | null;
   readonly pending_secret_request_payload_json: string | null;
   readonly pending_link_request_payload_json: string | null;
+  readonly pending_request_ids_json: string;
+  readonly waiting_secret_ids_json: string;
+  readonly waiting_link_rows_json: string;
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
   readonly has_actionable_proposed_plan: number;
@@ -2536,6 +2539,17 @@ function pendingRuntimeRequestSummary(
   };
 }
 
+const decodeIds = Schema.decodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+const decodeWaitingLinks = Schema.decodeSync(
+  Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, askedAt: Schema.String }))),
+);
+
+const withOpenIds = (
+  summary: OrchestrationV2PendingRuntimeRequestSummary | null,
+  openIds: ReadonlyArray<string>,
+): OrchestrationV2PendingRuntimeRequestSummary | null =>
+  summary === null ? null : { ...summary, openIds: openIds.toSorted() };
+
 function secretRequestAsPendingInput(
   item: OrchestrationV2TurnItem | null,
 ): OrchestrationV2PendingRuntimeRequestSummary | null {
@@ -2639,23 +2653,17 @@ export function threadShellFromProjection(
         (left, right) =>
           DateTime.toEpochMillis(right.requestedAt) - DateTime.toEpochMillis(left.requestedAt),
       )[0]?.requestedAt ?? null;
+  const waitingCardItems = projection.turnItems.filter(
+    (item) =>
+      item.status === "waiting" &&
+      waitsOnUser(item, liveRunIds, latestUserAuthoredMessageAt, latestCompletedRunRequestedAt),
+  );
   if (pendingRuntimeRequest === null || pendingRuntimeRequest.kind === "user_input") {
     const waitingCard = secretRequestAsPendingInput(
-      projection.turnItems
-        .filter(
-          (item) =>
-            item.status === "waiting" &&
-            waitsOnUser(
-              item,
-              liveRunIds,
-              latestUserAuthoredMessageAt,
-              latestCompletedRunRequestedAt,
-            ),
-        )
-        .toSorted(
-          (left, right) =>
-            DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
-        )[0] ?? null,
+      waitingCardItems.toSorted(
+        (left, right) =>
+          DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
+      )[0] ?? null,
     );
     if (
       waitingCard !== null &&
@@ -2666,6 +2674,12 @@ export function threadShellFromProjection(
       pendingRuntimeRequest = waitingCard;
     }
   }
+  pendingRuntimeRequest = withOpenIds(pendingRuntimeRequest, [
+    ...projection.runtimeRequests
+      .filter((request) => request.status === "pending")
+      .map((request) => request.id),
+    ...waitingCardItems.map((item) => item.id),
+  ]);
   const latestUserMessage = userMessages[0] ?? null;
   const pendingBackgroundTasks = derivePendingBackgroundWork({
     latestRun,
@@ -13511,6 +13525,41 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ORDER BY link.updated_at DESC, link.turn_item_id DESC
                 LIMIT 1
               ) AS pending_link_request_payload_json,
+              (
+                SELECT json_group_array(request.runtime_request_id)
+                FROM orchestration_v2_projection_runtime_requests request
+                WHERE request.thread_id = t.thread_id AND request.status = 'pending'
+              ) AS pending_request_ids_json,
+              (
+                SELECT json_group_array(secret.turn_item_id)
+                FROM orchestration_v2_projection_runs r
+                  INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+                CROSS JOIN orchestration_v2_projection_turn_items secret
+                  INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
+                WHERE r.thread_id = t.thread_id
+                  AND r.status IN ('preparing', 'starting', 'running', 'waiting')
+                  AND secret.thread_id = t.thread_id AND secret.run_id = r.run_id
+                  AND secret.status IN ('pending', 'running', 'waiting')
+                  AND secret.type = 'secret_request' AND secret.status = 'waiting'
+              ) AS waiting_secret_ids_json,
+              (
+                SELECT json_group_array(json_object(
+                  'id', link.turn_item_id,
+                  'askedAt', COALESCE(json_extract(link.payload_json, '$.startedAt'), link.updated_at)
+                ))
+                FROM orchestration_v2_projection_turn_items link
+                  INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
+                WHERE link.thread_id = t.thread_id
+                  AND link.type = 'link_request' AND link.status = 'waiting'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs later
+                    WHERE later.thread_id = t.thread_id AND later.status = 'completed'
+                      AND later.requested_at > COALESCE(
+                        json_extract(link.payload_json, '$.startedAt'), link.updated_at
+                      )
+                      AND NOT ${isSilentShellRun("later")}
+                  )
+              ) AS waiting_link_rows_json,
               ${awarenessOnly ? sql`NULL` : latestUserMessageAt} AS latest_user_message_at,
               ${awarenessOnly ? linkReplyAt : latestUserAuthoredMessageAt} AS latest_user_authored_message_at,
               EXISTS (
@@ -14219,6 +14268,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ) {
             pendingRuntimeRequest = waitingCard;
           }
+        }
+        if (pendingRuntimeRequest !== null) {
+          // linkCardStillAsks: a message the user wrote later has moved past the card.
+          const links = decodeWaitingLinks(row.waiting_link_rows_json).filter(
+            (link) =>
+              latestUserAuthoredMessageAt === null ||
+              !DateTime.isGreaterThan(
+                latestUserAuthoredMessageAt,
+                DateTime.makeUnsafe(link.askedAt),
+              ),
+          );
+          pendingRuntimeRequest = withOpenIds(pendingRuntimeRequest, [
+            ...decodeIds(row.pending_request_ids_json),
+            ...decodeIds(row.waiting_secret_ids_json),
+            ...links.map((link) => link.id),
+          ]);
         }
         let terminalFailureItem =
           row.terminal_failure_payload_json === null

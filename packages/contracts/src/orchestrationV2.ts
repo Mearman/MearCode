@@ -2821,6 +2821,11 @@ export const OrchestrationV2PendingRuntimeRequestSummary = Schema.Struct({
   blocking: Schema.optional(Schema.Boolean),
   /** Secret and link cards: only the user can answer them, never a coordinating agent. */
   userOnly: Schema.optional(Schema.Boolean),
+  /**
+   * Every request and card the thread waits on, this one included, sorted: it changes when one the
+   * summary does not name is settled. Absent from older servers.
+   */
+  openIds: Schema.optional(Schema.Array(Schema.String)),
 });
 export type OrchestrationV2PendingRuntimeRequestSummary =
   typeof OrchestrationV2PendingRuntimeRequestSummary.Type;

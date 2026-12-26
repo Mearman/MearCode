@@ -239,6 +239,8 @@ export interface EnvironmentThreadShell {
   readonly waitingRequestKey?: string;
   /** The request the shell names while the thread waits. */
   readonly waitingRequestId?: string;
+  /** Every request and card it waits on, from a server that lists them. */
+  readonly waitingRequestIds?: ReadonlyArray<string>;
   readonly pendingUserInputAt?: string | null;
   readonly pendingSubagentRequest?: PendingSubagentRequest | null;
   /** Guest messages waiting for the owner to send or dismiss. */
@@ -440,10 +442,13 @@ export function presentThreadShell(
       ? {}
       : {
           waitingRequestId: thread.pendingRuntimeRequest.id,
+          ...(thread.pendingRuntimeRequest.openIds === undefined
+            ? {}
+            : { waitingRequestIds: thread.pendingRuntimeRequest.openIds }),
           waitingRequestKey:
             thread.pendingRuntimeRequest.blocking === false
-              ? thread.pendingRuntimeRequest.id
-              : `${thread.pendingRuntimeRequest.id} ${updatedAt}`,
+              ? (thread.pendingRuntimeRequest.openIds?.join(" ") ?? thread.pendingRuntimeRequest.id)
+              : `${thread.pendingRuntimeRequest.openIds?.join(" ") ?? thread.pendingRuntimeRequest.id} ${updatedAt}`,
         }),
     pendingSubagentRequest,
     pendingGuestMessageCount: thread.pendingGuestMessageCount ?? 0,
