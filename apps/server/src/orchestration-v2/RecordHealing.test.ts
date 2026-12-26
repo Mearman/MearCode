@@ -64,6 +64,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { HealingBuild, readUnreadableRecords } from "./RecordHealing.ts";
 import { THREAD_FIELDS, UNREADABLE_WORKTREE_PATH } from "./ThreadRow.ts";
 import {
@@ -83,7 +84,7 @@ const adapter = {
 } as ProviderAdapter.ProviderAdapter["Service"];
 const layerDatabase = SqlitePersistence.layerMemory;
 /** A server of the build on the database that the test holds, so that two can follow each other. */
-const serverOf = (build: string) =>
+const serverOf = (build: string, sessionAdapter = adapter) =>
   Layer.unwrap(
     Effect.map(SqlClient.SqlClient, (sql) => {
       const layerSql = Layer.succeed(SqlClient.SqlClient, sql);
@@ -92,7 +93,7 @@ const serverOf = (build: string) =>
         ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerSql)),
         ProviderReplayHarness.layerWithRegistry(
           { name: "record-healing" },
-          ProviderAdapterRegistry.layerFromAdapters([adapter]),
+          ProviderAdapterRegistry.layerFromAdapters([sessionAdapter]),
           { databaseLayer: layerSql, runEffectWorker: false },
         ),
       ).pipe(Layer.provide(Layer.succeed(HealingBuild, build)));
@@ -1379,4 +1380,68 @@ it.effect(
         "Answer 2",
       ]);
     }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect("closes the live agent session before it moves the records of its turn", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:live-session");
+    const ids = turnIds(threadId, 1);
+    const stored = sql`
+      SELECT payload_json FROM orchestration_v2_projection_nodes WHERE node_id = ${ids.node}
+    `;
+    const storedAtClose: Array<unknown> = [];
+    const withSession = {
+      ...adapter,
+      openSession: (input) =>
+        Effect.gen(function* () {
+          const providerSession = makeProviderSession(input.providerSessionId, yield* DateTime.now);
+          yield* Effect.addFinalizer(() =>
+            stored.pipe(
+              Effect.orDie,
+              Effect.map((rows) => storedAtClose.push(...rows)),
+            ),
+          );
+          const unused = () => Effect.die("Nothing is sent to the session");
+          return {
+            instanceId: TEST_PROVIDER_INSTANCE_ID,
+            driver: adapter.driver,
+            providerSessionId: input.providerSessionId,
+            providerSession,
+            events: Stream.never,
+            ensureThread: unused,
+            resumeThread: unused,
+            startTurn: unused,
+            steerTurn: unused,
+            interruptTurn: unused,
+            respondToRuntimeRequest: unused,
+            readThreadSnapshot: unused,
+            rollbackThread: unused,
+            forkThread: unused,
+          };
+        }),
+    } satisfies ProviderAdapter.ProviderAdapter["Service"];
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      yield* createThread(threadId);
+      yield* storeTurn(threadId, 1, "running");
+      yield* sessions.open({
+        threadId,
+        providerSessionId: ids.session,
+        modelSelection: TEST_MODEL_SELECTION,
+        runtimePolicy: {
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: null,
+        },
+      });
+      yield* damageRecord("nodes", ids.node);
+      assert.deepEqual(storedAtClose, []);
+
+      yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(storedAtClose, [{ payload_json: REFUSED }]);
+      assert.deepEqual(yield* stored, []);
+    }).pipe(Effect.scoped, Effect.provide(serverOf("a", withSession)));
+  }).pipe(Effect.provide(layerDatabase)),
 );

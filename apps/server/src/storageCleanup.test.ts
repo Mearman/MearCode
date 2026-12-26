@@ -384,7 +384,7 @@ const cleanupFixture = (
       storageCleanup,
     };
     let threads = [shell({ branch: "feature", worktreePath: worktree })];
-    let deletedThreads: OrchestrationV2ThreadShell[] = [];
+    let deletedThreads: ReadonlyArray<object> = [];
     let storedWorktreePaths: string[] = [worktree];
     let projectRoots = [repo];
     let editBeforeRemoval = false;
@@ -662,7 +662,7 @@ const cleanupFixture = (
       setScheduledThreadIds: (next: string[]) => {
         scheduledThreadIds = next;
       },
-      setDeletedThreads: (next: OrchestrationV2ThreadShell[]) => {
+      setDeletedThreads: (next: ReadonlyArray<object>) => {
         deletedThreads = next;
       },
       setStoredWorktreePaths: (paths: string[]) => {
@@ -4377,6 +4377,52 @@ describe("settled worktree rechecks", () => {
   );
 });
 
+/** A task folder on the branch "task", and what each removal of it says of the project's commands. */
+const watchedTaskFolder = Effect.fn("test.watchedTaskFolder")(function* ({
+  fs,
+  repo,
+  command,
+  setTaskFolders,
+}: Pick<
+  Effect.Success<ReturnType<typeof cleanupFixture>>,
+  "fs" | "repo" | "command" | "setTaskFolders"
+>) {
+  const api = `${repo}/dist/api`;
+  yield* fs.makeDirectory(api, { recursive: true });
+  yield* command(api, ["init", "-b", "main"]);
+  yield* command(api, ["config", "user.email", "cleanup@example.test"]);
+  yield* command(api, ["config", "user.name", "Cleanup test"]);
+  yield* fs.writeFileString(`${api}/tracked.txt`, "original\n");
+  yield* command(api, ["add", "."]);
+  yield* command(api, ["commit", "-m", "initial"]);
+  const context = yield* Layer.build(
+    layerTaskFoldersWithGit({
+      workspaceRoot: repo,
+      trackedFolders: [{ name: "api", path: api }],
+      thread: null,
+    }).pipe(Layer.provide(NodeCrypto.layer)),
+  );
+  const taskFolders = Context.get(context, TaskFolders.TaskFolders);
+  const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
+  const { taskFolder } = yield* taskFolders.create({
+    plan: plan!,
+    branch: "task",
+    projectStart: { refName: "main", baseRefName: "main" },
+    startFromOrigin: false,
+    projectCommands: "permitted",
+  });
+  const asked: Array<TaskFolders.ProjectCommandsNow | undefined> = [];
+  setTaskFolders({
+    find: taskFolders.find,
+    remove: (input) =>
+      Effect.suspend(() => {
+        asked.push(input.projectCommands);
+        return taskFolders.remove(input);
+      }),
+  });
+  return { root: taskFolder.root, asked };
+});
+
 it.live.each([
   { ceiling: undefined, commands: "permitted" },
   { ceiling: "auto", commands: "request-not-permitted" },
@@ -4394,43 +4440,11 @@ it.live.each([
               limits: { maxRuntimeMode: row.ceiling },
             },
       );
-      const api = `${repo}/dist/api`;
-      yield* fs.makeDirectory(api, { recursive: true });
-      yield* command(api, ["init", "-b", "main"]);
-      yield* command(api, ["config", "user.email", "cleanup@example.test"]);
-      yield* command(api, ["config", "user.name", "Cleanup test"]);
-      yield* fs.writeFileString(`${api}/tracked.txt`, "original\n");
-      yield* command(api, ["add", "."]);
-      yield* command(api, ["commit", "-m", "initial"]);
-      const context = yield* Layer.build(
-        layerTaskFoldersWithGit({
-          workspaceRoot: repo,
-          trackedFolders: [{ name: "api", path: api }],
-          thread: null,
-        }).pipe(Layer.provide(NodeCrypto.layer)),
-      );
-      const taskFolders = Context.get(context, TaskFolders.TaskFolders);
-      const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
-      const { taskFolder } = yield* taskFolders.create({
-        plan: plan!,
-        branch: "task",
-        projectStart: { refName: "main", baseRefName: "main" },
-        startFromOrigin: false,
-        projectCommands: "permitted",
-      });
-      const asked: Array<TaskFolders.ProjectCommandsNow | undefined> = [];
-      setTaskFolders({
-        find: taskFolders.find,
-        remove: (input) =>
-          Effect.suspend(() => {
-            asked.push(input.projectCommands);
-            return taskFolders.remove(input);
-          }),
-      });
+      const { root, asked } = yield* watchedTaskFolder({ fs, repo, command, setTaskFolders });
       setThreads([
         shell({
           branch: "task",
-          worktreePath: taskFolder.root,
+          worktreePath: root,
           linkOrigin: { sessionId: "mcp-session:linked", label: "Laptop", access: "full-access" },
         }),
       ]);
@@ -4440,4 +4454,53 @@ it.live.each([
       assert.deepEqual(asked, [row.commands]);
     }),
   ),
+);
+
+it.live.each([
+  { state: "archived", readable: true },
+  { state: "archived", readable: false },
+  { state: "deleted", readable: true },
+  { state: "deleted", readable: false },
+] as const)(
+  "a thread that is $state runs project commands only with a readable link: $readable",
+  (row) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const fixture = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeSettledAfterDays: 0,
+          worktreeOnDelete: true,
+        });
+        const { root, asked } = yield* watchedTaskFolder(fixture);
+        const link = { sessionId: "mcp-session:linked", label: "Laptop", access: "full-access" };
+        const thread = shell({ branch: "task", worktreePath: root });
+        if (row.state === "deleted") {
+          fixture.setThreads([]);
+          // Nothing opens a deleted thread, so its row is read as it is stored.
+          fixture.setDeletedThreads([
+            { ...thread, deletedAt: at(-DAY_MS), linkOrigin: row.readable ? link : 7 },
+          ]);
+        } else {
+          fixture.setThreads([
+            {
+              ...thread,
+              archivedAt: at(-DAY_MS),
+              settledOverride: "settled",
+              settledAt: at(-DAY_MS),
+              ...(row.readable
+                ? { linkOrigin: { ...link, access: "full-access" } }
+                : {
+                    linkOrigin: { sessionId: "unreadable-session", label: "" },
+                    unreadableFields: ["linkOrigin"],
+                  }),
+            },
+          ]);
+        }
+
+        yield* fixture.service.runNow;
+
+        assert.deepEqual(asked, row.readable ? ["permitted"] : []);
+        assert.equal(yield* fixture.fs.exists(root), !row.readable);
+      }),
+    ),
 );
