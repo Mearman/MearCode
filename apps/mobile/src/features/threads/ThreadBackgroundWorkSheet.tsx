@@ -133,11 +133,14 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <SheetHeader title={gt`Background work`} onClose={() => navigation.goBack()} />
-      <ScreenContent>
+      <ScreenContent avoidsKeyboard>
         <ScrollView
           nestedScrollEnabled
           className="flex-1"
           contentInsetAdjustmentBehavior="automatic"
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          automaticallyAdjustKeyboardInsets
           contentContainerClassName="px-4 pt-2"
           contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
         >

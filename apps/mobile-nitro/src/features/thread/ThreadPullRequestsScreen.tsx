@@ -338,7 +338,7 @@ export function ThreadPullRequestsScreen() {
             }
           : {})}
       />
-      <ScrollPage paddingHorizontal={8} paddingBottom={24}>
+      <ScrollPage lazy paddingHorizontal={8} paddingBottom={24}>
         {lines.length === 0 ? (
           <Text
             key="empty"

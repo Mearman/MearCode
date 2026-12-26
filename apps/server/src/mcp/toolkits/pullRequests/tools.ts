@@ -501,7 +501,7 @@ const WatchPullRequestInput = Schema.Struct({
   remarksFrom: Schema.optional(
     PullRequestWatchRemarks.annotate({
       description:
-        'Whose comments and reviews wake you. Omit to keep the last value; a first watch starts at "all". "people" leaves out bots, "none" every comment and approval. Checks, conflicts, merges and requested changes (not reported by GitLab or Azure DevOps) still wake you.',
+        'Whose comments and reviews wake you. Omit to keep the last value; a first watch starts at "all". "people" leaves out bots (on Forgejo, Azure DevOps and Bitbucket Cloud only logins ending "[bot]", so mute others by name), "none" every comment and approval. Checks, conflicts, merges and requested changes (not reported by GitLab or Azure DevOps) still wake you.',
     }),
   ),
   mutedAuthors: Schema.optional(
