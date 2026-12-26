@@ -4130,6 +4130,7 @@
   "a73d2c3ed489108b": ["O ambiente ", ["environmentId"], " está bloqueado."],
   "c1600e511e771dce": ["O ambiente ", ["environmentId"], " não está conectado."],
   "946d2ad37da64f21": ["Cópia salva, sincronizada pela última vez ", ["unit", "select", { "hours": ["há ", ["count"], " h"], "minutes": ["há ", ["count"], " min"], "now": "agora mesmo", "other": ["há ", ["count"], " d"] }]],
+  "2c0ba5ea8958512a": [["unit", "select", { "hours": ["há ", ["count"], " h"], "minutes": ["há ", ["count"], " min"], "now": "agora mesmo", "other": ["há ", ["count"], " d"] }], " · cópia salva"],
   "eb70206a057398e3": "Cópia salva",
   "90164b8a5bf68c9f": ["Não foi possível confirmar que o servidor voltou em t3@", ["version"], ". Reconecte para verificar o resultado da atualização."],
   "0c081aa150cccda2": ["A atualização t3@", ["version"], " terminou antes de o servidor aceitar a reinicialização."],

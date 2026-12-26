@@ -4119,6 +4119,7 @@
   "a73d2c3ed489108b": ["L’environnement ", ["environmentId"], " est bloqué."],
   "c1600e511e771dce": ["L’environnement ", ["environmentId"], " n’est pas connecté."],
   "946d2ad37da64f21": ["Copie enregistrée, dernière synchro ", ["unit", "select", { "hours": ["il y a ", ["count"], " h"], "minutes": ["il y a ", ["count"], " min"], "now": "à l’instant", "other": ["il y a ", ["count"], " j"] }]],
+  "2c0ba5ea8958512a": [["unit", "select", { "hours": ["il y a ", ["count"], " h"], "minutes": ["il y a ", ["count"], " min"], "now": "à l’instant", "other": ["il y a ", ["count"], " j"] }], " · copie enregistrée"],
   "eb70206a057398e3": "Copie enregistrée",
   "90164b8a5bf68c9f": ["Impossible de confirmer que le serveur a redémarré sur t3@", ["version"], ". Reconnectez-vous pour vérifier le résultat de la mise à jour."],
   "0c081aa150cccda2": ["La mise à jour t3@", ["version"], " s’est arrêtée avant que le serveur n’accepte le redémarrage."],

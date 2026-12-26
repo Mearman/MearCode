@@ -1,4 +1,4 @@
-import { savedCopyLabel } from "@t3tools/client-runtime/state/saved-copy";
+import { savedCopyHeaderLabel } from "@t3tools/client-runtime/state/saved-copy";
 import { useNowMinuteMs } from "../usage/UsageLimits";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workflows";
@@ -485,7 +485,7 @@ function useSavedThreadCopyLabel(threadRef: ScopedThreadRef, hasDetail: boolean)
     return () => clearTimeout(timer);
   }, [retrying]);
   const lastConfirmedAt = useAtomValue(environmentThreadDetails.lastConfirmedAtAtom(threadRef));
-  const label = savedCopyLabel(
+  const label = savedCopyHeaderLabel(
     { hasContent: hasDetail, connected, lastConfirmedAt },
     m,
     useNowMinuteMs(!connected),

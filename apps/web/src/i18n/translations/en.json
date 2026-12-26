@@ -1037,6 +1037,7 @@
   "a73d2c3ed489108b": ["Environment ", ["environmentId"], " is blocked."],
   "c1600e511e771dce": ["Environment ", ["environmentId"], " is not connected."],
   "946d2ad37da64f21": ["Saved copy, last in step ", ["unit", "select", { "hours": [["count"], "h ago"], "minutes": [["count"], "m ago"], "now": "just now", "other": [["count"], "d ago"] }]],
+  "2c0ba5ea8958512a": [["unit", "select", { "hours": [["count"], "h ago"], "minutes": [["count"], "m ago"], "now": "Just now", "other": [["count"], "d ago"] }], " · saved copy"],
   "eb70206a057398e3": "Saved copy",
   "90164b8a5bf68c9f": ["Could not confirm that the server resumed on t3@", ["version"], ". Reconnect to check the update outcome."],
   "0c081aa150cccda2": ["The t3@", ["version"], " update ended before the server accepted the restart."],
