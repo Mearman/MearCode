@@ -432,6 +432,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
               surfaceClassName="text-grouped-card"
               openPullRequest={openPullRequest}
               actions={linkedPrActions}
+              threadRef={threadRef}
             />
           ))}
         </ListSection>

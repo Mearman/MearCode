@@ -382,14 +382,23 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
           startedAt: started.startedAt,
           watch: read,
         });
+      const rejects = (commandId: string, read: ThreadPullRequestWatch) =>
+        sync(commandId, read).pipe(
+          Effect.flip,
+          Effect.map((error) => assert.equal(error._tag, "OrchestratorDispatchError")),
+        );
       yield* filter("pr-watch-mute", { remarksFrom: "people", mutedAuthors: ["noisy"] });
       const muted = { remarksFrom: "people" as const, mutedAuthors: ["noisy"] };
       assert.deepEqual(yield* watchOf, { ...recorded, requestedAt, ...muted });
-      yield* sync("pr-watch-record-stale", recorded);
+      // A read judged under another filter must not move the watermark past what it muted.
+      const later = { ...recorded, remarksThrough: "2030-01-01T00:00:00.000Z" };
+      yield* rejects("pr-watch-record-stale", later);
+      assert.deepEqual(yield* watchOf, { ...recorded, requestedAt, ...muted });
+      yield* sync("pr-watch-record-current", { ...recorded, ...muted });
       assert.deepEqual(yield* watchOf, { ...recorded, requestedAt, ...muted });
       yield* filter("pr-watch-unmute", { remarksFrom: "all", mutedAuthors: [] });
       assert.deepEqual(yield* watchOf, { ...recorded, requestedAt });
-      yield* sync("pr-watch-record-muted", { ...recorded, ...muted });
+      yield* rejects("pr-watch-record-muted", { ...later, ...muted });
       assert.deepEqual(yield* watchOf, { ...recorded, requestedAt });
 
       yield* orchestrator.dispatch({
@@ -445,6 +454,37 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         watching: true,
       });
       assert.isTrue((yield* watchOf)?.checksPending);
+
+      // Watching a stopped pull request again keeps its filter, unless the caller gives one.
+      const restart = (commandId: string, edit: { remarksFrom?: "all" } = {}) =>
+        Effect.gen(function* () {
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make(`${commandId}-stop`),
+            threadId,
+            ...key,
+            watching: false,
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make(commandId),
+            threadId,
+            ...key,
+            watching: true,
+            ...edit,
+          });
+          const watch = yield* watchOf;
+          return { remarksFrom: watch?.remarksFrom, mutedAuthors: watch?.mutedAuthors };
+        });
+      yield* filter("pr-watch-mute-before-stop", {
+        remarksFrom: "people",
+        mutedAuthors: ["noisy"],
+      });
+      assert.deepEqual(yield* restart("pr-watch-restart"), muted);
+      assert.deepEqual(yield* restart("pr-watch-restart-all", { remarksFrom: "all" }), {
+        remarksFrom: undefined,
+        mutedAuthors: ["noisy"],
+      });
     }),
   );
 

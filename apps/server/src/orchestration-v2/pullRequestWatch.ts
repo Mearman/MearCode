@@ -97,6 +97,14 @@ export const pullRequestWatchRemarkFilter = ({
   ...(mutedAuthors !== undefined && { mutedAuthors }),
 });
 
+/** Whether two watches mute the same comments, so a read judged under one holds for the other. */
+export function sameRemarkFilter(left: ThreadPullRequestWatch, right: ThreadPullRequestWatch) {
+  return (
+    JSON.stringify(pullRequestWatchRemarkFilter(left)) ===
+    JSON.stringify(pullRequestWatchRemarkFilter(right))
+  );
+}
+
 const mutedName = (login: string) => login.toLowerCase().replace(/\[bot\]$/, "");
 
 /** Whether the watch's filter lets a remark wake it. A request for changes always does. */

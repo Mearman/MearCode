@@ -1,4 +1,5 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { LegendList } from "@legendapp/list/react-native";
 import { useGT, select } from "gt-react-native";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
@@ -66,6 +67,11 @@ export function ThreadPullRequestsSheet(
             surfaceClassName="text-screen"
             openPullRequest={openPullRequest}
             actions={actions}
+            threadRef={
+              selectedThread
+                ? scopeThreadRef(selectedThread.environmentId, selectedThread.id)
+                : null
+            }
           />
         )}
         estimatedItemSize={88}

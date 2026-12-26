@@ -125,6 +125,7 @@ import {
   combinePullRequestWatchWakes,
   pullRequestWatchChecksRunning,
   pullRequestWatchRemarkFilter,
+  sameRemarkFilter,
   extendQueuedApproval,
   type PullRequestWatchWake,
 } from "./pullRequestWatch.ts";
@@ -1249,13 +1250,11 @@ function syncedPullRequestWatch(
   },
 ): ThreadPullRequestWatch | undefined {
   if (command.watch === null) return undefined;
-  // No read sets these, so a read in flight keeps what the watch has now.
-  const { remarksFrom: _from, mutedAuthors: _muted, ...read } = command.watch;
-  const current = { ...read, ...(existing && pullRequestWatchRemarkFilter(existing)) };
+  // Only the agent sets these, so a read in flight keeps what the watch has now.
   const watch = withUntil(
     existing?.requestedAt === undefined
-      ? current
-      : { ...current, requestedAt: existing.requestedAt },
+      ? command.watch
+      : { ...command.watch, requestedAt: existing.requestedAt },
     existing?.until ?? "checks",
   );
   // A push cleared the answer while this read was in flight, so its answer is the old head's.
@@ -5322,11 +5321,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           link?.watch?.checksPending === undefined,
       );
       if (
-        entries.some(
-          ({ entry, link }) =>
-            link?.watch?.startedAt !== entry.startedAt ||
-            (entry.watch !== null && entry.pushedAtBefore !== link.watch.pushedAt),
-        ) ||
+        entries.some(({ entry, link }) => {
+          if (link?.watch?.startedAt !== entry.startedAt) return true;
+          // A filter edit during the read: what it judged may have moved the watermark past a
+          // comment the new filter hears, and an ended watch would keep the old filter.
+          const judged = entry.endedWatch ?? entry.watch;
+          return (
+            (entry.watch !== null && entry.pushedAtBefore !== link.watch.pushedAt) ||
+            (judged !== null && !sameRemarkFilter(judged, link.watch))
+          );
+        }) ||
         (wake && (inactive || raced)) ||
         // One wake cannot drop the news of just some of its pull requests; the sender splits it.
         (entries.length > 1 && outdated.some(Boolean))
@@ -5335,7 +5339,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           commandType: command.type,
           cause:
-            "The pull request watch ended, its thread settled or a push replaced its head while it was read.",
+            "The pull request watch ended or changed its filter, its thread settled or a push replaced its head while it was read.",
         });
       }
       for (const { entry } of entries) {
@@ -6760,6 +6764,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                         }),
                       }) ?? {
                         startedAt,
+                        ...(existing.endedWatch &&
+                          pullRequestWatchRemarkFilter(existing.endedWatch)),
                         headSha: null,
                         failedChecks: [],
                         passed: false,

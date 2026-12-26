@@ -501,13 +501,13 @@ const WatchPullRequestInput = Schema.Struct({
   remarksFrom: Schema.optional(
     PullRequestWatchRemarks.annotate({
       description:
-        'Whose comments and reviews wake you. Omit to keep the current value; a new watch starts at "all". "people" leaves out bots, "none" every comment. Checks, requested changes, conflicts and merges still wake you.',
+        'Whose comments and reviews wake you. Omit to keep the last value; a first watch starts at "all". "people" leaves out bots, "none" every comment and approval. Checks, conflicts, merges and requested changes (not reported by GitLab or Azure DevOps) still wake you.',
     }),
   ),
   mutedAuthors: Schema.optional(
     Schema.Array(TrimmedNonEmptyString).annotate({
       description:
-        "Logins whose comments do not wake you. Replaces the list; [] unmutes all. Omit to keep it.",
+        "Logins whose comments and approvals do not wake you. Replaces the list; [] unmutes all. Omit to keep it.",
     }),
   ),
   until: Schema.optional(

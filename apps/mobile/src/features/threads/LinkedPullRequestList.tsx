@@ -1,4 +1,5 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
@@ -33,6 +34,7 @@ import {
   pullRequestConflict,
   pullRequestStatus,
 } from "../pull-requests/pullRequestStatus";
+import { PullRequestWatchFilter } from "./PullRequestWatchFilter";
 
 const NO_LINKS: ReadonlyArray<ThreadPullRequestLink> = [];
 
@@ -61,6 +63,8 @@ export const LinkedPullRequestRow = memo(function LinkedPullRequestRow(props: {
   readonly surfaceClassName: string;
   readonly openPullRequest: (url: string) => Promise<boolean>;
   readonly actions: LinkedPullRequestActions | null;
+  /** The thread the links belong to, for the watch filter under a watched row. */
+  readonly threadRef: ScopedThreadRef | null;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -225,15 +229,32 @@ export const LinkedPullRequestRow = memo(function LinkedPullRequestRow(props: {
     </Pressable>
   );
   const actions = props.actions;
-  if (actions === null) return row;
+  const content =
+    actions === null ? (
+      row
+    ) : (
+      <Menu
+        shouldOpenOnLongPress
+        title={`#${link.number} · ${link.repository}`}
+        actions={actions.menuActions(link)}
+        onPressAction={({ nativeEvent }) => actions.onMenuAction(link, nativeEvent.event)}
+      >
+        {row}
+      </Menu>
+    );
   return (
-    <Menu
-      shouldOpenOnLongPress
-      title={`#${link.number} · ${link.repository}`}
-      actions={actions.menuActions(link)}
-      onPressAction={({ nativeEvent }) => actions.onMenuAction(link, nativeEvent.event)}
-    >
-      {row}
-    </Menu>
+    <View>
+      {content}
+      {props.threadRef && watching ? (
+        <View className="px-4">
+          {/* Keyed so a recycled list row does not show another pull request's open choices. */}
+          <PullRequestWatchFilter
+            key={threadPullRequestKeyOf(link)}
+            threadRef={props.threadRef}
+            link={link}
+          />
+        </View>
+      ) : null}
+    </View>
   );
 });
