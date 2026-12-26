@@ -1,6 +1,7 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
+  formatThreadLink,
   hasThreadLinks,
   parseThreadLinkHref,
   replaceThreadLinks,
@@ -14,7 +15,7 @@ import * as Schema from "effect/Schema";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
-/** Tool parameters that name a thread. `toolkits.test.ts` fails on one that is not listed. */
+/** Tool parameters that name a thread. `advertisedJsonSchema.test.ts` fails on one that is not listed. */
 export const THREAD_ID_PARAMETERS = ["threadId", "targetThreadId"] as const;
 
 /** The one thread link `value` is, or nothing when it is a plain id or names several threads. */
@@ -136,14 +137,22 @@ const departedTo = (threadId: ThreadId) =>
   );
 
 /**
- * A read of `threadId` in `target` (this environment when undefined), followed to wherever the
- * thread moved. `read` checks each hop as it would a call naming that environment, so nothing is
- * followed that the caller could not have read by naming it. When a hop cannot be read, the reply
- * is the last copy that could be, and says why.
+ * What answers a read of a thread that moved when its destination cannot be read: the copy left
+ * behind, or nothing, for a read whose answer that copy would get wrong.
+ */
+export type MovedReadAnswer = "earlier-copy" | "destination-only";
+
+const isMcpFailure = Schema.is(OrchestratorMcpFailure);
+
+/**
+ * A read of `threadId` in `target` (here when undefined), followed to wherever the thread moved.
+ * `read` checks each hop as a call naming that environment would be. A linked caller always gets
+ * the earlier copy: links here are not its to follow, so its own environment follows `moved`.
  */
 export const readFollowingMoves = Effect.fn("mcp.readFollowingMoves")(function* <A, E, R>(
   target: EnvironmentId | undefined,
   threadId: ThreadId,
+  answer: MovedReadAnswer,
   read: (target: EnvironmentId | undefined, threadId: ThreadId) => Effect.Effect<A, E, R>,
 ) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -169,6 +178,13 @@ export const readFollowingMoves = Effect.fn("mcp.readFollowingMoves")(function* 
     const attempt = yield* Effect.result(read(environmentId, at.threadId));
     if (attempt._tag === "Failure") {
       const failure: unknown = attempt.failure;
+      if (answer === "destination-only" && scope.client?.linked !== true) {
+        if (!isMcpFailure(failure)) return yield* Effect.fail(attempt.failure);
+        return yield* new OrchestratorMcpFailure({
+          code: failure.code,
+          message: `Thread ${threadId} moved to ${at.label}, which could not be asked about it: ${failure.message} It continues there as ${formatThreadLink(at)}`,
+        });
+      }
       refusal = failure instanceof Error ? failure.message : String(failure);
       break;
     }
@@ -188,8 +204,8 @@ export const readFollowingMoves = Effect.fn("mcp.readFollowingMoves")(function* 
     threadId: latest.threadId,
     followed,
     note: followed
-      ? `This thread moved to ${latest.label} and this reply was read there. To act on it, pass environmentId and threadId from \`moved\`.`
-      : `This thread moved to ${latest.label}. This reply is an earlier copy, which is out of date: it was not read from ${latest.label}${refusal === undefined ? "." : `: ${refusal}`}`,
+      ? `This thread moved to ${latest.label} and this reply was read there. To act on it, pass its link as the thread: ${formatThreadLink(latest)}`
+      : `This thread moved to ${latest.label}. This reply is an earlier copy, which is out of date: it was not read from ${latest.label}${refusal === undefined ? "." : `: ${refusal}`} The thread continues there as ${formatThreadLink(latest)}`,
   };
   return { ...(reply.value as object), moved } as A;
 });

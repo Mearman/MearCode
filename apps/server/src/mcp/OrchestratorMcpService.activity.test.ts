@@ -27,6 +27,7 @@ import {
   expandAssistantCitationsForProvider,
   serializeAssistantCitation,
 } from "@t3tools/shared/assistantCitations";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -1045,8 +1046,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         )
         .pipe(Effect.flip);
       expect(refused.code).toBe("thread_not_sendable");
-      expect(refused.message).toContain(`environmentId "${destination.environmentId}"`);
-      expect(refused.message).toContain(`threadId "${destination.threadId}"`);
+      expect(refused.message).toContain(formatThreadLink(destination));
     }).pipe(
       Effect.provide(
         layerService({

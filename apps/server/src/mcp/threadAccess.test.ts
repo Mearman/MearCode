@@ -169,6 +169,7 @@ const openId = ThreadId.make("thread:open");
 const fullAccessId = ThreadId.make("thread:full-access");
 const encodedId = ThreadId.make("thread:with space");
 const departedId = ThreadId.make("thread:departed");
+const departedFullAccessId = ThreadId.make("thread:departed-full-access");
 const lostId = ThreadId.make("thread:departed-to-an-unreachable-machine");
 const there = ThreadId.make("thread:there");
 const chainedThere = ThreadId.make("thread:chained-there");
@@ -193,15 +194,29 @@ const targeted = {
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     targetThreadId: Schema.optional(ThreadId),
+    clientRequestId: Schema.optional(Schema.String),
   }),
+};
+const local = {
+  ...probeFields,
+  parameters: Schema.Struct({ threadId: Schema.optional(ThreadId) }),
 };
 const LinkProbeToolkit = Toolkit.make(
   Tool.make("reads", targeted),
+  Tool.make("reads_latest", targeted),
+  Tool.make("writes", targeted),
+  Tool.make("writes_owner_work", targeted),
+  Tool.make("writes_with_capability", targeted),
   Tool.make("writes_threads", targeted),
-  Tool.make("local_only", {
-    ...probeFields,
-    parameters: Schema.Struct({ threadId: Schema.optional(ThreadId) }),
-  }),
+  Tool.make("starts_threads", targeted),
+  Tool.make("writes_environment", targeted),
+  Tool.make("either_write", targeted),
+  Tool.make("after_forwarding", targeted),
+  Tool.make("acts_as_caller", local).annotate(
+    McpSchema.EnabledWhen,
+    McpInvocationContext.hiddenFromOutsideClients,
+  ),
+  Tool.make("local_only", local),
 );
 
 const ranWith = (input: {
@@ -237,6 +252,7 @@ const layerThreads = () => {
         [fullAccessId, "full-access", {}],
         [encodedId, "approval-required", {}],
         [departedId, "approval-required", departed(departedId, box, "Box")],
+        [departedFullAccessId, "full-access", departed(departedFullAccessId, box, "Box")],
         [lostId, "approval-required", departed(lostId, attic, "Attic")],
       ] as const) {
         const shell = liveThreadShell(threadId, { runtimeMode });
@@ -303,10 +319,26 @@ const makeLinkServer = (movedAgain?: Record<string, unknown>) => {
     LinkProbeToolkit,
     McpToolAccess.toLayer(LinkProbeToolkit, {
       reads: McpToolAccess.reads(ranWith),
+      reads_latest: McpToolAccess.readsLatest(ranWith),
+      writes: McpToolAccess.writes(ranWith),
+      writes_owner_work: McpToolAccess.writesOwnerWork("run probes", ranWith),
+      writes_with_capability: McpToolAccess.writesWithCapability(ranWith),
       writes_threads: McpToolAccess.writesThreads(
         (input) => [input.threadId, input.targetThreadId],
         ranWith,
       ),
+      starts_threads: McpToolAccess.startsThreads(() => ({}), ranWith, "stamped"),
+      writes_environment: McpToolAccess.writesEnvironment(ranWith),
+      either_write: McpToolAccess.either(
+        () => false,
+        McpToolAccess.reads(ranWith),
+        McpToolAccess.writes(ranWith),
+      ),
+      after_forwarding: McpToolAccess.afterForwarding(
+        McpToolAccess.writes(ranWith),
+        (_input, _environmentId, result) => Effect.succeed(result),
+      ),
+      acts_as_caller: McpToolAccess.actsAsCaller(ranWith),
       local_only: McpToolAccess.writesThreads((input) => [input.threadId], ranWith),
     }),
   ).pipe(
@@ -335,6 +367,21 @@ const peer: McpInvocationContext.McpInvocationScope = {
   environmentId: here,
   client: { ...claudeCode, linked: true, access: "approval-required" },
 };
+
+const outsideClient: McpInvocationContext.McpInvocationScope = { ...client, environmentId: here };
+
+/** The probe of each declaration that changes something, and a caller that may use it. */
+const writeProbes = {
+  writes: ["writes", outsideClient],
+  writesOwnerWork: ["writes_owner_work", outsideClient],
+  writesWithCapability: ["writes_with_capability", outsideClient],
+  writesThreads: ["writes_threads", outsideClient],
+  startsThreads: ["starts_threads", outsideClient],
+  writesEnvironment: ["writes_environment", outsideClient],
+  either: ["either_write", outsideClient],
+  afterForwarding: ["after_forwarding", outsideClient],
+  actsAsCaller: ["acts_as_caller", agent],
+} as const;
 
 const decodeReply = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
@@ -459,10 +506,81 @@ it.layer(makeLinkServer())("thread links", (it) => {
     }),
   );
 
-  it.effect("leaves a write to a moved thread here, unforwarded", () =>
+  it("probes every declaration that changes something", () => {
+    const others = ["Declaration", "HandlersLayer", "toLayer"];
+    expect(
+      Object.keys(McpToolAccess)
+        .filter((name) => !name.startsWith("reads") && !others.includes(name))
+        .toSorted(),
+    ).toEqual(Object.keys(writeProbes).toSorted());
+  });
+
+  it.effect.each([...Object.values(writeProbes), ["local_only", outsideClient] as const])(
+    "refuses %s on a moved thread with the link to where it went",
+    ([tool, scope]) =>
+      Effect.gen(function* () {
+        const reply = yield* call(tool, { threadId: departedId }, scope);
+        expect(reply).toMatchObject({ code: "thread_not_sendable" });
+        expect(reply.message).toContain(`moved to Box`);
+        expect(reply.message).toContain(`<${link(box, there)}>`);
+        expect(yield* call(tool, { threadId: openId }, scope)).toEqual({ ran: `here ${openId}` });
+      }),
+  );
+
+  it.effect("refuses a write whose second thread moved", () =>
     Effect.gen(function* () {
-      const reply = yield* call("writes_threads", { threadId: departedId });
-      expect(reply.ran).toBe(`here ${departedId}`);
+      const reply = yield* call("writes_threads", {
+        threadId: openId,
+        targetThreadId: departedId,
+      });
+      expect(reply.code).toBe("thread_not_sendable");
+      expect(reply.message).toContain(link(box, there));
+    }),
+  );
+
+  it.effect("points a retry at the destination, where its first call may have gone with it", () =>
+    Effect.gen(function* () {
+      const args = { threadId: departedId };
+      expect((yield* call("writes_threads", args)).message).not.toContain("clientRequestId");
+      expect(
+        (yield* call("writes_threads", { ...args, clientRequestId: "again" })).message,
+      ).toContain("clientRequestId");
+    }),
+  );
+
+  it.effect("checks a caller before telling it where a thread went", () =>
+    Effect.gen(function* () {
+      const readOnly = {
+        ...outsideClient,
+        client: { ...claudeCode, access: "read-only" as const },
+      };
+      const refusals = yield* Effect.forEach(
+        Object.values(writeProbes).filter(([, scope]) => scope === outsideClient),
+        ([tool]) => call(tool, { threadId: departedId }, readOnly),
+      );
+      refusals.push(yield* call("writes_threads", { threadId: departedFullAccessId }));
+      for (const { code, message } of refusals) {
+        expect(code).toMatch(/capability_denied|runtime_mode_escalation_denied/);
+        expect(message).not.toContain("Box");
+      }
+    }),
+  );
+
+  it.effect("answers a read of the latest state only from where the thread went", () =>
+    Effect.gen(function* () {
+      expect((yield* call("reads_latest", { threadId: departedId })).ran).toBe(`${box} ${there}`);
+      const unread = yield* call("reads_latest", { threadId: lostId });
+      expect(unread.ran).toBeUndefined();
+      expect(unread.code).toBe("orchestration_error");
+      expect(unread.message).toContain("Attic did not answer.");
+      expect(unread.message).toContain(`<${link(attic, there)}>`);
+    }),
+  );
+
+  it.effect("tells a linked caller's environment where to read the latest state", () =>
+    Effect.gen(function* () {
+      const reply = yield* call("reads_latest", { threadId: departedId }, peer);
+      expect(reply.moved).toMatchObject({ environmentId: box, threadId: there, followed: false });
     }),
   );
 });
@@ -487,4 +605,25 @@ it.effect.each([
   Effect.gen(function* () {
     expect(yield* call("reads", { threadId: departedId })).toMatchObject(expected);
   }).pipe(Effect.provide(makeLinkServer({ moved: { ...next, followed: false, note: "" } }))),
+);
+
+it.effect("fails a read of the latest state when the thread moved on out of reach", () =>
+  Effect.gen(function* () {
+    const reply = yield* call("reads_latest", { threadId: departedId });
+    expect(reply.ran).toBeUndefined();
+    expect(reply.message).toContain("Attic did not answer.");
+    expect(reply.message).toContain(`<${link(attic, furtherId)}>`);
+  }).pipe(
+    Effect.provide(
+      makeLinkServer({
+        moved: {
+          environmentId: attic,
+          label: "Attic",
+          threadId: furtherId,
+          followed: false,
+          note: "",
+        },
+      }),
+    ),
+  ),
 );

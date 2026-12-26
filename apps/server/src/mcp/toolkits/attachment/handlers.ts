@@ -11,6 +11,7 @@ import * as PendingUploadOwners from "../../../assets/PendingUploadOwners.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as Upload from "../../../assets/AttachmentUpload.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
+import { threadMovedError } from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
@@ -21,6 +22,7 @@ import {
 import {
   assertSendableThread,
   dispatchFailure,
+  movedThreadRefusal,
   newCommandId,
   readThread,
   unavailable,
@@ -120,7 +122,7 @@ export const layer = McpToolAccess.toLayer(
         (input) => [input.threadId],
         (input) =>
           Effect.gen(function* () {
-            const { caller, projection, scope } = yield* readThread(
+            const { caller, projection, scope, threads } = yield* readThread(
               input.threadId,
               ["messages"],
               input.attachments.every(Claims.attachmentIsPendingUpload)
@@ -128,6 +130,18 @@ export const layer = McpToolAccess.toLayer(
                 : undefined,
             );
             yield* assertSendableThread(projection.thread, caller?.id);
+            const { commandId, messageId } = yield* attachmentSendIds(
+              scope,
+              projection.thread.id,
+              input,
+            );
+            const moved = threadMovedError(
+              { commandId, threadId: projection.thread.id },
+              projection.thread.handoff,
+            );
+            if (moved !== undefined && !(yield* threads.hasAcceptedReceipt(commandId))) {
+              return yield* movedThreadRefusal(moved);
+            }
             if (projection.thread.archivedAt !== null)
               return yield* new OrchestratorMcpFailure({
                 code: "invalid_request",
@@ -136,11 +150,6 @@ export const layer = McpToolAccess.toLayer(
             const attachments = yield* resolveAttachmentReferences(
               input.attachments,
               projection.messages.flatMap((message) => message.attachments),
-            );
-            const { commandId, messageId } = yield* attachmentSendIds(
-              scope,
-              projection.thread.id,
-              input,
             );
             const result = yield* sendToThread({
               retryable: input.clientRequestId !== undefined,

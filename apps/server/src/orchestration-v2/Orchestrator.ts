@@ -450,6 +450,25 @@ export class OrchestratorThreadMovedError extends Schema.TaggedError<Orchestrato
   }
 }
 
+/** Why `handoff` keeps a turn from starting here, naming the destination once the thread left. */
+export const threadMovedError = (
+  command: { readonly commandId: CommandId; readonly threadId: ThreadId },
+  handoff: OrchestrationV2ThreadProjection["thread"]["handoff"],
+) =>
+  handoff?.state === "departing" || handoff?.state === "departed"
+    ? new OrchestratorThreadMovedError({
+        commandId: command.commandId,
+        threadId: command.threadId,
+        label: handoff.label,
+        state: handoff.state,
+        ...(handoff.state === "departed"
+          ? {
+              destination: { environmentId: handoff.environmentId, threadId: handoff.threadId },
+            }
+          : {}),
+      })
+    : undefined;
+
 export class OrchestratorThreadAboveModeLimitError extends Schema.TaggedError<OrchestratorThreadAboveModeLimitError>()(
   "OrchestratorThreadAboveModeLimitError",
   {
@@ -8733,22 +8752,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: { readonly commandId: CommandId; readonly threadId: ThreadId },
     handoff: OrchestrationV2ThreadProjection["thread"]["handoff"],
   ) {
-    if (handoff?.state === "departing" || handoff?.state === "departed") {
-      return yield* new OrchestratorThreadMovedError({
-        commandId: command.commandId,
-        threadId: command.threadId,
-        label: handoff.label,
-        state: handoff.state,
-        ...(handoff.state === "departed"
-          ? {
-              destination: {
-                environmentId: handoff.environmentId,
-                threadId: handoff.threadId,
-              },
-            }
-          : {}),
-      });
-    }
+    const moved = threadMovedError(command, handoff);
+    if (moved !== undefined) return yield* moved;
   });
 
   /** The run a restart continuation reports for: one that started the lost work its source awaited. */
@@ -15533,23 +15538,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         turnItemRunId: command.runId,
       },
     );
-    const handoff = projection.thread.handoff;
-    if (handoff?.state === "departing" || handoff?.state === "departed") {
-      return yield* new OrchestratorThreadMovedError({
-        commandId: command.commandId,
-        threadId: command.threadId,
-        label: handoff.label,
-        state: handoff.state,
-        ...(handoff.state === "departed"
-          ? {
-              destination: {
-                environmentId: handoff.environmentId,
-                threadId: handoff.threadId,
-              },
-            }
-          : {}),
-      });
-    }
+    yield* refuseMovedThread(command, projection.thread.handoff);
     const state = preparedRunState(command, projection);
     const failureItem = projection.turnItems.find(
       (candidate): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "error" }> =>

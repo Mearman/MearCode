@@ -25,7 +25,12 @@ import {
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
-import { readFollowingMoves, resolveThreadTargets, THREAD_ID_PARAMETERS } from "./threadTargets.ts";
+import {
+  type MovedReadAnswer,
+  readFollowingMoves,
+  resolveThreadTargets,
+  THREAD_ID_PARAMETERS,
+} from "./threadTargets.ts";
 import {
   assertFullAccessNamingLink,
   assertNotLinked,
@@ -42,6 +47,7 @@ import {
   type Caller,
   loadCaller,
   readCaller,
+  refuseDepartedThreads,
   unavailable,
 } from "./threadAccess.ts";
 
@@ -61,8 +67,8 @@ let declare: <P, A, E, R>(
   readsOnly?: ReadsOnly<P>,
 ) => Declaration<(params: P) => Effect.Effect<A, E, R>>;
 
-/** Whether this call only reads, so it may follow a thread that moved. */
-type ReadsOnly<P> = (params: P) => boolean;
+/** What a call that only reads may answer with once its thread has moved; undefined for a write. */
+type ReadsOnly<P> = (params: P) => MovedReadAnswer | undefined;
 let readsOnlyOf: <Handler>(declaration: Declaration<Handler>) => ReadsOnly<never> | undefined;
 
 /**
@@ -180,12 +186,42 @@ const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
 );
 
+/**
+ * Declares a call that changes something. After `check`, so a caller that may not make the call
+ * learns nothing more, a thread it names that moved away is refused before `handle` runs.
+ */
+const declareWrite = <P, C extends Pick<Caller, "threads">, E1, R1, A, E, R>(
+  check: Effect.Effect<C, E1, R1> | ((params: P) => Effect.Effect<C, E1, R1>),
+  handle: (params: P, caller: C) => Effect.Effect<A, E, R>,
+  remote: RemoteCheck<P> | undefined,
+) =>
+  declare(
+    (params: P) =>
+      (Effect.isEffect(check) ? check : check(params)).pipe(
+        Effect.tap(({ threads }) => refuseDepartedThreads(threads, params)),
+        Effect.flatMap((caller) => handle(params, caller)),
+      ),
+    remote,
+  );
+
 export const reads = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(
     (params: P) => handle(params),
     () => Effect.void,
     undefined,
-    () => true,
+    () => "earlier-copy",
+  );
+
+/**
+ * A read of what a thread is doing now, which the copy a move leaves behind cannot say. A thread
+ * that moved is answered from where it went, or with why it could not be read there.
+ */
+export const readsLatest = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+  declare(
+    (params: P) => handle(params),
+    () => Effect.void,
+    undefined,
+    () => "destination-only",
   );
 
 // Each of these reads holds one of the server's four SQLite readers for seconds on a large
@@ -202,12 +238,9 @@ export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A
 export const actsAsCaller = <P, A, E, R>(
   handle: (params: P, activeRunId: RunId | null) => Effect.Effect<A, E, R>,
 ) =>
-  declare(
-    (params: P) =>
-      requireThreadCaller.pipe(
-        Effect.andThen(writingCaller),
-        Effect.flatMap(({ caller }) => handle(params, caller?.activeRunId ?? null)),
-      ),
+  declareWrite(
+    requireThreadCaller.pipe(Effect.andThen(writingCaller)),
+    (params: P, { caller }) => handle(params, caller?.activeRunId ?? null),
     undefined,
   );
 
@@ -223,19 +256,18 @@ export const writes = <P, A, E, R>(
     readonly linkedCallers?: "allowed" | { readonly refused: string };
   },
 ) =>
-  declare(
-    (params: P) =>
-      orchestratingCaller.pipe(
-        Effect.tap((caller) =>
-          options?.linkedCallers === "allowed"
-            ? Effect.void
-            : assertNotLinked(
-                caller,
-                options?.linkedCallers?.refused ?? "change this environment's scheduled tasks",
-              ),
-        ),
-        Effect.flatMap(() => handle(params)),
+  declareWrite(
+    orchestratingCaller.pipe(
+      Effect.tap((caller) =>
+        options?.linkedCallers === "allowed"
+          ? Effect.void
+          : assertNotLinked(
+              caller,
+              options?.linkedCallers?.refused ?? "change this environment's scheduled tasks",
+            ),
       ),
+    ),
+    (params: P) => handle(params),
     () => orchestratingCaller,
   );
 
@@ -251,20 +283,20 @@ export const writesOwnerWork = <P, A, E, R>(
     Effect.tap((caller) => assertNotLinked(caller, what)),
     Effect.tap((caller) => assertBroadestAccess(caller, what)),
   );
-  return declare(
-    (params: P) => check.pipe(Effect.flatMap(() => handle(params))),
+  return declareWrite(
+    check,
+    (params: P) => handle(params),
     () => check,
   );
 };
 
 /** Requires handler capability checks, not thread control; linked work is refused the same way. */
 export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare(
-    (params: P) =>
-      writingCaller.pipe(
-        Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
-        Effect.flatMap(() => handle(params)),
-      ),
+  declareWrite(
+    writingCaller.pipe(
+      Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
+    ),
+    (params: P) => handle(params),
     () => writingCaller,
   );
 
@@ -272,7 +304,7 @@ export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
 ) =>
-  declare(
+  declareWrite(
     (params: P) =>
       Effect.gen(function* () {
         const caller = yield* writingCaller;
@@ -286,6 +318,10 @@ export const writesThreads = <P, A, E, R>(
             yield* assertSameLink(caller, target);
           }
         }
+        return caller;
+      }),
+    (params, caller) =>
+      Effect.gen(function* () {
         // Modes can rise after this check; the orchestrator rechecks under lock and records refusal before handlers wrap errors.
         const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
         return yield* handle(params).pipe(
@@ -342,13 +378,14 @@ export const startsThreads = <P, A, E, R>(
       linkOrigin: callerLinkOrigin(caller),
     } satisfies StartedModes;
   });
-  return declare(
+  return declareWrite(
     (params: P) =>
       Effect.gen(function* () {
         const caller = yield* writingCaller;
         if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
-        return yield* handle(params, yield* started(caller, params));
+        return { ...caller, started: yield* started(caller, params) };
       }),
+    (params, caller) => handle(params, caller.started),
     (params: P) => Effect.flatMap(writingCaller, (caller) => started(caller, params)),
   );
 };
@@ -374,8 +411,7 @@ export const either = <P, A, E, R, A2, E2, R2>(
         }),
       ),
     undefined,
-    (params: P) =>
-      (useFirst(params) ? readsOnlyOf(first) : readsOnlyOf(second))?.(params as never) === true,
+    (params: P) => (useFirst(params) ? readsOnlyOf(first) : readsOnlyOf(second))?.(params as never),
   );
 };
 
@@ -421,12 +457,9 @@ export const writesEnvironment = <P, A, E, R>(
     );
   // Handlers check again under a thread lock, where nothing may wait for a wake's run.
   const recheck = readCaller().pipe(Effect.tap(assertLiveCaller), Effect.tap(allow));
-  return declare(
-    (params: P) =>
-      orchestratingCaller.pipe(
-        Effect.tap(allow),
-        Effect.flatMap(() => handle(params, recheck)),
-      ),
+  return declareWrite(
+    orchestratingCaller.pipe(Effect.tap(allow)),
+    (params: P) => handle(params, recheck),
     // Linked work never reaches a link at all; that is checked as the call goes.
     () =>
       orchestratingCaller.pipe(
@@ -584,10 +617,9 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
           environmentId as EnvironmentId | undefined,
         );
         const { threadId } = params as { readonly threadId?: ThreadId };
-        if (threadId === undefined || readsOnly?.(params) !== true) {
-          return yield* call(target, params);
-        }
-        return yield* readFollowingMoves(target, threadId, (at, followed) =>
+        const answer = readsOnly?.(params);
+        if (threadId === undefined || answer === undefined) return yield* call(target, params);
+        return yield* readFollowingMoves(target, threadId, answer, (at, followed) =>
           call(at, { ...params, threadId: followed }),
         );
       });
