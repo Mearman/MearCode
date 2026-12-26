@@ -2858,7 +2858,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                         turn,
                         `terminal-failure:${turn.providerTurnId}`,
                       ),
-                      ...(nativeStreamFailure === null ? {} : { runtimeLost: true as const }),
+                      // An external server outlives this session and may still be running the turn.
+                      ...(nativeStreamFailure === null || connection.external
+                        ? {}
+                        : { runtimeLost: true as const }),
                       status,
                       failure:
                         terminal?.failure ??

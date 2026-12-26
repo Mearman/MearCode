@@ -613,31 +613,28 @@ describe("Regressions: Run Execution", () => {
     },
   );
 
-  it.effect(
-    "[#37290] ends the run and its running command when the provider process exits",
-    () => {
-      const t1 = Thread.ref("process-exit");
-      return story(
-        Story.runningTurn(t1, "run the tests"),
-        Story.emit(Provider.turnRunning(t1, 100)),
-        Story.emit(Provider.noWait(Provider.turnRunning(t1, 125))),
-        Story.emit(Provider.commandItem(t1, { id: "cmd:tests", command: "vp test" })),
-        Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
-        // The dead process cannot take the interrupt either.
-        Story.call(Provider.interruptTurn, { threadId: t1 }),
-        Story.fail(Provider.interruptTurn, Provider.interruptError("provider already exited")),
-        // Nothing is left looking live. The turn was cut by the loss, not failed by the provider,
-        // so it is continued; with continuing off it fails (RestartAndRecovery.story.ts).
-        Story.turnStarts(t1),
-        Story.runs(t1, ["cancelled", "running"]),
-        Story.projection(t1, (p) => {
-          assert.notEqual(p.turnItems.find((item) => item.id === "cmd:tests")?.status, "running");
-          assert.equal(p.providerTurns[0]?.tokenUsage?.usedTokens, 125);
-          assert.equal(p.providerTurns[0]?.status, "cancelled");
-        }),
-      );
-    },
-  );
+  it.effect("[#37290] ends the run and its running command when the provider process exits", () => {
+    const t1 = Thread.ref("process-exit");
+    return story(
+      Story.runningTurn(t1, "run the tests"),
+      Story.emit(Provider.turnRunning(t1, 100)),
+      Story.emit(Provider.noWait(Provider.turnRunning(t1, 125))),
+      Story.emit(Provider.commandItem(t1, { id: "cmd:tests", command: "vp test" })),
+      Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
+      // The dead process cannot take the interrupt either.
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.fail(Provider.interruptTurn, Provider.interruptError("provider already exited")),
+      // Nothing is left looking live. The turn was cut by the loss, not failed by the provider,
+      // so it is continued; with continuing off it fails (RestartAndRecovery.story.ts).
+      Story.turnStarts(t1),
+      Story.runs(t1, ["cancelled", "running"]),
+      Story.projection(t1, (p) => {
+        assert.notEqual(p.turnItems.find((item) => item.id === "cmd:tests")?.status, "running");
+        assert.equal(p.providerTurns[0]?.tokenUsage?.usedTokens, 125);
+        assert.equal(p.providerTurns[0]?.status, "cancelled");
+      }),
+    );
+  });
 
   it.effect("[#19127] ends the run when its event stream ends without a terminal", () => {
     const t1 = Thread.ref("stream-eof");
@@ -657,6 +654,62 @@ describe("Regressions: Run Execution", () => {
       }),
     );
   });
+
+  const notContinuing = Story.make({
+    name: "run-execution-not-continuing",
+    continueThreadsAfterServerUpdate: false,
+  });
+
+  it.effect(
+    "[#37290] with continuing off, fails the run and ends its command when the process exits",
+    () => {
+      const t1 = Thread.ref("process-exit-off");
+      return notContinuing(
+        Story.runningTurn(t1, "run the tests"),
+        Story.emit(Provider.turnRunning(t1, 100)),
+        Story.emit(Provider.noWait(Provider.turnRunning(t1, 125))),
+        Story.emit(Provider.commandItem(t1, { id: "cmd:tests", command: "vp test" })),
+        Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
+        // The dead process cannot take the interrupt either.
+        Story.call(Provider.interruptTurn, { threadId: t1 }),
+        Story.fail(Provider.interruptTurn, Provider.interruptError("provider already exited")),
+        Story.runs(t1, ["failed"]),
+        Story.projection(t1, (p) => {
+          assert.isTrue(
+            errorText(p).some((message) =>
+              message.includes("provider event stream closed unexpectedly"),
+            ),
+          );
+          assert.notEqual(p.turnItems.find((item) => item.id === "cmd:tests")?.status, "running");
+          assert.equal(p.providerTurns[0]?.tokenUsage?.usedTokens, 125);
+          assert.equal(p.providerTurns[0]?.status, "running");
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "[#19127] with continuing off, fails the run when its stream ends without a terminal",
+    () => {
+      const t1 = Thread.ref("stream-eof-off");
+      return notContinuing(
+        Story.runningTurn(t1, "work"),
+        Story.emit(Provider.turnRunning(t1, 100)),
+        Story.emit(Provider.noWait(Provider.turnRunning(t1, 125))),
+        Story.emit(Provider.streamEnded(t1)),
+        Story.call(Provider.interruptTurn, { threadId: t1 }),
+        Story.succeed(Provider.interruptTurn),
+        Story.runs(t1, ["failed"]),
+        Story.projection(t1, (p) => {
+          assert.equal(p.providerTurns[0]?.tokenUsage?.usedTokens, 125);
+          assert.equal(p.providerTurns[0]?.status, "interrupted");
+          assert.isTrue(
+            p.providerThreads.every((providerThread) => providerThread.status === "idle"),
+          );
+        }),
+      );
+    },
+  );
 
   it.effect(
     "[#19127] cancels an in-flight run on shutdown without recording a provider failure",

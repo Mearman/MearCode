@@ -2231,6 +2231,95 @@ it.effect("ProviderSessionManagerV2 interrupts event subscriptions on server shu
   }),
 );
 
+it.effect.each([
+  { name: "queues the wake for a turn that had ended", terminal: true, queued: true },
+  { name: "leaves a turn still running to its consumer", terminal: false, queued: false },
+])("a session that dies before the run is finalised $name", ({ terminal, queued }) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-exit-unfinalised");
+      const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const providerThread = {
+        ...makeProviderThread({ idAllocator, threadId, providerSessionId, now }),
+        pendingBackgroundTasks: [
+          { taskId: "b8sleep180", kind: "command" as const, awaited: true as const },
+        ],
+      };
+      yield* eventSink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+          {
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "provider-thread.updated",
+            threadId,
+            driver: CODEX_DRIVER,
+            occurredAt: now,
+            payload: providerThread,
+          },
+          {
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "run.created",
+            threadId,
+            runId,
+            nodeId: idAllocator.derive.rootNode({ runId }),
+            driver: CODEX_DRIVER,
+            occurredAt: now,
+            // No consumer finalises it, so the run stays as the provider left it.
+            payload: makeRun(threadId, runId, now, {
+              status: "running",
+              providerThreadId: providerThread.id,
+              startedAt: now,
+            }),
+          },
+        ],
+      });
+      const runtime = yield* manager.open({
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const subscription = yield* runtime.subscribeEvents!();
+      const consumer = yield* subscription.events.pipe(
+        Stream.runDrain,
+        Effect.exit,
+        Effect.forkScoped,
+      );
+      const events = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+      if (terminal) {
+        yield* Queue.offer(events, {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: CODEX_DRIVER,
+            nativeTurnId: "exit-unfinalised",
+          }),
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+      }
+      yield* Queue.end(events);
+      // The work is recorded before subscribers are failed.
+      yield* Fiber.join(consumer);
+      const effect = yield* outbox.get(`effect:restart-continuation:${runId}`);
+      assert.equal(Option.isSome(effect), queued);
+    }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })), Effect.scoped);
+  }),
+);
+
 it.effect("ProviderSessionManagerV2 drains subscribers when the provider stops", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);

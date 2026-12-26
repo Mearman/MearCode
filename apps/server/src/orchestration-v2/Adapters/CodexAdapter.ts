@@ -2833,7 +2833,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         // Queue.fail lets readers take items already buffered before they see the failure.
         // Buffered events drain before the session manager drops this runtime; refuse work meanwhile.
         let retired = false;
-        const retireAppServer = (cause: unknown) =>
+        const retireAppServer = (cause: unknown, ended?: true) =>
           Effect.suspend(() => {
             retired = true;
             return Queue.fail(
@@ -2841,7 +2841,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               new ProviderAdapter.ProviderAdapterEventStreamError({
                 driver: CODEX_PROVIDER,
                 providerSessionId: input.providerSessionId,
-                sessionEnded: true,
+                ...(ended === undefined ? {} : { sessionEnded: ended }),
                 cause,
               }),
             );
@@ -2849,7 +2849,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const rejectIfRetired = Effect.suspend(() =>
           retired ? Effect.fail(new CodexAppServerRetiredError()) : Effect.void,
         );
-        yield* client.awaitTermination.pipe(Effect.catch(retireAppServer), Effect.forkScoped);
+        yield* client.awaitTermination.pipe(
+          Effect.catch((cause) => retireAppServer(cause, true)),
+          Effect.forkScoped,
+        );
         // The outcome of an unanswered request is unknown, so it fails rather than retries.
         const withAppServerDeadline =
           (method: string) =>

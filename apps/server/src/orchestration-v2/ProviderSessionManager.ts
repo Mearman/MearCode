@@ -423,6 +423,8 @@ interface LiveSessionEntry {
   readonly internetAddressByThread: Map<ThreadId, string | undefined>;
   /** Scopes of the starts and rollbacks using this session, which do not count as busy turns. */
   readonly openScopes: Set<Scope.Scope>;
+  /** Turns the provider itself ended: none of them will be cut when the session is lost. */
+  readonly endedTurns: Set<string>;
 }
 
 interface IdleThreadUnload {
@@ -1475,6 +1477,7 @@ export const layerWithOptions = (
               released.push({
                 threadId,
                 providerSessionId,
+                endedTurns: input.entry.endedTurns,
                 providerThreadId: providerThread.id,
                 driver: providerThread.driver,
                 taskIds: new Set(
@@ -1726,7 +1729,12 @@ export const layerWithOptions = (
         function* (
           released: Pick<
             ReleasedProviderThread,
-            "threadId" | "providerSessionId" | "providerThreadId" | "lostTasks" | "lostItems"
+            | "threadId"
+            | "providerSessionId"
+            | "providerThreadId"
+            | "lostTasks"
+            | "lostItems"
+            | "endedTurns"
           >,
           options?: { readonly activeRunsOnly: true },
         ) {
@@ -1785,9 +1793,14 @@ export const layerWithOptions = (
                 ),
               },
             });
-            // A turn still running is settled by its own consumer, which queues this effect with
-            // the loss count. Queued from here it could run first and find nothing to continue.
-            if (run.status === "preparing" || run.status === "starting" || run.status === "running")
+            // A turn the loss cut is settled by its own consumer, which queues this effect with the
+            // loss count. Queued from here it could run first and find nothing to continue.
+            if (
+              (run.status === "preparing" ||
+                run.status === "starting" ||
+                run.status === "running") &&
+              !released.endedTurns.has(busyTurnKey(released.providerThreadId, run.ordinal))
+            )
               continue;
             effects.push({
               id: `effect:restart-continuation:${run.id}`,
@@ -2559,6 +2572,8 @@ export const layerWithOptions = (
               if (entry === undefined || entry.runtime !== runtime) {
                 return [undefined, current] as const;
               }
+              // A replacement attempt runs under the same key.
+              entry.endedTurns.delete(turnKey);
               const updated = new Map(current);
               updated.set(key, {
                 ...entry,
@@ -3709,6 +3724,7 @@ export const layerWithOptions = (
                 providerThreadId: nativeEvent.providerThreadId,
                 lostTasks: nativeEvent.tasks,
                 lostItems: [],
+                endedTurns: entry.endedTurns,
               }).pipe(
                 Effect.mapError(
                   (cause) =>
@@ -3783,6 +3799,12 @@ export const layerWithOptions = (
                         loadedProviderThreadKeyByThread,
                       });
                     });
+                  }
+                  if (
+                    event.type === "turn.terminal" &&
+                    !(event.status === "failed" && event.runtimeLost === true)
+                  ) {
+                    entry.endedTurns.add(busyTurnKey(event.providerThreadId, event.runOrdinal));
                   }
                   // Requests and recovered background commands can arrive before a run subscribes.
                   const threadId = sessionScopedArtifactThreadId(event);
@@ -4240,6 +4262,7 @@ export const layerWithOptions = (
                 idleThreadUnloads: new Map(),
                 internetAddressByThread: new Map(),
                 openScopes: new Set(),
+                endedTurns: new Set(),
               };
               // Publish the entry and its generation in one step, so an interruption cannot leave a
               // live replacement whose release still looks stale.

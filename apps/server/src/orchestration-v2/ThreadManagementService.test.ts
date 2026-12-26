@@ -1171,9 +1171,14 @@ it.effect("interruptThread on a run a restart cut ends its continuation and noth
 it.effect("interruptThread naming no run stops the continuation of a cut turn", () =>
   Effect.gen(function* () {
     const threads = yield* ThreadManagementService.ThreadManagementService;
-    const thread = yield* seedRuns("interrupt-cut-unnamed", [{ name: "cut", status: "cancelled" }], {
-      continues: "cut",
-    });
+    const thread = yield* seedRuns(
+      "interrupt-cut-unnamed",
+      [
+        { name: "cut", status: "cancelled" },
+        { name: "queued", status: "queued" },
+      ],
+      { continues: "cut" },
+    );
     const interrupted = yield* threads.interruptThread({
       projectId: thread.projectId,
       commandId: CommandId.make("interrupt"),

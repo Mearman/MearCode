@@ -305,8 +305,9 @@ export const ProviderAdapterEvent = Schema.Union([
     runOrdinal: PositiveInt,
     failureItemOrdinal: PositiveInt,
     /**
-     * The provider's runtime ended under this turn, as when its process exits, so the turn is
-     * unfinished rather than refused. Never set for an error the running provider reported.
+     * The provider's process or connection ended on its own under this turn, so the turn is
+     * unfinished rather than refused. Never set for an error the running provider reported,
+     * or a runtime T3 gave up on for not answering.
      */
     runtimeLost: Schema.optional(Schema.Literal(true)),
     /** The row the failure lands on; defaults to the turn's `terminal-failure` row. */

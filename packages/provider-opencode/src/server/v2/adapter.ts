@@ -4354,7 +4354,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       yield* Deferred.succeed(reconnected, undefined);
       for (const state of threads.values()) {
         const failure = makeProviderFailure({ message, class: "transport_error" });
-        yield* finishTurn(state, { status: "failed", failure, runtimeLost: true }, "broken");
+        yield* finishTurn(
+          state,
+          {
+            status: "failed",
+            failure,
+            // An external server outlives this session and may still be running the turn.
+            ...(connection.external ? {} : { runtimeLost: true as const }),
+          },
+          "broken",
+        );
       }
       for (const state of threads.values()) {
         for (const call of runningCalls(state)) yield* settleCall(call, "failed");
