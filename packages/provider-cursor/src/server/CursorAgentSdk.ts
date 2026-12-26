@@ -34,6 +34,8 @@ export class CursorAgentSdkRunnerError extends Schema.TaggedError<CursorAgentSdk
   {
     method: Schema.String,
     cause: Schema.Defect(),
+    /** The SDK worker process died, so whatever it was running has stopped. */
+    workerExited: Schema.optional(Schema.Boolean),
   },
 ) {
   override get message(): string {

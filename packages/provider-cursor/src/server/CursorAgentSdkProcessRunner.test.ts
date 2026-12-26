@@ -399,6 +399,7 @@ describe("CursorAgentSdkProcessRunner", () => {
         const error = yield* Effect.flip(run.wait);
         const msg = CursorAgentSdk.cursorSdkFailureMessage(error);
         assert.include(msg, "code 17");
+        assert.isTrue(error.workerExited);
         assert.notInclude(msg, "fatal worker boom");
         const diagnostic = error.cause instanceof Error ? error.cause.cause : undefined;
         assert.isTrue(
