@@ -2060,9 +2060,9 @@ it.live("under the user's setting an agent's move departs without a card to answ
       expect((yield* a.handoff.propose(scope, {})).accepted).toBeUndefined();
       expect((yield* cards).at(-1)?.handoffStatus).toBe("pending");
 
-      expect(
-        (yield* a.handoff.propose(scope, { environmentId: box.environmentId })).accepted,
-      ).toBe(true);
+      expect((yield* a.handoff.propose(scope, { environmentId: box.environmentId })).accepted).toBe(
+        true,
+      );
       expect((yield* cards).at(-1)).toMatchObject({
         handoffStatus: "accepted",
         acceptedBySetting: true,
