@@ -10,11 +10,11 @@ Read from source, not reproduced here:
 
 - **One bad row fails the whole read.** `decodeRows` in `ProjectionStore.ts` stops at the first row it cannot decode, and every reader of a thread uses it. The thread list and the project list decode the same way, so one bad thread or project row can fail the list for all of them.
 - **It can stop the server starting.** Start-up recovery reads each thread with unfinished work, and one failed read fails the pass. `pingdotgg/t3code#65251`, open upstream, reproduces this and skips the thread. It leaves the row as it is.
-- **It uses up the message.** When planning a command fails on such a read, `dispatchCommandWithReceipt` stores a rejected receipt, so sending the same message again is answered "previously rejected".
+- **It uses up the message, upstream.** When planning a command fails on such a read, `dispatchCommandWithReceipt` stores a rejected receipt there, so sending the same message again is answered "previously rejected". MearCode (#165) stores none for a fault on the server.
 - **One bad event breaks catching up.** Replay skips unknown event types, but fails on a known type whose payload will not decode.
 - **The scan for unreadable threads exists, and only a home import uses it.** `getUnreadableThreadIds` reads all 16 thread tables and repairs nothing.
 
-Upstream T3 Code has all of these. MearCode's changes to the files involved do not touch the failing paths.
+Upstream T3 Code has all of these.
 
 ### The known case
 
@@ -34,7 +34,7 @@ Two kinds of row are treated differently. A **thread or project row** says what 
 - **What counts is a value the contract refuses, or JSON that will not parse.** Many queries parse the JSON inside SQL, so broken JSON often arrives as SQLite's `malformed JSON` error and names no record. That one error counts as a decode failure. The healer then checks the tables that the query reads to find the record. Every other database error (busy, disk full, I/O, a corrupt file) changes nothing and is reported as it is today.
 - **A negative position counts as a failed read too,** since a read can pass over it without an error. Opening or sending to a thread looks up the lowest position of each thread that it shows, one lookup each on the existing index.
 - **What is healed is all that the thread shows:** the thread itself, the thread a run fork starts from, and that one's source in turn. A deleted source is included while a live fork still shows it. Every record of each is checked in one pass.
-- **The healer runs outside the failed read and holds nothing from it.** A command that fails this way gives up its locks and stores no receipt. The healer then takes one thread at a time, sources first, each under its own lock and in its own write transaction. After that the read or command runs again from the start, once. A failed heal changes nothing and can be tried again.
+- **The healer runs outside the failed read and holds nothing from it.** A command that fails this way gives up its locks and stores no receipt. The healer then takes one thread at a time, sources first, each under its own lock and in its own write transaction. After that the read or command runs again from the start. It goes round again only while the error names a thread that was not healed yet, since one list can hold several. A failed heal changes nothing and can be tried again.
 
 ### Repair
 
@@ -66,18 +66,18 @@ A number that a set-aside record used (position, run, provider turn, checkpoint)
 
 ### Thread and project rows
 
-The row stays as it is in its table. MearCode reads each field by itself, takes a field that will not decode from its column where there is one (title, permission mode, times, archived, deleted), and treats the rest as unreadable, which is not the same as absent. The healer saves nothing in the row, so a build that can read the whole row loses nothing, and a stock build behaves as it does today.
+The row stays as it is in its table. MearCode reads each field by itself, takes a field that will not decode from its column where there is one (title, permission mode, times, archived, deleted), and treats the rest as unreadable, which is not the same as absent. The healer saves nothing in a row that still parses, so a build that can read the whole row loses nothing, and a stock build behaves as it does today.
 
 - **A field that only affects display** (a tag, the pinned order, a linked issue) is left out until it is set again. The code names these fields. Any field that it does not name counts as deciding, and a test fails for a contract field without a class.
 - **Where the thread came from** is set when it is made, so such a field that will not decode is taken from `thread.created`, which pruning keeps: the parent, the fork's source, `linkOrigin`, `delegatedFrom`, `workflowRun` and `launchedFrom`. `linkOrigin` limits a thread that a link below full access started, and its absence means no limit. The only later change to it lifts that limit, so the first value can only be stricter. If the event cannot be read either, the thread counts as limited: it can be read, but not sent to, forked or set by hand.
 - **A field that decides where, as what or within what limits a turn runs** is never guessed: folder, branch, project, provider, model, permission mode and tool switches. The thread opens to read. Sending, and every other action that uses such a field, is refused with its name: with an unreadable folder, no terminal, file, Git, pull request or move action runs from the thread. A person who may change them sets them on the thread with the controls that exist, and it takes messages again.
 - **A move in progress or the mark of an imported copy** cannot be set by hand. If one of these will not decode, the thread stays to read. A person who may start threads here can carry on in a fork of it. A guest share that will not decode shares nothing.
-- **Broken JSON** leaves only the columns and `thread.created`. All the deciding fields then have to be set, and the person confirms that the thread was not being moved. In an imported home it stays to read.
-- **A project** works in the same way: a bad setting or script is left out and named. If its choice between a worktree and the project folder will not decode, a new thread there must say which. The project stays in the list.
+- **Broken JSON**, or a row without its own id, leaves only the columns, `thread.created` and the newest event that names a move. No build can read such a row, and every query over the threads would have to work round it, so the healer replaces it with what those hold and keeps the original. Work under way in it is stopped. All the other deciding fields then have to be set. The note says to do so only if the thread was not being moved, and setting them counts as confirming that. In an imported home it stays to read.
+- **A project** works in the same way: a bad setting or script is left out and named. If its choice between a worktree and the project folder will not decode, a new thread there must say which. The project stays in the list. Its row keeps each stored value that cannot be read until a person sets that one, and a scan of the project's folder does not replace a list of folders that cannot be read.
 
 **What clients see.** A required field carries a fixed stand-in that stock contracts decode: the narrowest permission mode, the default interaction mode, and a provider, model, project or folder that does not exist. An unreadable worktree folder is also sent as the folder that does not exist, never as empty, because empty means the project's own folder. The same goes for any other field whose empty value has a meaning. Every other field that may be empty is empty. One new optional field on the thread, its shell and the project shell names the unreadable fields, so that a MearCode client can ask for them. A stock client gets the refusal, which names them too. Only the command that sets a field counts as setting it, even to the value of its stand-in. A message that repeats the stand-ins does not, and a provider or model that does not exist is refused.
 
-Only a person's own change, archiving or deleting writes such a row while a deciding field cannot be read. The first write of any kind keeps a copy of the original. Clean-up of deleted threads, Git refs and worktrees holds back while the source or the folder of any live thread cannot be read.
+Only a person's own change, archiving or deleting writes such a row while a deciding field cannot be read. The first write of any kind keeps a copy of the original, and each value that still cannot be read is stored as it was, never as its stand-in. Clean-up of deleted threads, old steps, Git refs and worktrees holds back while the source or the folder of any live thread, or the source of a deleted one that a fork still shows, cannot be read. It could be any thread or folder, so all of them wait. A partial index of such rows keeps the question cheap.
 
 ### Back up
 
@@ -91,10 +91,10 @@ The original goes into a fork table (#155) in the same transaction as the change
 ### Report
 
 - **In the thread:** one note per heal, with what was repaired, what was set aside and what that means for the next message. It belongs to no run, so it asks for a place in the newest run. Otherwise it would land before the first run, where clients drop it. A live fork that shows a changed source gets a note too.
-- **On the server:** one entry in the existing list of server configuration issues, which older clients skip when they do not know the kind. It gives counts and record kinds, also for thread and project rows that are read in part. Only a client with manage access sees which thread, and none sees a path or the content.
+- **On the server:** an optional field of the server configuration, which older clients never read. It is not in the list of configuration issues, because a reload of the keybindings replaces that list. It gives counts and record kinds, and never says which thread, a path or the content. A row that is read in part is not counted there, because the thread or project itself names its unreadable fields to every client that may read it.
 - **In the log:** once per heal, without content.
 
-Clients with a saved copy must see the result. The note is an ordinary event, so it moves the thread's sequence on. The healer stores the note's position with the change, for the thread and for each live fork that shows it. A client that resumes from anywhere before it, including the position just before, gets a fresh snapshot instead of the missing events. That is already the answer for a position older than the pruned history. A client that is connected at the time gets that snapshot in its open stream of the thread or the fork, right after the change. Stock clients already replace the thread when one arrives. Putting an original back does all of this too, with a note and a position of its own.
+Clients with a saved copy must see the result. The note is an ordinary event, so it moves the thread's sequence on. The note is stored in the same transaction as the change, for the thread and for each live fork that shows it, so its position needs no record of its own. A client whose missing events hold a note gets a fresh snapshot instead of them. That is already the answer for a position older than the pruned history. A client that is connected at the time gets that snapshot in its open stream of the thread or the fork, right after the change. Stock clients already replace the thread when one arrives. Putting an original back does all of this too, with a note and a position of its own.
 
 ### Security boundary
 
@@ -107,7 +107,9 @@ Clients with a saved copy must see the result. The note is an ordinary event, so
 
 - A thread that nobody opens stays as it is. A stock build on the same database still cannot read it until MearCode has opened it once.
 - A thread or project row that will not decode still fails in a stock build, as it does today, until a person has set the unreadable fields in MearCode.
-- Once such a row is saved again, the values that could not be read are only in the copy. A newer build does not put them back.
+- Once a person has set such a field, the value that could not be read is only in the copy. A newer build does not put it back.
+- An unreadable source or folder that nobody can recover or set keeps clean-up waiting until its thread is deleted.
+- A turn that runs while its thread's row stops decoding goes on until it ends or is stopped. The next one is refused.
 - A record of unfinished work does not come back. After a faulty release, a person sends the message again.
 - In a copied thread, bad rows are set aside even when an event could have rebuilt them.
 - A value that is wrong but decodes is not found.
@@ -124,7 +126,7 @@ New nodes are SR1 to SR4 here. The connectivity plan already uses R for other no
 - **Do:**
   - Add the healer with rules 1 and 2, setting aside, the table of originals with putting back, the notes and the server entry.
   - Call it from thread reads, the thread list, command planning (before any receipt is written) and start-up recovery. Use the scan behind `getUnreadableThreadIds` to find the records.
-  - Read thread and project rows field by field in one shared place, as a type of its own that names the unreadable fields. Refuse every action that uses one of them. Give the fields their classes, and send the stand-ins and the optional field. Guard the queries that take values from a thread row's JSON, as some already do with `json_valid`, and make clean-up hold back.
+  - Read thread and project rows field by field, each in one shared place, as a type of its own that names the unreadable fields. Refuse every action that uses one of them. Give the fields their classes, and send the stand-ins and the optional field. Guard the queries that take values from a thread row's JSON, as some already do with `json_valid`, and make clean-up hold back.
   - Take each new number from the set-aside records too. Purge the originals with their thread.
   - State the result for each table in one list, taken from the same table list as the scan. Add healing to "What is always on" in the compatibility document.
 - **Accepted when:**
