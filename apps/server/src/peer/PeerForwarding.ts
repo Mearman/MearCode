@@ -173,18 +173,13 @@ const linkStorageFailure = (error: PeerLinkError) =>
 export const remoteTarget = (scope: Scope, environmentId: EnvironmentId | undefined) =>
   environmentId === scope.environmentId ? undefined : environmentId;
 
-// Some older peers word an unknown argument as a schema failure instead.
-const EXCESS_BEFORE_POSITION =
-  /^Invalid parameters for tool 't3_thread_read': Expected no excess property\s+at \["beforePosition"\]/;
-
 /** Whether an older peer refused a `t3_thread_read` because it does not know `beforePosition`. */
 export const refusesBeforePosition = (failure: {
   readonly code: string;
   readonly message: string;
 }) =>
   failure.code === "invalid_request" &&
-  (refusesArgument(failure.message, "t3_thread_read", "beforePosition") ||
-    EXCESS_BEFORE_POSITION.test(failure.message));
+  refusesArgument(failure.message, "t3_thread_read", "beforePosition");
 
 /**
  * A read by `tool` there, made again without each group of `optional` arguments of which an older
@@ -202,13 +197,12 @@ const readWithoutRefused = <A>(
 ): Effect.Effect<A, OrchestratorMcpFailure> =>
   read(args).pipe(
     Effect.catch((failure) => {
-      const refused = optional.filter((group) =>
-        group.some((name) =>
-          name === "beforePosition"
-            ? refusesBeforePosition(failure)
-            : failure.code === "invalid_request" && refusesArgument(failure.message, tool, name),
-        ),
-      );
+      const refused =
+        failure.code === "invalid_request"
+          ? optional.filter((group) =>
+              group.some((name) => refusesArgument(failure.message, tool, name)),
+            )
+          : [];
       return refused.length === 0
         ? Effect.fail(failure)
         : Effect.andThen(
