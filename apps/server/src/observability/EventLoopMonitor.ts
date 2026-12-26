@@ -72,27 +72,40 @@ export interface EventLoopReadings {
  * `monitorEventLoopDelay` drops the first gap after every reset, so a stall spanning a sample,
  * including one a connecting client triggers, never showed in it. `from` and `to` bound the gap.
  */
-export const makeLagTracker = (timerMs: number, startedAt: number) => {
+export const makeLagTracker = (
+  timerMs: number,
+  startedAt: number,
+  /** CPU time this process has used, in milliseconds. */
+  cpuTimeMs: () => number = () => 0,
+) => {
   let previousAt = startedAt;
-  let worst = { lagMs: 0, from: startedAt, to: startedAt };
+  let previousCpuMs = cpuTimeMs();
+  let worst = { lagMs: 0, from: startedAt, to: startedAt, cpuMs: 0 };
   const tick = (now: number) => {
     const lagMs = now - previousAt - timerMs;
-    if (lagMs > worst.lagMs) worst = { lagMs, from: previousAt, to: now };
+    const cpuNowMs = cpuTimeMs();
+    if (lagMs > worst.lagMs) {
+      worst = { lagMs, from: previousAt, to: now, cpuMs: cpuNowMs - previousCpuMs };
+    }
     previousAt = now;
+    previousCpuMs = cpuNowMs;
   };
   return {
     tick,
     take: (now: number) => {
       tick(now);
       const taken = worst;
-      worst = { lagMs: 0, from: now, to: now };
+      worst = { lagMs: 0, from: now, to: now, cpuMs: 0 };
       return taken;
     },
   };
 };
 
 const makeNodeSampler = Effect.gen(function* () {
-  const lag = makeLagTracker(LAG_TIMER_MS, NodePerfHooks.performance.now());
+  const lag = makeLagTracker(LAG_TIMER_MS, NodePerfHooks.performance.now(), () => {
+    const { user, system } = process.cpuUsage();
+    return (user + system) / 1000;
+  });
   yield* Effect.sync(() => lag.tick(NodePerfHooks.performance.now())).pipe(
     Effect.repeat(Schedule.spaced(`${LAG_TIMER_MS} millis`)),
     Effect.forkScoped,
@@ -114,12 +127,7 @@ const makeNodeSampler = Effect.gen(function* () {
       blockedBy: BlockingWork.attribute(
         work.take(),
         gap,
-        // CPU over the whole sample bounds the CPU spent in the gap.
-        (nextUsage.userCPUTime +
-          nextUsage.systemCPUTime -
-          usage.userCPUTime -
-          usage.systemCPUTime) /
-          1000,
+        gap.cpuMs,
         BlockingWork.reportsProcessStarts(process.versions.node),
       ),
       activeMs: loop.active,
@@ -175,7 +183,8 @@ export interface StallLogOptions {
   readonly maxBytes: number;
 }
 
-const layerWith = (
+/** The monitor over any sampler, so a test can give it readings. */
+export const layerWith = (
   makeSampler: Effect.Effect<Effect.Effect<EventLoopReadings>, never, Scope.Scope>,
   stallLog: StallLogOptions,
 ) =>

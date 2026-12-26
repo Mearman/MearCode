@@ -196,6 +196,10 @@ const makeIdentity = Effect.gen(function* () {
   });
 });
 
+// A caller may read the public description once and act on it, so it cannot be left as old as the
+// last time anybody asked.
+const PUBLIC_DESCRIPTOR_REFRESH_INTERVAL = "1 minute";
+
 /** @public */
 export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
@@ -436,7 +440,11 @@ export const make = Effect.gen(function* () {
     [startRead, Effect.forkIn(environmentName, scope, { startImmediately: true })],
     { discard: true },
   );
-  yield* refresh;
+  yield* refresh.pipe(
+    Effect.andThen(Effect.sleep(PUBLIC_DESCRIPTOR_REFRESH_INTERVAL)),
+    Effect.forever,
+    Effect.forkScoped({ startImmediately: true }),
+  );
 
   const environment = ServerEnvironment.of({
     getEnvironmentId: Effect.succeed(environmentId),
