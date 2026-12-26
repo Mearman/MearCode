@@ -1464,6 +1464,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         const pendingRequests = new Map<string, PendingOpenCodeRequest>();
         const pendingRequestsByNativeId = new Map<string, PendingOpenCodeRequest>();
         const subagentsByNativeItemId = new Map<string, OpenCodeSubagentContext>();
+        const runningSubagents = new Map<string, { readonly context: OpenCodeSubagentContext }>();
         const subagentsByChildSessionId = new Map<string, OpenCodeSubagentContext>();
         const relatedSessionOwners = new Map<string, OpenCodeThreadState>();
         // Busy children outlive parent settlement; keep their server open.
@@ -2108,6 +2109,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 ? toolCompletedAt(part, now)
                 : now;
           const subagentStatus: OrchestrationV2Subagent["status"] = status.item;
+          if (subagentStatus === "running" || subagentStatus === "pending") {
+            runningSubagents.set(context.nativeItemId, { context });
+          } else {
+            runningSubagents.delete(context.nativeItemId);
+          }
           const subagent: OrchestrationV2Subagent = {
             id: nodeId,
             threadId: turn.threadId,
@@ -2210,6 +2216,34 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               );
             }
           }
+        });
+
+        // Said before the turns end, which starts their continuations.
+        const reportLostSubagents = Effect.fnUntraced(function* () {
+          for (const state of threads.values()) {
+            const threadId = state.providerThread.appThreadId;
+            if (threadId === null || state.parentSubagent !== null) continue;
+            const tasks = Array.from(runningSubagents.values())
+              .filter(({ context }) => {
+                let owner = context.parentState;
+                while (owner.parentSubagent !== null) owner = owner.parentSubagent.parentState;
+                return owner === state;
+              })
+              .map(({ context }) => ({
+                taskId: context.nativeItemId,
+                kind: "subagent" as const,
+                ...(context.title?.trim() ? { description: context.title.trim() } : {}),
+              }));
+            if (tasks.length === 0) continue;
+            yield* emitProviderEvent({
+              type: "background_work.lost",
+              driver: OPENCODE_PROVIDER,
+              threadId,
+              providerThreadId: state.providerThread.id,
+              tasks,
+            });
+          }
+          runningSubagents.clear();
         });
 
         // No idle event settles a launched child that Stop aborts before it reports busy.
@@ -3814,6 +3848,8 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 class: "transport_error",
               });
               yield* updateProviderSession("error", detail);
+              // An external server keeps its subagents running.
+              if (!connection.external) yield* reportLostSubagents();
               for (const state of threads.values()) {
                 // No continuation can admit a wake this stream will never finish.
                 state.wake = null;
@@ -3842,6 +3878,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                       class: "transport_error",
                     });
                     yield* updateProviderSession("error", detail);
+                    yield* reportLostSubagents();
                     for (const state of threads.values()) {
                       state.wake = null;
                       if (state.activeTurn !== null) {

@@ -1962,6 +1962,59 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
     );
 
     it.effect.each([
+      { server: "its own", owned: true, how: "stream" as const },
+      { server: "its own", owned: true, how: "exit" as const },
+      { server: "an external", owned: false, how: "stream" as const },
+    ])("names the subagent a lost $how takes from $server server", ({ owned, how }) =>
+      Effect.gen(function* () {
+        const exitCode = yield* Deferred.make<number>();
+        const { thread, push, promptIds, nativeEvents, harness } = yield* openHarness({
+          suffix: `lost-subagent-${String(owned)}-${how}`,
+          ...(owned ? { exitCode: Deferred.await(exitCode) } : {}),
+        });
+        const turn = yield* thread.startTurn("hello");
+        yield* push(
+          ev.user(promptIds[0]!),
+          ev.status("busy"),
+          ev.asst("asst", "root", undefined, 1),
+          ev.tool(
+            "call-task",
+            "task",
+            {
+              status: "running",
+              input: { description: "Audit", prompt: "audit", subagent_type: "general" },
+              time: { start: 1 },
+            },
+            "root",
+            "asst",
+            "part-task",
+          ),
+        );
+        yield* harness.awaitEventOf("subagent.updated", (e) => e.subagent.status === "running");
+        if (how === "exit") yield* Deferred.succeed(exitCode, 1);
+        else nativeEvents.close();
+        yield* turn.awaitTerminal();
+        const types = harness.events().map((event) => event.type);
+        assert.deepEqual(
+          harness.eventsOf("background_work.lost").flatMap((event) => event.tasks),
+          owned
+            ? [
+                {
+                  taskId: "part-task",
+                  kind: "subagent",
+                  description: "Audit",
+                },
+              ]
+            : [],
+        );
+        // The loss is said before the turn ends, which is what starts its continuation.
+        if (owned) {
+          assert.isBelow(types.indexOf("background_work.lost"), types.indexOf("turn.terminal"));
+        }
+      }),
+    );
+
+    it.effect.each([
       { server: "its own", owned: true },
       { server: "an external", owned: false },
     ])("says a turn was lost with the event stream only for $server server", ({ owned }) =>
