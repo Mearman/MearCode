@@ -1,3 +1,4 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestrationV2AppThreadJson,
   OrchestrationV2CheckpointJson,
@@ -45,6 +46,8 @@ interface StoredRecordTable {
   /** SQL that is true of a finished row, over its own table's columns. Unfinished rows never return. */
   readonly finished: string;
 }
+
+const isThreadId = Schema.is(ThreadId);
 
 const json = <S extends Schema.Decoder<unknown>>(schema: S) =>
   Schema.decodeUnknownEffect(Schema.fromJsonString(schema));
@@ -222,4 +225,15 @@ export function isUndecodableRecord(error: unknown): boolean {
     else current = "cause" in current ? current.cause : undefined;
   }
   return false;
+}
+
+/** The threads that a failed read names, outermost first. */
+export function threadsNamedBy(error: unknown): ReadonlyArray<ThreadId> {
+  const threadIds = new Set<ThreadId>();
+  let current = error;
+  while (Predicate.isObject(current)) {
+    if ("threadId" in current && isThreadId(current.threadId)) threadIds.add(current.threadId);
+    current = "cause" in current ? current.cause : undefined;
+  }
+  return [...threadIds];
 }

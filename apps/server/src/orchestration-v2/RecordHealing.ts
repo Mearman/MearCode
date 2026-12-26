@@ -35,6 +35,8 @@ export interface ThreadHeal {
   readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
   /** Work was under way, so the thread is stopped the way a person's Stop does it. */
   readonly stopped: boolean;
+  /** Threads that worked on a delegated task whose record was set aside, so nothing awaits them. */
+  readonly abandoned: ReadonlyArray<ThreadId>;
   readonly changed: Readonly<Partial<Record<StoredRecordName, number>>>;
 }
 
@@ -128,6 +130,8 @@ const readUnreadable = Effect.fn("RecordHealing.readUnreadable")(function* (
     SELECT provider_thread_id AS id FROM orchestration_v2_projection_provider_threads
     WHERE thread_id = ${threadId} AND provider_session_id IN (
       SELECT record_id FROM fork_healed_records WHERE record_kind = 'provider_sessions'
+      -- A session that starts later can take the same id.
+      EXCEPT SELECT provider_session_id FROM orchestration_v2_projection_provider_sessions
     )
   `;
   for (const { id } of orphaned) {
@@ -918,6 +922,14 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
     }
     single.push(record);
   }
+  const openTasks = yield* sql<{ readonly child: string }>`
+    SELECT child_thread_id AS child FROM orchestration_v2_projection_subagents
+    WHERE thread_id = ${threadId} AND origin = 'app_owned' AND child_thread_id IS NOT NULL
+      AND NOT ${sql.literal(STORED_RECORD_TABLES.subagents.finished)}
+      AND (run_id IN ${sql.in([...runsAside.keys()])} OR subagent_id IN ${sql.in(
+        single.flatMap((record) => (record.name === "subagents" ? [record.id] : [])),
+      )})
+  `;
   for (const [runId, reason] of runsAside) {
     const owned = yield* setRunAside(sql, keep(), runId, reason);
     count(hidden, "runs");
@@ -991,7 +1003,12 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
     returned: Object.fromEntries(returned),
     stopped,
   });
-  return { events, stopped, changed: Object.fromEntries(changed) } satisfies ThreadHeal;
+  return {
+    events,
+    stopped,
+    abandoned: openTasks.map((task) => ThreadId.make(task.child)),
+    changed: Object.fromEntries(changed),
+  } satisfies ThreadHeal;
 });
 
 /** The highest number a set-aside record of the thread holds, so that no new one repeats it. */
