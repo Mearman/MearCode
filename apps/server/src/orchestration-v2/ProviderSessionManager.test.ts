@@ -302,6 +302,35 @@ const layerGatedToolCallSweepProjectionStore = (sweeps: ToolCallSweepGate) =>
     }),
   ).pipe(Layer.provide(layerTestStores));
 
+// Holds the next release's first read, between a lost session leaving the live map and closing.
+const layerGatedReleaseReadProjectionStore = (release: ReleaseReadGate) =>
+  Layer.effect(
+    ProjectionStore.ProjectionStoreV2,
+    Effect.gen(function* () {
+      const delegate = yield* ProjectionStore.ProjectionStoreV2;
+      return ProjectionStore.ProjectionStoreV2.of({
+        ...delegate,
+        getThreadRecords: (threadId, fields, filter) =>
+          Ref.getAndSet(release.armed, false).pipe(
+            Effect.flatMap((armed) =>
+              armed
+                ? Deferred.succeed(release.reached, undefined).pipe(
+                    Effect.andThen(Deferred.await(release.gate)),
+                  )
+                : Effect.void,
+            ),
+            Effect.andThen(delegate.getThreadRecords(threadId, fields, filter)),
+          ),
+      });
+    }),
+  ).pipe(Layer.provide(layerTestStores));
+
+interface ReleaseReadGate {
+  readonly armed: Ref.Ref<boolean>;
+  readonly reached: Deferred.Deferred<void>;
+  readonly gate: Deferred.Deferred<void>;
+}
+
 const CodexCapabilities: OrchestrationV2ProviderCapabilities = CodexProviderCapabilities;
 const ExclusiveCapabilities: OrchestrationV2ProviderCapabilities = {
   ...CodexCapabilities,
@@ -772,6 +801,7 @@ function layerTest(input: {
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly commandOutputLayer?: Layer.Layer<CommandOutputHub.CommandOutputHub>;
   readonly toolCallSweepGate?: ToolCallSweepGate;
+  readonly releaseReadGate?: ReleaseReadGate;
   readonly workNotes?: Queue.Queue<void>;
 }) {
   const layerConfiguredEventSink =
@@ -916,6 +946,9 @@ function layerTest(input: {
           ...(input.toolCallSweepGate === undefined
             ? []
             : [layerGatedToolCallSweepProjectionStore(input.toolCallSweepGate)]),
+          ...(input.releaseReadGate === undefined
+            ? []
+            : [layerGatedReleaseReadProjectionStore(input.releaseReadGate)]),
         ),
       ),
     ),
@@ -2401,6 +2434,48 @@ it.effect("ProviderSessionManagerV2 closes a lost process before opening its ses
           scopeCloseReached: closeReached,
           scopeCloseGate: closeGate,
         }),
+      ),
+      Effect.scoped,
+    );
+  }),
+);
+
+it.effect("ProviderSessionManagerV2 waits for a lost process it has not yet started closing", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const release: ReleaseReadGate = {
+      armed: yield* Ref.make(false),
+      reached: yield* Deferred.make<void>(),
+      gate: yield* Deferred.make<void>(),
+    };
+    const effect = Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-early-reopen");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      yield* open;
+      yield* Ref.set(release.armed, true);
+      yield* Queue.end((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!);
+      yield* Deferred.await(release.reached);
+      const reopen = yield* open.pipe(Effect.forkScoped);
+      yield* TestClock.adjust(1);
+      assert.equal((yield* Ref.get(state)).openCount, 1);
+      yield* Deferred.succeed(release.gate, undefined);
+      yield* Fiber.join(reopen);
+      assert.equal((yield* Ref.get(state)).openCount, 2);
+    });
+    yield* effect.pipe(
+      Effect.provide(
+        layerTest({ state, backgroundTasksEndWithProcess: true, releaseReadGate: release }),
       ),
       Effect.scoped,
     );
