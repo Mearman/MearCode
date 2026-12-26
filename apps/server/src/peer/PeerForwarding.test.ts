@@ -1142,8 +1142,25 @@ it.effect("runs any tool that takes a linked environment there", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+/** How servers of different ages word an unknown argument, from the wording here. */
+const refusalWordings = [
+  { wording: "its name", reworded: (reply: string) => reply },
+  {
+    wording: "a schema failure",
+    reworded: (reply: string) =>
+      reply.replace(
+        /Unknown arguments? \\"([^"\\]+)\\"/g,
+        String.raw`Expected no excess property\n  at [\"$1\"]`,
+      ),
+  },
+];
+
 /** Reaches a box whose `tool` predates the arguments `newer`: it refuses them, renamed, in its own words. */
-const olderBox = (tool: string, newer: ReadonlyArray<string>) =>
+const olderBox = (
+  tool: string,
+  newer: ReadonlyArray<string>,
+  reworded = (reply: string) => reply,
+) =>
   Effect.map(FetchHttpClient.Fetch, (native): typeof globalThis.fetch => async (input, init) => {
     const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
     const asOlder = newer.reduce((text, name) => text.replaceAll(`"${name}"`, `"x-${name}"`), body);
@@ -1155,7 +1172,7 @@ const olderBox = (tool: string, newer: ReadonlyArray<string>) =>
       (text, name) => text.replaceAll(`x-${name}`, name),
       await response.text(),
     );
-    return new Response(reply, { status: response.status, headers });
+    return new Response(reworded(reply), { status: response.status, headers });
   });
 
 const TaskPage = Schema.Struct({
@@ -1267,34 +1284,40 @@ it.effect("pages a linked environment's threads one by one, each checked against
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("lists every scheduled task of an environment whose list has no pages", () =>
-  Effect.gen(function* () {
-    const older = yield* olderBox("list_scheduled_tasks", ["cursor", "limit", "fields"]);
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const { a } = yield* setupLinked("auto");
-        for (const args of [
-          {},
-          { limit: 5 },
-          { fields: ["enabled"] },
-          { limit: 5, fields: ["enabled"] },
-        ]) {
-          const listed = yield* listBoxTasks(a, args);
-          expect(
-            listed.tasks.map((task) => task.scheduledTaskId),
-            JSON.stringify(args),
-          ).toEqual(boxTaskIds);
-        }
-        // There is no second page to give, and the first would read as one.
-        const later = yield* a.call("thread:laptop-full", "list_scheduled_tasks", {
-          environmentId: box.environmentId,
-          projectId: boxProject,
-          cursor: boxTaskIds[19],
-        });
-        expect(failureOf(later)?.message).toContain('"cursor"');
-      }),
-    ).pipe(Effect.provideService(FetchHttpClient.Fetch, older));
-  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+it.effect.each(refusalWordings)(
+  "lists every scheduled task of an environment whose list has no pages and refuses by $wording",
+  ({ reworded }) =>
+    Effect.gen(function* () {
+      const older = yield* olderBox(
+        "list_scheduled_tasks",
+        ["cursor", "limit", "fields"],
+        reworded,
+      );
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { a } = yield* setupLinked("auto");
+          for (const args of [
+            {},
+            { limit: 5 },
+            { fields: ["enabled"] },
+            { limit: 5, fields: ["enabled"] },
+          ]) {
+            const listed = yield* listBoxTasks(a, args);
+            expect(
+              listed.tasks.map((task) => task.scheduledTaskId),
+              JSON.stringify(args),
+            ).toEqual(boxTaskIds);
+          }
+          // There is no second page to give, and the first would read as one.
+          const later = yield* a.call("thread:laptop-full", "list_scheduled_tasks", {
+            environmentId: box.environmentId,
+            projectId: boxProject,
+            cursor: boxTaskIds[19],
+          });
+          expect(failureOf(later)?.message).toContain('"cursor"');
+        }),
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, older));
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("forks a thread of an older environment when the call fills in page arguments", () =>
