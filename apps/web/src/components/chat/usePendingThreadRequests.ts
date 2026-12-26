@@ -1,3 +1,4 @@
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 

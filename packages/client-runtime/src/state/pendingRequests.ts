@@ -4,7 +4,7 @@ import {
   latestUserAuthoredMessageAt,
   linkCardStillAsks,
 } from "@t3tools/shared/waitingCards";
-import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   ORCHESTRATION_V2_WS_METHODS,

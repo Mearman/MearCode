@@ -212,7 +212,7 @@ const waiting = (requestId: string, version: number) =>
 const mountAtoms = Effect.fn("TestPendingRequests.mountAtoms")(function* (
   supervisor: EnvironmentSupervisor.EnvironmentSupervisor["Service"],
   initial: EnvironmentThreadShell,
-  pages = pageLoader([]),
+  pages: ReturnType<typeof pageLoader> = pageLoader([]),
 ) {
   const clock = yield* Clock.Clock;
   const runtime = Atom.runtime(
