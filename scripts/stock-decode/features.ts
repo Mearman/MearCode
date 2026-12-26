@@ -45,6 +45,7 @@ export const FEATURES: Readonly<Record<string, Feature>> = {
   "capabilities.pullRequestChecks": flag,
   "capabilities.issues": flag,
   "capabilities.sideChats": flag,
+  "capabilities.userMessageCitations": flag,
   "capabilities.vcsBranchStatus": flag,
   "capabilities.inlineMessageContext": flag,
   "capabilities.requiredWorktreeBootstrap": flag,
