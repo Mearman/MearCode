@@ -22,6 +22,11 @@ export function pullRequestWatchFilter(link: Pick<ThreadPullRequestLink, "watch"
   } as const;
 }
 
+/** Whether the watch mutes any comment, so wording about what wakes it has to say so. */
+export function isPullRequestWatchFiltered(link: Pick<ThreadPullRequestLink, "watch"> | null) {
+  return link?.watch?.remarksFrom !== undefined || link?.watch?.mutedAuthors !== undefined;
+}
+
 /** The card's one line about the filter, such as "People only · Muted: ci". */
 export function pullRequestWatchFilterSummary(link: Pick<ThreadPullRequestLink, "watch">, m: M) {
   const { remarksFrom, mutedAuthors } = pullRequestWatchFilter(link);
