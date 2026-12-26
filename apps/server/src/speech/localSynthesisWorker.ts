@@ -16,6 +16,7 @@ import {
   wavAudio,
 } from "./synthesisAudio.ts";
 import { rawAsset } from "../rawAsset.ts";
+import { startTurn } from "../process/startTurns.ts";
 
 const entry =
   `  const bindAudioCpp = ${bindAudioCpp.toString()};
@@ -74,7 +75,8 @@ type WorkerOptions = {
 };
 
 /** An isolated worker process that answers one request at a time; aborting `signal` kills it. */
-function startWorker(options: WorkerOptions) {
+async function startWorker(options: WorkerOptions) {
+  await startTurn();
   options.signal.throwIfAborted();
   const child = NodeChildProcess.spawn(process.execPath, workerArgs(), {
     stdio: ["ignore", "ignore", "inherit", "ipc"],
@@ -185,7 +187,7 @@ function startWorker(options: WorkerOptions) {
 
 /** Loads a speech model in an isolated process; aborting `signal` kills it, even mid-synthesis. */
 export async function loadLocalSynthesisModel(options: WorkerOptions) {
-  const worker = startWorker(options);
+  const worker = await startWorker(options);
   const loaded = await worker.load("load");
   return {
     backend: loaded.backend ?? "unknown",
@@ -223,7 +225,7 @@ export async function loadLocalSynthesisModel(options: WorkerOptions) {
 
 /** Loads a forced aligner in an isolated process; aborting `signal` kills it. */
 export async function loadLocalAlignmentModel(options: WorkerOptions) {
-  const worker = startWorker(options);
+  const worker = await startWorker(options);
   const loaded = await worker.load("loadAligner");
   return {
     backend: loaded.backend ?? "unknown",
