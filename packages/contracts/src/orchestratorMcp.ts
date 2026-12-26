@@ -464,7 +464,7 @@ export const clampedPositiveInt = (maximum: number) =>
 export const orchestratorMcpListFields = (hidden: ReadonlyArray<string>) =>
   Schema.optional(
     Schema.Array(TrimmedNonEmptyString).annotate({
-      description: `Return only these row fields${hidden.length === 0 ? "" : `, e.g. ${hidden.join(", ")}`}.`,
+      description: `Only these row fields${hidden.length === 0 ? "" : `, e.g. ${hidden.join(", ")}`}.`,
     }),
   );
 

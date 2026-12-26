@@ -25,7 +25,12 @@ type Reply = Readonly<Record<string, unknown>>;
  * is never listed.
  */
 type FieldDecision =
-  "always" | "shown" | "set" | "asked" | "withheld" | ((value: unknown, reply: Reply) => unknown);
+  | "always"
+  | "shown"
+  | "set"
+  | "asked"
+  | "withheld"
+  | ((value: unknown, reply: Reply) => unknown);
 
 interface ListPolicy {
   /** The field of the reply with the rows: an array, or a record of them by name. */
@@ -80,21 +85,26 @@ type PolicyFor<Name, Rows extends string, Row> = [Row] extends [never]
     : "fields" extends ParameterOf<Name>
       ? ListPolicy & {
           readonly rows: Rows;
-          // Every field of a row, so one added later does not compile until it is decided here.
-          readonly fields: Readonly<Record<KeyOf<Row>, FieldDecision>>;
+          // Every field of a row, so one added later does not compile until it is decided here. One
+          // the result schema needs is in every row, or a reply without it could not be encoded.
+          readonly fields: {
+            readonly [Field in KeyOf<Row>]: Row extends { readonly [Key in Field]: unknown }
+              ? "always"
+              : FieldDecision;
+          };
         }
       : never;
 
 const NOT_A_LIST = "not a list";
 
 /** A tool that takes `fields` lists, and one that takes no page cannot be said to. */
-type DecisionFor<Name> = "limit" extends ParameterOf<Name>
-  ?
-      | {
+type DecisionFor<Name> =
+  "limit" extends ParameterOf<Name>
+    ? | {
           [Rows in KeyOf<ReplyOf<Name>>]: PolicyFor<Name, Rows, RowOf<ReplyOf<Name>, Rows>>;
         }[KeyOf<ReplyOf<Name>>]
       | ("fields" extends ParameterOf<Name> ? never : typeof NOT_A_LIST)
-  : typeof NOT_A_LIST;
+    : typeof NOT_A_LIST;
 
 /**
  * Every tool, and how it lists or that it does not. An agent in a thread here gets the page and
@@ -132,12 +142,12 @@ const LIST_TOOLS = {
     agentLimit: 10,
     fields: {
       providerInstanceId: "always",
-      driverKind: "shown",
+      driverKind: "always",
       displayName: "set",
       models: "shown",
       omittedModels: "shown",
       runtimeModes: "shown",
-      canRunChildTask: "shown",
+      canRunChildTask: "always",
       canRunCrossProviderChildTask: "asked",
       constraints: "set",
     },
@@ -310,6 +320,7 @@ const LIST_TOOLS = {
     agentLimit: 20,
     fields: {
       tabId: "always",
+      // Says whether an agent can automate the tab.
       runtime: "always",
       navStatus: "shown",
       threadId: "asked",
@@ -739,7 +750,9 @@ export const listHere = <E, R>(
       const page = all.slice(start, end);
       return fitReply(policy, scope, input, {
         ...answer,
-        [policy.rows]: Array.isArray(listed) ? page.map(([, row]) => row) : Object.fromEntries(page),
+        [policy.rows]: Array.isArray(listed)
+          ? page.map(([, row]) => row)
+          : Object.fromEntries(page),
         nextCursor: end < all.length ? end : null,
       });
     }),
@@ -770,7 +783,8 @@ export const listThere = Effect.fn("listTools.listThere")(function* (
         };
   // A later page of a list the other machine cannot page does not exist, so that call fails.
   const firstPage = input.cursor === undefined || input.cursor === 0;
-  const page = ["limit", "cursor"];
+  // An older machine took this `limit`, so only the cursor may be new to it.
+  const page = policy.limitAloneIsOneReply === true ? ["cursor"] : ["limit", "cursor"];
   const droppable: ReadonlyArray<ReadonlyArray<string>> = [
     ...(policy.paging !== "slice" ? [["limit"]] : firstPage ? [page] : []),
     ["fields"],

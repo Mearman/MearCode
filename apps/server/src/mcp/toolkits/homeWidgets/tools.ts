@@ -42,9 +42,7 @@ const WidgetListTool = Tool.make("t3_widget_list", {
   parameters: Schema.Struct(orchestratorMcpListPage(["threadId", "createdAt", "updatedAt"])),
   success: Schema.Struct({
     widgets: Schema.Array(
-      HomeWidget.mapFields(
-        Struct.mapPick(["elements", "createdAt", "updatedAt"], Schema.optional),
-      ),
+      HomeWidget.mapFields(Struct.mapPick(["elements", "createdAt", "updatedAt"], Schema.optional)),
     ),
     nextCursor: OrchestratorMcpAddedNextCursor,
   }),

@@ -678,7 +678,12 @@ const make = Effect.gen(function* () {
         ? forwardRead(forwardTool, scope, environmentId, params as OrchestratorMcpThreadReadInput)
         : options?.droppable === undefined
           ? forwardTool(params)
-          : readWithoutRefused(tool.name, forwardTool, params as Record<string, unknown>, options.droppable);
+          : readWithoutRefused(
+              tool.name,
+              forwardTool,
+              params as Record<string, unknown>,
+              options.droppable,
+            );
     return Effect.andThen(requireEnabled, forwarded);
   };
 
