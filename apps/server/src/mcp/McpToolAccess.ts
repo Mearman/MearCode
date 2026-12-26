@@ -536,6 +536,15 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     const namesThreads = THREAD_ID_PARAMETERS.some((parameter) => names.includes(parameter));
     const linked = takesLinkedEnvironment(tool);
     if (!linked && !namesThreads) continue;
+    const readsOnly = readsOnlyOf(declaration) as ReadsOnly<object> | undefined;
+    if (
+      readsOnly !== undefined &&
+      names.includes("threadId") &&
+      !(linked && repliesWith(tool.successSchema, "moved"))
+    )
+      return yield* Effect.die(
+        `${name} reads a thread, so it must take a linked environment and reply that it moved.`,
+      );
     const here = handlers[name] as (
       params: object,
     ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
@@ -550,15 +559,6 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     if (remote === undefined)
       return yield* Effect.die(
         `${name} takes a linked environment, but it acts as its calling thread, which is here.`,
-      );
-    const readsOnly = readsOnlyOf(declaration) as ReadsOnly<object> | undefined;
-    if (
-      readsOnly !== undefined &&
-      names.includes("threadId") &&
-      !repliesWith(tool.successSchema, "moved")
-    )
-      return yield* Effect.die(
-        `${name} reads a thread, so its reply must be able to say it moved.`,
       );
     const call = Effect.fn("McpToolAccess.call")(function* (
       target: EnvironmentId | undefined,
