@@ -2835,15 +2835,37 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               }).pipe(Effect.as(undefined)),
             ),
           );
+          const checkpointedIn = (session: CursorAgentSdk.CursorAgentSdkSession) =>
+            session.runCheckpointed?.(input.context.run.runId) ?? Effect.succeed(false);
+          // A dead worker answers nothing, so a new one reads what was saved. A run no worker can
+          // be asked about counts as saved: calling it dropped would leave lost work uncontinued.
+          const askNewWorker = openAgent({
+            operation: "resume",
+            threadId: input.context.input.threadId,
+            modelSelection: input.context.input.modelSelection,
+            runtimePolicy: input.context.input.runtimePolicy,
+            agentId: input.context.session.agentId,
+          }).pipe(
+            Effect.flatMap((agent) => checkpointedIn(agent.session)),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("orchestration-v2.cursor-checkpoint-unknown", {
+                providerTurnId: input.context.providerTurnId,
+                cause,
+              }).pipe(Effect.as(true)),
+            ),
+          );
           // Cursor only keeps a run in conversation history once it saves its first checkpoint.
           const promptDropped =
             (input.status === "failed" || input.status === "cancelled") &&
             !input.context.compacted &&
             input.context.prompt !== undefined &&
-            !(yield* (
-              input.context.session.runCheckpointed?.(input.context.run.runId) ??
-              Effect.succeed(false)
-            ).pipe(Effect.orElseSucceed(() => false)));
+            !(yield* checkpointedIn(input.context.session).pipe(
+              Effect.catch(() =>
+                input.runtimeLost === true || input.context.session.isAlive?.() === false
+                  ? askNewWorker
+                  : Effect.succeed(false),
+              ),
+            ));
           yield* emitProviderEvent({
             type: "provider_turn.updated",
             driver: CursorAgentSdk.CURSOR_PROVIDER,
