@@ -135,6 +135,8 @@
         "fingerprint.config.js",
         "plugins/*.cjs",
         "scripts/generate-device-stream.mts",
+        // .github/scripts/hermes-crypto-vectors.sh runs it.
+        "scripts/bundle-crypto-vectors.cjs",
         "src/features/devices/device-stream.browser.ts!",
         "src/features/browser/preview-stream.browser.ts!",
       ],
@@ -183,6 +185,8 @@
       // The HTML render generator bundles these entries by path.
       "entry": [
         "src/htmlRender/{bootstrap,escape,filePreviewScroll,nativeOpenImage,selection}.js!",
+        // Bundled by path for the Hermes run of the crypto vectors.
+        "src/testing/cryptoVectorsHermes.ts",
       ],
     },
     "packages/effect-acp": {
