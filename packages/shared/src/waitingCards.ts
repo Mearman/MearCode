@@ -54,3 +54,27 @@ export const latestCompletedRunRequestedAt = (
  */
 export const linkCardStillAsks = (item: OrchestrationV2TurnItem, movedOnAt: DateTime.Utc | null) =>
   movedOnAt === null || !DateTime.isGreaterThan(movedOnAt, item.startedAt ?? item.updatedAt);
+
+/**
+ * Pending approvals and questions with no card. Some adapters send a request before its card, and
+ * until the card is stored nothing says what is being asked.
+ */
+export function requestsAwaitingCard(
+  thread: Pick<OrchestrationV2ThreadProjection, "runtimeRequests" | "turnItems">,
+) {
+  const carded = new Set<string>(
+    thread.turnItems.flatMap((item) =>
+      item.type === "approval_request" || item.type === "user_input_request"
+        ? [item.requestId]
+        : [],
+    ),
+  );
+  return thread.runtimeRequests.flatMap((request) =>
+    request.status === "pending" &&
+    request.kind !== "auth_refresh" &&
+    request.kind !== "dynamic_tool_call" &&
+    !carded.has(request.id)
+      ? [request.id]
+      : [],
+  );
+}

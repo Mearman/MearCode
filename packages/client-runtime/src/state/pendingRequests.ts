@@ -3,6 +3,7 @@ import {
   latestCompletedRunRequestedAt,
   latestUserAuthoredMessageAt,
   linkCardStillAsks,
+  requestsAwaitingCard,
 } from "@t3tools/shared/waitingCards";
 import type { RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -77,6 +78,8 @@ function pendingRequestsInPage(
   ]);
   const runtimeRequests = projection.runtimeRequests.filter((entry) => entry.status === "pending");
   const pending = new Set<string>(runtimeRequests.map((entry) => entry.id));
+  // The page always keeps the card of a pending request, so a missing one is not stored yet.
+  const cardless = requestsAwaitingCard(projection);
   return {
     snapshotSequence,
     runtimeRequests,
@@ -87,7 +90,8 @@ function pendingRequestsInPage(
           item.status === "waiting" &&
           !passed.has(item.id),
     ),
-    cut: [],
+    cut: cardless,
+    failed: cardless,
     paged: true,
     passed: [...passed],
   };
@@ -117,11 +121,13 @@ function withWholeRequest(
       cut,
     };
   }
-  return {
-    ...read,
-    turnItems: read.turnItems.map((item) => replacements.get(item.id) ?? item),
-    cut,
-  };
+  const turnItems = read.turnItems.map((item) => {
+    const replacement = replacements.get(item.id);
+    replacements.delete(item.id);
+    return replacement ?? item;
+  });
+  // A card stored since the listing has nothing to replace.
+  return { ...read, turnItems: [...turnItems, ...replacements.values()], cut };
 }
 
 /** A lost read is asked again a few times before the person is told and offered a retry. */
@@ -184,6 +190,13 @@ export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRe
       read.cut,
       (requestId) =>
         request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, { threadId, requestId }).pipe(
+          // Its card may still be on the way, and nothing else would ask for it again.
+          Effect.filterOrFail(
+            (whole) =>
+              !whole.runtimeRequests.some((entry) => entry.id === requestId) ||
+              whole.turnItems.some((item) => requestIdOf(item) === requestId),
+            () => "awaiting-card" as const,
+          ),
           Effect.retry(RETRY),
           Effect.map((whole) => {
             read = withWholeRequest(read, requestId, whole);
@@ -263,8 +276,12 @@ function withThreadCopies(
   read: OrchestrationV2PendingRequests,
   own: PendingThreadRequests,
 ): PendingThreadRequests {
+  // Where the read has no card, an older copy of the thread cannot have one either.
+  const carded = new Set<string>(read.turnItems.map(requestIdOf));
   const cut = new Set<string>(
-    read.cut.filter((id) => read.runtimeRequests.some((request) => request.id === id)),
+    read.cut.filter(
+      (id) => carded.has(id) && read.runtimeRequests.some((request) => request.id === id),
+    ),
   );
   if (cut.size === 0) return shown;
   const merge = <T extends { readonly requestId: RuntimeRequestId }>(

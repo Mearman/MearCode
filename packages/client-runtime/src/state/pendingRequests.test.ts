@@ -841,18 +841,16 @@ describe("pending requests without their thread", () => {
         { cut: true, loadFailed: true },
       ]);
     }).pipe(
-      Effect.provide(
-        Layer.succeed(ThreadSnapshotLoader.ThreadSnapshotLoader, {
-          load: () =>
-            Effect.succeed({
-              _tag: "present" as const,
-              snapshot: {
-                snapshotSequence: 1,
-                projection: { ...beforeCard, runs: [], messages: [] },
-              } as never,
-            }),
-        }),
-      ),
+      Effect.provideService(ThreadSnapshotLoader.ThreadSnapshotLoader, {
+        load: () =>
+          Effect.succeed({
+            _tag: "present" as const,
+            snapshot: {
+              snapshotSequence: 1,
+              projection: { ...beforeCard, runs: [], messages: [] },
+            } as never,
+          }),
+      }),
     ),
   );
 });
