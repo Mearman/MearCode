@@ -651,6 +651,7 @@ export interface ThreadManagementServiceShape {
   readonly getThreadEventSequence: Orchestrator.OrchestratorV2["Service"]["getThreadEventSequence"];
   readonly recoverDelegatedTask: Orchestrator.OrchestratorV2["Service"]["recoverDelegatedTask"];
   readonly noteContinuationRefused: Orchestrator.OrchestratorV2["Service"]["noteContinuationRefused"];
+  readonly settleLossContinuation: Orchestrator.OrchestratorV2["Service"]["settleLossContinuation"];
   readonly cancelDelegatedTask: Orchestrator.OrchestratorV2["Service"]["cancelDelegatedTask"];
   readonly delegatedTaskResultPending: Orchestrator.OrchestratorV2["Service"]["delegatedTaskResultPending"];
   readonly recoveredQuestionPending: Orchestrator.OrchestratorV2["Service"]["recoveredQuestionPending"];
@@ -2744,6 +2745,7 @@ const make = Effect.gen(function* () {
     getThreadEventSequence: orchestrator.getThreadEventSequence,
     recoverDelegatedTask: orchestrator.recoverDelegatedTask,
     noteContinuationRefused: orchestrator.noteContinuationRefused,
+    settleLossContinuation: orchestrator.settleLossContinuation,
     cancelDelegatedTask: orchestrator.cancelDelegatedTask,
     delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
     recoveredQuestionPending: orchestrator.recoveredQuestionPending,
