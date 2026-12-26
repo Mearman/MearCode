@@ -1415,11 +1415,7 @@ const threadShowCommand = Command.make("show", {
             thread,
             moved,
             messages: latest,
-          } = yield* readLatestMessages(
-            tools,
-            threadId,
-            flags.messages,
-          );
+          } = yield* readLatestMessages(tools, threadId, flags.messages);
           const messages = yield* Effect.forEach(latest, (item) =>
             readFullText(tools, threadId, item).pipe(
               Effect.map((text) => ({

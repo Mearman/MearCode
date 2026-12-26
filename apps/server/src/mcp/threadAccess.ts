@@ -90,12 +90,9 @@ const candidateThreadIds = (threadId: ThreadId, environmentId: EnvironmentId) =>
 };
 
 /**
- * `McpToolAccess` turns a thread link into an id before any check, so a link seen here names
- * several threads or reached a caller outside it.
- * Agents paste bare uuids for `mcp:<uuid>` threads, bare hashes for `mcp:launch:<hash>` threads, unencoded delegated-task ids, `thread_` attached-thread context ids, and thread links.
- * The id is never rewritten, so permission checks keyed on it still hold; the miss
- * only names a live thread the caller could read by its full id. Ids from another
- * machine miss here too. The link hint is static: listing links probes peers.
+ * Suggests the id an agent meant: a bare uuid or hash, a raw delegated-task or `thread_` id.
+ * The id is never rewritten, so permission checks keyed on it still hold. `McpToolAccess` turns
+ * a thread link into an id before those checks, so a link seen here names several threads.
  */
 export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")(function* (
   threads: Pick<ThreadManagement.ThreadManagementService["Service"], "getThreadShell">,
@@ -188,21 +185,21 @@ export const dispatchFailure = (
       : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
           error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
           error._tag === "OrchestratorImportedThreadReadOnlyError"
-      ? new OrchestratorMcpFailure({ code: "thread_not_sendable", message: error.message })
-      : (error._tag === "OrchestratorDispatchError" ||
-            error._tag === "OrchestratorCommandRejectedError") &&
-          typeof error.cause === "string" &&
-          error.cause.length > 0
-        ? new OrchestratorMcpFailure({
-            code: "orchestration_error",
-            message: Array.from(error.cause).slice(0, 1000).join(""),
-          })
-        : error._tag === "OrchestratorCommandPreviouslyRejectedError"
+        ? new OrchestratorMcpFailure({ code: "thread_not_sendable", message: error.message })
+        : (error._tag === "OrchestratorDispatchError" ||
+              error._tag === "OrchestratorCommandRejectedError") &&
+            typeof error.cause === "string" &&
+            error.cause.length > 0
           ? new OrchestratorMcpFailure({
               code: "orchestration_error",
-              message: Array.from(error.detail).slice(0, 1000).join(""),
+              message: Array.from(error.cause).slice(0, 1000).join(""),
             })
-          : unavailable();
+          : error._tag === "OrchestratorCommandPreviouslyRejectedError"
+            ? new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: Array.from(error.detail).slice(0, 1000).join(""),
+              })
+            : unavailable();
 
 export interface CallerLimits {
   readonly runtimeMode: RuntimeMode;

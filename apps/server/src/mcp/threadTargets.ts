@@ -160,8 +160,7 @@ export const readFollowingMoves = Effect.fn("mcp.readFollowingMoves")(function* 
   while (next !== undefined && !visited.has(key(next.environmentId, next.threadId))) {
     visited.add(key(next.environmentId, next.threadId));
     const at: Destination = next;
-    const environmentId =
-      at.environmentId === scope.environmentId ? undefined : at.environmentId;
+    const environmentId = at.environmentId === scope.environmentId ? undefined : at.environmentId;
     const further = environmentId === undefined ? yield* departedTo(at.threadId) : undefined;
     if (further !== undefined) {
       next = further;

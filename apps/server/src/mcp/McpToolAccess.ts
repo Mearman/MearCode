@@ -557,7 +557,9 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       names.includes("threadId") &&
       !repliesWith(tool.successSchema, "moved")
     )
-      return yield* Effect.die(`${name} reads a thread, so its reply must be able to say it moved.`);
+      return yield* Effect.die(
+        `${name} reads a thread, so its reply must be able to say it moved.`,
+      );
     const call = (target: EnvironmentId | undefined, params: object) =>
       Effect.gen(function* () {
         if (target === undefined) return yield* here(params);
