@@ -1998,12 +1998,16 @@ export const layerWithOptions = (
       // A request the event pump is persisting for this runtime lands before
       // the cutoff, and once the entry is gone the pump persists no more for
       // it.
+      // Lost sessions whose scope is still closing; the process may live until it has.
+      const closingSessions = new Map<string, Deferred.Deferred<void>>();
+
       const removeLiveEntry = Effect.fn("ProviderSessionManager.removeLiveEntry")(
         function* (input: {
           readonly providerSessionId: ProviderSessionId;
           readonly onlyIfIdleFiber?: Fiber.Fiber<unknown, unknown>;
           readonly keepIfBusyOtherThan?: OwnBusyTurns;
           readonly keepIf?: Effect.Effect<boolean>;
+          readonly closing?: Deferred.Deferred<void>;
         }): Effect.fn.Return<readonly [Option.Option<LiveSessionEntry>, DateTime.Utc]> {
           const key = sessionKey(input.providerSessionId);
           const candidate = (yield* Ref.get(sessions)).get(key);
@@ -2043,6 +2047,8 @@ export const layerWithOptions = (
                 }
                 const updated = new Map(current);
                 updated.delete(key);
+                // Recorded in the same step, so no open can see neither the session nor its close.
+                if (input.closing !== undefined) closingSessions.set(key, input.closing);
                 return ["removed", updated] as const;
               }),
               DateTime.now,
@@ -2095,10 +2101,7 @@ export const layerWithOptions = (
         return closeExit;
       });
 
-      // Lost sessions whose scope is still closing; the process may live until it has.
-      const closingSessions = new Map<string, Deferred.Deferred<void>>();
-
-      const releaseEntry = (input: {
+      const releaseEntry = Effect.fnUntraced(function* (input: {
         readonly providerSessionId: ProviderSessionId;
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
@@ -2110,9 +2113,16 @@ export const layerWithOptions = (
         readonly retireProcess?: boolean;
         readonly gracefulSubscribers?: boolean;
         readonly eventStreamCause?: Cause.Cause<ProviderAdapter.ProviderAdapterError>;
-      }) =>
-        Effect.acquireUseRelease(
-          removeLiveEntry(input),
+      }) {
+        const closed = input.reason === "runtime_error" ? yield* Deferred.make<void>() : undefined;
+        const finishClosing = Effect.suspend(() => {
+          if (closed === undefined) return Effect.void;
+          const key = sessionKey(input.providerSessionId);
+          if (closingSessions.get(key) === closed) closingSessions.delete(key);
+          return Deferred.succeed(closed, undefined);
+        });
+        return yield* Effect.acquireUseRelease(
+          removeLiveEntry({ ...input, ...(closed === undefined ? {} : { closing: closed }) }),
           ([entry, releasedAt]) =>
             Option.match(entry, {
               onNone: () => Effect.void,
@@ -2133,11 +2143,6 @@ export const layerWithOptions = (
                   });
                   if (input.cancelIdleFiber !== false) {
                     yield* cancelIdleFiber(entry.idleFiber);
-                  }
-                  const closed =
-                    input.reason === "runtime_error" ? yield* Deferred.make<void>() : undefined;
-                  if (closed !== undefined) {
-                    closingSessions.set(sessionKey(input.providerSessionId), closed);
                   }
                   // A turn still running is cut once subscribers fail, and its continuation
                   // names only the work already recorded on the run.
@@ -2179,16 +2184,7 @@ export const layerWithOptions = (
                   const closeExit = yield* closeScopeWithin(entry.scope, {
                     providerSessionId: input.providerSessionId,
                     reason: input.reason,
-                  }).pipe(
-                    Effect.ensuring(
-                      closed === undefined
-                        ? Effect.void
-                        : Effect.suspend(() => {
-                            closingSessions.delete(sessionKey(input.providerSessionId));
-                            return Deferred.succeed(closed, undefined);
-                          }),
-                    ),
-                  );
+                  }).pipe(Effect.ensuring(finishClosing));
                   const records = {
                     entry,
                     reason: input.reason,
@@ -2254,7 +2250,9 @@ export const layerWithOptions = (
               }),
             ),
           ),
+          Effect.ensuring(finishClosing),
         );
+      });
 
       const releaseIfStillIdle = Effect.fn("ProviderSessionManager.releaseIfStillIdle")(
         function* (input: {
@@ -4155,8 +4153,6 @@ export const layerWithOptions = (
           sessionOpen.withLock(
             input.providerSessionId,
             Effect.gen(function* () {
-              const closing = closingSessions.get(sessionKey(input.providerSessionId));
-              if (closing !== undefined) yield* Deferred.await(closing);
               const openScope = yield* Effect.scope;
               const holdOpen = ({ openScopes }: LiveSessionEntry) =>
                 Effect.acquireRelease(
@@ -4248,6 +4244,10 @@ export const layerWithOptions = (
                       "The session is still busy in the previous working directory. Retry when the turn finishes.",
                   });
                 }
+              }
+              if (existing === undefined) {
+                const closing = closingSessions.get(key);
+                if (closing !== undefined) yield* Deferred.await(closing);
               }
               if (existing !== undefined) {
                 const attached = existing.attachedThreadIds.has(input.threadId);
