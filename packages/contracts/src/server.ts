@@ -57,9 +57,17 @@ const KeybindingsInvalidEntryIssue = Schema.Struct({
   index: Schema.Number,
 });
 
+/** Stored records that this build cannot read. Says how many of each kind, never whose. */
+const RecordsUnreadableIssue = Schema.Struct({
+  kind: Schema.Literal("records.unreadable"),
+  message: TrimmedNonEmptyString,
+  records: Schema.Array(Schema.Struct({ kind: Schema.String, count: NonNegativeInt })),
+});
+
 export const ServerConfigIssue = Schema.Union([
   KeybindingsMalformedConfigIssue,
   KeybindingsInvalidEntryIssue,
+  RecordsUnreadableIssue,
 ]);
 export type ServerConfigIssue = typeof ServerConfigIssue.Type;
 

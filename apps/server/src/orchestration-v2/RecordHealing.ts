@@ -5,6 +5,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { holdQueuedRun } from "@t3tools/shared/queueWait";
 import * as Context from "effect/Context";
+import type { ServerConfigIssue } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -630,6 +631,29 @@ const countOf = (name: StoredRecordName, count: number) =>
 
 const listOf = (parts: ReadonlyArray<string>) =>
   parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+
+/** One issue for every record that is kept but not shown, without saying whose it is. */
+export const readServerIssues = Effect.fn("RecordHealing.readServerIssues")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  const rows = yield* sql<{ readonly record_kind: string; readonly count: number }>`
+    SELECT record_kind, COUNT(*) AS count FROM fork_healed_records
+    WHERE replacement_json IS NULL GROUP BY record_kind ORDER BY record_kind
+  `;
+  const records = STORED_RECORD_NAMES.flatMap((kind) => {
+    const row = rows.find((candidate) => candidate.record_kind === kind);
+    return row === undefined ? [] : [{ kind, count: row.count }];
+  });
+  if (records.length === 0) return [];
+  const counts = listOf(records.map(({ kind, count }) => countOf(kind, count)));
+  return [
+    {
+      kind: "records.unreadable",
+      message: `This version cannot read ${counts}. The originals are kept in the database.`,
+      records,
+    },
+  ] satisfies ReadonlyArray<ServerConfigIssue>;
+});
 
 interface Outcome {
   readonly hidden: ReadonlyArray<string>;
