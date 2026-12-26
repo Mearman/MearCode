@@ -200,6 +200,7 @@ const targeted = {
     targetThreadId: Schema.optional(ThreadId),
     runId: Schema.optional(RunId),
     clientRequestId: Schema.optional(Schema.String),
+    cursor: Schema.optional(Schema.String),
   }),
 };
 const local = {
@@ -230,6 +231,11 @@ const runThere = RunId.make("run:there");
 const runNotFound = new OrchestratorMcpFailure({
   code: "run_not_found",
   message: "The run was not found.",
+});
+
+const rowGone = new OrchestratorMcpFailure({
+  code: "invalid_request",
+  message: "The list changed at the row this cursor names.",
 });
 
 const ranWith = (input: {
@@ -359,7 +365,8 @@ const threadOnBox = (threadId: ThreadId, movedTo?: MovedAgain) => {
 
 // Stands in for the linked environments: `attic` is unreachable, and `there` on `box` can say it
 // moved again, to `attic` or back to where it started. With `older`, it says so as a peer that names
-// a destination only on `t3_thread_read` does. With `readFailure`, that read fails there.
+// a destination only on `t3_thread_read` does. With `readFailure`, that read fails there. A cursor
+// names a row of the thread's last copy, so an earlier one refuses it, and "gone" names none.
 const makeLinkServer = (
   movedAgain?: MovedAgain,
   older = false,
@@ -382,10 +389,17 @@ const makeLinkServer = (
         if (input.tool === "t3_thread_read" && readFailure !== undefined) {
           return Effect.fail(readFailure);
         }
-        const { threadId, runId } = input.arguments as { threadId: ThreadId; runId?: RunId };
+        const { threadId, runId, cursor } = input.arguments as {
+          threadId: ThreadId;
+          runId?: RunId;
+          cursor?: string;
+        };
         const next = threadId === there ? movedAgain : undefined;
         if (input.tool !== "t3_thread_read" && runId !== undefined && runId !== runThere) {
           return Effect.fail(runNotFound);
+        }
+        if (cursor !== undefined && (next !== undefined || cursor === "gone")) {
+          return Effect.fail(rowGone);
         }
         // oxlint-disable-next-line t3code/no-inline-schema-compile -- each tool call carries its own response schema
         return Schema.decodeEffect(input.success)(
@@ -701,6 +715,37 @@ it.effect.each([
   Effect.gen(function* () {
     expect(yield* call("reads", { threadId: departedId })).toMatchObject(expected);
   }).pipe(Effect.provide(makeLinkServer(next))),
+);
+
+it.effect.each([
+  ["from here", { threadId: departedId }],
+  ["from the environment named", { environmentId: box, threadId: there }],
+] as const)("reads a later page of a thread that moved on %s where it went", ([, args]) =>
+  Effect.gen(function* () {
+    for (const tool of ["reads", "reads_latest"]) {
+      expect(yield* call(tool, { ...args, cursor: "row" })).toMatchObject({
+        ran: `${box} ${chainedThere}`,
+        moved: { threadId: chainedThere, followed: true },
+      });
+    }
+    const gone = yield* call("reads", { ...args, cursor: "gone" });
+    expect(gone.message).toContain(rowGone.message);
+    const unmoved = yield* call("reads", { environmentId: box, threadId: openId, cursor: "gone" });
+    expect(unmoved.message).toBe(rowGone.message);
+  }).pipe(
+    Effect.provide(makeLinkServer({ environmentId: box, label: "Box", threadId: chainedThere })),
+  ),
+);
+
+it.effect("says why a later page cannot be read where the thread moved on to", () =>
+  Effect.gen(function* () {
+    const reply = yield* call("reads", { environmentId: box, threadId: there, cursor: "row" });
+    expect(reply.ran).toBeUndefined();
+    expect(reply.message).toContain("Attic did not answer.");
+    expect(reply.message).toContain(`<${link(attic, furtherId)}>`);
+  }).pipe(
+    Effect.provide(makeLinkServer({ environmentId: attic, label: "Attic", threadId: furtherId })),
+  ),
 );
 
 it.effect("fails a read of the latest state when the thread moved on out of reach", () =>
