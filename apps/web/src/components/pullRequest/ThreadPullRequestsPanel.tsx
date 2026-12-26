@@ -296,8 +296,8 @@ function LinkRowImpl({
                     label={
                       <>
                         <T>
-                          Watching: the agent wakes when checks finish, someone comments, or the
-                          branch conflicts
+                          Watching: the agent wakes when checks finish, the branch conflicts, or an
+                          unmuted comment arrives
                         </T>
                       </>
                     }

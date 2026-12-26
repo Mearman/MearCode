@@ -84,8 +84,19 @@ export const ThreadPullRequestKey = Schema.Struct({
 });
 export type ThreadPullRequestKey = typeof ThreadPullRequestKey.Type;
 
+/** Which remarks wake a watch: every one, those by people, or none. */
+export const PullRequestWatchRemarks = Schema.Literals(["all", "people", "none"]);
+export type PullRequestWatchRemarks = typeof PullRequestWatchRemarks.Type;
+
 export const ThreadPullRequestWatch = Schema.Struct({
   startedAt: IsoDateTime,
+  /**
+   * Which remarks wake the watch, with `mutedAuthors`. Absent means all of them. Neither mutes a
+   * review that requests changes, nor any news that is not a remark.
+   */
+  remarksFrom: Schema.optional(Schema.Literals(["people", "none"])),
+  /** Logins whose remarks do not wake the watch; absent means nobody is muted. */
+  mutedAuthors: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   /** When the agent last asked for this watch again while it was already on. */
   requestedAt: Schema.optional(IsoDateTime),
   headSha: Schema.NullOr(TrimmedNonEmptyString),

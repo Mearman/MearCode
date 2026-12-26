@@ -249,6 +249,7 @@
     "./thread-reference": "./src/threadReference.ts",
     "./pull-request-project-filter": "./src/pullRequestProjectFilter.ts",
     "./thread-pull-request-compatibility": "./src/threadPullRequestCompatibility.ts",
+    "./pull-request-watch-filter": "./src/pullRequestWatchFilter.ts",
     "./file-preview": "./src/filePreview.ts",
     "./device/frame": "./src/device/frame.ts",
     "./device/phone-viewer": "./src/device/phoneViewer.ts",

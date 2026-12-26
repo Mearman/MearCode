@@ -209,8 +209,11 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
   return {
     commands,
     getThread: () => engine.getThreadShell(THREAD_ID),
-    setWatching: (watching: boolean, target: PullRequestTarget) =>
-      service.setWatching({ threadId: THREAD_ID, target, watching }),
+    setWatching: (
+      watching: boolean,
+      target: PullRequestTarget,
+      filter?: { readonly remarksFrom: "people"; readonly mutedAuthors: ReadonlyArray<string> },
+    ) => service.setWatching({ threadId: THREAD_ID, target, watching, ...filter }),
   };
 });
 
@@ -289,6 +292,18 @@ describe("PullRequestWatchService", () => {
           number: 9,
           wasWatching: true,
         });
+      }),
+    ),
+  );
+
+  it.effect("stores the remark filter and answers with the one in force", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        const filter = { remarksFrom: "people" as const, mutedAuthors: ["noisy"] };
+        expect(yield* harness.setWatching(true, { number: 9 }, filter)).toMatchObject(filter);
+        // A repeated call that names no filter keeps it.
+        expect(yield* harness.setWatching(true, { number: 9 })).toMatchObject(filter);
       }),
     ),
   );

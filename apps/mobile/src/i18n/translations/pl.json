@@ -2571,6 +2571,7 @@
   "4b45e056cfaefaf6": "Odrzuć z wątku",
   "3891abbe6d922b98": "Usuń powiązanie z wątkiem",
   "4f605ca23f5b9a99": "Nie udało się zmienić obserwowania",
+  "416a0e4103858597": "Wyciszeni autorzy, oddzieleni przecinkami",
   "b5140c5243da2f01": [["term", "select", { "cr": "Powiązane zgłoszenia zmian", "mr": "Powiązane merge requesty", "other": "Powiązane pull requesty" }]],
   "e74b637152a098bd": [["term", "select", { "cr": "Powiąż zgłoszenie zmiany", "mr": "Powiąż merge request", "other": "Powiąż pull request" }]],
   "62c7726581979402": [["term", "select", { "cr": "Brak powiązanych zgłoszeń zmian.", "mr": "Brak powiązanych merge requestów.", "other": "Brak powiązanych pull requestów." }]],
@@ -3265,6 +3266,10 @@
       { "few": [["label"], ", ", ["count"], " warstwy stosu przez #", ["number"]], "many": [["label"], ", ", ["count"], " warstw stosu przez #", ["number"]], "one": [["label"], ", ", ["count"], " warstwa stosu przez #", ["number"]], "other": [["label"], ", ", ["count"], " warstw stosu przez #", ["number"]] }
     ]
   ],
+  "726ede5e82cc2cc9": "Wszystkie komentarze",
+  "72c529ca44bf1b70": "Tylko od ludzi",
+  "f1a3fdc8d6ea4006": "Bez komentarzy",
+  "1d58b115692cb168": ["Wyciszeni: ", ["names"]],
   "fdd298e5952bda51": "Odpowiedz na pytanie, aby edytować wiadomości w kolejce",
   "84207cfdd492fd97": "Kontekst, bez kodu",
   "ea21c65daf87e2cb": "Podaj nazwę tego widoku.",
@@ -7418,6 +7423,8 @@
   "640735abeed14519": "Kopiuj plan",
   "5775e5e751d0b204": "Podaj ścieżkę względną względem obszaru roboczego wątku. Plik istniejący pod tą ścieżką zostanie zastąpiony.",
   "a4c719dc1000e7a4": [["modelDescription"], " subagent, ", ["statusLabel"], ". Działa samodzielnie i nie może odbierać wiadomości."],
+  "e4d1d2295d204418": "Komentarze budzące agenta",
+  "b2eb1f8c86305bc9": "Wyciszeni autorzy",
   "3c7d6219554ab7dc": "Za dużo załączników.",
   "7a107d22578ec4fd": ["odwołanie do ", ["label"], " w ", ["source"]],
   "6de8e51516a62beb": ["Zatrzymywanie workflow ", ["label"]],

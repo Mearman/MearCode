@@ -1153,6 +1153,79 @@ describe("evaluatePullRequestWatch", () => {
   });
 });
 
+describe("evaluatePullRequestWatch remark filter", () => {
+  const at = "2026-10-02T12:01:00.000Z";
+  const from = (login: string, extra: Partial<PullRequestComment> = {}): PullRequestComment => ({
+    ...remark(login, at),
+    ...extra,
+  });
+  const bot = (extra: Partial<PullRequestComment> = {}) =>
+    from("reviewer-app", {
+      author: { login: "reviewer-app", name: null, avatarUrl: null, isBot: true },
+      ...extra,
+    });
+  const quiet = detail({ checks: [] });
+  const heard = (
+    overrides: Partial<ThreadPullRequestWatch>,
+    remarks: ReadonlyArray<PullRequestComment>,
+  ) =>
+    evaluatePullRequestWatch(watch(overrides), quiet, remarks).changes.flatMap((change) =>
+      change.kind === "remarks" ? change.remarks.map((each) => each.author?.login) : [],
+    );
+  const everyone = () => [bot(), from("legacy[bot]"), from("person")];
+
+  it("wakes for every remark when no filter is set", () => {
+    assert.deepEqual(heard({}, everyone()), ["reviewer-app", "legacy[bot]", "person"]);
+  });
+
+  it("leaves bots out of a watch set to people only", () => {
+    assert.deepEqual(heard({ remarksFrom: "people" }, everyone()), ["person"]);
+    const report = evaluatePullRequestWatch(watch({ remarksFrom: "people" }), quiet, [bot()]);
+    assert.deepEqual(report.changes, []);
+    // The remark is still read, so lifting the filter does not replay it.
+    assert.strictEqual(report.next.remarksThrough, at);
+    assert.deepEqual(report.next.remarkIds, [bot().id]);
+    assert.strictEqual(report.next.wakes, 0);
+    assert.strictEqual(report.next.remarksFrom, "people");
+  });
+
+  it("leaves every remark out of a watch set to none", () => {
+    assert.deepEqual(heard({ remarksFrom: "none" }, everyone()), []);
+  });
+
+  it("leaves muted authors out, whatever their case or bot suffix", () => {
+    const mutedAuthors = ["Reviewer-App[bot]", "PERSON"];
+    assert.deepEqual(heard({ mutedAuthors }, everyone()), ["legacy[bot]"]);
+    assert.deepEqual(
+      evaluatePullRequestWatch(watch({ mutedAuthors }), quiet, []).next.mutedAuthors,
+      mutedAuthors,
+    );
+  });
+
+  it.each([
+    { remarksFrom: "people" as const },
+    { remarksFrom: "none" as const },
+    { mutedAuthors: ["reviewer-app"] },
+  ])("still wakes for a review that requests changes: %o", (filter) => {
+    for (const reviewState of ["CHANGES_REQUESTED", "changes_requested"]) {
+      assert.deepEqual(heard(filter, [bot({ kind: "review", reviewState })]), ["reviewer-app"]);
+    }
+    assert.deepEqual(heard(filter, [bot({ kind: "review", reviewState: "APPROVED" })]), []);
+  });
+
+  it("still wakes for failed checks and conflicts", () => {
+    const report = evaluatePullRequestWatch(
+      watch({ remarksFrom: "none" }),
+      detail({ checks: [check("test", "failure")], mergeability: "conflicting" }),
+      [bot()],
+    );
+    assert.deepEqual(
+      report.changes.map((change) => change.kind),
+      ["checks-failed", "conflicting"],
+    );
+  });
+});
+
 describe("pullRequestWatchMessage", () => {
   it("is never offered back as a Tab suggestion", () => {
     const { text } = pullRequestWatchMessage({

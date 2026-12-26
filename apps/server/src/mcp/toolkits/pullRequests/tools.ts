@@ -26,6 +26,7 @@ import {
 } from "@t3tools/contracts/pullRequestReviewGuide";
 import { SourceControlFailureReason } from "@t3tools/contracts/sourceControl";
 import {
+  PullRequestWatchRemarks,
   PullRequestWatchUntil,
   ThreadPullRequestLinkSource,
 } from "@t3tools/contracts/threadPullRequest";
@@ -353,6 +354,8 @@ export const WatchPullRequestResult = Schema.Struct({
     }),
   ),
   checksState: Schema.optional(PullRequestChecksState),
+  remarksFrom: Schema.optional(PullRequestWatchRemarks),
+  mutedAuthors: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   snoozedUntil: Schema.optional(
     Schema.String.annotate({
       description: "The thread stays snoozed until this time, so it is not back in the inbox yet.",
@@ -495,6 +498,18 @@ const UnwatchPullRequestInput = Schema.Struct({
 
 const WatchPullRequestInput = Schema.Struct({
   ...UnwatchPullRequestInput.fields,
+  remarksFrom: Schema.optional(
+    PullRequestWatchRemarks.annotate({
+      description:
+        'Whose comments and reviews wake you. Omit to keep the current value; a new watch starts at "all". "people" leaves out bots, "none" every comment. Checks, requested changes, conflicts and merges still wake you.',
+    }),
+  ),
+  mutedAuthors: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString).annotate({
+      description:
+        "Logins whose comments do not wake you. Replaces the list; [] unmutes all. Omit to keep it.",
+    }),
+  ),
   until: Schema.optional(
     PullRequestWatchUntil.annotate({
       description:
@@ -505,7 +520,7 @@ const WatchPullRequestInput = Schema.Struct({
 
 const WatchPullRequestTool = Tool.make("watch_pull_request", {
   description:
-    "Watch an open PR for this thread, linking it if needed. T3 wakes you on failed checks, passed required checks, new comments or reviews, conflicts, and once on merge or close unless you did it via CLI. Handle old comments first; only new ones wake you. After this call, end your turn. The watch stays on: do not call this again on a wake. A wake is not a merge decision. Check readiness yourself.",
+    "Watch an open PR for this thread, linking it if needed. T3 wakes you on failed checks, passed required checks, new comments or reviews (unless muted), conflicts, and once on merge or close unless you did it via CLI. Handle old comments first; only new ones wake you. After this call, end your turn. The watch stays on: do not call this again on a wake. A wake is not a merge decision. Check readiness yourself.",
   parameters: WatchPullRequestInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,

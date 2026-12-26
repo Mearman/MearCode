@@ -25,6 +25,7 @@ import {
   SourceControlProviderError,
 } from "@t3tools/contracts/sourceControl";
 import type {
+  PullRequestWatchRemarks,
   PullRequestWatchUntil,
   ThreadPullRequestLink,
 } from "@t3tools/contracts/threadPullRequest";
@@ -608,7 +609,11 @@ const make = Effect.gen(function* () {
 
   // The domain service owns the registration span.
   const setWatching = Effect.fnUntraced(function* (
-    input: PullRequestTargetInput & { readonly until?: PullRequestWatchUntil | undefined },
+    input: PullRequestTargetInput & {
+      readonly until?: PullRequestWatchUntil | undefined;
+      readonly remarksFrom?: PullRequestWatchRemarks | undefined;
+      readonly mutedAuthors?: ReadonlyArray<string> | undefined;
+    },
     watching: boolean,
   ) {
     const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
@@ -620,7 +625,14 @@ const make = Effect.gen(function* () {
       });
     }
     return yield* watches
-      .setWatching({ threadId, target: input, watching, until: input.until })
+      .setWatching({
+        threadId,
+        target: input,
+        watching,
+        until: input.until,
+        remarksFrom: input.remarksFrom,
+        mutedAuthors: input.mutedAuthors,
+      })
       .pipe(
         Effect.map((result) =>
           result.state !== undefined

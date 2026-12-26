@@ -1,3 +1,4 @@
+import type { ThreadPullRequestWatch } from "@t3tools/contracts/threadPullRequest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -356,6 +357,39 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       });
       assert.deepEqual(yield* watchOf, { ...recorded, requestedAt });
       assert.isTrue((yield* maintenance.rebuild).valid);
+      assert.deepEqual(yield* watchOf, { ...recorded, requestedAt });
+
+      // A filter edit is not the agent asking again, and a read in flight keeps it.
+      yield* TestClock.adjust("1 second");
+      const filter = (
+        commandId: string,
+        edit: { remarksFrom?: "all" | "people"; mutedAuthors?: string[] },
+      ) =>
+        orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(commandId),
+          threadId,
+          ...key,
+          watching: true,
+          ...edit,
+        });
+      const sync = (commandId: string, read: ThreadPullRequestWatch) =>
+        orchestrator.dispatch({
+          type: "thread.pull-request-watch.sync",
+          commandId: CommandId.make(commandId),
+          threadId,
+          ...key,
+          startedAt: started.startedAt,
+          watch: read,
+        });
+      yield* filter("pr-watch-mute", { remarksFrom: "people", mutedAuthors: ["noisy"] });
+      const muted = { remarksFrom: "people" as const, mutedAuthors: ["noisy"] };
+      assert.deepEqual(yield* watchOf, { ...recorded, requestedAt, ...muted });
+      yield* sync("pr-watch-record-stale", recorded);
+      assert.deepEqual(yield* watchOf, { ...recorded, requestedAt, ...muted });
+      yield* filter("pr-watch-unmute", { remarksFrom: "all", mutedAuthors: [] });
+      assert.deepEqual(yield* watchOf, { ...recorded, requestedAt });
+      yield* sync("pr-watch-record-muted", { ...recorded, ...muted });
       assert.deepEqual(yield* watchOf, { ...recorded, requestedAt });
 
       yield* orchestrator.dispatch({

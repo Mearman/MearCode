@@ -3,7 +3,11 @@ import type {
   PullRequestChecksState,
   PullRequestUnavailableError,
 } from "@t3tools/contracts/pullRequest";
-import type { PullRequestWatchUntil } from "@t3tools/contracts/threadPullRequest";
+import type {
+  PullRequestWatchRemarks,
+  PullRequestWatchUntil,
+  ThreadPullRequestWatch,
+} from "@t3tools/contracts/threadPullRequest";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -14,6 +18,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { pullRequestWatchRemarkFilter } from "../orchestration-v2/pullRequestWatch.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import {
   namesPullRequest,
@@ -67,6 +72,9 @@ export class PullRequestWatchService extends Context.Service<
       readonly target: PullRequestTarget;
       readonly watching: boolean;
       readonly until?: PullRequestWatchUntil | undefined;
+      /** Replace which remarks wake the watch; absent keeps the current answer. */
+      readonly remarksFrom?: PullRequestWatchRemarks | undefined;
+      readonly mutedAuthors?: ReadonlyArray<string> | undefined;
     }) => Effect.Effect<
       ResolvedTarget & {
         readonly watching: boolean;
@@ -75,6 +83,9 @@ export class PullRequestWatchService extends Context.Service<
         readonly state?: "merged" | "closed";
         /** CI as the start read saw it. Checks that already passed never wake the watch. */
         readonly checksState?: PullRequestChecksState;
+        /** The watch's remark filter after the call; absent parts are the defaults. */
+        readonly remarksFrom?: ThreadPullRequestWatch["remarksFrom"];
+        readonly mutedAuthors?: ThreadPullRequestWatch["mutedAuthors"];
         /** Set when a stop leaves the thread snoozed, so it does not return to the inbox yet. */
         readonly snoozedUntil?: string;
       },
@@ -122,6 +133,8 @@ const make = Effect.gen(function* () {
     readonly target: PullRequestTarget;
     readonly watching: boolean;
     readonly until?: PullRequestWatchUntil | undefined;
+    readonly remarksFrom?: PullRequestWatchRemarks | undefined;
+    readonly mutedAuthors?: ReadonlyArray<string> | undefined;
   }) {
     const { watching } = input;
     const call = yield* Effect.acquireRelease(
@@ -233,6 +246,8 @@ const make = Effect.gen(function* () {
           watching,
           ...(watching ? { link: { url: target.url, source: "agent" as const } } : {}),
           ...(watching && input.until !== undefined && { until: input.until }),
+          ...(watching && input.remarksFrom !== undefined && { remarksFrom: input.remarksFrom }),
+          ...(watching && input.mutedAuthors !== undefined && { mutedAuthors: input.mutedAuthors }),
           ...(watching && { expectedEndedWatch }),
           ...(watching && checksPendingAtStart !== undefined
             ? { checksPending: checksPendingAtStart }
@@ -270,9 +285,11 @@ const make = Effect.gen(function* () {
       !watching && after.snoozedUntil != null && DateTime.isGreaterThan(after.snoozedUntil, now)
         ? DateTime.formatIso(after.snoozedUntil)
         : undefined;
+    const watch = watchedLink(after)?.watch;
     return {
       ...target,
-      watching: watchedLink(after)?.watch !== undefined,
+      ...(watch && pullRequestWatchRemarkFilter(watch)),
+      watching: watch !== undefined,
       wasWatching,
       ...(checksStateAtStart !== undefined && { checksState: checksStateAtStart }),
       ...(snoozedUntil !== undefined && { snoozedUntil }),
