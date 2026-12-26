@@ -116,6 +116,7 @@ export const environmentThreadDetails = {
   waitingCardsAtom: pendingRequestAtoms.waitingCardsAtom,
 };
 export const pendingLoadFailedAtom = pendingRequestAtoms.loadFailedAtom;
+export const childLoadFailedAtom = pendingRequestAtoms.childLoadFailedAtom;
 export const retryPendingRequests = pendingRequestAtoms.retry;
 
 export const threadFamilies = createThreadFamilyAtoms(

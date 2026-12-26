@@ -52,7 +52,7 @@ const cutText = (text: string): string => {
   return text.slice(0, end);
 };
 
-/** Option labels and values identify the answer, so they are never cut. */
+/** Option labels, values and initial answers are what gets sent back, so they are never cut. */
 function cutItem(item: OrchestrationV2TurnItem): {
   readonly item: OrchestrationV2TurnItem;
   readonly cut: boolean;
@@ -90,7 +90,6 @@ function cutItem(item: OrchestrationV2TurnItem): {
       questions: item.questions.map((question) => ({
         ...question,
         question: text(question.question),
-        ...optional("initialAnswer", question.initialAnswer),
         options: question.options.map((option) => ({
           ...option,
           description: text(option.description),

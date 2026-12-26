@@ -89,12 +89,22 @@ function withWholeRequest(
 /** A lost read is asked again a few times before the person is told and offered a retry. */
 const RETRY = { schedule: Schedule.exponential("1 second"), times: 4 } as const;
 
-/** A read, with the cut requests whose full text could not be loaded. */
+/** A read, with what of it could not be had. */
 type LoadedRequests = OrchestrationV2PendingRequests & {
+  /** Cut requests whose full text could not be loaded. */
   readonly failed?: ReadonlyArray<RuntimeRequestId>;
+  /** The latest read was lost; what is here is from before it. */
+  readonly unread?: true;
+  /** The server can be asked neither way, so only the thread's stream knows. */
+  readonly unsupported?: true;
 };
 
 const pageLocks = new WeakMap<object, Semaphore.Semaphore>();
+
+const lostRead = (previous: Option.Option<LoadedRequests>): LoadedRequests => ({
+  ...Option.getOrElse(previous, () => NOTHING_PENDING),
+  unread: true,
+});
 
 /**
  * Reads what a thread waits on. A server that has the read is asked for it, and each request it
@@ -112,9 +122,11 @@ export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRe
   const config = yield* Effect.option(session.value.initialConfig);
   if (Option.isNone(config)) return NOTHING_PENDING;
   if (config.value.environment.capabilities.pendingRequestsRead === true) {
-    let read: LoadedRequests = yield* request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, {
+    const listed = yield* request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, {
       threadId,
-    }).pipe(Effect.retry(RETRY));
+    }).pipe(Effect.retry(RETRY), Effect.option);
+    if (Option.isNone(listed)) return lostRead(previous);
+    let read: LoadedRequests = listed.value;
     // A request never changes its text, so one already whole is not cut again.
     if (Option.isSome(previous)) {
       const known = previous.value;
@@ -147,7 +159,9 @@ export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRe
     return read;
   }
   // A server that does not page snapshots would answer with the whole thread.
-  if (config.value.threadSnapshotPagination !== true) return NOTHING_PENDING;
+  if (config.value.threadSnapshotPagination !== true) {
+    return { ...NOTHING_PENDING, unsupported: true as const };
+  }
   const prepared = yield* SubscriptionRef.get(supervisor.prepared);
   if (Option.isNone(prepared)) return NOTHING_PENDING;
   const loader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
@@ -155,6 +169,7 @@ export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRe
   const lock = pageLocks.get(supervisor) ?? Semaphore.makeUnsafe(1);
   pageLocks.set(supervisor, lock);
   const page = yield* lock.withPermits(1)(loader.load(prepared.value, threadId));
+  if (page._tag === "unavailable") return lostRead(previous);
   return page._tag === "present"
     ? pendingRequestsInPage(page.snapshot.snapshotSequence, page.snapshot.projection)
     : NOTHING_PENDING;
@@ -281,7 +296,7 @@ export function createPendingRequestAtoms<R, E>(input: {
   /** The last answer for a waiting thread, which may be older than what the shell now says. */
   const answerAtomFamily = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
-    return Atom.make((get): OrchestrationV2PendingRequests | null => {
+    return Atom.make((get): LoadedRequests | null => {
       if (get(waitingKey(key)) === null) return null;
       const result = get(
         query({ environmentId: ref.environmentId, input: { threadId: ref.threadId } }),
@@ -307,7 +322,8 @@ export function createPendingRequestAtoms<R, E>(input: {
       const answered = get(answeredRequestsAtom);
       const listed = get(input.threadShellAtom(ref))?.waitingRequestIds;
       const open = (requestId: string) =>
-        !answered.has(answeredKey(ref, requestId)) && (listed === undefined || true);
+        !answered.has(answeredKey(ref, requestId)) &&
+        (listed === undefined || listed.includes(requestId));
       if (
         read.runtimeRequests.every((request) => open(request.id)) &&
         read.turnItems.every((item) => open(requestIdOf(item)))
@@ -324,6 +340,9 @@ export function createPendingRequestAtoms<R, E>(input: {
   /** From the read alone, so reading it never subscribes to the thread. */
   const waitingRequestsAtomFamily = Atom.family((key: string) =>
     Atom.make((get) => {
+      if (get(answerAtomFamily(key))?.unsupported) {
+        return get(input.detail.pendingRequestsAtom(parseThreadKey(key)));
+      }
       const read = get(readAtomFamily(key));
       return read === null ? null : pendingRequestsFromRead(read);
     }),
@@ -364,20 +383,45 @@ export function createPendingRequestAtoms<R, E>(input: {
   const queryFor = (ref: ScopedThreadRef) =>
     query({ environmentId: ref.environmentId, input: { threadId: ref.threadId } });
 
-  /** True when something the thread waits on could not be loaded. */
+  /** The requests that could not be loaded; a plain disconnect loses none. */
+  const lostAtomFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    return Atom.make((get): ReadonlyArray<string> => {
+      const answer = get(answerAtomFamily(key));
+      if (answer === null || get(queryFor(ref)).waiting) return [];
+      const named = get(input.threadShellAtom(ref))?.waitingRequestId;
+      if (answer.unread) return named === undefined ? [] : [named];
+      const read: LoadedRequests | null = get(readAtomFamily(key));
+      return (read?.failed ?? []).filter((id) =>
+        read?.runtimeRequests.some((request) => request.id === id),
+      );
+    });
+  });
+
+  const childLoadFailedAtomFamily = Atom.family((key: string) =>
+    Atom.make((get) => get(lostAtomFamily(key)).length > 0),
+  );
+
+  // The open thread's own stream may hold what the read lost.
   const loadFailedAtomFamily = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
     return Atom.make((get) => {
-      if (get(waitingKey(key)) === null) return false;
-      const result = get(queryFor(ref));
-      if (result.waiting) return false;
-      if (AsyncResult.isFailure(result)) return true;
-      return (get(readAtomFamily(key)) as LoadedRequests | null)?.failed !== undefined;
+      const lost = get(lostAtomFamily(key));
+      if (lost.length === 0) return false;
+      const own = get(input.detail.pendingRequestsAtom(ref));
+      const held = new Set<string>([
+        ...(own?.approvals ?? []).map((entry) => entry.requestId),
+        ...(own?.userInputs ?? []).map((entry) => entry.requestId),
+        ...get(input.detail.visibleTurnItemsAtom(ref)).map((row) => row.sourceItemId),
+      ]);
+      return lost.some((id) => !held.has(id));
     });
   });
 
   return {
     loadFailedAtom: (ref: ScopedThreadRef) => loadFailedAtomFamily(threadKey(ref)),
+    /** As `loadFailedAtom`, from the read alone, so it never subscribes to the thread. */
+    childLoadFailedAtom: (ref: ScopedThreadRef) => childLoadFailedAtomFamily(threadKey(ref)),
     /** Loads again whatever failed, keeping what has already loaded. */
     retry: (registry: AtomRegistry.AtomRegistry, ref: ScopedThreadRef): void => {
       registry.refresh(queryFor(ref));
