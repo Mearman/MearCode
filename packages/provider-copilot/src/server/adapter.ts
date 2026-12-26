@@ -1404,7 +1404,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         lost = true;
         const failure = makeProviderFailure({
           class: "transport_error",
-          message: "GitHub Copilot stopped unexpectedly. Send a message to continue.",
+          message: "GitHub Copilot stopped unexpectedly.",
         });
         for (const state of threads.values()) {
           // Said before the turn ends, which empties the roster and starts the continuation.
