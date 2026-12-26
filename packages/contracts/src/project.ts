@@ -197,6 +197,8 @@ export const Project = Schema.Struct({
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   deletedAt: Schema.NullOr(IsoDateTime),
+  /** Only on a project with stored settings that did not decode: the fields that are left out. */
+  unreadableFields: Schema.optional(Schema.Array(Schema.String)),
 });
 export type Project = typeof Project.Type;
 

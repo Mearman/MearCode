@@ -1,8 +1,11 @@
 import { assert, it } from "@effect/vitest";
 import { EventId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -55,6 +58,101 @@ it.layer(ProjectStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemor
         assert.strictEqual(project?.archivedAt, at);
         assert.deepStrictEqual(project?.trackedFolders, trackedFolders);
       }),
+    );
+
+    it.effect(
+      "lists a project without the settings that do not decode, and keeps them stored",
+      () =>
+        Effect.gen(function* () {
+          const projects = yield* ProjectStore.ProjectStoreV2;
+          const sql = yield* SqlClient.SqlClient;
+          const at = "2026-03-24T00:00:00.000Z";
+          const project = (projectId: ProjectId, name: string) => ({
+            sequence: 1,
+            eventId: EventId.make(`event:${projectId}:${name}`),
+            aggregateKind: "project" as const,
+            aggregateId: projectId,
+            occurredAt: at,
+            commandId: null,
+            causationEventId: null,
+            correlationId: null,
+            metadata: {},
+          });
+          const created = (projectId: ProjectId) =>
+            projects.apply({
+              ...project(projectId, "created"),
+              type: "project.created",
+              payload: {
+                projectId,
+                title: "Whole",
+                workspaceRoot: `/tmp/${projectId}`,
+                defaultModelSelection: null,
+                scripts: [],
+                createdAt: at,
+                updatedAt: at,
+              },
+            });
+          const columns = {
+            title: "title",
+            hasCustomTitle: "has_custom_title",
+            workspaceRoot: "workspace_root",
+            defaultModelSelection: "default_model_selection_json",
+            defaultThreadEnvMode: "default_thread_env_mode",
+            autoPull: "auto_pull",
+            faviconPath: "favicon_path",
+            projectIcon: "project_icon_json",
+            scripts: "scripts_json",
+            trackedFolders: "tracked_folders_json",
+            pinnedAt: "pinned_at",
+            archivedAt: "archived_at",
+            createdAt: "created_at",
+            updatedAt: "updated_at",
+          };
+          assert.deepEqual(
+            [...Object.keys(columns), "projectId", "deletedAt"].sort(),
+            Object.keys(ProjectStore.ProjectRow.fields).sort(),
+          );
+          const encodeShell = Schema.encodeEffect(OrchestrationProjectShell);
+          for (const [field, column] of Object.entries(columns)) {
+            const projectId = ProjectId.make(`project-unreadable-${field}`);
+            yield* created(projectId);
+            // No column of a project accepts a blob.
+            yield* sql`UPDATE projection_projects SET ${sql(column)} = x'00'
+            WHERE project_id = ${projectId}`;
+            const shells = yield* projects.listShells();
+            const shell = shells.find((candidate) => candidate.id === projectId);
+            assert.isDefined(shell, field);
+            if (shell === undefined) continue;
+            assert.deepEqual(shell.unreadableFields, [field]);
+            yield* encodeShell(shell);
+
+            yield* projects.apply({
+              ...project(projectId, "pinned"),
+              type: "project.meta-updated",
+              payload: {
+                projectId,
+                ...(field === "pinnedAt" ? {} : { pinnedAt: at }),
+                updatedAt: at,
+              },
+            });
+            const [stored] = yield* sql<{ readonly kept: number }>`
+            SELECT typeof(${sql(column)}) = 'blob' AS kept FROM projection_projects
+            WHERE project_id = ${projectId}`;
+            assert.equal(stored?.kept, field === "updatedAt" ? 0 : 1, field);
+          }
+          const projectId = ProjectId.make("project-unreadable-scripts");
+          const scripts = [
+            { id: "test", name: "Test", command: "test", icon: "play", runOnWorktreeCreate: false },
+          ] as const;
+          yield* projects.apply({
+            ...project(projectId, "scripts"),
+            type: "project.meta-updated",
+            payload: { projectId, scripts, updatedAt: at },
+          });
+          const repaired = Option.getOrNull(yield* projects.get(projectId));
+          assert.deepEqual(repaired?.scripts, scripts);
+          assert.isUndefined(repaired?.unreadableFields);
+        }),
     );
 
     it.effect(

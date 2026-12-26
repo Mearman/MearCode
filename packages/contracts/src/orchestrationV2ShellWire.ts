@@ -148,6 +148,7 @@ export const PROJECT_SHELL_WIRE_POLICY = {
   archivedAt: "keep",
   createdAt: "keep",
   updatedAt: "derived",
+  unreadableFields: "keep",
 } as const satisfies ShellWirePolicy<ProjectShellEncoded, ProjectShellDerivedKey>;
 
 type PolicyEntry =

@@ -249,6 +249,7 @@ export const make = Effect.gen(function* () {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     deletedAt: row.deletedAt,
+    ...(row.unreadableFields === undefined ? {} : { unreadableFields: row.unreadableFields }),
   });
 
   // Clients read `trackedFolders` off the project, so the stored list is brought back in step
@@ -260,6 +261,8 @@ export const make = Effect.gen(function* () {
   const syncFolders = Effect.fn("ProjectService.syncFolders")(function* (
     row: ProjectStore.ProjectRow,
   ) {
+    // What the scan finds must not replace a list that a person kept and that cannot be read.
+    if (row.unreadableFields?.includes("trackedFolders")) return;
     const now = yield* Clock.currentTimeMillis;
     // A pending filesystem read can outlive the refresh interval and still hold a libuv worker.
     if ((folderSyncDue.get(row.projectId) ?? 0) > now || scanningRoots.has(row.workspaceRoot))
