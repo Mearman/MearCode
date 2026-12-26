@@ -2679,6 +2679,35 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("names the subagent a forgotten turn took before the turn ends", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed(
+        [
+          ...promptSeq("<any>", PROMPT_ID),
+          execStart(),
+          ...subagentStart(SESSION, "call-background", CHILD, "Sleep"),
+          returnedRunning(),
+          execStart(CHILD),
+          ...reconnected({}),
+          ...interruptSeq(SESSION, false),
+          ...interruptSeq(CHILD, false),
+          ...activeSeq(),
+        ],
+        { external: true, continueLostTurns: true },
+      );
+      yield* thread.startTurn("hi");
+      yield* harness.awaitEventOf("turn.terminal");
+      assert.deepEqual(
+        harness
+          .eventsOf("background_work.lost")
+          .flatMap((event) => event.tasks.map((task) => task.description)),
+        ["Sleep"],
+      );
+      const types = harness.events().map((event) => event.type);
+      assert.isBelow(types.indexOf("background_work.lost"), types.indexOf("turn.terminal"));
+    }),
+  );
+
   it.effect.each([200, 503] as const)(
     "finishes a workspace command with no execution after HTTP %s status check",
     (status) =>

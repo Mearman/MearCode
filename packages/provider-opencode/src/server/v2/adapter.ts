@@ -4374,6 +4374,35 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       Effect.timeout(INTERRUPT_TIMEOUT),
       Effect.orElseSucceed(() => false),
     );
+    // The thread's subagents and background work, which a lost runtime takes with it.
+    const lostTasksOf = (thread: ThreadState) => {
+      const tasks = [...(thread.providerThread.pendingBackgroundTasks ?? [])];
+      for (const call of runningCalls(thread)) {
+        if (tasks.some((task) => task.taskId === call.nativeId)) continue;
+        tasks.push({
+          taskId: call.nativeId,
+          kind: "subagent",
+          ...(call.title?.trim() ? { description: call.title.trim() } : {}),
+        });
+      }
+      return tasks;
+    };
+    const reportLostWork = Effect.fnUntraced(function* (
+      thread: ThreadState,
+      tasks: ReturnType<typeof lostTasksOf>,
+    ) {
+      const threadId = thread.providerThread.appThreadId;
+      if (tasks.length === 0 || threadId === null) return;
+      yield* emit({
+        type: "background_work.lost",
+        driver: OPENCODE_PROVIDER,
+        threadId,
+        providerThreadId: thread.providerThread.id,
+        tasks,
+      });
+    });
+    // What each thread was running when the stream dropped, read before recovery settles any of it.
+    let lostAtDisconnect = new Map<ThreadState, ReturnType<typeof lostTasksOf>>();
     const failAll = Effect.fnUntraced(function* (message: string) {
       streamFailure = message;
       yield* Deferred.succeed(reconnected, undefined);
@@ -4401,25 +4430,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
       // Said before the turns end, which starts their continuations.
       for (const state of threads.values()) {
-        if (unstopped.has(rootOf(state))) continue;
-        const tasks = [...(state.providerThread.pendingBackgroundTasks ?? [])];
-        for (const call of runningCalls(state)) {
-          if (tasks.some((task) => task.taskId === call.nativeId)) continue;
-          tasks.push({
-            taskId: call.nativeId,
-            kind: "subagent",
-            ...(call.title?.trim() ? { description: call.title.trim() } : {}),
-          });
-        }
-        const threadId = state.providerThread.appThreadId;
-        if (tasks.length === 0 || threadId === null || state.subagent !== undefined) continue;
-        yield* emit({
-          type: "background_work.lost",
-          driver: OPENCODE_PROVIDER,
-          threadId,
-          providerThreadId: state.providerThread.id,
-          tasks,
-        });
+        if (unstopped.has(rootOf(state)) || state.subagent !== undefined) continue;
+        yield* reportLostWork(state, lostTasksOf(state));
       }
       for (const state of threads.values()) {
         const stopped = !unstopped.has(rootOf(state)) && state.active?.interrupted !== true;
@@ -4700,6 +4712,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               return yield* finishTurn(state, { status: "interrupted" }, "broken");
             }
             if (forgotten && !turn.interrupted) {
+              // Said before the turn ends, which starts its continuation.
+              yield* reportLostWork(state, lostAtDisconnect.get(state) ?? []);
               return yield* finishTurn(state, {
                 status: "failed",
                 failure: makeProviderFailure({
@@ -4890,6 +4904,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         Effect.flatMap(() =>
           Effect.gen(function* () {
             streamFailure = "The OpenCode event stream was lost. Reconnecting.";
+            lostAtDisconnect = new Map(
+              [...threads.values()]
+                .filter((state) => state.subagent === undefined)
+                .map((state) => [state, lostTasksOf(state)]),
+            );
             yield* lock.withPermit(
               Effect.forEach(
                 threads.values(),
