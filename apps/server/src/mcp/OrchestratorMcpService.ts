@@ -4646,7 +4646,8 @@ const make = Effect.gen(function* () {
                 ? movedThreadRefusal(error)
                 : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
                     error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
-                    error._tag === "OrchestratorImportedThreadReadOnlyError"
+                    error._tag === "OrchestratorImportedThreadReadOnlyError" ||
+                    error._tag === "OrchestratorThreadFieldsUnreadableError"
                   ? failure("thread_not_sendable", error.message)
                   : failure(
                       "orchestration_error",

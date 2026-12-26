@@ -72,6 +72,8 @@ import {
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
+  blockingUnreadableFields,
+  canSetUnreadableFields,
   OrchestrationV2Command,
   latestProviderTurnForAttempt,
   liveQuestionRequestIds,
@@ -456,6 +458,24 @@ export class OrchestratorImportedThreadReadOnlyError extends Schema.TaggedError<
   }
 }
 
+/** The command would use fields of the stored thread that this build cannot read. */
+export class OrchestratorThreadFieldsUnreadableError extends Schema.TaggedError<OrchestratorThreadFieldsUnreadableError>()(
+  "OrchestratorThreadFieldsUnreadableError",
+  {
+    commandId: CommandId,
+    threadId: ThreadId,
+    fields: Schema.Array(Schema.String),
+    canSet: Schema.Boolean,
+  },
+) {
+  override get message(): string {
+    const fields = this.fields.join(", ");
+    return this.canSet
+      ? `This version cannot read some settings of this thread. Set them again to go on: ${fields}.`
+      : `This version cannot read some details of this thread, so it can only be read: ${fields}.`;
+  }
+}
+
 /** The thread is moving, or has moved, to a linked environment and takes no new turns here. */
 export class OrchestratorThreadMovedError extends Schema.TaggedError<OrchestratorThreadMovedError>()(
   "OrchestratorThreadMovedError",
@@ -600,6 +620,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorCommandIdConflictError,
   OrchestratorSubagentThreadReadOnlyError,
   OrchestratorImportedThreadReadOnlyError,
+  OrchestratorThreadFieldsUnreadableError,
   OrchestratorThreadMovedError,
   OrchestratorThreadAboveModeLimitError,
   OrchestratorProviderSelectionBusyError,
@@ -1091,6 +1112,88 @@ function isAllowedOnImportedThread(command: OrchestrationV2ServerCommand): boole
         command.worktreePath === undefined &&
         command.continuation === undefined &&
         command.limitRecovery === undefined
+      );
+    default:
+      return false;
+  }
+}
+
+/** The unreadable fields that a command sets, whatever value it gives them. */
+function threadFieldsSetBy(command: OrchestrationV2ServerCommand): ReadonlyArray<string> {
+  switch (command.type) {
+    case "thread.metadata.update":
+      return [
+        ...(command.branch === undefined ? [] : ["branch"]),
+        ...(command.worktreePath === undefined ? [] : ["worktreePath"]),
+      ];
+    case "thread.runtime-mode.set":
+      return ["runtimeMode"];
+    case "thread.interaction-mode.set":
+      return ["interactionMode"];
+    case "thread.model-selection.set":
+    case "provider.switch":
+      return ["providerInstanceId", "modelSelection"];
+    case "thread.tool-overrides.set":
+      return ["toolOverrides"];
+    default:
+      return [];
+  }
+}
+
+/**
+ * What a thread accepts while a field that decides how it works cannot be read: setting such a
+ * field, ending work, filing and removing the thread. Settling is not listed, since it runs a
+ * script of the project in the thread's folder.
+ */
+function isAllowedOnUnreadableThread(command: OrchestrationV2ServerCommand): boolean {
+  switch (command.type) {
+    // These name a thread that does not exist yet.
+    case "thread.create":
+    case "thread.created.record":
+    case "thread.archive":
+    case "thread.unarchive":
+    case "thread.delete":
+    case "thread.snooze":
+    case "thread.unsnooze":
+    case "thread.auto-settle.set":
+    case "thread.pin":
+    case "thread.unpin":
+    case "thread.pin.reorder":
+    case "thread.active.reorder":
+    case "thread.tag.set":
+    case "thread.group.set":
+    case "thread.visit":
+    case "thread.mark-unread":
+    case "thread.guest-share.close":
+    case "thread.guest-message.dismiss":
+    case "thread.runtime-mode.set":
+    case "thread.interaction-mode.set":
+    case "thread.model-selection.set":
+    case "provider.switch":
+    case "thread.tool-overrides.set":
+    case "thread.stop":
+    case "thread.interrupt.unresponsive":
+    case "thread.background-work.settle":
+    case "thread.user-input.dismiss":
+    case "run.interrupt":
+    case "queued-run.cancel":
+    case "subagent.stop":
+    case "provider-session.detach":
+    // These record what already happened elsewhere and start nothing.
+    case "runtime-request.delivery.fail":
+    case "checkpoint.rollback.fail":
+    case "prepared-run.fail":
+    case "delegated_task.remote.stop":
+    case "delegated_task.remote.complete":
+    case "delegated_task.completion-delivery.acknowledge":
+    case "delegated_task.completion-delivery.dispose":
+      return true;
+    case "thread.metadata.update":
+      return (
+        command.continuation === undefined &&
+        command.limitRecovery === undefined &&
+        command.linkedPullRequest === undefined &&
+        command.regenerateTitle !== true
       );
     default:
       return false;
@@ -2481,14 +2584,59 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .findThread(threadId)
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
 
-  const refuseImportedThread = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
-    if (isAllowedOnImportedThread(command)) return;
+  const refuseUnusableThread = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
+    const refusesImported = !isAllowedOnImportedThread(command);
+    const refusesUnreadable = !isAllowedOnUnreadableThread(command);
+    if (!refusesImported && !refusesUnreadable) return;
     const threadId = commandThreadId(command);
-    if ((yield* findThread(threadId))?.importedCopy !== true) return;
+    const thread = yield* findThread(threadId);
+    if (refusesUnreadable) {
+      const source =
+        command.type === "thread.fork" || command.type === "thread.merge_back"
+          ? yield* findThread(command.sourceThreadId)
+          : null;
+      for (const used of [thread, source]) {
+        if (used === null) continue;
+        const fields = blockingUnreadableFields(used).filter(
+          // A fork is a thread of its own, so its source's move or import does not carry over.
+          (field) => command.type !== "thread.fork" || !["handoff", "importedCopy"].includes(field),
+        );
+        if (fields.length === 0) continue;
+        return yield* new OrchestratorThreadFieldsUnreadableError({
+          commandId: command.commandId,
+          threadId: used.id,
+          fields,
+          canSet: canSetUnreadableFields(used),
+        });
+      }
+    }
+    if (!refusesImported || thread?.importedCopy !== true) return;
     return yield* new OrchestratorImportedThreadReadOnlyError({
       commandId: command.commandId,
       threadId,
     });
+  });
+
+  /**
+   * Takes the fields that the command set off the thread's unreadable ones: those that it names,
+   * and those that only affect display when it changed them.
+   */
+  const withFieldsSetBy = Effect.fnUntraced(function* (
+    command: OrchestrationV2ServerCommand,
+    event: OrchestrationV2DomainEvent,
+  ) {
+    const payload = event.payload;
+    if (!("unreadableFields" in payload) || payload.unreadableFields === undefined) return event;
+    const before = yield* findThread(event.threadId);
+    if (before === null) return event;
+    const named = threadFieldsSetBy(command);
+    const blocking = blockingUnreadableFields(payload);
+    const unreadableFields = payload.unreadableFields.filter(
+      (field) =>
+        !named.includes(field) &&
+        (blocking.includes(field) || Reflect.get(payload, field) === Reflect.get(before, field)),
+    );
+    return { ...event, payload: { ...payload, unreadableFields } } as OrchestrationV2DomainEvent;
   });
 
   /** Side chats live inside their parent, so deleting or archiving the parent takes them too. */
@@ -3228,6 +3376,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       };
       let projection = yield* readCommandProjection(threadId, recentRuns);
+      if (blockingUnreadableFields(projection.thread).length > 0) {
+        return { _tag: "ineligible" as const };
+      }
       const threadBlock = threadQueueBlock(projection);
       if (threadBlock !== null) {
         return { _tag: "waiting" as const, reason: threadBlock };
@@ -20485,7 +20636,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     pendingRestartStop?: PendingRestartStop,
   ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
     // Ahead of the receipt, and of the queue that a message starts first.
-    yield* refuseImportedThread(command);
+    yield* refuseUnusableThread(command);
     // Invalidate before planning: a turn may start while this command holds the lock.
     if (
       command.type === "message.dispatch" ||
@@ -20711,6 +20862,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         storedEvents: [],
       } satisfies OrchestratorV2DispatchResult;
     }
+    const events = yield* Effect.forEach(plan.events, (event) => withFieldsSetBy(command, event));
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
     const committed = yield* eventSink
       .commitCommand({
@@ -20720,9 +20872,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         acceptedAt,
         events:
           cancelledTask === undefined
-            ? plan.events
+            ? events
             : [
-                ...plan.events,
+                ...events,
                 yield* makeSystemEvent({
                   type: "subagent.updated",
                   threadId: cancelledTask.threadId,
@@ -20794,11 +20946,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       command.type === "queue.resume" ||
       command.type === "queued-run.start" ||
-      (command.type === "thread.runtime-mode.set" && runtimeModeCeiling !== undefined)
+      (command.type === "thread.runtime-mode.set" && runtimeModeCeiling !== undefined) ||
+      // The queue waited for the setting, so it goes on once a person made the choice.
+      (threadFieldsSetBy(command).length > 0 &&
+        events.some(({ payload }) => "unreadableFields" in payload))
     ) {
       yield* mapDispatchError(command)(
         startNextQueuedRun(command.threadId, {
-          userStarted: command.type !== "thread.runtime-mode.set",
+          userStarted: command.type === "queue.resume" || command.type === "queued-run.start",
           ...(command.type === "queued-run.start" ? { queuedRunId: command.runId } : {}),
         }),
       );

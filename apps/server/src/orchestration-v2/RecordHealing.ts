@@ -24,6 +24,7 @@ import {
   storedRecordTable,
   type StoredRecordName,
 } from "./StoredRecords.ts";
+import { isLostThreadRow, replaceLostThreadRow } from "./ThreadRow.ts";
 
 /** Names the build that healed or tried a record: one that failed to read it does not try again. */
 export const HealingBuild = Context.Reference<string>("t3/orchestration-v2/HealingBuild", {
@@ -100,7 +101,6 @@ const readUnreadable = Effect.fn("RecordHealing.readUnreadable")(function* (
   const unreadable: Array<UnreadableRecord> = [];
   for (const name of STORED_RECORD_NAMES) {
     const table = storedRecordTable(name);
-    if (table.setAside === "read-in-part") continue;
     const rows = yield* sql<{
       readonly id: string;
       readonly run_id: string | null;
@@ -116,6 +116,11 @@ const readUnreadable = Effect.fn("RecordHealing.readUnreadable")(function* (
     for (const row of rows) {
       const decoded = yield* Effect.result(table.decode(row.payload_json));
       if (decoded._tag === "Success") continue;
+      if (
+        table.setAside === "read-in-part" &&
+        !(yield* isLostThreadRow(threadId, row.payload_json))
+      )
+        continue;
       unreadable.push({
         name,
         id: row.id,
@@ -275,6 +280,15 @@ interface Kept {
   readonly healedAt: string;
 }
 
+/** Rows that go together share a unit, which no earlier heal used. */
+const nextUnit = (sql: SqlClient.SqlClient) =>
+  Effect.map(
+    sql<{ readonly id: number }>`
+      SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'fork_healed_records'), 0) AS id
+    `,
+    ([last]) => (last?.id ?? 0) + 1,
+  );
+
 const keepOriginals = Effect.fn("RecordHealing.keepOriginals")(function* (
   sql: SqlClient.SqlClient,
   kept: Kept,
@@ -301,6 +315,31 @@ const keepOriginals = Effect.fn("RecordHealing.keepOriginals")(function* (
       FROM ${sql(table)} WHERE ${sql(storedRecordTable(name).id)} IN ${sql.in(batch)}
     `;
   }
+});
+
+/** Keeps a thread's row as it is before the first change to one that was read in part. */
+export const keepThreadRow = Effect.fn("RecordHealing.keepThreadRow")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  build: string,
+) {
+  const kept = yield* sql`
+    SELECT 1 FROM fork_healed_records WHERE record_kind = 'threads' AND record_id = ${threadId}
+  `;
+  if (kept.length > 0) return;
+  yield* keepOriginals(
+    sql,
+    {
+      threadId,
+      unit: yield* nextUnit(sql),
+      build,
+      healedAt: DateTime.formatIso(yield* DateTime.now),
+    },
+    "threads",
+    [threadId],
+    "Some of its fields could not be read.",
+    false,
+  );
 });
 
 const deleteRecords = (
@@ -594,6 +633,7 @@ interface Outcome {
   readonly rebuilt: ReadonlyArray<string>;
   readonly returned: ReadonlyArray<string>;
   readonly newConversation: boolean;
+  readonly lostSettings: boolean;
   readonly stopped: boolean;
 }
 
@@ -615,6 +655,11 @@ const noteMessage = (outcome: Outcome) =>
     ...(outcome.returned.length === 0
       ? []
       : [`Brought back ${listOf(outcome.returned)} that an earlier version could not read.`]),
+    ...(outcome.lostSettings
+      ? [
+          "This version cannot read the settings of this thread. Set the ones it asks for to go on, unless the thread was being moved to another environment.",
+        ]
+      : []),
     ...(outcome.newConversation
       ? ["Your next message starts a new agent session with this thread's history."]
       : []),
@@ -813,7 +858,7 @@ const touchesWork = Effect.fn("RecordHealing.touchesWork")(function* (
   `;
   const activeRunIds = new Set(active.map((row) => row.run_id));
   return unreadable.some((record) =>
-    storedRecordTable(record.name).setAside === "conversation"
+    ["conversation", "read-in-part"].includes(storedRecordTable(record.name).setAside)
       ? activeRunIds.size > 0
       : !record.finished || (record.runId !== null && activeRunIds.has(record.runId)),
   );
@@ -835,10 +880,7 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
   if (unreadable.length === 0 && returned.size === 0) return undefined;
   const stopped = yield* touchesWork(sql, threadId, unreadable);
   const isCopy = yield* isImportedHome(sql);
-  const [last] = yield* sql<{ readonly id: number }>`
-    SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'fork_healed_records'), 0) AS id
-  `;
-  let unit = (last?.id ?? 0) + 1;
+  let unit = yield* nextUnit(sql);
   // A heal that only puts back adds no original, so the time keeps its note apart from the others.
   const healId = `${threadId}:${unit}:${DateTime.toEpochMillis(now)}`;
   const healedAt = DateTime.formatIso(now);
@@ -864,7 +906,19 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
   const conversationIds = new Set<string>();
   const runsAside = new Map<string, string>();
   const single: Array<UnreadableRecord> = [];
+  let lostSettings = false;
   for (const record of unreadable) {
+    if (record.name === "threads") {
+      const replacement = yield* replaceLostThreadRow(sql, threadId, isCopy);
+      yield* keepOriginals(sql, keep(), "threads", [threadId], record.reason, false, replacement);
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads SET payload_json = ${replacement}
+        WHERE thread_id = ${threadId}
+      `;
+      lostSettings = true;
+      count(changed, "threads");
+      continue;
+    }
     firstRunOrdinal = Math.min(firstRunOrdinal, yield* runOrdinalOf(record.runId));
     const table = storedRecordTable(record.name);
     if (table.setAside === "conversation") {
@@ -977,6 +1031,7 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
     rebuilt: describe(rebuilt),
     returned: describe(returned),
     newConversation: conversationIds.size > 0,
+    lostSettings,
     stopped,
   };
   events.push(
@@ -987,6 +1042,7 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
     ...outcome,
     hidden: describe(hidden, true),
     newConversation: false,
+    lostSettings: false,
     stopped: false,
   });
   if (forkMessage !== "") {

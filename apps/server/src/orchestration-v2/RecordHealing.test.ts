@@ -13,9 +13,13 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import type {
-  OrchestrationV2DomainEvent,
-  OrchestrationV2ThreadStreamItem,
+import {
+  blockingUnreadableFields,
+  canSetUnreadableFields,
+  linkOriginIsFenced,
+  type OrchestrationV2Command,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ThreadStreamItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -60,6 +64,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import { HealingBuild } from "./RecordHealing.ts";
+import { THREAD_FIELDS, UNREADABLE_WORKTREE_PATH } from "./ThreadRow.ts";
 import {
   isUndecodableRecord,
   STORED_RECORD_NAMES,
@@ -97,7 +102,10 @@ const layerTest = serverOf("a").pipe(Layer.provideMerge(layerDatabase));
 const REFUSED = "{}";
 const BROKEN = "{broken";
 
-const createThread = Effect.fnUntraced(function* (threadId: ThreadId) {
+const createThread = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  options: Partial<Extract<OrchestrationV2Command, { type: "thread.create" }>> = {},
+) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   yield* orchestrator.dispatch({
     type: "thread.create",
@@ -112,6 +120,7 @@ const createThread = Effect.fnUntraced(function* (threadId: ThreadId) {
     worktreePath: null,
     createdBy: "user",
     creationSource: "web",
+    ...options,
   });
 });
 
@@ -827,3 +836,183 @@ it("heals only for a stored value", () => {
   const reason = new SqlError.UnknownError({ cause: new Error("malformed JSON") });
   assert.isTrue(isUndecodableRecord(read(new SqlError.SqlError({ reason }))));
 });
+
+/** Stores a value that the field's contract refuses, or JSON that will not parse for no field. */
+const damageThread = Effect.fnUntraced(function* (threadId: ThreadId, field?: string) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* field === undefined
+    ? sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${BROKEN}
+        WHERE thread_id = ${threadId}`
+    : sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, ${`$.${field}`}, 7)
+        WHERE thread_id = ${threadId}`;
+});
+
+const threadPayload = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const sql = yield* SqlClient.SqlClient;
+  const [row] = yield* sql<{ readonly payload_json: string }>`
+    SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+  `;
+  return row?.payload_json;
+});
+
+const refusalOf = (threadId: ThreadId) =>
+  Effect.map(Effect.result(send(threadId)), (sent) =>
+    sent._tag === "Failure" && sent.failure._tag === "OrchestratorThreadFieldsUnreadableError"
+      ? sent.failure.fields
+      : sent._tag,
+  );
+
+const settings = (threadId: ThreadId, worktreePath: string | null) => {
+  const base = (name: string) => ({ threadId, commandId: CommandId.make(`${name}:${threadId}`) });
+  return [
+    { ...base("folder"), type: "thread.metadata.update", branch: "main", worktreePath },
+    { ...base("model"), type: "thread.model-selection.set", modelSelection: TEST_MODEL_SELECTION },
+    { ...base("tools"), type: "thread.tool-overrides.set", toolOverrides: {} },
+  ] satisfies ReadonlyArray<OrchestrationV2Command>;
+};
+
+it.effect("reads a thread without the field that its row holds a refused value of", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    for (const field of THREAD_FIELDS) {
+      // A row without its id is no thread, so nothing of it is read.
+      if (field === "id") continue;
+      const threadId = ThreadId.make(`thread:${field}`);
+      yield* createThread(threadId);
+      yield* storeTurn(threadId);
+      yield* damageThread(threadId, field);
+      const damaged = yield* threadPayload(threadId);
+
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(projection.thread.id, threadId, field);
+      assert.isTrue(
+        (yield* orchestrator.getShellSnapshot()).threads.some((shell) => shell.id === threadId),
+        field,
+      );
+      assert.equal(yield* threadPayload(threadId), damaged, field);
+
+      const blocking = blockingUnreadableFields(projection.thread);
+      if (blocking.length === 0) {
+        assert.equal(yield* refusalOf(threadId), "Success", field);
+        continue;
+      }
+      assert.deepEqual(blocking, [field]);
+      assert.deepEqual(yield* refusalOf(threadId), [field]);
+      if (!canSetUnreadableFields(projection.thread)) continue;
+      for (const command of settings(threadId, null)) yield* orchestrator.dispatch(command);
+      assert.equal(yield* refusalOf(threadId), "Success", field);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  { kind: "JSON that will not parse", field: undefined },
+  { kind: "no id of its own", field: "id" },
+])("a thread row with $kind keeps its columns and asks for the rest", ({ field }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:lost");
+    yield* createThread(threadId);
+    yield* storeTurn(threadId, 1, "running");
+    yield* damageThread(threadId, field);
+    const damaged = yield* threadPayload(threadId);
+
+    const { thread, runs } = yield* orchestrator.getThreadProjection(threadId);
+    assert.equal(thread.title, threadId);
+    assert.equal(thread.runtimeMode, "approval-required");
+    assert.deepEqual(
+      runs.map((run) => run.status),
+      ["interrupted"],
+    );
+    assert.deepEqual(blockingUnreadableFields(thread), [
+      "modelSelection",
+      "branch",
+      "worktreePath",
+      "toolOverrides",
+    ]);
+    assert.deepEqual(yield* refusalOf(threadId), blockingUnreadableFields(thread));
+    assert.deepEqual(
+      (yield* originals(threadId, "threads")).map((original) => original.payload_json),
+      [damaged],
+    );
+    assert.equal((yield* healNotes(threadId)).length, 1);
+    for (const command of settings(threadId, null)) yield* orchestrator.dispatch(command);
+    assert.equal(yield* refusalOf(threadId), "Success");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("an unreadable limit of a thread stays until the event that made it is read", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:limited");
+    const linkOrigin = { sessionId: "session", label: "Laptop", access: "read-only" } as const;
+    yield* createThread(threadId, { linkOrigin });
+    yield* damageThread(threadId, "linkOrigin");
+    const known = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(known.thread.linkOrigin, linkOrigin);
+    assert.deepEqual(known.thread.unreadableFields, []);
+
+    yield* sql`UPDATE orchestration_events SET payload_json = ${BROKEN}
+      WHERE event_type = 'thread.created'`;
+    const { thread } = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(blockingUnreadableFields(thread), ["linkOrigin"]);
+    assert.isFalse(canSetUnreadableFields(thread));
+    assert.isTrue(thread.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin));
+    for (const type of ["thread.settle", "queue.resume", "thread.link-origin.adopt"] as const) {
+      const refused = yield* Effect.result(
+        orchestrator.dispatch({ type, commandId: CommandId.make(type), threadId }),
+      );
+      assert.isTrue(
+        refused._tag === "Failure" &&
+          refused.failure._tag === "OrchestratorThreadFieldsUnreadableError",
+        type,
+      );
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps a refused value through other changes, for a build that can read it", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:kept");
+    yield* createThread(threadId);
+    yield* damageThread(threadId, "worktreePath");
+    yield* damageThread(threadId, "pinnedAt");
+    const damaged = yield* threadPayload(threadId);
+    const stored = Effect.map(threadPayload(threadId), (payload) =>
+      Schema.decodeUnknownSync(Schema.UnknownFromJsonString)(payload),
+    );
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("rename"),
+      threadId,
+      title: "Renamed",
+    });
+    assert.deepInclude(yield* stored, { title: "Renamed", worktreePath: 7, pinnedAt: 7 });
+    assert.notProperty(yield* stored, "unreadableFields");
+    yield* orchestrator.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("pin"),
+      threadId,
+    });
+    const pinned = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(pinned.thread.unreadableFields, ["worktreePath"]);
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("folder"),
+      threadId,
+      worktreePath: UNREADABLE_WORKTREE_PATH,
+    });
+    assert.deepInclude(yield* stored, { worktreePath: UNREADABLE_WORKTREE_PATH });
+    assert.equal(
+      (yield* orchestrator.getThreadProjection(threadId)).thread.unreadableFields,
+      undefined,
+    );
+    assert.deepEqual(
+      (yield* originals(threadId, "threads")).map((original) => original.payload_json),
+      [damaged],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);

@@ -1,0 +1,235 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_V2_THREAD_FIELD_CLASSES,
+  OrchestrationV2AppThreadJson,
+  type OrchestrationV2AppThread,
+} from "@t3tools/contracts/orchestrationV2";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
+import type * as SqlClient from "effect/sql/SqlClient";
+
+import { STORED_RECORD_TABLES } from "./StoredRecords.ts";
+
+type ThreadField = keyof OrchestrationV2AppThread;
+
+const isThreadField = (name: string): name is ThreadField =>
+  name in ORCHESTRATION_V2_THREAD_FIELD_CLASSES;
+
+export const THREAD_FIELDS = Object.keys(ORCHESTRATION_V2_THREAD_FIELD_CLASSES).filter(
+  isThreadField,
+);
+
+/** The one place whose rows a thread's fields are also written to, in the same statement. */
+const FIELD_COLUMNS: Partial<Record<ThreadField, string>> = {
+  id: "thread_id",
+  projectId: "project_id",
+  title: "title",
+  providerInstanceId: "provider_instance_id",
+  runtimeMode: "runtime_mode",
+  interactionMode: "interaction_mode",
+  activeProviderThreadId: "active_provider_thread_id",
+  createdAt: "created_at",
+  updatedAt: "updated_at",
+  archivedAt: "archived_at",
+  deletedAt: "deleted_at",
+};
+
+/**
+ * Stands in for a folder that could not be read, since an empty value would mean the project's own.
+ * It cannot exist, because its parent is a file.
+ */
+export const UNREADABLE_WORKTREE_PATH = "/dev/null/unreadable-folder";
+
+/**
+ * What a client gets, as JSON, for an unreadable field that a contract requires or whose absence
+ * would lift a limit. Every other unreadable field is absent.
+ */
+const STAND_INS: Partial<Record<ThreadField, (threadId: ThreadId) => unknown>> = {
+  createdBy: () => "system",
+  creationSource: () => "server",
+  projectId: () => "unreadable-project",
+  title: () => "Unreadable title",
+  providerInstanceId: () => "unreadable-provider",
+  modelSelection: () => ({ instanceId: "unreadable-provider", model: "unreadable-model" }),
+  runtimeMode: () => "approval-required",
+  interactionMode: () => "default",
+  branch: () => "unreadable-branch",
+  worktreePath: () => UNREADABLE_WORKTREE_PATH,
+  activeProviderThreadId: () => null,
+  importedCopy: () => true,
+  linkOrigin: () => ({ sessionId: "unreadable-session", label: "" }),
+  lineage: (threadId) => ({
+    parentThreadId: null,
+    relationshipToParent: null,
+    rootThreadId: threadId,
+  }),
+  forkedFrom: () => null,
+  createdAt: () => "1970-01-01T00:00:00.000Z",
+  updatedAt: () => "1970-01-01T00:00:00.000Z",
+  archivedAt: () => null,
+  deletedAt: () => null,
+};
+
+/** Stored in place of a value that is lost for good. No field that decides anything accepts it. */
+const LOST = false;
+
+const fieldDecoders = new Map(
+  Object.entries(OrchestrationV2AppThreadJson.fields).map(([name, field]) => [
+    name,
+    Schema.decodeUnknownExit(Schema.Struct({ [name]: field })),
+  ]),
+);
+
+const decodes = (field: ThreadField, value: unknown) => {
+  const decode = fieldDecoders.get(field);
+  return (
+    decode !== undefined && Exit.isSuccess(decode(value === undefined ? {} : { [field]: value }))
+  );
+};
+
+const decodeObject = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+const encodeObject = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+const decodeThread = Schema.decodeUnknownEffect(OrchestrationV2AppThreadJson);
+
+/** The row's own object. One without its id is no thread, so what it leaves out says nothing. */
+const decodeOwnObject = (threadId: ThreadId, payloadJson: string) =>
+  Schema.decodeUnknownEffect(
+    Schema.fromJsonString(
+      Schema.StructWithRest(Schema.Struct({ id: Schema.Literal(threadId) }), [
+        Schema.Record(Schema.String, Schema.Unknown),
+      ]),
+    ),
+  )(payloadJson);
+
+/** Whether nothing of the row can be read, so that the healer has to replace it. */
+export const isLostThreadRow = (threadId: ThreadId, payloadJson: string) =>
+  Effect.map(Effect.exit(decodeOwnObject(threadId, payloadJson)), Exit.isFailure);
+
+const readColumns = Effect.fn("ThreadRow.readColumns")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+) {
+  const [row] = yield* sql<Record<string, unknown>>`
+    SELECT ${sql.literal(Object.values(FIELD_COLUMNS).join(", "))}
+    FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+  `;
+  return row ?? {};
+});
+
+/** The thread as it was made, or nothing when that event is gone or will not parse. */
+const readCreated = Effect.fn("ThreadRow.readCreated")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+) {
+  const [event] = yield* sql<{ readonly payload_json: string }>`
+    SELECT payload_json FROM orchestration_events
+    WHERE aggregate_kind = 'thread' AND stream_id = ${threadId} AND event_type = 'thread.created'
+      AND json_valid(payload_json)
+    ORDER BY sequence DESC LIMIT 1
+  `;
+  return event === undefined ? undefined : yield* decodeObject(event.payload_json);
+});
+
+const readInPart = Effect.fn("ThreadRow.readInPart")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  payloadJson: string,
+) {
+  const stored = yield* decodeOwnObject(threadId, payloadJson);
+  const columns = yield* readColumns(sql, threadId);
+  const created = yield* readCreated(sql, threadId);
+  const values: Record<string, unknown> = {};
+  const unreadableFields: Array<string> = [];
+  for (const field of THREAD_FIELDS) {
+    const fieldClass = ORCHESTRATION_V2_THREAD_FIELD_CLASSES[field];
+    const column = FIELD_COLUMNS[field];
+    const candidates = [
+      stored[field],
+      ...(column === undefined ? [] : [columns[column]]),
+      // A limit that the thread was made with is never lifted by its absence from the row.
+      ...(fieldClass === "origin" && created !== undefined ? [created[field]] : []),
+    ].filter((value) => decodes(field, value));
+    const value =
+      candidates.length === 0
+        ? STAND_INS[field]?.(threadId)
+        : candidates.find((candidate) => candidate !== undefined);
+    if (candidates.length === 0) unreadableFields.push(field);
+    if (value !== undefined) values[field] = value;
+  }
+  return { ...(yield* decodeThread(values)), unreadableFields };
+});
+
+/**
+ * Reads a stored thread, field by field when the row does not decode as a whole. Only a row
+ * with nothing to read fails, which the healer then replaces.
+ */
+export const readThreadRow = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  payloadJson: string,
+) {
+  return yield* Effect.catch(STORED_RECORD_TABLES.threads.decode(payloadJson), () =>
+    readInPart(sql, threadId, payloadJson),
+  );
+});
+
+/**
+ * What to store for a thread that was read in part: the stored value of each field that is still
+ * unreadable, never its stand-in, so that a build which can read the value still finds it.
+ */
+export const keepUnreadableFields = Effect.fn("ThreadRow.keepUnreadableFields")(function* (
+  payloadJson: string,
+  unreadableFields: ReadonlyArray<string>,
+  storedJson: string | undefined,
+) {
+  const values = yield* decodeObject(payloadJson);
+  const stored = storedJson === undefined ? {} : yield* decodeObject(storedJson);
+  delete values.unreadableFields;
+  for (const field of unreadableFields) {
+    if (!isThreadField(field)) continue;
+    const isKept = stored[field] !== undefined && !decodes(field, stored[field]);
+    if (isKept) values[field] = stored[field];
+    else if (ORCHESTRATION_V2_THREAD_FIELD_CLASSES[field] === "display") delete values[field];
+    else values[field] = LOST;
+  }
+  return encodeObject(values);
+});
+
+/**
+ * A row for a thread with nothing to read in it, from its columns, the event that made it and the
+ * newest event that names a move. What none of them tells has to be set by a person.
+ */
+export const replaceLostThreadRow = Effect.fn("ThreadRow.replaceLostThreadRow")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  isCopy: boolean,
+) {
+  const columns = yield* readColumns(sql, threadId);
+  const created = yield* readCreated(sql, threadId);
+  const [moved] = yield* sql<{ readonly payload_json: string }>`
+    SELECT payload_json FROM orchestration_events
+    WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+      AND CASE WHEN json_valid(payload_json)
+        THEN json_type(payload_json, '$.handoff') IS NOT NULL END
+    ORDER BY sequence DESC LIMIT 1
+  `;
+  const values: Record<string, unknown> = {};
+  for (const field of THREAD_FIELDS) {
+    const fieldClass = ORCHESTRATION_V2_THREAD_FIELD_CLASSES[field];
+    const column = FIELD_COLUMNS[field];
+    if (column !== undefined && decodes(field, columns[column])) values[field] = columns[column];
+    else if (fieldClass === "origin") {
+      const value = created === undefined ? LOST : created[field];
+      if (value !== undefined) values[field] = value;
+    } else if (fieldClass === "setting") values[field] = LOST;
+  }
+  if (moved !== undefined) values.handoff = (yield* decodeObject(moved.payload_json)).handoff;
+  if (isCopy) values.importedCopy = true;
+  return encodeObject(values);
+});
