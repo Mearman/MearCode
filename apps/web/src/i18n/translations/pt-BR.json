@@ -10357,7 +10357,7 @@
   "c509b1f3f867965e": "Verifica se há versões mais novas dos CLIs de provedores instalados e busca atualizações do catálogo de modelos. Quando desativado, novos modelos podem não aparecer.",
   "0f07e21a024523ec": "Redefinir a verificação de atualizações dos provedores para o padrão",
   "be59e72e2dd9153b": "Verificar versões dos provedores",
-  "300f34b1fe2a3b6a": "Retoma automaticamente as threads interrompidas após uma atualização, uma falha ou uma reinicialização da máquina nos ambientes selecionados.",
+  "3f8285c948d8a013": "Retoma automaticamente as threads interrompidas após uma atualização, uma falha, uma reinicialização da máquina ou uma perda de conexão com o provedor nos ambientes selecionados.",
   "e65136ce506339f5": "Todos os ambientes conectados selecionados precisam suportar a continuação após reinícios.",
   "2bcccc63d8bf9734": "Redefinir a continuação de threads após reinicializações para o padrão",
   "648e1a87627b7bf8": "Impede que o computador entre em repouso enquanto os agentes trabalham e permite o repouso quando terminam. Fechar a tampa do notebook ainda o coloca em repouso.",

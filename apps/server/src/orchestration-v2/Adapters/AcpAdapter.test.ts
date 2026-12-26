@@ -1266,6 +1266,10 @@ describe("AcpAdapter", () => {
       const terminal = yield* turn.awaitTerminal();
       assert.equal(terminal.status, agentExits ? "failed" : "cancelled");
       assert.equal(terminal.failure?.class, agentExits ? "transport_error" : undefined);
+      assert.equal(
+        terminal.status === "failed" ? terminal.runtimeLost : undefined,
+        agentExits ? true : undefined,
+      );
       const statuses = acp
         .items()
         .flatMap((i) => (i.nativeItemRef?.nativeId === "orphaned-tool" ? [i.status] : []));
@@ -3728,6 +3732,41 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("reports the subagent an agent process exit took before it ends the turn", () =>
+    Effect.gen(function* () {
+      const acp = yield* openAcpHarness({
+        flavor: { extractSubagentUpdate: makeBgSubagentExtractor(() => "spawn") },
+        runtime: {
+          onPrompt: Effect.fn("lostSubagent.onPrompt")(function* (_p, _o, ctrl) {
+            yield* ctrl.emitSessionUpdate(
+              u.tcu("tool-call-generic-1", {
+                title: "Subagent",
+                kind: "other",
+                status: "in_progress",
+                rawInput: {},
+              }),
+            );
+            return yield* Effect.never;
+          }),
+        },
+      });
+      const turn = yield* acp.thread.startTurn("turn 1");
+      yield* acp.harness.awaitEventOf("turn_item.updated", (e) => e.turnItem.type === "subagent");
+      yield* acp.controller().terminate(new EffectAcpErrors.AcpProcessExitedError({ code: 9 }));
+      yield* turn.awaitTerminal();
+      const events = acp.harness.events();
+      const terminalAt = events.findIndex((event) => event.type === "turn.terminal");
+      assert.deepStrictEqual(
+        events
+          .slice(0, terminalAt)
+          .flatMap((event) =>
+            event.type === "background_work.lost" ? event.tasks.map((task) => task.kind) : [],
+          ),
+        ["subagent"],
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   // regression: #37368 open tool call must end as failed when agent exits or prompt RPC fails.
   it.effect.each(
     [false, true].flatMap((followAgentWorkState) => [
@@ -3761,8 +3800,16 @@ describe("AcpAdapter", () => {
           "turn_item.updated",
           (e) => e.turnItem.nativeItemRef?.nativeId === "tracked-tool-call",
         );
-        if (agentExits) yield* acp.controller().terminate(acpTransportError("exited"));
-        assert.equal((yield* t1.awaitTerminal()).status, "failed");
+        if (agentExits) {
+          yield* acp.controller().terminate(new EffectAcpErrors.AcpProcessExitedError({ code: 9 }));
+        }
+        const terminal = yield* t1.awaitTerminal();
+        assert.equal(terminal.status, "failed");
+        // An error the running agent answered with is its own failure, not a lost process.
+        assert.equal(
+          terminal.status === "failed" ? terminal.runtimeLost : undefined,
+          agentExits ? true : undefined,
+        );
         assert.equal(
           acp
             .items()

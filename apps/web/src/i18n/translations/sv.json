@@ -10137,7 +10137,7 @@
   "c509b1f3f867965e": "Sök efter nyare versioner av installerade leverantörs-CLI:er och hämta uppdateringar av modellkatalogen. När det är avstängt visas nya modeller kanske inte.",
   "0f07e21a024523ec": "Återställ uppdateringskontroller för leverantörer till standard",
   "be59e72e2dd9153b": "Kontrollera leverantörsversioner",
-  "300f34b1fe2a3b6a": "Återuppta avbrutna trådar automatiskt efter en uppdatering, krasch eller omstart av datorn i de valda miljöerna.",
+  "3f8285c948d8a013": "Återuppta avbrutna trådar automatiskt efter en uppdatering, krasch, omstart av datorn eller förlorad anslutning till leverantören i de valda miljöerna.",
   "e65136ce506339f5": "Alla valda anslutna miljöer måste stödja fortsättning efter omstart.",
   "2bcccc63d8bf9734": "Återställ fortsätt trådar efter omstarter till standard",
   "648e1a87627b7bf8": "Hindra datorn från att gå i viloläge medan agenter arbetar, och låt den vila när de är klara. Att stänga locket på en bärbar dator försätter den ändå i viloläge.",

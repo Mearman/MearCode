@@ -261,7 +261,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       >();
       type Inbox =
         | { type: "notification"; method: string; params: unknown; epoch: number }
-        | { type: "failure"; cause: unknown; epoch: number }
+        | { type: "failure"; cause: unknown; epoch: number; processEnded?: true }
         | { type: "flush"; turn: ActiveTurn };
       const inbox = yield* Queue.unbounded<Inbox>();
       const commands = yield* Semaphore.make(1);
@@ -333,7 +333,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           Effect.catchTags({
             // The enclosing operation owns the span for this inline handler.
             TimeoutError: Effect.fnUntraced(function* (cause) {
-              yield* eventPermit.withPermits(1)(failHost(cause));
+              // T3 closes a host that stopped answering, so its turn is lost with it.
+              yield* eventPermit.withPermits(1)(failHost(cause, true));
               return yield* protocolError(`Muse ${method} timed out; its host was closed`, cause);
             }),
           }),
@@ -962,6 +963,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         detail?: string,
         disposition: "reusable" | "broken" = "reusable",
         quota?: { readonly resetsAtMs: number },
+        runtimeLost?: true,
       ) {
         if (active !== turn || seenTerminals.has(turn.nativeId)) return;
         seenTerminals.add(turn.nativeId);
@@ -1048,6 +1050,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             status,
             failure,
             failureItemOrdinal: base.ordinal,
+            ...(runtimeLost === undefined ? {} : { runtimeLost }),
             threadDisposition: disposition,
           });
         } else {
@@ -1064,7 +1067,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         }
         yield* Deferred.succeed(turn.done, undefined);
       });
-      const failHost = Effect.fnUntraced(function* (cause: unknown) {
+      const failHost = Effect.fnUntraced(function* (cause: unknown, processEnded?: true) {
         if (closed || broken) return;
         hostEpoch++;
         // Registration can replace the host while failure events are consumed.
@@ -1080,7 +1083,18 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           : failure instanceof Error
             ? failure.message
             : "Muse transport failed.";
-        if (turn) yield* finish(turn, "failed", detail, "broken");
+        // Said before the turn ends, which starts the continuation.
+        const tasks = thread?.pendingBackgroundTasks ?? [];
+        if (thread?.appThreadId != null && tasks.length > 0) {
+          yield* emit({
+            type: "background_work.lost",
+            driver: MUSE_PROVIDER,
+            threadId: thread.appThreadId,
+            providerThreadId: thread.id,
+            tasks,
+          });
+        }
+        if (turn) yield* finish(turn, "failed", detail, "broken", undefined, processEnded);
         else {
           yield* updateThread({ status: "error" });
           yield* updateSession("error", detail);
@@ -1724,7 +1738,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               }
               turn.dirty.clear();
             } else if (entry.epoch === hostEpoch) {
-              if (entry.type === "failure") yield* failHost(entry.cause);
+              if (entry.type === "failure") yield* failHost(entry.cause, entry.processEnded);
               else {
                 if (options.nativeEventLogger && entry.method !== "item/delta")
                   yield* options.nativeEventLogger.write(
@@ -1849,6 +1863,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               type: "failure",
               cause: new Error("Muse connection closed unexpectedly"),
               epoch,
+              processEnded: true,
             });
         });
         const reportExit = (exit: ProcessExit) => {
@@ -1863,6 +1878,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                 `Muse exited unexpectedly (${exit.code ?? exit.signal})${reason ? `: ${reason}` : ""}`,
               ),
               epoch,
+              processEnded: true,
             });
           }
         };

@@ -44,7 +44,12 @@ import { vi } from "vite-plus/test";
 import { cursorMcpServers, cursorRuntimeAgentPolicy, makeCursorAgentOptions } from "./adapter.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import * as CursorSdk from "./CursorSdk.ts";
-import { CURSOR_TEST_LAYER, cursorRunResult, openCursorHarness } from "./fakeCursorRunner.ts";
+import {
+  CURSOR_TEST_LAYER,
+  cursorRunResult,
+  makeCursorRunner,
+  openCursorHarness,
+} from "./fakeCursorRunner.ts";
 import { loadCursorSqlite } from "./sdk.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 
@@ -285,6 +290,7 @@ describe("CursorAdapter", () => {
         class: "transport_error",
         message: "Error: RetriableError: WritableIterable is closed",
       },
+      lost: true,
     },
     {
       reason: "no failure when Cursor's resume after the turn ended made no progress",
@@ -342,7 +348,17 @@ describe("CursorAdapter", () => {
     },
   ])(
     "ends the turn with $reason",
-    ({ updates = [], runError, rejectCause, resultText, failure, answers, usage, contextFill }) =>
+    ({
+      updates = [],
+      runError,
+      rejectCause,
+      resultText,
+      failure,
+      lost,
+      answers,
+      usage,
+      contextFill,
+    }) =>
       Effect.gen(function* () {
         const wait =
           rejectCause !== undefined
@@ -372,6 +388,8 @@ describe("CursorAdapter", () => {
         assert.equal(terminal.status, failure === null ? "completed" : "failed");
         assert.equal(terminal.failure?.class, failure?.class);
         assert.equal(terminal.failure?.message, failure?.message);
+        // Only a run Cursor reports as ended by the connection is cut, and so continued.
+        assert.equal(terminal.status === "failed" ? terminal.runtimeLost : undefined, lost);
         if (answers !== undefined) {
           assert.deepEqual(
             harness
@@ -388,6 +406,136 @@ describe("CursorAdapter", () => {
           assert.deepInclude(completed.tokenUsage, contextFill);
         }
       }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  it.effect("says a turn and its subagent were lost with a dead SDK worker", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openCursorHarness({
+        onSend: ({ emitDelta, agentId, runId }) =>
+          Effect.gen(function* () {
+            yield* emitDelta(
+              toolDelta("tool-call-started", "task-call", {
+                type: "task",
+                args: {
+                  description: "Review",
+                  prompt: "Review the code.",
+                  subagentType: { kind: "unspecified" },
+                  agentId: "cursor-task-agent",
+                  mode: "unspecified",
+                },
+              } as ToolCallPayload),
+            );
+            return {
+              agentId,
+              runId,
+              wait: Effect.fail(
+                new CursorAgentSdk.CursorAgentSdkRunnerError({
+                  method: "run.wait",
+                  cause: new Error("Cursor SDK worker exited unexpectedly (code 17)."),
+                  workerExited: true,
+                }),
+              ),
+              cancel: Effect.void,
+            };
+          }),
+      });
+      const { terminal } = yield* thread.turn("Spawn a subagent.");
+      assert.equal(terminal.status === "failed" && terminal.runtimeLost, true);
+      assert.deepEqual(
+        harness
+          .eventsOf("background_work.lost")
+          .flatMap((event) => event.tasks.map((task) => [task.kind, task.description])),
+        [["subagent", "Review"]],
+      );
+      const types = harness.events().map((event) => event.type);
+      assert.isBelow(types.indexOf("background_work.lost"), types.indexOf("turn.terminal"));
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  // A dead worker answers nothing more, as CursorAgentSdkProcessRunner does, so only a newly
+  // opened one can read what Cursor saved.
+  const workerGone = (method: string) =>
+    new CursorAgentSdk.CursorAgentSdkRunnerError({
+      method,
+      cause: new Error("Cursor SDK worker exited unexpectedly (code 17)."),
+      workerExited: true,
+    });
+  it.effect.each([
+    { name: "saved", saved: true, reopens: true, dropped: undefined },
+    { name: "never saved", saved: false, reopens: true, dropped: true },
+    { name: "cannot be asked about", saved: false, reopens: false, dropped: undefined },
+  ])("asks a new worker about a lost run that Cursor $name", ({ saved, reopens, dropped }) =>
+    Effect.gen(function* () {
+      let opened = 0;
+      let workerDead = false;
+      const runner = makeCursorRunner({
+        agentId: "native-cursor-dead",
+        onSend: ({ agentId, runId }) =>
+          Effect.succeed({
+            agentId,
+            runId,
+            cancel: Effect.void,
+            wait: Effect.suspend(() => {
+              workerDead = true;
+              return Effect.fail(workerGone("run.wait"));
+            }),
+          }),
+      });
+      const { harness, thread } = yield* openCursorHarness({
+        open: (input) => {
+          const first = ++opened === 1;
+          if (!first && !reopens) return Effect.fail(workerGone("agent.resume"));
+          return runner.open(input).pipe(
+            Effect.map((session) => ({
+              ...session,
+              isAlive: () => !(first && workerDead),
+              runCheckpointed: () =>
+                first && workerDead
+                  ? Effect.fail(workerGone("agent.run.get"))
+                  : Effect.succeed(saved),
+            })),
+          );
+        },
+      });
+      const { turn, terminal } = yield* thread.turn("hi");
+      assert.equal(terminal.status === "failed" && terminal.runtimeLost, true);
+      assert.equal(terminal.promptDropped, dropped);
+      assert.equal(
+        harness.providerTurns().find((t) => t.runAttemptId === turn.attemptId)?.promptDropped,
+        dropped,
+      );
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  it.effect("does not call a turn the person stopped lost when its connection also dropped", () =>
+    Effect.gen(function* () {
+      const cancelled = yield* Deferred.make<void>();
+      const { harness, thread } = yield* openCursorHarness({
+        onSend: ({ emitDelta, agentId, runId }) =>
+          Effect.succeed({
+            agentId,
+            runId,
+            wait: Deferred.await(cancelled).pipe(
+              Effect.andThen(
+                emitDelta({
+                  type: "text-delta",
+                  text: "Error: RetriableError: WritableIterable is closed",
+                }),
+              ),
+              Effect.as(cursorRunResult("cancelled", { id: runId })),
+            ),
+            cancel: Deferred.succeed(cancelled, undefined).pipe(Effect.asVoid),
+          }),
+      });
+      const turn = yield* thread.startTurn("hi");
+      yield* harness.awaitEventOf(
+        "provider_turn.updated",
+        (e) => e.providerTurn.status === "running",
+      );
+      yield* turn.interrupt();
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status === "failed" ? terminal.runtimeLost : undefined, undefined);
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
   it.effect("[#62637] stops a run that keeps repeating its answer without turn-ended", () =>

@@ -654,6 +654,8 @@ export interface ThreadManagementServiceShape {
   >;
   readonly getThreadEventSequence: Orchestrator.OrchestratorV2["Service"]["getThreadEventSequence"];
   readonly recoverDelegatedTask: Orchestrator.OrchestratorV2["Service"]["recoverDelegatedTask"];
+  readonly noteContinuationRefused: Orchestrator.OrchestratorV2["Service"]["noteContinuationRefused"];
+  readonly settleRestartContinuation: Orchestrator.OrchestratorV2["Service"]["settleRestartContinuation"];
   readonly cancelDelegatedTask: Orchestrator.OrchestratorV2["Service"]["cancelDelegatedTask"];
   readonly delegatedTaskResultPending: Orchestrator.OrchestratorV2["Service"]["delegatedTaskResultPending"];
   readonly recoveredQuestionPending: Orchestrator.OrchestratorV2["Service"]["recoveredQuestionPending"];
@@ -2037,6 +2039,24 @@ const make = Effect.gen(function* () {
     const interruptibleRun = latestActiveRun(target);
     if (interruptibleRun === undefined) {
       if (input.runId === undefined) {
+        // A cut turn has ended, but its continuation is still to come.
+        // Queued messages, and any cancelled before starting, come after the cut turn.
+        const cut = latestRun({
+          runs: target.runs.filter((run) => run.status !== "queued" && !cancelledBeforeStart(run)),
+        });
+        if (cut !== undefined && (yield* orchestrator.restartContinuationPending(cut))) {
+          const { run, dispatch } = yield* orchestrator.interruptRunFollowingRestart({
+            type: "run.interrupt",
+            threadId: input.threadId,
+            commandId: input.commandId,
+            runId: cut.id,
+            ...(input.reason === undefined ? {} : { reason: input.reason }),
+            ...(input.stoppedBy === undefined ? {} : { stoppedBy: input.stoppedBy }),
+          });
+          if (dispatch !== undefined) {
+            return { type: "interrupt_requested", run, dispatch } as const;
+          }
+        }
         return { type: "no_active_run" } as const;
       }
       return yield* new ThreadManagementThreadNotInterruptibleError({
@@ -2749,6 +2769,8 @@ const make = Effect.gen(function* () {
     awaitBackgroundTasks,
     getThreadEventSequence: orchestrator.getThreadEventSequence,
     recoverDelegatedTask: orchestrator.recoverDelegatedTask,
+    noteContinuationRefused: orchestrator.noteContinuationRefused,
+    settleRestartContinuation: orchestrator.settleRestartContinuation,
     cancelDelegatedTask: orchestrator.cancelDelegatedTask,
     delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
     recoveredQuestionPending: orchestrator.recoveredQuestionPending,

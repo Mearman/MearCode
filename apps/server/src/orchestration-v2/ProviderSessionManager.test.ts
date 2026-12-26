@@ -7,6 +7,8 @@ import {
   EnvironmentId,
   EventId,
   ProjectId,
+  NodeId,
+  TurnItemId,
   ThreadId,
   type ProviderSessionId,
 } from "@t3tools/contracts/baseSchemas";
@@ -200,6 +202,27 @@ const layerReleaseRecordedEventSink = (recorded: Deferred.Deferred<void>) =>
     }),
   ).pipe(Layer.provide(layerTestEventSink));
 
+const layerWorkNoteEventSink = (recorded: Queue.Queue<void>) =>
+  Layer.effect(
+    EventSink.EventSinkV2,
+    Effect.gen(function* () {
+      const delegate = yield* EventSink.EventSinkV2;
+      return EventSink.EventSinkV2.of({
+        ...delegate,
+        writeWithEffects: (input) =>
+          delegate
+            .writeWithEffects(input)
+            .pipe(
+              Effect.tap(() =>
+                input.events.some((event) => event.type === "run.background-work-cancelled")
+                  ? Queue.offer(recorded, undefined)
+                  : Effect.void,
+              ),
+            ),
+      });
+    }),
+  ).pipe(Layer.provide(layerTestEventSink));
+
 // Holds the first stopped/error session write before it persists.
 const layerPausingReleaseStatusEventSink = (pause: {
   readonly paused: Deferred.Deferred<void>;
@@ -278,6 +301,35 @@ const layerGatedToolCallSweepProjectionStore = (sweeps: ToolCallSweepGate) =>
       });
     }),
   ).pipe(Layer.provide(layerTestStores));
+
+// Holds the next release's first read, between a lost session leaving the live map and closing.
+const layerGatedReleaseReadProjectionStore = (release: ReleaseReadGate) =>
+  Layer.effect(
+    ProjectionStore.ProjectionStoreV2,
+    Effect.gen(function* () {
+      const delegate = yield* ProjectionStore.ProjectionStoreV2;
+      return ProjectionStore.ProjectionStoreV2.of({
+        ...delegate,
+        getThreadRecords: (threadId, fields, filter) =>
+          Ref.getAndSet(release.armed, false).pipe(
+            Effect.flatMap((armed) =>
+              armed
+                ? Deferred.succeed(release.reached, undefined).pipe(
+                    Effect.andThen(Deferred.await(release.gate)),
+                  )
+                : Effect.void,
+            ),
+            Effect.andThen(delegate.getThreadRecords(threadId, fields, filter)),
+          ),
+      });
+    }),
+  ).pipe(Layer.provide(layerTestStores));
+
+interface ReleaseReadGate {
+  readonly armed: Ref.Ref<boolean>;
+  readonly reached: Deferred.Deferred<void>;
+  readonly gate: Deferred.Deferred<void>;
+}
 
 const CodexCapabilities: OrchestrationV2ProviderCapabilities = CodexProviderCapabilities;
 const ExclusiveCapabilities: OrchestrationV2ProviderCapabilities = {
@@ -749,24 +801,28 @@ function layerTest(input: {
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly commandOutputLayer?: Layer.Layer<CommandOutputHub.CommandOutputHub>;
   readonly toolCallSweepGate?: ToolCallSweepGate;
+  readonly releaseReadGate?: ReleaseReadGate;
+  readonly workNotes?: Queue.Queue<void>;
 }) {
   const layerConfiguredEventSink =
-    input.flakyReleaseWrites !== undefined
-      ? layerFlakyReleaseEventSink(input.flakyReleaseWrites)
-      : input.pauseAttachWrite !== undefined
-        ? layerPausingAttachEventSink(input.pauseAttachWrite)
-        : input.beforeUnchangedWrite !== undefined
-          ? layerBeforeUnchangedWriteEventSink(
-              input.beforeUnchangedWrite,
-              input.beforeTurnItemsWrite,
-            )
-          : input.failReleaseEventWrites
-            ? layerFailingReleaseEventSink
-            : input.releaseRecorded !== undefined
-              ? layerReleaseRecordedEventSink(input.releaseRecorded)
-              : input.pauseReleaseStatusWrite !== undefined
-                ? layerPausingReleaseStatusEventSink(input.pauseReleaseStatusWrite)
-                : layerTestEventSink;
+    input.workNotes !== undefined
+      ? layerWorkNoteEventSink(input.workNotes)
+      : input.flakyReleaseWrites !== undefined
+        ? layerFlakyReleaseEventSink(input.flakyReleaseWrites)
+        : input.pauseAttachWrite !== undefined
+          ? layerPausingAttachEventSink(input.pauseAttachWrite)
+          : input.beforeUnchangedWrite !== undefined
+            ? layerBeforeUnchangedWriteEventSink(
+                input.beforeUnchangedWrite,
+                input.beforeTurnItemsWrite,
+              )
+            : input.failReleaseEventWrites
+              ? layerFailingReleaseEventSink
+              : input.releaseRecorded !== undefined
+                ? layerReleaseRecordedEventSink(input.releaseRecorded)
+                : input.pauseReleaseStatusWrite !== undefined
+                  ? layerPausingReleaseStatusEventSink(input.pauseReleaseStatusWrite)
+                  : layerTestEventSink;
   const layerRegistry = Layer.unwrap(
     makeProviderAdapter(input.state, {
       failEventStream: input.failEventStream ?? false,
@@ -890,6 +946,9 @@ function layerTest(input: {
           ...(input.toolCallSweepGate === undefined
             ? []
             : [layerGatedToolCallSweepProjectionStore(input.toolCallSweepGate)]),
+          ...(input.releaseReadGate === undefined
+            ? []
+            : [layerGatedReleaseReadProjectionStore(input.releaseReadGate)]),
         ),
       ),
     ),
@@ -2228,6 +2287,299 @@ it.effect("ProviderSessionManagerV2 interrupts event subscriptions on server shu
     });
 
     yield* effect.pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+  }),
+);
+
+it.effect.each([
+  { name: "queues the wake for a turn that had ended", terminal: true, queued: true },
+  { name: "leaves a turn still running to its consumer", terminal: false, queued: false },
+])("a session that dies before the run is finalised $name", ({ terminal, queued }) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const closeGate = yield* Deferred.make<void>();
+    const recorded = yield* Queue.unbounded<void>();
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-exit-unfinalised");
+      const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const providerThread = {
+        ...makeProviderThread({ idAllocator, threadId, providerSessionId, now }),
+        pendingBackgroundTasks: [
+          { taskId: "b8sleep180", kind: "command" as const, awaited: true as const },
+        ],
+      };
+      yield* eventSink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+          {
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "provider-thread.updated",
+            threadId,
+            driver: CODEX_DRIVER,
+            occurredAt: now,
+            payload: providerThread,
+          },
+          {
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "run.created",
+            threadId,
+            runId,
+            nodeId: idAllocator.derive.rootNode({ runId }),
+            driver: CODEX_DRIVER,
+            occurredAt: now,
+            // No consumer finalises it, so the run stays as the provider left it.
+            payload: makeRun(threadId, runId, now, {
+              status: "running",
+              providerThreadId: providerThread.id,
+              startedAt: now,
+            }),
+          },
+        ],
+      });
+      const runtime = yield* manager.open({
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const subscription = yield* runtime.subscribeEvents!();
+      const consumer = yield* subscription.events.pipe(
+        Stream.runDrain,
+        Effect.exit,
+        Effect.forkScoped,
+      );
+      const events = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+      if (terminal) {
+        yield* Queue.offer(events, {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: CODEX_DRIVER,
+            nativeTurnId: "exit-unfinalised",
+          }),
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+      }
+      yield* Queue.end(events);
+      yield* Fiber.join(consumer);
+      // Nothing is queued while the run can still be finalising.
+      const id = `effect:restart-continuation:${runId}`;
+      assert.isTrue(Option.isNone(yield* outbox.get(id)));
+      // The release records its work once the session scope has closed.
+      yield* Deferred.succeed(closeGate, undefined);
+      yield* Queue.take(recorded);
+      yield* Queue.take(recorded);
+      assert.equal(Option.isSome(yield* outbox.get(id)), queued);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          hangSessionScopeClose: true,
+          scopeCloseGate: closeGate,
+          workNotes: recorded,
+        }),
+      ),
+      Effect.scoped,
+    );
+  }),
+);
+
+it.effect("ProviderSessionManagerV2 closes a lost process before opening its session again", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const closeReached = yield* Deferred.make<void>();
+    const closeGate = yield* Deferred.make<void>();
+    const effect = Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-slow-close");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      yield* open;
+      yield* Queue.end((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!);
+      yield* Deferred.await(closeReached);
+      const reopen = yield* open.pipe(Effect.forkScoped);
+      yield* TestClock.adjust(1);
+      assert.equal((yield* Ref.get(state)).openCount, 1);
+      yield* Deferred.succeed(closeGate, undefined);
+      yield* Fiber.join(reopen);
+      assert.equal((yield* Ref.get(state)).openCount, 2);
+    });
+    yield* effect.pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          hangSessionScopeClose: true,
+          scopeCloseReached: closeReached,
+          scopeCloseGate: closeGate,
+        }),
+      ),
+      Effect.scoped,
+    );
+  }),
+);
+
+it.effect("ProviderSessionManagerV2 waits for a lost process it has not yet started closing", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const release: ReleaseReadGate = {
+      armed: yield* Ref.make(false),
+      reached: yield* Deferred.make<void>(),
+      gate: yield* Deferred.make<void>(),
+    };
+    const effect = Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-early-reopen");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      yield* open;
+      yield* Ref.set(release.armed, true);
+      yield* Queue.end((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!);
+      yield* Deferred.await(release.reached);
+      const reopen = yield* open.pipe(Effect.forkScoped);
+      yield* TestClock.adjust(1);
+      assert.equal((yield* Ref.get(state)).openCount, 1);
+      yield* Deferred.succeed(release.gate, undefined);
+      yield* Fiber.join(reopen);
+      assert.equal((yield* Ref.get(state)).openCount, 2);
+    });
+    yield* effect.pipe(
+      Effect.provide(
+        layerTest({ state, backgroundTasksEndWithProcess: true, releaseReadGate: release }),
+      ),
+      Effect.scoped,
+    );
+  }),
+);
+
+it.effect("ProviderSessionManagerV2 names a lost native subagent before its run is cut", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const closeGate = yield* Deferred.make<void>();
+    const recorded = yield* Queue.unbounded<void>();
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-lost-subagent");
+      const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const providerThread = makeProviderThread({ idAllocator, threadId, providerSessionId, now });
+      yield* eventSink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+          {
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "provider-thread.updated",
+            threadId,
+            driver: CODEX_DRIVER,
+            occurredAt: now,
+            payload: providerThread,
+          },
+          {
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "run.created",
+            threadId,
+            runId,
+            nodeId: idAllocator.derive.rootNode({ runId }),
+            driver: CODEX_DRIVER,
+            occurredAt: now,
+            payload: makeRun(threadId, runId, now, {
+              status: "running",
+              providerThreadId: providerThread.id,
+              startedAt: now,
+            }),
+          },
+          {
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "turn-item.updated",
+            threadId,
+            runId,
+            driver: CODEX_DRIVER,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("turn-item:lost-subagent"),
+              threadId,
+              runId,
+              nodeId: idAllocator.derive.rootNode({ runId }),
+              providerThreadId: providerThread.id,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 101,
+              status: "running",
+              title: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              type: "subagent",
+              subagentId: NodeId.make("node:lost-subagent"),
+              origin: "provider_native",
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              childThreadId: null,
+              prompt: "Audit the parser",
+              result: null,
+            },
+          },
+        ],
+      });
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      yield* Queue.end((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!);
+      // Recorded while the old scope is still closing, so before anything ends the item.
+      yield* Queue.take(recorded);
+      const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+      assert.deepStrictEqual(
+        runs[0]?.restartCancelledBackgroundWork?.map((work) => work.kind),
+        ["subagent"],
+      );
+      yield* Deferred.succeed(closeGate, undefined);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          hangSessionScopeClose: true,
+          scopeCloseGate: closeGate,
+          workNotes: recorded,
+        }),
+      ),
+      Effect.scoped,
+    );
   }),
 );
 

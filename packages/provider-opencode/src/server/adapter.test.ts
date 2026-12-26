@@ -358,6 +358,7 @@ const openHarness = Effect.fn("openHarness")(function* (
     cwd?: string | null;
     exitCode?: Effect.Effect<number>;
     bgCompaction?: boolean | Effect.Effect<boolean>;
+    continueLost?: boolean;
     skipEnsure?: boolean;
     host?: Partial<ProviderHost.ProviderHost["Service"]>;
     session?: Record<string, unknown>;
@@ -438,6 +439,7 @@ const openHarness = Effect.fn("openHarness")(function* (
     backgroundCompaction: Effect.isEffect(opts.bgCompaction)
       ? opts.bgCompaction
       : Effect.succeed(opts.bgCompaction ?? false),
+    continueLostTurns: () => Effect.succeed(opts.continueLost ?? false),
   });
   const thread = opts.skipEnsure
     ? undefined
@@ -1959,6 +1961,847 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
           assert.deepEqual(cleaned, ["root", "ses_descendant"]);
           assert.equal(b.promptIds.length, 2);
         }),
+    );
+
+    it.effect.each([
+      { server: "its own", owned: true, how: "stream" as const },
+      { server: "its own", owned: true, how: "exit" as const },
+      {
+        server: "an external",
+        owned: false,
+        how: "stream" as const,
+        // What the old server says when asked to stop the turn it may still be running.
+        answers: "idle" as const,
+      },
+      {
+        server: "a still busy external",
+        owned: false,
+        how: "stream" as const,
+        answers: "busy" as const,
+      },
+      {
+        server: "an unreachable external",
+        owned: false,
+        how: "stream" as const,
+        answers: "gone" as const,
+      },
+    ])("names the subagent a lost $how takes from $server server", ({ owned, how, answers }) =>
+      Effect.gen(function* () {
+        const exitCode = yield* Deferred.make<number>();
+        const aborted: Array<string> = [];
+        const { thread, push, promptIds, nativeEvents, harness } = yield* openHarness({
+          suffix: `lost-subagent-${String(owned)}-${how}-${answers ?? "own"}`,
+          continueLost: true,
+          ...(owned ? { exitCode: Deferred.await(exitCode) } : {}),
+          session: {
+            abort: async ({ sessionID }: { sessionID: string }) => {
+              if (answers === "gone") throw new Error("connect ECONNREFUSED");
+              aborted.push(sessionID);
+              return ok(true);
+            },
+            status: async () => ok(answers === "busy" ? { root: { type: "busy" } } : {}),
+          },
+        });
+        const turn = yield* thread.startTurn("hello");
+        yield* push(
+          ev.user(promptIds[0]!),
+          ev.status("busy"),
+          ev.asst("asst", "root", undefined, 1),
+          ev.tool(
+            "call-task",
+            "task",
+            {
+              status: "running",
+              input: { description: "Audit", prompt: "audit", subagent_type: "general" },
+              time: { start: 1 },
+            },
+            "root",
+            "asst",
+            "part-task",
+          ),
+        );
+        yield* harness.awaitEventOf("subagent.updated", (e) => e.subagent.status === "running");
+        if (how === "exit") yield* Deferred.succeed(exitCode, 1);
+        else nativeEvents.close();
+        yield* TestClock.adjust("20 seconds");
+        const terminal = yield* turn.awaitTerminal();
+        const stopped = owned || answers === "idle";
+        assert.equal(
+          terminal.status === "failed" ? terminal.runtimeLost : undefined,
+          stopped ? true : undefined,
+        );
+        if (answers === "idle") assert.include(aborted, "root");
+        // An old turn that cannot be confirmed stopped says why it is left alone.
+        if (!stopped) {
+          assert.include(
+            terminal.status === "failed" ? terminal.failure.message : "",
+            "may still be running",
+          );
+        }
+        const types = harness.events().map((event) => event.type);
+        assert.deepEqual(
+          harness.eventsOf("background_work.lost").flatMap((event) => event.tasks),
+          stopped
+            ? [
+                {
+                  taskId: "part-task",
+                  kind: "subagent",
+                  description: "Audit",
+                },
+              ]
+            : [],
+        );
+        // The loss is said before the turn ends, which is what starts its continuation.
+        if (stopped) {
+          assert.isBelow(types.indexOf("background_work.lost"), types.indexOf("turn.terminal"));
+        }
+      }),
+    );
+
+    it.effect.each([
+      { server: "its own", owned: true },
+      { server: "an external", owned: false },
+    ])("says a turn was lost with the event stream only for $server server", ({ owned }) =>
+      Effect.gen(function* () {
+        // This server cannot be asked what it is doing, so nothing confirms an external turn stopped.
+        const { thread, push, promptIds, nativeEvents } = yield* openHarness({
+          suffix: `lost-stream-${String(owned)}`,
+          ...(owned ? { exitCode: Effect.never } : {}),
+        });
+        const turn = yield* thread.startTurn("hello");
+        yield* push(ev.user(promptIds[0]!), ev.status("busy"));
+        nativeEvents.close();
+        const terminal = yield* turn.awaitTerminal();
+        // An external server may still be running the turn, so continuing could run it twice.
+        assert.equal(
+          terminal.status === "failed" ? terminal.runtimeLost : undefined,
+          owned ? true : undefined,
+        );
+      }),
+    );
+
+    it.effect.each([
+      { name: "continuation is off", continueLost: false, stop: "none" as const },
+      { name: "the user stopped it first", continueLost: true, stop: "before" as const },
+      {
+        name: "the user stops it while the server is asked",
+        continueLost: true,
+        stop: "during" as const,
+      },
+    ])("leaves an external turn alone or unfinished when $name", ({ continueLost, stop }) =>
+      Effect.gen(function* () {
+        const aborted: Array<string> = [];
+        const answered = Promise.withResolvers<void>();
+        const asked = Promise.withResolvers<void>();
+        const { thread, push, promptIds, nativeEvents } = yield* openHarness({
+          suffix: `lost-external-${stop}-${String(continueLost)}`,
+          continueLost,
+          session: {
+            abort: async ({ sessionID }: { sessionID: string }) => {
+              aborted.push(sessionID);
+              return ok(true);
+            },
+            status: async () => {
+              if (stop === "during") {
+                asked.resolve();
+                await answered.promise;
+              }
+              return ok({});
+            },
+          },
+        });
+        const turn = yield* thread.startTurn("hello");
+        yield* push(ev.user(promptIds[0]!), ev.status("busy"));
+        if (stop === "before") yield* turn.interrupt();
+        const abortsFromStop = aborted.length;
+        nativeEvents.close();
+        if (stop === "during") {
+          yield* Effect.promise(() => asked.promise);
+          yield* turn.interrupt();
+          answered.resolve();
+        }
+        const terminal = yield* turn.awaitTerminal();
+        assert.isUndefined(terminal.status === "failed" ? terminal.runtimeLost : undefined);
+        if (!continueLost) {
+          assert.deepEqual(aborted, []);
+          assert.notInclude(
+            terminal.status === "failed" ? terminal.failure.message : "",
+            "may still be running",
+          );
+        }
+        if (stop === "before") assert.equal(aborted.length, abortsFromStop);
+      }),
+    );
+
+    it.effect.each([
+      { name: "forgot it", answers: "idle", reply: "unfinished", continueLost: true, ends: "lost" },
+      {
+        name: "finished it",
+        answers: "idle",
+        reply: "finished",
+        continueLost: true,
+        ends: "completed",
+      },
+      {
+        name: "is still running it",
+        answers: "busy",
+        reply: "unfinished",
+        continueLost: true,
+        ends: "running",
+      },
+      {
+        name: "forgot it with continuation off",
+        answers: "idle",
+        reply: "unfinished",
+        continueLost: false,
+        ends: "running",
+      },
+    ] as const)(
+      "after a reconnect to a server that $name",
+      ({ answers, reply, continueLost, ends }) =>
+        Effect.gen(function* () {
+          const aborted: Array<string> = [];
+          const promptIds_: Array<string> = [];
+          const { thread, push, promptIds, harness } = yield* openHarness({
+            suffix: `reconnect-${answers}-${reply}-${String(continueLost)}`,
+            continueLost,
+            session: {
+              abort: async ({ sessionID }: { sessionID: string }) => {
+                aborted.push(sessionID);
+                return ok(true);
+              },
+              status: async () => ok(answers === "busy" ? { root: { type: "busy" } } : {}),
+              messages: async () =>
+                ok([
+                  { info: { id: promptIds_[0], role: "user", time: { created: 1 } }, parts: [] },
+                  {
+                    info: {
+                      id: "msg_reply",
+                      role: "assistant",
+                      parentID: promptIds_[0],
+                      time: reply === "finished" ? { created: 2, completed: 3 } : { created: 2 },
+                      ...(reply === "finished" ? { finish: "stop" } : {}),
+                    },
+                    parts: [],
+                  },
+                ]),
+            },
+          });
+          const connected = { type: "server.connected", properties: {} };
+          yield* push(connected);
+          const turn = yield* thread.startTurn("hello");
+          promptIds_.push(promptIds[0]!);
+          yield* push(ev.user(promptIds[0]!), ev.status("busy"), connected);
+          if (ends === "running") {
+            // Read after the reconnect was handled: the next event is only taken once it was.
+            yield* push(ev.status("busy"));
+            assert.deepEqual(harness.eventsOf("turn.terminal"), []);
+            assert.deepEqual(aborted, []);
+            return;
+          }
+          const terminal = yield* turn.awaitTerminal();
+          assert.equal(terminal.status, ends === "lost" ? "failed" : "completed");
+          assert.equal(
+            terminal.status === "failed" ? terminal.runtimeLost : undefined,
+            ends === "lost" ? true : undefined,
+          );
+          // The session itself is fine, so the continuation can use it.
+          if (terminal.status === "failed") assert.equal(terminal.threadDisposition, "reusable");
+        }),
+    );
+
+    // Histories as the server stores them: each reply names the newest user message as its parent.
+    const hUser = (id: string, parts: ReadonlyArray<Record<string, unknown>> = []) => ({
+      info: { id, sessionID: "root", role: "user", time: { created: 1 } },
+      parts: parts.map((part, i) => ({
+        id: `${id}-${i}`,
+        sessionID: "root",
+        messageID: id,
+        ...part,
+      })),
+    });
+    const hReply = (
+      id: string,
+      parentID: string,
+      parts: ReadonlyArray<Record<string, unknown>>,
+      info: Record<string, unknown> = { finish: "stop" },
+    ) => ({
+      info: {
+        id,
+        sessionID: "root",
+        role: "assistant",
+        parentID,
+        time: { created: 2, completed: 3 },
+        ...info,
+      },
+      parts: parts.map((part, i) => ({
+        id: `${id}-${i}`,
+        sessionID: "root",
+        messageID: id,
+        ...part,
+      })),
+    });
+    const hText = (text: string) => ({ type: "text", text, time: { start: 1, end: 2 } });
+    const hTool = (status: "completed" | "running" | "error", interrupted = false) => ({
+      type: "tool",
+      callID: `call-${status}`,
+      tool: "bash",
+      state: {
+        status,
+        input: { command: "ls" },
+        title: "ls",
+        metadata: interrupted ? { interrupted: true } : {},
+        time: { start: 1, ...(status === "running" ? {} : { end: 2 }) },
+        ...(status === "completed" ? { output: "a.txt" } : {}),
+        ...(status === "error" ? { error: "Tool execution aborted" } : {}),
+      },
+    });
+    const calls = { finish: "tool-calls" };
+    const compaction = (auto: boolean) => hUser("msg_compaction", [{ type: "compaction", auto }]);
+    const summary = hReply("msg_summary", "msg_compaction", [hText("summary")], {
+      finish: "stop",
+      summary: true,
+    });
+
+    type History = (prompt: string, steer: string) => ReadonlyArray<unknown>;
+    const histories: ReadonlyArray<{
+      name: string;
+      steered?: boolean;
+      history: History;
+      ends: "completed" | "lost";
+      texts: ReadonlyArray<string>;
+      tools?: ReadonlyArray<string>;
+    }> = [
+      {
+        name: "ran a tool and answered",
+        history: (p) => [
+          hUser(p),
+          hReply("msg_a", p, [hText("looking"), hTool("completed")], calls),
+          hReply("msg_b", p, [hText("one file")]),
+        ],
+        ends: "completed",
+        texts: ["looking", "one file"],
+        tools: ["completed"],
+      },
+      {
+        name: "answered a steer",
+        steered: true,
+        history: (p, s) => [
+          hUser(p),
+          hReply("msg_a", p, [hText("first")]),
+          hUser(s),
+          hReply("msg_b", s, [hText("second")]),
+        ],
+        ends: "completed",
+        texts: ["first", "second"],
+      },
+      {
+        name: "never answered a steer",
+        steered: true,
+        history: (p, s) => [hUser(p), hReply("msg_a", p, [hText("first")]), hUser(s)],
+        ends: "lost",
+        texts: ["first"],
+      },
+      {
+        name: "compacted and stopped before carrying on",
+        history: (p) => [
+          hUser(p),
+          hReply("msg_a", p, [hText("working")], calls),
+          compaction(true),
+          summary,
+        ],
+        ends: "lost",
+        texts: ["working", "summary"],
+      },
+      {
+        name: "compacted and carried on",
+        history: (p) => [
+          hUser(p),
+          hReply("msg_a", p, [hText("working")], calls),
+          compaction(true),
+          summary,
+          hUser("msg_carry_on"),
+          hReply("msg_b", "msg_carry_on", [hText("done")]),
+        ],
+        ends: "completed",
+        texts: ["working", "summary", "done"],
+      },
+      {
+        name: "answered and was then compacted by hand",
+        history: (p) => [hUser(p), hReply("msg_a", p, [hText("done")]), compaction(false), summary],
+        ends: "completed",
+        texts: ["done", "summary"],
+      },
+      {
+        name: "called a tool in a reply it marked stopped",
+        history: (p) => [hUser(p), hReply("msg_a", p, [hTool("completed")])],
+        ends: "lost",
+        texts: [],
+        tools: ["completed"],
+      },
+      {
+        name: "ended a reply for an unknown reason",
+        history: (p) => [hUser(p), hReply("msg_a", p, [hText("half")], { finish: "unknown" })],
+        ends: "lost",
+        texts: ["half"],
+      },
+      {
+        name: "answered after a tool it abandoned",
+        history: (p) => [hUser(p), hReply("msg_a", p, [hTool("error", true), hText("done")])],
+        ends: "completed",
+        texts: ["done"],
+        tools: ["interrupted"],
+      },
+      {
+        name: "was killed while a tool ran",
+        history: (p) => [
+          hUser(p),
+          hReply("msg_a", p, [hTool("running")], { time: { created: 2 } }),
+        ],
+        ends: "lost",
+        texts: [],
+        tools: [],
+      },
+    ];
+
+    const connected = { type: "server.connected", properties: {} };
+    const toolStatuses = (harness: AdapterHarness.AdapterHarness) => [
+      ...new Map(
+        harness
+          .turnItems()
+          .flatMap((i) => (i.type === "command_execution" ? [[i.id, i.status] as const] : [])),
+      ).values(),
+    ];
+    const finalTexts = (harness: AdapterHarness.AdapterHarness) => [
+      ...new Map(
+        harness
+          .turnItems()
+          .flatMap((i) =>
+            i.type === "assistant_message" ? [[i.id, `${i.status}:${i.text}`] as const] : [],
+          ),
+      ).values(),
+    ];
+
+    it.effect.each(histories)(
+      "after a reconnect to a server that $name",
+      ({ name, steered, history, ends, texts, tools }) =>
+        Effect.gen(function* () {
+          let messages: ReadonlyArray<unknown> = [];
+          const { thread, push, promptIds, harness } = yield* openHarness({
+            suffix: `history-${name.replaceAll(" ", "-")}`,
+            continueLost: true,
+            session: {
+              abort: async () => ok(true),
+              status: async () => ok({}),
+              messages: async () => ok(messages),
+            },
+          });
+          yield* push(connected);
+          const turn = yield* thread.startTurn("hello");
+          yield* push(ev.user(promptIds[0]!), ev.status("busy"));
+          if (steered) {
+            yield* turn.steer("also this");
+            yield* push(ev.user(promptIds[1]!));
+          }
+          messages = history(promptIds[0]!, promptIds[1] ?? "");
+          yield* push(connected);
+
+          const terminal = yield* turn.awaitTerminal();
+          assert.equal(terminal.status, ends === "lost" ? "failed" : "completed");
+          assert.equal(
+            terminal.status === "failed" ? terminal.runtimeLost : undefined,
+            ends === "lost" ? true : undefined,
+          );
+          assert.deepEqual(
+            finalTexts(harness),
+            texts.map((text) => `completed:${text}`),
+          );
+          assert.deepEqual(toolStatuses(harness), tools ?? []);
+        }),
+    );
+
+    it.effect("fills in what a still running turn finished while disconnected", () =>
+      Effect.gen(function* () {
+        let messages: ReadonlyArray<unknown> = [];
+        const { thread, push, promptIds, harness } = yield* openHarness({
+          suffix: "history-busy",
+          continueLost: true,
+          session: {
+            status: async () => ok({ root: { type: "busy" } }),
+            messages: async () => ok(messages),
+          },
+        });
+        yield* push(connected);
+        const turn = yield* thread.startTurn("hello");
+        const prompt = promptIds[0]!;
+        const delta = {
+          type: "message.part.delta",
+          properties: {
+            sessionID: "root",
+            messageID: "msg_a",
+            partID: "msg_a-0",
+            field: "text",
+            delta: "king",
+          },
+        };
+        yield* push(
+          ev.user(prompt),
+          ev.status("busy"),
+          ev.asst("msg_a", "root", prompt),
+          ev.text("msg_a-0", "msg_a", "loo", "root", { time: { start: 1 } }),
+          delta,
+        );
+        messages = [
+          hUser(prompt),
+          hReply("msg_a", prompt, [hText("looking around"), hTool("completed")], calls),
+          hReply("msg_b", prompt, [{ type: "text", text: "now", time: { start: 3 } }], {
+            time: { created: 3 },
+          }),
+        ];
+        yield* push(connected);
+        // The tool is the last thing history ends, so the text before it has arrived too.
+        yield* harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "command_execution" && e.turnItem.status === "completed",
+        );
+        assert.deepEqual(harness.eventsOf("turn.terminal"), []);
+        assert.deepEqual(finalTexts(harness), ["completed:looking around"]);
+        assert.deepEqual(toolStatuses(harness), ["completed"]);
+
+        yield* push(ev.idle());
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.deepEqual(finalTexts(harness), ["completed:looking around"]);
+      }),
+    );
+
+    it.effect.each([
+      { name: "finished unheard", launched: "before", child: "idle", ends: "completed" },
+      { name: "is still working", launched: "before", child: "busy", ends: "running" },
+      { name: "was launched unheard", launched: "during", child: "busy", ends: "running" },
+      { name: "had already failed", launched: "before", child: "failed", ends: "failed" },
+    ] as const)(
+      "after a reconnect keeps a background subagent that $name $ends",
+      ({ name, launched, child, ends }) =>
+        Effect.gen(function* () {
+          let messages: ReadonlyArray<unknown> = [];
+          let statuses: Record<string, unknown> = {};
+          const { thread, push, promptIds, harness } = yield* openHarness({
+            suffix: `history-child-${name.replaceAll(" ", "-")}`,
+            continueLost: true,
+            session: {
+              status: async () => ok(statuses),
+              messages: async () => ok(messages),
+            },
+          });
+          yield* push(connected);
+          const turn = yield* thread.startTurn("hello");
+          const prompt = promptIds[0]!;
+          const launch = ev.task("task-1", "completed", "child", { bg: true });
+          yield* push(ev.user(prompt), ev.status("busy"));
+          if (launched === "before") {
+            yield* push(ev.created("child"), ev.status("busy", "child"), launch);
+          }
+          if (child === "failed") {
+            yield* push(
+              ev.error("APIError", { message: "boom" }, "child"),
+              ev.status("idle", "child"),
+            );
+          }
+          if (child === "busy") statuses = { child: { type: "busy" } };
+          const launching = hReply("msg_a", prompt, [], calls);
+          messages = [
+            hUser(prompt),
+            { ...launching, parts: [{ ...launch.properties.part, messageID: "msg_a" }] },
+            hReply("msg_b", prompt, [hText("launched")]),
+          ];
+          yield* push(connected);
+          assert.equal((yield* turn.awaitTerminal()).status, "completed");
+          assert.equal(harness.eventsOf("subagent.updated").at(-1)?.subagent.status, ends);
+        }),
+    );
+
+    // A restarted server reports no session as busy, whether its work ended or died with it.
+    const subagentCases = [
+      {
+        parent: "cut",
+        launched: "before",
+        task: "background",
+        child: "unfinished",
+        ends: "failed",
+      },
+      {
+        parent: "cut",
+        launched: "during",
+        task: "background",
+        child: "unfinished",
+        ends: "failed",
+      },
+      { parent: "cut", launched: "before", task: "blocking", child: "unfinished", ends: "failed" },
+      { parent: "cut", launched: "during", task: "blocking", child: "unfinished", ends: "failed" },
+      {
+        parent: "cut",
+        launched: "before",
+        task: "background",
+        child: "finished",
+        ends: "completed",
+      },
+      { parent: "cut", launched: "before", task: "blocking", child: "finished", ends: "completed" },
+      {
+        parent: "finished",
+        launched: "before",
+        task: "background",
+        child: "unfinished",
+        ends: "failed",
+      },
+      {
+        parent: "finished",
+        launched: "during",
+        task: "background",
+        child: "unfinished",
+        ends: "failed",
+      },
+      {
+        parent: "finished",
+        launched: "before",
+        task: "background",
+        child: "errored",
+        ends: "failed",
+      },
+      {
+        parent: "finished",
+        launched: "before",
+        task: "background",
+        child: "finished",
+        ends: "completed",
+      },
+      {
+        parent: "finished",
+        launched: "during",
+        task: "background",
+        child: "finished",
+        ends: "completed",
+      },
+      {
+        parent: "finished",
+        launched: "before",
+        task: "background",
+        child: "retrying",
+        ends: "running",
+      },
+      {
+        parent: "finished",
+        launched: "during",
+        task: "background",
+        child: "retrying",
+        ends: "running",
+      },
+    ] as const;
+
+    it.effect.each(subagentCases)(
+      "after a reconnect, a $task subagent launched $launched the gap that is $child under a $parent turn ends $ends",
+      ({ parent, launched, task, child, ends }) =>
+        Effect.gen(function* () {
+          let messages: ReadonlyArray<unknown> = [];
+          let childMessages: ReadonlyArray<unknown> = [];
+          let statuses: Record<string, unknown> = {};
+          const { thread, push, promptIds, harness } = yield* openHarness({
+            suffix: `history-sub-${parent}-${launched}-${task}-${child}`,
+            continueLost: true,
+            session: {
+              abort: async () => ok(true),
+              status: async () => ok(statuses),
+              messages: async ({ sessionID }: { sessionID: string }) =>
+                ok(sessionID === "child" ? childMessages : messages),
+            },
+          });
+          yield* push(connected);
+          const turn = yield* thread.startTurn("hello");
+          const prompt = promptIds[0]!;
+          const part =
+            task === "background"
+              ? ev.task("task-1", "completed", "child", { bg: true }).properties.part
+              : ev.task("task-1", "running", "child").properties.part;
+          yield* push(ev.user(prompt), ev.status("busy"));
+          if (launched === "before") {
+            yield* push(ev.created("child"), ev.status("busy", "child"), {
+              type: "message.part.updated",
+              properties: { sessionID: "root", part },
+            });
+          }
+          if (child === "retrying") statuses = { child: { type: "retry" } };
+          const inChild = (message: ReturnType<typeof hReply> | ReturnType<typeof hUser>) => ({
+            info: { ...message.info, sessionID: "child" },
+            parts: message.parts.map((p) => ({ ...p, sessionID: "child" })),
+          });
+          childMessages = [
+            inChild(hUser("msg_child", [{ type: "text", text: "look" }])),
+            inChild(
+              hReply(
+                "msg_child_reply",
+                "msg_child",
+                [hText("found")],
+                child === "finished"
+                  ? { finish: "stop" }
+                  : child === "errored"
+                    ? { error: { name: "APIError", data: { message: "boom" } } }
+                    : { time: { created: 2 } },
+              ),
+            ),
+          ];
+          const launching = hReply("msg_a", prompt, [], calls);
+          messages = [
+            hUser(prompt),
+            { ...launching, parts: [{ ...part, messageID: "msg_a" }] },
+            ...(parent === "finished" ? [hReply("msg_b", prompt, [hText("launched")])] : []),
+          ];
+          yield* push(connected);
+          const terminal = yield* turn.awaitTerminal();
+          assert.equal(terminal.status, parent === "finished" ? "completed" : "failed");
+          assert.equal(harness.eventsOf("subagent.updated").at(-1)?.subagent.status, ends);
+          const events = harness.events();
+          const lost = events.findIndex((e) => e.type === "background_work.lost");
+          // Work is lost only when nothing ended it, and said before the turn ends.
+          if (child === "unfinished") {
+            assert.isAtLeast(lost, 0);
+            assert.isBelow(
+              lost,
+              events.findIndex((e) => e.type === "turn.terminal"),
+            );
+            assert.deepEqual(
+              harness.eventsOf("background_work.lost").flatMap((e) => e.tasks.map((t) => t.kind)),
+              ["subagent"],
+            );
+          } else {
+            assert.equal(lost, -1);
+          }
+          if (child === "finished") assert.include(asstTexts(harness), "found");
+        }),
+    );
+
+    // Only one reconnect is ever announced, so a read that fails after it has to be tried again.
+    it.effect.each([
+      { first: "rejects", call: "messages" },
+      { first: "hangs", call: "messages" },
+      { first: "rejects", call: "status" },
+      { first: "rejects", call: "abort" },
+      { first: "rejects", call: "child messages" },
+    ] as const)(
+      "asks again after a reconnect when the first $call request $first",
+      ({ first, call }) =>
+        Effect.gen(function* () {
+          let messages: ReadonlyArray<unknown> = [];
+          let asked = 0;
+          const answer = <A>(name: string, value: A): Promise<A> => {
+            if (name !== call || ++asked > 1) return Promise.resolve(value);
+            return first === "hangs"
+              ? new Promise<A>(() => {})
+              : Promise.reject(new Error("ECONNRESET"));
+          };
+          const { thread, push, promptIds, harness } = yield* openHarness({
+            suffix: `history-retry-${call.replaceAll(" ", "-")}-${first}`,
+            continueLost: true,
+            session: {
+              abort: async () => answer("abort", ok(true)),
+              status: async () => answer("status", ok({})),
+              messages: async ({ sessionID }: { sessionID: string }) =>
+                sessionID === "child"
+                  ? answer("child messages", ok([]))
+                  : answer("messages", ok(messages)),
+            },
+          });
+          yield* push(connected);
+          const turn = yield* thread.startTurn("hello");
+          const prompt = promptIds[0]!;
+          const part = ev.task("task-1", "completed", "child", { bg: true }).properties.part;
+          yield* push(ev.user(prompt), ev.status("busy"));
+          if (call === "child messages") {
+            yield* push(ev.created("child"), ev.status("busy", "child"), {
+              type: "message.part.updated",
+              properties: { sessionID: "root", part },
+            });
+          }
+          const launching = hReply("msg_a", prompt, [hText("working")], calls);
+          messages = [
+            hUser(prompt),
+            call === "child messages"
+              ? {
+                  ...launching,
+                  parts: [...launching.parts, { ...part, messageID: "msg_a" }],
+                }
+              : launching,
+          ];
+          // The next event is only taken once the reconnect was handled.
+          const handled = yield* push(connected, ev.status("busy")).pipe(Effect.forkScoped);
+          yield* TestClock.adjust("11 seconds");
+          yield* Fiber.join(handled);
+          yield* TestClock.adjust("2 seconds");
+
+          const terminal = yield* turn.awaitTerminal();
+          assert.equal(terminal.status, "failed");
+          assert.isTrue(terminal.status === "failed" && terminal.runtimeLost);
+          assert.deepEqual(finalTexts(harness), ["completed:working"]);
+          assert.lengthOf(
+            harness.eventsOf("background_work.lost"),
+            call === "child messages" ? 1 : 0,
+          );
+          if (call === "child messages") {
+            assert.equal(harness.eventsOf("subagent.updated").at(-1)?.subagent.status, "failed");
+          }
+        }),
+    );
+
+    it.effect("stops waiting for a subagent history that never reads", () =>
+      Effect.gen(function* () {
+        let messages: ReadonlyArray<unknown> = [];
+        const { thread, push, promptIds, harness } = yield* openHarness({
+          suffix: "history-child-unreadable",
+          continueLost: true,
+          session: {
+            status: async () => ok({}),
+            messages: async ({ sessionID }: { sessionID: string }) => {
+              if (sessionID === "child") throw new Error("ECONNRESET");
+              return ok(messages);
+            },
+          },
+        });
+        yield* push(connected);
+        const turn = yield* thread.startTurn("hello");
+        const prompt = promptIds[0]!;
+        const part = ev.task("task-1", "completed", "child", { bg: true }).properties.part;
+        yield* push(ev.user(prompt), ev.status("busy"), ev.created("child"), {
+          type: "message.part.updated",
+          properties: { sessionID: "root", part },
+        });
+        const launching = hReply("msg_a", prompt, [], calls);
+        messages = [
+          hUser(prompt),
+          { ...launching, parts: [{ ...part, messageID: "msg_a" }] },
+          hReply("msg_b", prompt, [hText("launched")]),
+        ];
+        yield* push(connected, ev.status("busy"));
+        for (let second = 0; second < 180; second += 5) yield* TestClock.adjust("5 seconds");
+
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.equal(harness.eventsOf("subagent.updated").at(-1)?.subagent.status, "failed");
+        assert.lengthOf(harness.eventsOf("background_work.lost"), 1);
+      }),
+    );
+
+    it.effect("ends the session when its own server exits", () =>
+      Effect.gen(function* () {
+        const exitCode = yield* Deferred.make<number>();
+        const { thread, push, promptIds, harness } = yield* openHarness({
+          suffix: "exit-ends-session",
+          exitCode: Deferred.await(exitCode),
+        });
+        const turn = yield* thread.startTurn("hello");
+        yield* push(ev.user(promptIds[0]!), ev.status("busy"));
+        // The event stream stays open: the SDK keeps retrying a server that is gone.
+        yield* Deferred.succeed(exitCode, 1);
+        yield* turn.awaitTerminal();
+        // A session left registered would refuse the continuation this loss starts.
+        assert.isTrue(Exit.isSuccess(yield* harness.awaitStreamExit()));
+      }),
     );
 
     it.effect.each(["owned-exit", "closed"] as const)("isolates wake teardown on %s", (mode) =>

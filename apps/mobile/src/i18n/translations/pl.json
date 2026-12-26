@@ -1831,7 +1831,7 @@
   "09f80834666668e9": "Sprawdzaj aktualizacje dostawców",
   "a3835242b9d3f31e": "Sprawdzaj nowsze wersje zainstalowanych CLI dostawców i pobieraj aktualizacje katalogu modeli. Gdy wyłączone, nowe modele mogą się nie pojawiać.",
   "c215cdcdd8d10f69": "Kontynuuj po ponownym uruchomieniu",
-  "cc219dda86f357ab": "Wznawiaj przerwane wątki po aktualizacji lub ponownym uruchomieniu.",
+  "30d3f4ceed40fa00": "Wznawiaj przerwane wątki po aktualizacji, ponownym uruchomieniu lub utracie połączenia z dostawcą.",
   "ed2b58aa84b4ca1c": "Nie usypiaj, gdy pracują agenci",
   "6422aaf10e826a7a": "Powstrzymuj komputer przed usypianiem, gdy pracują agenci. Zamknięcie pokrywy laptopa nadal go usypia.",
   "b35682794f0edef1": "Połączenia",

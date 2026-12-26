@@ -1292,6 +1292,8 @@ describe("Regressions: Steering & Stop Safety", () => {
             ],
           );
         }),
+        // The lost turn is continued ahead of the held messages.
+        Story.turnStarts(t1),
       );
     },
   );

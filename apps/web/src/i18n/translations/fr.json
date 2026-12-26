@@ -10452,7 +10452,7 @@
   "c509b1f3f867965e": "Vérifie si des versions plus récentes des CLI de fournisseurs installées sont disponibles et récupère les mises à jour du catalogue de modèles. Désactivé, les nouveaux modèles peuvent ne pas apparaître.",
   "0f07e21a024523ec": "Réinitialiser la vérification des mises à jour des fournisseurs à la valeur par défaut",
   "be59e72e2dd9153b": "Vérifier les versions des fournisseurs",
-  "300f34b1fe2a3b6a": "Reprend automatiquement les fils interrompus après une mise à jour, un plantage ou un redémarrage de la machine dans les environnements sélectionnés.",
+  "3f8285c948d8a013": "Reprend automatiquement les fils interrompus après une mise à jour, un plantage, un redémarrage de la machine ou une perte de connexion au fournisseur dans les environnements sélectionnés.",
   "e65136ce506339f5": "Tous les environnements connectés sélectionnés doivent prendre en charge la reprise après redémarrage.",
   "2bcccc63d8bf9734": "Réinitialiser la reprise des fils après un redémarrage à la valeur par défaut",
   "648e1a87627b7bf8": "Empêche l’ordinateur de se mettre en veille pendant que les agents travaillent, puis le laisse se mettre en veille quand ils ont terminé. Fermer le capot d’un portable le met quand même en veille.",

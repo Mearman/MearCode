@@ -16,6 +16,7 @@ import {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isDelegatedAppThread,
+  isDeliveredProviderTurn,
   isOrchestrationV2WorkActive,
   type OrchestrationV2AppThread,
   type OrchestrationV2CheckpointScope,
@@ -55,6 +56,7 @@ import { ThreadViewers } from "./ThreadViewers.ts";
 import { makeTurnUsageCheckpoints } from "./turnUsageCheckpoints.ts";
 import { shouldPrepareBackgroundCompaction } from "./BackgroundCompaction.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -66,7 +68,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
-import type { ProjectionStoreV2Error } from "./ProjectionStore.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import {
   knownProviderFailureMessage,
   makeProviderFailure,
@@ -105,6 +107,11 @@ type ProviderTerminalEvent = Extract<
   ProviderAdapter.ProviderAdapterEvent,
   { readonly type: "turn.terminal" }
 >;
+
+interface LossCut {
+  readonly providerTurn: OrchestrationV2ProviderTurn;
+  readonly effect: EffectOutbox.PendingOrchestrationEffectV2;
+}
 
 function isTerminalProviderTurnStatus(status: OrchestrationV2ProviderTurn["status"]): boolean {
   return (
@@ -740,8 +747,11 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly relatedThreadIds?: ReadonlyArray<ThreadId>;
   readonly relatedProviderThreadIds?: ReadonlyArray<ProviderThreadId>;
   readonly readLatestProviderTurnOrdinal?: ProviderAdapter.ProviderAdapterTurnInput["readLatestProviderTurnOrdinal"];
-  readonly shouldStartProviderTurn?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
-  readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  readonly shouldStartProviderTurn?: () => Effect.Effect<
+    boolean,
+    ProjectionStore.ProjectionStoreV2Error
+  >;
+  readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStore.ProjectionStoreV2Error>;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
   readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
   readonly hasWorkspaceMoved?: () => Effect.Effect<boolean, never>;
@@ -760,7 +770,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly loadUnsettledWork?: (
     threadId: ThreadId,
     nodeIds: ReadonlyArray<NodeId>,
-  ) => Effect.Effect<UnsettledWork, ProjectionStoreV2Error>;
+  ) => Effect.Effect<UnsettledWork, ProjectionStore.ProjectionStoreV2Error>;
   /**
    * Runs the turn in a fresh native session when its start found the native session gone,
    * returning that session's thread, or undefined to let the start fail.
@@ -808,6 +818,8 @@ export const layer: Layer.Layer<
   | DelegateLaunches.DelegateLaunches
   | CheckpointService.CheckpointServiceV2
   | ThreadViewers
+  | EffectOutbox.EffectOutboxV2
+  | ProjectionStore.ProjectionStoreV2
   | EventSink.EventSinkV2
   | IdAllocator.IdAllocatorV2
   | ProviderEventIngestor.ProviderEventIngestorV2
@@ -827,6 +839,8 @@ export const layer: Layer.Layer<
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const viewers = yield* ThreadViewers;
     const eventSink = yield* EventSink.EventSinkV2;
+    const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
+    const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -877,7 +891,10 @@ export const layer: Layer.Layer<
         readonly checkpointScope: OrchestrationV2CheckpointScope;
         readonly providerThread: OrchestrationV2ProviderThread;
         readonly attempt: OrchestrationV2RunAttempt;
-        readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
+        readonly shouldFinalizeRun?: () => Effect.Effect<
+          boolean,
+          ProjectionStore.ProjectionStoreV2Error
+        >;
         readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
         readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
         readonly openRunOwnedSubagents?: OpenRunOwnedSubagentProjection;
@@ -892,6 +909,8 @@ export const layer: Layer.Layer<
         readonly completedAt?: DateTime.Utc;
         readonly failureItemPersisted: boolean;
         readonly refreshAfterTurn: Effect.Effect<void>;
+        // Settles the run as cut by the loss of its provider, to be continued, instead of failed.
+        readonly cut?: LossCut;
         readonly writeIfRunCurrent?: {
           readonly activeAttemptId: RunAttemptId;
           readonly expectedStatus: OrchestrationV2Run["status"];
@@ -899,9 +918,14 @@ export const layer: Layer.Layer<
         };
       }) {
         const completedAt = input.completedAt ?? (yield* DateTime.now);
+        const persistedStatus = input.cut === undefined ? input.terminal.status : "cancelled";
+        const abandonedProviderTurn =
+          input.cut === undefined
+            ? input.abandonedProviderTurn
+            : { ...input.cut.providerTurn, status: "cancelled" as const, completedAt };
         const finalizedAttempt: OrchestrationV2RunAttempt = {
           ...input.attempt,
-          status: input.terminal.status,
+          status: persistedStatus,
           completedAt,
         };
         const allocateEventId = () => idAllocator.allocate.event({ threadId: input.run.threadId });
@@ -997,7 +1021,6 @@ export const layer: Layer.Layer<
               })
             : [];
         // The run settles now; turn-end checkpoint capture follows on this thread's effect lane.
-        const persistedStatus = input.terminal.status;
         // Omit delegatedCompletion; the startup snapshot must not overwrite newer acknowledgements, successors, or Stop barriers.
         const { delegatedCompletion: _delegatedCompletion, ...runWithoutDelegatedCompletion } =
           input.run;
@@ -1058,6 +1081,7 @@ export const layer: Layer.Layer<
           // after the turn settled may only be in the store.
           keepStoredContextUsage: true,
           effects: [
+            ...(input.cut === undefined ? [] : [input.cut.effect]),
             {
               id: `effect:checkpoint.capture:${input.run.id}`,
               commandId: checkpointCaptureCommandId,
@@ -1078,7 +1102,7 @@ export const layer: Layer.Layer<
               completedAt,
               allocateEventId,
             })),
-            ...(input.abandonedProviderTurn === undefined
+            ...(abandonedProviderTurn === undefined
               ? []
               : [
                   {
@@ -1089,7 +1113,7 @@ export const layer: Layer.Layer<
                     nodeId: input.rootNode.id,
                     providerInstanceId: input.run.providerInstanceId,
                     occurredAt: completedAt,
-                    payload: input.abandonedProviderTurn,
+                    payload: abandonedProviderTurn,
                   },
                 ]),
             {
@@ -1240,7 +1264,7 @@ export const layer: Layer.Layer<
             events: finalization.events,
             effects: finalization.effects,
             // A failed attempt can leave a steer waiting forever ahead of its checkpoint.
-            ...(persistedStatus === "failed"
+            ...(input.terminal.status === "failed"
               ? {
                   cancelUnsettledEffects: {
                     effectTypes: ["provider-turn.steer"],
@@ -1519,6 +1543,74 @@ export const layer: Layer.Layer<
             ? Effect.succeed(false)
             : input.hasWorkspaceMoved(),
         );
+        // A provider that dies under a turn leaves it as unfinished as a restart does. Where
+        // continuing is on, the turn is cut and continued instead of failed.
+        const planLossCut = Effect.fn("RunExecutionService.planLossCut")(function* (
+          providerTurn: OrchestrationV2ProviderTurn | null,
+          promptDropped: boolean,
+        ) {
+          const nativeThreadRef = (yield* Ref.get(latestProviderThread)).nativeThreadRef;
+          if (
+            promptDropped ||
+            providerTurn === null ||
+            !isDeliveredProviderTurn(providerTurn) ||
+            providerTurn.status === "completed" ||
+            providerTurn.status === "interrupted" ||
+            // Without a native thread to resume, "continue" would reach an empty conversation.
+            nativeThreadRef?.nativeId == null ||
+            nativeThreadRef.strength !== "strong" ||
+            input.appThread.providerInstanceId !== input.run.providerInstanceId
+          )
+            return undefined;
+          const settings = yield* serverSettings.getSettings;
+          if (
+            !resolveProjectSettings(settings, input.appThread.projectId).settings
+              .continueThreadsAfterServerUpdate ||
+            (yield* projectionStore.hasRunInterruptRequest(input.run.threadId, input.run.id))
+          )
+            return undefined;
+          const resumedFrom = input.run.restartContinuationOfRunId;
+          const previous =
+            resumedFrom === undefined
+              ? undefined
+              : Option.getOrUndefined(
+                  yield* effectOutbox.get(`effect:restart-continuation:${resumedFrom}`),
+                )?.request;
+          return {
+            providerTurn,
+            effect: {
+              id: `effect:restart-continuation:${input.run.id}`,
+              commandId: CommandId.make(`command:provider-loss-continuation:${input.run.id}`),
+              threadId: input.run.threadId,
+              request: {
+                type: "provider-runtime.continue",
+                sourceRunId: input.run.id,
+                cause: "provider_exit",
+                processLossCount:
+                  1 +
+                  (previous?.type === "provider-runtime.continue"
+                    ? (previous.processLossCount ?? 0)
+                    : 0),
+              },
+            },
+          } satisfies LossCut;
+        });
+        // A failure to decide must not leave the run unsettled.
+        const lossCut = (
+          providerTurn: OrchestrationV2ProviderTurn | null,
+          promptDropped: boolean,
+        ) =>
+          planLossCut(providerTurn, promptDropped).pipe(
+            Effect.catchCauseIf(
+              (cause) => !Cause.hasInterruptsOnly(cause),
+              (cause) =>
+                Effect.logWarning("orchestration V2 could not plan a continuation for a lost run", {
+                  runId: input.run.id,
+                  cause,
+                }).pipe(Effect.as(undefined)),
+            ),
+          );
+
         const finalizeRootRun = Effect.fn("RunExecutionService.finalizeRootRun")(function* (
           terminal: ProviderTerminalEvent,
           abandonedProviderTurn?: OrchestrationV2ProviderTurn,
@@ -1541,7 +1633,15 @@ export const layer: Layer.Layer<
                 input.loadDroppedInlineHandoffs !== undefined
                   ? yield* input.loadDroppedInlineHandoffs()
                   : undefined;
+              const cut =
+                settledTerminal.status === "failed" && settledTerminal.runtimeLost === true
+                  ? yield* lossCut(
+                      yield* Ref.get(latestRootProviderTurn),
+                      settledTerminal.promptDropped === true,
+                    )
+                  : undefined;
               return yield* writeFinalRunEvents({
+                ...(cut === undefined ? {} : { cut }),
                 run: input.run,
                 rootNode: input.rootNode,
                 checkpointScope: input.checkpointScope,
@@ -2473,6 +2573,7 @@ export const layer: Layer.Layer<
                       driver: input.providerThread.driver,
                       providerSessionId: input.providerSessionId,
                       raisedByT3: true,
+                      sessionEnded: true,
                       cause: "Provider event stream ended without a root terminal.",
                     }),
                   });
@@ -2619,6 +2720,13 @@ export const layer: Layer.Layer<
                         ),
                       )
                     : [];
+                  const cut =
+                    runtimeLost ||
+                    (isRunExecutionIngestError(squashed) &&
+                      isProviderEventStreamError(squashed.cause) &&
+                      squashed.cause.sessionEnded === true)
+                      ? yield* lossCut(rootProviderTurn, droppedPrompt)
+                      : undefined;
                   let nextRetryWarningAt = completedAt;
                   const writeFailedRun = (snapshot: typeof abandonedProviderTurn) =>
                     writeFinalRunEvents({
@@ -2633,6 +2741,7 @@ export const layer: Layer.Layer<
                       },
                       openRunOwnedSubagents: openSubagents,
                       ...(snapshot === null ? {} : { abandonedProviderTurn: snapshot }),
+                      ...(cut === undefined || snapshot === null ? {} : { cut }),
                       ...(recoveredHandoffs === undefined
                         ? {}
                         : { restoredHandoffs: recoveredHandoffs }),

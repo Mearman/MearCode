@@ -561,6 +561,12 @@ interface OpenCodeSubagentContext {
   launch: ToolPart | null;
 }
 
+// A subagent whose own history never ended its work.
+interface UnfinishedSubagent {
+  readonly context: OpenCodeSubagentContext;
+  readonly part: ToolPart;
+}
+
 /** Root work OpenCode began with no T3 turn, such as a background task's result; held until a run admits it. */
 interface OpenCodeWake {
   readonly events: Array<OpenCodeEvent>;
@@ -1188,6 +1194,38 @@ function isMessageAbortedError(event: Extract<OpenCodeEvent, { type: "session.er
   return event.properties.error?.name === "MessageAbortedError";
 }
 
+// Tries to settle a turn before a subagent with an unreadable history is taken as unfinished.
+const SUBAGENT_READ_ATTEMPTS = 6;
+
+// The reply to the newest user message (a steer or a compaction's "continue" is one), and whether
+// OpenCode's own loop would have ended on it.
+function openCodeHistoryOutcome(history: ReadonlyArray<OpenCodeMessageWithParts>) {
+  const user = history.findLast(({ info }) => info.role === "user");
+  const last = history.findLast(
+    ({ info }) => info.role === "assistant" && info.parentID === user?.info.id,
+  );
+  const reply = last?.info.role === "assistant" ? last.info : undefined;
+  const finished =
+    reply !== undefined &&
+    reply.error === undefined &&
+    reply.time.completed !== undefined &&
+    reply.finish !== undefined &&
+    reply.finish !== "tool-calls" &&
+    reply.finish !== "unknown" &&
+    // Some providers answer "stop" with tool calls still to send back.
+    !last!.parts.some(
+      (part) =>
+        part.type === "tool" &&
+        !part.metadata?.providerExecuted &&
+        !(part.state.status === "error" && part.state.metadata?.interrupted === true),
+    ) &&
+    // An automatic compaction's summary is not the end: OpenCode still has to carry on.
+    !(
+      reply.summary === true && user!.parts.some((part) => part.type === "compaction" && part.auto)
+    );
+  return { reply, finished };
+}
+
 // Node's fetch reports these when the connection failed before the request was sent.
 const OPENCODE_UNSENT_REQUEST_CODES = new Set([
   "ECONNREFUSED",
@@ -1464,6 +1502,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         const pendingRequests = new Map<string, PendingOpenCodeRequest>();
         const pendingRequestsByNativeId = new Map<string, PendingOpenCodeRequest>();
         const subagentsByNativeItemId = new Map<string, OpenCodeSubagentContext>();
+        const runningSubagents = new Map<string, { readonly context: OpenCodeSubagentContext }>();
         const subagentsByChildSessionId = new Map<string, OpenCodeSubagentContext>();
         const relatedSessionOwners = new Map<string, OpenCodeThreadState>();
         // Busy children outlive parent settlement; keep their server open.
@@ -1483,6 +1522,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         const abortController = new AbortController();
         let closing = false;
         let hasConnected = false;
+        let reconnects = 0;
         // Orders native events with turn installation, so a held wake replays before later events.
         const eventPermit = Semaphore.makeUnsafe(1);
 
@@ -1560,7 +1600,34 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           });
           const failure = yield* visit(rootId, false);
           if (failure) return yield* failure;
+          return visited;
         }, Effect.timeout("15 seconds"));
+
+        // True once a server T3 cannot kill says neither the session nor a child of it is working,
+        // so that asking again cannot run beside the old turn.
+        const confirmStopped = Effect.fnUntraced(
+          function* (rootId: string) {
+            yield* sdkCall("session.abort", { sessionID: rootId }, (signal) =>
+              client.session.abort({ sessionID: rootId }, { signal }),
+            ).pipe(Effect.catchIf(isOpenCodeNotFound, () => Effect.void));
+            const sessionIds = yield* abortDescendants(rootId);
+            const statuses = unwrapData(
+              "session.status",
+              yield* sdkCall("session.status", { sessionID: rootId }, (signal) =>
+                client.session.status(undefined, { signal }),
+              ),
+            );
+            return Array.from(sessionIds).every(
+              (sessionId) => (statuses[sessionId]?.type ?? "idle") === "idle",
+            );
+          },
+          Effect.timeout("15 seconds"),
+          Effect.orElseSucceed(() => false),
+        );
+        // Turns on an external server that it confirmed stopped after the event stream was lost.
+        const continueLostTurns = input.continueLostTurns ?? (() => Effect.succeed(false));
+        const stoppedExternalTurns = new WeakSet<ActiveOpenCodeTurn>();
+        const unstoppedExternalTurns = new WeakSet<ActiveOpenCodeTurn>();
 
         const updateProviderSession =
           /* Provider events include streaming deltas; avoid a span for each update. */
@@ -2108,6 +2175,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 ? toolCompletedAt(part, now)
                 : now;
           const subagentStatus: OrchestrationV2Subagent["status"] = status.item;
+          if (subagentStatus === "running" || subagentStatus === "pending") {
+            runningSubagents.set(context.nativeItemId, { context });
+          } else {
+            runningSubagents.delete(context.nativeItemId);
+          }
           const subagent: OrchestrationV2Subagent = {
             id: nodeId,
             threadId: turn.threadId,
@@ -2208,6 +2280,267 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 context.launch,
                 childOutcome,
               );
+            }
+          }
+        });
+
+        // Said before the turns end, which starts their continuations.
+        const reportLostSubagents = Effect.fnUntraced(function* (
+          isLost: (state: OpenCodeThreadState) => boolean,
+          // Named when the rest are still alive.
+          only?: ReadonlySet<string>,
+        ) {
+          for (const state of threads.values()) {
+            const threadId = state.providerThread.appThreadId;
+            if (threadId === null || state.parentSubagent !== null || !isLost(state)) continue;
+            const tasks = Array.from(runningSubagents.values())
+              .filter(({ context }) => {
+                let owner = context.parentState;
+                while (owner.parentSubagent !== null) owner = owner.parentSubagent.parentState;
+                return owner === state && (only?.has(context.nativeItemId) ?? true);
+              })
+              .map(({ context }) => ({
+                taskId: context.nativeItemId,
+                kind: "subagent" as const,
+                ...(context.title?.trim() ? { description: context.title.trim() } : {}),
+              }));
+            if (tasks.length === 0) continue;
+            yield* emitProviderEvent({
+              type: "background_work.lost",
+              driver: OPENCODE_PROVIDER,
+              threadId,
+              providerThreadId: state.providerThread.id,
+              tasks,
+            });
+          }
+          if (only === undefined) runningSubagents.clear();
+          else for (const id of only) runningSubagents.delete(id);
+        });
+
+        const endSubagent = Effect.fnUntraced(function* (
+          subagent: UnfinishedSubagent,
+          status: TerminalTurnStatus,
+        ) {
+          const { context, part } = subagent;
+          const childSessionId = context.childSessionId!;
+          const childState = threads.get(childSessionId);
+          if (childState?.activeTurn) {
+            yield* finalizeTurn(childState, childState.activeTurn, status);
+          }
+          busySessionIds.delete(childSessionId);
+          unstartedSessionIds.delete(childSessionId);
+          yield* emitSubagent(context.parentState, context.parentTurn, part, status);
+        });
+
+        // Messages and parts that ended while the event stream was down are never sent again, for
+        // this session or the subagents under it. Returns the subagents nothing ever ended, and whether
+        // some subagent's history could not be read.
+        const replayHistory: (
+          state: OpenCodeThreadState,
+          history: ReadonlyArray<OpenCodeMessageWithParts>,
+          statuses: Record<string, { readonly type: string }>,
+        ) => Effect.Effect<
+          { readonly unfinished: ReadonlyArray<UnfinishedSubagent>; readonly unread: boolean },
+          Effect.Error<ReturnType<typeof handlePartUpdated>>
+        > = Effect.fnUntraced(function* (state, history, statuses) {
+          const sessionID = state.nativeSessionId;
+          const isIdle = (id: string) => (statuses[id]?.type ?? "idle") === "idle";
+          const taskParts = new Map<string, ToolPart>();
+          const tasks = new Set(
+            Array.from(runningSubagents.values())
+              .filter(({ context }) => context.parentState === state)
+              .map(({ context }) => context.nativeItemId),
+          );
+          for (const { info, parts } of history) {
+            yield* handleMessageUpdated({ properties: { sessionID, info } });
+            const turn = state.activeTurn;
+            // A root turn's prompt is T3's own; a subagent's is part of its thread.
+            if (turn === null || (turn.isRoot && info.role !== "assistant")) continue;
+            for (const part of parts) {
+              if (part.type === "tool" && part.tool.toLowerCase() === "task") {
+                const childSessionId = taskSessionId(part);
+                if (childSessionId === null) continue;
+                tasks.add(part.id);
+                taskParts.set(part.id, part);
+                // A settled subagent's part says only how it was launched, not how it ended.
+                if (subagentsByNativeItemId.has(part.id) && !runningSubagents.has(part.id))
+                  continue;
+                const launchedInBackground =
+                  part.state.status === "completed" && part.state.metadata["background"] === true;
+                if (launchedInBackground || !isIdle(childSessionId))
+                  busySessionIds.add(childSessionId);
+              } else if (part.type === "tool") {
+                // Nothing would end a tool that history still shows as unfinished.
+                if (part.state.status !== "completed" && part.state.status !== "error") continue;
+              } else if (
+                (part.type === "text" || part.type === "reasoning") &&
+                info.role === "assistant" &&
+                part.time?.end === undefined &&
+                info.time.completed === undefined
+              ) {
+                continue;
+              }
+              if (pendingText.get(turn)?.part.id === part.id) pendingText.delete(turn);
+              yield* handlePartUpdated({ properties: { sessionID, part, time: 0 } });
+            }
+          }
+
+          const unfinished: Array<UnfinishedSubagent> = [];
+          let unread = false;
+          for (const id of tasks) {
+            const context = subagentsByNativeItemId.get(id);
+            const childSessionId = context?.childSessionId;
+            if (context?.parentState !== state || !childSessionId || !isIdle(childSessionId))
+              continue;
+            const childState = threads.get(childSessionId);
+            if (childState === undefined) continue;
+            const read = yield* readMessages(childSessionId).pipe(
+              // A session the server no longer has holds nothing that ended its work.
+              Effect.catchIf(isOpenCodeNotFound, () => Effect.succeed([])),
+              Effect.timeout("10 seconds"),
+              Effect.option,
+            );
+            if (Option.isNone(read)) {
+              unread = true;
+              const launch = context.launch ?? taskParts.get(id);
+              if (runningSubagents.has(id) && launch !== undefined)
+                unfinished.push({ context, part: launch });
+              continue;
+            }
+            const prompts = read.value.filter(({ info }) => info.role === "user");
+            const startId =
+              childState.activeTurn?.nativeUserMessageId ??
+              prompts.find(({ info }) => !childState.userMessageIds.includes(info.id))?.info.id ??
+              prompts.at(-1)?.info.id;
+            const childHistory = read.value.slice(
+              read.value.findIndex(({ info }) => info.id === startId),
+            );
+            const nested = yield* replayHistory(childState, childHistory, statuses);
+            unfinished.push(...nested.unfinished);
+            unread ||= nested.unread;
+            const { reply, finished } = openCodeHistoryOutcome(childHistory);
+            const status: TerminalTurnStatus | undefined = finished
+              ? "completed"
+              : reply?.error === undefined
+                ? undefined
+                : reply.error.name === "MessageAbortedError"
+                  ? "interrupted"
+                  : "failed";
+            const part = context.launch ?? taskParts.get(id);
+            if (runningSubagents.has(id) && part !== undefined) {
+              if (status === undefined) unfinished.push({ context, part });
+              else yield* endSubagent({ context, part }, status);
+            } else if (status !== undefined && childState.activeTurn !== null) {
+              // Its parent's part already ended it; only its own thread is left.
+              yield* finalizeTurn(childState, childState.activeTurn, status);
+            }
+          }
+          return { unfinished, unread };
+        });
+
+        // A server that came back may have restarted, and then nothing ever ends the turn it had.
+        // True when it could not say yet and has to be asked again.
+        const settleForgottenTurn = Effect.fnUntraced(
+          function* (state: OpenCodeThreadState, turn: ActiveOpenCodeTurn, attempt: number) {
+            const threadId = state.providerThread.appThreadId;
+            if (
+              !turnIsLive(state, turn) ||
+              turn.nativeUserMessageId === null ||
+              threadId === null ||
+              !(yield* continueLostTurns(threadId))
+            )
+              return false;
+            if (turn.admissionPending) return true;
+            const sessionID = state.nativeSessionId;
+            // Read before anything is aborted: after a mere network blip the turn is still busy.
+            const read = yield* Effect.all({
+              statuses: sdkCall("session.status", { sessionID }, (signal) =>
+                client.session.status(undefined, { signal }),
+              ).pipe(Effect.map((response) => unwrapData("session.status", response))),
+              messages: readMessages(sessionID),
+            }).pipe(Effect.timeout("10 seconds"), Effect.option);
+            if (Option.isNone(read)) return true;
+            const { statuses, messages } = read.value;
+            // Stop or a steer may have arrived during the read.
+            if (!turnIsLive(state, turn)) return false;
+            if (turn.admissionPending) return true;
+            const promptIndex = messages.findIndex(
+              ({ info }) => info.id === turn.nativeUserMessageId,
+            );
+            const history = promptIndex < 0 ? [] : messages.slice(promptIndex);
+            const { unfinished, unread } = yield* replayHistory(state, history, statuses);
+            if ((statuses[sessionID]?.type ?? "idle") !== "idle") return false;
+            // A subagent history that keeps failing to read must not hold the turn open for ever.
+            if (unread && attempt < SUBAGENT_READ_ATTEMPTS) return true;
+            const endUnfinished = Effect.forEach(
+              unfinished,
+              (subagent) => endSubagent(subagent, "failed"),
+              { discard: true },
+            );
+            const { reply, finished } = openCodeHistoryOutcome(history);
+            if (finished) {
+              // The server went on without them, so they alone are lost.
+              if (unfinished.length > 0) {
+                yield* reportLostSubagents(
+                  (candidate) => candidate === state,
+                  new Set(unfinished.map(({ context }) => context.nativeItemId)),
+                );
+                yield* endUnfinished;
+              }
+              yield* finalizeTurn(state, turn, "completed");
+              return false;
+            }
+            const failure = makeProviderFailure({
+              message: "The external OpenCode server no longer has this turn running.",
+              class: "transport_error",
+            });
+            // An error it recorded ended the turn itself, such as a stop from another client.
+            if (reply?.error === undefined) {
+              if (!(yield* confirmStopped(sessionID))) return true;
+              stoppedExternalTurns.add(turn);
+              yield* reportLostSubagents((candidate) => candidate === state);
+            }
+            yield* endUnfinished;
+            yield* finalizeTurn(state, turn, "failed", { failure });
+            yield* settleLaunchedSubagents(sessionID, "failed");
+            return false;
+          },
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not settle an OpenCode turn after a reconnect.", cause).pipe(
+              Effect.as(true),
+            ),
+          ),
+        );
+
+        // One reconnect is all that is announced, so this asks until the turn ends or another does.
+        const retryForgottenTurn = Effect.fnUntraced(function* (
+          state: OpenCodeThreadState,
+          turn: ActiveOpenCodeTurn,
+          connectionNumber: number,
+        ) {
+          let delay = Duration.seconds(1);
+          let attempt = 1;
+          let again = true;
+          while (again) {
+            yield* Effect.sleep(delay);
+            delay = Duration.min(Duration.times(delay, 2), Duration.seconds(30));
+            again = yield* eventPermit.withPermit(
+              Effect.suspend(() =>
+                reconnects === connectionNumber
+                  ? settleForgottenTurn(state, turn, ++attempt)
+                  : Effect.succeed(false),
+              ),
+            );
+          }
+        });
+
+        const settleForgottenTurns = Effect.fnUntraced(function* () {
+          const connectionNumber = ++reconnects;
+          for (const state of threads.values()) {
+            const turn = state.activeTurn;
+            if (turn === null || !turn.isRoot) continue;
+            if (yield* settleForgottenTurn(state, turn, 1)) {
+              yield* retryForgottenTurn(state, turn, connectionNumber).pipe(Effect.forkIn(scope));
             }
           }
         });
@@ -2753,6 +3086,15 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               if (nativeStreamFailure !== null) {
                 status = "failed";
                 terminal = { failure: nativeStreamFailure, threadDisposition: "broken" };
+                if (unstoppedExternalTurns.has(turn)) {
+                  terminal = {
+                    ...terminal,
+                    failure: makeProviderFailure({
+                      message: `${nativeStreamFailure.message} The turn may still be running on the external OpenCode server, so it was not continued.`,
+                      class: "transport_error",
+                    }),
+                  };
+                }
               }
               let lastError = sessionEntity.lastError;
               if (status === "completed" && turn.contextOverflow !== null) {
@@ -2858,6 +3200,12 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                         turn,
                         `terminal-failure:${turn.providerTurnId}`,
                       ),
+                      // An external server outlives this session, so it must say the turn stopped.
+                      ...(!turn.interrupted &&
+                      (stoppedExternalTurns.has(turn) ||
+                        (nativeStreamFailure !== null && !connection.external))
+                        ? { runtimeLost: true as const }
+                        : {}),
                       status,
                       failure:
                         terminal?.failure ??
@@ -3175,7 +3523,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         });
 
         const handleMessageUpdated = Effect.fnUntraced(function* (
-          event: Extract<OpenCodeEvent, { type: "message.updated" }>,
+          event: Pick<Extract<OpenCodeEvent, { type: "message.updated" }>, "properties">,
         ) {
           const state = threads.get(event.properties.sessionID);
           if (state === undefined) return;
@@ -3232,7 +3580,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         });
 
         const handlePartUpdated = Effect.fnUntraced(function* (
-          event: Extract<OpenCodeEvent, { type: "message.part.updated" }>,
+          event: Pick<Extract<OpenCodeEvent, { type: "message.part.updated" }>, "properties">,
         ) {
           const part = event.properties.part;
           const state = threads.get(part.sessionID);
@@ -3562,6 +3910,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 for (const state of threads.values()) {
                   if (state.activeTurn !== null) state.activeTurn.usage.complete = false;
                 }
+                if (connection.external) yield* settleForgottenTurns();
               }
               hasConnected = true;
               return;
@@ -3805,11 +4154,33 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               const detail = Exit.isSuccess(exit)
                 ? "OpenCode event stream ended unexpectedly."
                 : OpenCodeRuntime.openCodeRuntimeErrorDetail(Cause.squash(exit.cause));
+              // Set first, so nothing new starts on this session while the old turn is stopped.
               nativeStreamFailure = makeProviderFailure({
                 message: detail,
                 class: "transport_error",
               });
+              // Asked before anything is published: the failure events can release this session.
+              if (connection.external) {
+                for (const state of threads.values()) {
+                  const turn = state.activeTurn;
+                  const threadId = state.providerThread.appThreadId;
+                  if (turn === null || !turn.isRoot || turn.interrupted || threadId === null)
+                    continue;
+                  // Without a continuation to start, the turn is left running as it always was.
+                  if (!(yield* continueLostTurns(threadId))) continue;
+                  // A late admission read must not settle the turn this aborts as completed.
+                  turn.admissionGeneration += 1;
+                  if (yield* confirmStopped(state.nativeSessionId)) stoppedExternalTurns.add(turn);
+                  else unstoppedExternalTurns.add(turn);
+                }
+              }
               yield* updateProviderSession("error", detail);
+              // An external server keeps the subagents of a turn it did not stop.
+              yield* reportLostSubagents(
+                (state) =>
+                  !connection.external ||
+                  (state.activeTurn !== null && stoppedExternalTurns.has(state.activeTurn)),
+              );
               for (const state of threads.values()) {
                 // No continuation can admit a wake this stream will never finish.
                 state.wake = null;
@@ -3838,6 +4209,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                       class: "transport_error",
                     });
                     yield* updateProviderSession("error", detail);
+                    yield* reportLostSubagents(() => true);
                     for (const state of threads.values()) {
                       state.wake = null;
                       if (state.activeTurn !== null) {
@@ -3850,6 +4222,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                         });
                       }
                     }
+                    // The event stream retries a dead server for ever, and nothing else ends this
+                    // session, so a continuation would be handed to it.
+                    yield* Queue.end(events);
                   }),
             ),
             Effect.forkIn(scope),

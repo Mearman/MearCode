@@ -183,6 +183,7 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
       ThreadCommandExecutor.layer,
     ),
   ),
+  Layer.provide(Layer.mergeAll(EffectOutbox.layer, ProjectionStore.layer)),
 );
 
 const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pipe(

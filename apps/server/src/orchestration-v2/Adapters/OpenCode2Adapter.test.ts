@@ -486,7 +486,9 @@ const nativeGoal = (status: "active" | "paused" | "complete") => ({
   reason: "Checked proof.txt",
 });
 
-type ReplayOpts = Parameters<typeof openCode2ReplayAdapter>[1];
+type ReplayOpts = Parameters<typeof openCode2ReplayAdapter>[1] & {
+  readonly continueLostTurns?: boolean;
+};
 type ResumedOpts = ReplayOpts & {
   readonly version?: "2.2.1" | "2.2.5" | "2.2.6";
   readonly shellRecovery?: ReadonlyArray<ProviderReplayEntry>;
@@ -506,6 +508,7 @@ const openHarness = Effect.fn("openHarness")(function* (
     providerSessionId,
     modelSelection: bigPickle,
     runtimePolicy: policy(),
+    continueLostTurns: () => Effect.succeed(opts?.continueLostTurns ?? false),
   });
 });
 
@@ -675,12 +678,15 @@ const reconnected = (
   ended?: "succeeded",
   asst: Record<string, unknown> = {},
   steers: ReadonlyArray<string> = [],
+  // Newest first, written after the execution that ended.
+  later: ReadonlyArray<unknown> = [],
 ): ReadonlyArray<ProviderReplayEntry> => [
   { type: "runtime_exit", status: "success" },
   out("event.subscribe"),
   ...activeSeq(active),
   ...msgList(
     [
+      ...later,
       ...(ended ? [idleMsg("msg_idle_gap", ended, 3)] : []),
       {
         id: "msg_assistant_gap",
@@ -1039,6 +1045,35 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         external: true,
       });
       yield* thread.startTurn("hi");
+    }),
+  );
+
+  it.effect("reports the background shell a dead server took", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed(
+        [
+          ...promptSeq(),
+          execStart(),
+          ...toolOk(
+            "call-shell",
+            "shell",
+            { command: "echo retained", background: true },
+            [{ type: "text", text: "Launched" }],
+            { shellID: "sh_lost" },
+          ),
+          ...shellOut("retained\n", 9),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...req("session.active", undefined, { status: 401, body: { message: "Unavailable" } }),
+        ],
+        { external: false },
+      );
+      yield* thread.startTurn("hi");
+      const lost = yield* harness.awaitEventOf("background_work.lost");
+      assert.include(
+        lost.tasks.map((task) => task.taskId),
+        "sh_lost",
+      );
     }),
   );
 
@@ -2618,6 +2653,279 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  it.effect.each([
+    { name: "an external server", external: true, continueLostTurns: true, lost: true },
+    { name: "its own server", external: false, continueLostTurns: true, lost: true },
+    {
+      name: "a server with continuation off",
+      external: true,
+      continueLostTurns: false,
+      lost: false,
+    },
+  ])("ends a turn that $name forgot across a reconnect", ({ external, continueLostTurns, lost }) =>
+    Effect.gen(function* () {
+      const { thread } = yield* openResumed(
+        [
+          ...promptSeq("<any>", PROMPT_ID),
+          ...reconnected({}),
+          // Nothing is left running, and the server is asked before the turn is called lost.
+          ...(lost ? [...interruptSeq(SESSION, false), ...activeSeq()] : []),
+        ],
+        { external, continueLostTurns },
+      );
+      const terminal = (yield* thread.turn("hi")).terminal;
+      assert.equal(terminal.status, lost ? "failed" : "interrupted");
+      assert.equal(
+        terminal.status === "failed" ? terminal.runtimeLost : undefined,
+        lost ? true : undefined,
+      );
+    }),
+  );
+
+  it.effect.each([
+    { name: "cut", later: [], continueLostTurns: true, status: "failed", lost: true },
+    {
+      name: "answered",
+      later: [idleMsg("msg_idle_steer", "succeeded", 6)],
+      continueLostTurns: true,
+      status: "completed",
+      lost: false,
+    },
+    {
+      name: "cut with continuation off",
+      later: [],
+      continueLostTurns: false,
+      status: "completed",
+      lost: false,
+    },
+  ])(
+    "judges a steer's execution, not the one before it, when it was $name during a disconnect",
+    ({ later, continueLostTurns, status, lost }) =>
+      Effect.gen(function* () {
+        const { thread } = yield* openResumed(
+          [
+            ...promptSeq("<any>", PROMPT_ID),
+            ...reconnected(
+              {},
+              "succeeded",
+              {},
+              [],
+              [
+                ...later,
+                {
+                  id: "msg_assistant_steer",
+                  time: { created: 5 },
+                  type: "assistant",
+                  agent: "build",
+                  model: defaultModel,
+                  content: [{ type: "text", text: "Half an ans" }],
+                },
+                userMsg("msg_user_steer", "steered", 4),
+              ],
+            ),
+            ...(lost ? [...interruptSeq(SESSION, false), ...activeSeq()] : []),
+          ],
+          { external: true, continueLostTurns },
+        );
+        const terminal = (yield* thread.turn("hi")).terminal;
+        assert.equal(terminal.status, status);
+        assert.equal(
+          terminal.status === "failed" ? terminal.runtimeLost : undefined,
+          lost ? true : undefined,
+        );
+      }),
+  );
+
+  it.effect("names the subagent a forgotten turn took before the turn ends", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed(
+        [
+          ...promptSeq("<any>", PROMPT_ID),
+          execStart(),
+          ...subagentStart(SESSION, "call-background", CHILD, "Sleep"),
+          returnedRunning(),
+          execStart(CHILD),
+          ...reconnected({}),
+          ...interruptSeq(SESSION, false),
+          ...interruptSeq(CHILD, false),
+          ...activeSeq(),
+        ],
+        { external: true, continueLostTurns: true },
+      );
+      yield* thread.startTurn("hi");
+      yield* harness.awaitEventOf("turn.terminal");
+      assert.deepEqual(
+        harness
+          .eventsOf("background_work.lost")
+          .flatMap((event) => event.tasks.map((task) => task.description)),
+        ["Sleep"],
+      );
+      const types = harness.events().map((event) => event.type);
+      assert.isBelow(types.indexOf("background_work.lost"), types.indexOf("turn.terminal"));
+    }),
+  );
+
+  it.effect.each([
+    { name: "died with the server", ends: [], status: "interrupted", lost: ["Sleep"] },
+    {
+      name: "finished while disconnected",
+      ends: [idleMsg("msg_idle_child", "succeeded", 3)],
+      status: "completed",
+      lost: [],
+    },
+  ])(
+    "after a reconnect under a finished turn, records a background subagent that $name",
+    ({ ends, status, lost }) =>
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openResumed(
+          [
+            ...promptSeq("<any>", PROMPT_ID),
+            execStart(),
+            ...subagentStart(SESSION, "call-background", CHILD, "Sleep"),
+            returnedRunning(),
+            ev("session.inbox.enqueued", {
+              sessionID: CHILD,
+              inboxID: "msg_child_prompt",
+              item: { type: "user", delivery: "steer", payload: { text: "look" } },
+            }),
+            execStart(CHILD),
+            execOk(),
+            { type: "runtime_exit", status: "success" },
+            out("event.subscribe"),
+            ...activeSeq(),
+            ...msgList([...ends, userMsg("msg_child_prompt", "look")], {
+              sessionID: CHILD,
+              limit: "50",
+            }),
+          ],
+          { external: true, continueLostTurns: true },
+        );
+        assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+        yield* harness.awaitEventOf(
+          "subagent.updated",
+          (event) => event.subagent.status === status,
+        );
+        assert.deepEqual(
+          harness
+            .eventsOf("background_work.lost")
+            .flatMap((event) => event.tasks.map((task) => task.description)),
+          lost,
+        );
+      }),
+  );
+
+  const childDone = [idleMsg("msg_idle_child", "succeeded", 3)];
+  // A background child running under the prompted turn when the stream drops.
+  const childRunning = [
+    ...promptSeq("<any>", PROMPT_ID),
+    execStart(),
+    ...subagentStart(SESSION, "call-background", CHILD, "Sleep"),
+    returnedRunning(),
+    ev("session.inbox.enqueued", {
+      sessionID: CHILD,
+      inboxID: "msg_child_prompt",
+      item: { type: "user", delivery: "steer", payload: { text: "look" } },
+    }),
+    execStart(CHILD),
+  ];
+  const childHistory = (ends: ReadonlyArray<unknown>) =>
+    msgList([...ends, userMsg("msg_child_prompt", "look")], { sessionID: CHILD, limit: "50" });
+  const lostNames = (harness: AdapterHarness.AdapterHarness) =>
+    harness
+      .eventsOf("background_work.lost")
+      .flatMap((event) => event.tasks.map((task) => task.description));
+  const parentReadFails = req(
+    "message.list",
+    { sessionID: SESSION, order: "desc", limit: "50" },
+    { status: 503, body: { message: "Unavailable" } },
+  );
+
+  it.effect.each([
+    { name: "died with the server", ends: [], status: "interrupted" },
+    { name: "finished while disconnected", ends: childDone, status: "completed" },
+  ])(
+    "after a reconnect that has to be retried, keeps how a background subagent that $name ended",
+    ({ ends, status }) =>
+      Effect.gen(function* () {
+        const reconnects = yield* Queue.unbounded<void>();
+        const { harness, thread } = yield* openResumed(
+          [
+            ...childRunning,
+            { type: "runtime_exit", status: "success" },
+            out("event.subscribe"),
+            ...activeSeq(),
+            ...childHistory(ends),
+            ...parentReadFails,
+            out("event.subscribe"),
+            ...reconnected({}, "succeeded").slice(2),
+          ],
+          {
+            external: true,
+            continueLostTurns: true,
+            beforeResponse: (path) =>
+              path === "/api/session/active"
+                ? Queue.offer(reconnects, undefined).pipe(Effect.asVoid)
+                : Effect.void,
+          },
+        );
+        const turn = yield* thread.startTurn("hi");
+        yield* Queue.take(reconnects);
+        yield* TestClock.adjust("2 seconds");
+        yield* Queue.take(reconnects);
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        yield* harness.awaitEventOf(
+          "subagent.updated",
+          (event) => event.subagent.status === status,
+        );
+        assert.deepEqual(lostNames(harness), ends.length === 0 ? ["Sleep"] : []);
+      }),
+  );
+
+  it.effect("records a subagent that finished before the drop, its report unread", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed(
+        [
+          ...childRunning,
+          execOk(CHILD),
+          execOk(),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...activeSeq(),
+        ],
+        { external: true, continueLostTurns: true },
+      );
+      assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+      yield* harness.awaitEventOf(
+        "subagent.updated",
+        (event) => event.subagent.status === "completed",
+      );
+      assert.deepEqual(lostNames(harness), []);
+    }),
+  );
+
+  it.effect("does not name a finished subagent as lost with its cut parent", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed(
+        [
+          ...childRunning,
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...activeSeq(),
+          ...childHistory(childDone),
+          ...reconnected({}).slice(4),
+          ...interruptSeq(SESSION, false),
+          ...interruptSeq(CHILD, false),
+          ...activeSeq(),
+        ],
+        { external: true, continueLostTurns: true },
+      );
+      const terminal = (yield* thread.turn("hi")).terminal;
+      assert.equal(terminal.status === "failed" ? terminal.runtimeLost : undefined, true);
+      assert.equal(harness.eventsOf("subagent.updated").at(-1)?.subagent.status, "completed");
+      assert.deepEqual(lostNames(harness), []);
+    }),
+  );
+
   it.effect.each([200, 503] as const)(
     "finishes a workspace command with no execution after HTTP %s status check",
     (status) =>
@@ -2714,10 +3022,46 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
   );
 
   it.effect.each([
-    { name: "external 503s", external: true, status: 503, tries: 5 },
-    { name: "owned 401", external: false, status: 401, tries: 1 },
-  ])("bounds recovery on $name", ({ external, status, tries }) =>
+    {
+      name: "external 503s",
+      external: true,
+      status: 503,
+      tries: 5,
+      afterwards: req(
+        "session.interrupt",
+        { sessionID: SESSION },
+        { status: 503, body: { message: "Unavailable" } },
+      ),
+      runtimeLost: undefined,
+    },
+    {
+      name: "external 503s with the turn then confirmed stopped",
+      external: true,
+      status: 503,
+      tries: 5,
+      afterwards: [...interruptSeq(), ...activeSeq()],
+      runtimeLost: true,
+    },
+    {
+      name: "external 503s with the turn still running",
+      external: true,
+      status: 503,
+      tries: 5,
+      afterwards: [...interruptSeq(), ...activeSeq({ [SESSION]: { type: "running" } })],
+      runtimeLost: undefined,
+    },
+    {
+      name: "external 503s with continuation off",
+      external: true,
+      status: 503,
+      tries: 5,
+      continueLostTurns: false,
+      runtimeLost: undefined,
+    },
+    { name: "owned 401", external: false, status: 401, tries: 1, runtimeLost: true },
+  ])("bounds recovery on $name", (row) =>
     Effect.gen(function* () {
+      const { external, status, tries, afterwards, runtimeLost } = row;
       const q = yield* Queue.unbounded<void>();
       const { thread } = yield* openResumed(
         [
@@ -2727,9 +3071,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             out("event.subscribe"),
             ...req("session.active", undefined, { status, body: { message: "Unavailable" } }),
           ]).flat(),
+          ...(afterwards ?? []),
         ],
         {
           external,
+          continueLostTurns: row.continueLostTurns ?? true,
           beforeResponse: (p) =>
             p === "/api/session/active"
               ? Queue.offer(q, undefined).pipe(Effect.asVoid)
@@ -2743,7 +3089,15 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         yield* TestClock.adjust("2 seconds");
       }
       yield* Queue.take(q);
-      assert.equal((yield* turn.awaitTerminal()).status, "failed");
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      // An external server may still be running the turn, so continuing could run it twice.
+      assert.equal(terminal.status === "failed" ? terminal.runtimeLost : undefined, runtimeLost);
+      if (external && runtimeLost === undefined) {
+        const message = terminal.status === "failed" ? terminal.failure.message : "";
+        if (row.continueLostTurns === false) assert.notInclude(message, "may still be running");
+        else assert.include(message, "may still be running");
+      }
     }),
   );
 

@@ -30,6 +30,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
+import type * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
@@ -88,6 +89,10 @@ export interface OrchestrationEffectExecutorV2Shape {
     effect: EffectOutbox.OrchestrationEffectV2,
     options?: { readonly willRetry: boolean; readonly launchSlot?: LaunchSlot },
   ) => Effect.Effect<void, OrchestrationEffectExecutionError>;
+  /** Runs once an effect's final status is stored, whether it succeeded or gave up. */
+  readonly settled?: (
+    effect: EffectOutbox.OrchestrationEffectV2,
+  ) => Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
 }
 
 export class OrchestrationEffectExecutorV2 extends Context.Service<
@@ -164,6 +169,13 @@ export const layerExecutor: Layer.Layer<
         ),
       );
     return OrchestrationEffectExecutorV2.of({
+      settled: Effect.fn("OrchestrationEffectExecutorV2.settled")(function* (effect) {
+        if (effect.request.type !== "provider-runtime.continue") return;
+        yield* threads.settleRestartContinuation({
+          threadId: effect.threadId,
+          sourceRunId: effect.request.sourceRunId,
+        });
+      }),
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
         switch (effect.request.type) {
@@ -1019,6 +1031,15 @@ export const layerWithOptions = (
           if (Exit.isSuccess(exit) && exit.value === "cancelled") {
             return true;
           }
+          // Only after the effect's final status is stored, which ends what waited on it.
+          const settled = (executor.settled?.(effect) ?? Effect.void).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to follow up a settled effect", {
+                effectId: effect.id,
+                cause,
+              }),
+            ),
+          );
           if (Exit.isSuccess(exit)) {
             return yield* Effect.gen(function* () {
               const completed = yield* outbox.succeed({ effectId: effect.id, workerId });
@@ -1030,6 +1051,7 @@ export const layerWithOptions = (
                   cause: "The worker no longer owns the effect lease.",
                 });
               }
+              yield* settled;
               return true;
             }).pipe(Effect.onError((cause) => recoverPostSuccessSettlement(effect, cause)));
           }
@@ -1056,6 +1078,10 @@ export const layerWithOptions = (
               willRetry: effect.attemptCount < maxAttempts,
             });
           }
+          const finalAttempt =
+            nonRetryable ||
+            (effect.attemptCount >= maxAttempts &&
+              (!ownsStartingRun(effect.request) || cannotSettleRun(exit.cause)));
           const updated = nonRetryable
             ? yield* outbox
                 .succeed({ effectId: effect.id, workerId })
@@ -1081,6 +1107,7 @@ export const layerWithOptions = (
               cause: "The worker no longer owns the effect lease.",
             });
           }
+          if (finalAttempt) yield* settled;
           return true;
         },
         (effect, _filter?: ClaimFilter) =>

@@ -216,6 +216,7 @@ import {
   isRestartNoteSource,
   latestRestartContinuation,
   restartContinuationBlockReason,
+  continuationRefusedItem,
   runOutcome,
 } from "./RestartBackgroundNote.ts";
 import {
@@ -621,6 +622,21 @@ export interface OrchestratorV2Shape {
     threadId: ThreadId,
     options?: { readonly sourceRunId?: RunId; readonly completedRunId?: RunId },
   ) => Effect.Effect<void, OrchestratorProjectionError>;
+  /**
+   * Frees the queue once the continuation of a cut run, lost with its provider or with the server,
+   * has settled without starting: unattended messages are released and the next one starts. A
+   * no-op when the continuation did start, the run was stopped or the thread is gone.
+   */
+  readonly settleRestartContinuation: (input: {
+    readonly threadId: ThreadId;
+    readonly sourceRunId: RunId;
+  }) => Effect.Effect<void, OrchestratorV2Error>;
+  /** Writes in the thread why a cut run was not continued. Repeating it rewrites the same row. */
+  readonly noteContinuationRefused: (input: {
+    readonly threadId: ThreadId;
+    readonly sourceRunId: RunId;
+    readonly message: string;
+  }) => Effect.Effect<void, OrchestratorV2Error>;
   /** Commits cancellation with the child's Stop after descendants accept stopping. */
   readonly cancelDelegatedTask: <E, R>(input: {
     readonly parentThreadId: ThreadId;
@@ -3201,19 +3217,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.projectId,
         queuedRun.providerInstanceId,
       );
+      // A turn cut by a lost provider is owed a continuation, which goes first.
+      const cutByLoss =
+        endedRunId !== undefined &&
+        failedRun?.id === endedRunId &&
+        failedRun.status === "cancelled" &&
+        Option.exists(
+          yield* getRestartContinuation(failedRun),
+          (effect) =>
+            isPendingRestartContinuation(effect) &&
+            effect.request.type === "provider-runtime.continue" &&
+            effect.request.cause === "provider_exit",
+        );
       const providerFailed =
         failureClass !== undefined &&
         failureClass !== "validation_error" &&
         failedRun?.providerInstanceId === queuedRun.providerInstanceId;
-      if (worktreeMissing || instanceDisabled || providerFailed) {
+      if (worktreeMissing || instanceDisabled || providerFailed || cutByLoss) {
         // Holding the next fresh occurrence blocks every later tick of the same task.
+        // A continuation's own prompt names no task; the run it continues does.
+        let originRun = failedRun;
+        while (originRun?.restartContinuationOfRunId !== undefined) {
+          const resumedFrom: RunId = originRun.restartContinuationOfRunId;
+          originRun = projection.runs.find((run) => run.id === resumedFrom) ?? null;
+        }
         const failedTaskId =
-          failedRun !== null &&
+          originRun !== null &&
           (failureClass === "provider_error" || failureClass === "transport_error")
-            ? scheduledRunTaskId(failedRun, projection.turnItems)
+            ? scheduledRunTaskId(originRun, projection.turnItems)
             : undefined;
         const unheld =
-          worktreeMissing || instanceDisabled
+          worktreeMissing || instanceDisabled || cutByLoss
             ? []
             : queuedRunsInDeliveryOrder(projection).filter((run) => {
                 const message = projection.messages.find(
@@ -4126,6 +4160,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+  const restartRetryPendingEvent = Effect.fnUntraced(function* (
+    run: OrchestrationV2Run,
+    pending: boolean,
+  ) {
+    const { restartRetryPending: _, ...rest } = run;
+    return {
+      type: "run.updated" as const,
+      threadId: run.threadId,
+      runId: run.id,
+      providerInstanceId: run.providerInstanceId,
+      occurredAt: yield* DateTime.now,
+      payload: { ...rest, ...(pending ? { restartRetryPending: true as const } : {}) },
+    };
+  });
+
   const readContinuationStartRetry = Effect.fnUntraced(function* (
     threadId: ThreadId,
     runId: RunId,
@@ -4148,11 +4197,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     runId: RunId,
   ) {
     if (yield* projectionStore.hasRunInterruptRequest(threadId, runId)) return false;
+    // Writing the retry wait onto the run brings this reaction round again.
+    if (Option.isSome(yield* effectOutbox.get(`effect:restart-continuation:${runId}`))) return true;
     const retry = yield* readContinuationStartRetry(threadId, runId);
     if (retry === undefined) return false;
     const { run, delayMs } = retry;
     const commandId = CommandId.make(`command:restart-continuation-retry:${run.id}`);
-    // A start retry is not a crash: carry the crash budget forward unchanged.
+    // A start retry is not a crash: carry the crash budget and what was lost forward unchanged.
     const previous =
       run.restartContinuationOfRunId === undefined
         ? undefined
@@ -4161,10 +4212,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               `effect:restart-continuation:${run.restartContinuationOfRunId}`,
             ),
           )?.request;
-    const processLossCount =
-      previous?.type === "provider-runtime.continue" ? previous.processLossCount : undefined;
+    const carried = previous?.type === "provider-runtime.continue" ? previous : undefined;
     yield* writeSystemEvents(
-      [],
+      [yield* restartRetryPendingEvent(run, true)],
       [
         {
           id: `effect:restart-continuation:${run.id}`,
@@ -4173,7 +4223,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           request: {
             type: "provider-runtime.continue",
             sourceRunId: run.id,
-            ...(processLossCount === undefined ? {} : { processLossCount }),
+            ...(carried?.processLossCount === undefined
+              ? {}
+              : { processLossCount: carried.processLossCount }),
+            ...(carried?.cause === undefined ? {} : { cause: carried.cause }),
           },
           availableAt: DateTime.add(yield* DateTime.now, { milliseconds: delayMs }),
         },
@@ -20887,6 +20940,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ));
           // The retry takes over what the run's load kept running.
           if (!retries) yield* endRestartLoad(threadId, run.id);
+          // A continuation that failed for good leaves no completion to release the holds its
+          // cut put on unattended messages, so a scheduled task would never run again.
+          if (!retries && run.restartContinuationOfRunId !== undefined) {
+            yield* threadDispatch.withLock(threadId, releaseUnattendedHolds(threadId, run.id)).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed to release holds after a failed continuation", {
+                  threadId,
+                  cause,
+                }),
+              ),
+            );
+          }
         }
         yield* threadDispatch
           .withLock(
@@ -21316,6 +21381,66 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
   );
 
+  const settleRestartContinuation = Effect.fn("Orchestrator.settleRestartContinuation")(
+    function* (input: { readonly threadId: ThreadId; readonly sourceRunId: RunId }) {
+      yield* threadDispatch.withLock(
+        input.threadId,
+        Effect.gen(function* () {
+          const thread = yield* projectionStore.getThread(input.threadId);
+          if (thread.deletedAt !== null) return;
+          const source = yield* projectionStore.getRun(input.threadId, input.sourceRunId);
+          if (source?.restartRetryPending === true) {
+            yield* writeSystemEvents([yield* restartRetryPendingEvent(source, false)]);
+          }
+          if (thread.archivedAt !== null) return;
+          yield* releaseUnattendedHolds(input.threadId, input.sourceRunId);
+          yield* startNextQueuedRun(input.threadId);
+        }),
+      );
+    },
+    (effect, input) =>
+      effect.pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
+        ),
+      ),
+  );
+
+  const noteContinuationRefused = Effect.fn("Orchestrator.noteContinuationRefused")(
+    function* (input: {
+      readonly threadId: ThreadId;
+      readonly sourceRunId: RunId;
+      readonly message: string;
+    }) {
+      const toError = (cause: unknown) =>
+        new OrchestratorProjectionError({ threadId: input.threadId, cause });
+      const run = yield* projectionStore
+        .getRun(input.threadId, input.sourceRunId)
+        .pipe(Effect.mapError(toError));
+      if (run === undefined) return;
+      const now = yield* DateTime.now;
+      yield* writeSystemEvents([
+        {
+          type: "turn-item.updated",
+          threadId: input.threadId,
+          runId: run.id,
+          ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: continuationRefusedItem({
+            id: idAllocator.derive.runSignalTurnItem({
+              runId: run.id,
+              signal: "continuation-refused",
+            }),
+            run,
+            message: input.message,
+            now,
+          }),
+        },
+      ]).pipe(Effect.mapError(toError));
+    },
+  );
+
   const recoverDelegatedTask = Effect.fn("Orchestrator.recoverDelegatedTask")(
     function* (
       threadId: ThreadId,
@@ -21478,6 +21603,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     resumeQueuedRuns,
     recoverDelegatedTasks,
     recoverDelegatedTask,
+    noteContinuationRefused,
+    settleRestartContinuation,
     cancelDelegatedTask,
     delegatedTaskResultPending,
     interruptRunFollowingRestart,

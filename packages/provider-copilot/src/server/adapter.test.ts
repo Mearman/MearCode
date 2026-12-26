@@ -208,6 +208,22 @@ describe("CopilotAdapter", () => {
       }),
     );
 
+    it.effect("reports the background agent a dead runtime took", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { copilot, harness, thread } = yield* open({ onSend: startBackgroundAgent });
+          yield* thread.turn("Launch an agent");
+          copilot.dead = true;
+          yield* TestClock.adjust("1 minute");
+          const lost = yield* harness.awaitEventOf("background_work.lost");
+          assert.deepEqual(
+            lost.tasks.map((task) => task.kind),
+            ["subagent"],
+          );
+        }),
+      ),
+    );
+
     it.effect("interrupting the answer keeps its background agent and delivers the result", () =>
       Effect.scoped(
         Effect.gen(function* () {

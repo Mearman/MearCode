@@ -53,6 +53,9 @@ import {
   mergeRestartCancelledBackgroundWork,
   latestStartedRun,
   neverStarted,
+  continuationRefusedItem,
+  continuationRefusedNotice,
+  restartContinuationBlockReason,
 } from "./RestartBackgroundNote.ts";
 
 export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRuntimeRecoveryError>()(
@@ -958,6 +961,28 @@ export const make = Effect.gen(function* () {
                   message: detail,
                 }),
           },
+        });
+      }
+      // A turn held by its thread is never queued for continuing, so it says why here.
+      for (const run of continueAfterRestart ? runs : []) {
+        if (run.status !== "running") continue;
+        const reason = restartContinuationBlockReason(projection, run, now, false);
+        const message = reason === undefined ? undefined : continuationRefusedNotice(reason);
+        if (message === undefined) continue;
+        events.push({
+          id: yield* allocateEventId(),
+          type: "turn-item.updated",
+          threadId: projection.thread.id,
+          runId: run.id,
+          ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: continuationRefusedItem({
+            id: ids.derive.runSignalTurnItem({ runId: run.id, signal: "continuation-refused" }),
+            run,
+            message,
+            now,
+          }),
         });
       }
       // Blocking waits die with their turn; let child results wake the parent continuation as async tasks.

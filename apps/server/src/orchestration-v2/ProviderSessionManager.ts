@@ -423,6 +423,8 @@ interface LiveSessionEntry {
   readonly internetAddressByThread: Map<ThreadId, string | undefined>;
   /** Scopes of the starts and rollbacks using this session, which do not count as busy turns. */
   readonly openScopes: Set<Scope.Scope>;
+  /** Turns the provider itself ended: none of them will be cut when the session is lost. */
+  readonly endedTurns: Set<string>;
 }
 
 interface IdleThreadUnload {
@@ -630,6 +632,15 @@ export const layerWithOptions = (
             Effect.map((settings) => settings.backgroundCompactionEnabled),
             Effect.orElseSucceed(() => false),
           );
+      const continueLostTurns = (threadId: ThreadId) =>
+        Option.isNone(serverSettings)
+          ? Effect.succeed(false)
+          : Effect.gen(function* () {
+              const settings = yield* serverSettings.value.getSettings;
+              const thread = yield* projectionStore.getThread(threadId);
+              return resolveProjectSettings(settings, thread.projectId).settings
+                .continueThreadsAfterServerUpdate;
+            }).pipe(Effect.orElseSucceed(() => false));
       // Read per turn, so the feedback instruction follows the setting without a restart.
       const agentFeedbackMode = Option.isNone(serverSettings)
         ? Effect.succeed("off" as const)
@@ -1475,6 +1486,7 @@ export const layerWithOptions = (
               released.push({
                 threadId,
                 providerSessionId,
+                endedTurns: input.entry.endedTurns,
                 providerThreadId: providerThread.id,
                 driver: providerThread.driver,
                 taskIds: new Set(
@@ -1726,15 +1738,28 @@ export const layerWithOptions = (
         function* (
           released: Pick<
             ReleasedProviderThread,
-            "threadId" | "providerSessionId" | "providerThreadId" | "lostTasks" | "lostItems"
+            | "threadId"
+            | "providerSessionId"
+            | "providerThreadId"
+            | "lostTasks"
+            | "lostItems"
+            | "endedTurns"
           >,
+          options?: { readonly activeRunsOnly: true },
         ) {
           const { threadId, providerSessionId, lostTasks, lostItems } = released;
           if (lostTasks.length === 0 && lostItems.length === 0) return;
           const { runs, turnItems } = yield* projectionStore.getThreadRecords(
             threadId,
             ["runs", "turnItems"],
-            { turnItemTypes: lostWorkItemTypes, turnItemStatuses: lostTurnItemStatuses },
+            {
+              turnItemTypes: lostWorkItemTypes,
+              // Before subscribers fail, nothing has ended the items the runtime took.
+              turnItemStatuses:
+                options?.activeRunsOnly === true
+                  ? [...lostTurnItemStatuses, ...activeTurnItemStatuses]
+                  : lostTurnItemStatuses,
+            },
           );
           // Either this release or the run's consumer ended it; a late completion means it finished.
           const lostItemIds = new Set(lostItems.map((item) => item.id));
@@ -1755,6 +1780,11 @@ export const layerWithOptions = (
           for (const { providerThreadId, work } of lost) {
             const run = latestStartedRun(runs, providerThreadId);
             if (run === undefined) continue;
+            if (
+              options?.activeRunsOnly === true &&
+              !(run.status === "preparing" || run.status === "starting" || run.status === "running")
+            )
+              continue;
             const entry = workByRun.get(run.id) ?? { run, work: [] };
             entry.work.push(work);
             workByRun.set(run.id, entry);
@@ -1779,6 +1809,18 @@ export const layerWithOptions = (
                 ),
               },
             });
+            // The pass before subscribers fail only records: a continuation queued then could be
+            // claimed before the run is finalised, and the later pass cannot queue it again.
+            if (options?.activeRunsOnly === true) continue;
+            // A turn the loss cut is settled by its own consumer, which queues this effect with the
+            // loss count. Queued from here it could run first and find nothing to continue.
+            if (
+              (run.status === "preparing" ||
+                run.status === "starting" ||
+                run.status === "running") &&
+              !released.endedTurns.has(busyTurnKey(released.providerThreadId, run.ordinal))
+            )
+              continue;
             effects.push({
               id: `effect:restart-continuation:${run.id}`,
               commandId: CommandId.make(`command:provider-exit-continuation:${run.id}`),
@@ -1876,12 +1918,16 @@ export const layerWithOptions = (
       // A request the event pump is persisting for this runtime lands before
       // the cutoff, and once the entry is gone the pump persists no more for
       // it.
+      // Lost sessions whose scope is still closing; the process may live until it has.
+      const closingSessions = new Map<string, Deferred.Deferred<void>>();
+
       const removeLiveEntry = Effect.fn("ProviderSessionManager.removeLiveEntry")(
         function* (input: {
           readonly providerSessionId: ProviderSessionId;
           readonly onlyIfIdleFiber?: Fiber.Fiber<unknown, unknown>;
           readonly keepIfBusyOtherThan?: OwnBusyTurns;
           readonly keepIf?: Effect.Effect<boolean>;
+          readonly closing?: Deferred.Deferred<void>;
         }): Effect.fn.Return<readonly [Option.Option<LiveSessionEntry>, DateTime.Utc]> {
           const key = sessionKey(input.providerSessionId);
           const candidate = (yield* Ref.get(sessions)).get(key);
@@ -1921,6 +1967,8 @@ export const layerWithOptions = (
                 }
                 const updated = new Map(current);
                 updated.delete(key);
+                // Recorded in the same step, so no open can see neither the session nor its close.
+                if (input.closing !== undefined) closingSessions.set(key, input.closing);
                 return ["removed", updated] as const;
               }),
               DateTime.now,
@@ -1973,7 +2021,7 @@ export const layerWithOptions = (
         return closeExit;
       });
 
-      const releaseEntry = (input: {
+      const releaseEntry = Effect.fnUntraced(function* (input: {
         readonly providerSessionId: ProviderSessionId;
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
@@ -1984,9 +2032,16 @@ export const layerWithOptions = (
         readonly keepIf?: Effect.Effect<boolean>;
         readonly gracefulSubscribers?: boolean;
         readonly eventStreamCause?: Cause.Cause<ProviderAdapter.ProviderAdapterError>;
-      }) =>
-        Effect.acquireUseRelease(
-          removeLiveEntry(input),
+      }) {
+        const closed = input.reason === "runtime_error" ? yield* Deferred.make<void>() : undefined;
+        const finishClosing = Effect.suspend(() => {
+          if (closed === undefined) return Effect.void;
+          const key = sessionKey(input.providerSessionId);
+          if (closingSessions.get(key) === closed) closingSessions.delete(key);
+          return Deferred.succeed(closed, undefined);
+        });
+        return yield* Effect.acquireUseRelease(
+          removeLiveEntry({ ...input, ...(closed === undefined ? {} : { closing: closed }) }),
           ([entry, releasedAt]) =>
             Option.match(entry, {
               onNone: () => Effect.void,
@@ -2003,6 +2058,22 @@ export const layerWithOptions = (
                   });
                   if (input.cancelIdleFiber !== false) {
                     yield* cancelIdleFiber(entry.idleFiber);
+                  }
+                  // A turn still running is cut once subscribers fail, and its continuation
+                  // names only the work already recorded on the run.
+                  if (input.reason === "runtime_error") {
+                    yield* Effect.forEach(
+                      releasedProviderThreads,
+                      (thread) =>
+                        writeReleasedWorkNote(
+                          {
+                            ...thread,
+                            lostItems: thread.lostItems.filter((item) => item.type === "subagent"),
+                          },
+                          { activeRunsOnly: true },
+                        ),
+                      { discard: true },
+                    ).pipe(logReleaseFailure(input.providerSessionId));
                   }
                   const afterDrain = Effect.forEach(
                     releasedProviderThreads,
@@ -2028,7 +2099,7 @@ export const layerWithOptions = (
                   const closeExit = yield* closeScopeWithin(entry.scope, {
                     providerSessionId: input.providerSessionId,
                     reason: input.reason,
-                  });
+                  }).pipe(Effect.ensuring(finishClosing));
                   const records = {
                     entry,
                     reason: input.reason,
@@ -2094,7 +2165,9 @@ export const layerWithOptions = (
               }),
             ),
           ),
+          Effect.ensuring(finishClosing),
         );
+      });
 
       const releaseIfStillIdle = Effect.fn("ProviderSessionManager.releaseIfStillIdle")(
         function* (input: {
@@ -2536,6 +2609,8 @@ export const layerWithOptions = (
               if (entry === undefined || entry.runtime !== runtime) {
                 return [undefined, current] as const;
               }
+              // A replacement attempt runs under the same key.
+              entry.endedTurns.delete(turnKey);
               const updated = new Map(current);
               updated.set(key, {
                 ...entry,
@@ -3686,6 +3761,7 @@ export const layerWithOptions = (
                 providerThreadId: nativeEvent.providerThreadId,
                 lostTasks: nativeEvent.tasks,
                 lostItems: [],
+                endedTurns: entry.endedTurns,
               }).pipe(
                 Effect.mapError(
                   (cause) =>
@@ -3760,6 +3836,12 @@ export const layerWithOptions = (
                         loadedProviderThreadKeyByThread,
                       });
                     });
+                  }
+                  if (
+                    event.type === "turn.terminal" &&
+                    !(event.status === "failed" && event.runtimeLost === true)
+                  ) {
+                    entry.endedTurns.add(busyTurnKey(event.providerThreadId, event.runOrdinal));
                   }
                   // Requests and recovered background commands can arrive before a run subscribes.
                   const threadId = sessionScopedArtifactThreadId(event);
@@ -3850,6 +3932,7 @@ export const layerWithOptions = (
                         driver: entry.runtime.driver,
                         providerSessionId: entry.runtime.providerSessionId,
                         raisedByT3: true,
+                        sessionEnded: true,
                         cause: "Provider event stream ended unexpectedly.",
                       }),
                     );
@@ -4053,6 +4136,10 @@ export const layerWithOptions = (
                   });
                 }
               }
+              if (existing === undefined) {
+                const closing = closingSessions.get(key);
+                if (closing !== undefined) yield* Deferred.await(closing);
+              }
               if (existing !== undefined) {
                 const attached = existing.attachedThreadIds.has(input.threadId);
                 if (!attached && !existing.supportsMultipleProviderThreads) {
@@ -4128,6 +4215,7 @@ export const layerWithOptions = (
                       input.initialTurnAllowsPromptSuggestions === true,
                     promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
+                    continueLostTurns,
                     ...(input.resumeFromSession === undefined
                       ? {}
                       : { resumeFromSession: input.resumeFromSession }),
@@ -4216,6 +4304,7 @@ export const layerWithOptions = (
                 idleThreadUnloads: new Map(),
                 internetAddressByThread: new Map(),
                 openScopes: new Set(),
+                endedTurns: new Set(),
               };
               // Publish the entry and its generation in one step, so an interruption cannot leave a
               // live replacement whose release still looks stale.

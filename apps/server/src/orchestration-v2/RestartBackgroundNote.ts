@@ -1,5 +1,5 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
-import type { MessageId, NodeId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { MessageId, NodeId, RunId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
   isDeliveredProviderTurn,
   latestProviderTurnForAttempt,
@@ -147,6 +147,9 @@ export function cancelledRosterTaskWork(task: OrchestrationV2PendingBackgroundTa
 }
 
 const MAX_NOTE_ENTRIES = 10;
+
+/** How many times in a row one turn is continued after being cut. */
+export const MAX_CONTINUATION_CHAIN = 3;
 
 /** Why background work stopped: a T3 server restart, or the provider process exiting under a live server. */
 export type BackgroundWorkLossCause = "server_restart" | "provider_exit";
@@ -720,6 +723,57 @@ export function restartContinuationBlockReason(
           DateTime.Equivalence(item.completedAt, source.completedAt))),
   );
   if (waitingSecret) return "secret-request";
+}
+
+const CONTINUATION_REFUSALS: Readonly<Record<string, string>> = {
+  archived: "the thread is archived",
+  settled: "the thread is settled",
+  snoozed: "the thread is snoozed",
+  "runtime-request": "it was waiting for an answer or an approval",
+  "secret-request": "it was waiting for a secret",
+  "stop-requested": "it was stopped",
+  "provider-changed": "the thread now uses another provider",
+  "instance-disabled": "its provider is turned off or gone",
+  "above-ceiling": "its permission mode is above what is allowed now",
+  "restart-limit": `it was already continued ${MAX_CONTINUATION_CHAIN} times and was cut again`,
+};
+
+/** The notice that tells the thread why its cut turn was not continued; undefined to say nothing. */
+export function continuationRefusedNotice(reason: string): string | undefined {
+  const because = CONTINUATION_REFUSALS[reason];
+  return because === undefined
+    ? undefined
+    : `This turn was cut short and was not continued, because ${because}.`;
+}
+
+/** The thread row carrying a refusal; one per run, so a repeat rewrites it. */
+export function continuationRefusedItem(input: {
+  readonly id: TurnItemId;
+  readonly run: Pick<OrchestrationV2Run, "id" | "threadId" | "rootNodeId" | "providerThreadId">;
+  readonly message: string;
+  readonly now: DateTime.Utc;
+}): Extract<OrchestrationV2TurnItem, { readonly type: "system_notice" }> {
+  const { run, now } = input;
+  return {
+    id: input.id,
+    threadId: run.threadId,
+    runId: run.id,
+    nodeId: run.rootNodeId,
+    providerThreadId: run.providerThreadId,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    // EventSink allocates the real position, after the run's existing items.
+    ordinal: 0,
+    status: "completed",
+    title: "Not continued",
+    startedAt: now,
+    completedAt: now,
+    updatedAt: now,
+    type: "system_notice",
+    level: "warning",
+    message: input.message,
+  };
 }
 
 export function isRestartContinuationSource(

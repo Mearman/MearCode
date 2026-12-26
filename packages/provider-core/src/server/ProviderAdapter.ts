@@ -304,6 +304,12 @@ export const ProviderAdapterEvent = Schema.Union([
     providerTurnId: ProviderTurnId,
     runOrdinal: PositiveInt,
     failureItemOrdinal: PositiveInt,
+    /**
+     * The provider's runtime is gone under this turn: its process or connection ended, or T3
+     * closed it for not answering. The turn is unfinished rather than refused, so it is never
+     * set for an error a running provider reported.
+     */
+    runtimeLost: Schema.optional(Schema.Literal(true)),
     /** The row the failure lands on; defaults to the turn's `terminal-failure` row. */
     failureItemId: Schema.optional(TurnItemId),
     status: Schema.Literal("failed"),
@@ -580,6 +586,8 @@ export class ProviderAdapterEventStreamError extends Schema.TaggedError<Provider
     detachedThreadId: Schema.optional(ThreadId),
     /** Set when T3 raised this itself; unset when the adapter reported its runtime failing. */
     raisedByT3: Schema.optional(Schema.Boolean),
+    /** Set when T3 raised this because the provider's event stream or session ended on its own. */
+    sessionEnded: Schema.optional(Schema.Literal(true)),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -654,6 +662,11 @@ export interface ProviderAdapterOpenSessionInput {
   readonly promptSuggestions?: Effect.Effect<boolean>;
   /** Labs flag, read live: compact a thread's context beside the turn, where the provider can. */
   readonly backgroundCompaction?: Effect.Effect<boolean>;
+  /**
+   * Whether a turn of this thread lost with its provider would be continued, read when it is lost.
+   * An adapter that has to stop the old turn first does so only when this is true.
+   */
+  readonly continueLostTurns?: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;

@@ -381,6 +381,45 @@ describe("thread execution presentation", () => {
     ).toBe(expected);
   });
 
+  it("offers Stop while a failed restart continuation waits to start again", () => {
+    const failed = {
+      ...run("run-retrying", 2, "failed"),
+      completedAt: now,
+      restartRetryPending: true as const,
+    };
+    const projection = { ...v2Projection, runs: [failed], turnItems: [], updatedAt: now };
+
+    const runtime = deriveThreadRuntime(projection);
+    expect(runtime?.status).toBe("failed");
+    expect(interruptibleRunId(runtime)).toBe(failed.id);
+
+    // The person has already pressed it.
+    const stopped = {
+      ...projection,
+      turnItems: [
+        {
+          type: "run_interrupt_request" as const,
+          id: TurnItemId.make("stop-retrying"),
+          threadId: v2Projection.thread.id,
+          runId: failed.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed" as const,
+          title: null,
+          message: "Stopped by the user.",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+      ],
+    };
+    expect(interruptibleRunId(deriveThreadRuntime(stopped))).toBeNull();
+  });
+
   it("does not expose a queued-only run as interruptible", () => {
     const queuedRun = run("run-queued", 1, "queued");
     const projection = { ...v2Projection, runs: [queuedRun], updatedAt: now };

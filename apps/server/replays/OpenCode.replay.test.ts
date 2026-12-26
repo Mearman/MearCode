@@ -275,9 +275,17 @@ describe("OpenCode replay fixtures", () => {
     }).pipe(Effect.scoped, Effect.provide(layerReplayDeps)),
   );
 
-  it.effect(
-    "settles a background subagent whose end was lost with the stream, and takes the next turn",
-    () =>
+  it.effect.each([
+    { name: "finished", finished: true, status: "completed", result: "CHILD_OK" },
+    {
+      name: "never finished",
+      finished: false,
+      status: "interrupted",
+      result: "lost its connection",
+    },
+  ] as const)(
+    "settles a background subagent that $name while the stream was lost, and takes the next turn",
+    ({ finished, status, result: shown }) =>
       Effect.gen(function* () {
         const name = "opencode2-background-lost";
         const cwd = yield* checkpointWorkspace(name);
@@ -303,12 +311,16 @@ describe("OpenCode replay fixtures", () => {
             out("message.list", { sessionID: BACKGROUND_CHILD, order: "desc", limit: "50" }),
             reply("message.list", {
               data: [
-                {
-                  id: "msg_0eb7a99b0001idleChildTurn0",
-                  time: { created: 4 },
-                  type: "idle",
-                  outcome: "succeeded",
-                },
+                ...(finished
+                  ? [
+                      {
+                        id: "msg_0eb7a99b0001idleChildTurn0",
+                        time: { created: 4 },
+                        type: "idle",
+                        outcome: "succeeded",
+                      },
+                    ]
+                  : []),
                 {
                   id: "msg_0eb7a916c001NRJQJ5gwIT0QnU",
                   time: { created: 3 },
@@ -385,8 +397,8 @@ describe("OpenCode replay fixtures", () => {
           ["completed", "completed"],
         );
         assert.lengthOf(projection.subagents, 1);
-        assert.deepInclude(projection.subagents[0], { status: "interrupted" });
-        assert.include(projection.subagents[0]?.result ?? "", "lost its connection to OpenCode");
+        assert.deepInclude(projection.subagents[0], { status });
+        assert.include(projection.subagents[0]?.result ?? "", shown);
         assert.isFalse(
           projection.turnItems.some(
             (item) => item.status === "running" || item.status === "waiting",
