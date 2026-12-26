@@ -1,6 +1,7 @@
 import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
 import * as NodePerfHooks from "node:perf_hooks";
 
+import { PROCESS_START_TRACE } from "@t3tools/shared/processStartTrace";
 import * as Effect from "effect/Effect";
 
 export interface BlockingSpan {
@@ -58,15 +59,16 @@ export const attribute = (
   };
 };
 
-/** Node added the `child_process.spawn` tracing channel in these releases. */
+/** Whether this Node publishes `child_process.spawn` tracing: 24.15, 25.8 and later. */
 export const reportsProcessStarts = (nodeVersion: string) => {
   const [major = 0, minor = 0] = nodeVersion.split(".").map(Number);
-  return major >= 26 || (major === 25 && minor >= 9) || (major === 24 && minor >= 16);
+  return major >= 26 || (major === 25 && minor >= 8) || (major === 24 && minor >= 15);
 };
 
 /**
- * Records the synchronous part of every `child_process` start on this thread, and every garbage
- * collection, until the scope closes. `take` returns what was recorded since the last take.
+ * Records, on this thread until the scope closes, each `child_process.spawn` (which `exec`,
+ * `execFile` and `fork` use), each start run through `traceProcessStart`, and each collection.
+ * Other `spawnSync` and `execFileSync` calls are not seen. `take` returns those since the last.
  */
 export const makeRecorder = Effect.gen(function* () {
   let spans: BlockingSpan[] = [];
@@ -84,11 +86,12 @@ export const makeRecorder = Effect.gen(function* () {
       spans.push({ kind: "garbageCollection", start: startTime, end: startTime + duration });
     }
   };
-  const channels = [
-    ["tracing:child_process.spawn:start", started],
-    ["tracing:child_process.spawn:end", finished],
-    ["tracing:child_process.spawn:error", finished],
-  ] as const;
+  // A synchronous start publishes "error" before "end"; the second one finds nothing open.
+  const channels = ["child_process.spawn", PROCESS_START_TRACE].flatMap((trace) => [
+    [`tracing:${trace}:start`, started] as const,
+    [`tracing:${trace}:end`, finished] as const,
+    [`tracing:${trace}:error`, finished] as const,
+  ]);
   const observer = yield* Effect.acquireRelease(
     Effect.sync(() => {
       for (const [name, listener] of channels) NodeDiagnosticsChannel.subscribe(name, listener);
