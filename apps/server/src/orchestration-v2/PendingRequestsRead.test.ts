@@ -108,4 +108,46 @@ describe("readPendingRequests", () => {
       expect(read.turnItems).toMatchObject([{ type: "secret_request", label: "Token" }]);
     }),
   );
+
+  it.effect("bounds the whole listing and names every request it could not fit", () =>
+    Effect.gen(function* () {
+      const ids = Array.from({ length: 40 }, (_, index) => `ask-${index}`);
+      const many = {
+        getPendingRequestRecords: () =>
+          Effect.succeed({
+            snapshotSequence: 1,
+            runtimeRequests: ids.map((id) => ({ ...request(id), kind: "user_input" as const })),
+            turnItems: ids.map((id): OrchestrationV2TurnItem => ({
+              ...base(id),
+              type: "user_input_request",
+              requestId: RuntimeRequestId.make(id),
+              questions: [
+                {
+                  id: "choice",
+                  header: "Choice",
+                  question: "Which one?",
+                  options: Array.from({ length: 10 }, (_, option) => ({
+                    label: `${option}${"y".repeat(1_000)}`,
+                    description: "One of them",
+                  })),
+                },
+              ],
+            })),
+          }),
+      };
+      const read = yield* readPendingRequests(many, { threadId });
+
+      expect(JSON.stringify(read).length).toBeLessThan(150_000);
+      expect(read.runtimeRequests.map((entry) => entry.id)).toEqual(ids);
+      const whole = read.turnItems.filter(
+        (item) => item.type === "user_input_request" && item.questions.length > 0,
+      );
+      expect(read.cut).toHaveLength(ids.length - whole.length);
+      const named = yield* readPendingRequests(many, {
+        threadId,
+        requestId: RuntimeRequestId.make("ask-39"),
+      });
+      expect(named.turnItems).toMatchObject([{ questions: [{ id: "choice" }] }]);
+    }),
+  );
 });

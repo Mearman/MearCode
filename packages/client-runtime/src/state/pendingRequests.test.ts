@@ -16,10 +16,12 @@ import { describe, expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
@@ -114,16 +116,20 @@ const makeSupervisor = Effect.fn("TestPendingRequests.makeSupervisor")(function*
   readonly capability: boolean;
   readonly serve?: (
     requested: OrchestrationV2GetPendingRequestsInput,
-  ) => OrchestrationV2PendingRequests;
+  ) => OrchestrationV2PendingRequests | Effect.Effect<OrchestrationV2PendingRequests, Error>;
 }) {
   const client = {
     [ORCHESTRATION_V2_WS_METHODS.getPendingRequests]: (
       requested: OrchestrationV2GetPendingRequestsInput,
     ) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
         input.reads.push(requested);
-        if (input.serve) return input.serve(requested);
-        return requested.requestId === undefined ? read("rm", true) : read("rm -r build", false);
+        const served = input.serve
+          ? input.serve(requested)
+          : requested.requestId === undefined
+            ? read("rm", true)
+            : read("rm -r build", false);
+        return Effect.isEffect(served) ? served : Effect.succeed(served);
       }),
     [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
       Effect.sync(() => {
@@ -265,6 +271,63 @@ describe("pending requests without their thread", () => {
     }).pipe(Effect.provide(pageLoader([]))),
   );
 
+  it.effect("loads the other cut requests when one fails, then recovers it", () =>
+    Effect.gen(function* () {
+      const listing: OrchestrationV2PendingRequests = {
+        ...read("rm", true),
+        cut: [RuntimeRequestId.make("approval"), RuntimeRequestId.make("question")],
+      };
+      const reads: OrchestrationV2GetPendingRequestsInput[] = [];
+      const emitted: OrchestrationV2PendingRequests[] = [];
+      let failures = 1;
+      const supervisor = yield* makeSupervisor({
+        reads,
+        commands: [],
+        capability: true,
+        serve: (requested) => {
+          if (requested.requestId === undefined) return listing;
+          if (requested.requestId === "approval" && failures-- > 0)
+            return Effect.fail(new Error("lost"));
+          return read("rm -r build", false);
+        },
+      });
+      const load = (previous?: OrchestrationV2PendingRequests) =>
+        fetchPendingRequests(
+          threadId,
+          (value) =>
+            Effect.sync(() => {
+              emitted.push(value);
+            }),
+          Option.fromUndefinedOr(previous),
+        ).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      const loading = yield* Effect.forkChild(load());
+      yield* TestClock.adjust("1 minute");
+      const value = yield* Fiber.join(loading);
+
+      expect(value.cut).toEqual([]);
+      expect(pendingRequestsFromRead(value).approvals[0]?.detail).toBe("rm -r build");
+      expect(emitted.map((entry) => entry.cut)).toContainEqual(["approval"]);
+      // A later read keeps what is already whole instead of showing it cut again.
+      const before = reads.length;
+      const again = yield* load(value);
+      expect(again.cut).toEqual([]);
+      expect(reads.slice(before)).toEqual([{ threadId }]);
+    }).pipe(Effect.provide(pageLoader([]))),
+  );
+
+  it.effect("offers no question or card whose content the listing left out", () =>
+    Effect.sync(() => {
+      const listing = read("rm -r build", false);
+      const stubbed = pendingRequestsFromRead({
+        ...listing,
+        turnItems: [{ ...question, questions: [] }, approval("rm")],
+        cut: [RuntimeRequestId.make("question")],
+      });
+      expect(stubbed.userInputs).toEqual([]);
+      expect(stubbed.approvals).toHaveLength(1);
+    }),
+  );
+
   it.effect("follows the shell without subscribing to the thread", () =>
     Effect.gen(function* () {
       const environmentId = EnvironmentId.make("environment-1");
@@ -357,6 +420,15 @@ describe("pending requests without their thread", () => {
       // Answered here while the shell keeps naming the other, so nothing reads again.
       markRequestAnswered(registry, ref, RuntimeRequestId.make("question"));
       yield* shows(["approval"]);
+      // Another device settles a request: the shell still names the same one but lists fewer.
+      served = { ...both, snapshotSequence: 2 };
+      registry.set(shell, {
+        ...waiting("approval", 3),
+        waitingRequestIds: ["approval"],
+        waitingRequestKey: "approval",
+      });
+      yield* shows(["approval"]);
+
       // The thread's stream takes over once it has applied what the read saw.
       registry.set(sequence, 3);
       yield* shows([]);

@@ -617,6 +617,24 @@ describe("v2 thread shell lists", () => {
     ).toBe(false);
   });
 
+  it("changes the waiting key when a request the shell does not name is settled", () => {
+    const waiting = (openIds: ReadonlyArray<string>) =>
+      presentThreadShell(environmentId, {
+        ...v2ThreadShell,
+        pendingRuntimeRequest: {
+          kind: "user_input",
+          id: RuntimeRequestId.make("second"),
+          blocking: false,
+          createdAt: v2ThreadShell.createdAt,
+          openIds,
+        },
+      });
+
+    expect(waiting(["first", "second"]).waitingRequestKey).not.toBe(
+      waiting(["second"]).waitingRequestKey,
+    );
+  });
+
   it("brings a parent back from Working while a hidden child waits on the user to act", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const child = {
