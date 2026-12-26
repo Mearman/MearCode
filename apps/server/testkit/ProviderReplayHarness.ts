@@ -6,6 +6,7 @@ import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import type { ProviderReplayTranscript } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ResponseStreamingMode } from "@t3tools/contracts/settings";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -288,6 +289,15 @@ export function layerProviderReplay<Transcript extends ProviderReplayTranscript,
   );
 }
 
+/**
+ * The settings the replayed runtime reads, for a story that changes one partway through. Under its
+ * own key so that it never replaces the settings a test supplies beside the runtime.
+ */
+export class ReplayServerSettings extends Context.Service<
+  ReplayServerSettings,
+  ServerSettings.ServerSettingsService["Service"]
+>()("t3/testkit/ProviderReplayHarness/ReplayServerSettings") {}
+
 export function layerWithRegistry<Error>(
   scenario: Pick<OrchestratorV2ProviderReplayScenario, "name" | "runtimePolicyOverride">,
   registryLayer: Layer.Layer<
@@ -437,6 +447,9 @@ export function layerWithRegistry<Error>(
     PreviewAgentActivity.layer,
     ThreadCommandExecutor.layer,
     WorktreeSetupTracker.layer,
+    Layer.effect(ReplayServerSettings, ServerSettings.ServerSettingsService).pipe(
+      Layer.provide(layerServerSettings),
+    ),
   ).pipe(
     Layer.provideMerge(layerLeaves),
     Layer.provide(
@@ -470,11 +483,10 @@ export function layerWithRegistry<Error>(
             ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
         layerMcpProviderSessions,
         McpSessionRegistryTestkit.layer,
+        layerServerSettings,
         layerServerConfig,
       ),
     ),
-    // Exposed so a story can change a setting partway through.
-    Layer.provideMerge(layerServerSettings),
     Layer.provide(options.databaseLayer ?? SqlitePersistence.layerMemory),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
