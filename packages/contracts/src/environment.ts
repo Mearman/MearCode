@@ -185,6 +185,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   localServerStop: Schema.optionalKey(Schema.Boolean),
   /** Honors `enablePreviewTunnel`; hide the switch where absent, since the tunnel stays on there. */
   previewTunnelSetting: Schema.optionalKey(Schema.Boolean),
+  /** Honors `moveThreadsWithoutApproval`; hide the switch where absent, since every move asks. */
+  threadMoveApprovalSetting: Schema.optionalKey(Schema.Boolean),
   threadPullRequests: Schema.optionalKey(Schema.Boolean),
   threadPullRequestWatch: Schema.optionalKey(Schema.Boolean),
   /** A watch takes `remarksFrom` and `mutedAuthors`; older servers drop both. */

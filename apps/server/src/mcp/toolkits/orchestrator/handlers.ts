@@ -258,7 +258,7 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const handoff = yield* ThreadHandoff.ThreadHandoff;
-        // An agent only asks: the user confirms in the thread and picks the machine.
+        // An agent asks: the user confirms in the thread, or their setting already has.
         const proposed = yield* handoff
           .propose(scope, {
             environmentId: input.environmentId,
@@ -279,6 +279,14 @@ const handlers = {
                 }),
             ),
           );
+        if (proposed.accepted === true) {
+          return {
+            state: "accepted" as const,
+            environmentId: proposed.environmentId ?? null,
+            label: proposed.label ?? null,
+            message: `The user's setting allows this move without asking. End your turn: the thread then moves to ${proposed.label}. Do not ask again.`,
+          };
+        }
         return {
           state: "proposed" as const,
           environmentId: proposed.environmentId ?? null,

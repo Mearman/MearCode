@@ -120,6 +120,8 @@ A thread can move to a linked machine with its conversation and its code: commit
 
 You can also tell the agent to move it, for example "I need to wrap up, move this to my VPS". The agent can only ask: a card in the thread lets you pick the machine and confirm, or decline. Once you accept, the agent finishes its reply, then the thread moves and picks up where it said it would. Sending a message before then cancels the move.
 
+To let agents move threads without the card, turn on **Move threads without asking** in **Settings → Sharing & access**. It is off by default, applies to threads leaving the environments you turn it on for, and only someone who can manage that environment's access can change it; agents have no tool for it. The thread's history records each move made this way. You still get the card when the agent names no machine, or the machine is not linked, unreachable, read-only, or has no single matching project.
+
 If you choose a machine this app is connected to and it still needs a link, you can set up that link from the move card. If the project is missing, choose **Add project and move** to clone it on the destination as part of the move.
 
 A **No project** thread continues in its own new folder under **No project** on the other machine. Update MearCode on both machines first. The folder can contain up to 10,000 files and folders and must fit in a 50 MiB transfer. Files excluded by `.gitignore`, `.env` files and their variants, and `node_modules` stay behind. The move stops if the folder contains links, special files, nested Git repositories, or names with colons or backslashes. If the other machine treats two names as the same file, the move also stops. In both cases the original thread stays active.

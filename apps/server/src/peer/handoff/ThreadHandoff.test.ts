@@ -437,12 +437,13 @@ const makeLaptop = (
               }),
             ),
           );
+    const settings = yield* Layer.build(ServerSettings.layerTest({}, policy));
     const layerHere = ThreadHandoff.layer.pipe(
       Layer.provideMerge(forwarding),
       Layer.provide(handoffGit),
       Layer.provide(layerTaskFolders),
       // Ahead of the support layer's own settings, which carry no policy.
-      Layer.provide(ServerSettings.layerTest({}, policy)),
+      Layer.provide(Layer.succeedContext(settings)),
       Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
       Layer.provide(seedProjects(laptopProjects)),
       Layer.provide(
@@ -468,6 +469,7 @@ const makeLaptop = (
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
       threads: Context.get(core, ThreadManagement.ThreadManagementService),
       handoff: Context.get(here, ThreadHandoff.ThreadHandoff),
+      settings: Context.get(settings, ServerSettings.ServerSettingsService),
     };
   });
 
@@ -2045,6 +2047,82 @@ it.live("an agent's accepted move that then fails does not read as accepted", ()
       expect(
         woken.messages.find((message) => message.notification?.outcome === "failed")?.text,
       ).toContain(lastError);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("under the user's setting an agent's move departs without a card to answer", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const turnEnds = yield* Deferred.make<void>();
+      const a = yield* makeLaptop(laptopRepo, turns, Deferred.await(turnEnds));
+      yield* linkTo(a.links, b, "full-access");
+      yield* a.handoff.start_();
+      yield* createThread(a, laptopRepo);
+      yield* a.orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:send:unasked"),
+        threadId,
+        messageId: MessageId.make("message:unasked"),
+        text: "Move this to the box.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* until(a.orchestrator, threadId, (projection) =>
+        projection.runs.some((run) => run.status === "running"),
+      );
+      const scope = {
+        environmentId: laptop.environmentId,
+        requestNamespace: "test",
+        thread: {
+          threadId,
+          providerSessionId: "session",
+          providerInstanceId: modelSelection.instanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration" as const]),
+        issuedAt: 0,
+      };
+      const cards = a.orchestrator
+        .getThreadProjection(threadId)
+        .pipe(
+          Effect.map((projection) =>
+            projection.turnItems.filter((item) => item.type === "handoff_request"),
+          ),
+        );
+
+      // Off by default: naming a usable machine still only asks.
+      expect(
+        (yield* a.handoff.propose(scope, { environmentId: box.environmentId })).accepted,
+      ).toBeUndefined();
+      yield* a.settings.updateSettings({ moveThreadsWithoutApproval: true });
+      // With no machine named there is nothing to accept for them.
+      expect((yield* a.handoff.propose(scope, {})).accepted).toBeUndefined();
+      expect((yield* cards).at(-1)?.handoffStatus).toBe("pending");
+
+      expect((yield* a.handoff.propose(scope, { environmentId: box.environmentId })).accepted).toBe(
+        true,
+      );
+      expect((yield* cards).at(-1)).toMatchObject({
+        handoffStatus: "accepted",
+        acceptedBySetting: true,
+      });
+      // The turn that asked still finishes before the thread leaves.
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff?.state).toBe(
+        "pending",
+      );
+      yield* Deferred.succeed(turnEnds, undefined);
+      yield* until(
+        a.orchestrator,
+        threadId,
+        (projection) => projection.thread.handoff?.state === "departed",
+      );
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );
