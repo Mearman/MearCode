@@ -4349,6 +4349,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     // Terminal events are volatile; reconnects lose events and restarted servers cannot end lost executions.
     let streamFailure: string | undefined;
     let reconnected = yield* Deferred.make<void>();
+    const continueLostTurns = input.continueLostTurns ?? (() => Effect.succeed(false));
     // True once a server T3 cannot kill says no session of this thread is working, so that
     // asking again cannot run beside the old turn.
     const confirmStopped = Effect.fnUntraced(
@@ -4378,10 +4379,24 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       yield* Deferred.succeed(reconnected, undefined);
       // An external server outlives this session, so only a turn it confirms stopped is lost.
       const unstopped = new Set<ThreadState>();
+      // Those it was asked about for a continuation and could not confirm.
+      const unconfirmed = new Set<ThreadState>();
       if (connection.external) {
         for (const state of threads.values()) {
           if (state.subagent !== undefined) continue;
-          if (state.active === undefined || !(yield* confirmStopped(state))) unstopped.add(state);
+          const threadId = state.providerThread.appThreadId;
+          // Without a continuation to start, or after a Stop, the server is left as it is.
+          if (
+            state.active === undefined ||
+            state.active.interrupted ||
+            threadId === null ||
+            !(yield* continueLostTurns(threadId))
+          ) {
+            unstopped.add(state);
+          } else if (!(yield* confirmStopped(state))) {
+            unstopped.add(state);
+            unconfirmed.add(state);
+          }
         }
       }
       // Said before the turns end, which starts their continuations.
@@ -4407,11 +4422,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         });
       }
       for (const state of threads.values()) {
-        const stopped = !unstopped.has(rootOf(state));
+        const stopped = !unstopped.has(rootOf(state)) && state.active?.interrupted !== true;
         const failure = makeProviderFailure({
-          message: stopped
-            ? message
-            : `${message} The turn may still be running on the external OpenCode server, so it was not continued.`,
+          message: unconfirmed.has(rootOf(state))
+            ? `${message} The turn may still be running on the external OpenCode server, so it was not continued.`
+            : message,
           class: "transport_error",
         });
         yield* finishTurn(

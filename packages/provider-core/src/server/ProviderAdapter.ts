@@ -662,6 +662,11 @@ export interface ProviderAdapterOpenSessionInput {
   readonly promptSuggestions?: Effect.Effect<boolean>;
   /** Labs flag, read live: compact a thread's context beside the turn, where the provider can. */
   readonly backgroundCompaction?: Effect.Effect<boolean>;
+  /**
+   * Whether a turn of this thread lost with its provider would be continued, read when it is lost.
+   * An adapter that has to stop the old turn first does so only when this is true.
+   */
+  readonly continueLostTurns?: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;

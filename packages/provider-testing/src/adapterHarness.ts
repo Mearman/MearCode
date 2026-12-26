@@ -191,6 +191,7 @@ export interface OpenHarnessOptions {
   readonly initialTurnAllowsPromptSuggestions?: boolean;
   readonly promptSuggestions?: Effect.Effect<boolean>;
   readonly backgroundCompaction?: Effect.Effect<boolean>;
+  readonly continueLostTurns?: ProviderAdapter.ProviderAdapterOpenSessionInput["continueLostTurns"];
   readonly resumeFromSession?: ProviderAdapter.ProviderAdapterOpenSessionInput["resumeFromSession"];
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;
@@ -412,6 +413,9 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
     ...(options.backgroundCompaction === undefined
       ? {}
       : { backgroundCompaction: options.backgroundCompaction }),
+    ...(options.continueLostTurns === undefined
+      ? {}
+      : { continueLostTurns: options.continueLostTurns }),
     ...(options.resumeFromSession === undefined
       ? {}
       : { resumeFromSession: options.resumeFromSession }),

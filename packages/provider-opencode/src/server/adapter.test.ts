@@ -358,6 +358,7 @@ const openHarness = Effect.fn("openHarness")(function* (
     cwd?: string | null;
     exitCode?: Effect.Effect<number>;
     bgCompaction?: boolean | Effect.Effect<boolean>;
+    continueLost?: boolean;
     skipEnsure?: boolean;
     host?: Partial<ProviderHost.ProviderHost["Service"]>;
     session?: Record<string, unknown>;
@@ -438,6 +439,7 @@ const openHarness = Effect.fn("openHarness")(function* (
     backgroundCompaction: Effect.isEffect(opts.bgCompaction)
       ? opts.bgCompaction
       : Effect.succeed(opts.bgCompaction ?? false),
+    continueLostTurns: () => Effect.succeed(opts.continueLost ?? false),
   });
   const thread = opts.skipEnsure
     ? undefined
@@ -1989,6 +1991,7 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         const aborted: Array<string> = [];
         const { thread, push, promptIds, nativeEvents, harness } = yield* openHarness({
           suffix: `lost-subagent-${String(owned)}-${how}-${answers ?? "own"}`,
+          continueLost: true,
           ...(owned ? { exitCode: Deferred.await(exitCode) } : {}),
           session: {
             abort: async ({ sessionID }: { sessionID: string }) => {
@@ -2074,6 +2077,59 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
           terminal.status === "failed" ? terminal.runtimeLost : undefined,
           owned ? true : undefined,
         );
+      }),
+    );
+
+    it.effect.each([
+      { name: "continuation is off", continueLost: false, stop: "none" as const },
+      { name: "the user stopped it first", continueLost: true, stop: "before" as const },
+      {
+        name: "the user stops it while the server is asked",
+        continueLost: true,
+        stop: "during" as const,
+      },
+    ])("leaves an external turn alone or unfinished when $name", ({ continueLost, stop }) =>
+      Effect.gen(function* () {
+        const aborted: Array<string> = [];
+        const answered = Promise.withResolvers<void>();
+        const asked = Promise.withResolvers<void>();
+        const { thread, push, promptIds, nativeEvents } = yield* openHarness({
+          suffix: `lost-external-${stop}-${String(continueLost)}`,
+          continueLost,
+          session: {
+            abort: async ({ sessionID }: { sessionID: string }) => {
+              aborted.push(sessionID);
+              return ok(true);
+            },
+            status: async () => {
+              if (stop === "during") {
+                asked.resolve();
+                await answered.promise;
+              }
+              return ok({});
+            },
+          },
+        });
+        const turn = yield* thread.startTurn("hello");
+        yield* push(ev.user(promptIds[0]!), ev.status("busy"));
+        if (stop === "before") yield* turn.interrupt();
+        const abortsFromStop = aborted.length;
+        nativeEvents.close();
+        if (stop === "during") {
+          yield* Effect.promise(() => asked.promise);
+          yield* turn.interrupt();
+          answered.resolve();
+        }
+        const terminal = yield* turn.awaitTerminal();
+        assert.isUndefined(terminal.status === "failed" ? terminal.runtimeLost : undefined);
+        if (!continueLost) {
+          assert.deepEqual(aborted, []);
+          assert.notInclude(
+            terminal.status === "failed" ? terminal.failure.message : "",
+            "may still be running",
+          );
+        }
+        if (stop === "before") assert.equal(aborted.length, abortsFromStop);
       }),
     );
 

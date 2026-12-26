@@ -632,6 +632,15 @@ export const layerWithOptions = (
             Effect.map((settings) => settings.backgroundCompactionEnabled),
             Effect.orElseSucceed(() => false),
           );
+      const continueLostTurns = (threadId: ThreadId) =>
+        Option.isNone(serverSettings)
+          ? Effect.succeed(false)
+          : Effect.gen(function* () {
+              const settings = yield* serverSettings.value.getSettings;
+              const thread = yield* projectionStore.getThread(threadId);
+              return resolveProjectSettings(settings, thread.projectId).settings
+                .continueThreadsAfterServerUpdate;
+            }).pipe(Effect.orElseSucceed(() => false));
       // Read per turn, so the feedback instruction follows the setting without a restart.
       const agentFeedbackMode = Option.isNone(serverSettings)
         ? Effect.succeed("off" as const)
@@ -4206,6 +4215,7 @@ export const layerWithOptions = (
                       input.initialTurnAllowsPromptSuggestions === true,
                     promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
+                    continueLostTurns,
                     ...(input.resumeFromSession === undefined
                       ? {}
                       : { resumeFromSession: input.resumeFromSession }),

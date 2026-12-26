@@ -1586,6 +1586,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           Effect.orElseSucceed(() => false),
         );
         // Turns on an external server that it confirmed stopped after the event stream was lost.
+        const continueLostTurns = input.continueLostTurns ?? (() => Effect.succeed(false));
         const stoppedExternalTurns = new WeakSet<ActiveOpenCodeTurn>();
         const unstoppedExternalTurns = new WeakSet<ActiveOpenCodeTurn>();
 
@@ -2931,6 +2932,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                       ),
                       // An external server outlives this session, so it must say the turn stopped.
                       ...(nativeStreamFailure === null ||
+                      turn.interrupted ||
                       (connection.external && !stoppedExternalTurns.has(turn))
                         ? {}
                         : { runtimeLost: true as const }),
@@ -3881,21 +3883,26 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               const detail = Exit.isSuccess(exit)
                 ? "OpenCode event stream ended unexpectedly."
                 : OpenCodeRuntime.openCodeRuntimeErrorDetail(Cause.squash(exit.cause));
+              // Set first, so nothing new starts on this session while the old turn is stopped.
+              nativeStreamFailure = makeProviderFailure({
+                message: detail,
+                class: "transport_error",
+              });
               // Asked before anything is published: the failure events can release this session.
               if (connection.external) {
                 for (const state of threads.values()) {
                   const turn = state.activeTurn;
-                  if (turn === null || !turn.isRoot) continue;
+                  const threadId = state.providerThread.appThreadId;
+                  if (turn === null || !turn.isRoot || turn.interrupted || threadId === null)
+                    continue;
+                  // Without a continuation to start, the turn is left running as it always was.
+                  if (!(yield* continueLostTurns(threadId))) continue;
                   // A late admission read must not settle the turn this aborts as completed.
                   turn.admissionGeneration += 1;
                   if (yield* confirmStopped(state.nativeSessionId)) stoppedExternalTurns.add(turn);
                   else unstoppedExternalTurns.add(turn);
                 }
               }
-              nativeStreamFailure = makeProviderFailure({
-                message: detail,
-                class: "transport_error",
-              });
               yield* updateProviderSession("error", detail);
               // An external server keeps the subagents of a turn it did not stop.
               yield* reportLostSubagents(
