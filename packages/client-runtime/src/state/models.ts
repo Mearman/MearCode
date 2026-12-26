@@ -435,11 +435,9 @@ export function presentThreadShell(
     // wait on work only the user can finish; that has no card, and its own end wakes the agent.
     hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input" || waitsOnUserAction,
     pendingUserInputAt,
-    // The shell names one request, and `openIds` lists them all, so it shows every change. A server
-    // without it shows one only by the thread's time, needed only while the named request blocks
-    // the run. A request the run works past is keyed by its id, or streaming would read it again on
-    // every event. So is a secret or link card (`userOnly`): such a server sends both as blocking,
-    // though a link card's agent carries on, and a newer card changes the id it names.
+    // `openIds` shows every change. Without it only the thread's time does, needed while the named
+    // request blocks the run. Other requests, and secret or link cards (`userOnly`, sent as blocking
+    // though a link card's agent carries on), are keyed by id so activity does not re-read them.
     ...(thread.pendingRuntimeRequest === null
       ? {}
       : {
