@@ -158,6 +158,9 @@ const isModeRefusal = (error: OrchestratorMcpFailure) =>
   error.code === "runtime_mode_escalation_denied" ||
   error.code === "interaction_mode_escalation_denied";
 
+/** Nothing runs in the copy a move left there: a thread moves only once its turns have ended. */
+const isMovedOn = (error: OrchestratorMcpFailure) => error.code === "thread_not_sendable";
+
 /**
  * Refusals that following again cannot change: the link was revoked, expired
  * or forgotten, or the thread or run there is gone. Anything else (the other
@@ -994,13 +997,15 @@ const make = Effect.gen(function* () {
         // Named for its run too: a follow-up task shares the thread there and counts its own stops.
         const key = remote.runId === undefined ? count : `${count}:${remote.runId}`;
         yield* stopTaskThere(scope, remote, key).pipe(
-          // Its thread there now runs above what this side may touch, say
+          // Its thread there moved on, or now runs above what this side may touch, say
           // because the parent here was lowered since; no retry changes that.
-          Effect.catchIf(isModeRefusal, (error) =>
-            Effect.logWarning("A linked environment refused to stop a delegated task", {
-              taskId,
-              reason: error.message,
-            }),
+          Effect.catchIf(
+            (error) => isMovedOn(error) || isModeRefusal(error),
+            (error) =>
+              Effect.logWarning("A linked environment refused to stop a delegated task", {
+                taskId,
+                reason: error.message,
+              }),
           ),
         );
         yield* complete(

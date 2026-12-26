@@ -151,6 +151,8 @@ interface BoxThread {
   readonly nestedSettled: Deferred.Deferred<void>;
   /** Waiting there fails with this, as a thread deleted there does. */
   readonly gone: Ref.Ref<boolean>;
+  /** The thread there has moved on to another machine. */
+  readonly departed: Ref.Ref<boolean>;
   readonly interrupted: Ref.Ref<number>;
   /** What each interrupt or stop there did, once per command id. */
   readonly stops: Ref.Ref<ReadonlyArray<"interrupt" | "thread.stop" | "delegated-tasks">>;
@@ -197,6 +199,7 @@ const makeBoxThread = Effect.gen(function* () {
     nestedWaiting: yield* Deferred.make<void>(),
     nestedSettled: yield* Deferred.make<void>(),
     gone: yield* Ref.make(false),
+    departed: yield* Ref.make(false),
     interrupted: yield* Ref.make(0),
     stops: yield* Ref.make<ReadonlyArray<"interrupt" | "thread.stop" | "delegated-tasks">>([]),
     runless: yield* Ref.make(false),
@@ -285,6 +288,17 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
         ...liveThreadShell(threadId, { runtimeMode: "full-access" }),
         projectId: boxProject,
         ...(linkOrigin === null ? {} : { linkOrigin }),
+        ...((yield* Ref.get(thread.departed))
+          ? {
+              handoff: {
+                state: "departed" as const,
+                handoffId: "handoff:task",
+                environmentId: EnvironmentId.make("environment-attic"),
+                label: "Attic",
+                threadId: ThreadId.make("thread:attic"),
+              },
+            }
+          : {}),
       };
     });
   const runOf = (
@@ -2193,6 +2207,23 @@ it.effect("stopping the parent stops its task there", () =>
       // The follower sees it ended here and stops it there.
       yield* Deferred.await(thread.interruptedOnce);
       expect(yield* Ref.get(thread.interrupted)).toBe(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("stopping a task whose thread moved on from there has nothing left to stop", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation();
+      const delegated = yield* delegateToBox(a);
+      yield* Ref.set(thread.departed, true);
+      yield* a.threads.stopDelegatedTasks({
+        threadId: parentThreadId,
+        commandId: CommandId.make("command:stop:moved-on"),
+      });
+
+      expect((yield* stoppedThere(a, delegated.taskId, null))?.status).toBe("interrupted");
+      expect(yield* Ref.get(thread.interrupted)).toBe(0);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

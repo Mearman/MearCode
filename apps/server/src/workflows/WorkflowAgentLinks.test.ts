@@ -516,6 +516,8 @@ it.effect("a cancellation stop asks once and distinguishes missing turns from li
     const cases = [
       { code: "thread_not_found", ended: true, final: true },
       { code: "run_not_found", ended: true, final: true },
+      // The thread moved on from there, which it does only once its turn has ended.
+      { code: "thread_not_sendable", ended: true, final: true },
       { code: "capability_denied", ended: false, final: true },
       { code: "invalid_request", ended: false, final: true },
       { code: "orchestration_error", ended: false, final: false },

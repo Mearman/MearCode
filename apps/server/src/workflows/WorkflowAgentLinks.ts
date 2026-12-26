@@ -349,20 +349,24 @@ export const make = Effect.gen(function* () {
       threadId,
       ...(runId === undefined ? {} : { runId }),
       reason: "Its workflow run was cancelled",
-    });
-    return (options?.once ? request : request.pipe(Effect.retry(retried))).pipe(
+    }).pipe(
       Effect.map((stopped): "stopped" | "ended" =>
         stopped.status === "interrupt_requested" ? "stopped" : "ended",
       ),
-      Effect.catch((error) =>
-        error.code === "thread_not_found" || error.code === "run_not_found"
-          ? Effect.succeed("ended" as const)
-          : Effect.fail(
-              new WorkflowAgentError({
-                reason: refused(environment, tool, error),
-                final: isFinal(error),
-              }),
-            ),
+      // `thread_not_sendable` says the thread moved on, which it does only once its turn has ended.
+      Effect.catchIf(
+        ({ code }) =>
+          code === "thread_not_found" || code === "run_not_found" || code === "thread_not_sendable",
+        () => Effect.succeed("ended" as const),
+      ),
+    );
+    return (options?.once ? request : request.pipe(Effect.retry(retried))).pipe(
+      Effect.mapError(
+        (error) =>
+          new WorkflowAgentError({
+            reason: refused(environment, tool, error),
+            final: isFinal(error),
+          }),
       ),
     );
   };
