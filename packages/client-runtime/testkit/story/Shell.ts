@@ -531,6 +531,14 @@ export const Shell = {
     );
   },
 
+  awaitSequence(box: HostRef, sequence: number): StoryStep {
+    return doStep(`${box.environmentId} at sequence ${sequence}`, (state) =>
+      awaitRef(requireShellState(state, box), (s) =>
+        Option.exists(s.snapshot, (snapshot) => snapshot.snapshotSequence === sequence),
+      ),
+    );
+  },
+
   setClock(epochMs = NOW): StoryStep {
     return doStep(`set clock to ${epochMs}`, () => TestClock.setTime(epochMs));
   },

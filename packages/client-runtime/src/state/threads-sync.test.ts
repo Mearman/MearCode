@@ -831,6 +831,37 @@ describe("EnvironmentThreads", () => {
     }),
   );
 
+  it.effect("restamps a newer saved copy that was confirmed at the same time", () =>
+    Effect.gen(function* () {
+      const stamps = new Map<ThreadId, SyncStamp>();
+      // The clock does not move, so only the copy's position tells the two saves apart.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            cached: BASE_PROJECTION,
+            completionMarker: true,
+            stamps,
+          });
+          yield* TestClock.setTime(1_000);
+          yield* Queue.offer(harness.inputs, synchronized());
+          yield* Queue.take(harness.stampWrites);
+          yield* Queue.offer(
+            harness.inputs,
+            titleUpdated("Live title", CACHED_SNAPSHOT_SEQUENCE + 1),
+          );
+          yield* awaitThreadState(
+            harness.observed,
+            (value) => Option.isSome(value.data) && value.data.value.thread.title === "Live title",
+          );
+        }),
+      );
+      expect(stamps.get(THREAD_ID)).toEqual({
+        confirmedAt: 1_000,
+        snapshotSequence: CACHED_SNAPSHOT_SEQUENCE + 1,
+      });
+    }),
+  );
+
   it.effect("gives no time to a copy the stored time does not belong to", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({

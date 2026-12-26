@@ -1174,4 +1174,30 @@ describe("Spec: Environment Shell Synchronization", () => {
       }),
     );
   });
+
+  it.effect("keeps the sync time on rows saved by an interrupted catch-up", () => {
+    const box = Shell.box("env-shell-interrupted-catch-up");
+
+    return Story.make({ name: "shell-interrupted-catch-up", hosts: [box] })(
+      Shell.setClock(),
+      Shell.open(box),
+      Shell.acceptSub(box),
+      Shell.push(box, Shell.snapshot(9), Shell.synced()),
+      Shell.awaitConfirmedAt(box, NOW),
+      Story.advance("10 seconds"),
+
+      Shell.reconnect(box, { minGeneration: 2 }),
+      Shell.acceptSub(box),
+      // The catch-up moves the rows but the host drops before marking it complete.
+      Shell.push(box, Shell.threadUpdated(10, { title: "Partial" })),
+      Shell.awaitSequence(box, 10),
+      Story.advance("10 seconds"),
+      Shell.startFreshScope(box),
+      Shell.expectDiskCache(box, { sequence: 10 }),
+      Shell.expectState(box, "the newer rows keep the last sync time", (current) => {
+        expect(Option.getOrThrow(current.snapshot).snapshotSequence).toBe(10);
+        expect(current.lastConfirmedAt).toBe(NOW);
+      }),
+    );
+  });
 });
