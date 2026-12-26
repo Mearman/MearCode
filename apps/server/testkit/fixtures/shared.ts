@@ -262,6 +262,8 @@ export interface ProviderOrchestratorReplayVariant {
     result: OrchestratorV2ScenarioResult,
     transcript: ProviderReplayTranscript,
   ) => void;
+  /** Off for a recording in which the person, not restart continuation, sends the next turn. */
+  readonly continueThreadsAfterServerUpdate?: boolean;
 }
 
 export interface OrchestratorReplayFixture {
