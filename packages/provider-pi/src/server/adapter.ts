@@ -3277,7 +3277,6 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                   new ProviderAdapter.ProviderAdapterEventStreamError({
                     driver: PI_PROVIDER,
                     providerSessionId: input.providerSessionId,
-                    ...(interrupted ? {} : { sessionEnded: true }),
                     cause,
                   }),
                 );
