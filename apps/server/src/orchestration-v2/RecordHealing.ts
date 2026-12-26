@@ -8,6 +8,7 @@ import * as Context from "effect/Context";
 import type { ServerUnreadableRecords } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -25,7 +26,7 @@ import {
   storedRecordTable,
   type StoredRecordName,
 } from "./StoredRecords.ts";
-import { isLostThreadRow, replaceLostThreadRow } from "./ThreadRow.ts";
+import { isLostThreadRow, readUnreadableValues, replaceLostThreadRow } from "./ThreadRow.ts";
 
 /** Names the build that healed or tried a record: one that failed to read it does not try again. */
 export const HealingBuild = Context.Reference<string>("t3/orchestration-v2/HealingBuild", {
@@ -322,16 +323,25 @@ const keepOriginals = Effect.fn("RecordHealing.keepOriginals")(function* (
   }
 });
 
-/** Keeps a thread's row as it is before the first change to one that was read in part. */
+/** Keeps a thread's row as it is, before a change, when no copy holds one of its unreadable values. */
 export const keepThreadRow = Effect.fn("RecordHealing.keepThreadRow")(function* (
   sql: SqlClient.SqlClient,
   threadId: ThreadId,
   build: string,
 ) {
-  const kept = yield* sql`
-    SELECT 1 FROM fork_healed_records WHERE record_kind = 'threads' AND record_id = ${threadId}
+  const [row] = yield* sql<{ readonly payload_json: string }>`
+    SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
   `;
-  if (kept.length > 0) return;
+  const copies = yield* sql<{ readonly payload_json: string }>`
+    SELECT payload_json FROM fork_healed_records
+    WHERE record_kind = 'threads' AND record_id = ${threadId}
+  `;
+  const kept = yield* Effect.forEach(copies, (copy) => readUnreadableValues(copy.payload_json));
+  const values = row === undefined ? {} : yield* readUnreadableValues(row.payload_json);
+  const isKept = Object.entries(values).every(([field, value]) =>
+    kept.some((copy) => Equal.equals(copy[field], value)),
+  );
+  if (isKept) return;
   yield* keepOriginals(
     sql,
     {

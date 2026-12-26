@@ -133,6 +133,18 @@ export const isLostThreadRow = (threadId: ThreadId, payloadJson: string) =>
     (stored) => Option.isNone(stored) || stored.value.id !== threadId,
   );
 
+/** The stored values that this build cannot read, by field, of a row that parses. */
+export const readUnreadableValues = Effect.fn("ThreadRow.readUnreadableValues")(function* (
+  payloadJson: string,
+) {
+  const stored = Option.getOrElse(yield* Effect.option(decodeObject(payloadJson)), () => ({}));
+  return Object.fromEntries(
+    Object.entries(stored).filter(
+      ([field, value]) => isThreadField(field) && value !== LOST && !decodes(field, value),
+    ),
+  );
+});
+
 const readColumns = Effect.fn("ThreadRow.readColumns")(function* (
   sql: SqlClient.SqlClient,
   threadId: ThreadId,

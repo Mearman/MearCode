@@ -1126,3 +1126,32 @@ it.effect("keeps a refused value through other changes, for a build that can rea
     );
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("keeps a copy of every refused value of a thread that a change replaces", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:kept-again");
+    const setFolder = (name: string) =>
+      orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(name),
+        threadId,
+        branch: null,
+        worktreePath: null,
+      });
+    yield* createThread(threadId);
+    const damaged: Array<string | undefined> = [];
+    for (const field of ["worktreePath", "branch"]) {
+      yield* damageThread(threadId, field);
+      damaged.push(yield* threadPayload(threadId));
+      yield* setFolder(`set:${field}`);
+    }
+    // A value that a copy already holds needs no other one.
+    yield* damageThread(threadId, "branch");
+    yield* setFolder("set:again");
+    assert.deepEqual(
+      (yield* originals(threadId, "threads")).map((original) => original.payload_json),
+      damaged,
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
