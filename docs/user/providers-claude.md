@@ -35,7 +35,7 @@ Add a second Claude instance with **Add provider** in **Settings → Providers**
   - **When you return** (default): Shows a **Compact** chip next to Send once Claude's prompt cache expires (~1 hour on subscriptions, 5 min on API/Bedrock/Vertex). Click it to switch to **Keep** if you want full history.
   - **Before the cache expires (beta)**: Automatically sends `/compact` shortly before the cache expires while history is still cached (falls back to **When you return** if missed).
   - **Never**: Disables idle compaction prompts.
-  - **Scheduled tasks**: After a task continues a thread, T3 Code sends `/compact` right away when the next scheduled run in the same conversation comes after the cache expires. Runs started by a webhook do not trigger this. **Never** turns this off.
+  - **Scheduled tasks**: After a task continues a thread, MearCode sends `/compact` right away when the next scheduled run in the same conversation comes after the cache expires. Runs started by a webhook do not trigger this. **Never** turns this off.
 
 ## Steering, usage limits, and tasks
 
@@ -54,10 +54,10 @@ Add a second Claude instance with **Add provider** in **Settings → Providers**
 When the [Claude in Chrome extension](https://code.claude.com/docs/en/chrome) is installed in a common Chrome, Edge, Brave, or other Chromium browser profile on the machine that runs Claude, new Claude sessions start with Claude in Chrome on. Ask Claude to use your browser when a task needs your signed-in sites. Claude still uses MearCode's own browser for normal preview work.
 
 - You need a direct Anthropic `/login` plan. The extension must be on and signed in to the same Claude account. Claude Code keeps Chrome off for API keys, `setup-token`, Bedrock/Vertex, WSL, and organizations that block it. The first connection can ask you to restart your browser.
-- T3 Code looks for the extension only on the machine that runs Claude. Claude Code picks the browser it connects to.
-- If T3 Code does not find your browser profile, add `--chrome` to **Launch arguments**.
+- MearCode looks for the extension only on the machine that runs Claude. Claude Code picks the browser it connects to.
+- If MearCode does not find your browser profile, add `--chrome` to **Launch arguments**.
 - To turn it off, add `--no-chrome` to **Launch arguments**. You can also set `CLAUDE_CODE_ENABLE_CFC=0` in the instance's **Environment variables** or in your user or managed Claude settings. Or turn off **Enabled by default** in Claude Code's `/chrome` menu.
-- Turning off **Settings → Browser → Agent browser access** only stops T3 Code from turning it on automatically. Your explicit Claude in Chrome settings still apply. Project settings cannot turn it on.
+- Turning off **Settings → Browser → Agent browser access** only stops MearCode from turning it on automatically. Your explicit Claude in Chrome settings still apply. Project settings cannot turn it on.
 - Claude acts on sites under your normal Claude permissions. Your permission mode and rules decide when it asks first.
 
 ## OpenRouter and local routers

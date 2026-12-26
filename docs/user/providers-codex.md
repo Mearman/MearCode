@@ -4,10 +4,10 @@ MearCode runs OpenAI's Codex CLI on your environment and uses the CLI's own sign
 
 ## Set up Codex
 
-Click **Set up** next to Codex on the Welcome page, or select Codex in **Settings → Providers** and choose **Sign in**. T3 Code installs the Codex CLI if it is missing, then signs you in.
+Click **Set up** next to Codex on the Welcome page, or select Codex in **Settings → Providers** and choose **Sign in**. MearCode installs the Codex CLI if it is missing, then signs you in.
 
-- **Same computer**: OpenAI's sign-in page opens in your browser. Sign in with your ChatGPT account and T3 Code updates.
-- **Another device**: T3 Code shows a code. Open the link, enter the code, and sign in. The first time, turn on device code sign-in in your ChatGPT security settings.
+- **Same computer**: OpenAI's sign-in page opens in your browser. Sign in with your ChatGPT account and MearCode updates.
+- **Another device**: MearCode shows a code. Open the link, enter the code, and sign in. The first time, turn on device code sign-in in your ChatGPT security settings.
 - **API key**: Choose **Use API key** instead of **Sign in** and paste your key.
 - **Your own login**: You can also run `codex login` on the environment's machine. To use a custom binary or `CODEX_HOME`, set **Command** or **Config folder** in a Codex provider's settings. See [provider setup](./install.md#providers).
 
@@ -37,7 +37,7 @@ To switch accounts mid-thread, pick another compatible Codex instance sharing th
 
 ## Connect a ChatGPT account
 
-T3 Code can also run its own Codex runtime on a ChatGPT account connection. Open **Settings → Providers → Add provider → Codex** and choose **ChatGPT account**. On mobile, choose **ChatGPT** in **Add provider**. Connections you made earlier keep working as before.
+MearCode can also run its own Codex runtime on a ChatGPT account connection. Open **Settings → Providers → Add provider → Codex** and choose **ChatGPT account**. On mobile, choose **ChatGPT** in **Add provider**. Connections you made earlier keep working as before.
 
 - **Usage limits**: MearCode cannot show 5-hour and weekly limits for this connection. **Manage usage** opens shared usage and credits in ChatGPT. Use a Codex CLI subscription sign-in to see limits in MearCode.
 - **Remote sign-in**: If sign-in doesn't return automatically, paste the full `localhost` redirect URL into the sign-in panel.

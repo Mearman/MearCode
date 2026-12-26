@@ -25,7 +25,7 @@ scoop bucket add mearcode https://github.com/Mearman/MearCode
 scoop install mearcode/mearcode
 ```
 
-Set `T3CODE_CHANNEL=nightly` for nightly builds or `T3CODE_VERSION=<ver>` to pin a version. On macOS and Linux, if the desktop app already set up a newer `t3`, the script keeps it unless you set one of these.
+Set `T3CODE_CHANNEL=nightly` for nightly builds or `T3CODE_VERSION=<ver>` to pin a version. On macOS and Linux, if the desktop app already set up a newer `mearcode`, the script keeps it unless you set one of these.
 
 Update with `brew upgrade` or `scoop update`, not `mearcode update`.
 
