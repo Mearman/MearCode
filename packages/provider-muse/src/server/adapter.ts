@@ -1212,7 +1212,11 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         const latestTurn = active?.providerTurn ?? lastProviderTurn;
         const base = {
           ...(turn
-            ? baseItem(turn, `request:${nativeId}`, time)
+            ? // Keyed by request, so each step takes its own place after the one before it.
+              {
+                ...baseItem(turn, `request:${requestId}`, time),
+                nativeItemRef: nativeRef(`request:${nativeId}`),
+              }
             : {
                 threadId,
                 runId: null,
@@ -1220,7 +1224,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                 providerTurnId: null,
                 nativeItemRef: nativeRef(nativeId),
                 parentItemId: null,
-                ordinal: previous?.item.ordinal ?? ((latestTurn?.ordinal ?? 0) + 1) * 100,
+                ordinal:
+                  reused?.item.ordinal ??
+                  (previous ? previous.item.ordinal + 1 : ((latestTurn?.ordinal ?? 0) + 1) * 100),
                 startedAt: runtimeRequest.createdAt,
                 updatedAt: time,
               }),
