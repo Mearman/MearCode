@@ -384,7 +384,9 @@ describe("a server that is still starting", () => {
         const http = yield* HttpClient.HttpClient;
 
         // Asked first, and left waiting: this route takes a server that is ready.
-        const gated = yield* http.get(`${starting.origin}/api/auth/session`).pipe(Effect.forkScoped);
+        const gated = yield* http
+          .get(`${starting.origin}/api/auth/session`)
+          .pipe(Effect.forkScoped);
         const description = yield* http.get(`${starting.origin}/.well-known/t3/environment`);
         assert.strictEqual(description.status, 200);
         assert.isUndefined(gated.pollUnsafe());

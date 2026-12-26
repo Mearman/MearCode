@@ -876,19 +876,19 @@ export const probeShellExecutable = (paths: ReadonlyArray<string>) =>
     Effect.promise(
       (signal) =>
         new Promise<string | undefined>((resolve) => {
-        // Keep filesystem checks off the server's libuv pool. Pass paths as data to the probe.
-        NodeChildProcess.execFile(
-          "/bin/sh",
-          [
-            "-c",
-            'for file do if [ -f "$file" ] && [ -x "$file" ]; then printf "%s" "$file"; exit 0; fi; done; exit 1',
-            "terminal-shell-probe",
-            ...paths.filter((path) => !path.includes("\0")),
-          ],
-          { env: {}, signal, killSignal: "SIGKILL" },
-          (error, stdout) => resolve(error ? undefined : stdout),
-        ).unref();
-      }),
+          // Keep filesystem checks off the server's libuv pool. Pass paths as data to the probe.
+          NodeChildProcess.execFile(
+            "/bin/sh",
+            [
+              "-c",
+              'for file do if [ -f "$file" ] && [ -x "$file" ]; then printf "%s" "$file"; exit 0; fi; done; exit 1',
+              "terminal-shell-probe",
+              ...paths.filter((path) => !path.includes("\0")),
+            ],
+            { env: {}, signal, killSignal: "SIGKILL" },
+            (error, stdout) => resolve(error ? undefined : stdout),
+          ).unref();
+        }),
     ),
   );
 

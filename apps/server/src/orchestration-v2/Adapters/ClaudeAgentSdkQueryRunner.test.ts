@@ -583,7 +583,6 @@ it.live.each(["linux", "darwin"] as const)(
                 command: "/opt/claude/claude",
                 args: [],
                 env: {},
-                // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- the SDK's spawn hook takes a signal.
                 signal: new AbortController().signal,
               }).once("error", () => {});
               return {
@@ -606,7 +605,13 @@ it.live.each(["linux", "darwin"] as const)(
       yield* runner.open({
         threadId: ThreadId.make("thread-spawn-through-spawner"),
         providerSessionId: ProviderSessionId.make("session-spawn-through-spawner"),
-        options: { pathToClaudeCodeExecutable: "/opt/claude/cli.js" },
+        options: {
+          sessionId: "native-session-spawn-through-spawner",
+          model: "claude-sonnet-4-6",
+          tools: [],
+          permissionMode: "default",
+          pathToClaudeCodeExecutable: "/opt/claude/cli.js",
+        },
       });
       yield* Deferred.await(startedCli);
     }).pipe(Effect.scoped),

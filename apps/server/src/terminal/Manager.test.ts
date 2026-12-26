@@ -3374,7 +3374,10 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         Array.from({ length: 5 }, () => TerminalManager.probeShellExecutable(["/bin/sh"])),
         { concurrency: "unbounded" },
       );
-      assert.deepStrictEqual(found, Array.from({ length: 5 }, () => "/bin/sh"));
+      assert.deepStrictEqual(
+        found,
+        Array.from({ length: 5 }, () => "/bin/sh"),
+      );
       assert.strictEqual(new Set(startedIn).size, 5);
     }).pipe(Effect.scoped),
 );
