@@ -494,7 +494,9 @@ const nativeGoal = (status: "active" | "paused" | "complete") => ({
   reason: "Checked proof.txt",
 });
 
-type ReplayOpts = Parameters<typeof openCode2ReplayAdapter>[1];
+type ReplayOpts = Parameters<typeof openCode2ReplayAdapter>[1] & {
+  readonly continueLostTurns?: boolean;
+};
 type ResumedOpts = ReplayOpts & {
   readonly version?: "2.2.1" | "2.2.5" | "2.2.6";
   readonly shellRecovery?: ReadonlyArray<ProviderReplayEntry>;
@@ -515,6 +517,7 @@ const openHarness = Effect.fn("openHarness")(function* (
     providerSessionId,
     modelSelection: bigPickle,
     runtimePolicy: policy(),
+    continueLostTurns: () => Effect.succeed(opts?.continueLostTurns ?? false),
   });
 });
 
@@ -3246,9 +3249,18 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       afterwards: [...interruptSeq(), ...activeSeq({ [SESSION]: { type: "running" } })],
       runtimeLost: undefined,
     },
+    {
+      name: "external 503s with continuation off",
+      external: true,
+      status: 503,
+      tries: 5,
+      continueLostTurns: false,
+      runtimeLost: undefined,
+    },
     { name: "owned 401", external: false, status: 401, tries: 1, runtimeLost: true },
-  ])("bounds recovery on $name", ({ external, status, tries, afterwards, runtimeLost }) =>
+  ])("bounds recovery on $name", (row) =>
     Effect.gen(function* () {
+      const { external, status, tries, afterwards, runtimeLost } = row;
       const q = yield* Queue.unbounded<void>();
       const { thread } = yield* openResumed(
         [
@@ -3262,6 +3274,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         ],
         {
           external,
+          continueLostTurns: row.continueLostTurns ?? true,
           beforeResponse: (p) =>
             p === "/api/session/active"
               ? Queue.offer(q, undefined).pipe(Effect.asVoid)
@@ -3280,10 +3293,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       // An external server may still be running the turn, so continuing could run it twice.
       assert.equal(terminal.status === "failed" ? terminal.runtimeLost : undefined, runtimeLost);
       if (external && runtimeLost === undefined) {
-        assert.include(
-          terminal.status === "failed" ? terminal.failure.message : "",
-          "may still be running",
-        );
+        const message = terminal.status === "failed" ? terminal.failure.message : "";
+        if (row.continueLostTurns === false) assert.notInclude(message, "may still be running");
+        else assert.include(message, "may still be running");
       }
     }),
   );
