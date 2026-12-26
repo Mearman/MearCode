@@ -15,6 +15,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import type { ShellEnvironmentPatch } from "@t3tools/contracts/resourceTelemetry";
+import { traceProcessStart } from "./processStartTrace.ts";
 import * as HostProcess from "./HostProcess.ts";
 import * as Context from "effect/Context";
 import { routineSpan } from "./observability.ts";
@@ -1457,12 +1458,14 @@ export type XcodeGitLocator = (env: NodeJS.ProcessEnv) => string | undefined;
 // xcrun honors DEVELOPER_DIR and the `xcode-select` choice, as the shim does.
 function locateXcodeGitWithXcrun(env: NodeJS.ProcessEnv): string | undefined {
   try {
-    const located = NodeChildProcess.execFileSync("/usr/bin/xcrun", ["--find", "git"], {
-      encoding: "utf8",
-      env,
-      timeout: 5_000,
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
+    const located = traceProcessStart(() =>
+      NodeChildProcess.execFileSync("/usr/bin/xcrun", ["--find", "git"], {
+        encoding: "utf8",
+        env,
+        timeout: 5_000,
+        stdio: ["ignore", "pipe", "ignore"],
+      }),
+    ).trim();
     return NodePath.isAbsolute(located) ? located : undefined;
   } catch {
     return undefined;
