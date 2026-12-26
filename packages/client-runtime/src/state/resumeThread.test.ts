@@ -74,6 +74,27 @@ describe("resumeThread", () => {
     ]);
   });
 
+  it("saves the shown modes when the thread's own could not be read", async () => {
+    const { calls, base } = setup();
+    await resumeThread({
+      ...base,
+      thread: {
+        ...base.thread,
+        runtimeMode: "approval-required",
+        unreadableFields: ["runtimeMode", "interactionMode"],
+      },
+      runtimeMode: "approval-required",
+      resumableRunId: runId,
+      queueHeld: false,
+    });
+
+    expect(calls.map((call) => call.command)).toEqual([
+      "setRuntimeMode",
+      "setInteractionMode",
+      "startTurn",
+    ]);
+  });
+
   it("resumes a held queue directly when no run needs continuing", async () => {
     const { calls, base } = setup();
     await resumeThread({ ...base, resumableRunId: null, queueHeld: true });

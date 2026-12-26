@@ -444,6 +444,28 @@ describe("queued task operation access", () => {
   });
 });
 
+describe("queued messages to a thread whose modes could not be read", () => {
+  it("saves the shown modes before the message, though they equal the stand-ins", async () => {
+    setOperateGrant("secondary", true);
+    appAtomRegistry.set(state.threadShells, [
+      {
+        ...state.thread,
+        runtimeMode: "approval-required",
+        unreadableFields: ["runtimeMode", "interactionMode"],
+      },
+    ]);
+    await state.manager.enqueue(message({ runtimeMode: "approval-required" }));
+
+    await runDrain();
+
+    const sent = [state.runtime, state.interaction, state.start];
+    expect(sent.map((command) => command.mock.calls.length)).toEqual([1, 1, 1]);
+    const order = sent.map((command) => command.mock.invocationCallOrder[0]);
+    expect(order).toEqual(order.toSorted((left, right) => Number(left) - Number(right)));
+    expect(state.runtime.mock.lastCall?.[0].input.runtimeMode).toBe("approval-required");
+  });
+});
+
 describe("queued task launches", () => {
   const queuedTask = (creation: Partial<NonNullable<QueuedThreadMessage["creation"]>> = {}) =>
     message({

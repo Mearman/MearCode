@@ -205,6 +205,7 @@ import {
 } from "./ThreadLifecycleRow.tsx";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow.tsx";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet.tsx";
+import { UnreadableThreadCard } from "./UnreadableThreadCard.tsx";
 import { useCanMoveThreadWorkspace, useMissingWorkspace } from "./useThreadWorkspace.ts";
 import {
   createRunFoldExpansionController,
@@ -1335,6 +1336,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
         ) : null}
         {shell ? <ThreadHandoffCard thread={shell} /> : null}
+        {shell ? <UnreadableThreadCard thread={shell} /> : null}
         {shell ? (
           <UsageLimitRecoveryCard
             key={shell.latestRun?.runId}

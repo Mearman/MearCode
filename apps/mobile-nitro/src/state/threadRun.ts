@@ -82,6 +82,7 @@ import {
 } from "./reviewComments.ts";
 import { shownRunStop } from "./shownRunStop.ts";
 import {
+  composerSettingsAtom,
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
@@ -195,10 +196,12 @@ export async function resumeThreadRun(ref: ThreadRef, modelSelection: ModelSelec
       id: ref.threadId,
       runtimeMode: projection.thread.runtimeMode,
       interactionMode: projection.thread.interactionMode,
+      unreadableFields: projection.thread.unreadableFields,
     },
     resumableRunId: deriveResumableRunId(projection, runtime),
     queueHeld: workflow?.isHeld === true,
-    runtimeMode: projection.thread.runtimeMode,
+    runtimeMode:
+      appAtomRegistry.get(composerSettingsAtom(ref)).runtimeMode ?? projection.thread.runtimeMode,
     interactionMode: projection.thread.interactionMode,
     modelSelection,
     messageId: MessageId.make(randomUUID()),

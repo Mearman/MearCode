@@ -266,6 +266,7 @@ import {
   threadHandoffSendBlockReason,
   useThreadHandoffBannerItem,
 } from "./chat/ThreadHandoffBanner";
+import { useUnreadableThreadBannerItem } from "./chat/UnreadableThreadBanner";
 import { BranchToolbar, type BranchToolbarHandle } from "./BranchToolbar";
 import { ComposerContextPermissions } from "./ComposerContextPermissions";
 import { makeWorkspaceFileDropHandlers } from "./chat/workspaceFileDrop";
@@ -494,6 +495,7 @@ import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/Thre
 import { ThreadNow, ThreadSyncStatus, SavedCopyStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
+import { threadModeNeedsSaving } from "@t3tools/client-runtime/state/unreadable-thread";
 import { useDelayedStatus } from "../hooks/useDelayedStatus";
 import { useTimelineFollow } from "./chat/useTimelineFollow";
 import {
@@ -2588,7 +2590,7 @@ export default function ChatView(props: ChatViewProps) {
       }
     }
 
-    if (input.runtimeMode !== serverThread.runtimeMode) {
+    if (threadModeNeedsSaving(serverThread, "runtimeMode", input.runtimeMode)) {
       result = mapAtomCommandResult(
         await setThreadRuntimeMode({
           environmentId,
@@ -2605,7 +2607,7 @@ export default function ChatView(props: ChatViewProps) {
       }
     }
 
-    if (input.interactionMode !== serverThread.interactionMode) {
+    if (threadModeNeedsSaving(serverThread, "interactionMode", input.interactionMode)) {
       result = mapAtomCommandResult(
         await setThreadInteractionMode({
           environmentId,
@@ -3239,8 +3241,16 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
+  const unreadableThreadBannerItem = useUnreadableThreadBannerItem(
+    serverThread,
+    pendingHandoffSelection ?? null,
+    providerStatuses,
+    canOperateThread,
+  );
   const composerBannerItems = (() => {
-    const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
+    const handoffItems = [threadHandoffBannerItem, unreadableThreadBannerItem].filter(
+      (item) => item !== null,
+    );
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
       draftDefaultModelSelection ??

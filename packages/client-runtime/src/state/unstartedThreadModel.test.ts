@@ -40,6 +40,19 @@ describe("resolveUnstartedThreadModelSelection", () => {
     );
   });
 
+  it("replaces the stand-in of a started thread whose model could not be read", () => {
+    const standIn = {
+      modelSelection: { instanceId: ProviderInstanceId.make("unreadable-provider"), model: "none" },
+      latestRun: null,
+      itemCount: 1,
+      runtime: null,
+      unreadableFields: ["modelSelection"],
+    };
+    expect(resolveUnstartedThreadModelSelection(standIn, [codexProvider({})], () => claude)).toBe(
+      claude,
+    );
+  });
+
   it("replaces a seed whose provider instance was removed", () => {
     const custom = { instanceId: ProviderInstanceId.make("codex-custom"), model: "gpt-5.4" };
     const seeded = { ...unstarted, modelSelection: custom };

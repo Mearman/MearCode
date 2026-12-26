@@ -5,6 +5,7 @@ import type {
   StartThreadTurnInput,
 } from "../operations/index.ts";
 import type { AtomCommandResult } from "./runtime.ts";
+import { threadModeNeedsSaving } from "./unreadableThread.ts";
 import type { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -21,6 +22,7 @@ export async function resumeThread<E>(input: {
     readonly id: ThreadId;
     readonly runtimeMode: RuntimeMode;
     readonly interactionMode: ProviderInteractionMode;
+    readonly unreadableFields?: ReadonlyArray<string> | undefined;
   };
   readonly resumableRunId: RunId | null;
   readonly queueHeld: boolean;
@@ -39,14 +41,14 @@ export async function resumeThread<E>(input: {
   // The server holds the queue behind a stopped or usage-limited run until that run is continued.
   if (input.resumableRunId !== null) {
     // A turn on an existing thread runs with the thread's saved modes, not the turn's.
-    if (runtimeMode !== thread.runtimeMode) {
+    if (threadModeNeedsSaving(thread, "runtimeMode", runtimeMode)) {
       const saved = await input.setRuntimeMode({
         environmentId,
         input: { threadId: thread.id, runtimeMode, createdAt },
       });
       if (saved._tag === "Failure") return saved;
     }
-    if (interactionMode !== thread.interactionMode) {
+    if (threadModeNeedsSaving(thread, "interactionMode", interactionMode)) {
       const saved = await input.setInteractionMode({
         environmentId,
         input: { threadId: thread.id, interactionMode, createdAt },

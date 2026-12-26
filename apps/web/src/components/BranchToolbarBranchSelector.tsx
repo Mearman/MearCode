@@ -4,6 +4,7 @@ import { ComposerContextLabel } from "./ComposerContextLabel";
 import { useRightPanelStore } from "../rightPanelStore";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { resolveCheckoutBranch } from "@t3tools/client-runtime/checkout-branch";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/unreadable-thread";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
@@ -183,14 +184,15 @@ export function BranchToolbarBranchSelector({
   const activeProject = useProject(activeProjectRef);
 
   const activeThreadId = serverThread?.id ?? (draftThread ? threadId : undefined);
+  const serverThreadPlace = serverThread ? readableThreadPlace(serverThread) : null;
   const activeThreadBranch =
     activeThreadBranchOverride !== undefined
       ? activeThreadBranchOverride
-      : (serverThread?.branch ?? draftThread?.branch ?? null);
+      : (serverThreadPlace?.branch ?? draftThread?.branch ?? null);
   const activeWorktreePath = forceNewWorktree
     ? null
-    : serverThread
-      ? serverThread.worktreePath
+    : serverThreadPlace
+      ? serverThreadPlace.worktreePath
       : (draftThread?.worktreePath ?? null);
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const branchCwd = activeWorktreePath ?? activeProjectCwd;
@@ -205,9 +207,12 @@ export function BranchToolbarBranchSelector({
       draftThreadEnvMode: draftThread?.envMode,
     });
 
-  const readLatestThreadState = () =>
-    readThreadShell(threadRef) ??
-    serverThread ?? { runtime: null, branch: activeThreadBranch, worktreePath: activeWorktreePath };
+  const readLatestThreadState = () => {
+    const latest = readThreadShell(threadRef) ?? serverThread;
+    return latest
+      ? { runtime: latest.runtime, ...readableThreadPlace(latest) }
+      : { runtime: null, branch: activeThreadBranch, worktreePath: activeWorktreePath };
+  };
 
   const reportSwitchFailure = (result: AtomCommandResult<unknown, unknown>) => {
     if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
@@ -341,7 +346,7 @@ export function BranchToolbarBranchSelector({
     activeProjectCwd !== null &&
     isWorktreeChangeBlocked({
       runtime: serverSession,
-      currentWorktreePath: serverThread ? serverThread.worktreePath : activeWorktreePath,
+      currentWorktreePath: serverThreadPlace ? serverThreadPlace.worktreePath : activeWorktreePath,
       nextWorktreePath: isSelectingWorktreeBase
         ? null
         : resolveBranchSelectionTarget({
