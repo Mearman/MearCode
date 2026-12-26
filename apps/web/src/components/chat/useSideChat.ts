@@ -13,6 +13,7 @@ import {
   isAtomCommandOutcomeUnknown,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { threadModeNeedsSaving } from "@t3tools/client-runtime/state/unreadable-thread";
 import {
   FORGET_SIDE_CHAT_ATTEMPT,
   FORGET_SIDE_CHAT_WARNING,
@@ -168,7 +169,7 @@ export function useSideChat(input: {
         input: { threadId: targetThreadId, onlyIfUnused: true },
       });
     };
-    if (runtimeMode !== sideChat.runtimeMode) {
+    if (threadModeNeedsSaving(sideChat, "runtimeMode", runtimeMode)) {
       const mode = await setThreadRuntimeMode({
         environmentId: threadRef.environmentId,
         input: { threadId: targetThreadId, runtimeMode, createdAt: new Date().toISOString() },
