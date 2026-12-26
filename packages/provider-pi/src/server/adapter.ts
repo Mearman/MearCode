@@ -17,6 +17,7 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2ExecutionNode,
+  OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderFailure,
   OrchestrationV2ProviderRef,
   OrchestrationV2ProviderRetry,
@@ -1716,6 +1717,9 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         }
       });
 
+      // Subagents still running inside this Pi process, which its exit takes with it.
+      const runningSubagents = new Map<string, OrchestrationV2PendingBackgroundTask>();
+
       const emitSubagent = Effect.fnUntraced(function* (
         turn: ActivePiTurn,
         toolCallId: string,
@@ -1744,6 +1748,14 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         const finished =
           task.status !== "running" && task.status !== "pending" && task.status !== "waiting";
         const progress = task.progress === undefined ? {} : { progress: task.progress };
+        if (finished) runningSubagents.delete(nativeTaskId);
+        else {
+          runningSubagents.set(nativeTaskId, {
+            taskId: nativeTaskId,
+            kind: "subagent",
+            ...(task.agent.trim() ? { description: task.agent.trim() } : {}),
+          });
+        }
         yield* emit({
           type: "subagent.updated",
           driver: PI_PROVIDER,
@@ -3248,6 +3260,18 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 );
               pendingWake = null;
               const interrupted = state?.activeTurn?.interrupted === true;
+              // Said before the turn ends, which starts its continuation.
+              const threadId = state?.providerThread.appThreadId;
+              if (!interrupted && !stopRequested && threadId != null && runningSubagents.size > 0) {
+                yield* emit({
+                  type: "background_work.lost",
+                  driver: PI_PROVIDER,
+                  threadId,
+                  providerThreadId: state!.providerThread.id,
+                  tasks: [...runningSubagents.values()],
+                });
+              }
+              runningSubagents.clear();
               if (state?.activeTurn != null) {
                 if (!interrupted) state.activeTurn.runtimeLost = true;
                 state.activeTurn.failure = interrupted
