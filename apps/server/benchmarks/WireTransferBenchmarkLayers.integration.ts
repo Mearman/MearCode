@@ -342,6 +342,7 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
       ServerRuntimeStartup.ServerRuntimeStartup.of({
         awaitCommandReady: Effect.void,
         markHttpListening: Effect.void,
+        awaitDescribable: Effect.void,
         enqueueCommand: Effect.fn("wireBench.ServerRuntimeStartup.enqueueCommand")(
           (effect) => effect,
         ),
