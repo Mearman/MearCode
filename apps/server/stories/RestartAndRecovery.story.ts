@@ -522,6 +522,29 @@ describe("Spec: Turns cut by a lost provider", () => {
     );
   });
 
+  // An external server that was down takes the Stop's abort as a failure, then returns without the turn.
+  it.effect("does not continue a turn whose Stop failed before its runtime lost it", () => {
+    const t1 = Thread.ref("cut-failed-stop");
+    return story(
+      Story.runningTurn(t1, "stop me"),
+      Story.when(Thread.stop(t1)),
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.fail(Provider.interruptTurn, Provider.interruptError("server unreachable")),
+      Story.emit(Provider.noWait(lost(t1))),
+      // The failed abort is tried again, and the server, back by now, takes it.
+      Story.advance("1 minute"),
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.succeed(Provider.interruptTurn),
+      Story.projection(t1, (p) => {
+        // Not cut, so nothing starts again; the turn fails with the loss itself.
+        assert.deepEqual(
+          p.runs.map((run) => run.status),
+          ["failed"],
+        );
+      }),
+    );
+  });
+
   it.effect.each([
     { name: "a thread stop", stop: (thread: ThreadId) => Thread.stop(thread) },
     {
