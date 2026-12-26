@@ -1931,7 +1931,7 @@ const make = Effect.gen(function* () {
         `.pipe(NodeSqliteClient.readOnly);
     // A deleted thread without a branch owns only a scratch folder; any other path is not its own.
     // What a thread that does not decode owned is unknown, so its folder stays.
-    const [, decodedThreads] = yield* Effect.partition(deletedRows, (row) =>
+    const [decodedThreads] = yield* Effect.partition(deletedRows, (row) =>
       decodeCleanupThread(row.payload_json).pipe(
         Effect.map((thread) => ({ ...thread, workspaceRoot: row.workspaceRoot })),
       ),
