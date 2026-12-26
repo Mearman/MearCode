@@ -551,6 +551,13 @@ export function deriveThreadStructureRuntime(
   if (latestRunProjection === null && !backgroundWorkHoldsRun) return null;
   const activeRunId =
     latestMatchingRun(projection, (run) => INTERRUPTIBLE_RUN_STATUSES.has(run.status))?.id ?? null;
+  const retrying = projection.runs.find(
+    (run) =>
+      run.restartRetryPending === true &&
+      !projection.turnItems.some(
+        (item) => item.type === "run_interrupt_request" && item.runId === run.id,
+      ),
+  );
   const failureItem = latestRootProviderFailureItem(latestRunProjection, projection.turnItems);
   const activityStatus = (liveActivityRun ?? latestRunProjection)?.status ?? "idle";
   return {
@@ -560,6 +567,7 @@ export function deriveThreadStructureRuntime(
         ? "idle"
         : activityStatus,
     activeRunId,
+    ...(retrying === undefined ? {} : { retryingRunId: retrying.id }),
     activityStartedAt:
       liveActivityRun === null
         ? null
@@ -734,7 +742,9 @@ export function threadLimitRecoveryOwnsSnooze(
 export function interruptibleRunId(
   runtime: ThreadStructureRuntime | null | undefined,
 ): RunId | null {
-  return threadRuntimeIsActive(runtime) ? (runtime?.activeRunId ?? null) : null;
+  return threadRuntimeIsActive(runtime)
+    ? (runtime?.activeRunId ?? null)
+    : (runtime?.retryingRunId ?? null);
 }
 
 export function threadRuntimeHasInterruptibleRun(

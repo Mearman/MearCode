@@ -974,6 +974,43 @@ describe("Spec: Turns cut by a lost provider", () => {
     );
   });
 
+  const retryPending = (p: OrchestrationV2ThreadProjection) =>
+    p.runs.flatMap((run) => (run.restartRetryPending === true ? [run.ordinal] : []));
+
+  it.effect("marks a continuation waiting to start again until it starts", () => {
+    const t1 = Thread.ref("cut-retry-marked");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(lost(t1)),
+      refuseStart(t1),
+      Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [2])),
+      Story.advance("1 minute"),
+      Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [])),
+      refuseStart(t1),
+      Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [3])),
+      Story.advance("3 minutes"),
+      refuseStart(t1),
+      Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [])),
+    );
+  });
+
+  it.effect("does not start again a continuation stopped while it waits", () => {
+    const t1 = Thread.ref("cut-retry-stopped");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(lost(t1)),
+      refuseStart(t1),
+      // What a client's Stop sends.
+      Story.when(Thread.interrupt(t1, { run: 1, holdQueue: true })),
+      Story.advance("1 minute"),
+      Story.runs(t1, ["cancelled", "failed"]),
+      Story.projection(t1, (p) => {
+        assert.deepEqual(retryPending(p), []);
+        assert.include(notices(p)[0], "stopped");
+      }),
+    );
+  });
+
   it.effect("continues a turn the server restarted on while its lost stream was settling", () => {
     const t1 = Thread.ref("cut-restart-window");
     return story(
