@@ -3336,31 +3336,19 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
-    it.effect.each([
-      {
-        action: "commit",
-        run: (git: GitVcsDriver.GitVcsDriver["Service"], cwd: string) =>
-          git.commit(cwd, "Lost", ""),
-      },
-      {
-        action: "push",
-        run: (git: GitVcsDriver.GitVcsDriver["Service"], cwd: string) =>
-          git.pushCurrentBranch(cwd, null),
-      },
-      {
-        action: "pull",
-        run: (git: GitVcsDriver.GitVcsDriver["Service"], cwd: string) => git.pullCurrentBranch(cwd),
-      },
-      {
-        action: "branch switch",
-        run: (git: GitVcsDriver.GitVcsDriver["Service"], cwd: string) =>
-          git.switchRef({ cwd, refName: "main" }),
-      },
-    ])("refuses a $action in the folder of a thread whose own cannot be read", ({ run }) =>
+    it.effect("refuses to change the folder of a thread whose own cannot be read", () =>
       Effect.gen(function* () {
         const driver = yield* GitVcsDriver.GitVcsDriver;
-        const exit = yield* Effect.exit(run(driver, UNREADABLE_WORKTREE_PATH));
-        assert.equal(exit._tag, "Failure");
+        const cwd = UNREADABLE_WORKTREE_PATH;
+        const exits = yield* Effect.all({
+          commit: Effect.exit(driver.commit(cwd, "Lost", "")),
+          push: Effect.exit(driver.pushCurrentBranch(cwd, null)),
+          pull: Effect.exit(driver.pullCurrentBranch(cwd)),
+          switchRef: Effect.exit(driver.switchRef({ cwd, refName: "main" })),
+        });
+        for (const [action, exit] of Object.entries(exits)) {
+          assert.equal(exit._tag, "Failure", action);
+        }
       }),
     );
 

@@ -22595,15 +22595,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // Every public read and command heals what it cannot decode. The members themselves are also
   // used with a thread lock held, where healing would wait for that lock.
   const healing =
+    <Input, Rest extends ReadonlyArray<unknown>, A, E, R>(
+      member: (input: Input, ...rest: Rest) => Effect.Effect<A, E, R>,
+      threadIdOf: (input: NoInfer<Input>) => ThreadId | undefined,
+    ) =>
+    (input: Input, ...rest: Rest) =>
+      withHealing(threadIdOf(input), member(input, ...rest));
+  const healingList =
     <Args extends ReadonlyArray<unknown>, A, E, R>(
       member: (...args: Args) => Effect.Effect<A, E, R>,
-      threadIdOf: (...args: NoInfer<Args>) => ThreadId | undefined,
     ) =>
     (...args: Args) =>
-      withHealing(threadIdOf(...args), member(...args));
+      withHealing(undefined, member(...args));
   const first = (threadId: ThreadId | undefined) => threadId;
   const named = (input: { readonly threadId: ThreadId }) => input.threadId;
-  const unnamed = () => undefined;
   return OrchestratorV2.of({
     ...service,
     dispatch: healing(service.dispatch, commandThreadId),
@@ -22617,20 +22622,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     getMessageCount: healing(service.getMessageCount, first),
     getMessagesById: healing(service.getMessagesById, first),
     getTurnItem: healing(service.getTurnItem, named),
-    getThreadRecords: (threadId, fields, filter) =>
-      withHealing(threadId, service.getThreadRecords(threadId, fields, filter)),
+    getThreadRecords: healing(service.getThreadRecords, first),
     getPendingRequestRecords: healing(service.getPendingRequestRecords, first),
     getThreadProjection: healing(service.getThreadProjection, first),
     getCheckpointContext: healing(service.getCheckpointContext, first),
     getThreadSnapshot: healing(service.getThreadSnapshot, first),
     getThreadSnapshotWindow: healing(service.getThreadSnapshotWindow, first),
-    getPullRequestSnapshot: healing(service.getPullRequestSnapshot, unnamed),
+    getPullRequestSnapshot: healingList(service.getPullRequestSnapshot),
     getAgentAwarenessSnapshot: healing(service.getAgentAwarenessSnapshot, first),
-    getShellSnapshot: healing(service.getShellSnapshot, unnamed),
-    listActiveShellIndex: healing(service.listActiveShellIndex, unnamed),
-    listActiveThreads: healing(service.listActiveThreads, unnamed),
-    listActiveThreadPage: healing(service.listActiveThreadPage, unnamed),
-    listOlderSettledThreads: healing(service.listOlderSettledThreads, unnamed),
+    getShellSnapshot: healingList(service.getShellSnapshot),
+    listActiveShellIndex: healingList(service.listActiveShellIndex),
+    listActiveThreads: healingList(service.listActiveThreads),
+    listActiveThreadPage: healingList(service.listActiveThreadPage),
+    listOlderSettledThreads: healingList(service.listOlderSettledThreads),
     readShellSnapshot: Effect.fnUntraced(function* (options) {
       const snapshot = yield* withHealing(undefined, service.readShellSnapshot(options));
       return withHealing(undefined, snapshot, Effect.flatten(service.readShellSnapshot(options)));

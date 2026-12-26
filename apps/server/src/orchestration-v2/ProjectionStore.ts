@@ -14402,20 +14402,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       );
 
     const getThreadWorktreePaths: ProjectionStoreV2Shape["getThreadWorktreePaths"] = (options) =>
-      sql<{ readonly thread_id: string; readonly worktree_path: string }>`
+      sql<{ readonly thread_id: string; readonly worktree_path: unknown }>`
         SELECT thread_id,
           CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END AS worktree_path
         FROM orchestration_v2_projection_threads
         WHERE deleted_at IS NULL
           ${options?.includeArchived === true ? sql`` : sql`AND archived_at IS NULL`}
           AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END IS NOT NULL
-          AND CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.worktreePath') END = 'text'
       `.pipe(
         Effect.map((rows) =>
-          rows.map((row) => ({
-            threadId: ThreadId.make(row.thread_id),
-            worktreePath: row.worktree_path,
-          })),
+          rows.flatMap((row) =>
+            typeof row.worktree_path === "string"
+              ? [{ threadId: ThreadId.make(row.thread_id), worktreePath: row.worktree_path }]
+              : [],
+          ),
         ),
         Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
       );

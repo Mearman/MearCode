@@ -922,12 +922,12 @@ export const make = Effect.gen(function* () {
     execute: ({ projectId }) => sql`
       SELECT
         threads.thread_id AS id,
-        json_extract(
-          CASE WHEN json_valid(threads.payload_json) THEN threads.payload_json ELSE '{}' END,
+        CASE WHEN json_valid(threads.payload_json) THEN json_extract(
+          threads.payload_json,
           '$.id', '$.projectId', '$.title', '$.branch', '$.pullRequests', '$.linkedPullRequest',
           '$.branchPullRequest', '$.issues', '$.opens', '$.createdAt', '$.createdBy', '$.pinnedAt',
           '$.settledOverride'
-        ) AS fields,
+        ) ELSE '[]' END AS fields,
         projects.title AS "projectTitle"
       FROM orchestration_v2_projection_threads AS threads
       INNER JOIN projection_projects AS projects
