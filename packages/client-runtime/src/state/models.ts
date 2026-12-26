@@ -435,20 +435,26 @@ export function presentThreadShell(
     // wait on work only the user can finish; that has no card, and its own end wakes the agent.
     hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input" || waitsOnUserAction,
     pendingUserInputAt,
-    // The shell names one request. While that one blocks, the run is stopped, so activity means
-    // another may have arrived or gone. A request the run works past is named by its id alone,
-    // or streaming would read it again on every event.
+    // The shell names one request, and `openIds` lists them all, so it shows every change. A server
+    // without it shows one only by the thread's time, and only while the named request blocks the
+    // run: a request the run works past, or a card whose agent carried on (`userOnly`, which such a
+    // server also sends as blocking), would be read again on every event.
     ...(thread.pendingRuntimeRequest === null
       ? {}
       : {
           waitingRequestId: thread.pendingRuntimeRequest.id,
           ...(thread.pendingRuntimeRequest.openIds === undefined
-            ? {}
-            : { waitingRequestIds: thread.pendingRuntimeRequest.openIds }),
-          waitingRequestKey:
-            thread.pendingRuntimeRequest.blocking === false
-              ? (thread.pendingRuntimeRequest.openIds?.join(" ") ?? thread.pendingRuntimeRequest.id)
-              : `${thread.pendingRuntimeRequest.openIds?.join(" ") ?? thread.pendingRuntimeRequest.id} ${updatedAt}`,
+            ? {
+                waitingRequestKey:
+                  thread.pendingRuntimeRequest.blocking === false ||
+                  thread.pendingRuntimeRequest.userOnly === true
+                    ? thread.pendingRuntimeRequest.id
+                    : `${thread.pendingRuntimeRequest.id} ${updatedAt}`,
+              }
+            : {
+                waitingRequestIds: thread.pendingRuntimeRequest.openIds,
+                waitingRequestKey: thread.pendingRuntimeRequest.openIds.join(" "),
+              }),
         }),
     pendingSubagentRequest,
     pendingGuestMessageCount: thread.pendingGuestMessageCount ?? 0,

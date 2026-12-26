@@ -1,3 +1,9 @@
+import {
+  isSilentRunForShell,
+  latestCompletedRunRequestedAt,
+  latestUserAuthoredMessageAt,
+  linkCardStillAsks,
+} from "@t3tools/shared/waitingCards";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
@@ -35,11 +41,34 @@ const NOTHING_PENDING: OrchestrationV2PendingRequests = {
   cut: [],
 };
 
-/** The pending requests and their cards in a thread's newest page, which always includes them. */
+/**
+ * The pending requests and their cards in a thread's newest page. The page always holds pending
+ * approvals and questions, but holds a secret or link card only while it is among the newest turns.
+ */
 function pendingRequestsInPage(
   snapshotSequence: number,
-  projection: Pick<OrchestrationV2ThreadProjection, "runtimeRequests" | "turnItems">,
-): OrchestrationV2PendingRequests {
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "runtimeRequests" | "turnItems" | "runs" | "messages"
+  >,
+): LoadedRequests {
+  // A link card the person has moved past no longer asks, as the server's own read decides.
+  const userAuthoredAt = latestUserAuthoredMessageAt(projection);
+  const completedRunRequestedAt = latestCompletedRunRequestedAt(
+    projection.runs.filter((run) => !isSilentRunForShell(run, projection)),
+  );
+  const passed = new Set<string>(
+    projection.turnItems
+      .filter(
+        (item) =>
+          item.type === "link_request" &&
+          !(
+            linkCardStillAsks(item, userAuthoredAt) &&
+            linkCardStillAsks(item, completedRunRequestedAt)
+          ),
+      )
+      .map((item) => item.id),
+  );
   const runtimeRequests = projection.runtimeRequests.filter((entry) => entry.status === "pending");
   const pending = new Set<string>(runtimeRequests.map((entry) => entry.id));
   return {
@@ -49,9 +78,12 @@ function pendingRequestsInPage(
       item.type === "approval_request" || item.type === "user_input_request"
         ? pending.has(item.requestId)
         : (item.type === "secret_request" || item.type === "link_request") &&
-          item.status === "waiting",
+          item.status === "waiting" &&
+          !passed.has(item.id),
     ),
     cut: [],
+    paged: true,
+    passed: [...passed],
   };
 }
 
@@ -97,6 +129,10 @@ type LoadedRequests = OrchestrationV2PendingRequests & {
   readonly unread?: true;
   /** The server can be asked neither way, so only the thread's stream knows. */
   readonly unsupported?: true;
+  /** Read from the newest page, which need not hold what the shell names. */
+  readonly paged?: true;
+  /** Cards in that page which no longer ask. */
+  readonly passed?: ReadonlyArray<string>;
 };
 
 const pageLocks = new WeakMap<object, Semaphore.Semaphore>();
@@ -168,8 +204,19 @@ export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRe
   // One page at a time per environment; a read superseded while queued is interrupted unsent.
   const lock = pageLocks.get(supervisor) ?? Semaphore.makeUnsafe(1);
   pageLocks.set(supervisor, lock);
-  const page = yield* lock.withPermits(1)(loader.load(prepared.value, threadId));
-  if (page._tag === "unavailable") return lostRead(previous);
+  // Backing off outside the lock, so one thread's lost page does not hold up the others.
+  const loaded = yield* lock
+    .withPermits(1)(loader.load(prepared.value, threadId))
+    .pipe(
+      Effect.filterOrFail(
+        (page) => page._tag !== "unavailable",
+        (page) => page,
+      ),
+      Effect.retry(RETRY),
+      Effect.option,
+    );
+  if (Option.isNone(loaded)) return lostRead(previous);
+  const page = loaded.value;
   return page._tag === "present"
     ? pendingRequestsInPage(page.snapshot.snapshotSequence, page.snapshot.projection)
     : NOTHING_PENDING;
@@ -317,13 +364,28 @@ export function createPendingRequestAtoms<R, E>(input: {
       emit: (value: OrchestrationV2PendingRequests) => Effect.Effect<void>,
       previous: Option.Option<OrchestrationV2PendingRequests>,
     ) => fetchPendingRequests(target.threadId, emit, previous),
-    refreshTrigger: (target: {
-      readonly environmentId: EnvironmentId;
-      readonly input: { readonly threadId: ThreadId };
-    }) =>
-      waitingKey(
-        threadKey({ environmentId: target.environmentId, threadId: target.input.threadId }),
-      ),
+    refreshTrigger: (target, read) => {
+      const shellAtom = input.threadShellAtom({
+        environmentId: target.environmentId,
+        threadId: target.input.threadId,
+      });
+      return Atom.make((get): string | null => {
+        const shell = get(shellAtom);
+        const next = shell?.waitingRequestKey ?? null;
+        const held = Option.getOrNull(get.self<string | null>());
+        // Without `openIds` the key also carries the thread's time, which moves with every tool
+        // call. Re-reading on each would interrupt a slow read for ever, so for the same request
+        // the change waits for the read in flight and one more follows.
+        const id = shell?.waitingRequestId;
+        const onlyTimeChanged =
+          shell?.waitingRequestIds === undefined &&
+          id !== undefined &&
+          held !== null &&
+          held.startsWith(`${id} `) &&
+          next?.startsWith(`${id} `) === true;
+        return onlyTimeChanged && get(read).waiting ? held : next;
+      });
+    },
   });
 
   /** The last answer for a waiting thread, which may be older than what the shell now says. */
@@ -428,6 +490,15 @@ export function createPendingRequestAtoms<R, E>(input: {
       if (answer === null || get(queryFor(ref)).waiting) return [];
       const named = get(input.threadShellAtom(ref))?.waitingRequestId;
       if (answer.unread) return named === undefined ? [] : [named];
+      if (
+        answer.paged &&
+        named !== undefined &&
+        !answer.runtimeRequests.some((request) => request.id === named) &&
+        !answer.turnItems.some((item) => item.id === named) &&
+        !answer.passed?.includes(named) &&
+        !get(answeredRequestsAtom).has(answeredKey(ref, named))
+      )
+        return [named];
       const read: LoadedRequests | null = get(readAtomFamily(key));
       // A card is named by its item, and has no runtime request.
       return (read?.failed ?? []).filter(

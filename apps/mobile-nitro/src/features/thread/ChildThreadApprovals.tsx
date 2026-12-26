@@ -7,7 +7,7 @@ import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
-import { childThreadApprovalsAtom } from "../../state/threads.ts";
+import { childThreadApprovalsAtom, childThreadLoadFailuresAtom } from "../../state/threads.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { PendingApprovalCard } from "./RequestCards.tsx";
 import { PendingLoadFailedNotice } from "./WaitingRequestCards.tsx";
@@ -22,7 +22,6 @@ function ChildApproval(props: { readonly entry: ChildThreadApproval }) {
       <Text fontSize={13} fontWeight="bold" color={theme.foreground} layout={{ paddingLeft: 4 }}>
         {m(msg`Approval from ${{ title: entry.title }}`)}
       </Text>
-      <PendingLoadFailedNotice threadRef={entry.thread} child />
       <PendingApprovalCard
         threadRef={entry.thread}
         approval={entry.approval}
@@ -37,9 +36,12 @@ function ChildApproval(props: { readonly entry: ChildThreadApproval }) {
  * threads into the parent thread above its composer.
  */
 export function ChildThreadApprovals(props: { readonly threadRef: ScopedThreadRef }) {
+  const theme = useTheme();
+  const m = useMessages();
   const approvals = useAtomValue(childThreadApprovalsAtom(props.threadRef));
-  if (approvals.length === 0) return null;
-  if (approvals.length === 1) {
+  const failures = useAtomValue(childThreadLoadFailuresAtom(props.threadRef));
+  if (approvals.length === 0 && failures.length === 0) return null;
+  if (approvals.length === 1 && failures.length === 0) {
     const only = approvals[0]!;
     return <ChildApproval entry={only} />;
   }
@@ -55,6 +57,19 @@ export function ChildThreadApprovals(props: { readonly threadRef: ScopedThreadRe
             key={`${entry.thread.environmentId}:${entry.thread.threadId}:${entry.approval.requestId}`}
             entry={entry}
           />
+        ))}
+        {failures.map(({ thread, title }) => (
+          <View key={`${thread.environmentId}:${thread.threadId}`} layout={{ gap: 6 }}>
+            <Text
+              fontSize={13}
+              fontWeight="bold"
+              color={theme.foreground}
+              layout={{ paddingLeft: 4 }}
+            >
+              {m(msg`Approval from ${{ title }}`)}
+            </Text>
+            <PendingLoadFailedNotice threadRef={thread} child />
+          </View>
         ))}
       </ScrollViewContent>
     </ScrollView>

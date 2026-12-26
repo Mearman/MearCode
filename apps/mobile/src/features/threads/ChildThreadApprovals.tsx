@@ -14,7 +14,11 @@ import { useEnvironmentScope } from "../../state/session";
 import { ScrollView, View } from "react-native";
 import Animated, { useAnimatedStyle, type DerivedValue } from "react-native-reanimated";
 import { AppText } from "../../components/ui/AppText";
-import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
+import {
+  childThreadApprovalsAtom,
+  childThreadLoadFailuresAtom,
+  threadEnvironment,
+} from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 
@@ -31,7 +35,6 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
           Approval from <Var>{entry.title}</Var>
         </T>
       </AppText>
-      <PendingLoadFailedNotice threadRef={entry.thread} child />
       <PendingApprovalCard
         environmentId={entry.thread.environmentId}
         canOperateThread={canRespond}
@@ -76,8 +79,9 @@ export function ChildThreadApprovals({
   maxHeight: DerivedValue<number>;
 }) {
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
+  const failures = useAtomValue(childThreadLoadFailuresAtom(threadRef));
   const heightStyle = useAnimatedStyle(() => ({ maxHeight: Math.min(320, maxHeight.value / 2) }));
-  if (approvals.length === 0) return null;
+  if (approvals.length === 0 && failures.length === 0) return null;
   return (
     <Animated.View style={heightStyle} className="overflow-hidden">
       <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={{ flexShrink: 1 }}>
@@ -90,6 +94,19 @@ export function ChildThreadApprovals({
             ])}
             entry={entry}
           />
+        ))}
+        {failures.map(({ thread, title }) => (
+          <View
+            key={JSON.stringify([thread.environmentId, thread.threadId])}
+            className="mx-3.5 my-2 gap-2"
+          >
+            <AppText className="font-t3-bold text-sm text-foreground">
+              <T>
+                Approval from <Var>{title}</Var>
+              </T>
+            </AppText>
+            <PendingLoadFailedNotice threadRef={thread} child />
+          </View>
         ))}
       </ScrollView>
     </Animated.View>

@@ -697,6 +697,46 @@ export interface ChildThreadApproval {
   readonly approval: ThreadPendingApproval;
 }
 
+export interface ChildThreadLoadFailure {
+  readonly thread: ScopedThreadRef;
+  readonly title: string;
+}
+
+/**
+ * The waiting children whose approvals could not be read. A lost read may hold no approval at
+ * all, so these are shown apart from the approvals.
+ */
+export function createChildThreadLoadFailuresAtom(input: {
+  readonly childThreadInputsAtom: (
+    ref: ScopedThreadRef,
+  ) => Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
+  readonly childLoadFailedAtom: (ref: ScopedThreadRef) => Atom.Atom<boolean>;
+}) {
+  const family = Atom.family((key: string) => {
+    let previous: ReadonlyArray<ChildThreadLoadFailure> = [];
+    return Atom.make((get) => {
+      const next = get(input.childThreadInputsAtom(parseThreadKey(key))).flatMap((child) => {
+        if (!child.hasPendingApprovals) return [];
+        const thread = { environmentId: child.environmentId, threadId: child.id };
+        return get(input.childLoadFailedAtom(thread)) ? [{ thread, title: child.title }] : [];
+      });
+      if (
+        next.length === previous.length &&
+        next.every(
+          (entry, index) =>
+            previous[index]!.title === entry.title &&
+            threadKey(previous[index]!.thread) === threadKey(entry.thread),
+        )
+      )
+        return previous;
+      previous = next;
+      return next;
+    });
+  });
+  const empty = Atom.make<ReadonlyArray<ChildThreadLoadFailure>>([]);
+  return (ref: ScopedThreadRef | null) => (ref === null ? empty : family(threadKey(ref)));
+}
+
 export function createChildThreadApprovalsAtom(input: {
   readonly childThreadInputsAtom: (
     ref: ScopedThreadRef,

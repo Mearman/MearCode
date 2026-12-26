@@ -1,4 +1,7 @@
-import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
+import {
+  createChildThreadApprovalsAtom,
+  createChildThreadLoadFailuresAtom,
+} from "@t3tools/client-runtime/state/thread-requests";
 import { useAtomMount } from "@effect/atom-react";
 import {
   createEnvironmentThreadDetailAtoms,
@@ -148,6 +151,10 @@ export const searchThreadShellsAtom = environmentThreadShells.liveNavigationThre
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: pendingRequestAtoms.waitingRequestsAtom,
+});
+export const childThreadLoadFailuresAtom = createChildThreadLoadFailuresAtom({
+  childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
+  childLoadFailedAtom: pendingRequestAtoms.childLoadFailedAtom,
 });
 
 // Long enough for the opened screen to subscribe; its subscription keeps the thread after this.

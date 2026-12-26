@@ -48,7 +48,7 @@ The question or approval, with its options, is fetched as soon as the signal arr
 - A secret card carries its prompt and nothing more.
 - Request text is as private as the thread. It goes only to clients that may read the thread and is saved with the thread's copy, not in the list.
 
-Against a stock server, which has no such read, the client fetches the newest page of the thread first. That page always includes waiting requests.
+Against a stock server, which has no such read, the client fetches the newest page of the thread first. That page always includes pending approvals and questions. It holds a secret or link card only while the card is among the newest turns, so the client offers a retry when the page lacks the card the shell names.
 
 ## Low-data mode
 

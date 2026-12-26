@@ -31,6 +31,7 @@ import { appAtomRegistry } from "./registry.ts";
 import {
   composerSettingsAtom,
   environmentThreadDetails,
+  environmentThreadShells,
   reconcileAnswerModel,
   threadEnvironment,
 } from "./threads.ts";
@@ -192,9 +193,10 @@ export function submitUserInput(ref: ThreadRef, request: ThreadPendingUserInput)
   if (answers === null || request.responseCapability === "not_resumable") {
     return Promise.resolve(undefined);
   }
-  const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(ref));
+  // The shell's copy of the saved model is known before the thread has synced.
+  const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
   const pick = appAtomRegistry.get(composerSettingsAtom(ref)).modelSelection;
-  const selection = questionAnswerModel(request, thread?.projection.thread.modelSelection, pick);
+  const selection = questionAnswerModel(request, thread?.modelSelection, pick);
   return whileResponding(request.requestId, async () => {
     const result = await runAtomCommand(appAtomRegistry, threadEnvironment.respondToUserInput, {
       environmentId: ref.environmentId,

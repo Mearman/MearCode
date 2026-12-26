@@ -16,7 +16,11 @@ import {
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 import { useEnvironmentScope } from "../../state/session";
-import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
+import {
+  childThreadApprovalsAtom,
+  childThreadLoadFailuresAtom,
+  threadEnvironment,
+} from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ApprovalText } from "./ApprovalText";
 import { InlineButton } from "../ui/button";
@@ -72,7 +76,6 @@ function ChildApproval({
           {fullAccessOverrideExplanation(approval.fullAccessOverride, messages)}
         </p>
       ) : null}
-      <PendingLoadFailedNotice threadRef={entry.thread} child />
       <div className="mt-2 flex flex-wrap gap-2">
         <ComposerPendingApprovalActions
           environmentId={entry.thread.environmentId}
@@ -120,8 +123,10 @@ export function ChildThreadApprovals({
   threadRef: ScopedThreadRef | null;
   onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
+  const gt = useGT();
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
-  if (approvals.length === 0) return null;
+  const failures = useAtomValue(childThreadLoadFailuresAtom(threadRef));
+  if (approvals.length === 0 && failures.length === 0) return null;
   return (
     <div className="mb-2 flex max-h-80 flex-col gap-2 overflow-auto">
       {approvals.map((entry) => (
@@ -134,6 +139,20 @@ export function ChildThreadApprovals({
           entry={entry}
           onOpenThread={onOpenThread}
         />
+      ))}
+      {failures.map(({ thread, title }) => (
+        <section
+          key={JSON.stringify([thread.environmentId, thread.threadId])}
+          aria-label={gt`Approval from ${{ title }}`}
+          className="rounded-lg border border-border bg-background p-3 text-xs"
+        >
+          <p className="mb-2 font-medium">
+            <InlineButton onClick={() => onOpenThread(thread.threadId, thread.environmentId)}>
+              {title}
+            </InlineButton>
+          </p>
+          <PendingLoadFailedNotice threadRef={thread} child />
+        </section>
       ))}
     </div>
   );
