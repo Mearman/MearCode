@@ -1042,6 +1042,52 @@ it.layer(layerTest)("ThreadSearch.searchOlderSettled", (it) => {
   );
 });
 
+it.layer(layerTest)("ThreadSearch over rows that do not decode", (it) => {
+  it.effect("matches titles past a value that this build cannot read", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const sql = yield* SqlClient.SqlClient;
+      const project = ProjectId.make("project:heron");
+      yield* createProject(project);
+      const id = (name: string) => ThreadId.make(`thread:heron-${name}`);
+      for (const settledAt of [undefined, at(10)]) {
+        const names = ["whole", "links", "title", "broken"].map((name) =>
+          settledAt === undefined ? name : `settled-${name}`,
+        );
+        const [whole, links, title, broken] = names.map(id);
+        for (const name of names) {
+          yield* projections.apply(
+            thread(id(name), project, {
+              title: "Heron nest",
+              ...(settledAt === undefined ? {} : { settledAt }),
+            }),
+          );
+        }
+        yield* sql`UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, '$.pullRequests', 7, '$.branch', 7)
+          WHERE thread_id = ${links}`;
+        yield* sql`UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, '$.title', 7) WHERE thread_id = ${title}`;
+        yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{broken'
+          WHERE thread_id = ${broken}`;
+        const found =
+          settledAt === undefined
+            ? (yield* search.searchThreads({ query: "heron", projectId: project })).matches.map(
+                (match) => match.threadId,
+              )
+            : yield* search.searchOlderSettled({
+                query: "heron",
+                before: DateTime.formatIso(at(30)),
+                projectIds: [project],
+                messageThreadIds: [],
+              });
+        assert.includeMembers([...found], [whole, links]);
+      }
+    }),
+  );
+});
+
 it.layer(layerTest)("ThreadSearch.searchThreadsWithOlderSettledRows", (it) => {
   it.effect("adds older settled rows to message hits, or alone for titles only", () =>
     Effect.gen(function* () {

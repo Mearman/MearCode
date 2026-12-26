@@ -723,20 +723,23 @@ const OlderSettledTitleRow = Schema.Struct({
   fields: Schema.String,
   projectTitle: Schema.String,
 });
+// A value that a thread's row holds but this build cannot read scores as one it does not have.
+const orNull = <S extends Schema.Constraint>(field: S) =>
+  Schema.NullOr(field).pipe(Schema.catchDecoding(() => Effect.succeedSome(null)));
 const decodeOlderSettledFields = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Tuple([
       Schema.String,
-      Schema.NullOr(Schema.String),
-      Schema.NullOr(Schema.Array(ThreadPullRequestLink)),
-      Schema.NullOr(ThreadLinkedPullRequest),
-      Schema.NullOr(ThreadLinkedPullRequest),
-      Schema.NullOr(Schema.Array(ThreadIssueLink)),
+      orNull(Schema.String),
+      orNull(Schema.Array(ThreadPullRequestLink)),
+      orNull(ThreadLinkedPullRequest),
+      orNull(ThreadLinkedPullRequest),
+      orNull(Schema.Array(ThreadIssueLink)),
       // Malformed opens score as never opened, as they always have.
       Schema.Unknown,
       IsoDateTime,
-      Schema.NullOr(Schema.String),
-      Schema.NullOr(Schema.String),
+      orNull(Schema.String),
+      orNull(Schema.String),
     ]),
   ),
 );
@@ -758,17 +761,17 @@ const decodeTitleCandidateFields = Schema.decodeUnknownEffect(
       appThreadFields.id,
       appThreadFields.projectId,
       appThreadFields.title,
-      appThreadFields.branch,
-      Schema.NullOr(Schema.Array(ThreadPullRequestLink)),
-      Schema.NullOr(ThreadLinkedPullRequest),
-      Schema.NullOr(ThreadLinkedPullRequest),
-      Schema.NullOr(Schema.Array(ThreadIssueLink)),
+      orNull(Schema.String),
+      orNull(Schema.Array(ThreadPullRequestLink)),
+      orNull(ThreadLinkedPullRequest),
+      orNull(ThreadLinkedPullRequest),
+      orNull(Schema.Array(ThreadIssueLink)),
       // Opens decode leniently, as the thread contract decodes them.
       Schema.Unknown,
       appThreadFields.createdAt,
-      appThreadFields.createdBy,
-      Schema.NullOr(Schema.DateTimeUtcFromString),
-      Schema.NullOr(Schema.Literals(["settled", "active"])),
+      orNull(appThreadFields.createdBy),
+      orNull(Schema.DateTimeUtcFromString),
+      orNull(Schema.Literals(["settled", "active"])),
     ]),
   ),
 );
@@ -819,25 +822,27 @@ const subjectWithLatest = (
 const reuseSubjects = Effect.fn("ThreadSearch.reuseSubjects")(function* <
   Row extends { readonly id: ThreadId; readonly fields: string; readonly projectTitle: string },
   S extends CachedSubject,
-  E,
 >(
   rows: ReadonlyArray<Row>,
   previous: ReadonlyMap<ThreadId, S>,
   isCurrent: (kept: S) => boolean,
-  build: (row: Row) => Effect.Effect<S, E>,
+  /** Nothing for a row whose title or age cannot be read, which has nothing to rank. */
+  build: (row: Row) => Effect.Effect<Option.Option<S>>,
 ) {
   const subjects: S[] = [];
   const next = new Map<ThreadId, S>();
   let chars = 0;
   for (const row of rows) {
     const kept = previous.get(row.id);
-    const subject =
+    const built =
       kept !== undefined &&
       kept.fields === row.fields &&
       kept.projectTitle === row.projectTitle &&
       isCurrent(kept)
-        ? kept
+        ? Option.some(kept)
         : yield* build(row);
+    if (Option.isNone(built)) continue;
+    const subject = built.value;
     subjects.push(subject);
     next.set(row.id, subject);
     chars += row.fields.length + row.projectTitle.length;
@@ -910,19 +915,19 @@ export const make = Effect.gen(function* () {
   });
 
   // One multi-path extract returns the scored fields in decodeTitleCandidateFields order. A
-  // payload that is not JSON yields NULL, which fails to decode as the whole payload did.
+  // payload that is not JSON is replaced when the lists next read it, and has no title until then.
   const titleCandidates = SqlSchema.findAll({
     Request: Schema.Struct({ projectId: Schema.NullOr(ProjectId) }),
     Result: TitleCandidateRow,
     execute: ({ projectId }) => sql`
       SELECT
         threads.thread_id AS id,
-        CASE WHEN json_valid(threads.payload_json) THEN json_extract(
-          threads.payload_json,
+        json_extract(
+          CASE WHEN json_valid(threads.payload_json) THEN threads.payload_json ELSE '{}' END,
           '$.id', '$.projectId', '$.title', '$.branch', '$.pullRequests', '$.linkedPullRequest',
           '$.branchPullRequest', '$.issues', '$.opens', '$.createdAt', '$.createdBy', '$.pinnedAt',
           '$.settledOverride'
-        ) END AS fields,
+        ) AS fields,
         projects.title AS "projectTitle"
       FROM orchestration_v2_projection_threads AS threads
       INNER JOIN projection_projects AS projects
@@ -1193,7 +1198,7 @@ export const make = Effect.gen(function* () {
           };
         },
       ),
-      Effect.mapError((cause) => new ThreadSearchError({ operation: "decode", cause })),
+      Effect.option,
     );
 
   const searchThreads: ThreadSearch["Service"]["searchThreads"] = Effect.fn(
@@ -1310,7 +1315,7 @@ export const make = Effect.gen(function* () {
           };
         },
       ),
-      Effect.mapError((cause) => new ThreadSearchError({ operation: "decode", cause })),
+      Effect.option,
     );
 
   const searchOlderSettled: ThreadSearch["Service"]["searchOlderSettled"] = Effect.fn(

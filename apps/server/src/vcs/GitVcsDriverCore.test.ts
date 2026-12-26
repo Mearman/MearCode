@@ -53,6 +53,7 @@ import {
   isNonRepositoryGitStderr,
   makeGitVcsDriverCore,
 } from "./GitVcsDriverCore.ts";
+import { UNREADABLE_WORKTREE_PATH } from "../orchestration-v2/ThreadRow.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { removeWorktreeContents } from "./worktreeContentsWorker.ts";
@@ -3333,6 +3334,34 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           assert.deepInclude(error, { reason: expectedReason });
           assert.include(error.message, expectedText);
         }),
+    );
+
+    it.effect.each([
+      {
+        action: "commit",
+        run: (git: GitVcsDriver.GitVcsDriver["Service"], cwd: string) =>
+          git.commit(cwd, "Lost", ""),
+      },
+      {
+        action: "push",
+        run: (git: GitVcsDriver.GitVcsDriver["Service"], cwd: string) =>
+          git.pushCurrentBranch(cwd, null),
+      },
+      {
+        action: "pull",
+        run: (git: GitVcsDriver.GitVcsDriver["Service"], cwd: string) => git.pullCurrentBranch(cwd),
+      },
+      {
+        action: "branch switch",
+        run: (git: GitVcsDriver.GitVcsDriver["Service"], cwd: string) =>
+          git.switchRef({ cwd, refName: "main" }),
+      },
+    ])("refuses a $action in the folder of a thread whose own cannot be read", ({ run }) =>
+      Effect.gen(function* () {
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const exit = yield* Effect.exit(run(driver, UNREADABLE_WORKTREE_PATH));
+        assert.equal(exit._tag, "Failure");
+      }),
     );
 
     it.effect("recovers a structurally identified missing cwd as a non-repository", () =>
