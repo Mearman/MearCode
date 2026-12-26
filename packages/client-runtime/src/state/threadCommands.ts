@@ -1,7 +1,8 @@
 import {
   CommandId,
   type RunId,
-  type ThreadId,
+  type RuntimeRequestId,
+  ThreadId,
   type EnvironmentId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -80,6 +81,7 @@ import { connectionProjectionPhase } from "../connection/model.ts";
 import type { EnvironmentNotRegisteredError, EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as EnvironmentThreads from "./environmentThreads.ts";
+import { markRequestAnswered } from "./pendingRequests.ts";
 import * as ThreadCommandQueue from "./threadCommandQueue.ts";
 import * as ThreadShellUpdates from "./threadShellUpdates.ts";
 import { bumpMcpGatewayRevision } from "./mcpGatewayRevision.ts";
@@ -150,6 +152,31 @@ export function createThreadEnvironmentAtoms<R, E>(
         execute,
       }),
       threadOf,
+    );
+  }
+  /** A command that settles a request: once accepted, an earlier read of it no longer shows it. */
+  function answerCommand<
+    Input extends { readonly threadId: ThreadId; readonly requestId: RuntimeRequestId },
+    A,
+    CE,
+  >(name: string, execute: (input: Input) => Effect.Effect<A, CE, CommandServices>) {
+    return inThreadOrder(
+      createEnvironmentCommand(runtime, {
+        label: `environment-data:commands:thread:${name}`,
+        execute: (input: Input, registry, environmentId) =>
+          execute(input).pipe(
+            Effect.tap(() =>
+              Effect.sync(() =>
+                markRequestAnswered(
+                  registry,
+                  { environmentId, threadId: input.threadId },
+                  input.requestId,
+                ),
+              ),
+            ),
+          ),
+      }),
+      (input) => input.threadId,
     );
   }
   const loadEarlierHistory = Effect.fn("ThreadCommands.loadEarlierHistory")(function* (
@@ -299,9 +326,9 @@ export function createThreadEnvironmentAtoms<R, E>(
     confirmSideChatTurn: threadCommand("confirm-side-chat-turn", confirmSideChatTurn),
     startTurn: threadCommand("start-turn", startThreadTurn),
     interruptTurn: threadCommand("interrupt-turn", interruptTurn),
-    respondToApproval: threadCommand("respond-to-approval", respondToThreadApproval),
-    respondToUserInput: threadCommand("respond-to-user-input", respondToThreadUserInput),
-    dismissUserInput: threadCommand("dismiss-user-input", dismissThreadUserInput),
+    respondToApproval: answerCommand("respond-to-approval", respondToThreadApproval),
+    respondToUserInput: answerCommand("respond-to-user-input", respondToThreadUserInput),
+    dismissUserInput: answerCommand("dismiss-user-input", dismissThreadUserInput),
     revertCheckpoint: threadCommand("revert-checkpoint", revertThreadCheckpoint),
     stopSession: threadCommand("stop-session", stopThreadSession),
     forkFromRun: threadCommand("fork-from-run", forkThreadFromRun, (input) => input.sourceThreadId),

@@ -1,3 +1,4 @@
+import { mayDecide } from "@t3tools/client-runtime/state/threads";
 import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -35,7 +36,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
         approval={entry.approval}
         respondingApprovalId={responding ? entry.approval.requestId : null}
         onRespond={async (requestId, decision) => {
-          if (!canRespond || responding) return;
+          if (!canRespond || responding || !mayDecide(entry.approval, decision)) return;
           setResponding(true);
           setError(null);
           const result = await respond({

@@ -39,6 +39,7 @@ import {
   approvalDecisionOptions,
   createPendingRequestAtoms,
   fetchPendingRequests,
+  markRequestAnswered,
   pendingRequestsFromRead,
   startPendingRequestLoader,
 } from "./pendingRequests.ts";
@@ -346,15 +347,17 @@ describe("pending requests without their thread", () => {
         );
 
       yield* shows(["question"]);
-      served = { ...both, snapshotSequence: 2 };
-      registry.set(shell, waiting("approval", 2));
-      yield* shows(["approval", "question"]);
-      served = only("approval", 3);
-      registry.set(shell, waiting("approval", 3));
-      yield* shows(["approval"]);
-
-      // The thread's stream takes over once it has applied what the read saw.
+      // A cached copy of the thread from before the request: the shell names one the read lacks.
       registry.set(fromThread, { approvals: [], userInputs: [] });
+      registry.set(shell, waiting("approval", 2));
+      expect(registry.get(atoms.pendingRequestsAtom(ref))).toBeNull();
+      served = { ...both, snapshotSequence: 2 };
+      registry.set(shell, waiting("approval", 3));
+      yield* shows(["approval", "question"]);
+      // Answered here while the shell keeps naming the other, so nothing reads again.
+      markRequestAnswered(registry, ref, RuntimeRequestId.make("question"));
+      yield* shows(["approval"]);
+      // The thread's stream takes over once it has applied what the read saw.
       registry.set(sequence, 3);
       yield* shows([]);
     }),
