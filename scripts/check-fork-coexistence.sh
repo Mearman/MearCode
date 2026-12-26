@@ -28,7 +28,7 @@ listening_port() {
   for _ in $(seq 60); do
     # Nothing matches until the server listens, which `set -e` would otherwise treat as fatal.
     port=$(ss -ltnpH | grep "pid=$1," | awk '{print $4}' | sed 's/.*://' | head -1 || true)
-    if [ -n "$port" ] && curl -fs -m 3 "http://127.0.0.1:$port/.well-known/t3/environment" >/dev/null; then return; fi
+    if [ -n "$port" ] && curl -fs -m 3 "http://127.0.0.1:$port/api/auth/session" >/dev/null; then return; fi
     kill -0 "$1"
     sleep 2
   done

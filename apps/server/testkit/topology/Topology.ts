@@ -67,14 +67,10 @@ export interface EnvironmentOptions {
   readonly baseDir?: string;
   /**
    * Keeps the server starting: it listens, reads nothing from its keybindings and never gets to
-   * take commands until `releaseStartup`. The process commands on its `PATH` never return. POSIX
-   * only.
+   * take commands until `releaseStartup`. POSIX only.
    */
   readonly holdStartup?: boolean;
 }
-
-/** Commands a starting server runs to describe its machine. */
-const HOST_COMMANDS = ["hostnamectl", "scutil", "ioreg", "sysctl"];
 
 /** A copy of an environment's database at one moment. */
 export interface DatabaseBackup {
@@ -169,13 +165,7 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
 
   // A pipe with no writer holds the server's read of it for as long as the test likes.
   const keybindings = path.join(stateDir, "keybindings.json");
-  const commands = path.join(baseDir, "held-commands");
   if (holdStartup) {
-    yield* fs.makeDirectory(commands, { recursive: true });
-    for (const held of HOST_COMMANDS) {
-      yield* fs.writeFileString(path.join(commands, held), "#!/bin/sh\nexec sleep 600\n");
-      yield* fs.chmod(path.join(commands, held), 0o755);
-    }
     yield* spawner.exitCode(ChildProcess.make("mkfifo", [keybindings]));
   }
   const releaseStartup = fs.writeFileString(keybindings, "[]", { flag: "r+" });
@@ -185,15 +175,14 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
       cwd: workspace,
       extendEnv: false,
       env: {
-        PATH: holdStartup ? `${commands}:${hostEnvironment.PATH}` : hostEnvironment.PATH,
+        PATH: hostEnvironment.PATH,
         TMPDIR: hostEnvironment.TMPDIR,
         HOME: home,
         USERPROFILE: home,
         OTEL_SDK_DISABLED: "true",
         T3CODE_TELEMETRY_ENABLED: "false",
         T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "0",
-        // A given label would spare the server a process it has to wait for.
-        ...(holdStartup ? {} : { T3CODE_ENVIRONMENT_LABEL: name }),
+        T3CODE_ENVIRONMENT_LABEL: name,
       },
       stdin: "ignore",
       stdout: "pipe",

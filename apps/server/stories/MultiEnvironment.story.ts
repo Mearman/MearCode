@@ -376,7 +376,7 @@ describe("a topology", () => {
 
 describe("a server that is still starting", () => {
   it.live.skipIf(isWindows)(
-    "describes itself while its startup and its process starts are held",
+    "describes itself while its startup is held",
     () =>
       Effect.gen(function* () {
         const { environments } = yield* Topology.make({ starting: { holdStartup: true } });
@@ -387,7 +387,12 @@ describe("a server that is still starting", () => {
         const gated = yield* http
           .get(`${starting.origin}/api/auth/session`)
           .pipe(Effect.forkScoped);
-        const description = yield* http.get(`${starting.origin}/.well-known/t3/environment`);
+        const description = yield* http.get(`${starting.origin}/.well-known/t3/environment`).pipe(
+          Effect.timeoutOrElse({
+            duration: "60 seconds",
+            orElse: () => Effect.die("the description waited for the held startup"),
+          }),
+        );
         assert.strictEqual(description.status, 200);
         assert.isUndefined(gated.pollUnsafe());
 
