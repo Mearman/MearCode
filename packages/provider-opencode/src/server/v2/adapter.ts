@@ -71,6 +71,7 @@ import * as Stream from "effect/Stream";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { rememberListedTaskId } from "@t3tools/provider-core/server/listedTaskIds";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
@@ -1266,6 +1267,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         outputPublished?: boolean;
       }
     >();
+
+    // Outlives the shell entry, which is dropped once the command ends.
+    const listedShellIds = new Set<string>();
 
     // A held wake routes its shell launches only when T3 starts its run, so marks wait on the wake.
     const heldLaunch = (state: ThreadState, taskId: string) =>
@@ -2536,6 +2540,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             const held = wakeLaunchingShell(state, info.id);
             const startedIn =
               shellInfo.get(info.id)?.directory ?? held?.shellDirectories.get(info.id);
+            rememberListedTaskId(listedShellIds, `${owner.sessionId}\0${info.id}`);
             shells.set(info.id, {
               state: owner,
               directory: startedIn ?? owner.directory,
@@ -3678,6 +3683,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             const ended = replaying?.ended.get(shellId);
             const recovered = shells.get(shellId);
             const startedIn = known?.directory ?? replaying?.shellDirectories.get(shellId);
+            rememberListedTaskId(listedShellIds, `${state.sessionId}\0${shellId}`);
             shells.set(shellId, {
               state,
               directory: startedIn ?? recovered?.directory ?? ended?.directory ?? state.directory,
@@ -6965,7 +6971,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               ? wakeLaunchingShell(state, taskId) !== undefined
               : shell.running && sessions.includes(shell.state);
           });
-          if (matched.length === 0) return { matched };
+          const finished = [...new Set(taskIds)].filter((taskId) => {
+            if (matched.includes(taskId) || shells.get(taskId)?.running === true) return false;
+            // A held launch that no longer matches has ended before its run started.
+            return (
+              heldLaunch(state, taskId) !== undefined ||
+              sessions.some((session) => listedShellIds.has(`${session.sessionId}\0${taskId}`))
+            );
+          });
+          const ended = finished.length === 0 ? {} : { finished };
+          if (matched.length === 0) return { matched, ...ended };
           for (const taskId of matched) {
             const shell = shells.get(taskId);
             if (shell === undefined) {
@@ -6980,7 +6995,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             shell.needsUserAction = userAction;
             yield* syncRosterAncestors(shell.state);
           }
-          return { matched };
+          return { matched, ...ended };
         },
         (effect) => effect.pipe(lock.withPermit),
       ),

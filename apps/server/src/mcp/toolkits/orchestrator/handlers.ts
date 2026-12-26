@@ -19,7 +19,6 @@ import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
 
 const UNMATCHED_WAIT_CODES = {
-  finished: "task_not_found_finished",
   never_listed: "task_not_found_never_listed",
   foreground_subagent: "task_owned_by_foreground_subagent",
 } as const;
@@ -90,6 +89,12 @@ const handlers = {
           needsUserAction: input.needsUserAction === true,
         })
         .pipe(
+          Effect.map((result) =>
+            // Success alone would read as a registered wait, and the agent would expect a wake.
+            input.waiting !== false && result.finished.length > 0
+              ? { ...result, note: "Finished tasks will not wake you. Read their output now." }
+              : result,
+          ),
           Effect.mapError((cause) => {
             const failure = new OrchestratorMcpFailure({
               code:
