@@ -662,9 +662,10 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
           scope,
           environmentId as EnvironmentId | undefined,
         );
-        const { threadId, runId } = params as {
+        const { threadId, runId, cursor } = params as {
           readonly threadId?: ThreadId;
           readonly runId?: RunId;
+          readonly cursor?: unknown;
         };
         const answer = readsOnly?.(params);
         if (threadId === undefined || answer === undefined) return yield* call(target, params);
@@ -676,8 +677,10 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
             : forwarding.value
                 .readThread(scope, at, { threadId: copy, limit: 1, runLimit: 1 })
                 .pipe(Effect.map(movedOnFrom));
+        // Clients that fill every optional field send "", which names no row.
+        const paged = cursor !== undefined && cursor !== "";
         return yield* runId === undefined
-          ? readFollowingMoves(target, threadId, answer, read, askWhereMoved)
+          ? readFollowingMoves(target, threadId, answer, paged, read, askWhereMoved)
           : readCopyWithRun(target, threadId, read, askWhereMoved);
       });
   }
