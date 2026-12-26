@@ -15183,6 +15183,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         WHERE deleted_at IS NULL
           ${options?.includeArchived === true ? sql`` : sql`AND archived_at IS NULL`}
           AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END IS NOT NULL
+          AND CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.worktreePath') END = 'text'
       `.pipe(
         Effect.map((rows) =>
           rows.map((row) => ({

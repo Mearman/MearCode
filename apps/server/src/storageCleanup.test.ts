@@ -917,6 +917,31 @@ describe("checkpoint ref cleanup", () => {
     ),
   );
 
+  it.live("keeps every ref while a live thread names a place that cannot be read", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, sql, addThread, listRefs } = yield* checkpointCleanupFixture();
+        const source = yield* addThread("source", { deleted: true });
+        const fork = yield* addThread("fork", { source: "source" });
+        const [stored] = yield* sql<{ readonly payload_json: string }>`
+          SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = 'fork'
+        `;
+        for (const damaged of [
+          sql`'{broken'`,
+          sql`json_set(payload_json, '$.forkedFrom', 7)`,
+          sql`json_set(payload_json, '$.forkedFrom', NULL, '$.worktreePath', 7)`,
+        ]) {
+          yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${damaged}
+            WHERE thread_id = 'fork'`;
+          yield* service.runNow;
+          expect(yield* listRefs()).toEqual([...source, ...fork].sort());
+          yield* sql`UPDATE orchestration_v2_projection_threads
+            SET payload_json = ${stored?.payload_json ?? ""} WHERE thread_id = 'fork'`;
+        }
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
   it.live("removes a deleted thread's checkpoint rows once its refs are gone", () =>
     runCleanupTest(
       Effect.gen(function* () {

@@ -822,7 +822,7 @@ it.effect("a command to a side chat heals while its parent is deleted", () =>
 );
 
 const decodeText = Schema.decodeUnknownResult(Schema.String);
-const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 it("heals only for a stored value", () => {
   const read = (cause: unknown) =>

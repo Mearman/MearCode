@@ -89,6 +89,32 @@ const decodes = (field: ThreadField, value: unknown) => {
   );
 };
 
+/**
+ * SQL that is true of a thread row whose folder or fork source cannot be read, with the prefix of
+ * the row's columns. `fork_threads_unreadable_place_idx` holds the live ones.
+ */
+export const namesUnreadablePlace = (sql: SqlClient.SqlClient, prefix = "") => {
+  const payload = `${prefix}payload_json`;
+  return sql.literal(`CASE WHEN json_valid(${payload}) THEN
+    CASE json_type(${payload}, '$.worktreePath') WHEN 'null' THEN 0
+      WHEN 'text' THEN trim(json_extract(${payload}, '$.worktreePath')) = '' ELSE 1 END
+    OR CASE json_type(${payload}, '$.forkedFrom') WHEN 'null' THEN 0 WHEN 'object' THEN
+      CASE json_extract(${payload}, '$.forkedFrom.type')
+        WHEN 'run' THEN json_type(${payload}, '$.forkedFrom.threadId') IS NOT 'text'
+        WHEN 'node' THEN 0 WHEN 'provider_thread' THEN 0 ELSE 1 END
+    ELSE 1 END
+  ELSE 1 END`);
+};
+
+/**
+ * SQL that is true while a live thread names a folder or fork source that cannot be read. It could
+ * be any folder and any thread, so nothing that a live thread may still need is deleted meanwhile.
+ */
+export const liveThreadNamesUnreadablePlace = (sql: SqlClient.SqlClient) => sql`EXISTS (
+  SELECT 1 FROM orchestration_v2_projection_threads INDEXED BY fork_threads_unreadable_place_idx
+  WHERE deleted_at IS NULL AND ${namesUnreadablePlace(sql)}
+)`;
+
 const decodeObject = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
@@ -172,7 +198,7 @@ export const readThreadRow = Effect.fnUntraced(function* (
 ) {
   const decoded = yield* Effect.result(STORED_RECORD_TABLES.threads.decode(payloadJson));
   if (decoded._tag === "Success") return decoded.success;
-  if (yield* isLostThreadRow(threadId, payloadJson)) return yield* Effect.fail(decoded.failure);
+  if (yield* isLostThreadRow(threadId, payloadJson)) return yield* decoded.failure;
   return yield* readInPart(sql, threadId, payloadJson);
 });
 
@@ -185,7 +211,7 @@ export const keepUnreadableFields = Effect.fn("ThreadRow.keepUnreadableFields")(
   unreadableFields: ReadonlyArray<string>,
   storedJson: string | undefined,
 ) {
-  const values = yield* decodeObject(payloadJson);
+  const values: Record<string, unknown> = { ...(yield* decodeObject(payloadJson)) };
   const stored = storedJson === undefined ? {} : yield* decodeObject(storedJson);
   delete values.unreadableFields;
   for (const field of unreadableFields) {
