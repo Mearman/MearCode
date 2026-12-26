@@ -11,6 +11,7 @@ import {
   ProjectId,
   ProviderTurnId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -27,7 +28,6 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { ScheduledTaskId } from "@t3tools/contracts/scheduledTask";
 import type { SourceControlCloneRepositoryInput } from "@t3tools/contracts/sourceControl";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { expect, it } from "@effect/vitest";
