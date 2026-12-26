@@ -459,7 +459,7 @@ describe("pending requests without their thread", () => {
       });
       yield* shows(["approval", "question"]);
       // Answered here while the shell keeps naming the other, so nothing reads again.
-      markRequestAnswered(registry, ref, RuntimeRequestId.make("question"));
+      markRequestAnswered(registry, ref, RuntimeRequestId.make("question"), 3);
       yield* shows(["approval"]);
 
       // The thread's stream takes over once it has applied what the read saw.
@@ -691,7 +691,7 @@ describe("pending requests without their thread", () => {
         Stream.runHead,
       );
       expect(registry.get(atoms.childLoadFailedAtom(ref))).toBe(true);
-      markRequestAnswered(registry, ref, RuntimeRequestId.make("item-secret"));
+      markRequestAnswered(registry, ref, RuntimeRequestId.make("item-secret"), 3);
       expect(registry.get(atoms.loadFailedAtom(ref))).toBe(false);
     }),
   );
@@ -896,6 +896,33 @@ describe("pending requests without their thread", () => {
       expect(pendingRequestsFromRead(value).approvals).toMatchObject([
         { cut: true, loadFailed: true },
       ]);
+    }),
+  );
+
+  it.effect("shows a request again when a read made after the answer still lists it", () =>
+    Effect.gen(function* () {
+      const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };
+      let sequence = 1;
+      const supervisor = yield* makeSupervisor({
+        reads: [],
+        commands: [],
+        capability: true,
+        serve: () => ({ ...read("rm -r build", false), snapshotSequence: sequence }),
+      });
+      const { atoms, registry, shell } = yield* mountAtoms(supervisor, waiting("approval", 1));
+      const shows = (approvals: number) =>
+        AtomRegistry.toStream(registry, atoms.waitingRequestsAtom(ref)).pipe(
+          Stream.filter((value) => value?.approvals.length === approvals),
+          Stream.runHead,
+        );
+      yield* shows(1);
+      markRequestAnswered(registry, ref, RuntimeRequestId.make("approval"), 2);
+      yield* shows(0);
+
+      // A server that reuses the id asks the next step under it.
+      sequence = 3;
+      registry.set(shell, waiting("approval", 2));
+      yield* shows(1);
     }),
   );
 });
