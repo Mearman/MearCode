@@ -279,7 +279,7 @@ const layerThreads = () => {
 
 // Stands in for the linked environments: `attic` is unreachable, and `there` on `box` can say it
 // moved again, to `attic` or back to where it started.
-const makeLinkServer = (movedAgain: Record<string, unknown> | undefined = undefined) => {
+const makeLinkServer = (movedAgain?: Record<string, unknown>) => {
   const threads = layerThreads();
   const layerPeerClient = Layer.succeed(
     PeerMcpClient.PeerMcpClient,
