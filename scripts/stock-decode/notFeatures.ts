@@ -15,6 +15,7 @@ const host = [
   "config.scratchWorkspaceRoot",
   "config.newProjectsRoot",
   "config.lastEventLoopStall",
+  "config.unreadableRecords",
   "config.serverTime",
   "config.environmentThemes",
   "config.usageLimitSources",
