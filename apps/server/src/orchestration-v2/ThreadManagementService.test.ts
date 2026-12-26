@@ -381,6 +381,115 @@ it.effect.each([
   }).pipe(Effect.provide(layer));
 });
 
+it.effect("sendToThread names where a moved thread went before any other refusal", () => {
+  const projectId = ProjectId.make("project:moved-send");
+  const threadId = ThreadId.make("thread:moved-send");
+  const destination = {
+    environmentId: EnvironmentId.make("environment:box"),
+    threadId: ThreadId.make("thread:import:moved-send"),
+  };
+  const restored: Array<unknown> = [];
+  const layer = makeLayer({
+    worktreeRestore: Layer.succeed(ThreadWorktreeRestore, {
+      markSetupPending: () => Effect.void,
+      pendingSetup: () => Effect.undefined,
+      setupDone: () => Effect.void,
+      runSetupOnce: (_worktreePath, setup) => setup,
+      restoreLeased: () => Effect.void,
+      restore: (thread) => Effect.sync(() => void restored.push(thread)),
+    }),
+  });
+
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const send = (mode: "auto" | "steer" | "restart" | "queue", key: string) =>
+      threads.sendToThread({
+        projectId,
+        threadId,
+        commandId: CommandId.make(`${threadId}:send:${key}`),
+        messageId: MessageId.make(`${threadId}:send:${key}`),
+        text: "Reply with ok.",
+        attachments: [],
+        mode,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+    const move = { handoffId: "handoff:moved-send", label: "Box" };
+
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`${threadId}:create`),
+      threadId,
+      projectId,
+      title: "Moved",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: "t3/moved",
+      worktreePath: "/worktrees/moved",
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const accepted = yield* send("auto", "accepted");
+    // A thread moves only once nothing runs on it.
+    const now = yield* DateTime.now;
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make(`${threadId}:run-completed`),
+          type: "run.updated",
+          threadId,
+          runId: accepted.run.id,
+          occurredAt: now,
+          payload: { ...accepted.run, status: "completed", startedAt: now, completedAt: now },
+        },
+      ],
+    });
+    const restoredBefore = restored.length;
+
+    yield* orchestrator.dispatch({
+      type: "thread.handoff.update",
+      commandId: CommandId.make(`${threadId}:departing`),
+      threadId,
+      expected: null,
+      handoff: {
+        ...move,
+        state: "departing",
+        environmentId: destination.environmentId,
+        projectId,
+      },
+    });
+    expect(yield* Effect.flip(send("restart", "departing"))).toMatchObject({
+      _tag: "OrchestratorThreadMovedError",
+      state: "departing",
+    });
+
+    yield* orchestrator.dispatch({
+      type: "thread.handoff.update",
+      commandId: CommandId.make(`${threadId}:departed`),
+      threadId,
+      expected: "departing",
+      handoff: { ...move, ...destination, state: "departed" },
+    });
+    const moved = { _tag: "OrchestratorThreadMovedError", state: "departed", destination };
+    for (const mode of ["auto", "steer", "restart", "queue"] as const) {
+      expect(yield* Effect.flip(send(mode, `departed-${mode}`))).toMatchObject(moved);
+    }
+    expect(restored).toHaveLength(restoredBefore);
+    expect((yield* send("auto", "accepted")).run.id).toBe(accepted.run.id);
+
+    yield* orchestrator.dispatch({
+      type: "thread.archive",
+      commandId: CommandId.make(`${threadId}:archive`),
+      threadId,
+    });
+    expect(yield* Effect.flip(send("auto", "archived"))).toMatchObject(moved);
+    expect(yield* Effect.flip(send("auto", "accepted"))).toMatchObject(moved);
+  }).pipe(Effect.provide(layer));
+});
+
 it.effect("sendToThread steer starts one turn when no turn is running", () => {
   const projectId = ProjectId.make("project:steer-idle");
   return Effect.gen(function* () {

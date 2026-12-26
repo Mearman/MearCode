@@ -18,6 +18,7 @@ import {
   type RuntimeMode,
 } from "@t3tools/contracts/providerPolicy";
 import {
+  formatThreadLink,
   hasThreadLinks,
   parseThreadLinkHref,
   threadLinkCandidates,
@@ -29,13 +30,18 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 
-import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
+import type {
+  OrchestratorThreadMovedError,
+  OrchestratorV2Error,
+} from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import { type Destination, THREAD_ID_PARAMETERS } from "./threadTargets.ts";
 
 const delegatedTaskPrefix = "thread:delegated-task:";
 
@@ -156,22 +162,41 @@ export const unavailable = () =>
     message: "The operation could not be completed.",
   });
 
-/** A moved thread's refusal for an agent, which needs the ids to call the destination with. */
-export const movedThreadRefusal = (error: {
-  readonly threadId: ThreadId;
-  readonly label: string;
-  readonly destination?:
-    | { readonly environmentId: EnvironmentId; readonly threadId: ThreadId }
-    | undefined;
-  readonly message: string;
-}) =>
+/**
+ * Refuses a call on a thread that moved away, with the link it continues at, which every tool
+ * and the CLI take as a thread. A `retryable` call may have been accepted before the move, and
+ * then its result went with the thread.
+ */
+const departedThreadRefusal = (threadId: ThreadId, destination: Destination, retryable: boolean) =>
   new OrchestratorMcpFailure({
     code: "thread_not_sendable",
-    message:
-      error.destination === undefined
-        ? error.message
-        : `Nothing was sent: thread ${error.threadId} moved to ${error.label}. To act on it there, pass environmentId "${error.destination.environmentId}" and threadId "${error.destination.threadId}".`,
+    message: `This call changed nothing: thread ${threadId} moved to ${destination.label}. To act on it there, pass its link as the thread: ${formatThreadLink(destination)}${retryable ? " If this repeats a call with the same clientRequestId, read the thread there first: that call may have been accepted before the move." : ""}`,
   });
+
+export const movedThreadRefusal = (error: OrchestratorThreadMovedError) =>
+  error.destination === undefined
+    ? new OrchestratorMcpFailure({ code: "thread_not_sendable", message: error.message })
+    : departedThreadRefusal(error.threadId, { ...error.destination, label: error.label }, false);
+
+/** Refuses a write that names a thread which moved away, whose copy here only keeps its history. */
+export const refuseDepartedThreads = Effect.fn("mcp.refuseDepartedThreads")(function* (
+  threads: Pick<ThreadManagement.ThreadManagementService["Service"], "getThreadShell">,
+  params: unknown,
+) {
+  for (const name of THREAD_ID_PARAMETERS) {
+    const threadId = Predicate.hasProperty(params, name) ? params[name] : undefined;
+    if (typeof threadId !== "string") continue;
+    const shell = yield* threads
+      .getThreadShell(ThreadId.make(threadId))
+      .pipe(Effect.mapError(unavailable));
+    if (shell === null || shell.deletedAt !== null || shell.handoff?.state !== "departed") continue;
+    return yield* departedThreadRefusal(
+      shell.id,
+      shell.handoff,
+      Predicate.hasProperty(params, "clientRequestId") && params.clientRequestId !== undefined,
+    );
+  }
+});
 
 export const dispatchFailure = (
   error: OrchestratorV2Error | ThreadManagement.ThreadManagementProviderInstanceDisabledError,

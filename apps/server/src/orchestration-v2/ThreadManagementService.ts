@@ -1032,6 +1032,14 @@ const make = Effect.gen(function* () {
             runStatuses: ["running"],
             runningProviderTurnsOnly: true,
           });
+    // Before anything else that could refuse, so the caller always learns where the thread went.
+    const moved = Orchestrator.threadMovedError(input, target.thread.handoff);
+    if (
+      moved !== undefined &&
+      (target.thread.archivedAt !== null || !(yield* hasAcceptedReceipt(input.commandId)))
+    ) {
+      return yield* moved;
+    }
     if (target.thread.archivedAt !== null) {
       return yield* new ThreadManagementThreadArchivedError({
         threadId: input.threadId,
