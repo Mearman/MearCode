@@ -23,6 +23,7 @@ import {
   orchestratorMcpKeyedListPage,
   orchestratorMcpListFields,
   orchestratorMcpListPage,
+  OrchestratorMcpRowCursor,
   OrchestratorMcpAddedNextCursor,
   OrchestratorMcpThreadMoved,
 } from "@t3tools/contracts/orchestratorMcp";
@@ -165,7 +166,7 @@ const QueueTool = Tool.make("t3_queue", {
       items: Schema.Array(
         queueEntry.mapFields(Struct.mapPick(["text", "truncated"], Schema.optional)),
       ),
-      nextCursor: Schema.NullOr(NonNegativeInt),
+      nextCursor: Schema.NullOr(OrchestratorMcpRowCursor),
     }),
     Schema.Struct({ ...queueEntry.fields, moved: OrchestratorMcpThreadMoved }),
     OrchestrationV2DispatchCommandResult,

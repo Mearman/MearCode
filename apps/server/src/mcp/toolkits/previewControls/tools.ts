@@ -1,7 +1,7 @@
-import { NonNegativeInt } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestratorMcpFailure,
   orchestratorMcpListPage,
+  OrchestratorMcpRowCursor,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
   PreviewListResult,
@@ -46,7 +46,7 @@ const PreviewListTool = Tool.make("t3_preview_list", {
         ),
       ),
     ),
-    nextCursor: Schema.NullOr(NonNegativeInt),
+    nextCursor: Schema.NullOr(OrchestratorMcpRowCursor),
   }),
 })
   .annotate(Tool.Readonly, true)

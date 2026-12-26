@@ -5,6 +5,7 @@ import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadMoved,
   orchestratorMcpListFields,
+  OrchestratorMcpRowCursor,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
   WorktreeMcpFailure,
@@ -73,7 +74,7 @@ const WorktreeListTool = Tool.make("t3_worktree_list", {
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     query: VcsListRefsInput.fields.query,
-    cursor: VcsListRefsInput.fields.cursor,
+    cursor: Schema.optional(OrchestratorMcpRowCursor),
     limit: VcsListRefsInput.fields.limit,
     refKind: VcsListRefsInput.fields.refKind,
     includeMatchingRemoteRefs: VcsListRefsInput.fields.includeMatchingRemoteRefs,
@@ -84,6 +85,7 @@ const WorktreeListTool = Tool.make("t3_worktree_list", {
     refs: Schema.Array(
       VcsRef.mapFields(Struct.mapPick(["current", "isDefault", "worktreePath"], Schema.optional)),
     ),
+    nextCursor: Schema.NullOr(OrchestratorMcpRowCursor),
     moved: OrchestratorMcpThreadMoved,
   }),
   failure: OrchestratorMcpFailure,

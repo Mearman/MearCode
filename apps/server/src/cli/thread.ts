@@ -383,7 +383,7 @@ const withAllPullRequests = Effect.fn("cli.thread.withAllPullRequests")(function
 
 const listAllProjects = Effect.fn("cli.thread.listAllProjects")(function* (tools: ThreadTools) {
   const projects: Array<(typeof ProjectListResult.Type)["projects"][number]> = [];
-  let cursor: number | null = 0;
+  let cursor: (typeof ProjectListResult.Type)["nextCursor"] = 0;
   while (cursor !== null) {
     const page: typeof ProjectListResult.Type = yield* tools.call(
       "t3_project_list",
@@ -1129,7 +1129,7 @@ const threadListCommand = Command.make("list", {
       Effect.fn("cli.thread.list")(function* (tools) {
         const project = yield* resolveProject(tools, flags.project);
         const threads: Array<OrchestratorMcpThreadListRow> = [];
-        let cursor: number | null = 0;
+        let cursor: OrchestratorMcpThreadListResult["nextCursor"] = 0;
         while (cursor !== null) {
           const page: OrchestratorMcpThreadListResult = yield* tools.call(
             "t3_thread_list",

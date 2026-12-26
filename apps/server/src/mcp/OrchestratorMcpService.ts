@@ -159,7 +159,14 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
-import { AGENT_LIST_MAX_BYTES, listRowsFor, rowsWithinBytes } from "./listTools.ts";
+import {
+  AGENT_LIST_MAX_BYTES,
+  checkResumed,
+  listRowsFor,
+  offsetCursor,
+  readOffset,
+  rowsWithinBytes,
+} from "./listTools.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
@@ -4226,8 +4233,10 @@ const make = Effect.gen(function* () {
         !archived &&
         statuses !== null &&
         [...statuses].every((status) => LIVE_LISTED_THREAD_STATUSES.has(status));
-      const cursor = input.cursor ?? 0;
-      const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
+      const { start, after } = yield* readOffset("t3_thread_list", input.cursor);
+      // The last thread of the page before is read again, to see that none before it went.
+      const cursor = after === undefined ? start : start - 1;
+      const limit = (input.limit ?? DEFAULT_THREAD_LIST_LIMIT) + start - cursor;
       const unfiltered =
         !archived &&
         threadId === undefined &&
@@ -4319,9 +4328,11 @@ const make = Effect.gen(function* () {
       });
       // One snapshot for every read, so a run that starts meanwhile cannot make a row contradict
       // the filter or the total. `cursor` counts `counted`, which includes threads with no shell.
-      const { total, counted, decided, decodeShells } = yield* sql
+      const { total, decided, decodeShells, ...read } = yield* sql
         .withTransaction(readPage)
         .pipe(NodeSqliteClient.readOnly, Effect.mapError(listFailure));
+      yield* checkResumed("t3_thread_list", after, read.counted[0]?.id);
+      const counted = after === undefined ? read.counted : read.counted.slice(1);
       const shells = new Map(
         [...decided, ...(yield* decodeShells.pipe(Effect.mapError(listFailure)))].map((shell) => [
           shell.id,
@@ -4339,9 +4350,13 @@ const make = Effect.gen(function* () {
         envelope,
         items,
       );
+      const widestId = counted.reduce(
+        (widest, { id }) => (id.length > widest.length ? id : widest),
+        "",
+      );
       const kept = rowsWithinBytes(
-        // The page ends with a cursor no wider than `total`, or `null`.
-        { ...envelope, threads: [], nextCursor: `${total}` },
+        // The page ends with a cursor no wider than this, or `null`.
+        { ...envelope, threads: [], nextCursor: offsetCursor(total, widestId) },
         rows,
         scope.thread === undefined ? THREAD_RESULT_MAX_BYTES : AGENT_LIST_MAX_BYTES,
       );
@@ -4350,12 +4365,18 @@ const make = Effect.gen(function* () {
       const resumeAt =
         leftOut === undefined
           ? cursor + limit
-          : cursor + counted.findIndex(({ id }) => id === leftOut.id);
+          : start + counted.findIndex(({ id }) => id === leftOut.id);
+      const lastCounted = counted.at(resumeAt - start - 1);
       return {
         projectId,
         currentThreadId,
         threads: rows.slice(0, kept),
-        nextCursor: resumeAt < total ? resumeAt : null,
+        nextCursor:
+          resumeAt >= total
+            ? null
+            : scope.thread === undefined || lastCounted === undefined
+              ? resumeAt
+              : offsetCursor(resumeAt, lastCounted.id),
         total,
       } satisfies OrchestratorMcpThreadListResult;
     }),
