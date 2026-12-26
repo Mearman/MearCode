@@ -4111,6 +4111,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+  const restartRetryPendingEvent = Effect.fnUntraced(function* (
+    run: OrchestrationV2Run,
+    pending: boolean,
+  ) {
+    const { restartRetryPending: _, ...rest } = run;
+    return {
+      type: "run.updated" as const,
+      threadId: run.threadId,
+      runId: run.id,
+      providerInstanceId: run.providerInstanceId,
+      occurredAt: yield* DateTime.now,
+      payload: { ...rest, ...(pending ? { restartRetryPending: true as const } : {}) },
+    };
+  });
+
   const readContinuationStartRetry = Effect.fnUntraced(function* (
     threadId: ThreadId,
     runId: RunId,
@@ -4133,6 +4148,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     runId: RunId,
   ) {
     if (yield* projectionStore.hasRunInterruptRequest(threadId, runId)) return false;
+    // Writing the retry wait onto the run brings this reaction round again.
+    if (Option.isSome(yield* effectOutbox.get(`effect:restart-continuation:${runId}`))) return true;
     const retry = yield* readContinuationStartRetry(threadId, runId);
     if (retry === undefined) return false;
     const { run, delayMs } = retry;
@@ -4148,7 +4165,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           )?.request;
     const carried = previous?.type === "provider-runtime.continue" ? previous : undefined;
     yield* writeSystemEvents(
-      [],
+      [yield* restartRetryPendingEvent(run, true)],
       [
         {
           id: `effect:restart-continuation:${run.id}`,
@@ -21313,7 +21330,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         input.threadId,
         Effect.gen(function* () {
           const thread = yield* projectionStore.getThread(input.threadId);
-          if (thread.archivedAt !== null || thread.deletedAt !== null) return;
+          if (thread.deletedAt !== null) return;
+          const source = yield* projectionStore.getRun(input.threadId, input.sourceRunId);
+          if (source?.restartRetryPending === true) {
+            yield* writeSystemEvents([yield* restartRetryPendingEvent(source, false)]);
+          }
+          if (thread.archivedAt !== null) return;
           yield* releaseUnattendedHolds(input.threadId, input.sourceRunId);
           yield* startNextQueuedRun(input.threadId);
         }),
