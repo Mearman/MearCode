@@ -116,7 +116,9 @@ const makeSupervisor = Effect.fn("TestPendingRequests.makeSupervisor")(function*
   readonly capability: boolean;
   readonly serve?: (
     requested: OrchestrationV2GetPendingRequestsInput,
-  ) => OrchestrationV2PendingRequests | Effect.Effect<OrchestrationV2PendingRequests, Error>;
+  ) =>
+    | OrchestrationV2PendingRequests
+    | Effect.Effect<OrchestrationV2PendingRequests, { readonly _tag: string }>;
 }) {
   const client = {
     [ORCHESTRATION_V2_WS_METHODS.getPendingRequests]: (
@@ -287,7 +289,7 @@ describe("pending requests without their thread", () => {
         serve: (requested) => {
           if (requested.requestId === undefined) return listing;
           if (requested.requestId === "approval" && failures-- > 0)
-            return Effect.fail(new Error("lost"));
+            return Effect.fail({ _tag: "Lost" });
           return read("rm -r build", false);
         },
       });
@@ -307,6 +309,18 @@ describe("pending requests without their thread", () => {
       expect(value.cut).toEqual([]);
       expect(pendingRequestsFromRead(value).approvals[0]?.detail).toBe("rm -r build");
       expect(emitted.map((entry) => entry.cut)).toContainEqual(["approval"]);
+      // One that stays lost is marked, the rest still loads, and asking again recovers it.
+      failures = Number.POSITIVE_INFINITY;
+      const failing = yield* Effect.forkChild(load());
+      yield* TestClock.adjust("1 minute");
+      const lost = yield* Fiber.join(failing);
+      expect(lost.cut).toEqual(["approval"]);
+      expect(pendingRequestsFromRead(lost).approvals[0]).toMatchObject({
+        cut: true,
+        loadFailed: true,
+      });
+      failures = 0;
+      expect((yield* load(lost)).cut).toEqual([]);
       // A later read keeps what is already whole instead of showing it cut again.
       const before = reads.length;
       const again = yield* load(value);

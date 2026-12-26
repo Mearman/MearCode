@@ -5,6 +5,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import type * as ThreadManagement from "./ThreadManagementService.ts";
 
@@ -22,17 +23,22 @@ const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 /** `item` with everything whose size its author chose left out. */
 function withoutContent(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   if (item.type === "approval_request") {
-    const { prompt, reason, appName, pushHooks, options, fullAccessOverride, ...rest } = item;
-    return { ...rest, title: null };
+    const kept = Struct.omit(item, [
+      "prompt",
+      "reason",
+      "appName",
+      "pushHooks",
+      "options",
+      "fullAccessOverride",
+    ]);
+    return { ...kept, title: null };
   }
   if (item.type === "user_input_request") return { ...item, title: null, questions: [] };
   if (item.type === "secret_request") {
-    const { url, placeholder, fields, ...rest } = item;
-    return { ...rest, title: null, reason: "" };
+    return { ...Struct.omit(item, ["url", "placeholder", "fields"]), title: null, reason: "" };
   }
   if (item.type === "link_request") {
-    const { url, hint, ...rest } = item;
-    return { ...rest, title: null, reason: "" };
+    return { ...Struct.omit(item, ["url", "hint"]), title: null, reason: "" };
   }
   return item;
 }

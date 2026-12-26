@@ -25,6 +25,8 @@ interface ComposerPendingApprovalActionsProps {
   options?: ReadonlyArray<ProviderApprovalOption> | undefined;
   /** The request was read in part, so it cannot be accepted yet. */
   cut?: true | undefined;
+  /** The rest could not be loaded; the retry notice says so. */
+  loadFailed?: true | undefined;
   onRespondToApproval: (
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
@@ -55,6 +57,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   disabled = false,
   options: providerOptions,
   cut,
+  loadFailed,
   onRespondToApproval,
 }: ComposerPendingApprovalActionsProps) {
   const gt = useGT();
@@ -79,7 +82,9 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
 
   return (
     <>
-      {cut ? <span className="text-muted-foreground text-xs">{m(msg("Loading…"))}</span> : null}
+      {cut && !loadFailed ? (
+        <span className="text-muted-foreground text-xs">{m(msg("Loading…"))}</span>
+      ) : null}
       {primaryOptions.map((option) => {
         const buttonProps = {
           disabled: disabled || isResponding || !canRespond,

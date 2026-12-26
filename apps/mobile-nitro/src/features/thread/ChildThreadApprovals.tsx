@@ -10,6 +10,7 @@ import { useEnvironmentScope } from "../../state/server.ts";
 import { childThreadApprovalsAtom } from "../../state/threads.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { PendingApprovalCard } from "./RequestCards.tsx";
+import { PendingLoadFailedNotice } from "./WaitingRequestCards.tsx";
 
 function ChildApproval(props: { readonly entry: ChildThreadApproval }) {
   const theme = useTheme();
@@ -21,6 +22,7 @@ function ChildApproval(props: { readonly entry: ChildThreadApproval }) {
       <Text fontSize={13} fontWeight="bold" color={theme.foreground} layout={{ paddingLeft: 4 }}>
         {m(msg`Approval from ${{ title: entry.title }}`)}
       </Text>
+      <PendingLoadFailedNotice threadRef={entry.thread} />
       <PendingApprovalCard
         threadRef={entry.thread}
         approval={entry.approval}

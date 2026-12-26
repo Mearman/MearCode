@@ -1,4 +1,5 @@
 import { mayDecide } from "@t3tools/client-runtime/state/threads";
+import { PendingLoadFailedNotice } from "./WaitingRequestCards";
 import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -71,6 +72,7 @@ function ChildApproval({
           {fullAccessOverrideExplanation(approval.fullAccessOverride, messages)}
         </p>
       ) : null}
+      <PendingLoadFailedNotice threadRef={entry.thread} />
       <div className="mt-2 flex flex-wrap gap-2">
         <ComposerPendingApprovalActions
           environmentId={entry.thread.environmentId}
@@ -80,6 +82,7 @@ function ChildApproval({
           disabled={!canRespond}
           options={approval.options}
           cut={approval.cut}
+          loadFailed={approval.loadFailed}
           onRespondToApproval={async (requestId, decision) => {
             if (!canRespond || responding || !mayDecide(entry.approval, decision)) return;
             setResponding(true);
