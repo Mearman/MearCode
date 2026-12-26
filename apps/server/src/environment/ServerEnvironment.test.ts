@@ -8,6 +8,8 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
@@ -307,6 +309,45 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
           "held-host",
         );
       }).pipe(Effect.provide(layerHeld));
+    }),
+  );
+
+  // The desktop reads the public description once before acting on it, however long nobody asked.
+  it.effect("keeps the public description current without anyone asking for it", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-server-environment-refresh-test-",
+      });
+      const stored = new Map<string, Uint8Array>();
+      const layerRefreshed = ServerEnvironment.layer.pipe(
+        Layer.provide(
+          Layer.succeed(
+            ServerSecretStore.ServerSecretStore,
+            ServerSecretStore.ServerSecretStore.of({
+              get: (name) => Effect.sync(() => Option.fromNullishOr(stored.get(name))),
+              set: () => Effect.void,
+              create: () => Effect.void,
+              getOrCreateRandom: () => Effect.succeed(new Uint8Array()),
+              remove: () => Effect.void,
+            }),
+          ),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+      );
+
+      yield* Effect.gen(function* () {
+        const publicDescriptor = yield* ServerEnvironment.ServerEnvironmentPublicDescriptor;
+        const encode = (value: string) => new TextEncoder().encode(value);
+        stored.set(PUBLISH_AGENT_ACTIVITY_SECRET, encode("true"));
+        stored.set(RELAY_URL_SECRET, encode("https://relay.example"));
+        stored.set(RELAY_ENVIRONMENT_CREDENTIAL_SECRET, encode("credential"));
+
+        yield* TestClock.adjust("1 minute");
+
+        expect((yield* publicDescriptor.get).capabilities.agentActivityPublishing).toBe(true);
+      }).pipe(Effect.provide(layerRefreshed));
     }),
   );
 

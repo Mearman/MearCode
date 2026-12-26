@@ -1,5 +1,7 @@
+// oxlint-disable effecttsgo/node-builtin-import -- counts event-loop turns with Node's own queue.
 import * as NodeEvents from "node:events";
 import * as NodeNet from "node:net";
+import * as NodeTimers from "node:timers";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -254,4 +256,37 @@ it.effect.each([
     stopData();
     stopExit();
   }).pipe(Effect.provide(layerTestFor(platform))),
+);
+
+it.live("starts at most one terminal in each event-loop turn", () =>
+  Effect.gen(function* () {
+    let turn = 0;
+    let counting = true;
+    const count = () => {
+      turn++;
+      if (counting) NodeTimers.setImmediate(count);
+    };
+    NodeTimers.setImmediate(count);
+    yield* Effect.addFinalizer(() => Effect.sync(() => void (counting = false)));
+    const startedIn: number[] = [];
+    const adapter = yield* PtyAdapter.PtyAdapter;
+    // The first start prepares the helper binary once; it is not part of the batch.
+    yield* Effect.scoped(adapter.spawn(spawnInput));
+    spawn.mockImplementation(() => {
+      startedIn.push(turn);
+      return makeNativeProcess();
+    });
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => void spawn.mockImplementation(() => makeNativeProcess())),
+    );
+
+    yield* Effect.forEach(
+      Array.from({ length: 20 }),
+      () => Effect.scoped(adapter.spawn(spawnInput)),
+      { concurrency: "unbounded" },
+    );
+
+    assert.strictEqual(startedIn.length, 20);
+    assert.strictEqual(new Set(startedIn).size, 20);
+  }).pipe(Effect.scoped, Effect.provide(layerTestFor("darwin"))),
 );
