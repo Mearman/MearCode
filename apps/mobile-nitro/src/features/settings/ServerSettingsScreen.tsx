@@ -1019,7 +1019,11 @@ function MaintenanceSections(props: {
         {props.toggle(
           "continueThreadsAfterServerUpdate",
           m(msg("Continue after restart")),
-          m(msg("Resume interrupted threads after an update or restart.")),
+          m(
+            msg(
+              "Resume interrupted threads after an update, a restart, or a lost provider connection.",
+            ),
+          ),
         )}
         {props.toggle(
           "keepAwakeWhileAgentsWork",
