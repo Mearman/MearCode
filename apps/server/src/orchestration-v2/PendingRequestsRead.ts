@@ -3,6 +3,7 @@ import type {
   OrchestrationV2PendingRequests,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import { requestsAwaitingCard } from "@t3tools/shared/waitingCards";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
@@ -108,7 +109,7 @@ const requestIdOf = (item: OrchestrationV2TurnItem): string =>
 /**
  * The requests a thread waits on, without the thread. With `requestId`, that request alone and
  * whole; without it, every pending one with long text or content past the listing's limit left out
- * and named in `cut`. Provider-native
+ * and named in `cut`, as is a request whose card is not stored yet. Provider-native
  * references are dropped: nothing decides from them.
  */
 export const readPendingRequests = Effect.fn("PendingRequestsRead.read")(function* (
@@ -131,6 +132,8 @@ export const readPendingRequests = Effect.fn("PendingRequestsRead.read")(functio
       if (result.cut || !fits) cut.push(requestIdOf(item) as RuntimeRequestId);
       return fits ? result.item : withoutContent(result.item);
     });
+  // A request whose card is not stored yet is no more whole than one whose text was cut.
+  cut.push(...requestsAwaitingCard(records).filter(wanted));
   return {
     snapshotSequence: records.snapshotSequence,
     runtimeRequests: records.runtimeRequests
