@@ -5092,6 +5092,15 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
   });
 
   it.effect("keeps a page within the result budget and resumes at the thread left out", () => {
+    const agent: McpInvocationScope = {
+      ...client,
+      thread: {
+        threadId: ThreadId.make("thread:lister"),
+        providerSessionId: "session:lister",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+    };
     // One page by `limit`, so only the size cap can split it.
     const threads = Array.from({ length: 100 }, (_, index) =>
       shell(`thread:paged-${index}`, "project:paged", false),
@@ -5103,6 +5112,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
         ThreadManagementService.ThreadManagementService.of({
           ...real,
           listActiveThreadPage: activePage(threads),
+          getThreadRecords: (threadId) =>
+            Effect.succeed(idleThreadProjection(liveThreadShell(threadId))),
           readShellSnapshot: (options) => {
             const threadIds = options?.threadIds ?? [];
             return Effect.succeed(
@@ -5115,26 +5126,32 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
     });
     return Effect.gen(function* () {
       const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
-      const listed: Array<ThreadId> = [];
-      let pages = 0;
-      let cursor: number | null = 0;
-      while (cursor !== null) {
-        const page: OrchestratorMcpThreadListResult = yield* mcp.listThreads(client, {
-          allProjects: true,
-          limit: 100,
-          cursor,
-        });
-        // Claude Code saves MCP results over ~25k tokens to a file instead of showing them.
-        assert.isAtMost(Buffer.byteLength(JSON.stringify(page), "utf8"), 30_000);
-        listed.push(...page.threads.map((thread) => thread.threadId));
-        pages += 1;
-        cursor = page.nextCursor;
+      // An agent here has its reply in its context, so its pages are shorter.
+      for (const [scope, maxBytes] of [
+        [client, 30_000],
+        [agent, 12_000],
+      ] as const) {
+        const listed: Array<ThreadId> = [];
+        let pages = 0;
+        let cursor: number | null = 0;
+        while (cursor !== null) {
+          const page: OrchestratorMcpThreadListResult = yield* mcp.listThreads(scope, {
+            allProjects: true,
+            limit: 100,
+            cursor,
+          });
+          // Claude Code saves MCP results over ~25k tokens to a file instead of showing them.
+          assert.isAtMost(Buffer.byteLength(JSON.stringify(page), "utf8"), maxBytes);
+          listed.push(...page.threads.map((thread) => thread.threadId));
+          pages += 1;
+          cursor = page.nextCursor;
+        }
+        assert.isAbove(pages, 1);
+        assert.deepStrictEqual(
+          listed,
+          withShells.map((thread) => thread.id),
+        );
       }
-      assert.isAbove(pages, 1);
-      assert.deepStrictEqual(
-        listed,
-        withShells.map((thread) => thread.id),
-      );
     }).pipe(Effect.provide(paged));
   });
 

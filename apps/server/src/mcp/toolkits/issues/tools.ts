@@ -282,7 +282,7 @@ const ListIssuesTool = Tool.make("list_issues", {
     ),
     limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
     cursors: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-    fields: orchestratorMcpListFields(["displayKey", "projectId", "tracker", "host", "scope"]),
+    fields: orchestratorMcpListFields(["projectId", "tracker", "host", "scope"]),
   }),
   success: ListIssuesResult,
   failure: IssueToolError,
@@ -406,7 +406,7 @@ const ListThreadIssuesTool = Tool.make("list_thread_issues", {
   description: "List the issues linked to a thread.",
   parameters: Schema.Struct({
     ...ThreadTargetInput.fields,
-    ...orchestratorMcpListPage(["source", "displayKey", "tracker", "host", "scope"]),
+    ...orchestratorMcpListPage(["source", "tracker", "host", "scope"]),
   }),
   success: ListThreadIssuesResult,
   failure: IssueToolError,

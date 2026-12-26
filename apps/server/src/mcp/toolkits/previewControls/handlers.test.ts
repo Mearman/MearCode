@@ -84,7 +84,7 @@ it.effect("list and close require the preview capability before closing a tab", 
     expect((yield* manager.list({ threadId })).sessions).toEqual([tab]);
 
     expect(yield* call("t3_preview_list", {}, ["preview"])).toMatchObject({
-      sessions: [tab],
+      sessions: [{ tabId: tab.tabId, navStatus: tab.navStatus }],
       nextCursor: null,
     });
     expect(yield* call("t3_preview_close", { tabId: tab.tabId }, ["preview"])).toEqual({});
