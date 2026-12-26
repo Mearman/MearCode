@@ -56,6 +56,8 @@ export const describeStep = (step: Step): string => {
       return `${step.threadId} absent`;
     case "BrowserFocus":
       return `${step.threadId} focus=${String(step.expected)}`;
+    case "UpdateSettings":
+      return `UpdateSettings ${JSON.stringify(step.patch)}`;
     case "ResumeQueuedRuns":
       return "resumeQueuedRuns";
     case "Run":
