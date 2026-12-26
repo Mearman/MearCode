@@ -204,7 +204,10 @@ const LinkProbeToolkit = Toolkit.make(
   }),
 );
 
-const ranWith = (input: { threadId?: ThreadId | undefined; targetThreadId?: ThreadId | undefined }) =>
+const ranWith = (input: {
+  threadId?: ThreadId | undefined;
+  targetThreadId?: ThreadId | undefined;
+}) =>
   Effect.succeed({
     ran: `here ${input.threadId}${input.targetThreadId === undefined ? "" : ` ${input.targetThreadId}`}`,
   });
@@ -292,9 +295,7 @@ const makeLinkServer = (movedAgain: Record<string, unknown> | undefined = undefi
           : // oxlint-disable-next-line t3code/no-inline-schema-compile -- each tool call carries its own response schema
             Schema.decodeEffect(input.success)({
               ran: `${input.environmentId} ${(input.arguments as { threadId?: string }).threadId}`,
-              ...((input.arguments as { threadId?: string }).threadId === there
-                ? movedAgain
-                : {}),
+              ...((input.arguments as { threadId?: string }).threadId === there ? movedAgain : {}),
             }).pipe(Effect.orDie),
     }),
   );

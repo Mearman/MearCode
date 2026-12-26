@@ -4536,13 +4536,13 @@ const make = Effect.gen(function* () {
               : error._tag === "OrchestratorThreadMovedError"
                 ? movedThreadRefusal(error)
                 : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
-                  error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
-                  error._tag === "OrchestratorImportedThreadReadOnlyError"
-                ? failure("thread_not_sendable", error.message)
-                : failure(
-                    "orchestration_error",
-                    `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                  ),
+                    error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
+                    error._tag === "OrchestratorImportedThreadReadOnlyError"
+                  ? failure("thread_not_sendable", error.message)
+                  : failure(
+                      "orchestration_error",
+                      `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                    ),
           ),
         );
       // The key alone names the send, so a replay under it would drop a different message unseen.

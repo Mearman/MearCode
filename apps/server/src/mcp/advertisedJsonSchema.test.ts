@@ -1,5 +1,7 @@
-import * as NodeFS from "node:fs";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as Tool from "effect/ai/Tool";
 
@@ -188,12 +190,15 @@ const toolkits: Record<string, { readonly tools: Record<string, Tool.Any> }> = {
 };
 
 // A thread link is turned into an id only in the parameters `resolveThreadTargets` knows.
-it("names every parameter that takes a thread id", () => {
-  expect(Object.keys(toolkits).toSorted()).toEqual(
-    NodeFS.readdirSync(new URL("./toolkits/", import.meta.url))
-      .filter((name) => NodeFS.existsSync(new URL(`./toolkits/${name}/tools.ts`, import.meta.url)))
-      .toSorted(),
-  );
+it.effect("names every parameter that takes a thread id", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const directory = new URL("./toolkits/", import.meta.url).pathname;
+    const declared: Array<string> = [];
+    for (const name of yield* fileSystem.readDirectory(directory)) {
+      if (yield* fileSystem.exists(`${directory}${name}/tools.ts`)) declared.push(name);
+    }
+    expect(Object.keys(toolkits).toSorted()).toEqual(declared.toSorted());
   const found = new Set<string>();
   const collect = (node: unknown, path: ReadonlyArray<string>): void => {
     if (typeof node !== "object" || node === null) return;
@@ -223,4 +228,5 @@ it("names every parameter that takes a thread id", () => {
   );
   expect(found.size).toBeGreaterThan(0);
   expect(unknown).toEqual([]);
-});
+  }).pipe(Effect.provide(NodeServices.layer)),
+);

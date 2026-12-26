@@ -2726,7 +2726,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
-  it.effect.each(["departing"] as const)(
+  it.effect.each(["departing", "departed"] as const)(
     "does not start a turn on the source if a question is answered while %s",
     (state) =>
       Effect.gen(function* () {
