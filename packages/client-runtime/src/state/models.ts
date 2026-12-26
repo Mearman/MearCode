@@ -237,6 +237,8 @@ export interface EnvironmentThreadShell {
   readonly hasPendingUserInput: boolean;
   /** Changes when what the thread waits for the person to decide may have. Absent when nothing. */
   readonly waitingRequestKey?: string;
+  /** The request the shell names while the thread waits. */
+  readonly waitingRequestId?: string;
   readonly pendingUserInputAt?: string | null;
   readonly pendingSubagentRequest?: PendingSubagentRequest | null;
   /** Guest messages waiting for the owner to send or dismiss. */
@@ -437,6 +439,7 @@ export function presentThreadShell(
     ...(thread.pendingRuntimeRequest === null
       ? {}
       : {
+          waitingRequestId: thread.pendingRuntimeRequest.id,
           waitingRequestKey:
             thread.pendingRuntimeRequest.blocking === false
               ? thread.pendingRuntimeRequest.id

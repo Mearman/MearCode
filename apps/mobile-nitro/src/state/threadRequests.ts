@@ -20,6 +20,7 @@ import {
   unsentCustomAnswers,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
+import { mayDecide } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import * as Atom from "effect/reactivity/Atom";
@@ -145,7 +146,9 @@ export function respondToApproval(
   const approval = appAtomRegistry
     .get(environmentThreadDetails.pendingRequestsAtom(ref))
     ?.approvals.find((entry) => entry.requestId === requestId);
-  if (approval?.responseCapability !== "live") return Promise.resolve(undefined);
+  if (approval?.responseCapability !== "live" || !mayDecide(approval, decision)) {
+    return Promise.resolve(undefined);
+  }
   return whileResponding(requestId, () =>
     runAtomCommand(appAtomRegistry, threadEnvironment.respondToApproval, {
       environmentId: ref.environmentId,
