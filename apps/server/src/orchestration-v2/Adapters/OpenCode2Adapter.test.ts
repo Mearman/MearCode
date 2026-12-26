@@ -2650,6 +2650,35 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  it.effect.each([
+    { name: "an external server", external: true, continueLostTurns: true, lost: true },
+    { name: "its own server", external: false, continueLostTurns: true, lost: true },
+    {
+      name: "a server with continuation off",
+      external: true,
+      continueLostTurns: false,
+      lost: false,
+    },
+  ])("ends a turn that $name forgot across a reconnect", ({ external, continueLostTurns, lost }) =>
+    Effect.gen(function* () {
+      const { thread } = yield* openResumed(
+        [
+          ...promptSeq("<any>", PROMPT_ID),
+          ...reconnected({}),
+          // Nothing is left running, and the server is asked before the turn is called lost.
+          ...(lost ? [...interruptSeq(SESSION, false), ...activeSeq()] : []),
+        ],
+        { external, continueLostTurns },
+      );
+      const terminal = (yield* thread.turn("hi")).terminal;
+      assert.equal(terminal.status, lost ? "failed" : "interrupted");
+      assert.equal(
+        terminal.status === "failed" ? terminal.runtimeLost : undefined,
+        lost ? true : undefined,
+      );
+    }),
+  );
+
   it.effect.each([200, 503] as const)(
     "finishes a workspace command with no execution after HTTP %s status check",
     (status) =>

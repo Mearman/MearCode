@@ -2133,6 +2133,83 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
       }),
     );
 
+    it.effect.each([
+      { name: "forgot it", answers: "idle", reply: "unfinished", continueLost: true, ends: "lost" },
+      {
+        name: "finished it",
+        answers: "idle",
+        reply: "finished",
+        continueLost: true,
+        ends: "completed",
+      },
+      {
+        name: "is still running it",
+        answers: "busy",
+        reply: "unfinished",
+        continueLost: true,
+        ends: "running",
+      },
+      {
+        name: "forgot it with continuation off",
+        answers: "idle",
+        reply: "unfinished",
+        continueLost: false,
+        ends: "running",
+      },
+    ] as const)(
+      "after a reconnect to a server that $name",
+      ({ answers, reply, continueLost, ends }) =>
+        Effect.gen(function* () {
+          const aborted: Array<string> = [];
+          const promptIds_: Array<string> = [];
+          const { thread, push, promptIds, harness } = yield* openHarness({
+            suffix: `reconnect-${answers}-${reply}-${String(continueLost)}`,
+            continueLost,
+            session: {
+              abort: async ({ sessionID }: { sessionID: string }) => {
+                aborted.push(sessionID);
+                return ok(true);
+              },
+              status: async () => ok(answers === "busy" ? { root: { type: "busy" } } : {}),
+              messages: async () =>
+                ok([
+                  { info: { id: promptIds_[0], role: "user", time: { created: 1 } }, parts: [] },
+                  {
+                    info: {
+                      id: "msg_reply",
+                      role: "assistant",
+                      parentID: promptIds_[0],
+                      time: reply === "finished" ? { created: 2, completed: 3 } : { created: 2 },
+                      ...(reply === "finished" ? { finish: "stop" } : {}),
+                    },
+                    parts: [],
+                  },
+                ]),
+            },
+          });
+          const connected = { type: "server.connected", properties: {} };
+          yield* push(connected);
+          const turn = yield* thread.startTurn("hello");
+          promptIds_.push(promptIds[0]!);
+          yield* push(ev.user(promptIds[0]!), ev.status("busy"), connected);
+          if (ends === "running") {
+            // Read after the reconnect was handled: the next event is only taken once it was.
+            yield* push(ev.status("busy"));
+            assert.deepEqual(harness.eventsOf("turn.terminal"), []);
+            assert.deepEqual(aborted, []);
+            return;
+          }
+          const terminal = yield* turn.awaitTerminal();
+          assert.equal(terminal.status, ends === "lost" ? "failed" : "completed");
+          assert.equal(
+            terminal.status === "failed" ? terminal.runtimeLost : undefined,
+            ends === "lost" ? true : undefined,
+          );
+          // The session itself is fine, so the continuation can use it.
+          if (terminal.status === "failed") assert.equal(terminal.threadDisposition, "reusable");
+        }),
+    );
+
     it.effect("ends the session when its own server exits", () =>
       Effect.gen(function* () {
         const exitCode = yield* Deferred.make<number>();

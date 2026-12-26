@@ -2275,6 +2275,59 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           runningSubagents.clear();
         });
 
+        // A server that came back may have restarted, and then nothing ever ends the turn it had.
+        const settleForgottenTurns = Effect.fnUntraced(function* () {
+          for (const state of threads.values()) {
+            const turn = state.activeTurn;
+            const threadId = state.providerThread.appThreadId;
+            if (
+              turn === null ||
+              !turn.isRoot ||
+              turn.interrupted ||
+              turn.admissionPending ||
+              turn.nativeUserMessageId === null ||
+              threadId === null ||
+              !(yield* continueLostTurns(threadId))
+            )
+              continue;
+            const sessionID = state.nativeSessionId;
+            // Read before anything is aborted: after a mere network blip the turn is still busy.
+            const read = yield* Effect.all({
+              statuses: sdkCall("session.status", { sessionID }, (signal) =>
+                client.session.status(undefined, { signal }),
+              ).pipe(Effect.map((response) => unwrapData("session.status", response))),
+              messages: readMessages(sessionID),
+            }).pipe(Effect.timeout("10 seconds"), Effect.option);
+            if (Option.isNone(read)) continue;
+            const { statuses, messages } = read.value;
+            if ((statuses[sessionID]?.type ?? "idle") !== "idle") continue;
+            const reply = messages.findLast(
+              ({ info }) => info.role === "assistant" && info.parentID === turn.nativeUserMessageId,
+            )?.info;
+            if (
+              reply?.role === "assistant" &&
+              reply.error === undefined &&
+              reply.finish !== "tool-calls" &&
+              reply.time.completed !== undefined
+            ) {
+              yield* finalizeTurn(state, turn, "completed");
+              continue;
+            }
+            const failure = makeProviderFailure({
+              message: "The external OpenCode server no longer has this turn running.",
+              class: "transport_error",
+            });
+            // An error it recorded ended the turn itself, such as a stop from another client.
+            if (reply?.role !== "assistant" || reply.error === undefined) {
+              if (!(yield* confirmStopped(sessionID))) continue;
+              stoppedExternalTurns.add(turn);
+              yield* reportLostSubagents((candidate) => candidate === state);
+            }
+            yield* finalizeTurn(state, turn, "failed", { failure });
+            yield* settleLaunchedSubagents(sessionID, "failed");
+          }
+        });
+
         // No idle event settles a launched child that Stop aborts before it reports busy.
         const interruptLaunchedSubagents = Effect.fnUntraced(function* (rootSessionId: string) {
           for (const context of subagentsByNativeItemId.values()) {
@@ -2931,11 +2984,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                         `terminal-failure:${turn.providerTurnId}`,
                       ),
                       // An external server outlives this session, so it must say the turn stopped.
-                      ...(nativeStreamFailure === null ||
-                      turn.interrupted ||
-                      (connection.external && !stoppedExternalTurns.has(turn))
-                        ? {}
-                        : { runtimeLost: true as const }),
+                      ...(!turn.interrupted &&
+                      (stoppedExternalTurns.has(turn) ||
+                        (nativeStreamFailure !== null && !connection.external))
+                        ? { runtimeLost: true as const }
+                        : {}),
                       status,
                       failure:
                         terminal?.failure ??
@@ -3640,6 +3693,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 for (const state of threads.values()) {
                   if (state.activeTurn !== null) state.activeTurn.usage.complete = false;
                 }
+                if (connection.external) yield* settleForgottenTurns();
               }
               hasConnected = true;
               return;
