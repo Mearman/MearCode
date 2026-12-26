@@ -190,6 +190,7 @@ import {
   readableDelegatedTaskId,
   targetRequired,
   threadNotFound,
+  movedThreadRefusal,
   validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
@@ -4532,7 +4533,9 @@ const make = Effect.gen(function* () {
           Effect.mapError((error) =>
             isThreadManagementError(error)
               ? threadManagementFailure(error)
-              : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
+              : error._tag === "OrchestratorThreadMovedError"
+                ? movedThreadRefusal(error)
+                : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
                   error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
                   error._tag === "OrchestratorImportedThreadReadOnlyError"
                 ? failure("thread_not_sendable", error.message)

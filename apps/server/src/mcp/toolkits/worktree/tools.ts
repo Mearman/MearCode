@@ -3,6 +3,7 @@ import { VcsListRefsInput, VcsListRefsResult } from "@t3tools/contracts/git";
 import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  OrchestratorMcpThreadMoved,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
   WorktreeMcpFailure,
@@ -75,7 +76,7 @@ const WorktreeListTool = Tool.make("t3_worktree_list", {
     refKind: VcsListRefsInput.fields.refKind,
     includeMatchingRemoteRefs: VcsListRefsInput.fields.includeMatchingRemoteRefs,
   }),
-  success: VcsListRefsResult,
+  success: Schema.Struct({ ...VcsListRefsResult.fields, moved: OrchestratorMcpThreadMoved }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies: [

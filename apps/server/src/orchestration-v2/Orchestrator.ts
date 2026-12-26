@@ -436,6 +436,10 @@ export class OrchestratorThreadMovedError extends Schema.TaggedError<Orchestrato
     threadId: ThreadId,
     label: Schema.String,
     state: Schema.Literals(["departing", "departed"]),
+    /** Where the thread continues, once it has left. */
+    destination: Schema.optional(
+      Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId }),
+    ),
   },
 ) {
   override get message(): string {
@@ -8734,6 +8738,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: command.threadId,
         label: handoff.label,
         state: handoff.state,
+        ...(handoff.state === "departed"
+          ? {
+              destination: {
+                environmentId: handoff.environmentId,
+                threadId: handoff.threadId,
+              },
+            }
+          : {}),
       });
     }
   });
@@ -15527,6 +15539,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: command.threadId,
         label: handoff.label,
         state: handoff.state,
+        ...(handoff.state === "departed"
+          ? {
+              destination: {
+                environmentId: handoff.environmentId,
+                threadId: handoff.threadId,
+              },
+            }
+          : {}),
       });
     }
     const state = preparedRunState(command, projection);

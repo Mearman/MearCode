@@ -90,6 +90,8 @@ const candidateThreadIds = (threadId: ThreadId, environmentId: EnvironmentId) =>
 };
 
 /**
+ * `McpToolAccess` turns a thread link into an id before any check, so a link seen here names
+ * several threads or reached a caller outside it.
  * Agents paste bare uuids for `mcp:<uuid>` threads, bare hashes for `mcp:launch:<hash>` threads, unencoded delegated-task ids, `thread_` attached-thread context ids, and thread links.
  * The id is never rewritten, so permission checks keyed on it still hold; the miss
  * only names a live thread the caller could read by its full id. Ids from another
@@ -157,6 +159,23 @@ export const unavailable = () =>
     message: "The operation could not be completed.",
   });
 
+/** A moved thread's refusal for an agent, which needs the ids to call the destination with. */
+export const movedThreadRefusal = (error: {
+  readonly threadId: ThreadId;
+  readonly label: string;
+  readonly destination?:
+    | { readonly environmentId: EnvironmentId; readonly threadId: ThreadId }
+    | undefined;
+  readonly message: string;
+}) =>
+  new OrchestratorMcpFailure({
+    code: "thread_not_sendable",
+    message:
+      error.destination === undefined
+        ? error.message
+        : `Nothing was sent: thread ${error.threadId} moved to ${error.label}. To act on it there, pass environmentId "${error.destination.environmentId}" and threadId "${error.destination.threadId}".`,
+  });
+
 export const dispatchFailure = (
   error: OrchestratorV2Error | ThreadManagement.ThreadManagementProviderInstanceDisabledError,
 ) =>
@@ -164,10 +183,11 @@ export const dispatchFailure = (
   error._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
   error._tag === "OrchestratorProviderSelectionBusyError"
     ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
-    : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
-        error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
-        error._tag === "OrchestratorImportedThreadReadOnlyError" ||
-        error._tag === "OrchestratorThreadMovedError"
+    : error._tag === "OrchestratorThreadMovedError"
+      ? movedThreadRefusal(error)
+      : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
+          error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
+          error._tag === "OrchestratorImportedThreadReadOnlyError"
       ? new OrchestratorMcpFailure({ code: "thread_not_sendable", message: error.message })
       : (error._tag === "OrchestratorDispatchError" ||
             error._tag === "OrchestratorCommandRejectedError") &&

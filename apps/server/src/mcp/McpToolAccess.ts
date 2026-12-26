@@ -25,6 +25,7 @@ import {
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
+import { readFollowingMoves, resolveThreadTargets, THREAD_ID_PARAMETERS } from "./threadTargets.ts";
 import {
   assertFullAccessNamingLink,
   assertNotLinked,
@@ -57,7 +58,12 @@ let declare: <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
   remote: RemoteCheck<P> | undefined,
   forwarded?: Forwarded<P, A, E, R>,
+  readsOnly?: ReadsOnly<P>,
 ) => Declaration<(params: P) => Effect.Effect<A, E, R>>;
+
+/** Whether this call only reads, so it may follow a thread that moved. */
+type ReadsOnly<P> = (params: P) => boolean;
+let readsOnlyOf: <Handler>(declaration: Declaration<Handler>) => ReadsOnly<never> | undefined;
 
 /**
  * What a call bound for a linked environment checks here before it goes: the
@@ -96,25 +102,30 @@ export class Declaration<out Handler> {
   readonly #handle: Handler;
   readonly #remote: RemoteCheck<never> | undefined;
   readonly #forwarded: Forwarded<never, unknown, unknown, unknown> | undefined;
+  readonly #readsOnly: ReadsOnly<never> | undefined;
   private constructor(
     token: typeof builtHere,
     handle: Handler,
     remote: RemoteCheck<never> | undefined,
     forwarded: Forwarded<never, unknown, unknown, unknown> | undefined,
+    readsOnly: ReadsOnly<never> | undefined,
   ) {
     refuseOutsideConstruction(token);
     this.#handle = handle;
     this.#remote = remote;
     this.#forwarded = forwarded;
+    this.#readsOnly = readsOnly;
   }
   static {
-    declare = (handle, remote, forwarded) =>
+    declare = (handle, remote, forwarded, readsOnly) =>
       new Declaration(
         builtHere,
         handle,
         remote,
         forwarded as Forwarded<never, unknown, unknown, unknown> | undefined,
+        readsOnly as ReadsOnly<never> | undefined,
       );
+    readsOnlyOf = (declaration) => declaration.#readsOnly;
     checkedHandler = Struct.lambda<CheckedHandler>((declaration) => declaration.#handle);
     remoteCheckOf = (declaration) => declaration.#remote;
     forwardedOf = (declaration) => declaration.#forwarded;
@@ -173,6 +184,8 @@ export const reads = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>)
   declare(
     (params: P) => handle(params),
     () => Effect.void,
+    undefined,
+    () => true,
   );
 
 // Each of these reads holds one of the server's four SQLite readers for seconds on a large
@@ -360,6 +373,9 @@ export const either = <P, A, E, R, A2, E2, R2>(
           message: "This action acts as the calling thread, which is here. Omit environmentId.",
         }),
       ),
+    undefined,
+    (params: P) =>
+      (useFirst(params) ? readsOnlyOf(first) : readsOnlyOf(second))?.(params as never) === true,
   );
 };
 
@@ -375,6 +391,7 @@ export const afterForwarding = <P, A, E, R, E2, R2>(
     checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2, R | R2>,
     remoteCheckOf(declaration) as RemoteCheck<P> | undefined,
     forwarded,
+    readsOnlyOf(declaration) as ReadsOnly<P> | undefined,
   );
 
 const fullAccessRequired =
@@ -466,6 +483,20 @@ const takesLinkedEnvironment = (tool: Tool.Any) => {
   );
 };
 
+const parameterNames = (tool: Tool.Any): ReadonlyArray<string> => {
+  const parameters: unknown = tool.parametersSchema;
+  return Predicate.hasProperty(parameters, "fields") && Predicate.isObject(parameters.fields)
+    ? Object.keys(parameters.fields)
+    : [];
+};
+
+/** Whether some reply of `schema`, or of a member of its union, has `field`. */
+const repliesWith = (schema: unknown, field: string): boolean =>
+  (Predicate.hasProperty(schema, "fields") && Predicate.hasProperty(schema.fields, field)) ||
+  (Predicate.hasProperty(schema, "members") &&
+    Array.isArray(schema.members) &&
+    schema.members.some((member) => repliesWith(member, field)));
+
 const linksUnavailable = new OrchestratorMcpFailure({
   code: "orchestration_error",
   message: "This environment cannot reach linked environments.",
@@ -501,7 +532,18 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       return yield* Effect.die(
         `${name} acts as its calling thread, so outside clients must not be offered it.`,
       );
-    if (!takesLinkedEnvironment(tool)) continue;
+    const names = parameterNames(tool);
+    const namesThreads = THREAD_ID_PARAMETERS.some((parameter) => names.includes(parameter));
+    const linked = takesLinkedEnvironment(tool);
+    if (!linked && !namesThreads) continue;
+    const here = handlers[name] as (
+      params: object,
+    ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
+    if (!linked) {
+      handlers[name] = (params: Readonly<Record<string, unknown>>) =>
+        Effect.flatMap(resolveThreadTargets(params, false), here);
+      continue;
+    }
     const forwarded = forwardedOf(declaration) as
       | Forwarded<object, unknown, Tool.Failure<Tools[keyof Tools]>, never>
       | undefined;
@@ -509,22 +551,41 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       return yield* Effect.die(
         `${name} takes a linked environment, but it acts as its calling thread, which is here.`,
       );
-    const here = handlers[name] as (
-      params: object,
-    ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
-    handlers[name] = ({ environmentId, ...params }: { readonly environmentId?: EnvironmentId }) =>
+    const readsOnly = readsOnlyOf(declaration) as ReadsOnly<object> | undefined;
+    if (
+      readsOnly !== undefined &&
+      names.includes("threadId") &&
+      !repliesWith(tool.successSchema, "moved")
+    )
+      return yield* Effect.die(`${name} reads a thread, so its reply must be able to say it moved.`);
+    const call = (target: EnvironmentId | undefined, params: object) =>
       Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const target = PeerForwarding.remoteTarget(scope, environmentId);
         if (target === undefined) return yield* here(params);
+        const scope = yield* McpInvocationContext.McpInvocationContext;
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
         const result = yield* forwarding.value.call(scope, tool, target, {
           ...params,
-          environmentId,
+          environmentId: target,
         });
         return forwarded === undefined ? result : yield* forwarded(params, target, result);
+      });
+    handlers[name] = (input: Readonly<Record<string, unknown>>) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const { environmentId, ...params } = yield* resolveThreadTargets(input, true);
+        const target = PeerForwarding.remoteTarget(
+          scope,
+          environmentId as EnvironmentId | undefined,
+        );
+        const { threadId } = params as { readonly threadId?: ThreadId };
+        if (threadId === undefined || readsOnly?.(params) !== true) {
+          return yield* call(target, params);
+        }
+        return yield* readFollowingMoves(target, threadId, (at, followed) =>
+          call(at, { ...params, threadId: followed }),
+        );
       });
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.
