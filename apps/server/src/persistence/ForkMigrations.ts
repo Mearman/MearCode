@@ -72,10 +72,42 @@ const peerSendUploads: ForkMigration = [
   ),
 ];
 
+// The originals of records that were rebuilt or left out because this build could not read them.
+// AUTOINCREMENT, because the note of each heal takes its identity from an id here.
+const healedRecords: ForkMigration = [
+  8,
+  "HealedRecords",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE fork_healed_records (
+        healed_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        thread_id TEXT NOT NULL,
+        unit INTEGER NOT NULL,
+        record_kind TEXT NOT NULL,
+        record_id TEXT NOT NULL,
+        columns_json TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        replacement_json TEXT,
+        reason TEXT NOT NULL,
+        restorable INTEGER NOT NULL,
+        build TEXT NOT NULL,
+        tried_build TEXT NOT NULL,
+        healed_at TEXT NOT NULL
+      )
+    `;
+    yield* sql`CREATE INDEX fork_healed_records_thread_idx ON fork_healed_records(thread_id, record_kind)`;
+    yield* sql`
+      CREATE INDEX fork_healed_records_restorable_idx ON fork_healed_records(tried_build, thread_id)
+      WHERE restorable = 1
+    `;
+  }),
+];
+
 /** The fork's own migrations, in id order. A reference so that tests can supply their own. */
 export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
   "t3/persistence/ForkMigrations",
-  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads] },
+  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads, healedRecords] },
 );
 
 /**
