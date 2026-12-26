@@ -159,6 +159,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
+import { AGENT_LIST_MAX_BYTES, listRowsFor, rowsWithinBytes } from "./listTools.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
@@ -1247,53 +1248,6 @@ const withoutUnset = <T extends object>(fields: T) =>
     ),
   ) as Partial<T>;
 
-/**
- * A listed thread for the caller. Only a thread's agent gets the short row: the CLI and linked
- * environments can run an older version, whose schema needs every field.
- */
-export function threadListRowFor(
-  scope: Pick<McpInvocationScope, "thread">,
-  listedProjectId: ProjectId | null,
-  item: OrchestratorMcpThreadListRow,
-): OrchestratorMcpThreadListRow {
-  if (scope.thread === undefined) return item;
-  const {
-    projectId,
-    latestRunId: _latestRunId,
-    interactionMode,
-    linkedPullRequest,
-    pullRequests,
-    pullRequestCount,
-    openPullRequestCount,
-    settled: _settled,
-    snoozed: _snoozed,
-    pinned,
-    blockedOnThreadWait,
-    pendingBackgroundTasks,
-    waitingForInput,
-    parentThreadId,
-    relationshipToParent,
-    ...row
-  } = item;
-  return {
-    ...row,
-    ...(projectId === listedProjectId ? {} : { projectId }),
-    ...(interactionMode === "default" ? {} : { interactionMode }),
-    ...withoutUnset({
-      linkedPullRequest,
-      pullRequests,
-      pullRequestCount,
-      openPullRequestCount,
-      pinned,
-      blockedOnThreadWait,
-      pendingBackgroundTasks,
-      waitingForInput,
-      parentThreadId,
-      relationshipToParent,
-    }),
-  };
-}
-
 function agentReadItem(
   threadId: ThreadId,
   {
@@ -1321,9 +1275,9 @@ function agentReadItem(
 }
 
 /**
- * A thread read for the caller. As for {@link threadListRowFor}, only a thread's agent gets the
- * short one. A forward read that reaches the end keeps the thread's details: agents catch up on a
- * running thread that way.
+ * A thread read for the caller. Only a thread's agent gets the short one: the CLI and linked
+ * environments can run an older version, whose schema needs every field. A forward read that reaches
+ * the end keeps the thread's details: agents catch up on a running thread that way.
  */
 export function threadReadPageFor(
   scope: Pick<McpInvocationScope, "thread">,
@@ -1771,28 +1725,6 @@ function timelineItemsWithinBudget(
   return newestFirst
     ? { items: items.toReversed(), start: inputs.length - items.length }
     : { items, start: 0 };
-}
-
-/**
- * How many leading rows of a thread list page fit THREAD_RESULT_MAX_BYTES. Never zero for a
- * non-empty page, so paging always moves on.
- */
-function threadListRowsWithinBudget(
-  envelope: Omit<OrchestratorMcpThreadListResult, "threads" | "nextCursor">,
-  rows: ReadonlyArray<OrchestratorMcpThreadListRow>,
-): number {
-  // The page ends with `null` or a cursor below `total`: count the wider of the two.
-  let bytes = Math.max(
-    jsonBytes({ ...envelope, threads: [], nextCursor: null }),
-    jsonBytes({ ...envelope, threads: [], nextCursor: envelope.total }),
-  );
-  let count = 0;
-  for (const row of rows) {
-    bytes += jsonBytes(row) + (count === 0 ? 0 : 1);
-    if (count > 0 && bytes > THREAD_RESULT_MAX_BYTES) break;
-    count += 1;
-  }
-  return count;
 }
 
 const make = Effect.gen(function* () {
@@ -3098,7 +3030,8 @@ const make = Effect.gen(function* () {
             )
             .map((task) => {
               const summary = scheduledTaskSummary(task, false);
-              if (input.scheduledTaskId !== undefined) return summary;
+              if (input.scheduledTaskId !== undefined || input.fields?.includes("prompt") === true)
+                return summary;
               const { prompt: _prompt, ...row } = summary;
               return row;
             }),
@@ -4387,10 +4320,23 @@ const make = Effect.gen(function* () {
       );
       const page = counted.flatMap(({ id }) => shells.get(id) ?? []);
       const currentThreadId = parent?.thread.id ?? null;
-      const rows = page.map((shell) =>
-        threadListRowFor(scope, projectId, listItemFromShell(scope, shell, nowMs)),
+      const items = page.map((shell) =>
+        listItemFromShell(scope, shell, nowMs),
       );
-      const kept = threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
+      const envelope = { projectId, currentThreadId, total };
+      const rows = listRowsFor<OrchestratorMcpThreadListRow>(
+        "t3_thread_list",
+        scope,
+        input,
+        envelope,
+        items,
+      );
+      const kept = rowsWithinBytes(
+        // The page ends with a cursor no wider than `total`, or `null`.
+        { ...envelope, threads: [], nextCursor: `${total}` },
+        rows,
+        scope.thread === undefined ? THREAD_RESULT_MAX_BYTES : AGENT_LIST_MAX_BYTES,
+      );
       // A page cut short for size resumes at the first thread left out.
       const leftOut = page.at(kept);
       const resumeAt =

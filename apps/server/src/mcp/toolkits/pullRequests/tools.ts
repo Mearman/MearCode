@@ -4,6 +4,8 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadMoved,
+  clampedPositiveInt,
+  orchestratorMcpListFields,
 } from "@t3tools/contracts/orchestratorMcp";
 import { McpCapabilityUnavailableError } from "@t3tools/contracts/previewAutomation";
 import {
@@ -31,6 +33,7 @@ import {
   ThreadPullRequestLinkSource,
 } from "@t3tools/contracts/threadPullRequest";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
@@ -405,7 +408,13 @@ export type ThreadPullRequestEntry = typeof ThreadPullRequestEntry.Type;
 
 export const ListThreadPullRequestsResult = Schema.Struct({
   moved: OrchestratorMcpThreadMoved,
-  pullRequests: Schema.Array(ThreadPullRequestEntry),
+  /** Complete for a client outside a thread that names no `fields`. */
+  pullRequests: Schema.Array(
+    Schema.Struct({
+      ...Struct.map(ThreadPullRequestEntry.fields, Schema.optional),
+      ...Struct.pick(PullRequestIdentity, ["number", "url"]),
+    }),
+  ),
   chains: Schema.Array(
     Schema.Struct({
       kind: Schema.Literals(["native", "derived"]),
@@ -489,6 +498,8 @@ const ListThreadPullRequestsTool = Tool.make("list_thread_pull_requests", {
     threadId: Schema.optional(ThreadId.annotate({ description: "Thread. Default: this thread." })),
     states: Schema.optional(Schema.Array(PullRequestState)),
     cursor: Schema.optional(Schema.String),
+    limit: Schema.optional(clampedPositiveInt(50)),
+    fields: orchestratorMcpListFields(["host", "source"]),
   }),
   success: ListThreadPullRequestsResult,
   failure: PullRequestToolError,
@@ -764,16 +775,21 @@ export const ListPullRequestsResult = Schema.Struct({
   pullRequests: Schema.Array(
     Schema.Struct({
       number: Schema.Int,
-      title: Schema.String,
       url: Schema.String,
-      author: Schema.NullOr(Schema.String),
-      headBranch: Schema.String,
-      baseBranch: Schema.String,
-      state: PullRequestState,
-      isDraft: Schema.Boolean,
-      reviewDecision: Schema.NullOr(PullRequestReviewDecision),
-      checksState: Schema.NullOr(PullRequestChecksState),
-      updatedAt: Schema.String,
+      ...Struct.map(
+        {
+          title: Schema.String,
+          author: Schema.NullOr(Schema.String),
+          headBranch: Schema.String,
+          baseBranch: Schema.String,
+          state: PullRequestState,
+          isDraft: Schema.Boolean,
+          reviewDecision: Schema.NullOr(PullRequestReviewDecision),
+          checksState: Schema.NullOr(PullRequestChecksState),
+          updatedAt: Schema.String,
+        },
+        Schema.optional,
+      ),
     }),
   ),
   truncated: Schema.Boolean,
@@ -856,6 +872,7 @@ const ListPullRequestsTool = Tool.make("pull_request_list", {
     query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
     limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
     cursor: Schema.optional(TrimmedNonEmptyString),
+    fields: orchestratorMcpListFields([]),
   }),
   success: ListPullRequestsResult,
   failure: PullRequestToolError,

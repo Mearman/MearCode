@@ -74,6 +74,21 @@ function queueEntryDetails({ position, wait, sender, run, ahead }: QueueEntry) {
   };
 }
 
+/**
+ * A search's matches in an order any first page of which has the share of message matches a search
+ * of that size has: titles first, but every fifth place for a message.
+ */
+const pagedMatches = <Match extends { readonly source: string }>(
+  matches: ReadonlyArray<Match>,
+): ReadonlyArray<Match> => {
+  const titles = matches.filter((match) => match.source === "title");
+  const messages = matches.filter((match) => match.source !== "title");
+  return matches.flatMap((_, index) => {
+    const next = (index + 1) % 5 === 0 ? (messages.shift() ?? titles.shift()) : titles.shift();
+    return next ?? messages.shift() ?? [];
+  });
+};
+
 const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
   threadId: ThreadId | undefined,
   command: (common: { commandId: CommandId; threadId: ThreadId }) => OrchestrationV2Command,
@@ -258,9 +273,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const { caller } = yield* readCaller();
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
-      const { matches } = yield* threadSearch
-        .searchThreads({ ...input, projectId: input.projectId ?? caller?.projectId })
+      const { cursor, fields: _fields, ...search } = input;
+      const found = yield* threadSearch
+        .searchThreads({ ...search, projectId: input.projectId ?? caller?.projectId })
         .pipe(Effect.mapError(unavailable));
+      const matches = cursor === undefined ? found.matches : pagedMatches(found.matches);
       return {
         currentThreadId: scope.thread?.threadId ?? null,
         matches: matches.map((match) => ({

@@ -18,7 +18,7 @@ const handlers = {
           code: "capability_denied",
           message: "This credential cannot inspect worktrees.",
         });
-      const { threadId, ...refs } = input;
+      const { threadId, fields: _fields, ...refs } = input;
       const {
         projection: { thread },
       } = yield* readThread(threadId);
