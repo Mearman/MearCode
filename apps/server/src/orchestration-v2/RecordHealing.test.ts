@@ -99,6 +99,47 @@ const serverOf = (build: string) =>
   );
 const layerTest = serverOf("a").pipe(Layer.provideMerge(layerDatabase));
 
+/** Fails the thread's first turn at a usage limit that has not reset yet. */
+const limitTurn = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const sink = yield* EventSink.EventSinkV2;
+  const now = yield* DateTime.now;
+  const ids = yield* storeTurn(threadId);
+  yield* sink.write({
+    events: [
+      runEvent(
+        `event:${ids.run}:limited`,
+        "run.updated",
+        makeRun(threadId, ids.run, now, {
+          status: "failed",
+          completedAt: now,
+          userMessageId: ids.message,
+          rootNodeId: ids.node,
+          activeAttemptId: ids.attempt,
+          providerThreadId: ids.conversation,
+        }),
+      ),
+      turnItemUpdatedEvent(
+        `event:${ids.run}:limit`,
+        makeTurnItem(threadId, TurnItemId.make(`limit:${threadId}`), now, {
+          type: "error",
+          runId: ids.run,
+          nodeId: ids.node,
+          ordinal: 102,
+          status: "failed",
+          title: "Usage limit reached",
+          failure: {
+            class: "usage_limit",
+            message: "Limit reached.",
+            resetAt: "2999-01-01T00:00:00.000Z",
+            code: "usageLimitExceeded",
+            retryable: null,
+          },
+        }),
+      ),
+    ],
+  });
+});
+
 const REFUSED = "{}";
 const BROKEN = "{broken";
 
@@ -443,6 +484,45 @@ it.effect.each(DAMAGED)("lists and starts with $kind in every table", ({ payload
     assert.deepEqual(shells.threads.map((thread) => thread.id).toSorted(), threadIds.toSorted());
     for (const threadId of threadIds) {
       assert.equal((yield* orchestrator.getThreadProjection(threadId)).thread.id, threadId);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(DAMAGED)("starts and reads usage limits past $kind", ({ payload }) =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+    const sql = yield* SqlClient.SqlClient;
+    const limited = Effect.fnUntraced(function* (name: string) {
+      const threadId = ThreadId.make(`thread:${name}`);
+      yield* createThread(threadId);
+      yield* limitTurn(threadId);
+      return threadId;
+    });
+    const healthy = yield* limited("healthy");
+    for (const name of ["runs", "turn_items", "provider_sessions"] as const) {
+      yield* damage(name, yield* limited(name), payload);
+    }
+    const lostRow = yield* limited("threads");
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${payload}
+      WHERE thread_id = ${lostRow}`;
+
+    const now = yield* DateTime.now;
+    const limits = { now, autoResume: true, snooze: true };
+    const read = Effect.gen(function* () {
+      const all = yield* projections.getLimitRecoveryCandidates(limits);
+      const active = yield* projections.getLimitRecoveryCandidates({
+        ...limits,
+        activeLimitsOnly: true,
+      });
+      return [all, active].map((threads) => threads.map((thread) => thread.id));
+    });
+    // The start of a server reads the limits before it recovers any thread.
+    yield* recovery.recover;
+    for (const found of yield* read) {
+      assert.include(found, healthy);
+      // Nothing tells whether a thread without its row may go on.
+      assert.notInclude(found, lostRow);
     }
   }).pipe(Effect.provide(layerTest)),
 );
