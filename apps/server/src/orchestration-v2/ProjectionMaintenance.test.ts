@@ -1620,5 +1620,10 @@ it.effect("a live fork keeps its history when the deleted fork between them is d
 
     yield* maintenance.pruneEventStore();
     assert.isAbove(yield* contentRowCount(source.id), 0);
+    // The fork below still shows the replaced thread, so its original stays too.
+    assert.deepEqual(
+      yield* sql`SELECT payload_json FROM fork_healed_records WHERE thread_id = ${middle.id}`,
+      [{ payload_json: "" }],
+    );
   }).pipe(Effect.provide(layerTest)),
 );

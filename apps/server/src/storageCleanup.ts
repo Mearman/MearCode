@@ -3072,8 +3072,8 @@ const make = Effect.gen(function* () {
       LEFT JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = t.thread_id
       WHERE t.deleted_at IS NOT NULL
         -- The home an imported thread was copied from still uses the refs its ID names.
-        AND json_extract(t.payload_json, '$.importedCopy') IS NULL
-        AND json_valid(t.payload_json)
+        AND CASE WHEN json_valid(t.payload_json)
+          THEN json_extract(t.payload_json, '$.importedCopy') IS NULL ELSE 0 END
         AND t.thread_id NOT IN (
           SELECT thread_id FROM retained_checkpoint_threads WHERE thread_id IS NOT NULL
         )

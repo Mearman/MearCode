@@ -16,6 +16,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
+import { markImportedHome } from "./homeImport/importedHome.ts";
 import * as Sqlite from "./persistence/Sqlite.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
 import {
@@ -51,6 +52,7 @@ import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as Settings from "./serverSettings.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
+import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -943,6 +945,24 @@ describe("checkpoint ref cleanup", () => {
           yield* sql`UPDATE orchestration_v2_projection_threads
             SET payload_json = ${stored?.payload_json ?? ""} WHERE thread_id = 'fork'`;
         }
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
+  it.live("keeps the refs of an imported thread after a purge replaced its broken row", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, sql, addThread, listRefs } = yield* checkpointCleanupFixture();
+        yield* addThread("deleted", { deleted: true });
+        const copied = yield* addThread("copied", { deleted: true, importedCopy: true });
+        yield* markImportedHome();
+        yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{broken'
+          WHERE thread_id = 'copied'`;
+        yield* ProjectionMaintenance.ProjectionMaintenanceV2.use((maintenance) =>
+          maintenance.purgeDeletedThread(ThreadId.make("copied")),
+        ).pipe(Effect.provide(ProjectionMaintenance.layer));
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual(copied.toSorted());
       }).pipe(Effect.provide(Sqlite.layerMemory)),
     ),
   );

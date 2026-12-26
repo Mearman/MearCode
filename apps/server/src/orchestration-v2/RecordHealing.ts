@@ -3,9 +3,10 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ServerUnreadableRecords } from "@t3tools/contracts/server";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { holdQueuedRun } from "@t3tools/shared/queueWait";
 import * as Context from "effect/Context";
-import type { ServerUnreadableRecords } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -355,6 +356,50 @@ export const keepThreadRow = Effect.fn("RecordHealing.keepThreadRow")(function* 
     "Some of its fields could not be read.",
     false,
   );
+});
+
+/** Keeps a thread's row with nothing to read in it, and stores what is known of the thread instead. */
+const replaceThreadRow = Effect.fn("RecordHealing.replaceThreadRow")(function* (
+  sql: SqlClient.SqlClient,
+  kept: Kept,
+  reason: string,
+  isCopy: boolean,
+) {
+  const replacement = yield* replaceLostThreadRow(sql, kept.threadId, isCopy);
+  yield* keepOriginals(sql, kept, "threads", [kept.threadId], reason, false, replacement);
+  yield* sql`
+    UPDATE orchestration_v2_projection_threads SET payload_json = ${replacement}
+    WHERE thread_id = ${kept.threadId}
+  `;
+});
+
+/** Replaces the rows of deleted threads that will not parse, which nothing opens and so heals. */
+export const healDeletedThreadRows = Effect.fn("RecordHealing.healDeletedThreadRows")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId | undefined,
+  build: string,
+) {
+  const readLost = (id: ThreadId | undefined) => sql<{ readonly thread_id: string }>`
+    SELECT thread_id FROM orchestration_v2_projection_threads
+    WHERE deleted_at IS NOT NULL AND NOT json_valid(payload_json)
+      ${id === undefined ? sql`` : sql`AND thread_id = ${id}`}
+  `;
+  for (const row of yield* readLost(threadId).pipe(NodeSqliteClient.readOnly)) {
+    const lostId = ThreadId.make(row.thread_id);
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        // A re-import can have restored the thread since.
+        if ((yield* readLost(lostId)).length === 0) return;
+        const kept = {
+          threadId: lostId,
+          unit: yield* nextUnit(sql),
+          build,
+          healedAt: DateTime.formatIso(yield* DateTime.now),
+        };
+        yield* replaceThreadRow(sql, kept, "It is not valid JSON.", yield* isImportedHome(sql));
+      }),
+    );
+  }
 });
 
 const deleteRecords = (
@@ -944,12 +989,7 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
   let lostSettings = false;
   for (const record of unreadable) {
     if (record.name === "threads") {
-      const replacement = yield* replaceLostThreadRow(sql, threadId, isCopy);
-      yield* keepOriginals(sql, keep(), "threads", [threadId], record.reason, false, replacement);
-      yield* sql`
-        UPDATE orchestration_v2_projection_threads SET payload_json = ${replacement}
-        WHERE thread_id = ${threadId}
-      `;
+      yield* replaceThreadRow(sql, keep(), record.reason, isCopy);
       lostSettings = true;
       count(changed, "threads");
       continue;

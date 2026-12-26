@@ -14,13 +14,13 @@ import {
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { HealingBuild, healDeletedThreadRows } from "./RecordHealing.ts";
 import {
   expiredOutputMark,
   makeStepRetention,
   shownThreads,
   sourcesOfShownForks,
 } from "./StepRetention.ts";
-import { replaceLostThreadRow } from "./ThreadRow.ts";
 
 export class ProjectionMaintenanceError extends Schema.TaggedError<ProjectionMaintenanceError>()(
   "ProjectionMaintenanceError",
@@ -118,6 +118,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
   ProjectionMaintenanceV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const healingBuild = yield* HealingBuild;
 
     // Database recovery can leave blank payloads, and one malformed read fails the whole statement.
     // Only CASE guarantees that json_valid is checked first.
@@ -598,20 +599,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       deletedThreadId: ThreadId | undefined,
       betweenPages: Effect.Effect<void>,
     ) {
-      // Nothing opens a deleted thread, so nothing else replaces a row that will not parse.
-      const lost = yield* sql<{ readonly thread_id: string }>`
-        SELECT thread_id FROM orchestration_v2_projection_threads
-        WHERE deleted_at IS NOT NULL AND NOT json_valid(payload_json)
-          ${deletedThreadId === undefined ? sql`` : sql`AND thread_id = ${deletedThreadId}`}
-      `.pipe(NodeSqliteClient.readOnly);
-      for (const row of lost) {
-        const replacement = yield* replaceLostThreadRow(sql, ThreadId.make(row.thread_id), false);
-        yield* sql`
-          UPDATE orchestration_v2_projection_threads SET payload_json = ${replacement}
-          WHERE thread_id = ${row.thread_id} AND deleted_at IS NOT NULL
-            AND NOT json_valid(payload_json)
-        `;
-      }
+      yield* healDeletedThreadRows(sql, deletedThreadId, healingBuild);
       const threads = yield* purgeableThreads(deletedThreadId);
       const now = DateTime.formatIso(yield* DateTime.now);
       let purged = 0;
