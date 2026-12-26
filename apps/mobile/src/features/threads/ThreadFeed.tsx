@@ -1,3 +1,4 @@
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { useAtomValue } from "@effect/atom-react";
@@ -456,6 +457,7 @@ import {
 } from "./threadFeedEndFollow";
 import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
+import { MessageLinkButton } from "./MessageLinkButton";
 
 // iOS interactive dismissal starts only once the finger reaches the keyboard, below the floating
 // composer, so a drag toward older messages dismisses it explicitly.
@@ -2292,6 +2294,15 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
             buttonSize={props.replyActionSize.button}
             iconSize={props.replyActionSize.icon}
           />
+          <MessageLinkButton
+            environmentId={props.environmentId}
+            threadId={props.threadId}
+            messageId={message.id}
+            onBeforeCopy={props.onCancelPendingWorkRowCopy}
+            tintColor={iconSubtleColor}
+            buttonSize={props.replyActionSize.button}
+            iconSize={props.replyActionSize.icon}
+          />
           <AssistantShareButton
             text={renderedText}
             iconColor={iconSubtleColor}
@@ -3185,6 +3196,15 @@ function renderFeedEntry(
                   tintColor={iconSubtleColor}
                 />
               ) : null}
+              <MessageLinkButton
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+                messageId={message.id}
+                onBeforeCopy={props.onCancelPendingWorkRowCopy}
+                tintColor={props.iconSubtleColor}
+                buttonSize={28}
+                iconSize={13}
+              />
             </View>
           ) : null}
         </Animated.View>
@@ -4129,7 +4149,15 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
     if (parseMessageThreadLink(href)) {
       const target = resolveLinkedThread(href);
-      if (target) openThreadLink(target);
+      const messageId = parseMessageThreadLink(href)?.messageId;
+      if (target) {
+        openThreadLink(target);
+        if (messageId)
+          requestThreadMessageJump(
+            scopedThreadKey(target.environmentId, target.threadId),
+            messageId,
+          );
+      }
       return;
     }
     const workflowRun = parseWorkflowRunHref(href);

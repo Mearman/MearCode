@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -184,6 +184,8 @@ export interface ThreadLink {
   readonly environmentId: EnvironmentId | null;
   readonly threadId: ThreadId;
   readonly hosted?: boolean;
+  /** The message within the thread the link points at. */
+  readonly messageId?: MessageId;
 }
 
 // Escapes even URL-safe punctuation, so a sentence's closing period never reads as part of an id.
@@ -192,6 +194,17 @@ const hostedSegment = (id: string) =>
     /[.!~*'()]/g,
     (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
   );
+
+const MESSAGE_QUERY = "?message=";
+
+/** `ref`'s hosted link, at `messageId` within it. */
+export function hostedMessageLink(
+  ref: ScopedThreadRef,
+  messageId: MessageId,
+  origin = DEFAULT_HOSTED_APP_URL,
+): string {
+  return `${hostedThreadLink(ref, origin)}${MESSAGE_QUERY}${hostedSegment(messageId)}`;
+}
 
 /** Opens the thread from anywhere: the hosted app offers the desktop app, the mobile app, or itself. */
 export function hostedThreadLink(ref: ScopedThreadRef, origin = DEFAULT_HOSTED_APP_URL): string {
@@ -247,6 +260,23 @@ function parseAppThreadLink(href: string, appOrigins: ReadonlyArray<string>): Th
  * (the page's own, a self-hosted server's), whose thread routes are hosted links too.
  */
 export function parseThreadLinkHref(
+  href: string,
+  appOrigins: ReadonlyArray<string> = [],
+): ThreadLink | null {
+  // A message is named by a query on the thread's link; ids are percent-escaped there.
+  const at = href.lastIndexOf(MESSAGE_QUERY);
+  if (at < 0) return parseThreadOnlyHref(href, appOrigins);
+  const link = parseThreadOnlyHref(href.slice(0, at), appOrigins);
+  if (link === null) return null;
+  try {
+    const messageId = MessageId.make(decodeURIComponent(href.slice(at + MESSAGE_QUERY.length)));
+    return { ...link, messageId };
+  } catch {
+    return null;
+  }
+}
+
+function parseThreadOnlyHref(
   href: string,
   appOrigins: ReadonlyArray<string> = [],
 ): ThreadLink | null {

@@ -4861,6 +4861,7 @@
   "b50416697e3ad34f": ["No se puede renderizar el diagrama: ", { "i": 1, "v": "v" }],
   "9bbecec926c3b695": "Reintentar",
   "de5331276861cb54": "Copiar mensaje",
+  "dd5281883ae7a7ff": "Copiar enlace del mensaje",
   "4e61e6a74e395adc": [["count", "plural", { "one": [["path"], " y ", ["count"], " más"], "other": [["path"], " y ", ["count"], " más"] }]],
   "42b5d2e261922d73": "Intento reemplazado",
   "c2cd1abeed1da46d": "Compactación del contexto",

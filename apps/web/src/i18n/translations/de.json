@@ -5031,6 +5031,7 @@
   "b50416697e3ad34f": ["Diagramm kann nicht gerendert werden: ", { "i": 1, "v": "v" }],
   "9bbecec926c3b695": "Wiederholen",
   "de5331276861cb54": "Nachricht kopieren",
+  "dd5281883ae7a7ff": "Link zur Nachricht kopieren",
   "4e61e6a74e395adc": [["count", "plural", { "one": [["path"], " +", ["count"], " weitere"], "other": [["path"], " +", ["count"], " weitere"] }]],
   "42b5d2e261922d73": "Ersetzter Versuch",
   "c2cd1abeed1da46d": "Kontextkomprimierung",

@@ -5370,6 +5370,7 @@
   "b50416697e3ad34f": ["Nie udało się wyrenderować diagramu: ", { "i": 1, "v": "v" }],
   "9bbecec926c3b695": "Ponów",
   "de5331276861cb54": "Kopiuj wiadomość",
+  "dd5281883ae7a7ff": "Kopiuj link do wiadomości",
   "4e61e6a74e395adc": [["count", "plural", { "few": [["path"], " +", ["count"], " więcej"], "many": [["path"], " +", ["count"], " więcej"], "one": [["path"], " +", ["count"], " więcej"], "other": [["path"], " +", ["count"], " więcej"] }]],
   "42b5d2e261922d73": "Zastąpiona próba",
   "c2cd1abeed1da46d": "Kompaktowanie kontekstu",

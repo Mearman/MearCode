@@ -4619,6 +4619,7 @@
   "b50416697e3ad34f": ["Det gick inte att rendera diagrammet: ", { "i": 1, "v": "v" }],
   "9bbecec926c3b695": "Försök igen",
   "de5331276861cb54": "Kopiera meddelande",
+  "dd5281883ae7a7ff": "Kopiera meddelandelänk",
   "4e61e6a74e395adc": [["count", "plural", { "one": [["path"], " +", ["count"], " till"], "other": [["path"], " +", ["count"], " till"] }]],
   "42b5d2e261922d73": "Ersatt försök",
   "c2cd1abeed1da46d": "Kontextkomprimering",
