@@ -1519,6 +1519,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         const abortController = new AbortController();
         let closing = false;
         let hasConnected = false;
+        let reconnects = 0;
         // Orders native events with turn installation, so a held wake replays before later events.
         const eventPermit = Semaphore.makeUnsafe(1);
 
@@ -2329,13 +2330,14 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         });
 
         // Messages and parts that ended while the event stream was down are never sent again, for
-        // this session or the subagents under it. Returns the subagents nothing ever ended.
+        // this session or the subagents under it. Returns the subagents nothing ever ended, and whether
+        // some subagent's history could not be read.
         const replayHistory: (
           state: OpenCodeThreadState,
           history: ReadonlyArray<OpenCodeMessageWithParts>,
           statuses: Record<string, { readonly type: string }>,
         ) => Effect.Effect<
-          ReadonlyArray<UnfinishedSubagent>,
+          { readonly unfinished: ReadonlyArray<UnfinishedSubagent>; readonly unread: boolean },
           Effect.Error<ReturnType<typeof handlePartUpdated>>
         > = Effect.fnUntraced(function* (state, history, statuses) {
           const sessionID = state.nativeSessionId;
@@ -2381,6 +2383,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           }
 
           const unfinished: Array<UnfinishedSubagent> = [];
+          let unread = false;
           for (const id of tasks) {
             const context = subagentsByNativeItemId.get(id);
             const childSessionId = context?.childSessionId;
@@ -2389,10 +2392,15 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             const childState = threads.get(childSessionId);
             if (childState === undefined) continue;
             const read = yield* readMessages(childSessionId).pipe(
+              // A session the server no longer has holds nothing that ended its work.
+              Effect.catchIf(isOpenCodeNotFound, () => Effect.succeed([])),
               Effect.timeout("10 seconds"),
               Effect.option,
             );
-            if (Option.isNone(read)) continue;
+            if (Option.isNone(read)) {
+              unread = true;
+              continue;
+            }
             const prompts = read.value.filter(({ info }) => info.role === "user");
             const startId =
               childState.activeTurn?.nativeUserMessageId ??
@@ -2401,7 +2409,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             const childHistory = read.value.slice(
               read.value.findIndex(({ info }) => info.id === startId),
             );
-            unfinished.push(...(yield* replayHistory(childState, childHistory, statuses)));
+            const nested = yield* replayHistory(childState, childHistory, statuses);
+            unfinished.push(...nested.unfinished);
+            unread ||= nested.unread;
             const { reply, finished } = openCodeHistoryOutcome(childHistory);
             const status: TerminalTurnStatus | undefined = finished
               ? "completed"
@@ -2419,24 +2429,22 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               yield* finalizeTurn(childState, childState.activeTurn, status);
             }
           }
-          return unfinished;
+          return { unfinished, unread };
         });
 
         // A server that came back may have restarted, and then nothing ever ends the turn it had.
-        const settleForgottenTurns = Effect.fnUntraced(function* () {
-          for (const state of threads.values()) {
-            const turn = state.activeTurn;
+        // True when it could not say yet and has to be asked again.
+        const settleForgottenTurn = Effect.fnUntraced(
+          function* (state: OpenCodeThreadState, turn: ActiveOpenCodeTurn) {
             const threadId = state.providerThread.appThreadId;
             if (
-              turn === null ||
-              !turn.isRoot ||
-              turn.interrupted ||
-              turn.admissionPending ||
+              !turnIsLive(state, turn) ||
               turn.nativeUserMessageId === null ||
               threadId === null ||
               !(yield* continueLostTurns(threadId))
             )
-              continue;
+              return false;
+            if (turn.admissionPending) return true;
             const sessionID = state.nativeSessionId;
             // Read before anything is aborted: after a mere network blip the turn is still busy.
             const read = yield* Effect.all({
@@ -2445,16 +2453,18 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               ).pipe(Effect.map((response) => unwrapData("session.status", response))),
               messages: readMessages(sessionID),
             }).pipe(Effect.timeout("10 seconds"), Effect.option);
-            if (Option.isNone(read)) continue;
+            if (Option.isNone(read)) return true;
             const { statuses, messages } = read.value;
             // Stop or a steer may have arrived during the read.
-            if (!turnIsLive(state, turn) || turn.admissionPending) continue;
+            if (!turnIsLive(state, turn)) return false;
+            if (turn.admissionPending) return true;
             const promptIndex = messages.findIndex(
               ({ info }) => info.id === turn.nativeUserMessageId,
             );
             const history = promptIndex < 0 ? [] : messages.slice(promptIndex);
-            const unfinished = yield* replayHistory(state, history, statuses);
-            if ((statuses[sessionID]?.type ?? "idle") !== "idle") continue;
+            const { unfinished, unread } = yield* replayHistory(state, history, statuses);
+            if ((statuses[sessionID]?.type ?? "idle") !== "idle") return false;
+            if (unread) return true;
             const endUnfinished = Effect.forEach(
               unfinished,
               (subagent) => endSubagent(subagent, "failed"),
@@ -2471,7 +2481,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 yield* endUnfinished;
               }
               yield* finalizeTurn(state, turn, "completed");
-              continue;
+              return false;
             }
             const failure = makeProviderFailure({
               message: "The external OpenCode server no longer has this turn running.",
@@ -2479,13 +2489,51 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             });
             // An error it recorded ended the turn itself, such as a stop from another client.
             if (reply?.error === undefined) {
-              if (!(yield* confirmStopped(sessionID))) continue;
+              if (!(yield* confirmStopped(sessionID))) return true;
               stoppedExternalTurns.add(turn);
               yield* reportLostSubagents((candidate) => candidate === state);
             }
             yield* endUnfinished;
             yield* finalizeTurn(state, turn, "failed", { failure });
             yield* settleLaunchedSubagents(sessionID, "failed");
+            return false;
+          },
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not settle an OpenCode turn after a reconnect.", cause).pipe(
+              Effect.as(true),
+            ),
+          ),
+        );
+
+        // One reconnect is all that is announced, so this asks until the turn ends or another does.
+        const retryForgottenTurn = Effect.fnUntraced(function* (
+          state: OpenCodeThreadState,
+          turn: ActiveOpenCodeTurn,
+          connectionNumber: number,
+        ) {
+          let delay = Duration.seconds(1);
+          let again = true;
+          while (again) {
+            yield* Effect.sleep(delay);
+            delay = Duration.min(Duration.times(delay, 2), Duration.seconds(30));
+            again = yield* eventPermit.withPermit(
+              Effect.suspend(() =>
+                reconnects === connectionNumber
+                  ? settleForgottenTurn(state, turn)
+                  : Effect.succeed(false),
+              ),
+            );
+          }
+        });
+
+        const settleForgottenTurns = Effect.fnUntraced(function* () {
+          const connectionNumber = ++reconnects;
+          for (const state of threads.values()) {
+            const turn = state.activeTurn;
+            if (turn === null || !turn.isRoot) continue;
+            if (yield* settleForgottenTurn(state, turn)) {
+              yield* retryForgottenTurn(state, turn, connectionNumber).pipe(Effect.forkIn(scope));
+            }
           }
         });
 

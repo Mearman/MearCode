@@ -2678,6 +2678,78 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         }),
     );
 
+    // Only one reconnect is ever announced, so a read that fails after it has to be tried again.
+    it.effect.each([
+      { first: "rejects", call: "messages" },
+      { first: "hangs", call: "messages" },
+      { first: "rejects", call: "status" },
+      { first: "rejects", call: "abort" },
+      { first: "rejects", call: "child messages" },
+    ] as const)(
+      "asks again after a reconnect when the first $call request $first",
+      ({ first, call }) =>
+        Effect.gen(function* () {
+          let messages: ReadonlyArray<unknown> = [];
+          let asked = 0;
+          const answer = <A>(name: string, value: A): Promise<A> => {
+            if (name !== call || ++asked > 1) return Promise.resolve(value);
+            return first === "hangs"
+              ? new Promise<A>(() => {})
+              : Promise.reject(new Error("ECONNRESET"));
+          };
+          const { thread, push, promptIds, harness } = yield* openHarness({
+            suffix: `history-retry-${call.replaceAll(" ", "-")}-${first}`,
+            continueLost: true,
+            session: {
+              abort: async () => answer("abort", ok(true)),
+              status: async () => answer("status", ok({})),
+              messages: async ({ sessionID }: { sessionID: string }) =>
+                sessionID === "child"
+                  ? answer("child messages", ok([]))
+                  : answer("messages", ok(messages)),
+            },
+          });
+          yield* push(connected);
+          const turn = yield* thread.startTurn("hello");
+          const prompt = promptIds[0]!;
+          const part = ev.task("task-1", "completed", "child", { bg: true }).properties.part;
+          yield* push(ev.user(prompt), ev.status("busy"));
+          if (call === "child messages") {
+            yield* push(ev.created("child"), ev.status("busy", "child"), {
+              type: "message.part.updated",
+              properties: { sessionID: "root", part },
+            });
+          }
+          const launching = hReply("msg_a", prompt, [hText("working")], calls);
+          messages = [
+            hUser(prompt),
+            call === "child messages"
+              ? {
+                  ...launching,
+                  parts: [...launching.parts, { ...part, messageID: "msg_a" }],
+                }
+              : launching,
+          ];
+          // The next event is only taken once the reconnect was handled.
+          const handled = yield* push(connected, ev.status("busy")).pipe(Effect.forkScoped);
+          yield* TestClock.adjust("11 seconds");
+          yield* Fiber.join(handled);
+          yield* TestClock.adjust("2 seconds");
+
+          const terminal = yield* turn.awaitTerminal();
+          assert.equal(terminal.status, "failed");
+          assert.isTrue(terminal.status === "failed" && terminal.runtimeLost);
+          assert.deepEqual(finalTexts(harness), ["completed:working"]);
+          assert.lengthOf(
+            harness.eventsOf("background_work.lost"),
+            call === "child messages" ? 1 : 0,
+          );
+          if (call === "child messages") {
+            assert.equal(harness.eventsOf("subagent.updated").at(-1)?.subagent.status, "failed");
+          }
+        }),
+    );
+
     it.effect("ends the session when its own server exits", () =>
       Effect.gen(function* () {
         const exitCode = yield* Deferred.make<number>();
