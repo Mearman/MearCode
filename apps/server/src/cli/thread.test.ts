@@ -955,6 +955,134 @@ it.effect("configure sets the model, then prints what the thread now uses", () =
   ),
 );
 
+it.effect(
+  "show and configure keep to a moved thread as it was named, and never report a refusal as done",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-moved-" });
+      yield* persistServerRuntimeState({
+        path: path.join(baseDir, "userdata", "server-runtime.json"),
+        state: yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3_773,
+        }),
+      });
+      const at = "2026-01-01T00:00:00.000Z";
+      const moved = {
+        environmentId: "environment-box",
+        label: "Box",
+        threadId: "thread:there",
+        followed: true,
+        note: "This thread moved to Box.",
+      };
+      const thread = {
+        threadId: moved.threadId,
+        projectId: "project-1",
+        title: "Moved",
+        createdBy: "user",
+        creationSource: "web",
+        status: "failed",
+        latestRunId: runId,
+        activeRunId: null,
+        providerInstanceId: "codex",
+        model: "test",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        linkedPullRequest: null,
+        titleRegeneration: null,
+        branch: null,
+        worktreePath: null,
+        parentThreadId: null,
+        relationshipToParent: null,
+        runCount: 1,
+        itemCount: 1,
+        pendingRequestCount: 0,
+        archived: false,
+        settled: false,
+        settledAt: null,
+        snoozed: false,
+        snoozedUntil: null,
+        createdAt: at,
+        updatedAt: at,
+      };
+      const lastError = {
+        position: 0,
+        visibility: "local",
+        sourceThreadId: moved.threadId,
+        itemId: "item-1",
+        runId,
+        messageId: null,
+        createdBy: null,
+        creationSource: null,
+        type: "error",
+        status: "failed",
+        title: null,
+        text: "The provider stopped.",
+        textTruncated: false,
+        updatedAt: at,
+      };
+      const refusal = { code: "thread_not_sendable", message: "It moved to Box." };
+      const run = Command.runWith(threadCommand, { version: "0.0.0" });
+      const toolSession = provideToolSession((tool, args) => {
+        if (args.threadId !== threadId) return Effect.die(`${tool} asked for ${args.threadId}`);
+        if (tool === "t3_thread_read") {
+          return Effect.succeed({
+            structuredContent: {
+              moved,
+              thread,
+              recentRuns: [],
+              items: args.view === "activity" ? [lastError] : [],
+              nextPosition: null,
+              hasMore: false,
+            },
+          });
+        }
+        if (tool !== "t3_thread_configure") return Effect.die(`unexpected ${tool} call`);
+        return Effect.succeed(
+          args.modelSelection === undefined
+            ? {
+                structuredContent: {
+                  threadId: moved.threadId,
+                  modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+                  moved,
+                },
+              }
+            : { isError: true, content: [{ type: "text", text: JSON.stringify(refusal) }] },
+        );
+      });
+
+      yield* run(["show", threadId, "--base-dir", baseDir]).pipe(toolSession);
+      assert.include(yield* TestConsole.logLines, "Error: The provider stopped.");
+
+      yield* run(["configure", threadId, "--base-dir", baseDir]).pipe(toolSession);
+      assert.deepStrictEqual((yield* TestConsole.logLines).slice(-2), [
+        moved.note,
+        "codex/gpt-5.4",
+      ]);
+
+      const printed = (yield* TestConsole.logLines).length;
+      const change = ["--provider", "codex", "--model", "gpt-5.5"];
+      const failed = yield* run(["configure", threadId, ...change, "--base-dir", baseDir]).pipe(
+        toolSession,
+        Effect.flip,
+      );
+      assert.include(String(failed), refusal.message);
+      assert.notInclude((yield* TestConsole.logLines).slice(printed), "codex/gpt-5.4");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          NetService.layer,
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+        ),
+      ),
+    ),
+);
+
 it.effect("settle and unsettle organize the named thread and report its new state", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
