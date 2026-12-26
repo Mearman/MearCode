@@ -201,6 +201,39 @@ export function pendingRequestsFromRead(read: LoadedRequests): PendingThreadRequ
   };
 }
 
+/**
+ * `shown`, with each request `read` still has only in part taken whole from the thread's older
+ * copy where it has one: a request never changes its text.
+ */
+function withThreadCopies(
+  shown: PendingThreadRequests,
+  read: OrchestrationV2PendingRequests,
+  own: PendingThreadRequests,
+): PendingThreadRequests {
+  const cut = new Set<string>(
+    read.cut.filter((id) => read.runtimeRequests.some((request) => request.id === id)),
+  );
+  if (cut.size === 0) return shown;
+  const merge = <T extends { readonly requestId: RuntimeRequestId }>(
+    entries: ReadonlyArray<T>,
+    copies: ReadonlyArray<T>,
+  ): ReadonlyArray<T> => {
+    const whole = new Map(
+      copies.filter((copy) => cut.has(copy.requestId)).map((copy) => [copy.requestId, copy]),
+    );
+    const replaced = entries.map((entry) => {
+      const copy = whole.get(entry.requestId);
+      whole.delete(entry.requestId);
+      return copy ?? entry;
+    });
+    return [...replaced, ...whole.values()];
+  };
+  return {
+    approvals: merge(shown.approvals, own.approvals),
+    userInputs: merge(shown.userInputs, own.userInputs),
+  };
+}
+
 /** A cut approval takes only the decisions that refuse it: nobody approves what they cannot see. */
 export function mayDecide(approval: Pick<ThreadPendingApproval, "cut">, decision: string): boolean {
   return !approval.cut || decision === "decline" || decision === "cancel";
@@ -358,7 +391,11 @@ export function createPendingRequestAtoms<R, E>(input: {
       if (fromThread !== null && get(input.detail.sequenceAtom(ref)) >= last.snapshotSequence)
         return fromThread;
       // Null while the next read loads: an older copy of the thread would pass for "all answered", which drops drafts.
-      return get(waitingRequestsAtomFamily(key));
+      const shown = get(waitingRequestsAtomFamily(key));
+      const read = get(readAtomFamily(key));
+      return shown === null || read === null || fromThread === null
+        ? shown
+        : withThreadCopies(shown, read, fromThread);
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-pending-requests:${key}`));
   });
 
@@ -392,8 +429,11 @@ export function createPendingRequestAtoms<R, E>(input: {
       const named = get(input.threadShellAtom(ref))?.waitingRequestId;
       if (answer.unread) return named === undefined ? [] : [named];
       const read: LoadedRequests | null = get(readAtomFamily(key));
-      return (read?.failed ?? []).filter((id) =>
-        read?.runtimeRequests.some((request) => request.id === id),
+      // A card is named by its item, and has no runtime request.
+      return (read?.failed ?? []).filter(
+        (id) =>
+          read?.runtimeRequests.some((request) => request.id === id) ||
+          read?.turnItems.some((item) => requestIdOf(item) === id),
       );
     });
   });
