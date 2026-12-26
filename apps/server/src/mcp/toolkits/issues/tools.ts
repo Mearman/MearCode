@@ -13,9 +13,13 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadMoved,
+  OrchestratorMcpAddedNextCursor,
+  orchestratorMcpListFields,
+  orchestratorMcpListPage,
 } from "@t3tools/contracts/orchestratorMcp";
 import { McpCapabilityUnavailableError } from "@t3tools/contracts/previewAutomation";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
@@ -159,8 +163,19 @@ export const IssueEntry = Schema.Struct({
 });
 export type IssueEntry = typeof IssueEntry.Type;
 
+const issueKeyRow = {
+  key: IssueKeyIdentity.key,
+  url: Schema.String,
+  ...Struct.map(Struct.omit(IssueKeyIdentity, ["key"]), Schema.optional),
+};
+/** Complete for a client outside a thread that names no `fields`. */
+const IssueRow = Schema.Struct({
+  ...Struct.map(IssueEntry.fields, Schema.optional),
+  ...issueKeyRow,
+});
+
 export const ListIssuesResult = Schema.Struct({
-  issues: Schema.Array(IssueEntry),
+  issues: Schema.Array(IssueRow),
   /** Pass back as `cursors` to read the next slice of each scope that has one. */
   nextCursors: Schema.Record(Schema.String, Schema.String),
   errors: Schema.Array(Schema.Struct({ projectId: ProjectId, message: Schema.String })),
@@ -241,7 +256,14 @@ export type UnlinkIssueResult = typeof UnlinkIssueResult.Type;
 
 export const ListThreadIssuesResult = Schema.Struct({
   moved: OrchestratorMcpThreadMoved,
-  issues: Schema.Array(ThreadIssueEntry),
+  /** Complete for a client outside a thread that names no `fields`. */
+  issues: Schema.Array(
+    Schema.Struct({
+      ...Struct.map(ThreadIssueEntry.fields, Schema.optional),
+      ...issueKeyRow,
+    }),
+  ),
+  nextCursor: OrchestratorMcpAddedNextCursor,
 });
 export type ListThreadIssuesResult = typeof ListThreadIssuesResult.Type;
 
@@ -260,6 +282,7 @@ const ListIssuesTool = Tool.make("list_issues", {
     ),
     limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
     cursors: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+    fields: orchestratorMcpListFields(["displayKey", "projectId", "tracker", "host", "scope"]),
   }),
   success: ListIssuesResult,
   failure: IssueToolError,
@@ -381,7 +404,10 @@ const UnlinkIssueTool = Tool.make("unlink_issue", {
 
 const ListThreadIssuesTool = Tool.make("list_thread_issues", {
   description: "List the issues linked to a thread.",
-  parameters: ThreadTargetInput,
+  parameters: Schema.Struct({
+    ...ThreadTargetInput.fields,
+    ...orchestratorMcpListPage(["source", "displayKey", "tracker", "host", "scope"]),
+  }),
   success: ListThreadIssuesResult,
   failure: IssueToolError,
   dependencies,

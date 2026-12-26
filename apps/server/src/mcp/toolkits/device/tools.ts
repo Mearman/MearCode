@@ -1,4 +1,5 @@
 import {
+  DeviceSummary,
   DeviceToolCloseInput,
   DeviceToolError,
   DeviceToolListResult,
@@ -7,8 +8,13 @@ import {
   DeviceToolScreenshotResult,
   DeviceToolTargetInput,
 } from "@t3tools/contracts/device";
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import {
+  OrchestratorMcpAddedNextCursor,
+  OrchestratorMcpFailure,
+  orchestratorMcpListPage,
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as ServerConfig from "../../../config.ts";
@@ -38,8 +44,17 @@ const DeviceListTool = Tool.make("device_list", {
     hostId: Schema.optional(
       Schema.String.annotate({ description: "Limit to one device host. Defaults to all hosts." }),
     ),
+    ...orchestratorMcpListPage([]),
   }),
-  success: DeviceToolListResult,
+  success: Schema.Struct({
+    ...DeviceToolListResult.fields,
+    devices: Schema.Array(
+      DeviceSummary.mapFields(
+        Struct.mapPick(["platform", "name", "version", "booted", "physical"], Schema.optional),
+      ),
+    ),
+    nextCursor: OrchestratorMcpAddedNextCursor,
+  }),
   failure: DeviceToolFailure,
   dependencies,
 })

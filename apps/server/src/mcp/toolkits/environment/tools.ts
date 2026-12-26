@@ -4,6 +4,8 @@ import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  OrchestratorMcpAddedNextCursor,
+  orchestratorMcpListPage,
 } from "@t3tools/contracts/orchestratorMcp";
 import { HostPressureLevel } from "@t3tools/contracts/resourceTelemetry";
 import {
@@ -133,9 +135,11 @@ const McpServersReadTool = Tool.make("t3_mcp_servers_read", {
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
+    ...orchestratorMcpListPage([]),
   }),
   success: Schema.Struct({
     servers: Schema.Record(McpServerName, mcpServerFields(McpValueRead)),
+    nextCursor: OrchestratorMcpAddedNextCursor,
   }),
 })
   .annotate(Tool.Readonly, true)

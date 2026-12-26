@@ -26,6 +26,7 @@ import {
   ScheduledTask,
   ScheduledTaskRunStatus,
   ScheduledTaskSchedule,
+  ScheduledTaskSendMode,
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
 import { ProviderInteractionMode, ProviderRequestKind, RuntimeMode } from "./providerPolicy.ts";
@@ -456,6 +457,30 @@ export const clampedPositiveInt = (maximum: number) =>
     ),
   );
 
+/**
+ * How a list tool's call chooses the fields of its rows. `hidden` names those an agent's rows leave
+ * out until asked for. A string, so a linked environment can ask for a field only a newer one has.
+ */
+export const orchestratorMcpListFields = (hidden: ReadonlyArray<string>) =>
+  Schema.optional(
+    Schema.Array(TrimmedNonEmptyString).annotate({
+      description: `Return only these row fields${hidden.length === 0 ? "" : `, e.g. ${hidden.join(", ")}`}.`,
+    }),
+  );
+
+/** What a list tool that pages by row number takes. */
+export const orchestratorMcpListPage = (hidden: ReadonlyArray<string>, maximum = 100) => ({
+  cursor: Schema.optional(NonNegativeInt),
+  limit: Schema.optional(clampedPositiveInt(maximum)),
+  fields: orchestratorMcpListFields(hidden),
+});
+
+/**
+ * A list's `nextCursor` where the list once had none. A caller that names no page and is not an
+ * agent in a thread there gets every row and no cursor, as an older server answers.
+ */
+export const OrchestratorMcpAddedNextCursor = Schema.optional(Schema.NullOr(NonNegativeInt));
+
 export const OrchestratorMcpThreadListInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   projectId: OrchestratorMcpProjectTarget,
@@ -469,8 +494,7 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   snoozed: Schema.optional(Schema.Boolean),
   includeSubagents: Schema.optional(Schema.Boolean),
   archived: Schema.optional(Schema.Boolean),
-  cursor: Schema.optional(NonNegativeInt),
-  limit: Schema.optional(clampedPositiveInt(100)),
+  ...orchestratorMcpListPage(["latestRunId", "settled", "snoozed"]),
 });
 export type OrchestratorMcpThreadListInput = typeof OrchestratorMcpThreadListInput.Type;
 
@@ -548,6 +572,7 @@ export type OrchestratorMcpThreadListItem = typeof OrchestratorMcpThreadListItem
  * every `OrchestratorMcpThreadListItem` field. An agent's rows leave out most unset and default ones,
  * a `projectId` the list already names, and `latestRunId`, which `t3_thread_read` returns. They
  * always have `settledAt` and `snoozedUntil`, null when it is neither, so not the matching booleans.
+ * A call that names `fields` gets those, with the id, title and status.
  */
 export const OrchestratorMcpThreadListRow = OrchestratorMcpThreadListItem.mapFields(
   Struct.mapPick(
@@ -560,6 +585,16 @@ export const OrchestratorMcpThreadListRow = OrchestratorMcpThreadListItem.mapFie
       "snoozed",
       "parentThreadId",
       "relationshipToParent",
+      "createdBy",
+      "creationSource",
+      "providerInstanceId",
+      "model",
+      "runtimeMode",
+      "settledAt",
+      "snoozedUntil",
+      "itemCount",
+      "createdAt",
+      "updatedAt",
     ],
     Schema.optional,
   ),
@@ -878,6 +913,7 @@ export const OrchestratorMcpCapabilitiesInput = Schema.Struct({
       description: "Re-probe provider model catalogs.",
     }),
   ),
+  ...orchestratorMcpListPage(["canRunCrossProviderChildTask"]),
 });
 export type OrchestratorMcpCapabilitiesInput = typeof OrchestratorMcpCapabilitiesInput.Type;
 
@@ -910,6 +946,14 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
   constraints: Schema.Array(Schema.String),
 });
 export type OrchestratorMcpProviderCapability = typeof OrchestratorMcpProviderCapability.Type;
+
+/** Complete for a client outside a thread that names no `fields`. */
+const OrchestratorMcpProviderCapabilityRow = OrchestratorMcpProviderCapability.mapFields(
+  Struct.mapPick(
+    ["displayName", "models", "canRunCrossProviderChildTask", "constraints"],
+    Schema.optional,
+  ),
+);
 
 /** One message of a conversation moved here from another environment. */
 export const OrchestratorMcpImportedMessage = Schema.Struct({
@@ -1040,9 +1084,19 @@ export const OrchestratorMcpEnvironmentLink = Schema.Struct({
 });
 export type OrchestratorMcpEnvironmentLink = typeof OrchestratorMcpEnvironmentLink.Type;
 
+export const OrchestratorMcpEnvironmentLinksInput = Schema.Struct(
+  orchestratorMcpListPage(["expiresAt"]),
+);
+
 export const OrchestratorMcpEnvironmentLinksResult = Schema.Struct({
   environmentId: EnvironmentId,
-  links: Schema.Array(OrchestratorMcpEnvironmentLink),
+  /** Complete for a client outside a thread that names no `fields`. */
+  links: Schema.Array(
+    OrchestratorMcpEnvironmentLink.mapFields(
+      Struct.mapPick(["status", "access", "expiresAt", "lastError"], Schema.optional),
+    ),
+  ),
+  nextCursor: OrchestratorMcpAddedNextCursor,
   /** What to do when the machine the user means is not among `links`. */
   notListed: Schema.String,
 });
@@ -1056,7 +1110,8 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   inheritedOptions: Schema.optional(Schema.Array(ProviderOptionSelection)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
-  providers: Schema.Array(OrchestratorMcpProviderCapability),
+  providers: Schema.Array(OrchestratorMcpProviderCapabilityRow),
+  nextCursor: OrchestratorMcpAddedNextCursor,
   features: Schema.Struct({
     appOwnedSubagents: Schema.Boolean,
     asyncPolling: Schema.Boolean,
@@ -1111,7 +1166,7 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   scheduledTaskId: ScheduledTaskId,
   title: Schema.String,
   prompt: Schema.optional(Schema.String).annotate({
-    description: "Lists omit it unless `scheduledTaskId` is given.",
+    description: "Lists omit it unless `scheduledTaskId` is given or `fields` names it.",
   }),
   enabled: Schema.Boolean,
   projectId: ProjectId,
@@ -1144,12 +1199,33 @@ export const OrchestratorMcpListScheduledTasksInput = Schema.Struct({
     }),
   ),
   scheduledTaskId: Schema.optional(ScheduledTaskId),
+  ...orchestratorMcpListPage(["prompt", "projectId"]),
 });
 export type OrchestratorMcpListScheduledTasksInput =
   typeof OrchestratorMcpListScheduledTasksInput.Type;
 
+/** Complete, but for `prompt`, for a client outside a thread that names no `fields`. */
+const OrchestratorMcpScheduledTaskRow = OrchestratorMcpScheduledTask.mapFields((fields) => ({
+  ...fields,
+  ...Struct.map(
+    Struct.pick(fields, [
+      "enabled",
+      "projectId",
+      "boundThreadId",
+      "freshSession",
+      "schedule",
+      "nextRunAt",
+      "lastRunStatus",
+    ]),
+    Schema.optional,
+  ),
+  /** Absent means "queue", as from servers before send modes. */
+  sendMode: Schema.optional(ScheduledTaskSendMode),
+}));
+
 export const OrchestratorMcpListScheduledTasksResult = Schema.Struct({
-  tasks: Schema.Array(OrchestratorMcpScheduledTask),
+  tasks: Schema.Array(OrchestratorMcpScheduledTaskRow),
+  nextCursor: OrchestratorMcpAddedNextCursor,
 });
 export type OrchestratorMcpListScheduledTasksResult =
   typeof OrchestratorMcpListScheduledTasksResult.Type;

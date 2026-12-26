@@ -308,6 +308,7 @@ function listThreadPullRequests(
   thread: Pick<OrchestrationV2ThreadShell, "pullRequests">,
   cursor?: string,
   states?: ReadonlyArray<PullRequestState>,
+  limit = PULL_REQUEST_LIST_PAGE_SIZE,
 ): ListThreadPullRequestsResult {
   const chains = resolveThreadPullRequestChains(thread.pullRequests ?? []);
   const after = visibleThreadPullRequests(thread.pullRequests ?? [])
@@ -321,7 +322,7 @@ function listThreadPullRequests(
     .map((link) => ({ link, position: pullRequestListPosition(link) }))
     .filter(({ position }) => cursor === undefined || position > cursor)
     .toSorted((left, right) => (left.position < right.position ? -1 : 1));
-  const page = after.slice(0, PULL_REQUEST_LIST_PAGE_SIZE);
+  const page = after.slice(0, limit);
   const pageKeys = new Set(page.map(({ link }) => threadPullRequestKeyOf(link)));
   return {
     pullRequests: page.map(({ link }) => entryOf(link, chains)),
@@ -1312,7 +1313,9 @@ const make = Effect.gen(function* () {
     ),
     list_thread_pull_requests: McpToolAccess.reads((input) =>
       requireThread(PullRequestListFailedError, input.threadId).pipe(
-        Effect.map((thread) => listThreadPullRequests(thread, input.cursor, input.states)),
+        Effect.map((thread) =>
+          listThreadPullRequests(thread, input.cursor, input.states, input.limit),
+        ),
       ),
     ),
     watch_pull_request: writesThread((input) => setWatching(input, true)),

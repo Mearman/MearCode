@@ -93,6 +93,11 @@ export interface ForwardOptions {
    * send. Without it, a call that carries attachments is refused.
    */
   readonly openUploads?: Effect.Effect<ReadonlyArray<OutgoingUpload>, OrchestratorMcpFailure>;
+  /**
+   * Arguments an older peer may refuse as unknown. The call is then made again without them, and
+   * without the others in their group.
+   */
+  readonly droppable?: ReadonlyArray<ReadonlyArray<string>> | undefined;
 }
 
 /**
@@ -182,33 +187,37 @@ export const refusesBeforePosition = (failure: {
     EXCESS_BEFORE_POSITION.test(failure.message));
 
 /**
- * A `t3_thread_read` there, made again without those of `optional` that an older peer refuses as
- * unknown. `beforeDropping` runs first, and fails a read whose reply would then mislead.
+ * A read by `tool` there, made again without each group of `optional` arguments of which an older
+ * peer refuses one as unknown. `beforeDropping` runs first, and fails a read whose reply would then
+ * mislead.
  */
 const readWithoutRefused = <A>(
+  tool: string,
   read: (args: Record<string, unknown>) => Effect.Effect<A, OrchestratorMcpFailure>,
   args: Record<string, unknown>,
-  optional: ReadonlyArray<string>,
+  optional: ReadonlyArray<ReadonlyArray<string>>,
   beforeDropping: (
     refused: ReadonlyArray<string>,
-  ) => Effect.Effect<unknown, OrchestratorMcpFailure>,
+  ) => Effect.Effect<unknown, OrchestratorMcpFailure> = () => Effect.void,
 ): Effect.Effect<A, OrchestratorMcpFailure> =>
   read(args).pipe(
     Effect.catch((failure) => {
-      const refused = optional.filter((name) =>
-        name === "beforePosition"
-          ? refusesBeforePosition(failure)
-          : failure.code === "invalid_request" &&
-            refusesArgument(failure.message, "t3_thread_read", name),
+      const refused = optional.filter((group) =>
+        group.some((name) =>
+          name === "beforePosition"
+            ? refusesBeforePosition(failure)
+            : failure.code === "invalid_request" && refusesArgument(failure.message, tool, name),
+        ),
       );
       return refused.length === 0
         ? Effect.fail(failure)
         : Effect.andThen(
-            beforeDropping(refused),
+            beforeDropping(refused.flat()),
             readWithoutRefused(
+              tool,
               read,
-              Struct.omit(args, refused),
-              optional.filter((name) => !refused.includes(name)),
+              Struct.omit(args, refused.flat()),
+              optional.filter((group) => !refused.includes(group)),
               beforeDropping,
             ),
           );
@@ -631,12 +640,13 @@ const make = Effect.gen(function* () {
         : Effect.void;
     return input.afterPosition === undefined && input.beforePosition === undefined
       ? readWithoutRefused(
+          "t3_thread_read",
           read,
           { ...input, beforePosition: Number.MAX_SAFE_INTEGER },
-          ["beforePosition", "runId"],
+          [["beforePosition"], ["runId"]],
           confirmRun,
         )
-      : readWithoutRefused(read, input, ["runId"], confirmRun);
+      : readWithoutRefused("t3_thread_read", read, input, [["runId"]], confirmRun);
   };
 
   const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params, options) => {
@@ -666,7 +676,9 @@ const make = Effect.gen(function* () {
         ) as Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure>)
       : tool.name === "t3_thread_read"
         ? forwardRead(forwardTool, scope, environmentId, params as OrchestratorMcpThreadReadInput)
-        : forwardTool(params);
+        : options?.droppable === undefined
+          ? forwardTool(params)
+          : readWithoutRefused(tool.name, forwardTool, params as Record<string, unknown>, options.droppable);
     return Effect.andThen(requireEnabled, forwarded);
   };
 

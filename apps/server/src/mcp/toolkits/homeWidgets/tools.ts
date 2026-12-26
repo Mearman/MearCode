@@ -1,7 +1,12 @@
 import { HomeWidgetId } from "@t3tools/contracts/baseSchemas";
 import { HomeWidget, HomeWidgetContent } from "@t3tools/contracts/homeWidget";
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import {
+  OrchestratorMcpAddedNextCursor,
+  OrchestratorMcpFailure,
+  orchestratorMcpListPage,
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 import * as HomeWidgets from "../../../homeWidgets.ts";
@@ -34,7 +39,15 @@ const WidgetSetTool = Tool.make("t3_widget_set", {
 const WidgetListTool = Tool.make("t3_widget_list", {
   ...shared,
   description: "List this environment's phone Home Screen widgets with their ids and content.",
-  success: Schema.Struct({ widgets: Schema.Array(HomeWidget) }),
+  parameters: Schema.Struct(orchestratorMcpListPage(["threadId", "createdAt", "updatedAt"])),
+  success: Schema.Struct({
+    widgets: Schema.Array(
+      HomeWidget.mapFields(
+        Struct.mapPick(["elements", "createdAt", "updatedAt"], Schema.optional),
+      ),
+    ),
+    nextCursor: OrchestratorMcpAddedNextCursor,
+  }),
 })
   .annotate(Tool.Title, "List Home Screen widgets")
   .annotate(Tool.Readonly, true)
