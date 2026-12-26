@@ -15,7 +15,7 @@ export const PENDING_REQUEST_TEXT_LIMIT = 4_000;
  * Characters the cards of one listing may encode to. A card past it is sent without its content and
  * named in `cut`; what each of those still costs is a fixed small amount.
  */
-export const PENDING_REQUESTS_LISTING_LIMIT = 64_000;
+const PENDING_REQUESTS_LISTING_LIMIT = 64_000;
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 

@@ -8932,6 +8932,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             kind: "user_input",
             createdAt: now,
             blocking,
+            openIds: [requestId],
           });
         }
       }
