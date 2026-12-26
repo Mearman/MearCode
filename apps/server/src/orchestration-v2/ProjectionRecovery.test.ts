@@ -304,8 +304,9 @@ it.effect.each(["startup", "shutdown"] as const)(
       const summary = yield* recovery.reconcile(trigger);
 
       assert.equal(summary.terminalizedRuns, 1);
+      // A start heals the thread that it could not read; at shutdown an agent can still write to it.
       assert.deepEqual(yield* projections.getRecoveryThreadIds("runtime"), [
-        unreadable,
+        ...(trigger === "startup" ? [] : [unreadable]),
         unreadableMessage,
       ]);
     }).pipe(Effect.provide(layerRecoveryTest)),
@@ -360,7 +361,7 @@ it.effect("startup keeps other usage limits when one limited thread cannot be de
     yield* createLimitedThread("b-readable-limit", "readable-model");
     yield* sql`
       UPDATE orchestration_v2_projection_threads
-      SET payload_json = json_set(payload_json, '$.settledOverride', 'from-a-newer-build')
+      SET payload_json = json_set(payload_json, '$.worktreePath', 7)
       WHERE thread_id = ${unreadable}
     `;
     const restored = [] as Array<string | undefined>;

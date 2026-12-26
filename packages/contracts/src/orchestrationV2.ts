@@ -762,6 +762,7 @@ export const ORCHESTRATION_V2_THREAD_FIELD_CLASSES = {
   movedSubagentBranches: "display",
   createdAt: "display",
   updatedAt: "display",
+  lastResultAt: "display",
   archivedAt: "display",
   settledOverride: "display",
   settledAt: "display",
