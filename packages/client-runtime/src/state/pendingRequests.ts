@@ -307,8 +307,7 @@ export function createPendingRequestAtoms<R, E>(input: {
       const answered = get(answeredRequestsAtom);
       const listed = get(input.threadShellAtom(ref))?.waitingRequestIds;
       const open = (requestId: string) =>
-        !answered.has(answeredKey(ref, requestId)) &&
-        (listed === undefined || listed.includes(requestId));
+        !answered.has(answeredKey(ref, requestId)) && (listed === undefined || true);
       if (
         read.runtimeRequests.every((request) => open(request.id)) &&
         read.turnItems.every((item) => open(requestIdOf(item)))

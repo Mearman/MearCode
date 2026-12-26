@@ -150,4 +150,31 @@ describe("readPendingRequests", () => {
       expect(named.turnItems).toMatchObject([{ questions: [{ id: "choice" }] }]);
     }),
   );
+
+  it.effect("never cuts an initial answer, which fills the answer box", () =>
+    Effect.gen(function* () {
+      const draft: OrchestrationV2TurnItem = {
+        ...base("draft"),
+        type: "user_input_request",
+        requestId: RuntimeRequestId.make("draft"),
+        questions: [
+          { id: "body", header: "Body", question: "Edit it", options: [], initialAnswer: long },
+        ],
+      };
+      const read = yield* readPendingRequests(
+        {
+          getPendingRequestRecords: () =>
+            Effect.succeed({
+              snapshotSequence: 1,
+              runtimeRequests: [{ ...request("draft"), kind: "user_input" as const }],
+              turnItems: [draft],
+            }),
+        },
+        { threadId },
+      );
+
+      expect(read.cut).toEqual([]);
+      expect(read.turnItems).toMatchObject([{ questions: [{ initialAnswer: long }] }]);
+    }),
+  );
 });
