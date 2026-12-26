@@ -20,7 +20,11 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
-  clampedPositiveInt,
+  orchestratorMcpKeyedListPage,
+  orchestratorMcpListFields,
+  orchestratorMcpListPage,
+  OrchestratorMcpRowCursor,
+  OrchestratorMcpAddedNextCursor,
   OrchestratorMcpThreadMoved,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
@@ -35,6 +39,7 @@ import {
 } from "@t3tools/contracts/threadSearch";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
@@ -153,14 +158,15 @@ const QueueTool = Tool.make("t3_queue", {
     text: Schema.optional(Schema.String.check(Schema.isMaxLength(100000))),
     beforeRunId: Schema.optional(Schema.NullOr(RunId)).annotateKey({ advertiseNull: true }),
     targetRunId: Schema.optional(RunId),
-    cursor: Schema.optional(NonNegativeInt),
-    limit: Schema.optional(clampedPositiveInt(100)),
+    ...orchestratorMcpListPage([]),
   }),
   success: Schema.Union([
     Schema.Struct({
       moved: OrchestratorMcpThreadMoved,
-      items: Schema.Array(queueEntry),
-      nextCursor: Schema.NullOr(NonNegativeInt),
+      items: Schema.Array(
+        queueEntry.mapFields(Struct.mapPick(["text", "truncated"], Schema.optional)),
+      ),
+      nextCursor: Schema.NullOr(OrchestratorMcpRowCursor),
     }),
     Schema.Struct({ ...queueEntry.fields, moved: OrchestratorMcpThreadMoved }),
     OrchestrationV2DispatchCommandResult,
@@ -190,18 +196,20 @@ const question = Schema.Struct({
 const PendingRequestTool = Tool.make("t3_pending_request", {
   ...commandTool,
   description:
-    "Pending user questions in a thread. Omit `threadId` for this thread. list: their ids; approvals are not listed. read: one by `requestId`. respond: answer one with `answers`; this cannot approve a permission request.",
+    "Pending user questions in a thread. Omit `threadId` for this thread. list: their ids, paged; approvals are not listed. read: one by `requestId`. respond: answer one with `answers`; this cannot approve a permission request.",
   parameters: Schema.Struct({
     action: Schema.Literals(["list", "read", "respond"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     requestId: Schema.optional(RuntimeRequestId),
     answers: Schema.optional(ProviderUserInputAnswers),
+    ...Struct.omit(orchestratorMcpKeyedListPage([]), ["fields"]),
   }),
   success: Schema.Union([
     Schema.Struct({
       moved: OrchestratorMcpThreadMoved,
       requestIds: Schema.Array(RuntimeRequestId),
+      nextCursor: OrchestratorMcpAddedNextCursor,
     }),
     Schema.Struct({
       moved: OrchestratorMcpThreadMoved,
@@ -237,7 +245,7 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
 const ThreadTransferTool = Tool.make("t3_thread_transfer", {
   ...commandTool,
   description:
-    "Move context between threads. Omit `threadId` for this thread. fork: copy it from `sourcePoint` (default latest stable run) into a new thread with the same setup; no turn runs yet. merge_back: merge it from `sourcePoint` into a related `targetThreadId` in the same project. status: its context transfers.",
+    "Move context between threads. Omit `threadId` for this thread. fork: copy it from `sourcePoint` (default latest stable run) into a new thread with the same setup; no turn runs yet. merge_back: merge it from `sourcePoint` into a related `targetThreadId` in the same project. status: its context transfers, paged.",
   parameters: Schema.Struct({
     action: Schema.Literals(["fork", "merge_back", "status"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -245,6 +253,7 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
     sourcePoint: Schema.optional(OrchestrationV2ThreadForkSourcePoint),
     targetThreadId: Schema.optional(ThreadId),
     title: Schema.optional(TrimmedNonEmptyString),
+    ...orchestratorMcpKeyedListPage([]),
   }),
   success: Schema.Union([
     Schema.Struct({
@@ -257,11 +266,12 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
       transfers: Schema.Array(
         Schema.Struct({
           id: OrchestrationV2ContextTransfer.fields.id,
-          sourceThreadId: OrchestrationV2ContextTransfer.fields.sourceThreadId,
-          targetThreadId: OrchestrationV2ContextTransfer.fields.targetThreadId,
-          status: OrchestrationV2ContextTransfer.fields.status,
+          sourceThreadId: Schema.optional(OrchestrationV2ContextTransfer.fields.sourceThreadId),
+          targetThreadId: Schema.optional(OrchestrationV2ContextTransfer.fields.targetThreadId),
+          status: Schema.optional(OrchestrationV2ContextTransfer.fields.status),
         }),
       ),
+      nextCursor: OrchestratorMcpAddedNextCursor,
     }),
   ]),
 }).annotate(Tool.Destructive, true);
@@ -274,20 +284,23 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...OrchestrationSearchThreadsInput.fields,
     projectId: Schema.optional(ProjectId),
+    cursor: Schema.optional(Schema.String),
+    fields: orchestratorMcpListFields(["projectId", "messageCreatedAt"]),
   }),
   success: Schema.Struct({
     currentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
     matches: Schema.Array(
       Schema.Struct({
         threadId: OrchestrationThreadSearchMatch.fields.threadId,
-        projectId: OrchestrationThreadSearchMatch.fields.projectId,
+        projectId: Schema.optional(OrchestrationThreadSearchMatch.fields.projectId),
         title: Schema.String,
         link: Schema.optional(Schema.String),
-        source: Schema.Literals(["title", "user", "assistant"]),
+        source: Schema.optional(Schema.Literals(["title", "user", "assistant"])),
         snippet: Schema.optional(OrchestrationThreadSearchMatch.fields.snippet),
         messageCreatedAt: Schema.optional(OrchestrationThreadSearchMatch.fields.messageCreatedAt),
       }),
     ),
+    nextCursor: OrchestratorMcpAddedNextCursor,
   }),
   dependencies: [...commandTool.dependencies, ThreadSearch.ThreadSearch],
 })

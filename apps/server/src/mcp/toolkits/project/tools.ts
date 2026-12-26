@@ -2,7 +2,6 @@ import { McpAttachmentInput } from "../attachment/input.ts";
 import {
   GitRefName,
   NonBlankString,
-  NonNegativeInt,
   TrimmedNonEmptyString,
   ThreadId,
   RunId,
@@ -15,7 +14,8 @@ import {
   OrchestrationV2RunStatus,
 } from "@t3tools/contracts/orchestrationV2";
 import {
-  clampedPositiveInt,
+  orchestratorMcpListPage,
+  OrchestratorMcpRowCursor,
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -72,7 +72,7 @@ const shared = {
 };
 /**
  * A listed project. Clients outside a thread get every `Project` field. An agent's rows only
- * identify the project; `t3_project_read` returns the rest.
+ * identify the project unless its call names `fields`; `t3_project_read` returns the rest.
  */
 const ProjectListRow = Schema.Struct({
   ...Project.fields,
@@ -91,17 +91,27 @@ const ProjectListRow = Schema.Struct({
   ),
 });
 export type ProjectListRow = typeof ProjectListRow.Type;
+const PROJECT_FIELDS_ON_REQUEST = [
+  "defaultModelSelection",
+  "defaultThreadEnvMode",
+  "scripts",
+  "autoPull",
+  "projectIcon",
+  "faviconPath",
+  "createdAt",
+  "updatedAt",
+  "deletedAt",
+];
 const ProjectListTool = Tool.make("t3_project_list", {
   ...shared,
   description: "List projects. Pages can shift.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
-    cursor: Schema.optional(NonNegativeInt),
-    limit: Schema.optional(clampedPositiveInt(100)),
+    ...orchestratorMcpListPage(PROJECT_FIELDS_ON_REQUEST),
   }),
   success: Schema.Struct({
     projects: Schema.Array(ProjectListRow),
-    nextCursor: Schema.NullOr(NonNegativeInt),
+    nextCursor: Schema.NullOr(OrchestratorMcpRowCursor),
   }),
 })
   .annotate(Tool.Readonly, true)

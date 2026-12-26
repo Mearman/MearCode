@@ -38,7 +38,7 @@ import {
 import {
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   OrchestratorMcpTarget,
-  type OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpThreadListResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import type { Project } from "@t3tools/contracts/project";
@@ -101,11 +101,13 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import * as ServerSettings from "../serverSettings.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
+import { listHere } from "./listTools.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
+const decodeProviderPage = Schema.decodeUnknownEffect(OrchestratorMcpCapabilitiesResult);
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
 
 const EPOCH = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
@@ -2169,7 +2171,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           );
           for (const provider of providers) {
             assert.deepEqual(
-              byId.get(provider.instanceId)?.models.map((model) => model.id),
+              byId.get(provider.instanceId)?.models?.map((model) => model.id),
               provider.models.map((model) => model.slug),
             );
           }
@@ -2191,7 +2193,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             assert.deepEqual(
               refreshed.providers
                 .find((entry) => entry.providerInstanceId === provider.instanceId)
-                ?.models.map((model) => model.id),
+                ?.models?.map((model) => model.id),
               provider.models.map((model) => model.slug),
             );
           }
@@ -2378,6 +2380,12 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               providerModelPreferences: {
                 [opencodeInstanceId]: { hiddenModels: ["oc/m02"], modelOrder: ["oc/m12"] },
               },
+              providerInstances: {
+                [opencodeInstanceId]: {
+                  driver: ProviderDriverKind.make("opencode"),
+                  enabled: true,
+                },
+              },
             },
             providers,
             adapterInstanceIds: [codexInstanceId, opencodeInstanceId],
@@ -2396,7 +2404,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     const listing = (capabilities: OrchestratorMcpCapabilitiesResult) =>
       capabilities.providers.map((provider) => ({
         id: provider.providerInstanceId,
-        models: provider.models.map((entry) => entry.id),
+        models: provider.models?.map((entry) => entry.id),
         omitted: provider.omittedModels ?? 0,
       }));
 
@@ -2427,13 +2435,50 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         }),
     );
 
+    it.effect("an agent's first page has the providers it can use, however many it cannot", () =>
+      Effect.gen(function* () {
+        const [codex, opencode] = catalog;
+        const unusable = Array.from({ length: 12 }, (_, index) => ({
+          ...providerSnapshot({
+            instanceId: ProviderInstanceId.make(`off-${index}`),
+            driver: ProviderDriverKind.make("codex"),
+            enabled: false,
+          }),
+          models: Array.from({ length: 20 }, (_, slug) =>
+            model(`off-${index}/a-model-with-a-long-id-${slug}`, { name: `Label ${slug}` }),
+          ),
+        }));
+        const providers = [...unusable, opencode!, codex!];
+        const firstPage = (search?: string) =>
+          capabilitiesWith(search, providers).pipe(
+            Effect.flatMap((capabilities) =>
+              listHere("orchestrator_capabilities", scope, {}, () => Effect.succeed(capabilities)),
+            ),
+            Effect.flatMap(decodeProviderPage),
+          );
+        const listed = yield* firstPage();
+        assert.deepEqual(
+          listed.providers.slice(0, 2).map((provider) => provider.providerInstanceId),
+          // The caller's own provider leads.
+          [codexInstanceId, opencodeInstanceId],
+        );
+        for (const provider of listed.providers)
+          assert.equal(provider.models !== undefined, provider.canRunChildTask);
+        assert.equal((yield* firstPage("oc/m")).providers[0]?.providerInstanceId, "opencode");
+        // A search still says why a provider that has the model cannot run it.
+        const off = (yield* firstPage("off-7/a-model")).providers[0];
+        assert.deepEqual([off?.providerInstanceId, off?.canRunChildTask], ["off-7", false]);
+      }),
+    );
+
     it.effect("search matches every word and caps each provider's matches", () =>
       Effect.gen(function* () {
         assert.deepEqual(listing(yield* capabilitiesWith("GPT 5")), [
           { id: codexInstanceId, models: ["gpt-5"], omitted: 0 },
           { id: opencodeInstanceId, models: [], omitted: 0 },
         ]);
-        const opencode = listing(yield* capabilitiesWith("oc/m"))[1];
+        // Providers with a match come first.
+        const opencode = listing(yield* capabilitiesWith("oc/m"))[0];
         assert.deepEqual(opencode, {
           id: opencodeInstanceId,
           models: ["oc/m12", "oc/m01", "oc/m03", "oc/m04", "oc/m05", "oc/m06", "oc/m07", "oc/m08"],
@@ -2453,7 +2498,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           });
         }
         assert.deepEqual(
-          listing(yield* capabilitiesWith("open"))[1],
+          listing(yield* capabilitiesWith("open"))[0],
           listing(yield* capabilitiesWith())[1],
         );
         assert.deepEqual(listing(yield* capabilitiesWith("codex gpt 5"))[0], {
@@ -2485,7 +2530,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     it.effect("describes models by id, distinct label, and option values", () =>
       Effect.gen(function* () {
         const codex = (yield* capabilitiesWith()).providers[0];
-        assert.deepEqual(codex?.models.slice(0, 4), [
+        assert.deepEqual(codex?.models?.slice(0, 4), [
           {
             id: "gpt-6",
             label: "Sol",
@@ -5092,6 +5137,15 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
   });
 
   it.effect("keeps a page within the result budget and resumes at the thread left out", () => {
+    const agent: McpInvocationScope = {
+      ...client,
+      thread: {
+        threadId: ThreadId.make("thread:lister"),
+        providerSessionId: "session:lister",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+    };
     // One page by `limit`, so only the size cap can split it.
     const threads = Array.from({ length: 100 }, (_, index) =>
       shell(`thread:paged-${index}`, "project:paged", false),
@@ -5103,6 +5157,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
         ThreadManagementService.ThreadManagementService.of({
           ...real,
           listActiveThreadPage: activePage(threads),
+          getThreadRecords: (threadId) =>
+            Effect.succeed(idleThreadProjection(liveThreadShell(threadId))),
           readShellSnapshot: (options) => {
             const threadIds = options?.threadIds ?? [];
             return Effect.succeed(
@@ -5115,27 +5171,94 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
     });
     return Effect.gen(function* () {
       const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
-      const listed: Array<ThreadId> = [];
-      let pages = 0;
-      let cursor: number | null = 0;
-      while (cursor !== null) {
-        const page: OrchestratorMcpThreadListResult = yield* mcp.listThreads(client, {
-          allProjects: true,
-          limit: 100,
-          cursor,
-        });
-        // Claude Code saves MCP results over ~25k tokens to a file instead of showing them.
-        assert.isAtMost(Buffer.byteLength(JSON.stringify(page), "utf8"), 30_000);
-        listed.push(...page.threads.map((thread) => thread.threadId));
-        pages += 1;
-        cursor = page.nextCursor;
+      // An agent here has its reply in its context, so its pages are shorter.
+      for (const [scope, maxBytes] of [
+        [client, 30_000],
+        [agent, 12_000],
+      ] as const) {
+        const listed: Array<ThreadId> = [];
+        let pages = 0;
+        let cursor: OrchestratorMcpThreadListResult["nextCursor"] = 0;
+        while (cursor !== null) {
+          const page: OrchestratorMcpThreadListResult = yield* mcp.listThreads(scope, {
+            allProjects: true,
+            limit: 100,
+            cursor,
+          });
+          // Claude Code saves MCP results over ~25k tokens to a file instead of showing them.
+          assert.isAtMost(Buffer.byteLength(JSON.stringify(page), "utf8"), maxBytes);
+          listed.push(...page.threads.map((thread) => thread.threadId));
+          pages += 1;
+          cursor = page.nextCursor;
+        }
+        assert.isAbove(pages, 1);
+        assert.deepStrictEqual(
+          listed,
+          withShells.map((thread) => thread.id),
+        );
       }
-      assert.isAbove(pages, 1);
-      assert.deepStrictEqual(
-        listed,
-        withShells.map((thread) => thread.id),
-      );
     }).pipe(Effect.provide(paged));
+  });
+
+  it.effect("refuses an agent's next page once a thread of the last one is gone", () => {
+    const agent: McpInvocationScope = {
+      ...client,
+      thread: {
+        threadId: ThreadId.make("thread:lister"),
+        providerSessionId: "session:lister",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+    };
+    const threads = Array.from({ length: 5 }, (_, index) =>
+      shell(`thread:shifting-${index}`, "project:shifting", false),
+    );
+    let listed = threads;
+    const shifting = layerOrchestratorMcp({
+      wrapThreads: (real) =>
+        ThreadManagementService.ThreadManagementService.of({
+          ...real,
+          listActiveThreadPage: (input) => activePage(listed)(input),
+          listProjectThreads: () => Effect.succeed(listed),
+          getThreadRecords: (threadId) =>
+            Effect.succeed(idleThreadProjection(liveThreadShell(threadId))),
+          // The second thread has no shell: it is counted and not listed.
+          readShellSnapshot: (options) =>
+            Effect.succeed(
+              Effect.succeed(
+                makeShellSnapshot(
+                  threads.filter(
+                    (thread, index) => index !== 1 && options?.threadIds?.includes(thread.id),
+                  ),
+                ),
+              ),
+            ),
+        }),
+    });
+    return Effect.gen(function* () {
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const idsOf = (page: OrchestratorMcpThreadListResult) =>
+        page.threads.map((thread) => thread.threadId);
+      // Unfiltered, and by a filter that reads every candidate.
+      for (const filter of [{}, { titleContains: "thread:shifting" }]) {
+        listed = threads;
+        const page = (cursor?: OrchestratorMcpThreadListResult["nextCursor"]) =>
+          mcp.listThreads(agent, {
+            allProjects: true,
+            limit: 2,
+            ...filter,
+            ...(cursor == null ? {} : { cursor }),
+          });
+        const first = yield* page();
+        assert.deepStrictEqual(idsOf(first), [threads[0]!.id]);
+        const second = yield* page(first.nextCursor);
+        assert.deepStrictEqual(idsOf(second), [threads[2]!.id, threads[3]!.id]);
+        assert.deepStrictEqual(idsOf(yield* page(second.nextCursor)), [threads[4]!.id]);
+        listed = threads.slice(1);
+        const refused = yield* page(second.nextCursor).pipe(Effect.flip);
+        assert.include(refused.message, "without a cursor");
+      }
+    }).pipe(Effect.provide(shifting));
   });
 
   it.effect(

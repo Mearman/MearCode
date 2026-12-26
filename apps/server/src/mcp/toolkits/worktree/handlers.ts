@@ -5,6 +5,7 @@ import { readThread, unavailable } from "../../threadAccess.ts";
 import * as Effect from "effect/Effect";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { offsetOf } from "../../listTools.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as WorktreeMcpService from "../../WorktreeMcpService.ts";
 import { WorktreeToolkit } from "./tools.ts";
@@ -18,7 +19,7 @@ const handlers = {
           code: "capability_denied",
           message: "This credential cannot inspect worktrees.",
         });
-      const { threadId, ...refs } = input;
+      const { threadId, cursor, fields: _fields, ...refs } = input;
       const {
         projection: { thread },
       } = yield* readThread(threadId);
@@ -33,6 +34,7 @@ const handlers = {
       return yield* service
         .listRefs({
           ...refs,
+          cursor: offsetOf(cursor),
           worktreePath: thread.worktreePath,
           workspaceRoot: project.value.workspaceRoot,
         })

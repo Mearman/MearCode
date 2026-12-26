@@ -730,18 +730,15 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         });
         const result = yield* harness.call("list_thread_pull_requests", {});
         expect(result.pullRequests.map((entry) => entry.number)).toEqual([1, 2, 3, 10]);
+        // An agent's row leaves out what is unset, and what only a call naming it needs.
         expect(result.pullRequests[2]).toEqual({
-          host: "github.com",
           repository: "t3tools/t3code",
           number: 3,
           url: "https://github.com/t3tools/t3code/pull/3",
-          source: "agent",
-          watching: false,
           state: "open",
           title: "PR 3",
           headBranch: "feat-c",
           baseBranch: "feat-b",
-          isDraft: false,
           stack: { kind: "derived", position: 3, size: 3 },
         });
         expect(result.pullRequests[3]).toMatchObject({
@@ -749,8 +746,21 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           state: null,
           title: null,
           headBranch: null,
-          stack: null,
         });
+        const named = yield* harness.call("list_thread_pull_requests", {
+          fields: ["host", "source", "watching"],
+          limit: 1,
+        });
+        expect(named.pullRequests).toEqual([
+          {
+            number: 1,
+            url: "https://github.com/t3tools/t3code/pull/1",
+            host: "github.com",
+            source: "created",
+            watching: false,
+          },
+        ]);
+        expect(named.nextCursor).not.toBeNull();
         expect(result.chains).toEqual([
           { kind: "derived", numbers: [1, 2, 3] },
           { kind: "derived", numbers: [10] },

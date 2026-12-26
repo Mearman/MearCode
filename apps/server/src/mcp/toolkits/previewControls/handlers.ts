@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Preview from "../../../preview/Manager.ts";
 import { requireThreadMcpCapability } from "../../McpInvocationContext.ts";
+import { offsetOf } from "../../listTools.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { unavailable } from "../../threadAccess.ts";
 import { PreviewControlsToolkit } from "./tools.ts";
@@ -15,7 +16,7 @@ export const layer = McpToolAccess.toLayer(PreviewControlsToolkit, {
     Effect.gen(function* () {
       const { scope, manager } = yield* access;
       const result = yield* manager.list({ threadId: scope.thread.threadId });
-      const start = input.cursor ?? 0;
+      const start = offsetOf(input.cursor);
       const end = start + (input.limit ?? 20);
       return {
         ...result,

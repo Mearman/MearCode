@@ -40,6 +40,7 @@ import {
   assertSameLink,
   callerLinkOrigin,
 } from "./linkOrigin.ts";
+import { listHere, listPolicies, listThere } from "./listTools.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import {
@@ -590,6 +591,15 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       return yield* Effect.die(
         `${name} acts as its calling thread, so outside clients must not be offered it.`,
       );
+    if (listPolicies.has(name)) {
+      const handle = handlers[name] as (
+        params: Readonly<Record<string, unknown>>,
+      ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
+      handlers[name] = (params: Readonly<Record<string, unknown>>) =>
+        Effect.flatMap(McpInvocationContext.McpInvocationContext, (scope) =>
+          listHere(name, scope, params, handle),
+        );
+    }
     const names = parameterNames(tool);
     const namesThreads = THREAD_ID_PARAMETERS.some((parameter) => names.includes(parameter));
     const linked = takesLinkedEnvironment(tool);
@@ -630,14 +640,19 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
       yield* (remote as RemoteCheck<typeof params>)(params);
       if (Option.isNone(forwarding)) return yield* linksUnavailable;
+      const list = yield* listThere(name, scope, { ...params });
       const result = yield* forwarding.value.call(
         scope,
         tool,
         target,
-        { ...params, environmentId: target },
-        openUploads === undefined ? undefined : { openUploads: openUploads(params) },
+        { ...(list?.params ?? params), environmentId: target },
+        {
+          ...(openUploads === undefined ? {} : { openUploads: openUploads(params) }),
+          droppable: list?.droppable,
+        },
       );
-      return forwarded === undefined ? result : yield* forwarded(params, target, result);
+      const answer = forwarded === undefined ? result : yield* forwarded(params, target, result);
+      return list === undefined ? answer : yield* list.shape(answer);
     });
     handlers[name] = (input: Readonly<Record<string, unknown>>) =>
       Effect.gen(function* () {

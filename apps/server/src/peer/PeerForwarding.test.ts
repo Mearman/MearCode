@@ -11,6 +11,7 @@ import {
   ProjectId,
   ProviderTurnId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -21,6 +22,8 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpProviderCapability,
+  OrchestratorMcpScheduledTask,
   OrchestratorMcpThreadListItem,
 } from "@t3tools/contracts/orchestratorMcp";
 import { Project } from "@t3tools/contracts/project";
@@ -71,6 +74,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
@@ -409,6 +413,45 @@ const wrapBoxProjects = (seen: Ref.Ref<Seen>) =>
     ),
   );
 
+/** More scheduled tasks than any page holds. */
+const boxTaskIds = Array.from({ length: 120 }, (_, index) =>
+  ScheduledTaskId.make(`scheduled-task:box-${index}`),
+);
+const layerBoxTasks = Layer.effect(
+  ScheduledTaskService.ScheduledTaskService,
+  Effect.map(ScheduledTaskService.ScheduledTaskService, (real) =>
+    ScheduledTaskService.ScheduledTaskService.of({
+      ...real,
+      list: () =>
+        Effect.succeed({
+          tasks: boxTaskIds.map((id) => ({
+            id,
+            title: `Run ${id}`,
+            prompt: "Run the suite.",
+            enabled: true,
+            schedule: { type: "webhook" as const, signature: null },
+            projectId: boxProject,
+            threadId: null,
+            sendMode: "queue" as const,
+            workspaceStrategy: { type: "root" as const },
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            runtimeMode: "auto" as const,
+            interactionMode: "default" as const,
+            createdBy: "agent" as const,
+            creationSource: "mcp" as const,
+            createdAt: "2026-10-18T00:00:00.000Z",
+            updatedAt: "2026-10-18T00:00:00.000Z",
+            nextRunAt: null,
+            lastRunAt: null,
+            lastRunStatus: "never" as const,
+            lastRunError: null,
+            runCount: 0,
+          })),
+        }),
+    }),
+  ),
+);
+
 const seedBoxState = Layer.effectDiscard(
   Effect.gen(function* () {
     const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -529,6 +572,7 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
       Layer.provide(wrapBoxThreads(seen, linkSession)),
       Layer.provide(wrapBoxLaunches(seen)),
       Layer.provide(wrapBoxProjects(seen)),
+      Layer.provide(layerBoxTasks),
       Layer.provide(layerNamedProjectsRoot),
       Layer.provide(layerBoxSupport),
       Layer.provide(layerBoxCore),
@@ -1098,27 +1142,209 @@ it.effect("runs any tool that takes a linked environment there", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+/** How servers of different ages word an unknown argument, from the wording here. */
+const refusalWordings = [
+  { wording: "its name", reworded: (reply: string) => reply },
+  {
+    wording: "a schema failure",
+    reworded: (reply: string) =>
+      reply.replace(
+        /Unknown arguments? \\"([^"\\]+)\\"/g,
+        String.raw`Expected no excess property\n  at [\"$1\"]`,
+      ),
+  },
+];
+
+/** Reaches a box whose `tool` predates the arguments `newer`: it refuses them, renamed, in its own words. */
+const olderBox = (
+  tool: string,
+  newer: ReadonlyArray<string>,
+  reworded = (reply: string) => reply,
+) =>
+  Effect.map(FetchHttpClient.Fetch, (native): typeof globalThis.fetch => async (input, init) => {
+    const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+    const asOlder = newer.reduce((text, name) => text.replaceAll(`"${name}"`, `"x-${name}"`), body);
+    if (!body.includes(`"${tool}"`) || asOlder === body) return native(input, init);
+    const response = await native(input, { ...init, body: new TextEncoder().encode(asOlder) });
+    const headers = new Headers(response.headers);
+    headers.delete("content-length");
+    const reply = newer.reduce(
+      (text, name) => text.replaceAll(`x-${name}`, name),
+      await response.text(),
+    );
+    return new Response(reworded(reply), { status: response.status, headers });
+  });
+
+const TaskPage = Schema.Struct({
+  tasks: Schema.Array(Schema.Struct({ scheduledTaskId: ScheduledTaskId })),
+  nextCursor: Schema.optional(Schema.NullOr(Schema.String)),
+});
+const decodeTaskPage = Schema.decodeUnknownEffect(TaskPage);
+const listBoxTasks = (a: Laptop, args: Record<string, unknown>) =>
+  a
+    .call("thread:laptop-full", "list_scheduled_tasks", {
+      environmentId: box.environmentId,
+      projectId: boxProject,
+      ...args,
+    })
+    .pipe(Effect.flatMap(({ structuredContent }) => decodeTaskPage(structuredContent)));
+
+it.effect("pages a linked environment's scheduled tasks, and answers an older caller whole", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a } = yield* setupLinked("auto");
+      const seen: Array<ScheduledTaskId> = [];
+      let cursor: string | null | undefined = "";
+      while (typeof cursor === "string") {
+        const page: typeof TaskPage.Type = yield* listBoxTasks(a, cursor === "" ? {} : { cursor });
+        expect(page.tasks.length).toBeLessThan(boxTaskIds.length);
+        seen.push(...page.tasks.map((task) => task.scheduledTaskId));
+        cursor = page.nextCursor;
+      }
+      expect(cursor).toBeNull();
+      expect(seen).toEqual(boxTaskIds);
+
+      // An older environment decodes with every field required, and cannot tell that more follow.
+      const overLink = <S extends Schema.Decoder<unknown>>(
+        tool: string,
+        args: Record<string, unknown>,
+        success: S,
+      ) =>
+        a.peers.call({
+          environmentId: box.environmentId,
+          tool,
+          arguments: args,
+          limits: { runtimeMode: "auto", interactionMode: "default" },
+          success,
+        });
+      const whole = yield* overLink(
+        "list_scheduled_tasks",
+        { projectId: boxProject },
+        Schema.Struct({ tasks: Schema.Array(OrchestratorMcpScheduledTask) }),
+      );
+      expect(whole.tasks.map((task) => task.scheduledTaskId)).toEqual(boxTaskIds);
+      yield* overLink(
+        "orchestrator_capabilities",
+        {},
+        Schema.Struct({ providers: Schema.Array(OrchestratorMcpProviderCapability) }),
+      );
+      const found = yield* overLink(
+        "t3_thread_search",
+        { query: "box-auto" },
+        Schema.Struct({
+          matches: Schema.Array(
+            Schema.Struct({
+              threadId: ThreadId,
+              projectId: ProjectId,
+              title: Schema.String,
+              source: Schema.Literals(["title", "user", "assistant"]),
+            }),
+          ),
+        }),
+      );
+      expect(found.matches.map((match) => match.threadId)).toContain(boxThread);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const ThreadPage = Schema.Struct({
+  threads: Schema.Array(Schema.Struct({ threadId: ThreadId })),
+  nextCursor: Schema.NullOr(Schema.Union([Schema.Finite, Schema.String])),
+});
+const decodeThreadPage = Schema.decodeUnknownEffect(ThreadPage);
+
+it.effect("pages a linked environment's threads one by one, each checked against the last", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a } = yield* setupLinked("auto");
+      const page = (args: Record<string, unknown>) =>
+        a
+          .call("thread:laptop-full", "t3_thread_list", {
+            environmentId: box.environmentId,
+            allProjects: true,
+            ...args,
+          })
+          .pipe(Effect.flatMap(({ structuredContent }) => decodeThreadPage(structuredContent)));
+      const whole = yield* page({ limit: 100 });
+      const seen: Array<ThreadId> = [];
+      const cursors: Array<unknown> = [];
+      let cursor: typeof ThreadPage.Type.nextCursor = "";
+      while (cursor !== null) {
+        const next: typeof ThreadPage.Type = yield* page({ limit: 1, cursor });
+        seen.push(...next.threads.map((thread) => thread.threadId));
+        cursors.push(next.nextCursor);
+        cursor = next.nextCursor;
+      }
+      expect(seen).toEqual(whole.threads.map((thread) => thread.threadId));
+      expect(cursors).toEqual([
+        ...seen.slice(0, -1).map((threadId, index) => `${index + 1}:${threadId}`),
+        null,
+      ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each(refusalWordings)(
+  "lists every scheduled task of an environment whose list has no pages and refuses by $wording",
+  ({ reworded }) =>
+    Effect.gen(function* () {
+      const older = yield* olderBox(
+        "list_scheduled_tasks",
+        ["cursor", "limit", "fields"],
+        reworded,
+      );
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { a } = yield* setupLinked("auto");
+          for (const args of [
+            {},
+            { limit: 5 },
+            { fields: ["enabled"] },
+            { limit: 5, fields: ["enabled"] },
+          ]) {
+            const listed = yield* listBoxTasks(a, args);
+            expect(
+              listed.tasks.map((task) => task.scheduledTaskId),
+              JSON.stringify(args),
+            ).toEqual(boxTaskIds);
+          }
+          // There is no second page to give, and the first would read as one.
+          const later = yield* a.call("thread:laptop-full", "list_scheduled_tasks", {
+            environmentId: box.environmentId,
+            projectId: boxProject,
+            cursor: boxTaskIds[19],
+          });
+          expect(failureOf(later)?.message).toContain('"cursor"');
+        }),
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, older));
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("forks a thread of an older environment when the call fills in page arguments", () =>
+  Effect.gen(function* () {
+    const older = yield* olderBox("t3_thread_transfer", ["cursor", "limit", "fields"]);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { a, seen } = yield* setupLinked("auto");
+        const forked = yield* a.call("thread:laptop-full", "t3_thread_transfer", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          action: "fork",
+          cursor: "",
+          limit: 20,
+          fields: ["status"],
+        });
+        expect((yield* Ref.get(seen)).stops, JSON.stringify(forked.content)).toContain(
+          "thread.fork ",
+        );
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, older));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("reads a run's thread in an environment whose read tool is older", () =>
   Effect.gen(function* () {
-    // The box refuses the renamed arguments as an older one refuses these, in its own words.
-    const newer = ["runId", "beforePosition"];
-    const native = yield* FetchHttpClient.Fetch;
-    const older: typeof globalThis.fetch = async (input, init) => {
-      const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
-      const asOlder = newer.reduce(
-        (text, name) => text.replaceAll(`"${name}"`, `"x-${name}"`),
-        body,
-      );
-      if (!body.includes('"t3_thread_read"') || asOlder === body) return native(input, init);
-      const response = await native(input, { ...init, body: new TextEncoder().encode(asOlder) });
-      const headers = new Headers(response.headers);
-      headers.delete("content-length");
-      const reply = newer.reduce(
-        (text, name) => text.replaceAll(`x-${name}`, name),
-        await response.text(),
-      );
-      return new Response(reply, { status: response.status, headers });
-    };
+    const older = yield* olderBox("t3_thread_read", ["runId", "beforePosition"]);
     yield* Effect.scoped(
       Effect.gen(function* () {
         const { a, seen } = yield* setupLinked("auto");

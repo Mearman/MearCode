@@ -1,9 +1,11 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
-import { VcsListRefsInput, VcsListRefsResult } from "@t3tools/contracts/git";
+import { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@t3tools/contracts/git";
 import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadMoved,
+  orchestratorMcpListFields,
+  OrchestratorMcpRowCursor,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
   WorktreeMcpFailure,
@@ -12,6 +14,7 @@ import {
   WorktreeMcpStatusResult,
 } from "@t3tools/contracts/worktreeMcp";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -71,12 +74,20 @@ const WorktreeListTool = Tool.make("t3_worktree_list", {
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     query: VcsListRefsInput.fields.query,
-    cursor: VcsListRefsInput.fields.cursor,
+    cursor: Schema.optional(OrchestratorMcpRowCursor),
     limit: VcsListRefsInput.fields.limit,
     refKind: VcsListRefsInput.fields.refKind,
     includeMatchingRemoteRefs: VcsListRefsInput.fields.includeMatchingRemoteRefs,
+    fields: orchestratorMcpListFields(["upstreamRef"]),
   }),
-  success: Schema.Struct({ ...VcsListRefsResult.fields, moved: OrchestratorMcpThreadMoved }),
+  success: Schema.Struct({
+    ...VcsListRefsResult.fields,
+    refs: Schema.Array(
+      VcsRef.mapFields(Struct.mapPick(["current", "isDefault", "worktreePath"], Schema.optional)),
+    ),
+    nextCursor: Schema.NullOr(OrchestratorMcpRowCursor),
+    moved: OrchestratorMcpThreadMoved,
+  }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies: [

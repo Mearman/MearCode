@@ -97,7 +97,7 @@ export const make = Effect.gen(function* () {
     path: string,
   ) {
     const target = normalizeProjectPathForComparison(path);
-    let cursor: number | null = 0;
+    let cursor: number | string | null = 0;
     while (cursor !== null) {
       const page: typeof ProjectToolkit.tools.t3_project_list.successSchema.Type = yield* call(
         environment,

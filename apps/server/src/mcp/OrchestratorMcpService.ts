@@ -159,6 +159,14 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
+import {
+  AGENT_LIST_MAX_BYTES,
+  checkResumed,
+  listRowsFor,
+  offsetCursor,
+  readOffset,
+  rowsWithinBytes,
+} from "./listTools.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
@@ -425,6 +433,7 @@ function visibleModels(provider: ServerProvider, preferences: ModelPreferences) 
 /**
  * Lists visible models, keeping pinned models and limiting large catalogs by default.
  * Whole provider words select the provider; partial words filter models when any match.
+ * `matched` says whether the search finds the provider at all, by its name or by a model.
  */
 function listCapabilityModels(input: {
   readonly provider: ServerProvider;
@@ -454,7 +463,7 @@ function listCapabilityModels(input: {
       return modelTerms.every((term) => text.includes(term));
     });
     const listed = matches.slice(0, LISTED_MODEL_LIMIT);
-    return { listed, omitted: matches.length - listed.length };
+    return { listed, omitted: matches.length - listed.length, matched: matches.length > 0 };
   }
   const current = visible.filter((model) => !model.isLegacy);
   const shown = new Set(
@@ -463,7 +472,7 @@ function listCapabilityModels(input: {
       : current.slice(0, LISTED_MODEL_LIMIT),
   );
   const listed = visible.filter((model) => input.isPinned(model) || shown.has(model));
-  return { listed, omitted: visible.length - listed.length };
+  return { listed, omitted: visible.length - listed.length, matched: true };
 }
 
 /** Names advertised slugs to retry with: same last `/` segment first, else a short list. */
@@ -1247,53 +1256,6 @@ const withoutUnset = <T extends object>(fields: T) =>
     ),
   ) as Partial<T>;
 
-/**
- * A listed thread for the caller. Only a thread's agent gets the short row: the CLI and linked
- * environments can run an older version, whose schema needs every field.
- */
-export function threadListRowFor(
-  scope: Pick<McpInvocationScope, "thread">,
-  listedProjectId: ProjectId | null,
-  item: OrchestratorMcpThreadListRow,
-): OrchestratorMcpThreadListRow {
-  if (scope.thread === undefined) return item;
-  const {
-    projectId,
-    latestRunId: _latestRunId,
-    interactionMode,
-    linkedPullRequest,
-    pullRequests,
-    pullRequestCount,
-    openPullRequestCount,
-    settled: _settled,
-    snoozed: _snoozed,
-    pinned,
-    blockedOnThreadWait,
-    pendingBackgroundTasks,
-    waitingForInput,
-    parentThreadId,
-    relationshipToParent,
-    ...row
-  } = item;
-  return {
-    ...row,
-    ...(projectId === listedProjectId ? {} : { projectId }),
-    ...(interactionMode === "default" ? {} : { interactionMode }),
-    ...withoutUnset({
-      linkedPullRequest,
-      pullRequests,
-      pullRequestCount,
-      openPullRequestCount,
-      pinned,
-      blockedOnThreadWait,
-      pendingBackgroundTasks,
-      waitingForInput,
-      parentThreadId,
-      relationshipToParent,
-    }),
-  };
-}
-
 function agentReadItem(
   threadId: ThreadId,
   {
@@ -1321,9 +1283,9 @@ function agentReadItem(
 }
 
 /**
- * A thread read for the caller. As for {@link threadListRowFor}, only a thread's agent gets the
- * short one. A forward read that reaches the end keeps the thread's details: agents catch up on a
- * running thread that way.
+ * A thread read for the caller. Only a thread's agent gets the short one: the CLI and linked
+ * environments can run an older version, whose schema needs every field. A forward read that reaches
+ * the end keeps the thread's details: agents catch up on a running thread that way.
  */
 export function threadReadPageFor(
   scope: Pick<McpInvocationScope, "thread">,
@@ -1771,28 +1733,6 @@ function timelineItemsWithinBudget(
   return newestFirst
     ? { items: items.toReversed(), start: inputs.length - items.length }
     : { items, start: 0 };
-}
-
-/**
- * How many leading rows of a thread list page fit THREAD_RESULT_MAX_BYTES. Never zero for a
- * non-empty page, so paging always moves on.
- */
-function threadListRowsWithinBudget(
-  envelope: Omit<OrchestratorMcpThreadListResult, "threads" | "nextCursor">,
-  rows: ReadonlyArray<OrchestratorMcpThreadListRow>,
-): number {
-  // The page ends with `null` or a cursor below `total`: count the wider of the two.
-  let bytes = Math.max(
-    jsonBytes({ ...envelope, threads: [], nextCursor: null }),
-    jsonBytes({ ...envelope, threads: [], nextCursor: envelope.total }),
-  );
-  let count = 0;
-  for (const row of rows) {
-    bytes += jsonBytes(row) + (count === 0 ? 0 : 1);
-    if (count > 0 && bytes > THREAD_RESULT_MAX_BYTES) break;
-    count += 1;
-  }
-  return count;
 }
 
 const make = Effect.gen(function* () {
@@ -3098,7 +3038,8 @@ const make = Effect.gen(function* () {
             )
             .map((task) => {
               const summary = scheduledTaskSummary(task, false);
-              if (input.scheduledTaskId !== undefined) return summary;
+              if (input.scheduledTaskId !== undefined || input.fields?.includes("prompt") === true)
+                return summary;
               const { prompt: _prompt, ...row } = summary;
               return row;
             }),
@@ -3494,6 +3435,60 @@ const make = Effect.gen(function* () {
       const searchTerms = foldSearchText(input.search ?? "")
         .split(/\s+/)
         .filter(Boolean);
+      const rankedProviders = providers
+        .map((provider) => {
+          // Snapshots list instances any project enables; delegate_task checks the caller's project.
+          const constraints = providerConstraints(
+            enabledForCaller(provider) ? provider : { ...provider, enabled: false },
+            orchestrationCapableInstanceIds.has(provider.instanceId),
+          );
+          const canRun = constraints.length === 0;
+          const isInherited = inherited?.instanceId === provider.instanceId;
+          const isFavorite = (model: ServerProviderModel) =>
+            (settings.favorites ?? []).some(
+              (favorite) =>
+                favorite.provider === provider.instanceId &&
+                resolveModelFavoriteSlug([provider], favorite) === model.slug,
+            );
+          const { listed, omitted, matched } = listCapabilityModels({
+            provider,
+            preferences: settings.providerModelPreferences?.[provider.instanceId],
+            searchTerms,
+            isPinned: (model) =>
+              model.isCustom ||
+              (isInherited && inherited.model === model.slug) ||
+              isFavorite(model),
+          });
+          return {
+            // The list is paged, so what the caller can use must not be behind what it cannot.
+            rank: (matched ? 0 : 4) + (isInherited ? 0 : 2) + (canRun ? 0 : 1),
+            row: {
+              providerInstanceId: provider.instanceId,
+              driverKind: provider.driver,
+              displayName: provider.displayName ?? null,
+              models: listed.map((model) => {
+                const options = model.capabilities?.optionDescriptors ?? [];
+                return {
+                  id: model.slug,
+                  ...(model.name.toLowerCase() === model.slug.toLowerCase()
+                    ? {}
+                    : { label: model.name }),
+                  ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
+                  ...(isFavorite(model) ? { favorite: true as const } : {}),
+                };
+              }),
+              ...(omitted === 0 ? {} : { omittedModels: omitted }),
+              ...(provider.supportedRuntimeModes === undefined ||
+              provider.supportedRuntimeModes.length === 0
+                ? {}
+                : { runtimeModes: [...provider.supportedRuntimeModes] }),
+              canRunChildTask: canRun,
+              canRunCrossProviderChildTask: canRun,
+              constraints: [...constraints],
+            },
+          };
+        })
+        .toSorted((left, right) => left.rank - right.rank);
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3508,52 +3503,7 @@ const make = Effect.gen(function* () {
           ) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
-        providers: providers.map((provider) => {
-          // Snapshots list instances any project enables; delegate_task checks the caller's project.
-          const constraints = providerConstraints(
-            enabledForCaller(provider) ? provider : { ...provider, enabled: false },
-            orchestrationCapableInstanceIds.has(provider.instanceId),
-          );
-          const isFavorite = (model: ServerProviderModel) =>
-            (settings.favorites ?? []).some(
-              (favorite) =>
-                favorite.provider === provider.instanceId &&
-                resolveModelFavoriteSlug([provider], favorite) === model.slug,
-            );
-          const { listed, omitted } = listCapabilityModels({
-            provider,
-            preferences: settings.providerModelPreferences?.[provider.instanceId],
-            searchTerms,
-            isPinned: (model) =>
-              model.isCustom ||
-              (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
-              isFavorite(model),
-          });
-          return {
-            providerInstanceId: provider.instanceId,
-            driverKind: provider.driver,
-            displayName: provider.displayName ?? null,
-            models: listed.map((model) => {
-              const options = model.capabilities?.optionDescriptors ?? [];
-              return {
-                id: model.slug,
-                ...(model.name.toLowerCase() === model.slug.toLowerCase()
-                  ? {}
-                  : { label: model.name }),
-                ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
-                ...(isFavorite(model) ? { favorite: true as const } : {}),
-              };
-            }),
-            ...(omitted === 0 ? {} : { omittedModels: omitted }),
-            ...(provider.supportedRuntimeModes === undefined ||
-            provider.supportedRuntimeModes.length === 0
-              ? {}
-              : { runtimeModes: [...provider.supportedRuntimeModes] }),
-            canRunChildTask: constraints.length === 0,
-            canRunCrossProviderChildTask: constraints.length === 0,
-            constraints: [...constraints],
-          };
-        }),
+        providers: rankedProviders.map(({ row }) => row),
         features: {
           appOwnedSubagents: true,
           asyncPolling: true,
@@ -4283,8 +4233,10 @@ const make = Effect.gen(function* () {
         !archived &&
         statuses !== null &&
         [...statuses].every((status) => LIVE_LISTED_THREAD_STATUSES.has(status));
-      const cursor = input.cursor ?? 0;
-      const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
+      const { start, after } = yield* readOffset("t3_thread_list", input.cursor);
+      // The last thread of the page before is read again, to see that none before it went.
+      const cursor = after === undefined ? start : start - 1;
+      const limit = (input.limit ?? DEFAULT_THREAD_LIST_LIMIT) + start - cursor;
       const unfiltered =
         !archived &&
         threadId === undefined &&
@@ -4376,9 +4328,11 @@ const make = Effect.gen(function* () {
       });
       // One snapshot for every read, so a run that starts meanwhile cannot make a row contradict
       // the filter or the total. `cursor` counts `counted`, which includes threads with no shell.
-      const { total, counted, decided, decodeShells } = yield* sql
+      const { total, decided, decodeShells, ...read } = yield* sql
         .withTransaction(readPage)
         .pipe(NodeSqliteClient.readOnly, Effect.mapError(listFailure));
+      yield* checkResumed("t3_thread_list", after, read.counted[0]?.id);
+      const counted = after === undefined ? read.counted : read.counted.slice(1);
       const shells = new Map(
         [...decided, ...(yield* decodeShells.pipe(Effect.mapError(listFailure)))].map((shell) => [
           shell.id,
@@ -4387,21 +4341,42 @@ const make = Effect.gen(function* () {
       );
       const page = counted.flatMap(({ id }) => shells.get(id) ?? []);
       const currentThreadId = parent?.thread.id ?? null;
-      const rows = page.map((shell) =>
-        threadListRowFor(scope, projectId, listItemFromShell(scope, shell, nowMs)),
+      const items = page.map((shell) => listItemFromShell(scope, shell, nowMs));
+      const envelope = { projectId, currentThreadId, total };
+      const rows = listRowsFor<OrchestratorMcpThreadListRow>(
+        "t3_thread_list",
+        scope,
+        input,
+        envelope,
+        items,
       );
-      const kept = threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
+      const widestId = counted.reduce(
+        (widest, { id }) => (id.length > widest.length ? id : widest),
+        "",
+      );
+      const kept = rowsWithinBytes(
+        // The page ends with a cursor no wider than this, or `null`.
+        { ...envelope, threads: [], nextCursor: offsetCursor(total, widestId) },
+        rows,
+        scope.thread === undefined ? THREAD_RESULT_MAX_BYTES : AGENT_LIST_MAX_BYTES,
+      );
       // A page cut short for size resumes at the first thread left out.
       const leftOut = page.at(kept);
       const resumeAt =
         leftOut === undefined
           ? cursor + limit
-          : cursor + counted.findIndex(({ id }) => id === leftOut.id);
+          : start + counted.findIndex(({ id }) => id === leftOut.id);
+      const lastCounted = counted.at(resumeAt - start - 1);
       return {
         projectId,
         currentThreadId,
         threads: rows.slice(0, kept),
-        nextCursor: resumeAt < total ? resumeAt : null,
+        nextCursor:
+          resumeAt >= total
+            ? null
+            : scope.thread === undefined || lastCounted === undefined
+              ? resumeAt
+              : offsetCursor(resumeAt, lastCounted.id),
         total,
       } satisfies OrchestratorMcpThreadListResult;
     }),
