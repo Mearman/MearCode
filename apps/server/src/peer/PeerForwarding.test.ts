@@ -89,6 +89,17 @@ const box = descriptorOf("environment-box", "Box");
 const boxProject = ProjectId.make("project:box");
 const boxThread = ThreadId.make("thread:box-auto");
 const boxRun = RunId.make("run:box-auto");
+/** A thread that went from the laptop to the box and back, leaving a copy at each step. */
+const wentOut = ThreadId.make("thread:laptop-went-out");
+const outThere = ThreadId.make("thread:box-was-visited");
+const cameBack = ThreadId.make("thread:laptop-came-back");
+const departedTo = (to: typeof laptop, threadId: ThreadId) => ({
+  state: "departed" as const,
+  handoffId: `handoff:${threadId}`,
+  environmentId: to.environmentId,
+  label: to.label,
+  threadId,
+});
 
 /** What B's thread service was asked to do. */
 interface Seen {
@@ -301,11 +312,15 @@ const wrapBoxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
           })),
         waitForThread: (input) =>
           Ref.update(seen, (current) => ({ ...current, waits: [...current.waits, input] })).pipe(
-            Effect.as({
-              threadId: input.threadId,
-              run: makeRun(input.threadId, "completed"),
-              timedOut: false,
-            }),
+            Effect.andThen(
+              input.runId === undefined || input.runId === boxRun
+                ? Effect.succeed({
+                    threadId: input.threadId,
+                    run: makeRun(input.threadId, "completed"),
+                    timedOut: false,
+                  })
+                : real.waitForThread(input),
+            ),
           ),
       });
     }),
@@ -437,6 +452,16 @@ const seedBoxState = Layer.effectDiscard(
         occurredAt: DateTime.makeUnsafe(0),
         payload: makeRun(boxThread, "running"),
       },
+      {
+        id: EventId.make("seed:thread:box-was-visited"),
+        type: "thread.created",
+        threadId: outThere,
+        occurredAt: DateTime.makeUnsafe(0),
+        payload: {
+          ...idleThreadProjection(liveThreadShell(outThere, { runtimeMode: "auto" })).thread,
+          handoff: departedTo(laptop, cameBack),
+        },
+      },
     ];
     yield* eventSink.write({ events });
   }),
@@ -549,17 +574,22 @@ const seedLaptopThreads = Layer.effectDiscard(
         // Work another environment's link started on this laptop.
         linkOrigin: { sessionId: "session:desk", label: "T3 Code · Desk" },
       },
+      liveThreadShell(wentOut, { runtimeMode: "auto" }),
+      liveThreadShell(cameBack, { runtimeMode: "auto" }),
     ];
     yield* eventSink.write({
       events: shells.flatMap((shell, index): ReadonlyArray<OrchestrationV2DomainEvent> => {
-        const runId = RunId.make(`run:laptop:${index}`);
+        const runId = RunId.make(shell.id === cameBack ? "run:came-back" : `run:laptop:${index}`);
         return [
           {
             id: EventId.make(`seed:laptop:thread:${index}`),
             type: "thread.created",
             threadId: shell.id,
             occurredAt: DateTime.makeUnsafe(0),
-            payload: idleThreadProjection(shell).thread,
+            payload: {
+              ...idleThreadProjection(shell).thread,
+              ...(shell.id === wentOut ? { handoff: departedTo(box, outThere) } : {}),
+            },
           },
           {
             id: EventId.make(`seed:laptop:run:${index}`),
@@ -1094,6 +1124,22 @@ it.effect("reads a run's thread in an environment whose read tool is older", () 
           beforePosition: 5,
         });
         expect(failureOf(paged)?.message).toContain('Unknown argument "beforePosition"');
+
+        // The box cannot say which run its copy lacks, so its page must not stand in for the run's.
+        const unknown = yield* a.call("thread:laptop-full", "t3_thread_read", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          runId: "run:unknown",
+        });
+        expect(failureOf(unknown)?.code).toBe("run_not_found");
+        const back = yield* a.call("thread:laptop-full", "t3_thread_read", {
+          threadId: wentOut,
+          runId: "run:came-back",
+        });
+        expect(back.structuredContent, JSON.stringify(back.content)).toMatchObject({
+          thread: { threadId: cameBack },
+          moved: { environmentId: laptop.environmentId, threadId: cameBack, followed: true },
+        });
       }),
     ).pipe(Effect.provideService(FetchHttpClient.Fetch, older));
   }).pipe(Effect.provide(NodeHttpServer.layerTest)),

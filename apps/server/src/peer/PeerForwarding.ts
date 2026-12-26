@@ -126,11 +126,11 @@ export class PeerForwarding extends Context.Service<
       bytes: Stream.Stream<Uint8Array, E>,
       beforeSend?: (attachmentId: string) => Effect.Effect<void, E2>,
     ) => Effect.Effect<string, OrchestratorMcpFailure | E | E2>;
-    /** `t3_thread_read` there. */
+    /** `t3_thread_read` there, of its own copy. Older peers refuse `runId`, which `call` handles. */
     readonly readThread: (
       scope: Scope,
       environmentId: EnvironmentId,
-      input: OrchestratorMcpThreadReadInput,
+      input: Omit<OrchestratorMcpThreadReadInput, "runId">,
     ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
     /** `t3_thread_interrupt` there. */
     readonly interruptThread: (
@@ -170,12 +170,15 @@ export const remoteTarget = (scope: Scope, environmentId: EnvironmentId | undefi
 
 /**
  * A `t3_thread_read` there, made again without those of `optional` that an older peer refuses as
- * unknown. Without `runId`, its reply is about its own copy of the thread, as its reads always are.
+ * unknown. `beforeDropping` runs first, and fails a read whose reply would then mislead.
  */
 const readWithoutRefused = <A>(
   read: (args: Record<string, unknown>) => Effect.Effect<A, OrchestratorMcpFailure>,
   args: Record<string, unknown>,
   optional: ReadonlyArray<string>,
+  beforeDropping: (
+    refused: ReadonlyArray<string>,
+  ) => Effect.Effect<unknown, OrchestratorMcpFailure>,
 ): Effect.Effect<A, OrchestratorMcpFailure> =>
   read(args).pipe(
     Effect.catch((failure) => {
@@ -186,10 +189,14 @@ const readWithoutRefused = <A>(
       );
       return refused.length === 0
         ? Effect.fail(failure)
-        : readWithoutRefused(
-            read,
-            Struct.omit(args, refused),
-            optional.filter((name) => !refused.includes(name)),
+        : Effect.andThen(
+            beforeDropping(refused),
+            readWithoutRefused(
+              read,
+              Struct.omit(args, refused),
+              optional.filter((name) => !refused.includes(name)),
+              beforeDropping,
+            ),
           );
     }),
   );
@@ -540,18 +547,13 @@ const make = Effect.gen(function* () {
     ).pipe(Effect.interruptible, Effect.timeout(DISCARD_TIMEOUT), Effect.ignore);
 
   const readThread: PeerForwarding["Service"]["readThread"] = (scope, environmentId, input) =>
-    readWithoutRefused(
-      (args) =>
-        forward<OrchestratorMcpThreadReadResult>(
-          scope,
-          "t3_thread_read",
-          OrchestratorMcpThreadReadInput,
-          OrchestratorMcpThreadReadResult,
-          environmentId,
-          args,
-        ),
+    forward<OrchestratorMcpThreadReadResult>(
+      scope,
+      "t3_thread_read",
+      OrchestratorMcpThreadReadInput,
+      OrchestratorMcpThreadReadResult,
+      environmentId,
       input,
-      ["runId"],
     );
 
   const interruptThread: PeerForwarding["Service"]["interruptThread"] = (
@@ -600,14 +602,28 @@ const make = Effect.gen(function* () {
   // Older peers page some cursorless reads forward; ask for the newest page, as a read here gets.
   const forwardRead = <A>(
     read: (args: unknown) => Effect.Effect<A, OrchestratorMcpFailure>,
+    scope: Scope,
+    environmentId: EnvironmentId,
     input: OrchestratorMcpThreadReadInput,
-  ) =>
-    input.afterPosition === undefined && input.beforePosition === undefined
-      ? readWithoutRefused(read, { ...input, beforePosition: Number.MAX_SAFE_INTEGER }, [
-          "beforePosition",
-          "runId",
-        ])
-      : readWithoutRefused(read, input, ["runId"]);
+  ) => {
+    // Its wait knows `runId` and fails with `run_not_found` where its read would answer regardless.
+    const confirmRun = (refused: ReadonlyArray<string>) =>
+      refused.includes("runId")
+        ? waitForThread(scope, environmentId, {
+            threadId: input.threadId,
+            runId: input.runId,
+            timeoutMs: 1,
+          })
+        : Effect.void;
+    return input.afterPosition === undefined && input.beforePosition === undefined
+      ? readWithoutRefused(
+          read,
+          { ...input, beforePosition: Number.MAX_SAFE_INTEGER },
+          ["beforePosition", "runId"],
+          confirmRun,
+        )
+      : readWithoutRefused(read, input, ["runId"], confirmRun);
+  };
 
   const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params, options) => {
     const forwardTool = (
@@ -635,7 +651,7 @@ const make = Effect.gen(function* () {
           ),
         ) as Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure>)
       : tool.name === "t3_thread_read"
-        ? forwardRead(forwardTool, params as OrchestratorMcpThreadReadInput)
+        ? forwardRead(forwardTool, scope, environmentId, params as OrchestratorMcpThreadReadInput)
         : forwardTool(params);
     return Effect.andThen(requireEnabled, forwarded);
   };
