@@ -9468,7 +9468,27 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           taskIds: [WAKE_TASK_ID, "never-listed"],
           awaited: true,
         }),
-        { matched: [], unmatchedKind: "finished" },
+        { matched: [], finished: [WAKE_TASK_ID] },
+      );
+      assert.deepStrictEqual(
+        yield* awaitTasks({
+          providerThread: h.providerThread,
+          taskIds: ["dev-server", WAKE_TASK_ID, "never-listed"],
+          awaited: true,
+        }),
+        { matched: ["dev-server"], finished: [WAKE_TASK_ID] },
+      );
+      // Another native thread of this session never listed it.
+      assert.deepStrictEqual(
+        yield* awaitTasks({
+          providerThread: {
+            ...h.providerThread,
+            nativeThreadRef: { ...h.providerThread.nativeThreadRef!, nativeId: "other-native" },
+          },
+          taskIds: [WAKE_TASK_ID],
+          awaited: true,
+        }),
+        { matched: [], unmatchedKind: "never_listed" },
       );
       yield* h.finishTurn();
     }).pipe(Effect.provide(layerAdapterTest)),
