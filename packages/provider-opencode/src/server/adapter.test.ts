@@ -2077,6 +2077,23 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
       }),
     );
 
+    it.effect("ends the session when its own server exits", () =>
+      Effect.gen(function* () {
+        const exitCode = yield* Deferred.make<number>();
+        const { thread, push, promptIds, harness } = yield* openHarness({
+          suffix: "exit-ends-session",
+          exitCode: Deferred.await(exitCode),
+        });
+        const turn = yield* thread.startTurn("hello");
+        yield* push(ev.user(promptIds[0]!), ev.status("busy"));
+        // The event stream stays open: the SDK keeps retrying a server that is gone.
+        yield* Deferred.succeed(exitCode, 1);
+        yield* turn.awaitTerminal();
+        // A session left registered would refuse the continuation this loss starts.
+        assert.isTrue(Exit.isSuccess(yield* harness.awaitStreamExit()));
+      }),
+    );
+
     it.effect.each(["owned-exit", "closed"] as const)("isolates wake teardown on %s", (mode) =>
       Effect.gen(function* () {
         const fx = yield* openWakeFixture({ ownedExit: mode === "owned-exit" });

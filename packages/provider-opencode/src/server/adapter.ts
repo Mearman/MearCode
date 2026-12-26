@@ -3944,6 +3944,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                         });
                       }
                     }
+                    // The event stream retries a dead server for ever, and nothing else ends this
+                    // session, so a continuation would be handed to it.
+                    yield* Queue.end(events);
                   }),
             ),
             Effect.forkIn(scope),
