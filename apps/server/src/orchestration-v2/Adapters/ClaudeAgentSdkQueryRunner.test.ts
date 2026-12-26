@@ -567,11 +567,13 @@ it.live.each(["linux", "darwin"] as const)(
   "starts the CLI through the server's spawner on %s",
   (platform) =>
     Effect.gen(function* () {
-      const started = yield* Deferred.make<string>();
+      // The runner reads the process table through the same spawner, so wait for the CLI's shell.
+      const startedCli = yield* Deferred.make<void>();
       const spawner = ChildProcessSpawner.make((command) =>
-        Deferred.succeed(started, command._tag === "StandardCommand" ? command.command : "").pipe(
-          Effect.andThen(Effect.die("recorded")),
-        ),
+        (command._tag === "StandardCommand" && command.command === "/bin/sh"
+          ? Deferred.succeed(startedCli, undefined)
+          : Effect.void
+        ).pipe(Effect.andThen(Effect.die("recorded"))),
       );
       const runner = yield* ClaudeAgentSdkQueryRunner.pipe(
         Effect.provide(
@@ -606,7 +608,7 @@ it.live.each(["linux", "darwin"] as const)(
         providerSessionId: ProviderSessionId.make("session-spawn-through-spawner"),
         options: { pathToClaudeCodeExecutable: "/opt/claude/cli.js" },
       });
-      assert.strictEqual(yield* Deferred.await(started), "/bin/sh");
+      yield* Deferred.await(startedCli);
     }).pipe(Effect.scoped),
 );
 
