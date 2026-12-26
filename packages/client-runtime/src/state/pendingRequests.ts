@@ -348,20 +348,32 @@ const NO_CARDS: ReadonlyArray<OrchestrationV2ProjectedTurnItem> = [];
 const answeredKey = (ref: ScopedThreadRef, requestId: string) =>
   `${threadKey(ref)}\u0000${requestId}`;
 
-/** Requests this device has answered or dismissed, which a read made before may still hold. */
-const answeredRequestsAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
+/** Whether an answer to `requestId` was accepted after the read at `readSequence` was made. */
+const answeredSince = (
+  answered: ReadonlyMap<string, number>,
+  ref: ScopedThreadRef,
+  requestId: string,
+  readSequence: number,
+) => readSequence < (answered.get(answeredKey(ref, requestId)) ?? 0);
+
+/**
+ * Requests this device has answered or dismissed, by the sequence that settled each. A read made
+ * before it may still hold the request; one made after and listing it is asking again.
+ */
+const answeredRequestsAtom = Atom.make<ReadonlyMap<string, number>>(new Map<string, number>()).pipe(
   Atom.keepAlive,
   Atom.withLabel("environment-thread-answered-requests"),
 );
 
-/** Call once the server has accepted an answer to `requestId`. */
+/** Call once the server has accepted an answer to `requestId`, with the command's sequence. */
 export function markRequestAnswered(
   registry: AtomRegistry.AtomRegistry,
   ref: ScopedThreadRef,
   requestId: RuntimeRequestId,
+  sequence: number,
 ): void {
   registry.update(answeredRequestsAtom, (answered) =>
-    new Set(answered).add(answeredKey(ref, requestId)),
+    new Map(answered).set(answeredKey(ref, requestId), sequence),
   );
 }
 
@@ -447,7 +459,7 @@ export function createPendingRequestAtoms<R, E>(input: {
       const answered = get(answeredRequestsAtom);
       const listed = get(input.threadShellAtom(ref))?.waitingRequestIds;
       const open = (requestId: string) =>
-        !answered.has(answeredKey(ref, requestId)) &&
+        !answeredSince(answered, ref, requestId, read.snapshotSequence) &&
         (listed === undefined || listed.includes(requestId));
       if (
         read.runtimeRequests.every((request) => open(request.id)) &&
@@ -526,7 +538,7 @@ export function createPendingRequestAtoms<R, E>(input: {
         !answer.runtimeRequests.some((request) => request.id === named) &&
         !answer.turnItems.some((item) => item.id === named) &&
         !answer.passed?.includes(named) &&
-        !get(answeredRequestsAtom).has(answeredKey(ref, named))
+        !answeredSince(get(answeredRequestsAtom), ref, named, answer.snapshotSequence)
       )
         return [named];
       const read: LoadedRequests | null = get(readAtomFamily(key));

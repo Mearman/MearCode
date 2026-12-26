@@ -157,7 +157,7 @@ export function createThreadEnvironmentAtoms<R, E>(
   /** A command that settles a request: once accepted, an earlier read of it no longer shows it. */
   function answerCommand<
     Input extends { readonly threadId: ThreadId; readonly requestId: RuntimeRequestId },
-    A,
+    A extends { readonly sequence: number },
     CE,
   >(name: string, execute: (input: Input) => Effect.Effect<A, CE, CommandServices>) {
     return inThreadOrder(
@@ -165,12 +165,13 @@ export function createThreadEnvironmentAtoms<R, E>(
         label: `environment-data:commands:thread:${name}`,
         execute: (input: Input, registry, environmentId) =>
           execute(input).pipe(
-            Effect.tap(() =>
+            Effect.tap((result) =>
               Effect.sync(() =>
                 markRequestAnswered(
                   registry,
                   { environmentId, threadId: input.threadId },
                   input.requestId,
+                  result.sequence,
                 ),
               ),
             ),
