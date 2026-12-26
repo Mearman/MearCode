@@ -541,6 +541,31 @@ export const Thread = {
     }),
   }),
 
+  archive: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "thread.archive",
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.archive" as const,
+        commandId: ctx.nextCommandId("archive"),
+        threadId: tid,
+      }),
+  }),
+
+  snooze: (threadId: ThreadId, snoozedUntil: string): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "thread.snooze",
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.snooze" as const,
+        commandId: ctx.nextCommandId("snooze"),
+        threadId: tid,
+        snoozedUntil,
+      }),
+  }),
+
   autoSettle: (threadId: ThreadId): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: "thread.auto-settle",

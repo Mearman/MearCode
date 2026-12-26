@@ -12,6 +12,7 @@ export const Story = {
   make: Runner.make,
   when: Step.when,
   whenBeforeEffects: Step.whenBeforeEffects,
+  emitBeforeEffects: Step.emitBeforeEffects,
   rejected: Step.rejected,
   diff: Step.diff,
   call: Step.call,

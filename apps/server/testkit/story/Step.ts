@@ -35,6 +35,8 @@ export type Step =
       readonly _tag: "When";
       readonly commands: ReadonlyArray<CommandBuilder>;
       readonly beforeEffects?: ProviderEventBuilder;
+      /** Emitted and ingested before `commands`, with the effects it queued still unclaimed. */
+      readonly afterEvent?: ProviderEventBuilder;
     }
   | {
       readonly _tag: "Rejected";
@@ -116,6 +118,12 @@ export const whenBeforeEffects = (command: CommandBuilder, event: ProviderEventB
   commands: [command],
   beforeEffects: event,
 });
+
+/** Dispatches `commands` after `event` is stored and before any effect it queued runs. */
+export const emitBeforeEffects = (
+  event: ProviderEventBuilder,
+  ...commands: ReadonlyArray<CommandBuilder>
+): Step => ({ _tag: "When", commands, afterEvent: event });
 
 /** Dispatch errors only differ by cause, so they need a message pattern. */
 export function rejected(

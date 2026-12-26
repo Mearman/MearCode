@@ -352,7 +352,12 @@ type AskedRequest =
 
 type TurnTerminal =
   | { readonly status: "completed" | "interrupted" }
-  | { readonly status: "failed"; readonly failure: ReturnType<typeof makeProviderFailure> };
+  | {
+      readonly status: "failed";
+      readonly failure: ReturnType<typeof makeProviderFailure>;
+      /** The server or its event stream is gone. */
+      readonly runtimeLost?: true;
+    };
 
 interface ExecutionMarker {
   readonly idleID: SessionMessage.ID;
@@ -2874,6 +2879,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               ...base,
               status: "failed",
               failure: terminal.failure,
+              ...(terminal.runtimeLost === undefined ? {} : { runtimeLost: terminal.runtimeLost }),
               failureItemOrdinal: ordinalOf(turn, `terminal-failure:${turn.providerTurn.id}`),
               ...(!endsBackground && runningCalls(state).some((call) => call.background)
                 ? { childTurnsContinue: true as const }
@@ -4348,7 +4354,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       yield* Deferred.succeed(reconnected, undefined);
       for (const state of threads.values()) {
         const failure = makeProviderFailure({ message, class: "transport_error" });
-        yield* finishTurn(state, { status: "failed", failure }, "broken");
+        yield* finishTurn(state, { status: "failed", failure, runtimeLost: true }, "broken");
       }
       for (const state of threads.values()) {
         for (const call of runningCalls(state)) yield* settleCall(call, "failed");

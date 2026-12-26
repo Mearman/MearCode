@@ -356,6 +356,10 @@ const run = Effect.fn("Story.run")(function* (
     }
     switch (step._tag) {
       case "When": {
+        if (step.afterEvent !== undefined) {
+          yield* emitEvent(step.afterEvent);
+          yield* idle;
+        }
         yield* dispatchAll(step.commands, index);
         if (step.beforeEffects !== undefined) {
           yield* emitEvent(step.beforeEffects);

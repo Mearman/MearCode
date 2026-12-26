@@ -304,6 +304,11 @@ export const ProviderAdapterEvent = Schema.Union([
     providerTurnId: ProviderTurnId,
     runOrdinal: PositiveInt,
     failureItemOrdinal: PositiveInt,
+    /**
+     * The provider's runtime ended under this turn, as when its process exits, so the turn is
+     * unfinished rather than refused. Never set for an error the running provider reported.
+     */
+    runtimeLost: Schema.optional(Schema.Literal(true)),
     /** The row the failure lands on; defaults to the turn's `terminal-failure` row. */
     failureItemId: Schema.optional(TurnItemId),
     status: Schema.Literal("failed"),
@@ -580,6 +585,8 @@ export class ProviderAdapterEventStreamError extends Schema.TaggedError<Provider
     detachedThreadId: Schema.optional(ThreadId),
     /** Set when T3 raised this itself; unset when the adapter reported its runtime failing. */
     raisedByT3: Schema.optional(Schema.Boolean),
+    /** Set when T3 raised this because the provider's event stream or session ended on its own. */
+    sessionEnded: Schema.optional(Schema.Literal(true)),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {

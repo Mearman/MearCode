@@ -962,6 +962,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         detail?: string,
         disposition: "reusable" | "broken" = "reusable",
         quota?: { readonly resetsAtMs: number },
+        runtimeLost?: true,
       ) {
         if (active !== turn || seenTerminals.has(turn.nativeId)) return;
         seenTerminals.add(turn.nativeId);
@@ -1048,6 +1049,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             status,
             failure,
             failureItemOrdinal: base.ordinal,
+            ...(runtimeLost === undefined ? {} : { runtimeLost }),
             threadDisposition: disposition,
           });
         } else {
@@ -1080,7 +1082,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           : failure instanceof Error
             ? failure.message
             : "Muse transport failed.";
-        if (turn) yield* finish(turn, "failed", detail, "broken");
+        if (turn) yield* finish(turn, "failed", detail, "broken", undefined, true);
         else {
           yield* updateThread({ status: "error" });
           yield* updateSession("error", detail);

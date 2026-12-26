@@ -210,6 +210,7 @@ import {
   isRestartNoteSource,
   latestRestartContinuation,
   restartContinuationBlockReason,
+  continuationRefusedItem,
   runOutcome,
 } from "./RestartBackgroundNote.ts";
 import {
@@ -592,6 +593,12 @@ export interface OrchestratorV2Shape {
     threadId: ThreadId,
     options?: { readonly sourceRunId?: RunId; readonly completedRunId?: RunId },
   ) => Effect.Effect<void, OrchestratorProjectionError>;
+  /** Writes in the thread why a cut run was not continued. Repeating it rewrites the same row. */
+  readonly noteContinuationRefused: (input: {
+    readonly threadId: ThreadId;
+    readonly sourceRunId: RunId;
+    readonly message: string;
+  }) => Effect.Effect<void, OrchestratorV2Error>;
   /** Commits cancellation with the child's Stop after descendants accept stopping. */
   readonly cancelDelegatedTask: <E, R>(input: {
     readonly parentThreadId: ThreadId;
@@ -3152,11 +3159,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.projectId,
         queuedRun.providerInstanceId,
       );
+      // A turn cut by a lost provider is owed a continuation, which goes first.
+      const cutByLoss =
+        endedRunId !== undefined &&
+        failedRun?.id === endedRunId &&
+        failedRun.status === "cancelled" &&
+        Option.exists(
+          yield* getRestartContinuation(failedRun),
+          (effect) =>
+            effect.request.type === "provider-runtime.continue" &&
+            effect.request.cause === "provider_exit",
+        );
       const providerFailed =
         failureClass !== undefined &&
         failureClass !== "validation_error" &&
         failedRun?.providerInstanceId === queuedRun.providerInstanceId;
-      if (worktreeMissing || instanceDisabled || providerFailed) {
+      if (worktreeMissing || instanceDisabled || providerFailed || cutByLoss) {
         // Holding the next fresh occurrence blocks every later tick of the same task.
         const failedTaskId =
           failedRun !== null &&
@@ -3164,7 +3182,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? scheduledRunTaskId(failedRun, projection.turnItems)
             : undefined;
         const unheld =
-          worktreeMissing || instanceDisabled
+          worktreeMissing || instanceDisabled || cutByLoss
             ? []
             : queuedRunsInDeliveryOrder(projection).filter((run) => {
                 const message = projection.messages.find(
@@ -21259,6 +21277,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
   );
 
+  const noteContinuationRefused = Effect.fn("Orchestrator.noteContinuationRefused")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly sourceRunId: RunId;
+    readonly message: string;
+  }) {
+    const toError = (cause: unknown) =>
+      new OrchestratorProjectionError({ threadId: input.threadId, cause });
+    const run = yield* projectionStore
+      .getRun(input.threadId, input.sourceRunId)
+      .pipe(Effect.mapError(toError));
+    if (run === undefined) return;
+    const now = yield* DateTime.now;
+    yield* writeSystemEvents([
+      {
+        type: "turn-item.updated",
+        threadId: input.threadId,
+        runId: run.id,
+        ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: continuationRefusedItem({
+          id: idAllocator.derive.runSignalTurnItem({
+            runId: run.id,
+            signal: "continuation-refused",
+          }),
+          run,
+          message: input.message,
+          now,
+        }),
+      },
+    ]).pipe(Effect.mapError(toError));
+  });
+
   const recoverDelegatedTask = Effect.fn("Orchestrator.recoverDelegatedTask")(
     function* (
       threadId: ThreadId,
@@ -21421,6 +21472,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     resumeQueuedRuns,
     recoverDelegatedTasks,
     recoverDelegatedTask,
+    noteContinuationRefused,
     cancelDelegatedTask,
     delegatedTaskResultPending,
     interruptRunFollowingRestart,
