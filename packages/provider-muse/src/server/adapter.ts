@@ -151,6 +151,19 @@ interface MuseRetryRow {
   running: boolean;
 }
 
+/** Everything a Muse request puts to the person: equal text means the same question. */
+const museAsk = (native: PendingRequest["native"]) =>
+  JSON.stringify(
+    native.type === "approval"
+      ? [
+          native.value.currentRequirementId,
+          native.value.subject,
+          native.value.toolName,
+          native.value.availableChoices,
+        ]
+      : native.value.questions,
+  );
+
 interface PendingRequest {
   readonly native:
     | { type: "approval"; value: MuseApproval }
@@ -938,7 +951,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         yield* emit({
           type: "runtime_request.updated",
           driver: MUSE_PROVIDER,
-          threadId: input.threadId,
+          threadId: entry.node.threadId,
           runtimeRequest: entry.request,
         });
         yield* emit({ type: "node.updated", driver: MUSE_PROVIDER, node: entry.node });
@@ -1133,10 +1146,21 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             entry.native.type === native.type &&
             entry.request.nativeRequestRef?.nativeId === nativeId,
         );
+        // A T3 request id stands for one unchanging question: clients keep what they loaded and
+        // answered by it. Muse asks each step under one approval id, so a changed step is a new request.
+        const reused =
+          previous && museAsk(previous.native) === museAsk(native) ? previous : undefined;
+        // Answered and unchanged, so nothing new is asked.
+        if (reused?.response) return;
+        if (previous && !reused) {
+          if (previous.shown)
+            yield* resolvePending(previous, previous.response ? "resolved" : "cancelled");
+          else pending.delete(previous.request.id);
+        }
         const providerTurnId = turn?.providerTurn.id ?? null;
         const threadId = turn?.input.threadId ?? thread.appThreadId ?? input.threadId;
         const requestId =
-          previous?.request.id ??
+          reused?.request.id ??
           (yield* idAllocator.allocate
             .runtimeRequest({
               driver: MUSE_PROVIDER,
@@ -1166,7 +1190,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           kind,
           status: "pending",
           responseCapability: { type: "live", providerSessionId: input.providerSessionId },
-          createdAt: previous?.request.createdAt ?? time,
+          createdAt: reused?.request.createdAt ?? time,
           resolvedAt: null,
         };
         const node: OrchestrationV2ExecutionNode = {
@@ -1247,7 +1271,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           request: runtimeRequest,
           node,
           item,
-          shown: !autoApprove || previous?.shown === true,
+          shown: !autoApprove || reused?.shown === true,
         };
         pending.set(requestId, entry);
         if (entry.shown) yield* showRequest(entry);
