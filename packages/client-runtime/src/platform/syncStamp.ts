@@ -34,7 +34,7 @@ export function makeSyncStamp(confirmedAt: number, position: SyncPosition): Sync
   };
 }
 
-export function syncStampMatches(stamp: SyncStamp, position: SyncPosition): boolean {
+function syncStampMatches(stamp: SyncStamp, position: SyncPosition): boolean {
   return (
     stamp.snapshotSequence === position.snapshotSequence && stamp.eventLogId === position.eventLogId
   );
