@@ -751,20 +751,19 @@ const make = Effect.gen(function* () {
     // Any folder without a thread could be the one that such a thread names.
     if (yield* unreadablePlaceNamed) return;
     // Matches orchestration_v2_projection_threads_worktree_path_idx (migration 089).
-    const rows = yield* sql<{ worktreePath: string }>`
+    const rows = yield* sql<{ worktreePath: string | number }>`
       SELECT DISTINCT
         CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END
           AS "worktreePath"
       FROM orchestration_v2_projection_threads
       WHERE CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END
         IS NOT NULL
-        AND CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.worktreePath') END
-          = 'text'
     `.pipe(NodeSqliteClient.readOnly);
     const referenced = new Set<string>();
     yield* Effect.forEach(
       rows,
       Effect.fnUntraced(function* (row) {
+        if (typeof row.worktreePath !== "string") return;
         const resolved = path.resolve(row.worktreePath);
         referenced.add(pathKey(resolved));
         if (isWslSharePath(row.worktreePath)) return;
