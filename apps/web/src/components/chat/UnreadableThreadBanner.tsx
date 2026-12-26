@@ -62,17 +62,21 @@ export function useUnreadableThreadBannerItem(
     description: notice.detail,
     ...(canOperate && notice.choices.length > 0
       ? {
-          actions: notice.choices.map((choice) => (
-            <Button
-              key={choice.label}
-              size="xs"
-              variant="ghost"
-              disabled={saving}
-              onClick={() => void choose(choice)}
-            >
-              {choice.label}
-            </Button>
-          )),
+          children: (
+            <div className="flex flex-wrap gap-1.5 px-2 pb-2">
+              {notice.choices.map((choice) => (
+                <Button
+                  key={choice.label}
+                  size="xs"
+                  variant="outline"
+                  disabled={saving}
+                  onClick={() => void choose(choice)}
+                >
+                  {choice.label}
+                </Button>
+              ))}
+            </div>
+          ),
         }
       : {}),
   };
