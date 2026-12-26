@@ -80,6 +80,9 @@ export function ThreadPullRequestsSheet(
         style={{ flex: 1 }}
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        automaticallyAdjustKeyboardInsets
         contentContainerStyle={{
           paddingBottom: Math.max(insets.bottom, 18) + 18,
           paddingHorizontal: 8,
@@ -131,7 +134,7 @@ export function ThreadPullRequestsSheet(
             : undefined
         }
       />
-      <ScreenContent>{content}</ScreenContent>
+      <ScreenContent avoidsKeyboard>{content}</ScreenContent>
     </View>
   );
 }

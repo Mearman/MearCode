@@ -404,6 +404,9 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
       className="flex-1 bg-screen"
       contentInsetAdjustmentBehavior="automatic"
       showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
+      automaticallyAdjustKeyboardInsets
       contentContainerStyle={{
         ...groupedListInsets(isInspector),
         paddingTop: 8,
@@ -590,7 +593,9 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
         onClose={isInspector ? undefined : () => navigation.goBack()}
         refresh={refresh}
       />
-      <ScreenContent insetHorizontal={isInspector ? true : undefined}>{content}</ScreenContent>
+      <ScreenContent insetHorizontal={isInspector ? true : undefined} avoidsKeyboard>
+        {content}
+      </ScreenContent>
     </SheetPane>
   );
 }
