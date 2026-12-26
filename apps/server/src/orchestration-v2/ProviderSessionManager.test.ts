@@ -2364,6 +2364,49 @@ it.effect.each([
   }),
 );
 
+it.effect("ProviderSessionManagerV2 closes a lost process before opening its session again", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const closeReached = yield* Deferred.make<void>();
+    const closeGate = yield* Deferred.make<void>();
+    const effect = Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-slow-close");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      yield* open;
+      yield* Queue.end((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!);
+      yield* Deferred.await(closeReached);
+      const reopen = yield* open.pipe(Effect.forkScoped);
+      yield* TestClock.adjust(1);
+      assert.equal((yield* Ref.get(state)).openCount, 1);
+      yield* Deferred.succeed(closeGate, undefined);
+      yield* Fiber.join(reopen);
+      assert.equal((yield* Ref.get(state)).openCount, 2);
+    });
+    yield* effect.pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          hangSessionScopeClose: true,
+          scopeCloseReached: closeReached,
+          scopeCloseGate: closeGate,
+        }),
+      ),
+      Effect.scoped,
+    );
+  }),
+);
+
 it.effect("ProviderSessionManagerV2 names a lost native subagent before its run is cut", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);

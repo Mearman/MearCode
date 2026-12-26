@@ -2006,6 +2006,9 @@ export const layerWithOptions = (
         return closeExit;
       });
 
+      // Lost sessions whose scope is still closing; the process may live until it has.
+      const closingSessions = new Map<string, Deferred.Deferred<void>>();
+
       const releaseEntry = (input: {
         readonly providerSessionId: ProviderSessionId;
         readonly reason: ProviderSessionReleaseReason;
@@ -2036,6 +2039,11 @@ export const layerWithOptions = (
                   });
                   if (input.cancelIdleFiber !== false) {
                     yield* cancelIdleFiber(entry.idleFiber);
+                  }
+                  const closed =
+                    input.reason === "runtime_error" ? yield* Deferred.make<void>() : undefined;
+                  if (closed !== undefined) {
+                    closingSessions.set(sessionKey(input.providerSessionId), closed);
                   }
                   // A turn still running is cut once subscribers fail, and its continuation
                   // names only the work already recorded on the run.
@@ -2077,7 +2085,16 @@ export const layerWithOptions = (
                   const closeExit = yield* closeScopeWithin(entry.scope, {
                     providerSessionId: input.providerSessionId,
                     reason: input.reason,
-                  });
+                  }).pipe(
+                    Effect.ensuring(
+                      closed === undefined
+                        ? Effect.void
+                        : Effect.suspend(() => {
+                            closingSessions.delete(sessionKey(input.providerSessionId));
+                            return Deferred.succeed(closed, undefined);
+                          }),
+                    ),
+                  );
                   const records = {
                     entry,
                     reason: input.reason,
@@ -4027,6 +4044,8 @@ export const layerWithOptions = (
           sessionOpen.withLock(
             input.providerSessionId,
             Effect.gen(function* () {
+              const closing = closingSessions.get(sessionKey(input.providerSessionId));
+              if (closing !== undefined) yield* Deferred.await(closing);
               const openScope = yield* Effect.scope;
               const holdOpen = ({ openScopes }: LiveSessionEntry) =>
                 Effect.acquireRelease(
