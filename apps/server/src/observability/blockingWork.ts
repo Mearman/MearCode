@@ -11,11 +11,9 @@ export interface BlockingSpan {
 }
 
 /**
- * What held the loop in one gap. `cause` is a measured kind when it covers at least half of the
- * lag. Otherwise it is `waitingOrNotScheduled` when this process used under half of the lag in CPU time, as in a
- * blocking system call or a wait for the processor,
- * and `otherCpuWork` when it was busy with work
- * that is not measured here.
+ * What held the loop in one gap: a measured kind covering at least half the lag, else
+ * `waitingOrNotScheduled` (CPU time under half: a blocking call, or no processor), else
+ * `otherCpuWork`.
  */
 export interface Attribution {
   readonly cause: BlockingSpan["kind"] | "waitingOrNotScheduled" | "otherCpuWork";
