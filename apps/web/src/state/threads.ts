@@ -70,6 +70,7 @@ export const environmentThreadDetails = {
   waitingCardsAtom: pendingRequestAtoms.waitingCardsAtom,
 };
 export const pendingLoadFailedAtom = pendingRequestAtoms.loadFailedAtom;
+export const childLoadFailedAtom = pendingRequestAtoms.childLoadFailedAtom;
 export const retryPendingRequests = pendingRequestAtoms.retry;
 
 // The host can finish a message's run before its dispatch reply arrives. An ended run proves the

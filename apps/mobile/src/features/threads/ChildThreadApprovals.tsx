@@ -31,7 +31,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
           Approval from <Var>{entry.title}</Var>
         </T>
       </AppText>
-      <PendingLoadFailedNotice threadRef={entry.thread} />
+      <PendingLoadFailedNotice threadRef={entry.thread} child />
       <PendingApprovalCard
         environmentId={entry.thread.environmentId}
         canOperateThread={canRespond}

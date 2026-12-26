@@ -22,7 +22,7 @@ function ChildApproval(props: { readonly entry: ChildThreadApproval }) {
       <Text fontSize={13} fontWeight="bold" color={theme.foreground} layout={{ paddingLeft: 4 }}>
         {m(msg`Approval from ${{ title: entry.title }}`)}
       </Text>
-      <PendingLoadFailedNotice threadRef={entry.thread} />
+      <PendingLoadFailedNotice threadRef={entry.thread} child />
       <PendingApprovalCard
         threadRef={entry.thread}
         approval={entry.approval}

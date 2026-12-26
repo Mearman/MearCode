@@ -5,6 +5,7 @@ import { Text } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
 import {
+  childLoadFailedAtom,
   environmentThreadDetails,
   pendingLoadFailedAtom,
   retryPendingRequests,
@@ -15,10 +16,16 @@ import { useTheme } from "../../ui/theme.ts";
 import { AgentRequestCard } from "./AgentRequestCards.tsx";
 
 /** Says that something the thread waits on did not load, and asks for it again. */
-export function PendingLoadFailedNotice(props: { readonly threadRef: ScopedThreadRef }) {
+export function PendingLoadFailedNotice(props: {
+  readonly threadRef: ScopedThreadRef;
+  /** For a thread that is not the open one. */
+  readonly child?: boolean;
+}) {
   const theme = useTheme();
   const m = useMessages();
-  const failed = useAtomValue(pendingLoadFailedAtom(props.threadRef));
+  const failed = useAtomValue(
+    (props.child ? childLoadFailedAtom : pendingLoadFailedAtom)(props.threadRef),
+  );
   return failed ? (
     <Pressable onPress={() => retryPendingRequests(appAtomRegistry, props.threadRef)}>
       <Text fontSize={13} color={theme.warningForeground}>

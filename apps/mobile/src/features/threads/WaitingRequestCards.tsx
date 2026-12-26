@@ -7,6 +7,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { AppText } from "../../components/ui/AppText";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import {
+  childLoadFailedAtom,
   environmentThreadDetails,
   pendingLoadFailedAtom,
   retryPendingRequests,
@@ -15,9 +16,15 @@ import { LinkRequestCard } from "./LinkRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 
 /** Says that something the thread waits on did not load, and asks for it again. */
-export function PendingLoadFailedNotice(props: { readonly threadRef: ScopedThreadRef }) {
+export function PendingLoadFailedNotice(props: {
+  readonly threadRef: ScopedThreadRef;
+  /** For a thread that is not the open one. */
+  readonly child?: boolean;
+}) {
   const m = useMessages();
-  const failed = useAtomValue(pendingLoadFailedAtom(props.threadRef));
+  const failed = useAtomValue(
+    (props.child ? childLoadFailedAtom : pendingLoadFailedAtom)(props.threadRef),
+  );
   return failed ? (
     <Pressable
       accessibilityRole="button"

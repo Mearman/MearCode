@@ -89,6 +89,7 @@ vi.mock(import("../../state/threads"), async (importOriginal) => {
       waitingCardsAtom: () => Atom.make<ReadonlyArray<never>>([]),
     },
     pendingLoadFailedAtom: () => Atom.make(false),
+    childLoadFailedAtom: () => Atom.make(false),
   };
 });
 

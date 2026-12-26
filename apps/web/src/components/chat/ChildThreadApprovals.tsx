@@ -72,7 +72,7 @@ function ChildApproval({
           {fullAccessOverrideExplanation(approval.fullAccessOverride, messages)}
         </p>
       ) : null}
-      <PendingLoadFailedNotice threadRef={entry.thread} />
+      <PendingLoadFailedNotice threadRef={entry.thread} child />
       <div className="mt-2 flex flex-wrap gap-2">
         <ComposerPendingApprovalActions
           environmentId={entry.thread.environmentId}
