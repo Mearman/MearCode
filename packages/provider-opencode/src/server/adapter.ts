@@ -1188,6 +1188,35 @@ function isMessageAbortedError(event: Extract<OpenCodeEvent, { type: "session.er
   return event.properties.error?.name === "MessageAbortedError";
 }
 
+// The reply to the newest user message (a steer or a compaction's "continue" is one), and whether
+// OpenCode's own loop would have ended on it.
+function openCodeHistoryOutcome(history: ReadonlyArray<OpenCodeMessageWithParts>) {
+  const user = history.findLast(({ info }) => info.role === "user");
+  const last = history.findLast(
+    ({ info }) => info.role === "assistant" && info.parentID === user?.info.id,
+  );
+  const reply = last?.info.role === "assistant" ? last.info : undefined;
+  const finished =
+    reply !== undefined &&
+    reply.error === undefined &&
+    reply.time.completed !== undefined &&
+    reply.finish !== undefined &&
+    reply.finish !== "tool-calls" &&
+    reply.finish !== "unknown" &&
+    // Some providers answer "stop" with tool calls still to send back.
+    !last!.parts.some(
+      (part) =>
+        part.type === "tool" &&
+        !part.metadata?.providerExecuted &&
+        !(part.state.status === "error" && part.state.metadata?.interrupted === true),
+    ) &&
+    // An automatic compaction's summary is not the end: OpenCode still has to carry on.
+    !(
+      reply.summary === true && user!.parts.some((part) => part.type === "compaction" && part.auto)
+    );
+  return { reply, finished };
+}
+
 // Node's fetch reports these when the connection failed before the request was sent.
 const OPENCODE_UNSENT_REQUEST_CODES = new Set([
   "ECONNREFUSED",
@@ -2275,6 +2304,55 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           runningSubagents.clear();
         });
 
+        // Messages and parts that ended while the event stream was down are never sent again.
+        const replayHistory = Effect.fnUntraced(function* (
+          state: OpenCodeThreadState,
+          turn: ActiveOpenCodeTurn,
+          history: ReadonlyArray<OpenCodeMessageWithParts>,
+          statuses: Record<string, { readonly type: string }>,
+        ) {
+          const sessionID = state.nativeSessionId;
+          for (const { info, parts } of history) {
+            yield* handleMessageUpdated({ properties: { sessionID, info } });
+            if (info.role !== "assistant") continue;
+            for (const part of parts) {
+              if (part.type === "tool") {
+                // Nothing would end a tool that history still shows as unfinished.
+                if (part.state.status !== "completed" && part.state.status !== "error") continue;
+                if (part.tool.toLowerCase() === "task") {
+                  // A settled subagent's part says only how it was launched, not how it ended.
+                  if (subagentsByNativeItemId.has(part.id) && !runningSubagents.has(part.id))
+                    continue;
+                  const childSessionId = taskSessionId(part);
+                  if (childSessionId !== null && statuses[childSessionId]?.type === "busy")
+                    busySessionIds.add(childSessionId);
+                }
+              } else if (
+                (part.type === "text" || part.type === "reasoning") &&
+                part.time?.end === undefined &&
+                info.time.completed === undefined
+              ) {
+                continue;
+              }
+              if (pendingText.get(turn)?.part.id === part.id) pendingText.delete(turn);
+              yield* handlePartUpdated({ properties: { sessionID, part, time: 0 } });
+            }
+          }
+          for (const { context } of Array.from(runningSubagents.values())) {
+            const childSessionId = context.childSessionId;
+            if (
+              context.parentState !== state ||
+              context.launch === null ||
+              childSessionId === null ||
+              unstartedSessionIds.has(childSessionId) ||
+              (statuses[childSessionId]?.type ?? "idle") !== "idle"
+            )
+              continue;
+            busySessionIds.delete(childSessionId);
+            yield* settleLaunchedSubagents(childSessionId);
+          }
+        });
+
         // A server that came back may have restarted, and then nothing ever ends the turn it had.
         const settleForgottenTurns = Effect.fnUntraced(function* () {
           for (const state of threads.values()) {
@@ -2300,16 +2378,16 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             }).pipe(Effect.timeout("10 seconds"), Effect.option);
             if (Option.isNone(read)) continue;
             const { statuses, messages } = read.value;
+            // Stop or a steer may have arrived during the read.
+            if (!turnIsLive(state, turn) || turn.admissionPending) continue;
+            const promptIndex = messages.findIndex(
+              ({ info }) => info.id === turn.nativeUserMessageId,
+            );
+            const history = promptIndex < 0 ? [] : messages.slice(promptIndex);
+            yield* replayHistory(state, turn, history, statuses);
             if ((statuses[sessionID]?.type ?? "idle") !== "idle") continue;
-            const reply = messages.findLast(
-              ({ info }) => info.role === "assistant" && info.parentID === turn.nativeUserMessageId,
-            )?.info;
-            if (
-              reply?.role === "assistant" &&
-              reply.error === undefined &&
-              reply.finish !== "tool-calls" &&
-              reply.time.completed !== undefined
-            ) {
+            const { reply, finished } = openCodeHistoryOutcome(history);
+            if (finished) {
               yield* finalizeTurn(state, turn, "completed");
               continue;
             }
@@ -2318,7 +2396,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               class: "transport_error",
             });
             // An error it recorded ended the turn itself, such as a stop from another client.
-            if (reply?.role !== "assistant" || reply.error === undefined) {
+            if (reply?.error === undefined) {
               if (!(yield* confirmStopped(sessionID))) continue;
               stoppedExternalTurns.add(turn);
               yield* reportLostSubagents((candidate) => candidate === state);
@@ -3306,7 +3384,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         });
 
         const handleMessageUpdated = Effect.fnUntraced(function* (
-          event: Extract<OpenCodeEvent, { type: "message.updated" }>,
+          event: Pick<Extract<OpenCodeEvent, { type: "message.updated" }>, "properties">,
         ) {
           const state = threads.get(event.properties.sessionID);
           if (state === undefined) return;
@@ -3363,7 +3441,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         });
 
         const handlePartUpdated = Effect.fnUntraced(function* (
-          event: Extract<OpenCodeEvent, { type: "message.part.updated" }>,
+          event: Pick<Extract<OpenCodeEvent, { type: "message.part.updated" }>, "properties">,
         ) {
           const part = event.properties.part;
           const state = threads.get(part.sessionID);
