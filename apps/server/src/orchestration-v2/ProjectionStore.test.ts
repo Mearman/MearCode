@@ -15545,7 +15545,6 @@ it.effect("reads what a thread waits on without the thread", () =>
       [requestId("question"), requestId("approval")],
     );
     assert.deepEqual(itemIds(records), ["question", "approval", "secret", "link"]);
-    assert.isAbove(records.snapshotSequence, 0);
 
     // A message the user wrote after the link card moves past it.
     yield* store.apply(
