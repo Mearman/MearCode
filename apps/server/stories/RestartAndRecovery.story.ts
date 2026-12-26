@@ -703,6 +703,27 @@ describe("Spec: Turns cut by a lost provider", () => {
     );
   });
 
+  it.effect("still wakes for awaited work when the provider exits as its turn completes", () => {
+    const backgroundStory = Story.make({
+      name: "exit-on-completion",
+      providers: {
+        claudeAgent: { driver: "claudeAgent", backgroundTasksEndWithProcess: true },
+      },
+    });
+    const t1 = Thread.ref("exit-on-completion");
+    return backgroundStory(
+      Story.runningTurn(t1, "work"),
+      Story.emit(
+        Provider.backgroundTasks(t1, [
+          { taskId: "b8sleep180", kind: "command", description: "sleep 180", awaited: true },
+        ]),
+      ),
+      Story.emit(Provider.noWait(Provider.turnCompleted(t1))),
+      Story.emit(Provider.streamEnded(t1)),
+      Story.turnStarts(t1, /b8sleep180/),
+    );
+  });
+
   it.effect("tells the continued turn what background work the lost provider took", () => {
     const backgroundStory = Story.make({
       name: "cut-background",

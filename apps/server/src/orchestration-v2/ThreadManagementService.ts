@@ -2174,7 +2174,10 @@ const make = Effect.gen(function* () {
     if (interruptibleRun === undefined) {
       const { runs } = yield* getProjectThreadRecords(input, ["runs"]);
       // A cut turn has ended, but its continuation is still to come.
-      const cut = latestRun({ runs });
+      // Queued messages, and any cancelled before starting, come after the cut turn.
+      const cut = latestRun({
+        runs: runs.filter((run) => run.status !== "queued" && !cancelledBeforeStart(run)),
+      });
       if (cut !== undefined && (yield* orchestrator.restartContinuationPending(cut))) {
         const { run, dispatch } = yield* orchestrator.interruptRunFollowingRestart({
           type: "run.interrupt",
