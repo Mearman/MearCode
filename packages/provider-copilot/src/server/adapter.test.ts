@@ -372,7 +372,21 @@ describe("CopilotAdapter", () => {
           assert.include(ended, { output: "1 failed\n", exitCode: 1 });
 
           const seen = new Set(harness.events());
-          session.tasks = [];
+          // One command the list shows only as ended, and one only its own end event names.
+          session.emit("system.notification", {
+            content: "done",
+            kind: { type: "shell_completed", shellId: "quick", exitCode: 0 },
+          });
+          session.tasks = [
+            {
+              id: "brief",
+              type: "shell",
+              status: "completed",
+              executionMode: "background",
+              command: "true",
+              description: "",
+            } as never,
+          ];
           session.emit("session.background_tasks_changed");
           const { providerThread } = yield* harness.awaitEventOf(
             "provider_thread.updated",
@@ -382,10 +396,10 @@ describe("CopilotAdapter", () => {
           assert.deepEqual(
             yield* harness.session.awaitBackgroundTasks!({
               providerThread,
-              taskIds: ["tests", "missing"],
+              taskIds: ["tests", "brief", "quick", "missing"],
               awaited: true,
             }),
-            { matched: [], finished: ["tests"] },
+            { matched: [], finished: ["tests", "brief", "quick"] },
           );
         }),
       ),
