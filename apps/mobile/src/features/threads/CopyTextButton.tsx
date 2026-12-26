@@ -1,7 +1,7 @@
 import * as Dialog from "../../components/ui/Dialog";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useGT } from "gt-react-native";
-import { memo, useState } from "react";
+import { memo, useState, type ComponentProps } from "react";
 import { Pressable, type ColorValue } from "react-native";
 
 import { useDeadlinePassed } from "../../lib/clock";
@@ -23,6 +23,8 @@ export const CopyTextButton = memo(function CopyTextButton(props: {
   readonly borderColor?: ColorValue;
   readonly iconSize?: number;
   readonly buttonSize?: number;
+  /** The button's symbol before the copy; a copy sheet by default. */
+  readonly icon?: ComponentProps<typeof SymbolView>["name"];
 }) {
   const gt = useGT();
   const [copiedAtMs, setCopiedAtMs] = useState<number | null>(null);
@@ -72,7 +74,7 @@ export const CopyTextButton = memo(function CopyTextButton(props: {
         name={
           copied
             ? { ios: "checkmark", android: "check" }
-            : { ios: "doc.on.doc", android: "content_copy" }
+            : (props.icon ?? { ios: "doc.on.doc", android: "content_copy" })
         }
         size={props.iconSize ?? 13}
         tintColor={copied ? (props.copiedTintColor ?? props.tintColor) : props.tintColor}

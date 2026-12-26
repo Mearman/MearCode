@@ -1,3 +1,5 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -187,11 +189,20 @@ export function MarkdownThreadLink(props: {
   }
   const ref = resolved?.ref ?? writtenRef;
   const title = resolved?.metadata.title.trim() || props.label || gt`Thread`;
-  return (
+  const chip = (
     <ThreadContextChip
       record={{ ...ref, title }}
       projectId={resolved?.metadata.projectId ?? null}
       copyMarkdown={formatHostedThreadLink(ref, title, configuredHostedAppUrl())}
     />
+  );
+  const { messageId } = props.link;
+  return messageId === undefined ? (
+    chip
+  ) : (
+    // The chip opens the thread; this asks its timeline for the message as well.
+    <span onClickCapture={() => requestThreadMessageJump(scopedThreadKey(ref), messageId)}>
+      {chip}
+    </span>
   );
 }

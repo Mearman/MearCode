@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { mSource } from "gt-i18n";
 import type { Nodes } from "mdast";
@@ -11,6 +11,7 @@ import {
   formatThreadLink,
   guessThreadLinkRef,
   hostedThreadLink,
+  hostedMessageLink,
   parseThreadLinkHref,
   replaceThreadLinks,
   threadLinkCandidates,
@@ -423,4 +424,17 @@ describe("hosted thread links", () => {
       [],
     );
   });
+});
+
+it.each([
+  "t3-thread://v2/env-1/thread-1?message=message%3A1",
+  "https://app.t3.codes/threads/env-1/thread-1?message=message%3A1",
+])("reads the message named by %s", (href) => {
+  expect(parseThreadLinkHref(href)).toMatchObject({ threadId: "thread-1", messageId: "message:1" });
+});
+
+it("writes a message link that reads back", () => {
+  const ref = { environmentId: EnvironmentId.make("env-1"), threadId: ThreadId.make("thread:1") };
+  const href = hostedMessageLink(ref, MessageId.make("message:a?b"));
+  expect(parseThreadLinkHref(href)).toMatchObject({ ...ref, messageId: "message:a?b" });
 });

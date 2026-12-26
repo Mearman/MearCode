@@ -4896,6 +4896,7 @@
   "b50416697e3ad34f": ["Impossible d’afficher le diagramme : ", { "i": 1, "v": "v" }],
   "9bbecec926c3b695": "Réessayer",
   "de5331276861cb54": "Copier le message",
+  "dd5281883ae7a7ff": "Copier le lien du message",
   "4e61e6a74e395adc": [["count", "plural", { "one": [["path"], " +", ["count"], " autre"], "other": [["path"], " +", ["count"], " autres"] }]],
   "42b5d2e261922d73": "Tentative remplacée",
   "c2cd1abeed1da46d": "Compactage du contexte",

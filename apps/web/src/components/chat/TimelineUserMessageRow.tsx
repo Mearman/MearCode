@@ -116,6 +116,7 @@ import {
 } from "./TimelineUserMessageRow.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useShowSendPoint } from "./useShowSendPoint";
+import { MessageLinkButton } from "./MessageLinkButton";
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
 const MEDIA_EDGE_CLASS_NAME =
@@ -559,6 +560,7 @@ function AutomationMessageRow({
                 <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
               )}
               <MessageCopyButton text={text} variant="ghost" />
+              <MessageLinkButton messageId={row.message.id} />
               {promptLink !== null && (
                 <MessageCopyButton
                   text={promptLink}
@@ -1123,6 +1125,7 @@ function UserTimelineRow({
             variant="ghost"
           />
         )}
+        <MessageLinkButton messageId={row.message.id} />
         {promptLink !== null && (
           <MessageCopyButton
             text={promptLink}
