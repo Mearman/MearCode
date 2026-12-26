@@ -4,11 +4,38 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import type * as ThreadManagement from "./ThreadManagementService.ts";
 
 /** UTF-16 units one text field of a request keeps in a reply that names no request. */
 export const PENDING_REQUEST_TEXT_LIMIT = 4_000;
+
+/**
+ * Characters the cards of one listing may encode to. A card past it is sent without its content and
+ * named in `cut`; what each of those still costs is a fixed small amount.
+ */
+export const PENDING_REQUESTS_LISTING_LIMIT = 64_000;
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+/** `item` with everything whose size its author chose left out. */
+function withoutContent(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  if (item.type === "approval_request") {
+    const { prompt, reason, appName, pushHooks, options, fullAccessOverride, ...rest } = item;
+    return { ...rest, title: null };
+  }
+  if (item.type === "user_input_request") return { ...item, title: null, questions: [] };
+  if (item.type === "secret_request") {
+    const { url, placeholder, fields, ...rest } = item;
+    return { ...rest, title: null, reason: "" };
+  }
+  if (item.type === "link_request") {
+    const { url, hint, ...rest } = item;
+    return { ...rest, title: null, reason: "" };
+  }
+  return item;
+}
 
 const cutText = (text: string): string => {
   if (text.length <= PENDING_REQUEST_TEXT_LIMIT) return text;
@@ -75,7 +102,8 @@ const requestIdOf = (item: OrchestrationV2TurnItem): string =>
 
 /**
  * The requests a thread waits on, without the thread. With `requestId`, that request alone and
- * whole; without it, every pending one with long text cut and named in `cut`. Provider-native
+ * whole; without it, every pending one with long text or content past the listing's limit left out
+ * and named in `cut`. Provider-native
  * references are dropped: nothing decides from them.
  */
 export const readPendingRequests = Effect.fn("PendingRequestsRead.read")(function* (
@@ -85,14 +113,18 @@ export const readPendingRequests = Effect.fn("PendingRequestsRead.read")(functio
   const records = yield* threads.getPendingRequestRecords(input.threadId);
   const wanted = (id: string) => input.requestId === undefined || input.requestId === id;
   const cut: RuntimeRequestId[] = [];
+  let listed = 0;
   const turnItems = records.turnItems
     .filter((item) => wanted(requestIdOf(item)))
     .map((item) => {
       const whole = { ...item, nativeItemRef: null };
       if (input.requestId !== undefined) return whole;
       const result = cutItem(whole);
-      if (result.cut) cut.push(requestIdOf(item) as RuntimeRequestId);
-      return result.item;
+      const size = encodeJson(result.item).length;
+      const fits = listed + size <= PENDING_REQUESTS_LISTING_LIMIT;
+      if (fits) listed += size;
+      if (result.cut || !fits) cut.push(requestIdOf(item) as RuntimeRequestId);
+      return fits ? result.item : withoutContent(result.item);
     });
   return {
     snapshotSequence: records.snapshotSequence,

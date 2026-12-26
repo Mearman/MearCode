@@ -6,8 +6,10 @@ import {
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -54,30 +56,43 @@ function pendingRequestsInPage(
   };
 }
 
+const requestIdOf = (item: OrchestrationV2PendingRequests["turnItems"][number]): string =>
+  "requestId" in item ? item.requestId : item.id;
+
 /** `read` with each request in `whole` replacing its cut copy. */
 function withWholeRequest(
   read: OrchestrationV2PendingRequests,
   requestId: RuntimeRequestId,
   whole: OrchestrationV2PendingRequests,
 ): OrchestrationV2PendingRequests {
+  const cut = read.cut.filter((id) => id !== requestId);
+  const replacements = new Map(
+    whole.turnItems
+      .filter((item) => requestIdOf(item) === requestId)
+      .map((item) => [item.id, item]),
+  );
   // Resolved between the two reads: a cut copy left behind would offer to approve cut text.
-  if (!whole.runtimeRequests.some((request) => request.id === requestId)) {
+  if (replacements.size === 0) {
     return {
       ...read,
       runtimeRequests: read.runtimeRequests.filter((request) => request.id !== requestId),
-      turnItems: read.turnItems.filter(
-        (item) => !("requestId" in item) || item.requestId !== requestId,
-      ),
-      cut: read.cut.filter((id) => id !== requestId),
+      turnItems: read.turnItems.filter((item) => requestIdOf(item) !== requestId),
+      cut,
     };
   }
-  const replacements = new Map(whole.turnItems.map((item) => [item.id, item]));
   return {
     ...read,
     turnItems: read.turnItems.map((item) => replacements.get(item.id) ?? item),
-    cut: read.cut.filter((id) => id !== requestId),
+    cut,
   };
 }
+
+/** A lost read is asked again, less often each time, for as long as anything shows the request. */
+const RETRY_SCHEDULE = Schedule.exponential("1 second").pipe(
+  Schedule.modifyDelay(({ duration }) =>
+    Effect.succeed(Duration.min(duration, Duration.seconds(30))),
+  ),
+);
 
 const pageLocks = new WeakMap<object, Semaphore.Semaphore>();
 
@@ -89,6 +104,7 @@ const pageLocks = new WeakMap<object, Semaphore.Semaphore>();
 export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRequests")(function* (
   threadId: ThreadId,
   emit: (value: OrchestrationV2PendingRequests) => Effect.Effect<void>,
+  previous: Option.Option<OrchestrationV2PendingRequests> = Option.none(),
 ) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const session = yield* SubscriptionRef.get(supervisor.session);
@@ -96,15 +112,32 @@ export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRe
   const config = yield* Effect.option(session.value.initialConfig);
   if (Option.isNone(config)) return NOTHING_PENDING;
   if (config.value.environment.capabilities.pendingRequestsRead === true) {
-    let read = yield* request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, { threadId });
-    if (read.cut.length > 0) yield* emit(read);
-    for (const requestId of read.cut) {
-      const whole = yield* request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, {
-        threadId,
-        requestId,
-      });
-      read = withWholeRequest(read, requestId, whole);
+    let read = yield* request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, { threadId }).pipe(
+      Effect.retry(RETRY_SCHEDULE),
+    );
+    // A request never changes its text, so one already whole is not cut again.
+    if (Option.isSome(previous)) {
+      const known = previous.value;
+      const stillCut = new Set<string>(known.cut);
+      for (const requestId of read.cut) {
+        if (stillCut.has(requestId)) continue;
+        if (!known.turnItems.some((item) => requestIdOf(item) === requestId)) continue;
+        read = withWholeRequest(read, requestId, known);
+      }
     }
+    if (read.cut.length > 0) yield* emit(read);
+    yield* Effect.forEach(
+      read.cut,
+      (requestId) =>
+        request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, { threadId, requestId }).pipe(
+          Effect.retry(RETRY_SCHEDULE),
+          Effect.flatMap((whole) => {
+            read = withWholeRequest(read, requestId, whole);
+            return read.cut.length > 0 ? emit(read) : Effect.void;
+          }),
+        ),
+      { concurrency: 3, discard: true },
+    );
     return read;
   }
   // A server that does not page snapshots would answer with the whole thread.
@@ -124,9 +157,16 @@ export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRe
 export function pendingRequestsFromRead(
   read: OrchestrationV2PendingRequests,
 ): PendingThreadRequests {
-  const derived = derivePendingThreadRequests(read);
-  if (read.cut.length === 0) return derived;
+  if (read.cut.length === 0) return derivePendingThreadRequests(read);
   const cut = new Set<string>(read.cut);
+  // A question whose content the listing left out is not offered until it has loaded.
+  const derived = derivePendingThreadRequests({
+    ...read,
+    turnItems: read.turnItems.filter(
+      (item) =>
+        item.type !== "user_input_request" || item.questions.length > 0 || !cut.has(item.requestId),
+    ),
+  });
   const mark = <T extends { readonly requestId: RuntimeRequestId }>(entry: T) =>
     cut.has(entry.requestId) ? { ...entry, cut: true as const } : entry;
   return {
@@ -151,8 +191,9 @@ export function approvalDecisionOptions<Choice extends { readonly decision: stri
 function waitingCardRows(
   read: OrchestrationV2PendingRequests,
 ): ReadonlyArray<OrchestrationV2ProjectedTurnItem> {
+  const cut = new Set<string>(read.cut);
   return read.turnItems.flatMap((item, position) =>
-    item.type === "secret_request" || item.type === "link_request"
+    (item.type === "secret_request" || item.type === "link_request") && !cut.has(item.id)
       ? [
           {
             position,
@@ -215,7 +256,8 @@ export function createPendingRequestAtoms<R, E>(input: {
     execute: (
       target: { readonly threadId: ThreadId },
       emit: (value: OrchestrationV2PendingRequests) => Effect.Effect<void>,
-    ) => fetchPendingRequests(target.threadId, emit),
+      previous: Option.Option<OrchestrationV2PendingRequests>,
+    ) => fetchPendingRequests(target.threadId, emit, previous),
     refreshTrigger: (target: {
       readonly environmentId: EnvironmentId;
       readonly input: { readonly threadId: ThreadId };
@@ -250,14 +292,21 @@ export function createPendingRequestAtoms<R, E>(input: {
         !read.turnItems.some((item) => item.id === named)
       )
         return null;
-      // Nothing reads again when a request other than the named one is answered.
+      // Settled here, or no longer listed by the shell: gone before the next read lands.
       const answered = get(answeredRequestsAtom);
-      const open = (requestId: RuntimeRequestId) => !answered.has(answeredKey(ref, requestId));
-      if (read.runtimeRequests.every((request) => open(request.id))) return read;
+      const listed = get(input.threadShellAtom(ref))?.waitingRequestIds;
+      const open = (requestId: string) =>
+        !answered.has(answeredKey(ref, requestId)) &&
+        (listed === undefined || listed.includes(requestId));
+      if (
+        read.runtimeRequests.every((request) => open(request.id)) &&
+        read.turnItems.every((item) => open(requestIdOf(item)))
+      )
+        return read;
       return {
         ...read,
         runtimeRequests: read.runtimeRequests.filter((request) => open(request.id)),
-        turnItems: read.turnItems.filter((item) => !("requestId" in item) || open(item.requestId)),
+        turnItems: read.turnItems.filter((item) => open(requestIdOf(item))),
       };
     }).pipe(Atom.withLabel(`environment-thread-pending-read:${key}`));
   });
