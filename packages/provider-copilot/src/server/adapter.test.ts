@@ -370,6 +370,23 @@ describe("CopilotAdapter", () => {
           const ended = command();
           assert.isTrue(ended?.type === "command_execution");
           assert.include(ended, { output: "1 failed\n", exitCode: 1 });
+
+          const seen = new Set(harness.events());
+          session.tasks = [];
+          session.emit("session.background_tasks_changed");
+          const { providerThread } = yield* harness.awaitEventOf(
+            "provider_thread.updated",
+            (event) =>
+              !seen.has(event) && (event.providerThread.pendingBackgroundTasks?.length ?? 0) === 0,
+          );
+          assert.deepEqual(
+            yield* harness.session.awaitBackgroundTasks!({
+              providerThread,
+              taskIds: ["tests", "missing"],
+              awaited: true,
+            }),
+            { matched: [], finished: ["tests"] },
+          );
         }),
       ),
     );

@@ -1775,6 +1775,15 @@ describe("CursorAdapter", () => {
           tasks: ["7 awaited"],
           sessionScoped: true,
         });
+        // A shell that exited is finished under either of its names.
+        assert.deepStrictEqual(
+          yield* harness.session.awaitBackgroundTasks!({
+            providerThread,
+            taskIds: ["8", "80", "missing"],
+            awaited: true,
+          }),
+          { matched: [], finished: ["8", "80"] },
+        );
 
         // Rolling back stops what discarded runs left running and drops queued wakes.
         yield* thread.rollback(undefined, []);
