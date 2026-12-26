@@ -22,7 +22,7 @@ import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 
 /** What happens to a record that will not decode and that its events cannot rebuild. */
-export type SetAsideResult =
+type SetAsideResult =
   /** The row stays in its table and is read field by field. */
   | "read-in-part"
   /** Only that record leaves the thread. */
@@ -32,7 +32,7 @@ export type SetAsideResult =
   /** The provider conversation leaves the thread, so that the next message starts a new one. */
   | "conversation";
 
-export interface StoredRecordTable {
+interface StoredRecordTable {
   readonly id: string;
   /** Names a kind of record to a person, as one and as several. */
   readonly noun: readonly [one: string, several: string];
@@ -49,7 +49,8 @@ export interface StoredRecordTable {
 const json = <S extends Schema.Decoder<unknown>>(schema: S) =>
   Schema.decodeUnknownEffect(Schema.fromJsonString(schema));
 
-const ENDED = "status IN ('completed', 'interrupted', 'failed', 'cancelled')";
+/** SQL that is true of a row whose work is over and whose result stands. */
+export const ENDED = "status IN ('completed', 'interrupted', 'failed', 'cancelled')";
 const ENDED_OR_ROLLED_BACK =
   "status IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')";
 
@@ -201,15 +202,21 @@ export const storedRecordSqlName = (name: StoredRecordName): string =>
   `orchestration_v2_projection_${name}`;
 
 /**
- * Whether a read failed on a stored value: one its contract refuses, or JSON that will not parse,
- * which SQLite reports without naming the row. No other database error is about a record.
+ * Whether a read of the projections failed on a stored value: one its contract refuses, or JSON
+ * that will not parse, which SQLite reports without naming the row. No other database error is
+ * about a record, and a value that a caller sent is refused outside the projections.
  */
 export function isUndecodableRecord(error: unknown): boolean {
+  let withinRead = false;
   let withinSql = false;
   let current = error;
   while (Predicate.isObject(current)) {
-    if (Schema.isSchemaError(current)) return true;
-    withinSql ||= SqlError.isSqlError(current);
+    if (Schema.isSchemaError(current)) return withinRead;
+    withinRead ||=
+      "_tag" in current &&
+      typeof current._tag === "string" &&
+      current._tag.startsWith("ProjectionStore");
+    withinSql ||= withinRead && SqlError.isSqlError(current);
     if (withinSql && "message" in current && current.message === "malformed JSON") return true;
     if ("reason" in current && Predicate.isObject(current.reason)) current = current.reason;
     else current = "cause" in current ? current.cause : undefined;

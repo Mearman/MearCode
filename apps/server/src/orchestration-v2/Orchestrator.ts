@@ -11111,11 +11111,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const sideChatWithoutSource =
       sideChatFork && pendingForkTransfer.sourcePoint.runId === undefined;
     if (pendingForkTransfer !== undefined) {
-      if (!sideChatWithoutSource && (sourceRun === null || sourceProviderThread === undefined)) {
+      // A source whose agent conversation is gone is carried over as stored history.
+      if (!sideChatWithoutSource && sourceRun === null) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: `Pending fork transfer ${pendingForkTransfer.id} has no resolvable source provider thread.`,
+          cause: `Pending fork transfer ${pendingForkTransfer.id} has no resolvable source run.`,
         });
       }
       if (pendingForkTransfer.sourceProviderInstanceId === null) {
@@ -11569,13 +11570,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       mergeBackSourceProjection === null || mergeBackSourceRun === null
         ? undefined
         : providerThreadForRun(mergeBackSourceProjection, mergeBackSourceRun);
-    if (pendingMergeBackTransfer !== undefined && mergeBackSourceProviderThread === undefined) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Pending merge-back transfer ${pendingMergeBackTransfer.id} has no resolvable source provider thread.`,
-      });
-    }
     if (pendingMergeBackTransfer !== undefined) {
       yield* mapDispatchError(command)(
         commandPolicy.ensureContextHandoff({
@@ -11605,8 +11599,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const mergeBackHandoff =
       pendingMergeBackTransfer === undefined ||
       mergeBackSourceProjection === null ||
-      mergeBackSourceRun === null ||
-      mergeBackSourceProviderThread === undefined
+      mergeBackSourceRun === null
         ? null
         : yield* contextHandoffService
             .prepareForkDelta({
@@ -11614,7 +11607,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               targetThreadId: command.threadId,
               targetRunId: runId,
               transferId: pendingMergeBackTransfer.id,
-              fromProviderThreadIds: [mergeBackSourceProviderThread.id],
+              fromProviderThreadIds:
+                mergeBackSourceProviderThread === undefined
+                  ? []
+                  : [mergeBackSourceProviderThread.id],
               toProviderThreadId: providerThread.id,
               fromProviderInstanceId: mergeBackSourceRun.providerInstanceId,
               toProviderInstanceId: modelSelection.instanceId,

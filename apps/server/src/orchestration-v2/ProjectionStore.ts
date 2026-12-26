@@ -920,7 +920,7 @@ export interface OlderSettledThreadsListing {
   readonly groupCounts: ReadonlyArray<OrchestrationV2OlderSettledGroupCount>;
 }
 
-export interface HealPlan {
+interface HealPlan {
   readonly threadId: ThreadId;
   /** Sessions still at work on an unreadable record, to close before the thread is healed. */
   readonly sessionIds: ReadonlyArray<ProviderSessionId>;
