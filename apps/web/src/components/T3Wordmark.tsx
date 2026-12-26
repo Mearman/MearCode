@@ -1,5 +1,7 @@
 import type { SVGProps } from "react";
 
+import { T3_WORDMARK_PATH } from "./t3WordmarkPath";
+
 export function T3Wordmark(props: SVGProps<SVGSVGElement>) {
   return (
     <svg {...props} viewBox="292 272 440 480" xmlns="http://www.w3.org/2000/svg">
