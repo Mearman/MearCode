@@ -778,6 +778,36 @@ describe("Spec: Turns cut by a lost provider", () => {
     );
   });
 
+  it.effect("says nothing about a finished turn whose background work is not restarted", () => {
+    const backgroundStory = Story.make({
+      name: "settled-refusal",
+      providers: {
+        claudeAgent: { driver: "claudeAgent", backgroundTasksEndWithProcess: true },
+      },
+    });
+    const t1 = Thread.ref("settled-refusal");
+    return backgroundStory(
+      Story.runningTurn(t1, "work"),
+      Story.emit(
+        Provider.backgroundTasks(t1, [
+          { taskId: "b8sleep180", kind: "command", description: "sleep 180", awaited: true },
+        ]),
+      ),
+      Story.emit(Provider.noWait(Provider.turnCompleted(t1))),
+      Story.updateSettings({
+        providerInstances: {
+          [ProviderInstanceId.make("claudeAgent")]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: false,
+          },
+        },
+      }),
+      Story.emit(Provider.streamEnded(t1)),
+      Story.runs(t1, ["completed"]),
+      Story.projection(t1, (p) => assert.deepEqual(notices(p), [])),
+    );
+  });
+
   const tick = {
     createdBy: "agent" as const,
     creationSource: "server" as const,

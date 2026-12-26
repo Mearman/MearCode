@@ -213,12 +213,6 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     );
     if (!enabled) return yield* skip("settings-unavailable");
     const threads = yield* ThreadManagementService.ThreadManagementService;
-    // A turn that stays cut says why in its thread, which every client shows.
-    const refuse = Effect.fn("RestartContinuation.refuse")(function* (reason: string) {
-      const message = continuationRefusedNotice(reason);
-      if (message !== undefined) yield* threads.noteContinuationRefused({ ...ids, message });
-      yield* skip(reason);
-    });
     const messageId = MessageId.make(`message:restart-continuation:${input.sourceRunId}`);
     const projection = yield* threads.getThreadRecords(
       input.threadId,
@@ -234,6 +228,15 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       return yield* skip("already-dispatched");
     const source = projection.runs.find((run) => run.id === input.sourceRunId);
     if (!source) return yield* skip("source-not-found");
+    // A turn that stays cut says why in its thread, which every client shows. A turn that had
+    // already finished was not cut, so only its background work is left unrestarted, unsaid.
+    const refuse = Effect.fn("RestartContinuation.refuse")(function* (reason: string) {
+      const message = isRestartNoteSource(source, projection.providerTurns)
+        ? undefined
+        : continuationRefusedNotice(reason);
+      if (message !== undefined) yield* threads.noteContinuationRefused({ ...ids, message });
+      yield* skip(reason);
+    });
     if (
       !isRestartContinuationSource(source, projection.providerTurns) &&
       !continuationFailedBeforePrompt(source, projection.providerTurns)
