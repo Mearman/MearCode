@@ -30,22 +30,29 @@ export async function saveThreadModes<E>(input: {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly createdAt: string;
+  /** For a send that may wait for a reconnect. */
+  readonly waitForSession?: boolean;
   readonly setRuntimeMode: Command<SetThreadRuntimeModeInput, E>;
   readonly setInteractionMode: Command<SetThreadInteractionModeInput, E>;
 }): Promise<AtomCommandResult<unknown, E> | null> {
-  const { environmentId, threadId, thread, runtimeMode, interactionMode, createdAt } = input;
+  const { environmentId, threadId, thread, runtimeMode, interactionMode } = input;
+  const shared = {
+    threadId,
+    createdAt: input.createdAt,
+    ...(input.waitForSession ? { waitForSession: true } : {}),
+  };
   let saved: AtomCommandResult<unknown, E> | null = null;
   if (threadModeNeedsSaving(thread, "runtimeMode", runtimeMode)) {
     saved = await input.setRuntimeMode({
       environmentId,
-      input: { threadId, runtimeMode, createdAt },
+      input: { ...shared, runtimeMode },
     });
     if (saved._tag === "Failure") return saved;
   }
   if (threadModeNeedsSaving(thread, "interactionMode", interactionMode)) {
     saved = await input.setInteractionMode({
       environmentId,
-      input: { threadId, interactionMode, createdAt },
+      input: { ...shared, interactionMode },
     });
   }
   return saved;

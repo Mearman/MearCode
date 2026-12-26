@@ -480,6 +480,7 @@ export function sendMessage(
       runtimeMode,
       interactionMode,
       createdAt: new Date().toISOString(),
+      waitForSession: input.onSent !== undefined,
       setRuntimeMode: (request) =>
         runAtomCommand(appAtomRegistry, threadEnvironment.setRuntimeMode, request),
       setInteractionMode: (request) =>
