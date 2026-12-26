@@ -254,6 +254,7 @@ export const readFollowingMoves = Effect.fn("mcp.readFollowingMoves")(function* 
   target: EnvironmentId | undefined,
   threadId: ThreadId,
   answer: MovedReadAnswer,
+  paged: boolean,
   read: (target: EnvironmentId | undefined, threadId: ThreadId) => Effect.Effect<A, E, R>,
   askWhereMoved: AskWhereMoved,
 ) {
@@ -283,12 +284,33 @@ export const readFollowingMoves = Effect.fn("mcp.readFollowingMoves")(function* 
           ),
         );
   };
+  // The thread's latest copy gave the cursor of a `paged` call, so an earlier one may refuse it. The
+  // refusal stands when that environment cannot say where the thread went, or names a copy already read.
+  const movedOnAfterRefusal = (environmentId: EnvironmentId | undefined, id: ThreadId) =>
+    !paged || environmentId === undefined || scope.client?.linked === true
+      ? Effect.undefined
+      : askWhereMoved(environmentId, id).pipe(
+          Effect.orElseSucceed(() => undefined),
+          Effect.map((to) =>
+            to === undefined || visited.has(copyKey(to.environmentId, to.threadId))
+              ? undefined
+              : to,
+          ),
+        );
+  let cursorRefused = false;
   let reply: { readonly value: A } | undefined;
   let readAt: Destination | undefined;
   let next = target === undefined ? yield* departedTo(threadId) : undefined;
   if (next === undefined) {
-    reply = { value: yield* read(target, threadId) };
-    next = yield* movedOn(target, threadId, reply.value);
+    const first = yield* Effect.result(read(target, threadId));
+    if (first._tag === "Success") {
+      reply = { value: first.success };
+      next = yield* movedOn(target, threadId, first.success);
+    } else {
+      next = yield* movedOnAfterRefusal(target, threadId);
+      if (next === undefined) return yield* Effect.fail(first.failure);
+      cursorRefused = true;
+    }
   }
   let refusal: string | undefined;
   while (next !== undefined && !visited.has(copyKey(next.environmentId, next.threadId))) {
@@ -302,8 +324,15 @@ export const readFollowingMoves = Effect.fn("mcp.readFollowingMoves")(function* 
     }
     const attempt = yield* Effect.result(read(environmentId, at.threadId));
     if (attempt._tag === "Failure") {
+      const onward = yield* movedOnAfterRefusal(environmentId, at.threadId);
+      if (onward !== undefined) {
+        cursorRefused = true;
+        next = onward;
+        continue;
+      }
       const failure: unknown = attempt.failure;
-      if (answer === "destination-only" && scope.client?.linked !== true) {
+      const onlyThere = answer === "destination-only" || (cursorRefused && reply === undefined);
+      if (onlyThere && scope.client?.linked !== true) {
         if (!isMcpFailure(failure)) return yield* Effect.fail(attempt.failure);
         return yield* notAnswered(threadId, at, failure);
       }
