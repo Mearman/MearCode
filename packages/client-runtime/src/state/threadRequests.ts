@@ -590,6 +590,8 @@ export function derivePendingThreadRequests(
       requestId: request.id,
       requestKind: request.kind,
       createdAt: DateTime.formatIso(request.createdAt),
+      // Some adapters send a request before its card, and nobody approves what they cannot see.
+      ...(item === undefined ? { cut: true as const } : {}),
       ...(item?.type === "approval_request" && item.prompt ? { detail: item.prompt } : {}),
       ...(item?.type === "approval_request" && item.reason ? { reason: item.reason } : {}),
       ...(item?.type === "approval_request" && item.fullAccessOverride

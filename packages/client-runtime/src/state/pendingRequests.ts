@@ -91,7 +91,6 @@ function pendingRequestsInPage(
           !passed.has(item.id),
     ),
     cut: cardless,
-    failed: cardless,
     paged: true,
     passed: [...passed],
   };
@@ -223,22 +222,29 @@ export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRe
   // One page at a time per environment; a read superseded while queued is interrupted unsent.
   const lock = pageLocks.get(supervisor) ?? Semaphore.makeUnsafe(1);
   pageLocks.set(supervisor, lock);
+  // The last page had, which a later lost load must not replace.
+  let latest = Option.none<LoadedRequests>();
   // Backing off outside the lock, so one thread's lost page does not hold up the others.
-  const loaded = yield* lock
+  yield* lock
     .withPermits(1)(loader.load(prepared.value, threadId))
     .pipe(
-      Effect.filterOrFail(
-        (page) => page._tag !== "unavailable",
-        (page) => page,
-      ),
+      Effect.flatMap((page) => {
+        if (page._tag === "unavailable") return Effect.fail("unavailable" as const);
+        const read =
+          page._tag === "present"
+            ? pendingRequestsInPage(page.snapshot.snapshotSequence, page.snapshot.projection)
+            : NOTHING_PENDING;
+        latest = Option.some(read);
+        if (read.cut.length === 0) return Effect.void;
+        // A card still on its way changes nothing that would ask for the page again.
+        return emit(read).pipe(Effect.andThen(Effect.fail("awaiting-card" as const)));
+      }),
       Effect.retry(RETRY),
-      Effect.option,
+      Effect.ignore,
     );
-  if (Option.isNone(loaded)) return lostRead(previous);
-  const page = loaded.value;
-  return page._tag === "present"
-    ? pendingRequestsInPage(page.snapshot.snapshotSequence, page.snapshot.projection)
-    : NOTHING_PENDING;
+  if (Option.isNone(latest)) return lostRead(previous);
+  const read = latest.value;
+  return read.cut.length === 0 ? read : { ...read, failed: read.cut };
 });
 
 export function pendingRequestsFromRead(read: LoadedRequests): PendingThreadRequests {
@@ -276,20 +282,21 @@ function withThreadCopies(
   read: OrchestrationV2PendingRequests,
   own: PendingThreadRequests,
 ): PendingThreadRequests {
-  // Where the read has no card, an older copy of the thread cannot have one either.
-  const carded = new Set<string>(read.turnItems.map(requestIdOf));
   const cut = new Set<string>(
-    read.cut.filter(
-      (id) => carded.has(id) && read.runtimeRequests.some((request) => request.id === id),
-    ),
+    read.cut.filter((id) => read.runtimeRequests.some((request) => request.id === id)),
   );
   if (cut.size === 0) return shown;
-  const merge = <T extends { readonly requestId: RuntimeRequestId }>(
+  const merge = <
+    T extends { readonly requestId: RuntimeRequestId; readonly cut?: true | undefined },
+  >(
     entries: ReadonlyArray<T>,
     copies: ReadonlyArray<T>,
   ): ReadonlyArray<T> => {
     const whole = new Map(
-      copies.filter((copy) => cut.has(copy.requestId)).map((copy) => [copy.requestId, copy]),
+      copies
+        // A copy without its card is no more whole than the read's.
+        .filter((copy) => cut.has(copy.requestId) && !copy.cut)
+        .map((copy) => [copy.requestId, copy]),
     );
     const replaced = entries.map((entry) => {
       const copy = whole.get(entry.requestId);
@@ -544,7 +551,8 @@ export function createPendingRequestAtoms<R, E>(input: {
       if (lost.length === 0) return false;
       const own = get(input.detail.pendingRequestsAtom(ref));
       const held = new Set<string>([
-        ...(own?.approvals ?? []).map((entry) => entry.requestId),
+        // One without its card holds nothing to show.
+        ...(own?.approvals ?? []).filter((entry) => !entry.cut).map((entry) => entry.requestId),
         ...(own?.userInputs ?? []).map((entry) => entry.requestId),
         ...get(input.detail.visibleTurnItemsAtom(ref)).map((row) => row.sourceItemId),
       ]);
