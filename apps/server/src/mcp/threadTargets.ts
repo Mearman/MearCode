@@ -259,11 +259,20 @@ export const readFollowingMoves = Effect.fn("mcp.readFollowingMoves")(function* 
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const visited = new Set([copyKey(target ?? scope.environmentId, threadId)]);
   // A copy that moved on answers as if it were the thread, so a reply that does not say is checked.
+  // The reply is good without the check, so one that fails does not lose it.
   const movedOn = (environmentId: EnvironmentId | undefined, id: ThreadId, value: A) => {
     const said = movedOnFrom(value);
     return said !== undefined || answer === "earlier-copy" || environmentId === undefined
       ? Effect.succeed(said)
-      : askWhereMoved(environmentId, id);
+      : askWhereMoved(environmentId, id).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Could not ask a linked environment whether a thread moved on", {
+              environmentId,
+              threadId: id,
+              error,
+            }).pipe(Effect.as(undefined)),
+          ),
+        );
   };
   let reply: { readonly value: A } | undefined;
   let readAt: Destination | undefined;
