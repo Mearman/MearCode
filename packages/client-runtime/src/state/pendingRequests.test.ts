@@ -116,6 +116,7 @@ const makeSupervisor = Effect.fn("TestPendingRequests.makeSupervisor")(function*
   readonly commands: OrchestrationV2Command[];
   readonly capability: boolean;
   readonly paging?: boolean;
+  readonly phase?: SupervisorConnectionState["phase"];
   readonly serve?: (
     requested: OrchestrationV2GetPendingRequestsInput,
   ) =>
@@ -153,7 +154,7 @@ const makeSupervisor = Effect.fn("TestPendingRequests.makeSupervisor")(function*
   const connected: SupervisorConnectionState = {
     ...AVAILABLE_CONNECTION_STATE,
     desired: true,
-    phase: "connected",
+    phase: input.phase ?? "connected",
   };
   return EnvironmentSupervisor.EnvironmentSupervisor.of({
     target: new PrimaryConnectionTarget({
@@ -495,21 +496,22 @@ describe("pending requests without their thread", () => {
 
       lost = false;
       atoms.retry(registry, ref);
-      yield* becomes(atoms.loadFailedAtom(ref), false);
-      expect(registry.get(atoms.waitingRequestsAtom(ref))?.approvals[0]).toMatchObject({
-        detail: "rm -r build",
-      });
-      expect(registry.get(atoms.waitingRequestsAtom(ref))?.approvals[0]?.cut).toBeUndefined();
+      const whole = yield* AtomRegistry.toStream(registry, atoms.waitingRequestsAtom(ref)).pipe(
+        Stream.filter((value) => value?.approvals[0]?.detail === "rm -r build"),
+        Stream.runHead,
+      );
+      expect(Option.getOrThrow(whole)?.approvals[0]?.cut).toBeUndefined();
+      expect(registry.get(atoms.loadFailedAtom(ref))).toBe(false);
     }),
   );
 
   it.effect("says nothing is lost while the environment is merely disconnected", () =>
     Effect.gen(function* () {
       const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };
-      const supervisor = yield* makeSupervisor({ reads: [], commands: [], capability: true });
-      yield* SubscriptionRef.set(supervisor.state, {
-        ...AVAILABLE_CONNECTION_STATE,
-        desired: true,
+      const supervisor = yield* makeSupervisor({
+        reads: [],
+        commands: [],
+        capability: true,
         phase: "offline",
       });
       const { atoms, registry } = yield* mountAtoms(supervisor, waiting("approval", 1));
