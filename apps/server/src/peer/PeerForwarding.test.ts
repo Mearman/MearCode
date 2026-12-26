@@ -1211,6 +1211,21 @@ it.effect("pages a linked environment's scheduled tasks, and answers an older ca
         {},
         Schema.Struct({ providers: Schema.Array(OrchestratorMcpProviderCapability) }),
       );
+      const found = yield* overLink(
+        "t3_thread_search",
+        { query: "box-auto" },
+        Schema.Struct({
+          matches: Schema.Array(
+            Schema.Struct({
+              threadId: ThreadId,
+              projectId: ProjectId,
+              title: Schema.String,
+              source: Schema.Literals(["title", "user", "assistant"]),
+            }),
+          ),
+        }),
+      );
+      expect(found.matches.map((match) => match.threadId)).toContain(boxThread);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

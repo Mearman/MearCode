@@ -155,6 +155,8 @@ const CANDIDATES: ReadonlyArray<unknown> = [
   "https://a.example",
   "data:image/png;base64,AAAA",
   "https://accounts.google.com/signin/continue?a=a",
+  "2026-01-01T00:00:00Z",
+  "{{body.id}}",
 ];
 
 /** Rises with each leaf, in field order, so that text is distinct and `start` precedes `end`. */

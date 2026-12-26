@@ -1,20 +1,57 @@
 import { assert, describe, it } from "@effect/vitest";
+import { NonNegativeInt, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DeviceToolListResult } from "@t3tools/contracts/device";
+import { VcsListRefsResult } from "@t3tools/contracts/git";
+import { HomeWidget } from "@t3tools/contracts/homeWidget";
+import { OrchestrationV2ContextTransfer } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpEnvironmentLink,
+  OrchestratorMcpEnvironmentLinksResult,
+  OrchestratorMcpProviderCapability,
+  OrchestratorMcpScheduledTask,
+  OrchestratorMcpThreadListItem,
+  OrchestratorMcpThreadListResult,
+  OrchestratorMcpThreadMoved,
+} from "@t3tools/contracts/orchestratorMcp";
+import { PreviewListResult } from "@t3tools/contracts/preview";
+import { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  PullRequestChecksState,
+  PullRequestReviewDecision,
+  PullRequestState,
+} from "@t3tools/contracts/pullRequest";
+import { OrchestrationThreadSearchMatch } from "@t3tools/contracts/threadSearch";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
+import * as SchemaAST from "effect/SchemaAST";
+import * as Struct from "effect/Struct";
 import * as Tool from "effect/ai/Tool";
 
+import { variants } from "../../../../scripts/stock-decode/variants.ts";
 import { AGENT_LIST_MAX_BYTES, listHere, listPolicies } from "./listTools.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { DeviceStandardToolkit } from "./toolkits/device/tools.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
-import { IssuesToolkit } from "./toolkits/issues/tools.ts";
+import {
+  IssueEntry,
+  IssuesToolkit,
+  ListIssuesResult,
+  ListThreadIssuesResult,
+  ThreadIssueEntry,
+} from "./toolkits/issues/tools.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
-import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
+import {
+  ListPullRequestsResult,
+  ListThreadPullRequestsResult,
+  PullRequestsToolkit,
+  ThreadPullRequestEntry,
+} from "./toolkits/pullRequests/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 
@@ -98,6 +135,115 @@ const listsWithFields = lists.flatMap((list) => {
   const { fields } = list.policy;
   return fields === undefined ? [] : [{ ...list, fields }];
 });
+
+const [queuePage] = ThreadToolkit.tools.t3_queue.successSchema.members;
+/** What a release from before `fields` decodes each list's reply with, where every field is required. */
+const olderResults: Readonly<Record<string, Schema.Top>> = {
+  list_scheduled_tasks: Schema.Struct({ tasks: Schema.Array(OrchestratorMcpScheduledTask) }),
+  orchestrator_capabilities: Schema.Struct({
+    ...Struct.omit(OrchestratorMcpCapabilitiesResult.fields, ["nextCursor"]),
+    providers: Schema.Array(OrchestratorMcpProviderCapability),
+  }),
+  t3_environment_links: Schema.Struct({
+    ...Struct.omit(OrchestratorMcpEnvironmentLinksResult.fields, ["nextCursor"]),
+    links: Schema.Array(OrchestratorMcpEnvironmentLink),
+  }),
+  t3_thread_list: Schema.Struct({
+    ...OrchestratorMcpThreadListResult.fields,
+    threads: Schema.Array(OrchestratorMcpThreadListItem),
+  }),
+  t3_project_list: Schema.Struct({
+    projects: Schema.Array(Project),
+    nextCursor: Schema.NullOr(NonNegativeInt),
+  }),
+  t3_queue: Schema.Struct({
+    ...queuePage.fields,
+    items: Schema.Array(
+      queuePage.fields.items.value.mapFields((fields) => ({
+        ...fields,
+        text: Schema.String,
+        truncated: Schema.Boolean,
+      })),
+    ),
+  }),
+  t3_pending_request: Schema.Struct({
+    moved: OrchestratorMcpThreadMoved,
+    requestIds: Schema.Array(Schema.String),
+  }),
+  t3_thread_transfer: Schema.Struct({
+    moved: OrchestratorMcpThreadMoved,
+    transfers: Schema.Array(
+      Schema.Struct(
+        Struct.pick(OrchestrationV2ContextTransfer.fields, [
+          "id",
+          "sourceThreadId",
+          "targetThreadId",
+          "status",
+        ]),
+      ),
+    ),
+  }),
+  t3_thread_search: Schema.Struct({
+    currentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+    matches: Schema.Array(
+      Schema.Struct({
+        ...Struct.pick(OrchestrationThreadSearchMatch.fields, ["threadId", "projectId"]),
+        title: Schema.String,
+        link: Schema.optional(Schema.String),
+        source: Schema.Literals(["title", "user", "assistant"]),
+        snippet: Schema.optional(OrchestrationThreadSearchMatch.fields.snippet),
+        messageCreatedAt: Schema.optional(OrchestrationThreadSearchMatch.fields.messageCreatedAt),
+      }),
+    ),
+  }),
+  t3_mcp_servers_read: Schema.Struct(
+    Struct.omit(EnvironmentToolkit.tools.t3_mcp_servers_read.successSchema.fields, ["nextCursor"]),
+  ),
+  t3_widget_list: Schema.Struct({ widgets: Schema.Array(HomeWidget) }),
+  t3_preview_list: Schema.Struct({
+    ...PreviewListResult.fields,
+    nextCursor: Schema.NullOr(NonNegativeInt),
+  }),
+  t3_worktree_list: Schema.Struct({
+    ...VcsListRefsResult.fields,
+    moved: OrchestratorMcpThreadMoved,
+  }),
+  device_list: DeviceToolListResult,
+  list_thread_pull_requests: Schema.Struct({
+    ...ListThreadPullRequestsResult.fields,
+    pullRequests: Schema.Array(ThreadPullRequestEntry),
+  }),
+  pull_request_list: Schema.Struct({
+    ...ListPullRequestsResult.fields,
+    pullRequests: Schema.Array(
+      Schema.Struct({
+        ...Struct.pick(ThreadPullRequestEntry.fields, ["number", "url"]),
+        title: Schema.String,
+        author: Schema.NullOr(Schema.String),
+        headBranch: Schema.String,
+        baseBranch: Schema.String,
+        state: PullRequestState,
+        isDraft: Schema.Boolean,
+        reviewDecision: Schema.NullOr(PullRequestReviewDecision),
+        checksState: Schema.NullOr(PullRequestChecksState),
+        updatedAt: Schema.String,
+      }),
+    ),
+  }),
+  list_issues: Schema.Struct({ ...ListIssuesResult.fields, issues: Schema.Array(IssueEntry) }),
+  list_thread_issues: Schema.Struct({
+    ...Struct.omit(ListThreadIssuesResult.fields, ["nextCursor"]),
+    issues: Schema.Array(ThreadIssueEntry),
+  }),
+};
+const olderLists = lists.flatMap(({ name, policy }) => {
+  const older = olderResults[name];
+  return older === undefined ? [] : [{ name, policy, older }];
+});
+
+/** `schema` as it goes over the wire. */
+const jsonCodec = ({ ast }: Schema.Top) =>
+  Schema.toCodecJson(Schema.make<Schema.Codec<unknown>>(ast));
 
 describe("listTools", () => {
   it.effect.each(lists)(
@@ -183,5 +329,26 @@ describe("listTools", () => {
       assert.includeMembers(asked, examples);
       assert.equal(examples.length > 0, asked.length > 0);
     },
+  );
+
+  it.effect.each(olderLists)(
+    "$name gives an older release its whole reply, as that release decodes it",
+    ({ name, policy, older }) =>
+      Effect.gen(function* () {
+        const written = jsonCodec(tools[name]!.successSchema);
+        const read = jsonCodec(older);
+        const encode = Schema.encodeUnknownEffect(written);
+        const decode = Schema.decodeUnknownEffect(read);
+        const replies = variants(SchemaAST.toType(older.ast));
+        assert.isNotEmpty(replies);
+        for (const reply of replies) {
+          for (const scope of outside) {
+            const answered = yield* listHere(name, scope, listing(policy), () =>
+              Effect.succeed(reply),
+            );
+            assert.deepEqual(yield* decode(yield* encode(answered)), reply);
+          }
+        }
+      }),
   );
 });
