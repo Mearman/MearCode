@@ -3,7 +3,7 @@ import { HomeWidget, HomeWidgetContent } from "@t3tools/contracts/homeWidget";
 import {
   OrchestratorMcpAddedNextCursor,
   OrchestratorMcpFailure,
-  orchestratorMcpListPage,
+  orchestratorMcpKeyedListPage,
 } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
@@ -39,7 +39,7 @@ const WidgetSetTool = Tool.make("t3_widget_set", {
 const WidgetListTool = Tool.make("t3_widget_list", {
   ...shared,
   description: "List this environment's phone Home Screen widgets with their ids and content.",
-  parameters: Schema.Struct(orchestratorMcpListPage(["threadId", "createdAt", "updatedAt"])),
+  parameters: Schema.Struct(orchestratorMcpKeyedListPage(["threadId", "createdAt", "updatedAt"])),
   success: Schema.Struct({
     widgets: Schema.Array(
       HomeWidget.mapFields(Struct.mapPick(["elements", "createdAt", "updatedAt"], Schema.optional)),

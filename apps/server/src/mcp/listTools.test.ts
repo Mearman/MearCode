@@ -31,7 +31,7 @@ import * as Struct from "effect/Struct";
 import * as Tool from "effect/ai/Tool";
 
 import { variants } from "../../../../scripts/stock-decode/variants.ts";
-import { AGENT_LIST_MAX_BYTES, listHere, listPolicies } from "./listTools.ts";
+import { AGENT_LIST_MAX_BYTES, listHere, listPolicies, listThere } from "./listTools.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { DeviceStandardToolkit } from "./toolkits/device/tools.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
@@ -102,8 +102,14 @@ const fixture = (name: string, policy: Policy) => {
   const servers = name === "t3_mcp_servers_read";
   const listed = (page: typeof rows, from = 0) =>
     servers ? Object.fromEntries(page.map((row, index) => [`server-${from + index}`, row])) : page;
+  const without = (index: number): Reply => ({
+    [policy.rows]: servers
+      ? Object.fromEntries(Object.entries(listed(rows)).toSpliced(index, 1))
+      : rows.toSpliced(index, 1),
+  });
   return {
     reply: { [policy.rows]: listed(rows) },
+    without,
     /** Answers as the tool's handler does: with every row, or with a page of them. */
     handle: (params: Reply): Effect.Effect<Reply> => {
       if (policy.paging === "slice") return Effect.succeed({ [policy.rows]: listed(rows) });
@@ -278,6 +284,41 @@ describe("listTools", () => {
           seen,
           Array.from({ length: ROWS }, (_, index) => `${index}`),
         );
+      }),
+  );
+
+  it.effect.each(lists.filter(({ policy }) => policy.paging === "slice"))(
+    "$name finds the next page after a row of the last one is gone",
+    ({ name, policy, reply, without }) =>
+      Effect.gen(function* () {
+        const page = (params: Reply, listed: Reply) =>
+          listHere(name, agent, { ...listing(policy), limit: 2, ...params }, () =>
+            Effect.succeed(listed),
+          );
+        const cursor = nextCursorOf(yield* page({}, reply));
+        const second = rowsOf(policy, yield* page({ cursor }, reply));
+        assert.deepEqual(rowsOf(policy, yield* page({ cursor }, without(0))), second);
+        // The row the cursor names is gone, so nothing says where to go on.
+        const refused = yield* page({ cursor }, without(1)).pipe(Effect.asVoid, Effect.flip);
+        assert.include(refused.message, "without a cursor");
+      }),
+  );
+
+  it.effect.each(lists.filter(({ policy }) => policy.action !== undefined))(
+    "$name sends another action to a linked environment without page or fields",
+    ({ name }) =>
+      Effect.gen(function* () {
+        const there = yield* listThere(name, agent, {
+          action: "not-the-listing-one",
+          threadId: "thread:there",
+          cursor: 0,
+          limit: 20,
+          fields: ["status"],
+        });
+        assert.deepEqual(there?.params, {
+          action: "not-the-listing-one",
+          threadId: "thread:there",
+        });
       }),
   );
 
