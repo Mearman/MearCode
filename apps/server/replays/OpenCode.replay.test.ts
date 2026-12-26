@@ -283,7 +283,7 @@ describe("OpenCode replay fixtures", () => {
       status: "interrupted",
       result: "lost its connection",
     },
-  ])(
+  ] as const)(
     "settles a background subagent that $name while the stream was lost, and takes the next turn",
     ({ finished, status, result: shown }) =>
       Effect.gen(function* () {
