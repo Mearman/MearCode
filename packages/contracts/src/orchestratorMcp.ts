@@ -475,11 +475,17 @@ export const orchestratorMcpListPage = (hidden: ReadonlyArray<string>, maximum =
   fields: orchestratorMcpListFields(hidden),
 });
 
+/** What a list tool takes whose cursor names the last row given. */
+export const orchestratorMcpKeyedListPage = (hidden: ReadonlyArray<string>) => ({
+  ...orchestratorMcpListPage(hidden),
+  cursor: Schema.optional(Schema.String),
+});
+
 /**
  * A list's `nextCursor` where the list once had none. A caller that names no page and is not an
  * agent in a thread there gets every row and no cursor, as an older server answers.
  */
-export const OrchestratorMcpAddedNextCursor = Schema.optional(Schema.NullOr(NonNegativeInt));
+export const OrchestratorMcpAddedNextCursor = Schema.optional(Schema.NullOr(Schema.String));
 
 export const OrchestratorMcpThreadListInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
@@ -910,7 +916,7 @@ export const OrchestratorMcpCapabilitiesInput = Schema.Struct({
       description: "Re-probe provider model catalogs.",
     }),
   ),
-  ...orchestratorMcpListPage(["canRunCrossProviderChildTask"]),
+  ...orchestratorMcpKeyedListPage(["canRunCrossProviderChildTask"]),
 });
 export type OrchestratorMcpCapabilitiesInput = typeof OrchestratorMcpCapabilitiesInput.Type;
 
@@ -1082,7 +1088,7 @@ export const OrchestratorMcpEnvironmentLink = Schema.Struct({
 export type OrchestratorMcpEnvironmentLink = typeof OrchestratorMcpEnvironmentLink.Type;
 
 export const OrchestratorMcpEnvironmentLinksInput = Schema.Struct(
-  orchestratorMcpListPage(["expiresAt"]),
+  orchestratorMcpKeyedListPage(["expiresAt"]),
 );
 
 export const OrchestratorMcpEnvironmentLinksResult = Schema.Struct({
@@ -1196,7 +1202,7 @@ export const OrchestratorMcpListScheduledTasksInput = Schema.Struct({
     }),
   ),
   scheduledTaskId: Schema.optional(ScheduledTaskId),
-  ...orchestratorMcpListPage(["prompt", "projectId"]),
+  ...orchestratorMcpKeyedListPage(["prompt", "projectId"]),
 });
 export type OrchestratorMcpListScheduledTasksInput =
   typeof OrchestratorMcpListScheduledTasksInput.Type;

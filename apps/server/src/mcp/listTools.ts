@@ -2,6 +2,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { T3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
+import * as Struct from "effect/Struct";
 import type * as Tool from "effect/ai/Tool";
 
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
@@ -30,7 +31,7 @@ type FieldDecision =
   | "set"
   | "asked"
   | "withheld"
-  | ((value: unknown, reply: Reply) => unknown);
+  | ((value: unknown, reply: Reply, row: object) => unknown);
 
 interface ListPolicy {
   /** The field of the reply with the rows: an array, or a record of them by name. */
@@ -44,6 +45,10 @@ interface ListPolicy {
    * `own`: the handler pages by a cursor only it can move.
    */
   readonly paging: "slice" | "offset" | "own";
+  /**
+   * The fields that together name a row of a `slice`. Its cursor is the last row given, so rows removed between pages hide none. Without them a row is a plain id, or named by the record.
+   */
+  readonly keyedBy?: ReadonlyArray<string>;
   /** The page of an agent in a thread here that names no `limit`. */
   readonly agentLimit: number;
   /** Took `limit` before it had a cursor, so a `limit` alone does not say the caller can page. */
@@ -98,6 +103,12 @@ type PolicyFor<Name, Rows extends string, Row> = [Row] extends [never]
 
 const NOT_A_LIST = "not a list";
 
+/** The models of a provider that cannot run a child task would only crowd out one that can. */
+const ofRunnable = (value: unknown, _reply: Reply, row: object) =>
+  Predicate.hasProperty(row, "canRunChildTask") && row.canRunChildTask === false
+    ? undefined
+    : value;
+
 /** A tool that takes `fields` lists, and one that takes no page cannot be said to. */
 type DecisionFor<Name> =
   "limit" extends ParameterOf<Name>
@@ -116,6 +127,7 @@ const LIST_TOOLS = {
   list_scheduled_tasks: {
     rows: "tasks",
     paging: "slice",
+    keyedBy: ["scheduledTaskId"],
     agentLimit: 20,
     oneRowBy: "scheduledTaskId",
     fields: {
@@ -140,13 +152,14 @@ const LIST_TOOLS = {
   orchestrator_capabilities: {
     rows: "providers",
     paging: "slice",
+    keyedBy: ["providerInstanceId"],
     agentLimit: 10,
     fields: {
       providerInstanceId: "always",
       driverKind: "always",
       displayName: "set",
-      models: "shown",
-      omittedModels: "shown",
+      models: ofRunnable,
+      omittedModels: ofRunnable,
       runtimeModes: "shown",
       canRunChildTask: "always",
       canRunCrossProviderChildTask: "asked",
@@ -156,6 +169,7 @@ const LIST_TOOLS = {
   t3_environment_links: {
     rows: "links",
     paging: "slice",
+    keyedBy: ["environmentId"],
     agentLimit: 20,
     fields: {
       environmentId: "always",
@@ -261,6 +275,7 @@ const LIST_TOOLS = {
   t3_thread_transfer: {
     rows: "transfers",
     paging: "slice",
+    keyedBy: ["id"],
     agentLimit: 20,
     action: "status",
     fields: {
@@ -273,6 +288,7 @@ const LIST_TOOLS = {
   t3_thread_search: {
     rows: "matches",
     paging: "slice",
+    keyedBy: ["threadId"],
     // As many as a search finds, so only size cuts the page.
     agentLimit: 50,
     limitAloneIsOneReply: true,
@@ -305,6 +321,7 @@ const LIST_TOOLS = {
   t3_widget_list: {
     rows: "widgets",
     paging: "slice",
+    keyedBy: ["id"],
     agentLimit: 10,
     fields: {
       id: "always",
@@ -356,6 +373,7 @@ const LIST_TOOLS = {
   device_list: {
     rows: "devices",
     paging: "slice",
+    keyedBy: ["hostId", "id"],
     agentLimit: 50,
     fields: {
       hostId: "always",
@@ -428,6 +446,7 @@ const LIST_TOOLS = {
   list_thread_issues: {
     rows: "issues",
     paging: "slice",
+    keyedBy: ["url"],
     agentLimit: 20,
     fields: {
       url: "always",
@@ -589,8 +608,8 @@ export const rowsWithinBytes = (
 const isUnset = (value: unknown) =>
   !value || (typeof value === "object" && Object.keys(value).length === 0);
 
-const shownValue = (decision: FieldDecision, value: unknown, reply: Reply) => {
-  if (typeof decision === "function") return decision(value, reply);
+const shownValue = (decision: FieldDecision, value: unknown, reply: Reply, row: object) => {
+  if (typeof decision === "function") return decision(value, reply, row);
   if (decision === "asked" || (decision === "set" && isUnset(value))) return undefined;
   return value;
 };
@@ -609,7 +628,7 @@ const rowFor = (
       if (decision === "always") return [[name, value]];
       const shown =
         named === undefined
-          ? shownValue(decision, value, reply)
+          ? shownValue(decision, value, reply, row)
           : named.includes(name)
             ? value
             : undefined;
@@ -673,6 +692,21 @@ const checkFields = (
       );
 };
 
+type Entry = readonly [key: string, row: unknown];
+
+/** What a cursor calls a row of a `slice`. */
+const rowKey = ({ keyedBy }: ListPolicy, [key, row]: Entry) => {
+  if (typeof row === "string") return row;
+  return keyedBy === undefined || !Predicate.isObject(row)
+    ? key
+    : keyedBy.map((field) => String(row[field])).join(" ");
+};
+
+const cursorAfter = (policy: ListPolicy, page: ReadonlyArray<Entry>) => {
+  const last = page.at(-1);
+  return last === undefined ? null : rowKey(policy, last);
+};
+
 /** The reply with this caller's fields, and for an agent no more rows than fit its budget. */
 const fitReply = (
   policy: ListPolicy,
@@ -706,8 +740,12 @@ const fitReply = (
     AGENT_LIST_MAX_BYTES,
   );
   if (kept === rows.length) return withRows(rows);
+  const page = rows.slice(0, kept);
   const start = typeof input.cursor === "number" ? input.cursor : 0;
-  return { ...withRows(rows.slice(0, kept)), nextCursor: start + kept };
+  return {
+    ...withRows(page),
+    nextCursor: policy.paging === "slice" ? cursorAfter(policy, page) : start + kept,
+  };
 };
 
 /**
@@ -737,25 +775,38 @@ export const listHere = <E, R>(
     scope.thread !== undefined ||
     input.cursor !== undefined ||
     (input.limit !== undefined && policy.limitAloneIsOneReply !== true);
-  const start = typeof input.cursor === "number" ? input.cursor : 0;
+  // Clients that fill every optional field send "", which names no row.
+  const after = input.cursor ?? "";
   const { limit: _limit, ...unpaged } = params;
   return checked.pipe(
-    Effect.andThen(handle(paged ? { ...unpaged, cursor: start } : params)),
-    Effect.map((answer) => {
-      if (!Predicate.isObject(answer)) return answer;
+    Effect.andThen(handle(paged ? { ...unpaged, cursor: after } : params)),
+    Effect.flatMap((answer): Effect.Effect<unknown, OrchestratorMcpFailure> => {
+      if (!Predicate.isObject(answer)) return Effect.succeed(answer);
       const listed = answer[policy.rows];
       if (!paged || !Predicate.isObjectOrArray(listed))
-        return fitReply(policy, scope, input, answer);
+        return Effect.succeed(fitReply(policy, scope, input, answer));
       const all = Object.entries(listed);
+      const last = after === "" ? -1 : all.findIndex((entry) => rowKey(policy, entry) === after);
+      if (after !== "" && last === -1) {
+        return Effect.fail(
+          new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `The row this cursor names has left the list. Call ${name} again without a cursor.`,
+          }),
+        );
+      }
+      const start = last + 1;
       const end = limit === undefined ? all.length : start + limit;
       const page = all.slice(start, end);
-      return fitReply(policy, scope, input, {
-        ...answer,
-        [policy.rows]: Array.isArray(listed)
-          ? page.map(([, row]) => row)
-          : Object.fromEntries(page),
-        nextCursor: end < all.length ? end : null,
-      });
+      return Effect.succeed(
+        fitReply(policy, scope, input, {
+          ...answer,
+          [policy.rows]: Array.isArray(listed)
+            ? page.map(([, row]) => row)
+            : Object.fromEntries(page),
+          nextCursor: end < all.length ? cursorAfter(policy, page) : null,
+        }),
+      );
     }),
   );
 };
@@ -772,7 +823,15 @@ export const listThere = Effect.fn("listTools.listThere")(function* (
   params: Reply,
 ) {
   const policy = policyOf(name, params);
-  if (policy === undefined) return undefined;
+  if (policy === undefined) {
+    if (!listPolicies.has(name)) return undefined;
+    // Its other actions page nothing, and an older machine refuses a call that names a page.
+    return {
+      params: Struct.omit(params, ["limit", "cursor", "fields"]),
+      droppable: undefined,
+      shape: (reply: unknown) => reply,
+    };
+  }
   const input: ListArguments & Reply = params;
   yield* checkFields(name, policy, scope, namedFields(input));
   const paging =
@@ -780,10 +839,10 @@ export const listThere = Effect.fn("listTools.listThere")(function* (
       ? {}
       : {
           limit: input.limit ?? policy.agentLimit,
-          ...(policy.paging === "slice" ? { cursor: input.cursor ?? 0 } : {}),
+          ...(policy.paging === "slice" ? { cursor: input.cursor ?? "" } : {}),
         };
   // A later page of a list the other machine cannot page does not exist, so that call fails.
-  const firstPage = input.cursor === undefined || input.cursor === 0;
+  const firstPage = input.cursor === undefined || input.cursor === "";
   // An older machine took this `limit`, so only the cursor may be new to it.
   const page = policy.limitAloneIsOneReply === true ? ["cursor"] : ["limit", "cursor"];
   const droppable: ReadonlyArray<ReadonlyArray<string>> = [

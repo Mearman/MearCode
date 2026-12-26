@@ -1160,7 +1160,7 @@ const olderBox = (tool: string, newer: ReadonlyArray<string>) =>
 
 const TaskPage = Schema.Struct({
   tasks: Schema.Array(Schema.Struct({ scheduledTaskId: ScheduledTaskId })),
-  nextCursor: Schema.optional(Schema.NullOr(Schema.Number)),
+  nextCursor: Schema.optional(Schema.NullOr(Schema.String)),
 });
 const decodeTaskPage = Schema.decodeUnknownEffect(TaskPage);
 const listBoxTasks = (a: Laptop, args: Record<string, unknown>) =>
@@ -1177,9 +1177,9 @@ it.effect("pages a linked environment's scheduled tasks, and answers an older ca
     Effect.gen(function* () {
       const { a } = yield* setupLinked("auto");
       const seen: Array<ScheduledTaskId> = [];
-      let cursor: number | null | undefined = 0;
-      while (typeof cursor === "number") {
-        const page: typeof TaskPage.Type = yield* listBoxTasks(a, cursor === 0 ? {} : { cursor });
+      let cursor: string | null | undefined = "";
+      while (typeof cursor === "string") {
+        const page: typeof TaskPage.Type = yield* listBoxTasks(a, cursor === "" ? {} : { cursor });
         expect(page.tasks.length).toBeLessThan(boxTaskIds.length);
         seen.push(...page.tasks.map((task) => task.scheduledTaskId));
         cursor = page.nextCursor;
@@ -1252,9 +1252,31 @@ it.effect("lists every scheduled task of an environment whose list has no pages"
         const later = yield* a.call("thread:laptop-full", "list_scheduled_tasks", {
           environmentId: box.environmentId,
           projectId: boxProject,
-          cursor: 20,
+          cursor: boxTaskIds[19],
         });
         expect(failureOf(later)?.message).toContain('"cursor"');
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, older));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("forks a thread of an older environment when the call fills in page arguments", () =>
+  Effect.gen(function* () {
+    const older = yield* olderBox("t3_thread_transfer", ["cursor", "limit", "fields"]);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { a, seen } = yield* setupLinked("auto");
+        const forked = yield* a.call("thread:laptop-full", "t3_thread_transfer", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          action: "fork",
+          cursor: "",
+          limit: 20,
+          fields: ["status"],
+        });
+        expect((yield* Ref.get(seen)).stops, JSON.stringify(forked.content)).toContain(
+          "thread.fork ",
+        );
       }),
     ).pipe(Effect.provideService(FetchHttpClient.Fetch, older));
   }).pipe(Effect.provide(NodeHttpServer.layerTest)),

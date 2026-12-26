@@ -15,7 +15,7 @@ import {
   OrchestratorMcpThreadMoved,
   OrchestratorMcpAddedNextCursor,
   orchestratorMcpListFields,
-  orchestratorMcpListPage,
+  orchestratorMcpKeyedListPage,
 } from "@t3tools/contracts/orchestratorMcp";
 import { McpCapabilityUnavailableError } from "@t3tools/contracts/previewAutomation";
 import * as Schema from "effect/Schema";
@@ -406,7 +406,7 @@ const ListThreadIssuesTool = Tool.make("list_thread_issues", {
   description: "List the issues linked to a thread.",
   parameters: Schema.Struct({
     ...ThreadTargetInput.fields,
-    ...orchestratorMcpListPage(["source", "tracker", "host", "scope"]),
+    ...orchestratorMcpKeyedListPage(["source", "tracker", "host", "scope"]),
   }),
   success: ListThreadIssuesResult,
   failure: IssueToolError,

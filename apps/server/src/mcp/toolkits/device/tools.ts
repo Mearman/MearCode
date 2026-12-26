@@ -11,7 +11,7 @@ import {
 import {
   OrchestratorMcpAddedNextCursor,
   OrchestratorMcpFailure,
-  orchestratorMcpListPage,
+  orchestratorMcpKeyedListPage,
 } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
@@ -44,7 +44,7 @@ const DeviceListTool = Tool.make("device_list", {
     hostId: Schema.optional(
       Schema.String.annotate({ description: "Limit to one device host. Defaults to all hosts." }),
     ),
-    ...orchestratorMcpListPage([]),
+    ...orchestratorMcpKeyedListPage([]),
   }),
   success: Schema.Struct({
     ...DeviceToolListResult.fields,

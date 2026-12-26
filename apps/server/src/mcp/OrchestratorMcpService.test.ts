@@ -38,7 +38,7 @@ import {
 import {
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   OrchestratorMcpTarget,
-  type OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpThreadListResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import type { Project } from "@t3tools/contracts/project";
@@ -101,11 +101,13 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import * as ServerSettings from "../serverSettings.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
+import { listHere } from "./listTools.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
+const decodeProviderPage = Schema.decodeUnknownEffect(OrchestratorMcpCapabilitiesResult);
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
 
 const EPOCH = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
@@ -2378,6 +2380,12 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               providerModelPreferences: {
                 [opencodeInstanceId]: { hiddenModels: ["oc/m02"], modelOrder: ["oc/m12"] },
               },
+              providerInstances: {
+                [opencodeInstanceId]: {
+                  driver: ProviderDriverKind.make("opencode"),
+                  enabled: true,
+                },
+              },
             },
             providers,
             adapterInstanceIds: [codexInstanceId, opencodeInstanceId],
@@ -2427,13 +2435,50 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         }),
     );
 
+    it.effect("an agent's first page has the providers it can use, however many it cannot", () =>
+      Effect.gen(function* () {
+        const [codex, opencode] = catalog;
+        const unusable = Array.from({ length: 12 }, (_, index) => ({
+          ...providerSnapshot({
+            instanceId: ProviderInstanceId.make(`off-${index}`),
+            driver: ProviderDriverKind.make("codex"),
+            enabled: false,
+          }),
+          models: Array.from({ length: 20 }, (_, slug) =>
+            model(`off-${index}/a-model-with-a-long-id-${slug}`, { name: `Label ${slug}` }),
+          ),
+        }));
+        const providers = [...unusable, opencode!, codex!];
+        const firstPage = (search?: string) =>
+          capabilitiesWith(search, providers).pipe(
+            Effect.flatMap((capabilities) =>
+              listHere("orchestrator_capabilities", scope, {}, () => Effect.succeed(capabilities)),
+            ),
+            Effect.flatMap(decodeProviderPage),
+          );
+        const listed = yield* firstPage();
+        assert.deepEqual(
+          listed.providers.slice(0, 2).map((provider) => provider.providerInstanceId),
+          // The caller's own provider leads.
+          [codexInstanceId, opencodeInstanceId],
+        );
+        for (const provider of listed.providers)
+          assert.equal(provider.models !== undefined, provider.canRunChildTask);
+        assert.equal((yield* firstPage("oc/m")).providers[0]?.providerInstanceId, "opencode");
+        // A search still says why a provider that has the model cannot run it.
+        const off = (yield* firstPage("off-7/a-model")).providers[0];
+        assert.deepEqual([off?.providerInstanceId, off?.canRunChildTask], ["off-7", false]);
+      }),
+    );
+
     it.effect("search matches every word and caps each provider's matches", () =>
       Effect.gen(function* () {
         assert.deepEqual(listing(yield* capabilitiesWith("GPT 5")), [
           { id: codexInstanceId, models: ["gpt-5"], omitted: 0 },
           { id: opencodeInstanceId, models: [], omitted: 0 },
         ]);
-        const opencode = listing(yield* capabilitiesWith("oc/m"))[1];
+        // Providers with a match come first.
+        const opencode = listing(yield* capabilitiesWith("oc/m"))[0];
         assert.deepEqual(opencode, {
           id: opencodeInstanceId,
           models: ["oc/m12", "oc/m01", "oc/m03", "oc/m04", "oc/m05", "oc/m06", "oc/m07", "oc/m08"],
@@ -2453,7 +2498,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           });
         }
         assert.deepEqual(
-          listing(yield* capabilitiesWith("open"))[1],
+          listing(yield* capabilitiesWith("open"))[0],
           listing(yield* capabilitiesWith())[1],
         );
         assert.deepEqual(listing(yield* capabilitiesWith("codex gpt 5"))[0], {

@@ -20,6 +20,7 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
+  orchestratorMcpKeyedListPage,
   orchestratorMcpListFields,
   orchestratorMcpListPage,
   OrchestratorMcpAddedNextCursor,
@@ -201,7 +202,7 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
     threadId: Schema.optional(ThreadId),
     requestId: Schema.optional(RuntimeRequestId),
     answers: Schema.optional(ProviderUserInputAnswers),
-    ...Struct.omit(orchestratorMcpListPage([]), ["fields"]),
+    ...Struct.omit(orchestratorMcpKeyedListPage([]), ["fields"]),
   }),
   success: Schema.Union([
     Schema.Struct({
@@ -251,7 +252,7 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
     sourcePoint: Schema.optional(OrchestrationV2ThreadForkSourcePoint),
     targetThreadId: Schema.optional(ThreadId),
     title: Schema.optional(TrimmedNonEmptyString),
-    ...orchestratorMcpListPage([]),
+    ...orchestratorMcpKeyedListPage([]),
   }),
   success: Schema.Union([
     Schema.Struct({
@@ -282,7 +283,7 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...OrchestrationSearchThreadsInput.fields,
     projectId: Schema.optional(ProjectId),
-    cursor: Schema.optional(NonNegativeInt),
+    cursor: Schema.optional(Schema.String),
     fields: orchestratorMcpListFields(["projectId", "messageCreatedAt"]),
   }),
   success: Schema.Struct({
