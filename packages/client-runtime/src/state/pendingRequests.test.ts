@@ -759,4 +759,100 @@ describe("pending requests without their thread", () => {
       expect(reads).toHaveLength(2);
     }),
   );
+
+  /** The listing as the server sends it between a request and its card. */
+  const beforeCard: OrchestrationV2PendingRequests = {
+    snapshotSequence: 1,
+    runtimeRequests: [request("approval", "command")],
+    turnItems: [],
+    cut: [RuntimeRequestId.make("approval")],
+  };
+  const withCard: OrchestrationV2PendingRequests = {
+    ...beforeCard,
+    turnItems: [approval("rm -r build")],
+    cut: [],
+  };
+  const decisions = [{ decision: "accept" }, { decision: "decline" }];
+
+  it.effect("asks again for a request read before its card was stored", () =>
+    Effect.gen(function* () {
+      let early = 2;
+      const emitted: OrchestrationV2PendingRequests[] = [];
+      const supervisor = yield* makeSupervisor({
+        reads: [],
+        commands: [],
+        capability: true,
+        serve: (requested) =>
+          requested.requestId === undefined || early-- > 0 ? beforeCard : withCard,
+      });
+      const loading = yield* Effect.forkChild(
+        fetchPendingRequests(threadId, (value) =>
+          Effect.sync(() => {
+            emitted.push(value);
+          }),
+        ).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor)),
+      );
+      yield* TestClock.adjust("1 minute");
+      const value = yield* Fiber.join(loading);
+
+      const [first] = pendingRequestsFromRead(emitted[0]!).approvals;
+      expect(approvalDecisionOptions(first!, decisions)).toEqual([{ decision: "decline" }]);
+      const [whole] = pendingRequestsFromRead(value).approvals;
+      expect(whole?.detail).toBe("rm -r build");
+      expect(approvalDecisionOptions(whole!, decisions)).toEqual(decisions);
+    }).pipe(Effect.provide(pageLoader([]))),
+  );
+
+  it.effect("keeps refusing what never gets a card, whatever the thread's copy says", () =>
+    Effect.gen(function* () {
+      const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };
+      const supervisor = yield* makeSupervisor({
+        reads: [],
+        commands: [],
+        capability: true,
+        serve: () => beforeCard,
+      });
+      const { atoms, registry, fromThread } = yield* mountAtoms(supervisor, waiting("approval", 1));
+      // An older copy of the thread, which has the request and not its card.
+      registry.set(fromThread, pendingRequestsFromRead({ ...withCard, turnItems: [] }));
+      const failed = yield* Effect.forkChild(
+        AtomRegistry.toStream(registry, atoms.childLoadFailedAtom(ref)).pipe(
+          Stream.filter((value) => value),
+          Stream.runHead,
+        ),
+      );
+      yield* TestClock.adjust("1 minute");
+      yield* Fiber.join(failed);
+
+      expect(registry.get(atoms.pendingRequestsAtom(ref))?.approvals).toMatchObject([
+        { cut: true, loadFailed: true },
+      ]);
+    }),
+  );
+
+  it.effect("refuses an approval whose card the newest page does not have yet", () =>
+    Effect.gen(function* () {
+      const supervisor = yield* makeSupervisor({ reads: [], commands: [], capability: false });
+      const value = yield* fetchPendingRequests(threadId, () => Effect.void).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      );
+
+      expect(pendingRequestsFromRead(value).approvals).toMatchObject([
+        { cut: true, loadFailed: true },
+      ]);
+    }).pipe(
+      Effect.provide(
+        Layer.succeed(ThreadSnapshotLoader.ThreadSnapshotLoader, {
+          load: () =>
+            Effect.succeed({
+              _tag: "present" as const,
+              snapshot: {
+                snapshotSequence: 1,
+                projection: { ...beforeCard, runs: [], messages: [] },
+              } as never,
+            }),
+        }),
+      ),
+    ),
+  );
 });
