@@ -196,37 +196,39 @@ it.effect("names every parameter that takes a thread id", () =>
     const directory = new URL("./toolkits/", import.meta.url).pathname;
     const declared: Array<string> = [];
     for (const name of yield* fileSystem.readDirectory(directory)) {
+      // Beside the toolkit folders sit their shared files, which have no `tools.ts` inside.
+      if (name.includes(".")) continue;
       if (yield* fileSystem.exists(`${directory}${name}/tools.ts`)) declared.push(name);
     }
     expect(Object.keys(toolkits).toSorted()).toEqual(declared.toSorted());
-  const found = new Set<string>();
-  const collect = (node: unknown, path: ReadonlyArray<string>): void => {
-    if (typeof node !== "object" || node === null) return;
-    for (const [key, value] of Object.entries(node)) {
-      if (path.at(-1) === "properties" && /threadids?$/i.test(key)) {
-        found.add([...path.filter((part) => part !== "properties"), key].join("."));
+    const found = new Set<string>();
+    const collect = (node: unknown, path: ReadonlyArray<string>): void => {
+      if (typeof node !== "object" || node === null) return;
+      for (const [key, value] of Object.entries(node)) {
+        if (path.at(-1) === "properties" && /threadids?$/i.test(key)) {
+          found.add([...path.filter((part) => part !== "properties"), key].join("."));
+        }
+        collect(value, [...path, key]);
       }
-      collect(value, [...path, key]);
+    };
+    for (const toolkit of Object.values(toolkits)) {
+      for (const tool of Object.values(toolkit.tools)) {
+        collect(advertisedJsonSchema(tool), [tool.name]);
+      }
     }
-  };
-  for (const toolkit of Object.values(toolkits)) {
-    for (const tool of Object.values(toolkit.tools)) {
-      collect(advertisedJsonSchema(tool), [tool.name]);
-    }
-  }
-  // Set by a linked environment to name a thread of its own, never a link a person passes on.
-  const sentByMachines = [
-    "t3_thread_launch.delegatedFrom.threadId",
-    "t3_thread_import.source.threadId",
-  ];
-  const unknown = [...found].filter(
-    (parameter) =>
-      !sentByMachines.includes(parameter) &&
-      // A review thread belongs to a pull request on the forge.
-      !parameter.endsWith(".reviewThreadId") &&
-      !THREAD_ID_PARAMETERS.some((name) => parameter.split(".").slice(1).join(".") === name),
-  );
-  expect(found.size).toBeGreaterThan(0);
-  expect(unknown).toEqual([]);
+    // Set by a linked environment to name a thread of its own, never a link a person passes on.
+    const sentByMachines = [
+      "t3_thread_launch.delegatedFrom.threadId",
+      "t3_thread_import.source.threadId",
+    ];
+    const unknown = [...found].filter(
+      (parameter) =>
+        !sentByMachines.includes(parameter) &&
+        // A review thread belongs to a pull request on the forge.
+        !parameter.endsWith(".reviewThreadId") &&
+        !THREAD_ID_PARAMETERS.some((name) => parameter.split(".").slice(1).join(".") === name),
+    );
+    expect(found.size).toBeGreaterThan(0);
+    expect(unknown).toEqual([]);
   }).pipe(Effect.provide(NodeServices.layer)),
 );

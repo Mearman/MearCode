@@ -560,19 +560,21 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       return yield* Effect.die(
         `${name} reads a thread, so its reply must be able to say it moved.`,
       );
-    const call = (target: EnvironmentId | undefined, params: object) =>
-      Effect.gen(function* () {
-        if (target === undefined) return yield* here(params);
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
-        yield* (remote as RemoteCheck<typeof params>)(params);
-        if (Option.isNone(forwarding)) return yield* linksUnavailable;
-        const result = yield* forwarding.value.call(scope, tool, target, {
-          ...params,
-          environmentId: target,
-        });
-        return forwarded === undefined ? result : yield* forwarded(params, target, result);
+    const call = Effect.fn("McpToolAccess.call")(function* (
+      target: EnvironmentId | undefined,
+      params: object,
+    ) {
+      if (target === undefined) return yield* here(params);
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
+      yield* (remote as RemoteCheck<typeof params>)(params);
+      if (Option.isNone(forwarding)) return yield* linksUnavailable;
+      const result = yield* forwarding.value.call(scope, tool, target, {
+        ...params,
+        environmentId: target,
       });
+      return forwarded === undefined ? result : yield* forwarded(params, target, result);
+    });
     handlers[name] = (input: Readonly<Record<string, unknown>>) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
