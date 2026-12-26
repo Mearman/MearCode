@@ -44,7 +44,12 @@ import { vi } from "vite-plus/test";
 import { cursorMcpServers, cursorRuntimeAgentPolicy, makeCursorAgentOptions } from "./adapter.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import * as CursorSdk from "./CursorSdk.ts";
-import { CURSOR_TEST_LAYER, cursorRunResult, openCursorHarness } from "./fakeCursorRunner.ts";
+import {
+  CURSOR_TEST_LAYER,
+  cursorRunResult,
+  makeCursorRunner,
+  openCursorHarness,
+} from "./fakeCursorRunner.ts";
 import { loadCursorSqlite } from "./sdk.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 
@@ -444,6 +449,61 @@ describe("CursorAdapter", () => {
       );
       const types = harness.events().map((event) => event.type);
       assert.isBelow(types.indexOf("background_work.lost"), types.indexOf("turn.terminal"));
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  // A dead worker answers nothing more, as CursorAgentSdkProcessRunner does, so only a newly
+  // opened one can read what Cursor saved.
+  const workerGone = (method: string) =>
+    new CursorAgentSdk.CursorAgentSdkRunnerError({
+      method,
+      cause: new Error("Cursor SDK worker exited unexpectedly (code 17)."),
+      workerExited: true,
+    });
+  it.effect.each([
+    { name: "saved", saved: true, reopens: true, dropped: undefined },
+    { name: "never saved", saved: false, reopens: true, dropped: true },
+    { name: "cannot be asked about", saved: false, reopens: false, dropped: undefined },
+  ])("asks a new worker about a lost run that Cursor $name", ({ saved, reopens, dropped }) =>
+    Effect.gen(function* () {
+      let opened = 0;
+      let workerDead = false;
+      const runner = makeCursorRunner({
+        agentId: "native-cursor-dead",
+        onSend: ({ agentId, runId }) =>
+          Effect.succeed({
+            agentId,
+            runId,
+            cancel: Effect.void,
+            wait: Effect.suspend(() => {
+              workerDead = true;
+              return Effect.fail(workerGone("run.wait"));
+            }),
+          }),
+      });
+      const { harness, thread } = yield* openCursorHarness({
+        open: (input) => {
+          const first = ++opened === 1;
+          if (!first && !reopens) return Effect.fail(workerGone("agent.resume"));
+          return runner.open(input).pipe(
+            Effect.map((session) => ({
+              ...session,
+              isAlive: () => !(first && workerDead),
+              runCheckpointed: () =>
+                first && workerDead
+                  ? Effect.fail(workerGone("agent.run.get"))
+                  : Effect.succeed(saved),
+            })),
+          );
+        },
+      });
+      const { turn, terminal } = yield* thread.turn("hi");
+      assert.equal(terminal.status === "failed" && terminal.runtimeLost, true);
+      assert.equal(terminal.promptDropped, dropped);
+      assert.equal(
+        harness.providerTurns().find((t) => t.runAttemptId === turn.attemptId)?.promptDropped,
+        dropped,
+      );
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
