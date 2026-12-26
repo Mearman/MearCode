@@ -1463,12 +1463,12 @@ export const layer = Layer.effect(
     // The slot each held task was due at, so a fixed-time run that waited out its grace period
     // still goes out. Lost on restart, where the slot reads as missed.
     const heldSlots = new Map<ScheduledTaskId, string | null>();
-    const holdForMove = Effect.fn("ScheduledTaskService.holdForMove")(function* (
-      task: ScheduledTask,
-    ) {
-      heldSlots.set(task.id, task.nextRunAt);
-      return { task, threadId: null, dispatchFailed: false };
-    });
+    const holdForMove = Effect.fn("ScheduledTaskService.holdForMove")((task: ScheduledTask) =>
+      Effect.sync(() => {
+        heldSlots.set(task.id, task.nextRunAt);
+        return { task, threadId: null, dispatchFailed: false };
+      }),
+    );
 
     // Passed: exit 0. Skipped: any other exit. A string: the command could not finish.
     const checkGate = Effect.fn("ScheduledTaskService.checkGate")(function* (
