@@ -1,5 +1,6 @@
 import {
   createChildThreadApprovalsAtom,
+  createChildThreadLoadFailuresAtom,
   type PendingThreadRequests,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { useAtomValue } from "@effect/atom-react";
@@ -116,6 +117,10 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: pendingRequestAtoms.waitingRequestsAtom,
+});
+export const childThreadLoadFailuresAtom = createChildThreadLoadFailuresAtom({
+  childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
+  childLoadFailedAtom: pendingRequestAtoms.childLoadFailedAtom,
 });
 
 const EMPTY_THREAD_STATE_ATOM = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE)).pipe(

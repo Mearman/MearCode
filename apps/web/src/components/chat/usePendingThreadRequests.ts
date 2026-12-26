@@ -1,7 +1,6 @@
 import { useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
-import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -281,9 +280,10 @@ function makePendingCustomAnswerSetter(input: {
 export function usePendingThreadRequests(input: {
   readonly environmentId: EnvironmentId;
   readonly activeThreadId: ThreadId | null;
-  readonly serverProjection: Pick<ThreadStructure, "thread"> | null;
-  /** The thread's pending requests, read apart from `serverProjection` so tool calls leave it be. */
+  /** The thread's pending requests, read apart from its projection so tool calls leave it be. */
   readonly pendingRequests: PendingThreadRequests | null;
+  /** The thread's saved model, from its shell so it is known before the thread has synced. */
+  readonly savedModelSelection: ModelSelection | undefined;
   readonly supportsQuestionAttachments: boolean;
   readonly composerDraftTarget: ScopedThreadRef | DraftId;
   readonly setComposerDraftPrompt: (target: ScopedThreadRef | DraftId, prompt: string) => void;
@@ -295,8 +295,8 @@ export function usePendingThreadRequests(input: {
   const {
     environmentId,
     activeThreadId,
-    serverProjection,
     pendingRequests: threadPendingRequests,
+    savedModelSelection,
     supportsQuestionAttachments,
     composerDraftTarget,
     setComposerDraftPrompt,
@@ -499,7 +499,7 @@ export function usePendingThreadRequests(input: {
           threadId: activeThreadId,
           requestId,
           answers: providerAnswers,
-          ...questionAnswerModel(pendingInput, serverProjection?.thread.modelSelection, pick),
+          ...questionAnswerModel(pendingInput, savedModelSelection, pick),
           ...(attachmentsByQuestionId.size > 0
             ? { attachmentsByQuestionId: Object.fromEntries(attachmentsByQuestionId) }
             : {}),

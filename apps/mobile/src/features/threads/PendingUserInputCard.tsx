@@ -255,12 +255,17 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
             </T>
           </Text>
         ) : null}
+        {props.pendingUserInput.cut && !props.pendingUserInput.loadFailed ? (
+          <Text textRole="footnote" className="text-foreground-secondary">
+            {gt`Loading…`}
+          </Text>
+        ) : null}
         {props.pendingUserInput.questions.map((question) => {
           const draft = props.drafts[question.id];
           return (
             <View key={question.id} className="gap-2 pt-1">
               <QuestionText
-                markdown={question.question}
+                markdown={props.pendingUserInput.cut ? `${question.question}…` : question.question}
                 environmentId={props.environmentId}
                 threadId={props.threadId}
                 workspaceRoot={props.workspaceRoot}
