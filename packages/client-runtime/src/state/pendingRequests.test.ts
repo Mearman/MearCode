@@ -114,6 +114,7 @@ const makeSupervisor = Effect.fn("TestPendingRequests.makeSupervisor")(function*
   readonly reads: OrchestrationV2GetPendingRequestsInput[];
   readonly commands: OrchestrationV2Command[];
   readonly capability: boolean;
+  readonly paging?: boolean;
   readonly serve?: (
     requested: OrchestrationV2GetPendingRequestsInput,
   ) =>
@@ -145,7 +146,7 @@ const makeSupervisor = Effect.fn("TestPendingRequests.makeSupervisor")(function*
       environment: {
         capabilities: input.capability ? { pendingRequestsRead: true } : {},
       },
-      threadSnapshotPagination: true,
+      threadSnapshotPagination: input.paging ?? true,
     } as never),
   } as unknown as RpcSession.RpcSession;
   const connected: SupervisorConnectionState = {
