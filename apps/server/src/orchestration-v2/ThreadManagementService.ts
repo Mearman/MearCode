@@ -2464,7 +2464,8 @@ const make = Effect.gen(function* () {
     const { thread, subagents: tasks } = yield* orchestrator.getThreadRecords(input.threadId, [
       "subagents",
     ]);
-    // What now runs in a finished child of a thread that moved was started since, not by this copy.
+    // A finished child of a thread that moved may have been given new work since, which is not this
+    // copy's to stop. Whatever runs there is stopped on that thread.
     const subagents =
       thread.handoff?.state === "departed"
         ? tasks.filter((task) => isOrchestrationV2WorkActive(task.status))
