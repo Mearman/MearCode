@@ -248,6 +248,7 @@ export const readCopyWithRun = Effect.fn("mcp.readCopyWithRun")(function* <A, E,
  * A read of `threadId` in `target` (here when undefined), followed to wherever the thread moved.
  * `read` checks each hop as a call naming that environment would be. A linked caller always gets
  * the earlier copy: links here are not its to follow, so its own environment follows `moved`.
+ * A `destination-only` reply that may be out of date says so in `note`.
  */
 export const readFollowingMoves = Effect.fn("mcp.readFollowingMoves")(function* <A, E, R>(
   target: EnvironmentId | undefined,
@@ -259,7 +260,8 @@ export const readFollowingMoves = Effect.fn("mcp.readFollowingMoves")(function* 
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const visited = new Set([copyKey(target ?? scope.environmentId, threadId)]);
   // A copy that moved on answers as if it were the thread, so a reply that does not say is checked.
-  // The reply is good without the check, so one that fails does not lose it.
+  // The reply is kept when that check fails, with a note that it may be out of date.
+  let unconfirmed: string | undefined;
   const movedOn = (environmentId: EnvironmentId | undefined, id: ThreadId, value: A) => {
     const said = movedOnFrom(value);
     return said !== undefined || answer === "earlier-copy" || environmentId === undefined
@@ -270,7 +272,14 @@ export const readFollowingMoves = Effect.fn("mcp.readFollowingMoves")(function* 
               environmentId,
               threadId: id,
               error,
-            }).pipe(Effect.as(undefined)),
+            }).pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  unconfirmed = `This could not be confirmed as the thread's latest copy, so its status may be out of date: ${error.message}`;
+                  return undefined;
+                }),
+              ),
+            ),
           ),
         );
   };
@@ -306,13 +315,17 @@ export const readFollowingMoves = Effect.fn("mcp.readFollowingMoves")(function* 
     next = yield* movedOn(environmentId, at.threadId, attempt.success);
   }
   reply ??= { value: yield* read(target, threadId) };
+  const value =
+    unconfirmed === undefined
+      ? reply.value
+      : ({ ...(reply.value as object), note: unconfirmed } as A);
   // Somewhere further than what was read is what the agent most needs to hear.
   const unread = next !== undefined && !visited.has(copyKey(next.environmentId, next.threadId));
   const latest = unread || refusal !== undefined ? next : readAt;
-  if (latest === undefined) return reply.value;
+  if (latest === undefined) return value;
   const followed = latest === readAt;
   return withMoved(
-    reply.value,
+    value,
     latest,
     followed,
     followed

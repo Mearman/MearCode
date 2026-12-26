@@ -760,6 +760,8 @@ export type OrchestratorMcpThreadWaitInput = typeof OrchestratorMcpThreadWaitInp
 
 export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   moved: OrchestratorMcpThreadMoved,
+  /** Set when this may be an old copy of a thread that moved on. */
+  note: Schema.optional(Schema.String),
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
