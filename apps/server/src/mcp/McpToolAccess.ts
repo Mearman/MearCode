@@ -28,6 +28,7 @@ import * as ToolFailures from "./ToolFailures.ts";
 import {
   movedOnFrom,
   type MovedReadAnswer,
+  onCopyLeftHere,
   readCopyWithRun,
   readFollowingMoves,
   resolveThreadTargets,
@@ -47,6 +48,7 @@ import {
   assertLiveCaller,
   assertTargetWithinLimits,
   type Caller,
+  type DepartedCopyRule,
   loadCaller,
   readCaller,
   refuseDepartedThreads,
@@ -210,13 +212,15 @@ const declareWrite = <P, C extends Pick<Caller, "threads">, E1, R1, A, E, R>(
   check: Effect.Effect<C, E1, R1> | ((params: P) => Effect.Effect<C, E1, R1>),
   handle: (params: P, caller: C) => Effect.Effect<A, E, R>,
   remote: RemoteCheck<P> | undefined,
+  departedCopies?: DepartedCopyRule<P>,
 ) =>
   declare(
-    (params: P) =>
-      (Effect.isEffect(check) ? check : check(params)).pipe(
-        Effect.tap(({ threads }) => refuseDepartedThreads(threads, params)),
-        Effect.flatMap((caller) => handle(params, caller)),
-      ),
+    Effect.fnUntraced(function* (params: P) {
+      const caller = yield* Effect.isEffect(check) ? check : check(params);
+      const movedTo = yield* refuseDepartedThreads(caller.threads, params, departedCopies);
+      const result = yield* handle(params, caller);
+      return movedTo === undefined ? result : onCopyLeftHere(result, movedTo);
+    }),
     remote,
   );
 
@@ -319,6 +323,7 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
+  departedCopies?: DepartedCopyRule<P>,
 ) =>
   declareWrite(
     (params: P) =>
@@ -352,6 +357,7 @@ export const writesThreads = <P, A, E, R>(
         );
       }),
     () => writingCaller,
+    departedCopies,
   );
 
 const escalationDenied = (refusal: DispatchModeRefusal) =>

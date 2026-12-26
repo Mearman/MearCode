@@ -353,7 +353,8 @@ export const make = Effect.gen(function* () {
       Effect.map((stopped): "stopped" | "ended" =>
         stopped.status === "interrupt_requested" ? "stopped" : "ended",
       ),
-      // `thread_not_sendable` says the thread moved on, which it does only once its turn has ended.
+      // `thread_not_sendable` says the thread moved on, which it does only once its turn, all that
+      // this interrupts, has ended.
       Effect.catchIf(
         ({ code }) =>
           code === "thread_not_found" || code === "run_not_found" || code === "thread_not_sendable",

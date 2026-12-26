@@ -22,6 +22,7 @@ import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
+  type DepartedCopyRule,
   dispatchFailure,
   newCommandId,
   readCaller,
@@ -184,7 +185,17 @@ const required = <A>(value: A | undefined, name: string) =>
     : Effect.succeed(value);
 const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
-) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
+  departedCopies?: DepartedCopyRule<P>,
+) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle, departedCopies);
+
+// The app lists the copy a move left here again once the thread is not there to list.
+const filesThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+) =>
+  writesThread(handle, {
+    refusalHint:
+      "If the thread is gone from there, the user can archive, settle or group the copy left here in the app.",
+  });
 
 // The tool is hidden while the setting is off. A call that still arrives is refused here too.
 const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
@@ -312,6 +323,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             .pipe(Effect.mapError(dispatchFailure));
           return { sequence: result.sequence, targetThreadId };
         }),
+      // A fork only reads its source, and a copy that moved still has its runs.
+      { accepts: (input, parameter) => input.action === "fork" && parameter === "threadId" },
     ),
   ),
   t3_thread_configure: McpToolAccess.either(
@@ -547,7 +560,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
-  t3_thread_organize: writesThread((input) =>
+  t3_thread_organize: filesThread((input) =>
     Effect.gen(function* () {
       const { threads, projection, caller } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
@@ -588,7 +601,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       return { sequence: result.sequence };
     }),
   ),
-  t3_thread_group: writesThread((input) =>
+  t3_thread_group: filesThread((input) =>
     Effect.gen(function* () {
       yield* threadGroupsOn;
       const { threads, projection } = yield* readThread(input.threadId);

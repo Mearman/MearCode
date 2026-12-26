@@ -166,6 +166,15 @@ const withMoved = <A>(value: A, at: Destination, followed: boolean, note: string
     },
   }) as A;
 
+/** The reply of a call that acted on the copy a move left here. */
+export const onCopyLeftHere = <A>(result: A, at: Destination) =>
+  withMoved(
+    result,
+    at,
+    false,
+    `This thread moved to ${at.label}, so this call used only the copy left here. The thread continues there as ${formatThreadLink(at)}`,
+  );
+
 const readThere = (at: Destination) =>
   `This thread moved to ${at.label} and this reply was read there. To act on it, pass its link as the thread: ${formatThreadLink(at)}`;
 

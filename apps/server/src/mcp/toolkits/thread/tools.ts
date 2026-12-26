@@ -246,7 +246,11 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
     title: Schema.optional(TrimmedNonEmptyString),
   }),
   success: Schema.Union([
-    Schema.Struct({ sequence: NonNegativeInt, targetThreadId: ThreadId }),
+    Schema.Struct({
+      moved: OrchestratorMcpThreadMoved,
+      sequence: NonNegativeInt,
+      targetThreadId: ThreadId,
+    }),
     Schema.Struct({
       moved: OrchestratorMcpThreadMoved,
       transfers: Schema.Array(

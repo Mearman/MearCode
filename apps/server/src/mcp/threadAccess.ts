@@ -167,10 +167,15 @@ export const unavailable = () =>
  * and the CLI take as a thread. A `retryable` call may have been accepted before the move, and
  * then its result went with the thread.
  */
-const departedThreadRefusal = (threadId: ThreadId, destination: Destination, retryable: boolean) =>
+const departedThreadRefusal = (
+  threadId: ThreadId,
+  destination: Destination,
+  retryable: boolean,
+  aboutTheCopy = "",
+) =>
   new OrchestratorMcpFailure({
     code: "thread_not_sendable",
-    message: `This call changed nothing: thread ${threadId} moved to ${destination.label}. To act on it there, pass its link as the thread: ${formatThreadLink(destination)}${retryable ? " If this repeats a call with the same clientRequestId, read the thread there first: that call may have been accepted before the move." : ""}`,
+    message: `This call changed nothing: thread ${threadId} moved to ${destination.label}. To act on it there, pass its link as the thread: ${formatThreadLink(destination)}${retryable ? " If this repeats a call with the same clientRequestId, read the thread there first: that call may have been accepted before the move." : ""}${aboutTheCopy}`,
   });
 
 export const movedThreadRefusal = (error: OrchestratorThreadMovedError) =>
@@ -178,11 +183,25 @@ export const movedThreadRefusal = (error: OrchestratorThreadMovedError) =>
     ? new OrchestratorMcpFailure({ code: "thread_not_sendable", message: error.message })
     : departedThreadRefusal(error.threadId, { ...error.destination, label: error.label }, false);
 
-/** Refuses a write that names a thread which moved away, whose copy here only keeps its history. */
-export const refuseDepartedThreads = Effect.fn("mcp.refuseDepartedThreads")(function* (
+/** What a write may still do to the copy a move left here, which otherwise only keeps its history. */
+export interface DepartedCopyRule<P> {
+  /** Whether the call uses what that copy still holds. The reply then needs a `moved` field. */
+  readonly accepts?: (
+    params: P,
+    parameter: (typeof THREAD_ID_PARAMETERS)[number],
+    copy: OrchestrationV2ThreadShell,
+  ) => boolean;
+  /** Ends the refusal, for a caller that meant the copy and not the thread. */
+  readonly refusalHint?: string;
+}
+
+/** Refuses a write that names a thread which moved away, or returns where one it may act on went. */
+export const refuseDepartedThreads = Effect.fn("mcp.refuseDepartedThreads")(function* <P>(
   threads: Pick<ThreadManagement.ThreadManagementService["Service"], "getThreadShell">,
-  params: unknown,
+  params: P,
+  rule: DepartedCopyRule<P> = {},
 ) {
+  let accepted: Destination | undefined;
   for (const name of THREAD_ID_PARAMETERS) {
     const threadId = Predicate.hasProperty(params, name) ? params[name] : undefined;
     if (typeof threadId !== "string") continue;
@@ -190,12 +209,18 @@ export const refuseDepartedThreads = Effect.fn("mcp.refuseDepartedThreads")(func
       .getThreadShell(ThreadId.make(threadId))
       .pipe(Effect.mapError(unavailable));
     if (shell === null || shell.deletedAt !== null || shell.handoff?.state !== "departed") continue;
+    if (rule.accepts?.(params, name, shell) === true) {
+      accepted = shell.handoff;
+      continue;
+    }
     return yield* departedThreadRefusal(
       shell.id,
       shell.handoff,
       Predicate.hasProperty(params, "clientRequestId") && params.clientRequestId !== undefined,
+      rule.refusalHint === undefined ? "" : ` ${rule.refusalHint}`,
     );
   }
+  return accepted;
 });
 
 export const dispatchFailure = (
