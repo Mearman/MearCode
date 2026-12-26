@@ -1868,6 +1868,10 @@ export const layerWithOptions = (
                 ),
               },
             });
+            // A turn still running is settled by its own consumer, which queues this effect with
+            // the loss count. Queued from here it could run first and find nothing to continue.
+            if (run.status === "preparing" || run.status === "starting" || run.status === "running")
+              continue;
             effects.push({
               id: `effect:restart-continuation:${run.id}`,
               commandId: CommandId.make(`command:provider-exit-continuation:${run.id}`),
@@ -3961,6 +3965,7 @@ export const layerWithOptions = (
                         driver: entry.runtime.driver,
                         providerSessionId: entry.runtime.providerSessionId,
                         raisedByT3: true,
+                        sessionEnded: true,
                         cause: "Provider event stream ended unexpectedly.",
                       }),
                     );

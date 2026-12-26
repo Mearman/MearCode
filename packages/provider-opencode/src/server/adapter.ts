@@ -2874,6 +2874,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                         turn,
                         `terminal-failure:${turn.providerTurnId}`,
                       ),
+                      ...(nativeStreamFailure === null ? {} : { runtimeLost: true as const }),
                       status,
                       failure:
                         terminal?.failure ??

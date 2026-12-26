@@ -4196,6 +4196,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   held,
                   "failed",
                   makeProviderFailure({ class: "transport_error" }),
+                  { runtimeLost: true },
                 );
                 return;
               }
@@ -4225,6 +4226,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   context,
                   "failed",
                   makeProviderFailure({ class: "transport_error" }),
+                  { runtimeLost: true },
                 );
               }
             }),
@@ -11051,6 +11053,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             readonly childTurnsContinue?: boolean;
             readonly threadDisposition?: "reusable" | "broken";
             readonly keepsBackgroundWork?: boolean;
+            /** The agent's process or pipe ended under the turn. */
+            readonly runtimeLost?: true;
           },
         ): Effect.fn.Return<void> {
           if (context.finalized) return;
@@ -11296,6 +11300,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   status: settledStatus,
                   ...(childTurnsContinue ? { childTurnsContinue: true } : {}),
                   failure: failure ?? makeProviderFailure({ class: "provider_error" }),
+                  ...(options?.runtimeLost === undefined
+                    ? {}
+                    : { runtimeLost: options.runtimeLost }),
                   ...(context.providerRetry === undefined
                     ? {}
                     : {
@@ -12530,6 +12537,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                         cause: failure,
                         class: "provider_error",
                       }),
+                    Result.isSuccess(error) &&
+                      (error.success._tag === "AcpProcessExitedError" ||
+                        error.success._tag === "AcpTransportError")
+                      ? { runtimeLost: true }
+                      : undefined,
                   ).pipe(
                     Effect.andThen(
                       Effect.logWarning("orchestration-v2.acp-prompt-failed", {

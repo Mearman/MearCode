@@ -23,6 +23,8 @@ import {
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
   continuationFailedBeforePrompt,
+  continuationRefusedNotice,
+  MAX_CONTINUATION_CHAIN,
   isAwaitedWork,
   isRestartContinuationSource,
   cancelledBeforeStart,
@@ -36,7 +38,6 @@ import {
 const CONTINUE_PROMPT =
   "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
 
-const MAX_CONTINUATION_CHAIN = 3;
 const CONTINUATION_LOOP_WINDOW_MS = 5 * 60 * 1_000;
 
 export function restartContinuationBlocked(
@@ -173,12 +174,13 @@ export function restartContinuationRun(
   const session = projection.providerSessions.find(
     (candidate) => candidate.id === providerThread.providerSessionId,
   );
-  // Adapters remain ready during turns; only stopped or failed sessions rule out liveness.
+  // Adapters remain ready during turns; only stopped or failed sessions rule out liveness. A
+  // turn still unfinished on one died with it before the end was stored, so it is continued too.
   if (
     session === undefined ||
     session.providerInstanceId !== run.providerInstanceId ||
     session.driver !== providerThread.driver ||
-    (!preparedContinuation && (session.status === "stopped" || session.status === "error"))
+    (settled && (session.status === "stopped" || session.status === "error"))
   )
     return;
   if (settled) return hasOpenAwaitedWork(projection, providerThread) ? run : undefined;
@@ -211,6 +213,15 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     );
     if (!enabled) return yield* skip("settings-unavailable");
     const threads = yield* ThreadManagementService.ThreadManagementService;
+    // A turn that stays cut says why in its thread, which every client shows.
+    const refuse = (reason: string) =>
+      Effect.gen(function* () {
+        const message = continuationRefusedNotice(reason);
+        if (message !== undefined) {
+          yield* threads.noteContinuationRefused({ ...ids, message });
+        }
+        yield* skip(reason);
+      });
     const messageId = MessageId.make(`message:restart-continuation:${input.sourceRunId}`);
     const projection = yield* threads.getThreadRecords(
       input.threadId,
@@ -237,7 +248,10 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       yield* DateTime.now,
       isRestartNoteSource(source, projection.providerTurns),
     );
-    if (reason) return yield* skip(reason);
+    // A Stop is named over whatever else holds the turn: a stopped thread also settles.
+    if (yield* restartStopRequested(threads.getThreadRecords, projection.thread, source))
+      return yield* refuse("stop-requested");
+    if (reason) return yield* refuse(reason);
     if (
       projection.runs.some(
         (run) =>
@@ -249,7 +263,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     )
       return yield* skip("newer-run");
     if (projection.thread.providerInstanceId !== source.providerInstanceId)
-      return yield* skip("provider-changed");
+      return yield* refuse("provider-changed");
     // A turn that keeps crashing the server would otherwise restart it forever.
     let chainLength = 0;
     const loopWindowStart =
@@ -268,13 +282,8 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         ? chainLength >= MAX_CONTINUATION_CHAIN
         : input.processLossCount > MAX_CONTINUATION_CHAIN
     ) {
-      return yield* Effect.logWarning("orchestration-v2.restart-continuation.skipped", {
-        ...ids,
-        reason: "restart-limit",
-      });
+      return yield* refuse("restart-limit");
     }
-    if (yield* restartStopRequested(threads.getThreadRecords, projection.thread, source))
-      return yield* skip("stop-requested");
     const sourceMessage = (yield* threads.getThreadRecords(input.threadId, ["messages"], {
       messageIds: [source.userMessageId],
     })).messages.find((message) => message.id === source.userMessageId);
@@ -308,7 +317,9 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
           outcome: "updated",
           summary:
             input.cause === "provider_exit"
-              ? "The agent runtime exited and stopped background work"
+              ? note.settled
+                ? "The agent runtime exited and stopped background work"
+                : "The agent runtime exited and T3 Code resumed this turn"
               : note.settled
                 ? "T3 Code restarted and stopped background work"
                 : "T3 Code restarted and resumed this turn",
@@ -339,8 +350,8 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         // Disabled instances, and threads above a policy ceiling, cannot resume; still run success
         // cleanup so delegated children recover without futile retries.
         Effect.catchTags({
-          ThreadManagementProviderInstanceDisabledError: () => skip("instance-disabled"),
-          OrchestratorRuntimeModeAboveCeilingError: () => skip("above-ceiling"),
+          ThreadManagementProviderInstanceDisabledError: () => refuse("instance-disabled"),
+          OrchestratorRuntimeModeAboveCeilingError: () => refuse("above-ceiling"),
         }),
       );
   },

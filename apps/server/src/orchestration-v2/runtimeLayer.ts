@@ -176,6 +176,8 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
       PreviewAgentActivity.layer,
       layerCheckpointServiceProvided,
       layerEventSink,
+      EffectOutbox.layer,
+      ProjectionStore.layer,
       ThreadViewers.layer,
       IdAllocator.layer,
       layerProviderEventIngestorProvided,

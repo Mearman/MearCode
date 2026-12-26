@@ -311,6 +311,8 @@ interface OpenPiSubagentTask {
 }
 
 interface ActivePiTurn {
+  /** Set when the Pi process exited under this turn. */
+  runtimeLost?: true;
   readonly turnInput: ProviderAdapter.ProviderAdapterTurnInput;
   readonly providerTurn: OrchestrationV2ProviderTurn;
   readonly startedAt: DateTime.Utc;
@@ -2387,6 +2389,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             failureItemOrdinal: itemOrdinal(turn, failureItemId),
             status: "failed",
             failure,
+            ...(turn.runtimeLost === true ? { runtimeLost: true as const } : {}),
             ...(!closed &&
             ([...piAsyncRuns.values()].some((run) => run.turn === turn) ||
               [...openTools.values()].some((toolTurn) => toolTurn === turn))
@@ -3246,6 +3249,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               pendingWake = null;
               const interrupted = state?.activeTurn?.interrupted === true;
               if (state?.activeTurn != null) {
+                if (!interrupted) state.activeTurn.runtimeLost = true;
                 state.activeTurn.failure = interrupted
                   ? null
                   : makeProviderFailure({

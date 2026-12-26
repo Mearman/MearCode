@@ -927,6 +927,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         turn: ActiveTurn,
         status: "completed" | "interrupted" | "failed",
         failure?: OrchestrationV2ProviderFailure,
+        runtimeLost?: true,
       ) {
         if (state.turn !== turn) return;
         yield* cancelTurnRequests(turn);
@@ -979,6 +980,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                 status,
                 failure: failure ?? makeProviderFailure({ class: "provider_error" }),
                 failureItemOrdinal: laneOrdinal(turn.lane, "terminal-failure"),
+                ...(runtimeLost === undefined ? {} : { runtimeLost }),
                 ...(turn.rateLimited ? { rateLimited: true } : {}),
                 ...(turn.retry === undefined
                   ? {}
@@ -1768,7 +1770,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           state.wake = null;
           yield* interruptCommands(state);
           state.shells.clear();
-          if (state.turn !== null) yield* finalizeTurn(state, state.turn, "failed", failure);
+          if (state.turn !== null) yield* finalizeTurn(state, state.turn, "failed", failure, true);
           yield* settleAgents(state, "interrupted");
         }
         yield* Queue.fail(

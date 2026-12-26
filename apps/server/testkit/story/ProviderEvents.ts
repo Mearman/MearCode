@@ -602,6 +602,8 @@ export const ProviderEvents = {
       readonly resetInMs?: number;
       readonly childTurnsContinue?: boolean;
       readonly promptDropped?: true;
+      /** The provider's runtime ended under the turn, as when its process exits. */
+      readonly runtimeLost?: true;
       /** The provider's last retry before giving up, which started this long ago. */
       readonly retry?: OrchestrationV2ProviderRetry & { readonly startedMsAgo: number };
     },
@@ -635,6 +637,7 @@ export const ProviderEvents = {
                     }),
               },
               ...(input.promptDropped === true ? { promptDropped: true } : {}),
+              ...(input.runtimeLost === true ? { runtimeLost: true } : {}),
               ...(input.retry === undefined
                 ? {}
                 : {
@@ -651,7 +654,8 @@ export const ProviderEvents = {
               ...(input.childTurnsContinue === true ? { childTurnsContinue: true } : {}),
             },
           ],
-          ingested: runIs(turn, "failed"),
+          // A lost runtime can settle the run as cut instead of failed.
+          ...(input.runtimeLost === true ? {} : { ingested: runIs(turn, "failed") }),
         };
       }),
     ),
