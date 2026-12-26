@@ -3,21 +3,23 @@ import { msg, useMessages } from "gt-react";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { environmentThreadDetails } from "../../state/threads";
+import {
+  environmentThreadDetails,
+  pendingLoadFailedAtom,
+  retryPendingRequests,
+} from "../../state/threads";
 import { LinkRequestCard } from "./LinkRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 
 /** Says that something the thread waits on did not load, and asks for it again. */
 export function PendingLoadFailedNotice(props: { readonly threadRef: ScopedThreadRef }) {
   const m = useMessages();
-  const failed = useAtomValue(environmentThreadDetails.loadFailedAtom(props.threadRef));
+  const failed = useAtomValue(pendingLoadFailedAtom(props.threadRef));
   return failed ? (
     <button
       type="button"
       className="text-destructive text-xs underline"
-      onClick={() =>
-        environmentThreadDetails.retryPendingRequests(appAtomRegistry, props.threadRef)
-      }
+      onClick={() => retryPendingRequests(appAtomRegistry, props.threadRef)}
     >
       {m(msg("Couldn't load work. Click to retry."))}
     </button>
