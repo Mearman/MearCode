@@ -660,6 +660,26 @@ describe("Spec: Turns cut by a lost provider", () => {
   it.effect.each([
     { name: "on the running server", restart: false },
     { name: "after a restart", restart: true },
+  ])("says why a cut turn whose provider was removed is not continued $name", ({ restart }) => {
+    // A built-in instance counts as configured without an entry, so only a named one can go.
+    const removable = Story.make({
+      name: `cut-provider-removed-${String(restart)}`,
+      providers: { codex_work: { driver: "codex" } },
+    });
+    const t1 = Thread.ref(`cut-provider-removed-${String(restart)}`);
+    return removable(
+      Story.runningTurn(t1, "work"),
+      Story.emitBeforeEffects(lost(t1)),
+      Story.updateSettings({ providerInstances: {} }),
+      ...(restart ? [Story.reconcile("startup")] : []),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => assert.include(notices(p)[0], "gone")),
+    );
+  });
+
+  it.effect.each([
+    { name: "on the running server", restart: false },
+    { name: "after a restart", restart: true },
   ])("says why a cut turn whose provider is turned off is not continued $name", ({ restart }) => {
     const t1 = Thread.ref(`cut-provider-off-${String(restart)}`);
     const disable = Story.updateSettings({

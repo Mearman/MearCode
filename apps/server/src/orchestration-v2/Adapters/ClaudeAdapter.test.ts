@@ -10304,7 +10304,8 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             yield* h.claude.emitAndWait(wakeTaskStarted);
             assert.isTrue(yield* h.hasPendingBackgroundWork);
             yield* h.claude.endStream;
-            assert.equal((yield* h.awaitTerminal(1)).status, "failed");
+            const terminal = yield* h.awaitTerminal(1);
+            assert.equal(terminal.status === "failed" && terminal.runtimeLost, true);
             assert.deepStrictEqual(h.publishedRoster(), []);
             assert.isFalse(yield* h.hasPendingBackgroundWork);
           }),
@@ -10324,7 +10325,9 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
                 terminalReason: "api_error",
               }),
             ]);
-            assert.equal((yield* h.awaitTerminal(1)).status, "failed");
+            const terminal = yield* h.awaitTerminal(1);
+            assert.equal(terminal.status, "failed");
+            assert.isUndefined(terminal.status === "failed" ? terminal.runtimeLost : undefined);
             yield* h.claude.emitAndWait(wakeNotification);
             yield* h.claude.emitAndWait(wakeAssistant);
             yield* h.awaitContinuation(1);
