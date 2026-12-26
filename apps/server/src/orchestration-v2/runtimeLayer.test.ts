@@ -560,7 +560,7 @@ const layerProjectDeletionTest = Layer.mergeAll(
   Layer.provide(layerGitWorkflowTest),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   // Exposed so tests can reach the attachments directory that resource cleanup removes from.
   Layer.provideMerge(layerServerConfig),
@@ -6394,6 +6394,45 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
 
       const error = yield* workspace.moveWorkspace({ threadId, target }).pipe(Effect.flip);
       assert.match(error.message, /Finish or stop/);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("a move sets a folder and branch that could not be read, within known limits", () =>
+    Effect.gen(function* () {
+      const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+      const projects = yield* ProjectService.ProjectService;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const sql = yield* SqlClient.SqlClient;
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-move-unreadable-" });
+      const projectId = ProjectId.make("move-unreadable-project");
+      yield* projects.create({
+        commandId: CommandId.make("move-unreadable-project"),
+        projectId,
+        title: "Unreadable",
+        workspaceRoot: root,
+      });
+      const { folder, createThread } = yield* setup("move-unreadable");
+      const threadId = yield* createThread("main", folder);
+      const target = { type: "project", projectId } as const;
+      yield* workspace.moveWorkspace({ threadId, target });
+      const damage = (path: string) => sql`
+        UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, ${path}, 7)
+        WHERE thread_id = ${threadId}
+      `;
+      for (const fields of [["branch"], ["branch", "worktreePath"]]) {
+        for (const field of fields) yield* damage(`$.${field}`);
+        assert.deepEqual((yield* shellOf(threadId))?.unreadableFields, fields);
+        yield* workspace.moveWorkspace({ threadId, target });
+        const shell = yield* shellOf(threadId);
+        assert.deepEqual([shell?.branch, shell?.worktreePath], [null, null]);
+        assert.isUndefined(shell?.unreadableFields?.[0]);
+      }
+
+      yield* damage("$.worktreePath");
+      yield* damage("$.handoff");
+      const refused = yield* workspace.moveWorkspace({ threadId, target }).pipe(Effect.flip);
+      assert.match(refused.message, /cannot read/);
+      assert.deepEqual((yield* shellOf(threadId))?.unreadableFields, ["handoff", "worktreePath"]);
     }).pipe(Effect.scoped),
   );
 

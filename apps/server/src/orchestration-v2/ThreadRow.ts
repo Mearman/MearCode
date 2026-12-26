@@ -237,8 +237,48 @@ export const keepUnreadableFields = Effect.fn("ThreadRow.keepUnreadableFields")(
 });
 
 /**
- * A row for a thread with nothing to read in it, from its columns, the event that made it and the
- * newest event that names a move. What none of them tells has to be set by a person.
+ * The thread as its newest event holds it, or nothing when that is not certain: a pruned event,
+ * which leaves a gap in the numbers after this one, can have changed the thread again.
+ */
+const readNewest = Effect.fn("ThreadRow.readNewest")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+) {
+  const [event] = yield* sql<{ readonly payload_json: string; readonly is_newest: number }>`
+    SELECT payload_json, (
+      SELECT COUNT(*) = MAX(later.stream_version) - event.stream_version + 1
+      FROM orchestration_events AS later
+      WHERE later.aggregate_kind = 'thread' AND later.stream_id = ${threadId}
+        AND later.stream_version >= event.stream_version
+    ) AS is_newest
+    FROM orchestration_events AS event
+    WHERE aggregate_kind = 'thread' AND stream_id = ${threadId} AND event_type LIKE 'thread.%'
+      AND event_type NOT IN ('thread.pull-request-link-updated', 'thread.visit-recorded')
+    ORDER BY sequence DESC LIMIT 1
+  `;
+  if (event?.is_newest !== 1) return undefined;
+  const newest = Option.getOrUndefined(yield* Effect.option(decodeObject(event.payload_json)));
+  return newest?.id === threadId ? newest : undefined;
+});
+
+/** Whether anything left of the thread names tool settings, which most threads never had. */
+const hadToolOverrides = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+  Effect.map(
+    sql`
+      SELECT 1 FROM orchestration_v2_projection_threads
+      WHERE thread_id = ${threadId} AND instr(payload_json, '"toolOverrides"') > 0
+      UNION ALL
+      SELECT 1 FROM orchestration_events
+      WHERE aggregate_kind = 'thread' AND stream_id = ${threadId} AND event_type LIKE 'thread.%'
+        AND instr(payload_json, '"toolOverrides"') > 0
+      LIMIT 1
+    `,
+    (rows) => rows.length > 0,
+  );
+
+/**
+ * A row for a thread with nothing to read in it, from its columns and its events. What none of
+ * them tells has to be set by a person.
  */
 export const replaceLostThreadRow = Effect.fn("ThreadRow.replaceLostThreadRow")(function* (
   sql: SqlClient.SqlClient,
@@ -247,6 +287,9 @@ export const replaceLostThreadRow = Effect.fn("ThreadRow.replaceLostThreadRow")(
 ) {
   const columns = yield* readColumns(sql, threadId);
   const created = yield* readCreated(sql, threadId);
+  const newest = yield* readNewest(sql, threadId);
+  // An event of a thread that was read in part holds stand-ins for the fields it names here.
+  const standIns = new Set(Array.isArray(newest?.unreadableFields) ? newest.unreadableFields : []);
   const [moved] = yield* sql<{ readonly payload_json: string }>`
     SELECT payload_json FROM orchestration_events
     WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
@@ -262,9 +305,15 @@ export const replaceLostThreadRow = Effect.fn("ThreadRow.replaceLostThreadRow")(
     else if (fieldClass === "origin") {
       const value = created === undefined ? LOST : created[field];
       if (value !== undefined) values[field] = value;
+    } else if (newest !== undefined && !standIns.has(field) && decodes(field, newest[field])) {
+      if (newest[field] !== undefined) values[field] = newest[field];
+    } else if (field === "handoff") {
+      if (moved !== undefined) values.handoff = (yield* decodeObject(moved.payload_json)).handoff;
+    } else if (field === "toolOverrides") {
+      if (yield* hadToolOverrides(sql, threadId)) values.toolOverrides = LOST;
     } else if (fieldClass === "setting") values[field] = LOST;
   }
-  if (moved !== undefined) values.handoff = (yield* decodeObject(moved.payload_json)).handoff;
   if (isCopy) values.importedCopy = true;
-  return encodeObject(values);
+  const isWhole = !THREAD_FIELDS.some((field) => values[field] === LOST);
+  return { payloadJson: encodeObject(values), isWhole };
 });

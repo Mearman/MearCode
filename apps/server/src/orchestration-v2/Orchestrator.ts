@@ -1135,6 +1135,8 @@ function threadFieldsSetBy(command: OrchestrationV2ServerCommand): ReadonlyArray
       return ["runtimeMode"];
     case "thread.interaction-mode.set":
       return ["interactionMode"];
+    case "thread.workspace.move":
+      return ["projectId", "worktreePath", "branch"];
     case "thread.model-selection.set":
     case "provider.switch":
       return ["providerInstanceId", "modelSelection"];
@@ -2602,6 +2604,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : null;
       for (const used of [thread, source]) {
         if (used === null) continue;
+        // A move looks at folders, so a thread with a limit that is unknown does not get one.
+        if (command.type === "thread.workspace.move" && canSetUnreadableFields(used)) continue;
         const fields = blockingUnreadableFields(used).filter(
           // A fork is a thread of its own, so its source's move or import does not carry over.
           (field) => command.type !== "thread.fork" || !["handoff", "importedCopy"].includes(field),
@@ -2642,6 +2646,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (blocking.includes(field) || Reflect.get(payload, field) === Reflect.get(before, field)),
     );
     return { ...event, payload: { ...payload, unreadableFields } } as OrchestrationV2DomainEvent;
+  });
+
+  /**
+   * Holds what is queued when a command sets a field that could not be read. The queue waited for
+   * that field, and one choice, maybe on the way to a narrower one, is no request to go on.
+   */
+  const holdQueueAfterSetting = Effect.fnUntraced(function* (
+    command: OrchestrationV2ServerCommand,
+    events: ReadonlyArray<OrchestrationV2DomainEvent>,
+    occurredAt: DateTime.Utc,
+  ) {
+    const named = threadFieldsSetBy(command);
+    const isSetting = events.some(
+      ({ payload }) =>
+        "unreadableFields" in payload &&
+        blockingUnreadableFields(payload).some((field) => named.includes(field)),
+    );
+    if (!isSetting) return [];
+    const { runs } = yield* projectionStore.getThreadRecords(commandThreadId(command), ["runs"], {
+      runStatuses: ["queued"],
+    });
+    return yield* Effect.forEach(
+      runs.filter((run) => run.queueHeld !== true || queueHoldCauseOf(run) !== "stopped"),
+      (run) =>
+        makeSystemEvent({
+          type: "run.updated",
+          threadId: run.threadId,
+          runId: run.id,
+          providerInstanceId: run.providerInstanceId,
+          occurredAt,
+          payload: holdQueuedRun(run, "stopped"),
+        }),
+    );
   });
 
   /** Side chats live inside their parent, so deleting or archiving the parent takes them too. */
@@ -6811,7 +6848,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...thread,
             projectId: command.projectId,
             worktreePath: command.worktreePath,
-            ...(workspaceChanged ? { branch: null, branchPullRequest: null, updatedAt: now } : {}),
+            ...(workspaceChanged || thread.unreadableFields?.includes("branch") === true
+              ? { branch: null, branchPullRequest: null, updatedAt: now }
+              : {}),
           };
         case "thread.metadata.update": {
           const previousRecovery =
@@ -20867,8 +20906,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         storedEvents: [],
       } satisfies OrchestratorV2DispatchResult;
     }
-    const events = yield* Effect.forEach(plan.events, (event) => withFieldsSetBy(command, event));
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
+    const events = [
+      ...(yield* Effect.forEach(plan.events, (event) => withFieldsSetBy(command, event))),
+      ...(yield* holdQueueAfterSetting(command, plan.events, acceptedAt).pipe(
+        mapDispatchError(command),
+      )),
+    ];
     const committed = yield* eventSink
       .commitCommand({
         commandId: command.commandId,
@@ -20959,13 +21003,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(command.type === "queued-run.start" ? { queuedRunId: command.runId } : {}),
         }),
       );
-    }
-    // The queue waited for the setting, so it goes on once a person made the choice.
-    if (
-      threadFieldsSetBy(command).length > 0 &&
-      events.some(({ payload }) => "unreadableFields" in payload)
-    ) {
-      yield* mapDispatchError(command)(startNextQueuedRun(commandThreadId(command)));
     }
     if (
       command.type === "notification.delivery.accept" ||

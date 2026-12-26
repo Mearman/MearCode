@@ -358,19 +358,23 @@ export const keepThreadRow = Effect.fn("RecordHealing.keepThreadRow")(function* 
   );
 });
 
-/** Keeps a thread's row with nothing to read in it, and stores what is known of the thread instead. */
+/**
+ * Keeps a thread's row with nothing to read in it, stores what is known of the thread instead, and
+ * returns whether that is all of it.
+ */
 const replaceThreadRow = Effect.fn("RecordHealing.replaceThreadRow")(function* (
   sql: SqlClient.SqlClient,
   kept: Kept,
   reason: string,
   isCopy: boolean,
 ) {
-  const replacement = yield* replaceLostThreadRow(sql, kept.threadId, isCopy);
-  yield* keepOriginals(sql, kept, "threads", [kept.threadId], reason, false, replacement);
+  const { payloadJson, isWhole } = yield* replaceLostThreadRow(sql, kept.threadId, isCopy);
+  yield* keepOriginals(sql, kept, "threads", [kept.threadId], reason, false, payloadJson);
   yield* sql`
-    UPDATE orchestration_v2_projection_threads SET payload_json = ${replacement}
+    UPDATE orchestration_v2_projection_threads SET payload_json = ${payloadJson}
     WHERE thread_id = ${kept.threadId}
   `;
+  return isWhole;
 });
 
 /** Replaces the rows of deleted threads that will not parse, which nothing opens and so heals. */
@@ -681,6 +685,10 @@ const endWork = Effect.fn("RecordHealing.endWork")(function* (
   return events;
 });
 
+/** A thread has one row, so its count says nothing. */
+const rebuiltOf = (name: StoredRecordName, count: number) =>
+  name === "threads" ? "its details" : countOf(name, count);
+
 const countOf = (name: StoredRecordName, count: number) =>
   `${count} ${storedRecordTable(name).noun[count === 1 ? 0 : 1]}`;
 
@@ -989,9 +997,11 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
   let lostSettings = false;
   for (const record of unreadable) {
     if (record.name === "threads") {
-      yield* replaceThreadRow(sql, keep(), record.reason, isCopy);
-      lostSettings = true;
-      count(changed, "threads");
+      if (yield* replaceThreadRow(sql, keep(), record.reason, isCopy)) count(rebuilt, "threads");
+      else {
+        lostSettings = true;
+        count(changed, "threads");
+      }
       continue;
     }
     firstRunOrdinal = Math.min(firstRunOrdinal, yield* runOrdinalOf(record.runId));
@@ -1103,7 +1113,7 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
   const outcome: Outcome = {
     hidden: describe(hidden),
     hiddenMessages,
-    rebuilt: describe(rebuilt),
+    rebuilt: [...rebuilt].map(([name, amount]) => rebuiltOf(name, amount)),
     returned: describe(returned),
     newConversation: conversationIds.size > 0,
     lostSettings,
