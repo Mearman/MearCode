@@ -2814,6 +2814,118 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  const childDone = [idleMsg("msg_idle_child", "succeeded", 3)];
+  // A background child running under the prompted turn when the stream drops.
+  const childRunning = [
+    ...promptSeq("<any>", PROMPT_ID),
+    execStart(),
+    ...subagentStart(SESSION, "call-background", CHILD, "Sleep"),
+    returnedRunning(),
+    ev("session.inbox.enqueued", {
+      sessionID: CHILD,
+      inboxID: "msg_child_prompt",
+      item: { type: "user", delivery: "steer", payload: { text: "look" } },
+    }),
+    execStart(CHILD),
+  ];
+  const childHistory = (ends: ReadonlyArray<unknown>) =>
+    msgList([...ends, userMsg("msg_child_prompt", "look")], { sessionID: CHILD, limit: "50" });
+  const lostNames = (harness: AdapterHarness.AdapterHarness) =>
+    harness
+      .eventsOf("background_work.lost")
+      .flatMap((event) => event.tasks.map((task) => task.description));
+  const parentReadFails = req(
+    "message.list",
+    { sessionID: SESSION, order: "desc", limit: "50" },
+    { status: 503, body: { message: "Unavailable" } },
+  );
+
+  it.effect.each([
+    { name: "died with the server", ends: [], status: "interrupted" },
+    { name: "finished while disconnected", ends: childDone, status: "completed" },
+  ])(
+    "after a reconnect that has to be retried, keeps how a background subagent that $name ended",
+    ({ ends, status }) =>
+      Effect.gen(function* () {
+        const reconnects = yield* Queue.unbounded<void>();
+        const { harness, thread } = yield* openResumed(
+          [
+            ...childRunning,
+            { type: "runtime_exit", status: "success" },
+            out("event.subscribe"),
+            ...activeSeq(),
+            ...childHistory(ends),
+            ...parentReadFails,
+            out("event.subscribe"),
+            ...reconnected({}, "succeeded").slice(2),
+          ],
+          {
+            external: true,
+            continueLostTurns: true,
+            beforeResponse: (path) =>
+              path === "/api/session/active"
+                ? Queue.offer(reconnects, undefined).pipe(Effect.asVoid)
+                : Effect.void,
+          },
+        );
+        const turn = yield* thread.startTurn("hi");
+        yield* Queue.take(reconnects);
+        yield* TestClock.adjust("2 seconds");
+        yield* Queue.take(reconnects);
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        yield* harness.awaitEventOf(
+          "subagent.updated",
+          (event) => event.subagent.status === status,
+        );
+        assert.deepEqual(lostNames(harness), ends.length === 0 ? ["Sleep"] : []);
+      }),
+  );
+
+  it.effect("records a subagent that finished before the drop, its report unread", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed(
+        [
+          ...childRunning,
+          execOk(CHILD),
+          execOk(),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...activeSeq(),
+        ],
+        { external: true, continueLostTurns: true },
+      );
+      assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+      yield* harness.awaitEventOf(
+        "subagent.updated",
+        (event) => event.subagent.status === "completed",
+      );
+      assert.deepEqual(lostNames(harness), []);
+    }),
+  );
+
+  it.effect("does not name a finished subagent as lost with its cut parent", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed(
+        [
+          ...childRunning,
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...activeSeq(),
+          ...childHistory(childDone),
+          ...reconnected({}).slice(4),
+          ...interruptSeq(SESSION, false),
+          ...interruptSeq(CHILD, false),
+          ...activeSeq(),
+        ],
+        { external: true, continueLostTurns: true },
+      );
+      const terminal = (yield* thread.turn("hi")).terminal;
+      assert.equal(terminal.status === "failed" ? terminal.runtimeLost : undefined, true);
+      assert.equal(harness.eventsOf("subagent.updated").at(-1)?.subagent.status, "completed");
+      assert.deepEqual(lostNames(harness), []);
+    }),
+  );
+
   it.effect.each([200, 503] as const)(
     "finishes a workspace command with no execution after HTTP %s status check",
     (status) =>

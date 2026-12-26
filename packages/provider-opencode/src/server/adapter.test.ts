@@ -2750,6 +2750,43 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         }),
     );
 
+    it.effect("stops waiting for a subagent history that never reads", () =>
+      Effect.gen(function* () {
+        let messages: ReadonlyArray<unknown> = [];
+        const { thread, push, promptIds, harness } = yield* openHarness({
+          suffix: "history-child-unreadable",
+          continueLost: true,
+          session: {
+            status: async () => ok({}),
+            messages: async ({ sessionID }: { sessionID: string }) => {
+              if (sessionID === "child") throw new Error("ECONNRESET");
+              return ok(messages);
+            },
+          },
+        });
+        yield* push(connected);
+        const turn = yield* thread.startTurn("hello");
+        const prompt = promptIds[0]!;
+        const part = ev.task("task-1", "completed", "child", { bg: true }).properties.part;
+        yield* push(ev.user(prompt), ev.status("busy"), ev.created("child"), {
+          type: "message.part.updated",
+          properties: { sessionID: "root", part },
+        });
+        const launching = hReply("msg_a", prompt, [], calls);
+        messages = [
+          hUser(prompt),
+          { ...launching, parts: [{ ...part, messageID: "msg_a" }] },
+          hReply("msg_b", prompt, [hText("launched")]),
+        ];
+        yield* push(connected, ev.status("busy"));
+        for (let second = 0; second < 180; second += 5) yield* TestClock.adjust("5 seconds");
+
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.equal(harness.eventsOf("subagent.updated").at(-1)?.subagent.status, "failed");
+        assert.lengthOf(harness.eventsOf("background_work.lost"), 1);
+      }),
+    );
+
     it.effect("ends the session when its own server exits", () =>
       Effect.gen(function* () {
         const exitCode = yield* Deferred.make<number>();

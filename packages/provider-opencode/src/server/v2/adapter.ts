@@ -272,6 +272,8 @@ interface ThreadState {
   providerThread: OrchestrationV2ProviderThread;
   publishedBackgroundWork?: boolean;
   sessionScopedBackground?: boolean;
+  /** How a subagent's last turn ended: completed, or lost with the server while T3 was away. */
+  childEnd?: "completed" | "lost" | undefined;
   readonly scriptJobs: Set<string>;
   /** Present until a resume inventory succeeds. Reports received meanwhile outrank a stale list. */
   pendingScriptDiscovery?: Set<string>;
@@ -2596,6 +2598,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const subagent = child.subagent;
       if (subagent === undefined || child.active !== undefined) return;
       subagent.turns += 1;
+      child.childEnd = undefined;
       for (const call of callsAttachedTo(child)) call.run ??= subagent.turns;
       const startedAt = yield* DateTime.now;
       const nativeTurnId = `${child.sessionId}:turn:${subagent.turns}`;
@@ -2835,6 +2838,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       });
       // Subagent turns are runless; their calls own settlement.
       if (state.subagent !== undefined) {
+        if (terminal.status === "completed") state.childEnd = "completed";
         const call = state.subagent.call;
         for (const attached of callsAttachedTo(state)) {
           if (attached.run === state.subagent.turns) attached.answer = turn.answer;
@@ -4663,6 +4667,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
     });
 
+    // The child's own turn for this call completed, and no report has settled the call.
+    const finishedUnheard = (call: SubagentCall) =>
+      call.child?.childEnd === "completed" && call.run === call.child.subagent?.turns;
+
     const reconcile = Effect.fn("OpenCode2Adapter.reconcile")(function* () {
       // Read deepest sessions first; subagent turns end before their waiting parents.
       const running = [...threads]
@@ -4687,10 +4695,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (state.unsettled && !(state.sessionId in active)) state.unsettledStarted = true;
       }
       for (const childId of strays.keys()) if (!(childId in active)) strays.delete(childId);
-      // How subagents ended while nothing was listening, for the background calls waiting on them.
-      const finishedChildren = new Set<string>();
-      const lostChildren = new Set<string>();
-      const forgottenRoots = new Set<ThreadState>();
       for (const [sessionId, state] of running) {
         const turn = state.active;
         if (turn === undefined) continue;
@@ -4700,9 +4704,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           delete active[Session.ID.make(sessionId)];
           busy.delete(sessionId);
         }
-        if (state.subagent !== undefined && !(sessionId in active) && !turn.interrupted) {
-          if (ended?.outcome === "succeeded") finishedChildren.add(sessionId);
-          if (ended?.outcome === "unfinished") lostChildren.add(sessionId);
+        // Kept on the child, as this whole read is retried after its turn has already ended.
+        if (
+          state.subagent !== undefined &&
+          ended?.outcome === "unfinished" &&
+          !(sessionId in active) &&
+          !turn.interrupted
+        ) {
+          state.childEnd = "lost";
         }
         // History without an end means the server forgot the turn, such as after a restart.
         const threadId = state.providerThread.appThreadId;
@@ -4729,8 +4738,20 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             }
             if (forgotten && !turn.interrupted) {
               // Said before the turn ends, which starts its continuation.
-              forgottenRoots.add(state);
-              yield* reportLostWork(state, lostAtDisconnect.get(state) ?? []);
+              // A subagent that finished unheard is not lost with the turn that launched it.
+              const finished = new Set<string>();
+              for (const call of runningCalls(state)) {
+                if (finishedUnheard(call)) {
+                  finished.add(call.nativeId);
+                  yield* settleCall(call, "completed", call.answer);
+                } else if (call.child?.childEnd === "lost") {
+                  call.child.childEnd = undefined;
+                }
+              }
+              yield* reportLostWork(
+                state,
+                (lostAtDisconnect.get(state) ?? []).filter((task) => !finished.has(task.taskId)),
+              );
               return yield* finishTurn(state, {
                 status: "failed",
                 failure: makeProviderFailure({
@@ -4772,32 +4793,28 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           .withPermit(recoverImages(state).pipe(Effect.timeout(INVENTORY_TIMEOUT)))
           .pipe(Effect.ignore({ log: true }));
       }
-      // A forgotten turn's report already names its subagents.
       const lostBackground = new Set<ThreadState>();
       for (const state of background) {
         const threadId = state.providerThread.appThreadId;
-        if (!forgottenRoots.has(state) && threadId !== null && (yield* continueLostTurns(threadId)))
-          lostBackground.add(state);
+        if (threadId !== null && (yield* continueLostTurns(threadId))) lostBackground.add(state);
       }
       yield* lock.withPermit(
         Effect.gen(function* () {
           for (const state of background) {
             if (lostBackground.has(state)) {
+              const lost = new Set(
+                runningCalls(state).flatMap((call) =>
+                  call.child?.childEnd === "lost" ? [call.nativeId] : [],
+                ),
+              );
               yield* reportLostWork(
                 state,
-                lostTasksOf(state).filter((task) =>
-                  runningCalls(state).some(
-                    (call) =>
-                      call.nativeId === task.taskId &&
-                      call.child !== undefined &&
-                      lostChildren.has(call.child.sessionId),
-                  ),
-                ),
+                lostTasksOf(state).filter((task) => lost.has(task.taskId)),
               );
             }
             for (const call of runningCalls(state)) {
               const child = call.child?.sessionId;
-              if (child !== undefined && finishedChildren.has(child)) {
+              if (finishedUnheard(call) && !(child !== undefined && child in active)) {
                 yield* settleCall(call, "completed", call.answer);
               } else if (child === undefined || !(child in active)) {
                 yield* settleCall(call, "interrupted", LOST_BACKGROUND);
