@@ -4,7 +4,11 @@ import { msg } from "gt-i18n";
 import { Text } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
-import { environmentThreadDetails } from "../../state/threads.ts";
+import {
+  environmentThreadDetails,
+  pendingLoadFailedAtom,
+  retryPendingRequests,
+} from "../../state/threads.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -14,13 +18,9 @@ import { AgentRequestCard } from "./AgentRequestCards.tsx";
 export function PendingLoadFailedNotice(props: { readonly threadRef: ScopedThreadRef }) {
   const theme = useTheme();
   const m = useMessages();
-  const failed = useAtomValue(environmentThreadDetails.loadFailedAtom(props.threadRef));
+  const failed = useAtomValue(pendingLoadFailedAtom(props.threadRef));
   return failed ? (
-    <Pressable
-      onPress={() =>
-        environmentThreadDetails.retryPendingRequests(appAtomRegistry, props.threadRef)
-      }
-    >
+    <Pressable onPress={() => retryPendingRequests(appAtomRegistry, props.threadRef)}>
       <Text fontSize={13} color={theme.warningForeground}>
         {m(msg("Couldn't load work. Tap to retry."))}
       </Text>

@@ -16,6 +16,7 @@ vi.mock("../../state/session", async (original) => ({
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => state.respond }));
 vi.mock("../../state/threads", () => ({
   childThreadApprovalsAtom: () => state.approvalsAtom,
+  pendingLoadFailedAtom: () => Atom.make(false),
   threadEnvironment: { respondToApproval: {} },
 }));
 

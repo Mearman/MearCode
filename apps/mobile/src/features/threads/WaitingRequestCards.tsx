@@ -1,25 +1,27 @@
 import { useAtomValue } from "@effect/atom-react";
-import { msg, useMessages } from "gt-react";
+import { msg, useMessages } from "gt-react-native";
 import { Pressable } from "react-native";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import { AppText } from "../../components/ui/AppText";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
-import { environmentThreadDetails } from "../../state/threads";
+import {
+  environmentThreadDetails,
+  pendingLoadFailedAtom,
+  retryPendingRequests,
+} from "../../state/threads";
 import { LinkRequestCard } from "./LinkRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 
 /** Says that something the thread waits on did not load, and asks for it again. */
 export function PendingLoadFailedNotice(props: { readonly threadRef: ScopedThreadRef }) {
   const m = useMessages();
-  const failed = useAtomValue(environmentThreadDetails.loadFailedAtom(props.threadRef));
+  const failed = useAtomValue(pendingLoadFailedAtom(props.threadRef));
   return failed ? (
     <Pressable
       accessibilityRole="button"
-      onPress={() =>
-        environmentThreadDetails.retryPendingRequests(appAtomRegistry, props.threadRef)
-      }
+      onPress={() => retryPendingRequests(appAtomRegistry, props.threadRef)}
     >
       <AppText className="px-4 py-2 font-sans text-sm text-danger-foreground">
         {m(msg("Couldn't load work. Tap to retry."))}
