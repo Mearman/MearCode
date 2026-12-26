@@ -880,7 +880,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.mobile_bundle != 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # A cold cache builds the Hermes VM from source.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -928,6 +929,33 @@ jobs:
       - name: Bundle for Android
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: vp run --no-cache --filter @t3tools/${{ matrix.app }} bundle:check:android
+
+      # Vitest runs the vectors under Node. These steps run them under the client's own engine.
+      - name: Read the Hermes ref
+        id: hermes
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          ref="$(.github/scripts/hermes-crypto-vectors.sh ref ${{ matrix.app }})"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the Hermes VM
+        id: hermes_vm
+        if: ${{ !cancelled() && steps.hermes.outcome == 'success' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hermes/build/bin/hermes
+          key: hermes-vm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.hermes.outputs.ref }}
+
+      - name: Build the Hermes VM
+        if: ${{ !cancelled() && steps.hermes.outcome == 'success' && steps.hermes_vm.outputs.cache-hit != 'true' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libicu-dev
+          .github/scripts/hermes-crypto-vectors.sh build "${{ steps.hermes.outputs.ref }}" "$RUNNER_TEMP/hermes"
+
+      - name: Run the crypto vectors under Hermes
+        if: ${{ !cancelled() && steps.hermes.outcome == 'success' }}
+        run: .github/scripts/hermes-crypto-vectors.sh run ${{ matrix.app }} "$RUNNER_TEMP/hermes/build/bin/hermes"
 
   release_smoke:
     permissions:
