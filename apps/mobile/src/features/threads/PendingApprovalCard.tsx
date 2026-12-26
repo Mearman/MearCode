@@ -130,7 +130,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
           </T>
         </Text>
       ) : null}
-      {props.approval.cut ? <Text>{gt`Loading…`}</Text> : null}
+      {props.approval.cut && !props.approval.loadFailed ? <Text>{gt`Loading…`}</Text> : null}
       {warning ? (
         <Text className="font-sans text-xs leading-normal text-warning-foreground">{warning}</Text>
       ) : null}

@@ -54,6 +54,8 @@ export const environmentThreadDetails = {
   ...threadDetails,
   pendingRequestsAtom: pendingRequestAtoms.pendingRequestsAtom,
   waitingCardsAtom: pendingRequestAtoms.waitingCardsAtom,
+  loadFailedAtom: pendingRequestAtoms.loadFailedAtom,
+  retryPendingRequests: pendingRequestAtoms.retry,
 };
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,

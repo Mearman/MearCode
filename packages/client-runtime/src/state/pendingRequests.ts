@@ -6,7 +6,6 @@ import {
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -87,12 +86,13 @@ function withWholeRequest(
   };
 }
 
-/** A lost read is asked again, less often each time, for as long as anything shows the request. */
-const RETRY_SCHEDULE = Schedule.exponential("1 second").pipe(
-  Schedule.modifyDelay(({ duration }) =>
-    Effect.succeed(Duration.min(duration, Duration.seconds(30))),
-  ),
-);
+/** A lost read is asked again a few times before the person is told and offered a retry. */
+const RETRY = { schedule: Schedule.exponential("1 second"), times: 4 } as const;
+
+/** A read, with the cut requests whose full text could not be loaded. */
+type LoadedRequests = OrchestrationV2PendingRequests & {
+  readonly failed?: ReadonlyArray<RuntimeRequestId>;
+};
 
 const pageLocks = new WeakMap<object, Semaphore.Semaphore>();
 
@@ -103,8 +103,8 @@ const pageLocks = new WeakMap<object, Semaphore.Semaphore>();
  */
 export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRequests")(function* (
   threadId: ThreadId,
-  emit: (value: OrchestrationV2PendingRequests) => Effect.Effect<void>,
-  previous: Option.Option<OrchestrationV2PendingRequests> = Option.none(),
+  emit: (value: LoadedRequests) => Effect.Effect<void>,
+  previous: Option.Option<LoadedRequests> = Option.none(),
 ) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const session = yield* SubscriptionRef.get(supervisor.session);
@@ -112,9 +112,9 @@ export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRe
   const config = yield* Effect.option(session.value.initialConfig);
   if (Option.isNone(config)) return NOTHING_PENDING;
   if (config.value.environment.capabilities.pendingRequestsRead === true) {
-    let read = yield* request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, { threadId }).pipe(
-      Effect.retry(RETRY_SCHEDULE),
-    );
+    let read: LoadedRequests = yield* request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, {
+      threadId,
+    }).pipe(Effect.retry(RETRY));
     // A request never changes its text, so one already whole is not cut again.
     if (Option.isSome(previous)) {
       const known = previous.value;
@@ -130,11 +130,17 @@ export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRe
       read.cut,
       (requestId) =>
         request(ORCHESTRATION_V2_WS_METHODS.getPendingRequests, { threadId, requestId }).pipe(
-          Effect.retry(RETRY_SCHEDULE),
-          Effect.flatMap((whole) => {
+          Effect.retry(RETRY),
+          Effect.map((whole) => {
             read = withWholeRequest(read, requestId, whole);
-            return read.cut.length > 0 ? emit(read) : Effect.void;
           }),
+          // One that stays lost is marked, and the others still load.
+          Effect.catch(() =>
+            Effect.sync(() => {
+              read = { ...read, failed: [...(read.failed ?? []), requestId] };
+            }),
+          ),
+          Effect.andThen(Effect.suspend(() => (read.cut.length > 0 ? emit(read) : Effect.void))),
         ),
       { concurrency: 3, discard: true },
     );
@@ -154,9 +160,7 @@ export const fetchPendingRequests = Effect.fn("EnvironmentThreads.fetchPendingRe
     : NOTHING_PENDING;
 });
 
-export function pendingRequestsFromRead(
-  read: OrchestrationV2PendingRequests,
-): PendingThreadRequests {
+export function pendingRequestsFromRead(read: LoadedRequests): PendingThreadRequests {
   if (read.cut.length === 0) return derivePendingThreadRequests(read);
   const cut = new Set<string>(read.cut);
   // A question whose content the listing left out is not offered until it has loaded.
@@ -167,8 +171,15 @@ export function pendingRequestsFromRead(
         item.type !== "user_input_request" || item.questions.length > 0 || !cut.has(item.requestId),
     ),
   });
+  const failed = new Set<string>(read.failed);
   const mark = <T extends { readonly requestId: RuntimeRequestId }>(entry: T) =>
-    cut.has(entry.requestId) ? { ...entry, cut: true as const } : entry;
+    cut.has(entry.requestId)
+      ? {
+          ...entry,
+          cut: true as const,
+          ...(failed.has(entry.requestId) ? { loadFailed: true as const } : {}),
+        }
+      : entry;
   return {
     approvals: derived.approvals.map(mark),
     userInputs: derived.userInputs.map(mark),
@@ -351,7 +362,27 @@ export function createPendingRequestAtoms<R, E>(input: {
     });
   });
 
+  const queryFor = (ref: ScopedThreadRef) =>
+    query({ environmentId: ref.environmentId, input: { threadId: ref.threadId } });
+
+  /** True when something the thread waits on could not be loaded. */
+  const loadFailedAtomFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    return Atom.make((get) => {
+      if (get(waitingKey(key)) === null) return false;
+      const result = get(queryFor(ref));
+      if (result.waiting) return false;
+      if (AsyncResult.isFailure(result)) return true;
+      return (get(readAtomFamily(key)) as LoadedRequests | null)?.failed !== undefined;
+    });
+  });
+
   return {
+    loadFailedAtom: (ref: ScopedThreadRef) => loadFailedAtomFamily(threadKey(ref)),
+    /** Loads again whatever failed, keeping what has already loaded. */
+    retry: (registry: AtomRegistry.AtomRegistry, ref: ScopedThreadRef): void => {
+      registry.refresh(queryFor(ref));
+    },
     pendingReadAtom: (ref: ScopedThreadRef) => readAtomFamily(threadKey(ref)),
     waitingRequestsAtom: (ref: ScopedThreadRef) => waitingRequestsAtomFamily(threadKey(ref)),
     pendingRequestsAtom: (ref: ScopedThreadRef) => pendingRequestsAtomFamily(threadKey(ref)),

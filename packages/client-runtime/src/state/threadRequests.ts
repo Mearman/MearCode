@@ -72,6 +72,8 @@ export interface ThreadPendingApproval {
   readonly supportsFeedback?: boolean;
   /** Text was left out of this copy; it cannot be accepted until the whole request loads. */
   readonly cut?: true | undefined;
+  /** Its full text could not be loaded; a retry is offered. */
+  readonly loadFailed?: true | undefined;
 }
 
 export interface ApprovalTextPart {
@@ -353,6 +355,8 @@ export interface ThreadPendingUserInput {
   readonly responseMode?: "message";
   readonly dismissible: boolean;
   readonly cut?: true;
+  /** Its full text could not be loaded; a retry is offered. */
+  readonly loadFailed?: true | undefined;
 }
 
 export function questionAnswerModel(

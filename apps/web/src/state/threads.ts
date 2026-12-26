@@ -68,6 +68,8 @@ export const environmentThreadDetails = {
   ...threadDetails,
   pendingRequestsAtom: pendingRequestAtoms.pendingRequestsAtom,
   waitingCardsAtom: pendingRequestAtoms.waitingCardsAtom,
+  loadFailedAtom: pendingRequestAtoms.loadFailedAtom,
+  retryPendingRequests: pendingRequestAtoms.retry,
 };
 
 // The host can finish a message's run before its dispatch reply arrives. An ended run proves the

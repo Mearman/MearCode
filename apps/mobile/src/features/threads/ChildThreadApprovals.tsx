@@ -1,4 +1,5 @@
 import { mayDecide } from "@t3tools/client-runtime/state/threads";
+import { PendingLoadFailedNotice } from "./WaitingRequestCards";
 import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -30,6 +31,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
           Approval from <Var>{entry.title}</Var>
         </T>
       </AppText>
+      <PendingLoadFailedNotice threadRef={entry.thread} />
       <PendingApprovalCard
         environmentId={entry.thread.environmentId}
         canOperateThread={canRespond}

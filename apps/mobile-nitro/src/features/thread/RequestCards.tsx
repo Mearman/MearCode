@@ -259,7 +259,7 @@ export function PendingApprovalCard(props: {
           {m(NO_LONGER_AVAILABLE)}
         </Text>
       )}
-      {approval.cut ? <Text>{m(msg("Loading…"))}</Text> : null}
+      {approval.cut && !approval.loadFailed ? <Text>{m(msg("Loading…"))}</Text> : null}
       {warning ? (
         <Text fontSize={12} lineHeight={18} color={theme.warningForeground}>
           {warning}

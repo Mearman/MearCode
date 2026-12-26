@@ -109,6 +109,7 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
               canRespond={canRespond}
               options={approval.options}
               cut={approval.cut}
+              loadFailed={approval.loadFailed}
               onRespondToApproval={onRespondToApproval}
             />
           </div>
