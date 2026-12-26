@@ -821,10 +821,13 @@ it.effect("a command to a side chat heals while its parent is deleted", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+const decodeText = Schema.decodeUnknownResult(Schema.String);
+const decodeJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+
 it("heals only for a stored value", () => {
   const read = (cause: unknown) =>
     new ProjectionStore.ProjectionStoreReadError({ threadId: ThreadId.make("thread"), cause });
-  const refused = Schema.decodeUnknownResult(Schema.String)(1);
+  const refused = decodeText(1);
   assert.isTrue(Result.isFailure(refused));
   if (!Result.isFailure(refused)) return;
   assert.isTrue(isUndecodableRecord(read(refused.failure)));
@@ -981,9 +984,7 @@ it.effect("keeps a refused value through other changes, for a build that can rea
     yield* damageThread(threadId, "worktreePath");
     yield* damageThread(threadId, "pinnedAt");
     const damaged = yield* threadPayload(threadId);
-    const stored = Effect.map(threadPayload(threadId), (payload) =>
-      Schema.decodeUnknownSync(Schema.UnknownFromJsonString)(payload),
-    );
+    const stored = Effect.map(threadPayload(threadId), (payload) => decodeJson(payload));
     yield* orchestrator.dispatch({
       type: "thread.metadata.update",
       commandId: CommandId.make("rename"),

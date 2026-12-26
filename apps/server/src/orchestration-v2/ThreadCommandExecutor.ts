@@ -29,10 +29,11 @@ export class ThreadCommandExecutor extends Context.Service<
 export const make = Effect.gen(function* () {
   const deletion = yield* Semaphore.make(1);
   const locks = yield* KeyedLock.make<ThreadId>();
+  const withLock: typeof locks.withLock = (threadId, effect) =>
+    locks.withLock(threadId, Effect.provideService(effect, HeldThreadLock, threadId));
   return ThreadCommandExecutor.of({
     activeKeys: locks.activeKeys,
-    withLock: (threadId, effect) =>
-      locks.withLock(threadId, Effect.provideService(effect, HeldThreadLock, threadId)),
+    withLock,
     withDeletionLock: Effect.fn("ThreadCommandExecutor.withDeletionLock")(function* <A, E, R>(
       effect: Effect.Effect<A, E, R>,
     ) {
