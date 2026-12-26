@@ -2,7 +2,7 @@
 class Mearcode < Formula
   desc "Unofficial T3 Code fork for running coding agents on your own machines"
   homepage "https://github.com/Mearman/MearCode"
-  version "0.22.1"
+  version "0.23.0"
   license "MIT"
 
   on_macos do
@@ -10,23 +10,23 @@ class Mearcode < Formula
     depends_on arch: :arm64
 
     on_arm do
-      url "https://github.com/Mearman/MearCode/releases/download/v0.22.1/t3-0.22.1-darwin-arm64.tar.gz"
-      sha256 "ca1c92cb484574f1647f8683c79287d984892e5d0f43537869a7a639f32c1e96"
+      url "https://github.com/Mearman/MearCode/releases/download/v0.23.0/t3-0.23.0-darwin-arm64.tar.gz"
+      sha256 "4570dbca102a65a3e072370a185cfffa7f44525d884b383c22cf8153ab4a33b1"
     end
     on_intel do
-      url "https://github.com/Mearman/MearCode/releases/download/v0.22.1/t3-0.22.1-darwin-arm64.tar.gz"
-      sha256 "ca1c92cb484574f1647f8683c79287d984892e5d0f43537869a7a639f32c1e96"
+      url "https://github.com/Mearman/MearCode/releases/download/v0.23.0/t3-0.23.0-darwin-arm64.tar.gz"
+      sha256 "4570dbca102a65a3e072370a185cfffa7f44525d884b383c22cf8153ab4a33b1"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/Mearman/MearCode/releases/download/v0.22.1/t3-0.22.1-linux-arm64.tar.gz"
-      sha256 "82f7816a7e55ec55bba26899358d1d0b77fdb441e8720c365d3812f7f9cdb100"
+      url "https://github.com/Mearman/MearCode/releases/download/v0.23.0/t3-0.23.0-linux-arm64.tar.gz"
+      sha256 "866f055d7c2e7e5999773e1a25184c69a509d8a7fd561d0c0f30ca4d7526c224"
     end
     on_intel do
-      url "https://github.com/Mearman/MearCode/releases/download/v0.22.1/t3-0.22.1-linux-x64.tar.gz"
-      sha256 "5d01f00c152ddbc406a1e4464ab5162aa198ba2e34087ab9ca03881b3cd7a6be"
+      url "https://github.com/Mearman/MearCode/releases/download/v0.23.0/t3-0.23.0-linux-x64.tar.gz"
+      sha256 "200c5a2c31015542d9ee40406ebc8ad44466d276364242e4451b3d07005cd19d"
     end
   end
 
