@@ -12,12 +12,13 @@ export interface BlockingSpan {
 
 /**
  * What held the loop in one gap. `cause` is a measured kind when it covers at least half of the
- * lag. Otherwise it is `notScheduled` when this process used under half of the lag in CPU time,
+ * lag. Otherwise it is `waitingOrNotScheduled` when this process used under half of the lag in CPU time, as in a
+ * blocking system call or a wait for the processor,
  * and `otherCpuWork` when it was busy with work
  * that is not measured here.
  */
 export interface Attribution {
-  readonly cause: BlockingSpan["kind"] | "notScheduled" | "otherCpuWork";
+  readonly cause: BlockingSpan["kind"] | "waitingOrNotScheduled" | "otherCpuWork";
   /** Absent, with the time, on a Node version that does not report where a start ends. */
   readonly processStarts?: number;
   readonly processStartMs?: number;
@@ -47,7 +48,7 @@ export const attribute = (
         ? "processStart"
         : "garbageCollection"
       : cpuMs < half
-        ? "notScheduled"
+        ? "waitingOrNotScheduled"
         : "otherCpuWork";
   return {
     cause,

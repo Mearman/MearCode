@@ -17,7 +17,7 @@ A machine can have many saved routes of which one works: addresses of networks t
 
 **A machine offers only addresses that another device could use.** It leaves out the range reserved for benchmarking, which some VPN clients use inside the machine, and networks of its own virtual machines and containers. The address of a VPN that it cannot name may be one that only this machine can use, or the only one that works away from home. Nothing on the machine shows which, so it is still reported, after all others and marked, and a client tries it after them. A client applies what it can of the same rule to what an older machine reports. An address a person typed in is always kept.
 
-**The server stays able to answer.** Work that would hold up everything else, such as starting processes from a large server process, is kept from doing so. On Linux processes are started by a small helper. Everywhere else, each start takes its own turn of the event loop, so requests are answered between starts. The public description and a sign-in refusal wait for no other work, so that a busy machine is recognised as busy.
+**The server stays able to answer.** Work that would hold up everything else, such as starting processes from a large server process, is kept from doing so. Each start through the server's process spawner, and each terminal, takes its own turn of the event loop, so requests are answered between starts. On Linux a small helper also does the starting for the spawner. The public description and a sign-in refusal wait for no other work, so that a busy machine is recognised as busy.
 
 ## What a person is told
 
