@@ -161,6 +161,7 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
       url,
       auth,
       settings: Context.get(authContext, ServerSettings.ServerSettingsService),
+      config: Context.get(authContext, ServerConfig.ServerConfig),
       descriptor,
       bearers,
       /** How often its descriptor was asked for, as a probe of whether it answers. */

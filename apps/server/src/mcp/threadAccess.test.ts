@@ -300,6 +300,7 @@ const makeLinkServer = (movedAgain?: Record<string, unknown>) => {
   const layerPeerClient = Layer.succeed(
     PeerMcpClient.PeerMcpClient,
     PeerMcpClient.PeerMcpClient.of({
+      upload: () => Effect.die("unused"),
       call: (input) =>
         input.environmentId === attic
           ? Effect.fail(

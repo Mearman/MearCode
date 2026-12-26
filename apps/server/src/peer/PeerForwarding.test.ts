@@ -2,6 +2,7 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "../assets/AttachmentUpload.ts";
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import {
   EnvironmentId,
@@ -31,6 +32,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -41,7 +43,10 @@ import * as McpServer from "effect/ai/McpServer";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import * as AssetSigner from "../assets/AssetSigner.ts";
+import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { AttachmentToolkit } from "../mcp/toolkits/attachment/tools.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
 import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
@@ -49,6 +54,7 @@ import { PullRequestsToolkit } from "../mcp/toolkits/pullRequests/tools.ts";
 import { ThreadToolkit } from "../mcp/toolkits/thread/tools.ts";
 import { WorktreeToolkit } from "../mcp/toolkits/worktree/tools.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerHttp from "../http.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -230,7 +236,7 @@ const wrapBoxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
                 creationSource: "mcp" as const,
                 role: "user" as const,
                 text: input.text,
-                attachments: [],
+                attachments: input.attachments,
                 turnId: null,
                 streaming: false,
                 createdAt: DateTime.makeUnsafe(0),
@@ -446,6 +452,19 @@ const layerNamedProjectsRoot = Layer.effect(
   ),
 );
 
+const attachmentsDirOf = (files: Context.Context<ServerConfig.ServerConfig>) =>
+  Context.get(files, ServerConfig.ServerConfig).attachmentsDir;
+
+/** One environment's attachments directory, secrets, and the signer of its upload URLs. */
+const buildFiles = (prefix: string) =>
+  AssetSigner.layer.pipe(
+    Layer.provideMerge(ServerSecretStore.layer),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix })),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.fresh,
+    Layer.build,
+  );
+
 /**
  * The orchestrator and project toolkits on B's real `/mcp`, behind its real
  * OAuth. `linkSession` is filled in once A links, so B's fixture thread reads
@@ -453,15 +472,11 @@ const layerNamedProjectsRoot = Layer.effect(
  */
 const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
   Effect.gen(function* () {
-    const layerConfig = ServerConfig.layerTest(process.cwd(), {
-      prefix: "t3-peer-forwarding-box-",
-    }).pipe(Layer.provide(NodeServices.layer));
-    const layerBoxSecrets = ServerSecretStore.layer.pipe(
-      Layer.provideMerge(layerConfig),
-      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-    );
+    const boxFiles = yield* buildFiles("t3-peer-forwarding-box-");
+    const layerBoxFiles = Layer.succeedContext(boxFiles);
     const layerBoxCore = layerOrchestrationCore("peer-forwarding-box").pipe(
-      Layer.provideMerge(layerBoxSecrets),
+      // Not merged out: uploads are stored and read with the served peer's own config.
+      Layer.provide(layerBoxFiles),
       Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
     const layerBoxEnv = Layer.succeed(ServerEnvironment.ServerEnvironment, {
@@ -482,8 +497,8 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
       McpHttpServer.layerOrchestratorToolkit,
       McpHttpServer.layerProjectRegistration,
       McpHttpServer.layerThreadToolkit,
+      McpHttpServer.layerAttachmentToolkit,
     ).pipe(
-      Layer.provide(DocumentText.layer),
       Layer.provide(wrapBoxThreads(seen, linkSession)),
       Layer.provide(wrapBoxLaunches(seen)),
       Layer.provide(wrapBoxProjects(seen)),
@@ -492,7 +507,16 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
       Layer.provide(layerBoxCore),
       Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
-    return yield* servePeer(box, tools);
+    const layerUploads = Layer.merge(
+      Layer.succeed(AssetSigner.AssetSigner, Context.get(boxFiles, AssetSigner.AssetSigner)),
+      DocumentText.layer,
+    );
+    const served = yield* servePeer(
+      box,
+      tools.pipe(Layer.provide(layerUploads)),
+      ServerHttp.layerAttachmentUploadRoute,
+    ).pipe(Effect.provide(layerUploads));
+    return { ...served, attachmentsDir: served.config.attachmentsDir };
   });
 
 const mcpClient = McpSchema.McpServerClient.of({
@@ -557,6 +581,7 @@ const seedLaptopThreads = Layer.effectDiscard(
  */
 const makeLaptop = Effect.gen(function* () {
   const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+  const laptopFiles = yield* buildFiles("t3-peer-forwarding-laptop-");
   const layerLaptopCore = layerOrchestrationCore("peer-forwarding-laptop").pipe(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
@@ -564,6 +589,7 @@ const makeLaptop = Effect.gen(function* () {
     McpHttpServer.layerOrchestratorToolkit,
     McpHttpServer.layerProjectRegistration,
     McpHttpServer.layerThreadToolkit,
+    McpHttpServer.layerAttachmentToolkit,
   ).pipe(
     Layer.provide(DocumentText.layer),
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
@@ -573,11 +599,7 @@ const makeLaptop = Effect.gen(function* () {
     Layer.provide(FetchHttpClient.layer),
     Layer.provide(Layer.succeedContext(linking)),
     Layer.provide(layerLaptopCore),
-    Layer.provide(
-      ServerConfig.layerTest(process.cwd(), { prefix: "t3-peer-forwarding-laptop-" }).pipe(
-        Layer.provide(NodeServices.layer),
-      ),
-    ),
+    Layer.provide(Layer.succeedContext(laptopFiles)),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     Layer.fresh,
   );
@@ -642,6 +664,7 @@ const makeLaptop = Effect.gen(function* () {
     call,
     callAsClient,
     callAfterRestart,
+    attachmentsDir: attachmentsDirOf(laptopFiles),
   };
 });
 
@@ -1457,9 +1480,191 @@ it.effect("a key whose concurrent calls were all refused is free again", () =>
   ),
 );
 
+const log = new TextEncoder().encode("The suite failed on line 7.");
+type Laptop = Effect.Success<typeof makeLaptop>;
+
+/** A file `caller` uploaded on the laptop and has not sent, as its tools name it. */
+const stageUpload = (a: Laptop, caller: string) =>
+  Effect.gen(function* () {
+    const file = {
+      type: "file" as const,
+      name: "run.log",
+      mimeType: "text/plain",
+      sizeBytes: log.byteLength,
+    };
+    const prepared = yield* a.call(caller, "t3_attachment_prepare_upload", { upload: file });
+    const { attachmentId } = prepared.structuredContent as { readonly attachmentId: string };
+    const fileSystem = yield* FileSystem.FileSystem;
+    yield* fileSystem.makeDirectory(a.attachmentsDir, { recursive: true });
+    yield* fileSystem.writeFile(`${a.attachmentsDir}/${attachmentId}.log`, log);
+    expect(waitingIn(a, attachmentId), "staged where the laptop looks for it").toBe(true);
+    return { ...file, id: attachmentId };
+  });
+
+const waitingIn = (at: { readonly attachmentsDir: string }, attachmentId: string) =>
+  resolveAttachmentPathById({ attachmentsDir: at.attachmentsDir, attachmentId }) !== null;
+
+type StagedUpload = Effect.Success<ReturnType<typeof stageUpload>>;
+const sendFiles = (attachments: ReadonlyArray<StagedUpload>, more: object = {}) => ({
+  environmentId: box.environmentId,
+  threadId: boxThread,
+  message: "Look at this.",
+  attachments,
+  ...more,
+});
+
+/** The ids the box was given for the files of each send that left. */
+const namedThere = (wire: ReturnType<typeof lossyFetch>) =>
+  wire.calls
+    .filter((call) => call.tool === "t3_thread_send_attachments")
+    .map((call) =>
+      (call.args.attachments as ReadonlyArray<{ readonly id: string }>).map(({ id }) => id),
+    );
+
+it.effect("sends a file here to a linked thread, and keeps no copy waiting", () =>
+  withLossyLink(({ a, b, seen, wire }) =>
+    Effect.gen(function* () {
+      const upload = yield* stageUpload(a, "thread:laptop-full");
+      const sent = yield* a.call(
+        "thread:laptop-full",
+        "t3_thread_send_attachments",
+        sendFiles([upload]),
+      );
+      expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+      const [message, ...others] = (yield* Ref.get(seen)).sends;
+      expect(others).toEqual([]);
+      expect(message).toMatchObject({ threadId: boxThread, text: "Look at this." });
+      const [attachment] = message!.attachments;
+      expect(attachment).toMatchObject({ name: "run.log", sizeBytes: log.byteLength });
+      const stored = resolveAttachmentPathById({
+        attachmentsDir: b.attachmentsDir,
+        attachmentId: attachment!.id,
+      });
+      const fileSystem = yield* FileSystem.FileSystem;
+      expect(new Uint8Array(yield* fileSystem.readFile(stored!))).toEqual(log);
+      expect(namedThere(wire).flat()).not.toContain(upload.id);
+      expect(waitingIn(a, upload.id)).toBe(false);
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("sends no file another caller uploaded, nor one that never arrived", () =>
+  withLossyLink(({ a, seen, wire }) =>
+    Effect.gen(function* () {
+      const upload = yield* stageUpload(a, "thread:laptop-full");
+      const taken = yield* a.call(
+        "thread:laptop-other",
+        "t3_thread_send_attachments",
+        sendFiles([upload]),
+      );
+      expect(failureOf(taken)).toMatchObject({ code: "invalid_request" });
+      const short = yield* a.call(
+        "thread:laptop-full",
+        "t3_thread_send_attachments",
+        sendFiles([{ ...upload, sizeBytes: upload.sizeBytes + 1 }]),
+      );
+      expect(failureOf(short)?.message).toContain("size does not match");
+      expect(wire.calls).toEqual([]);
+      expect((yield* Ref.get(seen)).sends).toEqual([]);
+      expect(waitingIn(a, upload.id)).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a repeated send names the copies its first attempt left there", () =>
+  withLossyLink(({ a, seen, wire }) =>
+    Effect.gen(function* () {
+      const args = sendFiles([yield* stageUpload(a, "thread:laptop-full")], {
+        clientRequestId: "one-key",
+      });
+      wire.loseReplies("t3_thread_send_attachments", 2);
+      const unknown = yield* a.call("thread:laptop-full", "t3_thread_send_attachments", args);
+      expect(keyNamedIn(unknown)).toBe("one-key");
+      expect(waitingIn(a, args.attachments[0]!.id)).toBe(true);
+      // The first repeat succeeds and leaves no file here, so the second has only the record.
+      for (const attempt of ["first", "second"]) {
+        const repeated = yield* a.callAfterRestart(
+          "thread:laptop-full",
+          "t3_thread_send_attachments",
+          args,
+        );
+        expect(repeated.isError, `${attempt}: ${JSON.stringify(repeated.content)}`).toBe(false);
+        expect(waitingIn(a, args.attachments[0]!.id)).toBe(false);
+      }
+      expect(wire.sent("t3_attachment_prepare_upload")).toBe(1);
+      expect(new Set(namedThere(wire).flat()).size).toBe(1);
+      expect(new Set((yield* Ref.get(seen)).sends.map((send) => send.commandId)).size).toBe(1);
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("concurrent sends of one key copy its file there once", () =>
+  withLossyLink(({ a, wire }) =>
+    Effect.gen(function* () {
+      const args = sendFiles([yield* stageUpload(a, "thread:laptop-full")], {
+        clientRequestId: "one-key",
+      });
+      const send = a.call("thread:laptop-full", "t3_thread_send_attachments", args);
+      const results = yield* Effect.all([send, send], { concurrency: "unbounded" });
+      expect(results.map((result) => result.isError)).toEqual([false, false]);
+      expect(wire.sent("t3_attachment_prepare_upload")).toBe(1);
+      expect(new Set(namedThere(wire).flat()).size).toBe(1);
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a refused send keeps the file here, drops its copy, and frees its key", () =>
+  withLossyLink(({ a, b, seen, wire }) =>
+    Effect.gen(function* () {
+      const upload = yield* stageUpload(a, "thread:laptop-full");
+      const send = (more: object) =>
+        a.call(
+          "thread:laptop-full",
+          "t3_thread_send_attachments",
+          sendFiles([upload], { clientRequestId: "one-key", ...more }),
+        );
+      const refused = yield* send({ threadId: ThreadId.make("thread:box-missing") });
+      expect(refused.isError).toBe(true);
+      const [copy] = namedThere(wire).flat();
+      expect(waitingIn(b, copy!)).toBe(false);
+      expect(waitingIn(a, upload.id)).toBe(true);
+      const sent = yield* send({});
+      expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+      const changed = yield* send({ message: "Look at that." });
+      expect(failureOf(changed)?.message).toContain("already used");
+      expect((yield* Ref.get(seen)).sends).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("an upload cut off on its way sends nothing and says so without its URL", () =>
+  withLossyLink(({ a, seen, wire }) =>
+    Effect.gen(function* () {
+      const upload = yield* stageUpload(a, "thread:laptop-full");
+      const cut: typeof globalThis.fetch = (input, init) =>
+        String(input instanceof Request ? input.url : input).includes(
+          ATTACHMENT_UPLOAD_ROUTE_PREFIX,
+        )
+          ? Promise.reject(new TypeError("The connection was reset."))
+          : wire.fetch(input, init);
+      const failed = yield* a
+        .call("thread:laptop-full", "t3_thread_send_attachments", sendFiles([upload]))
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, cut));
+      expect(failureOf(failed)?.message).toBe(
+        "The linked environment stopped answering mid-upload.",
+      );
+      expect(wire.sent("t3_thread_send_attachments")).toBe(0);
+      expect(wire.sent("t3_attachment_discard")).toBe(1);
+      expect((yield* Ref.get(seen)).sends).toEqual([]);
+      expect(waitingIn(a, upload.id)).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
 // A tool added without a decision here would be forwarded with no key and never repeated.
 it("says what each forwarded tool does with its clientRequestId", () => {
   const keyed = [
+    AttachmentToolkit,
     EnvironmentToolkit,
     OrchestratorToolkit,
     ProjectToolkit,

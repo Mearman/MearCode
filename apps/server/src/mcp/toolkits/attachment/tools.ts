@@ -8,6 +8,7 @@ import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpClientRequestId,
+  OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts/orchestratorMcp";
 import * as Digest from "effect/crypto/Digest";
@@ -56,6 +57,7 @@ const AttachmentSendTool = Tool.make("t3_thread_send_attachments", {
   description:
     "Send attachments to a thread within your mode limits. Retry with the same `clientRequestId`. Success confirms T3 accepted it.",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     message: Schema.optional(Schema.String.check(Schema.isMaxLength(120000))),

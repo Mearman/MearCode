@@ -1,3 +1,4 @@
+import type { AgentAttachmentCreateUploadUrlInput } from "@t3tools/contracts/assets";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestratorMcpFailure,
@@ -12,6 +13,7 @@ import {
 import type { PeerLinkError } from "@t3tools/contracts/peerLink";
 import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -21,8 +23,10 @@ import * as Exit from "effect/Exit";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import type * as Stream from "effect/Stream";
 import type * as Tool from "effect/ai/Tool";
 
 import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
@@ -35,6 +39,7 @@ import {
   unavailable,
   validateThreadWaitTimeoutMs,
 } from "../mcp/threadAccess.ts";
+import { AttachmentToolkit } from "../mcp/toolkits/attachment/tools.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -48,6 +53,7 @@ type Scope = McpInvocationContext.McpInvocationScope;
  */
 export const CLIENT_REQUEST_ID_USE: Readonly<Record<string, "creates" | "repeats" | "finds">> = {
   t3_thread_send: "creates",
+  t3_thread_send_attachments: "creates",
   t3_thread_launch: "creates",
   t3_thread_interrupt: "repeats",
   t3_thread_update: "repeats",
@@ -71,6 +77,22 @@ export interface SendKey {
   readonly asked: unknown;
 }
 
+/** A file waiting here that a forwarded call names, to go there with it. */
+export interface OutgoingUpload {
+  readonly id: string;
+  readonly file: typeof AgentAttachmentCreateUploadUrlInput.Type;
+  readonly bytes: Stream.Stream<Uint8Array, OrchestratorMcpFailure>;
+}
+
+export interface ForwardOptions {
+  readonly sendKey?: SendKey | undefined;
+  /**
+   * Opens the pending uploads among the call's `attachments`, refusing any the caller may not
+   * send. Without it, a call that carries attachments is refused.
+   */
+  readonly openUploads?: Effect.Effect<ReadonlyArray<OutgoingUpload>, OrchestratorMcpFailure>;
+}
+
 /**
  * Runs T3 MCP tools in a linked environment for an agent here. The tool's own
  * declaration checks the agent here first; the linked environment then holds
@@ -89,8 +111,19 @@ export class PeerForwarding extends Context.Service<
       tool: T,
       environmentId: EnvironmentId,
       params: Tool.Parameters<T>,
-      sendKey?: SendKey,
+      options?: ForwardOptions,
     ) => Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure>;
+    /**
+     * Copies a file there as a pending upload of the caller's and returns its id there, which
+     * `beforeSend` learns before any byte leaves.
+     */
+    readonly upload: <E, E2 = never>(
+      scope: Scope,
+      environmentId: EnvironmentId,
+      file: typeof AgentAttachmentCreateUploadUrlInput.Type,
+      bytes: Stream.Stream<Uint8Array, E>,
+      beforeSend?: (attachmentId: string) => Effect.Effect<void, E2>,
+    ) => Effect.Effect<string, OrchestratorMcpFailure | E | E2>;
     /** `t3_thread_read` there. */
     readonly readThread: (
       scope: Scope,
@@ -148,6 +181,22 @@ const readNewestOrRetry = Effect.fn("PeerForwarding.readNewestOrRetry")(function
   return yield* read(newest).pipe(Effect.catchIf(refusesBeforePosition, () => read(params)));
 });
 
+const DISCARD_TIMEOUT = "10 seconds";
+
+/** `attachments` as the other machine knows them, or nothing for a call without any. */
+const namingCopies = (attachments: unknown, copies: PeerSends.SentUploads) =>
+  Array.isArray(attachments)
+    ? {
+        attachments: attachments.map((attachment: unknown) =>
+          Predicate.hasProperty(attachment, "id") &&
+          typeof attachment.id === "string" &&
+          Object.hasOwn(copies, attachment.id)
+            ? { ...attachment, id: copies[attachment.id] }
+            : attachment,
+        ),
+      }
+    : {};
+
 const make = Effect.gen(function* () {
   const peers = yield* PeerMcpClient.PeerMcpClient;
   const links = yield* PeerLinks.PeerLinks;
@@ -204,14 +253,19 @@ const make = Effect.gen(function* () {
    * The calls in flight under each kept key. Calls of one key share its record, so only the last
    * to end may drop it, and only if none of them can have reached the other machine.
    */
-  const inFlight = new Map<string, { calls: number; claimed: boolean; spared: boolean }>();
+  const inFlight = new Map<
+    string,
+    { calls: number; claimed: boolean; spared: boolean; uploads?: PeerSends.SentUploads }
+  >();
   // Claiming and releasing a key each read and write both the record and its count.
   const keys = yield* Semaphore.make(1);
+  // Calls of one key copy its files there once, so all of them name the same copies.
+  const copying = yield* KeyedLock.make<string>();
 
   /**
    * Keeps the key with its link before the first attempt, since the other machine knows it only
    * over that link. Returns the link to send over, and `release`, which every call that got one
-   * must run when it ends.
+   * must run when it ends. It answers with the copies there that the freed key leaves unused.
    */
   const keepKey = Effect.fn("PeerForwarding.keepKey")(function* (
     send: PeerSends.PeerSendKey,
@@ -257,12 +311,21 @@ const make = Effect.gen(function* () {
     group.claimed ||= fresh;
     inFlight.set(id, group);
     return {
+      id,
       // Empty matches no credential, so a link made just now is not sent over unrecorded.
       secretName: secretName ?? "",
+      uploads: Effect.map(sends.find(send), (row) => Option.getOrUndefined(row)?.uploads),
+      keepUploads: (uploads: PeerSends.SentUploads) =>
+        Effect.suspend(() => {
+          group.uploads = uploads;
+          return sends.keepUploads(send, uploads);
+        }),
       onUnknown: Effect.suspend(() => {
         group.spared = true;
         // Another call of the same made key may have succeeded and removed it.
-        return secretName === undefined ? Effect.void : Effect.asVoid(sends.claim(record));
+        return secretName === undefined
+          ? Effect.void
+          : Effect.asVoid(sends.claim({ ...record, uploads: group.uploads }));
       }),
       release: Effect.fn("PeerForwarding.releaseKey")(function* (
         exit: Exit.Exit<unknown, unknown>,
@@ -272,13 +335,14 @@ const make = Effect.gen(function* () {
         group.spared ||= Exit.isSuccess(exit) || Exit.hasInterrupts(exit);
         if (group.calls === 0) inFlight.delete(id);
         const row = yield* sends.find(send);
-        if (Option.isNone(row)) return;
+        if (Option.isNone(row)) return [];
         // A key made here is of no further use once the caller has its result. One no call
         // of which ran is free again, unless an earlier attempt may have.
         const done =
           (Exit.isSuccess(exit) && row.value.madeHere) ||
           (group.calls === 0 && group.claimed && !group.spared);
         if (done) yield* sends.remove(send);
+        return done && Exit.isFailure(exit) ? Object.values(row.value.uploads ?? {}) : [];
       }, keys.withPermits(1)),
     };
   }, keys.withPermits(1));
@@ -317,6 +381,7 @@ const make = Effect.gen(function* () {
     options: {
       readonly questionCursor?: string | undefined;
       readonly sendKey?: SendKey | undefined;
+      readonly openUploads?: ForwardOptions["openUploads"];
       /** Said of an unknown outcome when the key is not one the caller can repeat. */
       readonly hint?: string;
     } = {},
@@ -327,8 +392,12 @@ const make = Effect.gen(function* () {
     ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;
     const { environmentId: _target, ...args } = encoded;
     yield* assertWithinLinkAccess(environmentId, args.runtimeMode);
-    // A pending upload lives here, so it cannot go with the call.
-    if (Array.isArray(args.attachments) && args.attachments.length > 0) {
+    const { openUploads } = options;
+    if (
+      openUploads === undefined &&
+      Array.isArray(args.attachments) &&
+      args.attachments.length > 0
+    ) {
       return yield* new OrchestratorMcpFailure({
         code: "invalid_request",
         message: "A launch in a linked environment cannot carry attachments yet.",
@@ -378,12 +447,15 @@ const make = Effect.gen(function* () {
             threadId: caller.id,
             title: caller.title,
           };
-    const attempt = (kept?: Effect.Success<ReturnType<typeof keepKey>>) =>
+    const attempt = (
+      kept?: Effect.Success<ReturnType<typeof keepKey>>,
+      uploads: PeerSends.SentUploads = {},
+    ) =>
       peers.call({
         environmentId,
         tool: toolName,
         questionCursor: options.questionCursor,
-        arguments: args,
+        arguments: { ...args, ...namingCopies(args.attachments, uploads) },
         limits,
         ...(sender === undefined ? {} : { sender }),
         ...((use === "creates" || use === "repeats") && shownKey !== undefined
@@ -400,10 +472,59 @@ const make = Effect.gen(function* () {
     if (keyed === undefined) return yield* attempt();
     return yield* Effect.acquireUseRelease(
       keepKey(keyed.send, keyed.asked, keyed.madeHere),
-      attempt,
-      (kept, exit) => kept.release(exit),
+      (kept) =>
+        openUploads === undefined
+          ? attempt(kept)
+          : copyUploads(scope, environmentId, kept, openUploads).pipe(
+              Effect.flatMap((uploads) => attempt(kept, uploads)),
+            ),
+      (kept, exit) =>
+        Effect.flatMap(kept.release(exit), (unused) => discard(scope, environmentId, unused)),
     );
   });
+
+  /**
+   * The copies there of the files a call sends, made on its key's first call and kept with the
+   * key. A repeat may come after the files here are gone, so it looks for the copies first.
+   */
+  const copyUploads = (
+    scope: Scope,
+    environmentId: EnvironmentId,
+    kept: Effect.Success<ReturnType<typeof keepKey>>,
+    openUploads: Effect.Effect<ReadonlyArray<OutgoingUpload>, OrchestratorMcpFailure>,
+  ) =>
+    copying.withLock(
+      kept.id,
+      Effect.gen(function* () {
+        const earlier = yield* kept.uploads;
+        if (earlier !== undefined) return earlier;
+        const files = yield* openUploads;
+        const copies: Record<string, string> = {};
+        yield* Effect.forEach(
+          files,
+          ({ id, file, bytes }) =>
+            upload(scope, environmentId, file, bytes, (copy) =>
+              Effect.sync(() => {
+                copies[id] = copy;
+              }),
+            ),
+          { discard: true },
+        ).pipe(Effect.tapError(() => discard(scope, environmentId, Object.values(copies))));
+        yield* kept.keepUploads(copies);
+        return copies;
+      }),
+    );
+
+  /** Best effort: the other machine drops pending uploads by itself in time. */
+  const discard = (scope: Scope, environmentId: EnvironmentId, ids: ReadonlyArray<string>) =>
+    Effect.forEach(
+      ids,
+      (attachmentId) =>
+        call(scope, AttachmentToolkit.tools.t3_attachment_discard, environmentId, {
+          attachmentId,
+        }),
+      { discard: true },
+    ).pipe(Effect.interruptible, Effect.timeout(DISCARD_TIMEOUT), Effect.ignore);
 
   const readThread: PeerForwarding["Service"]["readThread"] = (scope, environmentId, input) =>
     forward<OrchestratorMcpThreadReadResult>(
@@ -467,13 +588,19 @@ const make = Effect.gen(function* () {
       : undefined;
   };
 
-  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params, sendKey) => {
+  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params, options) => {
     const forwardTool = (
       args: unknown,
     ): Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure> =>
-      forward(scope, tool.name, tool.parametersSchema, tool.successSchema, environmentId, args, {
-        sendKey,
-      });
+      forward(
+        scope,
+        tool.name,
+        tool.parametersSchema,
+        tool.successSchema,
+        environmentId,
+        args,
+        options,
+      );
     const newest = newestPage(tool.name, params);
     const forwarded: Effect.Effect<
       Tool.Success<typeof tool>,
@@ -492,6 +619,26 @@ const make = Effect.gen(function* () {
         : readNewestOrRetry(forwardTool, newest, params);
     return Effect.andThen(requireEnabled, forwarded);
   };
+
+  const upload: PeerForwarding["Service"]["upload"] = Effect.fn("PeerForwarding.upload")(
+    function* (scope, environmentId, file, bytes, beforeSend) {
+      const { attachmentId, relativeUrl } = yield* call(
+        scope,
+        AttachmentToolkit.tools.t3_attachment_prepare_upload,
+        environmentId,
+        { upload: file },
+      );
+      if (beforeSend !== undefined) yield* beforeSend(attachmentId);
+      yield* peers.upload({
+        environmentId,
+        relativeUrl,
+        bytes,
+        sizeBytes: file.sizeBytes,
+        mimeType: file.mimeType,
+      });
+      return attachmentId;
+    },
+  );
 
   /**
    * The next step for an agent whose machine is not linked: without it, an
@@ -522,6 +669,7 @@ const make = Effect.gen(function* () {
 
   return PeerForwarding.of({
     call,
+    upload,
     readThread,
     interruptThread,
     waitForThread,
