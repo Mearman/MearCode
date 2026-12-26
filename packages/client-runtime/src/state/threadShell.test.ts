@@ -635,6 +635,26 @@ describe("v2 thread shell lists", () => {
     );
   });
 
+  it("keys a waiting request by time only where nothing else would show a change", () => {
+    const key = (extra: { openIds?: ReadonlyArray<string>; userOnly?: boolean }, at: number) =>
+      presentThreadShell(environmentId, {
+        ...v2ThreadShell,
+        updatedAt: DateTime.add(v2ThreadShell.updatedAt, { seconds: at }),
+        pendingRuntimeRequest: {
+          kind: "user_input",
+          id: RuntimeRequestId.make("first"),
+          blocking: true,
+          createdAt: v2ThreadShell.createdAt,
+          ...extra,
+        },
+      }).waitingRequestKey;
+
+    expect(key({ openIds: ["first"] }, 1)).toBe(key({ openIds: ["first"] }, 2));
+    // A server without `openIds` sends link cards as blocking, though their agent carries on.
+    expect(key({ userOnly: true }, 1)).toBe(key({ userOnly: true }, 2));
+    expect(key({}, 1)).not.toBe(key({}, 2));
+  });
+
   it("brings a parent back from Working while a hidden child waits on the user to act", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const child = {

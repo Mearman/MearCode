@@ -16,6 +16,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -186,6 +187,8 @@ const pageLoader = (loads: ThreadId[]) =>
             projection: {
               runtimeRequests: page.runtimeRequests,
               turnItems: page.turnItems,
+              runs: [],
+              messages: [],
             },
           } as never,
         };
@@ -209,6 +212,7 @@ const waiting = (requestId: string, version: number) =>
 const mountAtoms = Effect.fn("TestPendingRequests.mountAtoms")(function* (
   supervisor: EnvironmentSupervisor.EnvironmentSupervisor["Service"],
   initial: EnvironmentThreadShell,
+  pages = pageLoader([]),
 ) {
   const clock = yield* Clock.Clock;
   const runtime = Atom.runtime(
@@ -220,7 +224,7 @@ const mountAtoms = Effect.fn("TestPendingRequests.mountAtoms")(function* (
           Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
         stateChanges: () => SubscriptionRef.changes(supervisor.state),
       } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
-      pageLoader([]),
+      pages,
       // Retries wait on the test clock.
       Layer.succeed(Clock.Clock, clock),
     ),
@@ -594,6 +598,145 @@ describe("pending requests without their thread", () => {
       );
 
       expect(Option.getOrThrow(value)).toBe(own);
+    }),
+  );
+
+  /** A newest page with these items, and what the person wrote after them. */
+  const pageOf = (
+    turnItems: ReadonlyArray<unknown>,
+    messages: ReadonlyArray<unknown> = [],
+    lost: { count: number } = { count: 0 },
+    loads: ThreadId[] = [],
+  ) =>
+    Layer.succeed(ThreadSnapshotLoader.ThreadSnapshotLoader, {
+      load: (_prepared, requested) =>
+        Effect.sync(() => {
+          loads.push(requested);
+          if (requested === threadId && lost.count-- > 0) return { _tag: "unavailable" as const };
+          return {
+            _tag: "present" as const,
+            snapshot: {
+              snapshotSequence: 1,
+              projection: { runtimeRequests: [], turnItems, runs: [], messages },
+            } as never,
+          };
+        }),
+    });
+
+  const linkCard = {
+    ...base("link"),
+    type: "link_request" as const,
+    label: "Connect",
+    reason: "To publish",
+    url: "https://example.com/connect",
+  };
+
+  it.effect("asks for a lost page again without holding up another thread", () => {
+    const loads: ThreadId[] = [];
+    const other = ThreadId.make("thread-other");
+    return Effect.gen(function* () {
+      const supervisor = yield* makeSupervisor({ reads: [], commands: [], capability: false });
+      const load = (id: ThreadId) =>
+        fetchPendingRequests(id, () => Effect.void).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        );
+      const first = yield* Effect.forkChild(load(threadId));
+      const second = yield* Effect.forkChild(load(other));
+      // Within the first thread's backoff.
+      yield* TestClock.adjust("1 millis");
+      expect(loads).toEqual([threadId, other]);
+      yield* Fiber.join(second);
+      yield* TestClock.adjust("1 minute");
+      expect((yield* Fiber.join(first)).turnItems).toHaveLength(1);
+    }).pipe(Effect.provide(pageOf([linkCard], [], { count: 1 }, loads)));
+  });
+
+  it.effect("drops a link card the user has written past", () =>
+    Effect.gen(function* () {
+      const supervisor = yield* makeSupervisor({ reads: [], commands: [], capability: false });
+      const value = yield* fetchPendingRequests(threadId, () => Effect.void).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      );
+      expect(value.turnItems).toEqual([]);
+    }).pipe(
+      Effect.provide(
+        pageOf(
+          [linkCard],
+          [
+            {
+              id: "message",
+              role: "user",
+              createdBy: "user",
+              text: "Never mind",
+              attachments: [],
+              updatedAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+            },
+          ],
+        ),
+      ),
+    ),
+  );
+
+  it.effect("offers a retry when the newest page lacks the card the shell names", () =>
+    Effect.gen(function* () {
+      const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };
+      const supervisor = yield* makeSupervisor({ reads: [], commands: [], capability: false });
+      const { atoms, registry } = yield* mountAtoms(
+        supervisor,
+        waiting("item-secret", 1),
+        pageOf([]),
+      );
+      yield* AtomRegistry.toStream(registry, atoms.loadFailedAtom(ref)).pipe(
+        Stream.filter((value) => value),
+        Stream.runHead,
+      );
+      expect(registry.get(atoms.childLoadFailedAtom(ref))).toBe(true);
+      markRequestAnswered(registry, ref, RuntimeRequestId.make("item-secret"));
+      expect(registry.get(atoms.loadFailedAtom(ref))).toBe(false);
+    }),
+  );
+
+  it.effect("lets a slow read finish while only the thread's time changes", () =>
+    Effect.gen(function* () {
+      const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };
+      const reads: OrchestrationV2GetPendingRequestsInput[] = [];
+      const gate = yield* Deferred.make<void>();
+      const supervisor = yield* makeSupervisor({
+        reads,
+        commands: [],
+        capability: true,
+        serve: () => Deferred.await(gate).pipe(Effect.as(read("rm -r build", false))),
+      });
+      const { atoms, registry, shell } = yield* mountAtoms(supervisor, waiting("approval", 1));
+      yield* TestClock.adjust("1 second");
+      expect(reads).toHaveLength(1);
+      registry.set(shell, waiting("approval", 2));
+      registry.set(shell, waiting("approval", 3));
+      yield* TestClock.adjust("1 second");
+      expect(reads).toHaveLength(1);
+
+      yield* Deferred.succeed(gate, undefined);
+      yield* TestClock.adjust("1 second");
+      // One read follows, for whatever changed while the first was away.
+      expect(reads).toHaveLength(2);
+      expect(registry.get(atoms.waitingRequestsAtom(ref))?.approvals).toHaveLength(1);
+    }),
+  );
+
+  it.effect("reads again at once when the shell names another request mid-read", () =>
+    Effect.gen(function* () {
+      const reads: OrchestrationV2GetPendingRequestsInput[] = [];
+      const supervisor = yield* makeSupervisor({
+        reads,
+        commands: [],
+        capability: true,
+        serve: () => Effect.never,
+      });
+      const { registry, shell } = yield* mountAtoms(supervisor, waiting("approval", 1));
+      yield* TestClock.adjust("1 second");
+      registry.set(shell, waiting("question", 2));
+      yield* TestClock.adjust("1 second");
+      expect(reads).toHaveLength(2);
     }),
   );
 });

@@ -26,6 +26,7 @@ import { v2Now, v2Projection, v2ThreadShell } from "./orchestrationV2TestFixture
 import {
   createQuestionHistoryProjector,
   createChildThreadApprovalsAtom,
+  createChildThreadLoadFailuresAtom,
   type PendingThreadRequests,
   derivePendingThreadRequests,
   approvalTextParts,
@@ -542,6 +543,30 @@ it("loads only child approvals and retains their destination across environments
   expect(registry.get(approvalsAtom(parent))).toEqual([]);
   expect(readDetails).not.toHaveBeenCalled();
   unmount();
+  registry.dispose();
+});
+
+it("names each waiting child whose approval could not be read, entry or none", () => {
+  const environmentId = EnvironmentId.make("environment-children");
+  const parent = { environmentId, threadId: ThreadId.make("parent") };
+  const child = (id: string, hasPendingApprovals: boolean) => ({
+    ...presentThreadShell(environmentId, { ...v2ThreadShell, id: ThreadId.make(id) }),
+    title: id,
+    hasPendingApprovals,
+  });
+  const children = Atom.make([child("lost", true), child("read", true), child("idle", false)]);
+  const failed = Atom.family((key: string) =>
+    Atom.make(key === threadKey({ environmentId, threadId: ThreadId.make("lost") })),
+  );
+  const failuresAtom = createChildThreadLoadFailuresAtom({
+    childThreadInputsAtom: () => children,
+    childLoadFailedAtom: (ref) => failed(threadKey(ref)),
+  });
+  const registry = AtomRegistry.make();
+
+  expect(registry.get(failuresAtom(parent))).toEqual([
+    { thread: { environmentId, threadId: "lost" }, title: "lost" },
+  ]);
   registry.dispose();
 });
 

@@ -7,7 +7,12 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
 
-const state = vi.hoisted(() => ({ respond: vi.fn(), approvalsAtom: null as unknown }));
+const state = vi.hoisted(() => ({
+  respond: vi.fn(),
+  approvalsAtom: null as unknown,
+  failuresAtom: null as unknown,
+  lost: false,
+}));
 
 vi.mock("../../state/session", async (original) => ({
   ...(await original<typeof import("../../state/session")>()),
@@ -17,7 +22,8 @@ vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => state.res
 vi.mock("../../state/threads", () => ({
   childThreadApprovalsAtom: () => state.approvalsAtom,
   pendingLoadFailedAtom: () => Atom.make(false),
-  childLoadFailedAtom: () => Atom.make(false),
+  childLoadFailedAtom: () => Atom.make(state.lost),
+  childThreadLoadFailuresAtom: () => state.failuresAtom,
   threadEnvironment: { respondToApproval: {} },
 }));
 
@@ -32,6 +38,8 @@ function setup() {
     environmentId: EnvironmentId.make("child-env"),
     threadId: ThreadId.make("child"),
   };
+  state.lost = false;
+  state.failuresAtom = Atom.make([]);
   state.approvalsAtom = Atom.make<ReadonlyArray<ChildThreadApproval>>([
     {
       thread,
@@ -57,4 +65,18 @@ it("shows a failed decision and clears the error when the user retries", async (
   await expect.element(screen.getByRole("alert")).toHaveTextContent("Child environment offline");
   await screen.getByRole("button", { name: "Approve", exact: true }).click();
   await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+});
+
+it("offers a retry for a child whose approvals could not be listed", async () => {
+  const thread = setup();
+  state.lost = true;
+  state.approvalsAtom = Atom.make([]);
+  state.failuresAtom = Atom.make([{ thread, title: "Compile task" }]);
+  await using screen = await render(
+    <ChildThreadApprovals threadRef={thread} onOpenThread={() => {}} />,
+  );
+  await expect
+    .element(screen.getByRole("button", { name: "Couldn't load work. Click to retry." }))
+    .toBeVisible();
+  await expect.element(screen.getByText("Compile task")).toBeVisible();
 });
