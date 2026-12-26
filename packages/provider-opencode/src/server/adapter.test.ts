@@ -2426,6 +2426,90 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         }),
     );
 
+    // The event that admits a prompt can be lost with the stream, leaving only history to say.
+    it.effect.each([
+      { name: "a first prompt", steered: false, texts: ["done"] },
+      { name: "a steer", steered: true, texts: ["first", "done"] },
+    ])("completes a turn whose $name event was lost in a stream gap", ({ steered, texts }) =>
+      Effect.gen(function* () {
+        let messages: ReadonlyArray<unknown> = [];
+        const { thread, push, promptIds, harness } = yield* openHarness({
+          suffix: `lost-admission-${steered}`,
+          continueLost: true,
+          session: { status: async () => ok({}), messages: async () => ok(messages) },
+        });
+        yield* push(connected);
+        const turn = yield* thread.startTurn("hello");
+        if (steered) {
+          yield* push(ev.user(promptIds[0]!), ev.status("busy"));
+          yield* turn.steer("also this");
+        }
+        const [prompt, steer] = [promptIds[0]!, promptIds[1] ?? ""];
+        messages = steered
+          ? [
+              hUser(prompt),
+              hReply("msg_a", prompt, [hText("first")]),
+              hUser(steer),
+              hReply("msg_b", steer, [hText("done")]),
+            ]
+          : [hUser(prompt), hReply("msg_a", prompt, [hText("done")])];
+        yield* push(connected);
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.deepEqual(
+          finalTexts(harness),
+          texts.map((text) => `completed:${text}`),
+        );
+      }),
+    );
+
+    it.effect("cuts a turn whose steer was refused while the server restarted", () =>
+      Effect.gen(function* () {
+        let messages: ReadonlyArray<unknown> = [];
+        const prompts: Array<string> = [];
+        const { thread, push } = yield* openHarness({
+          suffix: "refused-steer",
+          continueLost: true,
+          session: {
+            abort: async () => ok(true),
+            status: async () => ok({}),
+            messages: async () => ok(messages),
+            promptAsync: async (input: { messageID: string }) => {
+              if (prompts.push(input.messageID) === 1) return ok(true);
+              throw new Error("fetch failed", { cause: { code: "ECONNREFUSED" } });
+            },
+          },
+        });
+        yield* push(connected);
+        const turn = yield* thread.startTurn("hello");
+        yield* push(ev.user(prompts[0]!), ev.status("busy"));
+        messages = [
+          hUser(prompts[0]!),
+          hReply("msg_a", prompts[0]!, [hText("half")], { time: { created: 2 } }),
+        ];
+        yield* turn.steer("also this").pipe(Effect.flip);
+        const terminal = yield* turn.awaitTerminal();
+        assert.equal(terminal.status, "failed");
+        assert.equal(terminal.status === "failed" ? terminal.runtimeLost : undefined, true);
+      }),
+    );
+
+    it.effect("fails, without continuing, a turn whose prompt the server never stored", () =>
+      Effect.gen(function* () {
+        const { thread, push } = yield* openHarness({
+          suffix: "unstored-prompt",
+          continueLost: true,
+          session: { status: async () => ok({}), messages: async () => ok([]) },
+        });
+        yield* push(connected);
+        const turn = yield* thread.startTurn("hello");
+        yield* push(connected, ev.status("busy"));
+        yield* TestClock.adjust("5 minutes");
+        const terminal = yield* turn.awaitTerminal();
+        assert.equal(terminal.status, "failed");
+        assert.equal(terminal.status === "failed" ? terminal.runtimeLost : undefined, undefined);
+      }),
+    );
+
     it.effect("fills in what a still running turn finished while disconnected", () =>
       Effect.gen(function* () {
         let messages: ReadonlyArray<unknown> = [];

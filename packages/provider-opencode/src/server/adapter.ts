@@ -468,6 +468,8 @@ interface ActiveOpenCodeTurn {
   nextItemOrdinal: number;
   nativeUserMessageId: string | null;
   unsentRootPromptId: string | null;
+  /** T3 posted a prompt for this turn, which history can show under `admissionMessageId`. */
+  submitsPrompt: boolean;
   admissionMessageId: string | null;
   readonly priorWakePromptIds: Set<string>;
   priorWakeSettled: Deferred.Deferred<void> | null;
@@ -1202,8 +1204,8 @@ function isMessageAbortedError(event: Extract<OpenCodeEvent, { type: "session.er
   return event.properties.error?.name === "MessageAbortedError";
 }
 
-// Tries to settle a turn before a subagent with an unreadable history is taken as unfinished.
-const SUBAGENT_READ_ATTEMPTS = 6;
+// Tries to settle a turn before what history still does not show is taken as not there.
+const HISTORY_READ_ATTEMPTS = 6;
 
 // The reply to the newest user message (a steer or a compaction's "continue" is one), and whether
 // OpenCode's own loop would have ended on it.
@@ -2461,12 +2463,16 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             const threadId = state.providerThread.appThreadId;
             if (
               !turnIsLive(state, turn) ||
-              turn.nativeUserMessageId === null ||
+              (turn.nativeUserMessageId === null &&
+                (!turn.submitsPrompt || turn.admissionMessageId === null)) ||
               threadId === null ||
               !(yield* continueLostTurns(threadId))
             )
               return false;
-            if (turn.admissionPending) return true;
+            // A POST still in flight settles the admission itself; once it has returned, the
+            // events that would have may be lost, and only history can.
+            const posting = () => turn.admissionPending && turn.admissionAbortController !== null;
+            if (posting()) return true;
             const sessionID = state.nativeSessionId;
             // Read before anything is aborted: after a mere network blip the turn is still busy.
             const read = yield* Effect.all({
@@ -2479,15 +2485,31 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             const { statuses, messages } = read.value;
             // Stop or a steer may have arrived during the read.
             if (!turnIsLive(state, turn)) return false;
-            if (turn.admissionPending) return true;
-            const promptIndex = messages.findIndex(
-              ({ info }) => info.id === turn.nativeUserMessageId,
-            );
+            if (posting()) return true;
+            const idle = (statuses[sessionID]?.type ?? "idle") === "idle";
+            if (idle && turn.admissionPending) {
+              cancelOpenCodePromptAdmission(turn, state.nextAdmissionGeneration++);
+            }
+            const promptId = turn.nativeUserMessageId ?? turn.admissionMessageId;
+            const promptIndex = messages.findIndex(({ info }) => info.id === promptId);
+            if (promptIndex < 0 && turn.nativeUserMessageId === null) {
+              if (!idle) return false;
+              // It may be stored just after it is acknowledged.
+              if (attempt < HISTORY_READ_ATTEMPTS) return true;
+              // Not continued: the conversation a continuation would resume never had the request.
+              yield* finalizeTurn(state, turn, "failed", {
+                failure: makeProviderFailure({
+                  message: "The external OpenCode server does not have this prompt. Send it again.",
+                  class: "transport_error",
+                }),
+              });
+              return false;
+            }
             const history = promptIndex < 0 ? [] : messages.slice(promptIndex);
             const { unfinished, unread } = yield* replayHistory(state, history, statuses);
-            if ((statuses[sessionID]?.type ?? "idle") !== "idle") return false;
+            if (!idle) return false;
             // A subagent history that keeps failing to read must not hold the turn open for ever.
-            if (unread && attempt < SUBAGENT_READ_ATTEMPTS) return true;
+            if (unread && attempt < HISTORY_READ_ATTEMPTS) return true;
             const endUnfinished = Effect.forEach(
               unfinished,
               (subagent) => endSubagent(subagent, "failed"),
@@ -3306,6 +3328,23 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               continue;
             }
             if (status === "idle") {
+              const threadId = state.providerThread.appThreadId;
+              // An external server that is idle may have restarted and cut the turn, so with a
+              // continuation to start its history decides.
+              if (
+                connection.external &&
+                turn.isRoot &&
+                threadId !== null &&
+                (yield* continueLostTurns(threadId))
+              ) {
+                const connectionNumber = reconnects;
+                if (yield* eventPermit.withPermit(settleForgottenTurn(state, turn, 1))) {
+                  yield* retryForgottenTurn(state, turn, connectionNumber).pipe(
+                    Effect.forkIn(scope),
+                  );
+                }
+                return;
+              }
               yield* finalizeTurn(state, turn, "completed");
               return;
             }
@@ -3391,6 +3430,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             nextItemOrdinal: 1,
             nativeUserMessageId: message.id,
             unsentRootPromptId: null,
+            submitsPrompt: false,
             admissionMessageId: null,
             priorWakePromptIds: new Set(),
             priorWakeSettled: null,
@@ -5430,6 +5470,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 nextItemOrdinal: turnInput.providerTurnOrdinal * 100 + 1,
                 nativeUserMessageId: null,
                 unsentRootPromptId: isCompaction ? null : admissionMessageId,
+                submitsPrompt: !isCompaction && !continuation,
                 admissionMessageId,
                 priorWakePromptIds: new Set(),
                 priorWakeSettled: null,
@@ -5712,6 +5753,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               if (!turn.admissionPending) turn.admissionUncertain = false;
               turn.admissionGeneration = state.nextAdmissionGeneration++;
               turn.admissionMessageId = admissionMessageId;
+              turn.submitsPrompt = true;
               turn.admissionPending = true;
               turn.admissionAccepted = false;
               turn.admissionMessageObserved = false;
