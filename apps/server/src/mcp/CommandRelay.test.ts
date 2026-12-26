@@ -13,6 +13,8 @@ import * as Path from "effect/Path";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as TestClock from "effect/testing/TestClock";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -29,8 +31,12 @@ const rpc = (method: string, params: object = {}) =>
 const text = (response: HttpServerResponse.HttpServerResponse) =>
   Effect.promise(() => HttpServerResponse.toWeb(response).text());
 
-it.live("starts a server on each client's first call, once a thread has saved its tools", () =>
+it.live.each(["linux", "darwin"] as const)(
+  "starts a server on each client's first call, once a thread has saved its tools on %s",
+  (platform) =>
   Effect.gen(function* () {
+    let spawned = 0;
+    const native = yield* ChildProcessSpawner.ChildProcessSpawner;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const cwd = yield* fs.makeTempDirectoryScoped();
@@ -128,6 +134,8 @@ it.live("starts a server on each client's first call, once a thread has saved it
       const gateway = yield* McpGateway.McpGateway;
       yield* gateway.policyChanged(DEFAULT_SERVER_SETTINGS);
       assert.include(yield* parent.call, "call 1");
+      // Each server started through the server's spawner, which gives a start its own turn.
+      assert.strictEqual(spawned, (yield* starts).length);
     }).pipe(
       Effect.provide(
         CommandRelay.layer.pipe(
@@ -139,6 +147,16 @@ it.live("starts a server on each client's first call, once a thread has saved it
           Layer.provide(ServerSecretStore.layer),
           Layer.provide(ServerConfig.layerTest(cwd, { prefix: "t3-command-relay-test-" })),
           Layer.provide(Layer.merge(FetchHttpClient.layer, NodeCrypto.layer)),
+          Layer.provide(
+            Layer.succeed(
+              ChildProcessSpawner.ChildProcessSpawner,
+              ChildProcessSpawner.make((command) => {
+                spawned++;
+                return native.spawn(command);
+              }),
+            ),
+          ),
+          Layer.provide(Layer.succeed(HostProcess.Platform, platform)),
         ),
       ),
     );

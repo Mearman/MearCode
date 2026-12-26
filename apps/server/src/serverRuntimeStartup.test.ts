@@ -421,6 +421,7 @@ const layerStartupDependencies = (options: {
       options.launcherClient ??
         ServiceLauncherClient.ServiceLauncherClient.of({
           managed: false,
+          trialPending: false,
           protocol: undefined,
           requestUpdate: () => Effect.succeed("unused"),
           prepareTrial: () => Effect.undefined,
@@ -515,6 +516,8 @@ it.effect.each([
     yield* Effect.gen(function* () {
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
+      // Startup waits for the listener here, so this answers before the server takes commands.
+      yield* startup.awaitDescribable;
       yield* startup.markHttpListening;
       const ready = yield* Effect.exit(startup.awaitCommandReady);
       assert.equal(Exit.isSuccess(ready), scenario !== "project-failure");
@@ -583,6 +586,7 @@ it.effect("parks automatic pull until activation without delaying command readin
           .pipe(Effect.orDie, Effect.as(base)),
       launcherClient: ServiceLauncherClient.ServiceLauncherClient.of({
         managed: true,
+        trialPending: true,
         protocol: SERVICE_LAUNCHER_PROTOCOL,
         requestUpdate: () => Effect.succeed("unused"),
         prepareTrial: () =>
@@ -601,8 +605,13 @@ it.effect("parks automatic pull until activation without delaying command readin
       assert.isFalse(yield* Deferred.isDone(activation));
       assert.isFalse(yield* Deferred.isDone(statusCalled));
       assert.isTrue(yield* Deferred.isDone(prepared));
+      // The launcher can still roll this start back, so it must not yet look like the update.
+      const described = yield* startup.awaitDescribable.pipe(Effect.forkScoped);
+      yield* Effect.yieldNow;
+      assert.isUndefined(described.pollUnsafe());
 
       yield* Deferred.succeed(commitTrial, undefined);
+      yield* Fiber.join(described);
       yield* Deferred.await(activation);
       const call = yield* Deferred.await(statusCalled);
       assert.strictEqual(call.root, cwd);

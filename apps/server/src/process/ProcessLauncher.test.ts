@@ -1,7 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- counts event-loop turns with Node's own queue.
-import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
-import * as NodeTimers from "node:timers";
-
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -12,19 +8,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProcessLauncher from "./ProcessLauncher.ts";
 import * as SpawnWorker from "./SpawnWorker.ts";
-
-/** The number of the event-loop turn in progress, counted until the scope closes. */
-const countTurns = Effect.gen(function* () {
-  let turn = 0;
-  let counting = true;
-  const count = () => {
-    turn++;
-    if (counting) NodeTimers.setImmediate(count);
-  };
-  NodeTimers.setImmediate(count);
-  yield* Effect.addFinalizer(() => Effect.sync(() => void (counting = false)));
-  return () => turn;
-});
+import { countTurns, recordStartTurns } from "./startTurns.testkit.ts";
 
 it.live.each(["darwin", "win32"] as const)(
   "starts at most one process in each event-loop turn on %s",
@@ -66,13 +50,7 @@ it.live.each(["darwin", "win32"] as const)(
 // several checks can finish in one turn.
 it.live("starts at most one native process in each turn when each has a working directory", () =>
   Effect.gen(function* () {
-    const turn = yield* countTurns;
-    const startedIn: number[] = [];
-    const record = () => void startedIn.push(turn());
-    yield* Effect.acquireRelease(
-      Effect.sync(() => NodeDiagnosticsChannel.subscribe("child_process", record)),
-      () => Effect.sync(() => void NodeDiagnosticsChannel.unsubscribe("child_process", record)),
-    );
+    const startedIn = yield* recordStartTurns;
     yield* Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       yield* Effect.forEach(

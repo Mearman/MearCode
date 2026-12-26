@@ -317,8 +317,10 @@ it.effect("keeps the launch --settings endpoint when Claude Code cannot report i
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect("drops a launch that has not started as soon as the probe is interrupted", () =>
-  Effect.gen(function* () {
+it.effect.each(["linux", "darwin"] as const)(
+  "drops a launch that has not started as soon as the probe is interrupted on %s",
+  (platform) =>
+    Effect.gen(function* () {
     const workspace = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
     const waiting = yield* Deferred.make<void>();
     let dropped = false;
@@ -340,7 +342,7 @@ it.effect("drops a launch that has not started as soon as the probe is interrupt
       workspace,
     ).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Platform, platform),
       Effect.forkChild,
     );
     yield* Deferred.await(waiting);

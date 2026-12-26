@@ -868,7 +868,8 @@ const withShellPreparationTimeout = <A, E, R>(
     }),
   );
 
-const probeShellExecutable = (paths: ReadonlyArray<string>) =>
+/** @internal Succeeds with the first of `paths` that is an executable file. */
+export const probeShellExecutable = (paths: ReadonlyArray<string>) =>
   Effect.promise(
     (signal) =>
       new Promise<string | undefined>((resolve) => {

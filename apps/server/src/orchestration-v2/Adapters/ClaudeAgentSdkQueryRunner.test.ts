@@ -19,6 +19,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -559,6 +560,55 @@ const openFakeCli = (cli: string) =>
       },
     });
   });
+
+// The SDK calls the spawn hook synchronously, so only the server's spawner can give the start a
+// turn of its own.
+it.live.each(["linux", "darwin"] as const)(
+  "starts the CLI through the server's spawner on %s",
+  (platform) =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<string>();
+      const spawner = ChildProcessSpawner.make((command) =>
+        Deferred.succeed(started, command._tag === "StandardCommand" ? command.command : "").pipe(
+          Effect.andThen(Effect.die("recorded")),
+        ),
+      );
+      const runner = yield* ClaudeAgentSdkQueryRunner.pipe(
+        Effect.provide(
+          makeLayerQueryRunner({
+            query: ({ options }) => {
+              options!.spawnClaudeCodeProcess!({
+                command: "/opt/claude/claude",
+                args: [],
+                env: {},
+                // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- the SDK's spawn hook takes a signal.
+                signal: new AbortController().signal,
+              }).once("error", () => {});
+              return {
+                initializationResult: async () => ({}),
+                setMcpServers: async () => ({ errors: {} }),
+                close: () => {},
+              } as unknown as ClaudeSdk.Query;
+            },
+          }).pipe(
+            Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+            Layer.provide(PortScanner.layerTest),
+            Layer.provide(
+              Layer.succeed(ProviderEventLoggers, { native: undefined, canonical: undefined }),
+            ),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+        Effect.provideService(HostProcess.Platform, platform),
+      );
+      yield* runner.open({
+        threadId: ThreadId.make("thread-spawn-through-spawner"),
+        providerSessionId: ProviderSessionId.make("session-spawn-through-spawner"),
+        options: { pathToClaudeCodeExecutable: "/opt/claude/cli.js" },
+      });
+      assert.strictEqual(yield* Deferred.await(started), "/bin/sh");
+    }).pipe(Effect.scoped),
+);
 
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI process", () => {
   const scopes = HostProcess.Platform.defaultValue() === "linux" ? [false, true] : [false];
