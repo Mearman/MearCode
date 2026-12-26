@@ -728,13 +728,9 @@ export const OrchestrationV2AppThread = Schema.Struct({
 export type OrchestrationV2AppThread = typeof OrchestrationV2AppThread.Type;
 
 /**
- * What a thread does without a field that its stored row holds no readable value of.
- *
- * - `display`: nothing depends on it, so it is left out until it is set again.
- * - `setting`: a turn or an action of the thread would use it, so both wait until a person sets it.
- * - `fixed`: the same, but no command sets it, so the thread can only be read or forked.
- * - `origin`: set when the thread is made, so `thread.created` still tells it. Without that event
- *   nobody knows what limits the thread, so it can only be read.
+ * What a thread does without a field of its stored row: `display` is left out, `setting` waits for
+ * a person to set it, and nothing sets `fixed`. `thread.created` still tells an `origin`, without
+ * which nobody knows what limits the thread.
  */
 export const ORCHESTRATION_V2_THREAD_FIELD_CLASSES = {
   id: "origin",

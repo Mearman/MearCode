@@ -104,6 +104,7 @@ export const make = Effect.gen(function* () {
         FROM orchestration_v2_projection_threads
         WHERE deleted_at IS NULL
           AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END IS NOT NULL
+          AND CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.worktreePath') END = 'text'
       `.pipe(
         NodeSqliteClient.readOnly,
         Effect.orElseSucceed(() => []),

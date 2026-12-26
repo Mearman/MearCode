@@ -844,6 +844,63 @@ it.effect("a deleted run-fork source stays until its last live fork is deleted",
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a deleted source stays while a live thread names a place that cannot be read", () =>
+  Effect.gen(function* () {
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const source = makeThread(ThreadId.make("thread:held-source"), now);
+    const middle: OrchestrationV2AppThread = {
+      ...makeThread(ThreadId.make("thread:held-middle"), now),
+      forkedFrom: { type: "run", threadId: source.id, runId: RunId.make("run:held-source") },
+    };
+    const fork: OrchestrationV2AppThread = {
+      ...makeThread(ThreadId.make("thread:held-fork"), now),
+      forkedFrom: { type: "run", threadId: middle.id, runId: RunId.make("run:held-middle") },
+    };
+    for (const thread of [source, middle, fork]) yield* writeThread(thread, now);
+    yield* deleteThread(source, now);
+    yield* deleteThread(middle, now);
+
+    const withPayload = Effect.fnUntraced(function* (
+      thread: OrchestrationV2AppThread,
+      damage: (payload: Statement.Fragment) => Statement.Fragment,
+      deleted: OrchestrationV2AppThread = source,
+    ) {
+      const [row] = yield* sql<{ readonly payload_json: string }>`
+        SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ${thread.id}
+      `;
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = ${damage(sql`payload_json`)} WHERE thread_id = ${thread.id}`;
+      const purged = yield* maintenance.purgeDeletedThread(deleted.id);
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = ${row?.payload_json ?? ""} WHERE thread_id = ${thread.id}`;
+      return purged;
+    });
+    for (const thread of [fork, middle]) {
+      for (const damage of [
+        (payload: Statement.Fragment) => sql`json_set(${payload}, '$.forkedFrom', 7)`,
+        (payload: Statement.Fragment) => sql`json_set(${payload}, '$.forkedFrom.type', 'later')`,
+        (payload: Statement.Fragment) => sql`json_set(${payload}, '$.forkedFrom.threadId', 7)`,
+        (payload: Statement.Fragment) => sql`json_remove(${payload}, '$.forkedFrom')`,
+        () => sql`'{broken'`,
+      ]) {
+        assert.equal(yield* withPayload(thread, damage), 0);
+      }
+    }
+    assert.isAbove(yield* contentRowCount(source.id), 0);
+    // A deleted thread that no fork shows waits too, since the unreadable one could show it.
+    const other = makeThread(ThreadId.make("thread:held-other"), now);
+    yield* writeThread(other, now);
+    yield* deleteThread(other, now);
+    const folder = (payload: Statement.Fragment) => sql`json_set(${payload}, '$.worktreePath', 7)`;
+    assert.equal(yield* withPayload(fork, folder, other), 0);
+    // Its own row can be beyond repair, which must not keep what a person deleted.
+    assert.isAbove(yield* withPayload(other, () => sql`'{broken'`, other), 0);
+    assert.equal(yield* contentRowCount(other.id), 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a purge finds pending merge-backs without scanning every context transfer", () =>
   Effect.gen(function* () {
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;

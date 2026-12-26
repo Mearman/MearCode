@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -14,7 +14,13 @@ import {
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { expiredOutputMark, makeStepRetention, shownThreads } from "./StepRetention.ts";
+import {
+  expiredOutputMark,
+  makeStepRetention,
+  shownThreads,
+  sourcesOfShownForks,
+} from "./StepRetention.ts";
+import { replaceLostThreadRow } from "./ThreadRow.ts";
 
 export class ProjectionMaintenanceError extends Schema.TaggedError<ProjectionMaintenanceError>()(
   "ProjectionMaintenanceError",
@@ -511,13 +517,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             sql`
               SELECT ${deletedThreadId}
               UNION
-              SELECT CASE WHEN json_valid(fork.payload_json)
-                THEN json_extract(fork.payload_json, '$.forkedFrom.threadId') END
-              FROM candidate
-              JOIN orchestration_v2_projection_threads AS fork
-                ON fork.thread_id = candidate.thread_id
-              WHERE (CASE WHEN json_valid(fork.payload_json)
-                THEN json_extract(fork.payload_json, '$.forkedFrom.type') END) = 'run'
+              ${sourcesOfShownForks(sql, "candidate")}
             `
       })
       SELECT thread.thread_id
@@ -527,6 +527,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         -- A damaged thread row has no valid tombstone to leave, so its thread stays as it is.
         AND json_valid(thread.payload_json)
         AND thread.thread_id NOT IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
+        AND '' NOT IN (SELECT thread_id FROM shown WHERE thread_id IS NOT NULL)
         -- Earlier effects still read the thread; a later purge or sweep takes it.
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_effect_outbox AS effect
@@ -597,6 +598,20 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       deletedThreadId: ThreadId | undefined,
       betweenPages: Effect.Effect<void>,
     ) {
+      // Nothing opens a deleted thread, so nothing else replaces a row that will not parse.
+      const lost = yield* sql<{ readonly thread_id: string }>`
+        SELECT thread_id FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NOT NULL AND NOT json_valid(payload_json)
+          ${deletedThreadId === undefined ? sql`` : sql`AND thread_id = ${deletedThreadId}`}
+      `.pipe(NodeSqliteClient.readOnly);
+      for (const row of lost) {
+        const replacement = yield* replaceLostThreadRow(sql, ThreadId.make(row.thread_id), false);
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads SET payload_json = ${replacement}
+          WHERE thread_id = ${row.thread_id} AND deleted_at IS NOT NULL
+            AND NOT json_valid(payload_json)
+        `;
+      }
       const threads = yield* purgeableThreads(deletedThreadId);
       const now = DateTime.formatIso(yield* DateTime.now);
       let purged = 0;

@@ -101,6 +101,20 @@ const healedRecords: ForkMigration = [
       CREATE INDEX fork_healed_records_restorable_idx ON fork_healed_records(tried_build, thread_id)
       WHERE restorable = 1
     `;
+    // Clean-up asks before each batch whether a live thread names a folder or source that it cannot read.
+    // The condition has to repeat `namesUnreadablePlace` word for word, or SQLite refuses the index.
+    yield* sql`
+      CREATE INDEX fork_threads_unreadable_place_idx ON orchestration_v2_projection_threads(thread_id)
+      WHERE deleted_at IS NULL AND CASE WHEN json_valid(payload_json) THEN
+        CASE json_type(payload_json, '$.worktreePath') WHEN 'null' THEN 0
+          WHEN 'text' THEN trim(json_extract(payload_json, '$.worktreePath')) = '' ELSE 1 END
+        OR CASE json_type(payload_json, '$.forkedFrom') WHEN 'null' THEN 0 WHEN 'object' THEN
+          CASE json_extract(payload_json, '$.forkedFrom.type')
+            WHEN 'run' THEN json_type(payload_json, '$.forkedFrom.threadId') IS NOT 'text'
+            WHEN 'node' THEN 0 WHEN 'provider_thread' THEN 0 ELSE 1 END
+        ELSE 1 END
+      ELSE 1 END
+    `;
   }),
 ];
 
