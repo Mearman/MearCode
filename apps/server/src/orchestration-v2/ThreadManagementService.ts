@@ -2026,6 +2026,21 @@ const make = Effect.gen(function* () {
     const interruptibleRun = latestActiveRun(target);
     if (interruptibleRun === undefined) {
       if (input.runId === undefined) {
+        // A cut turn has ended, but its continuation is still to come.
+        const cut = latestRun(target);
+        if (cut !== undefined && (yield* orchestrator.restartContinuationPending(cut))) {
+          const { run, dispatch } = yield* orchestrator.interruptRunFollowingRestart({
+            type: "run.interrupt",
+            threadId: input.threadId,
+            commandId: input.commandId,
+            runId: cut.id,
+            ...(input.reason === undefined ? {} : { reason: input.reason }),
+            ...(input.stoppedBy === undefined ? {} : { stoppedBy: input.stoppedBy }),
+          });
+          if (dispatch !== undefined) {
+            return { type: "interrupt_requested", run, dispatch } as const;
+          }
+        }
         return { type: "no_active_run" } as const;
       }
       return yield* new ThreadManagementThreadNotInterruptibleError({

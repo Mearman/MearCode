@@ -614,7 +614,7 @@ describe("Regressions: Run Execution", () => {
   );
 
   it.effect(
-    "[#37290] fails the run and ends its running command when the provider process exits",
+    "[#37290] ends the run and its running command when the provider process exits",
     () => {
       const t1 = Thread.ref("process-exit");
       return story(
@@ -626,22 +626,20 @@ describe("Regressions: Run Execution", () => {
         // The dead process cannot take the interrupt either.
         Story.call(Provider.interruptTurn, { threadId: t1 }),
         Story.fail(Provider.interruptTurn, Provider.interruptError("provider already exited")),
-        Story.runs(t1, ["failed"]),
+        // Nothing is left looking live. The turn was cut by the loss, not failed by the provider,
+        // so it is continued; with continuing off it fails (RestartAndRecovery.story.ts).
+        Story.turnStarts(t1),
+        Story.runs(t1, ["cancelled", "running"]),
         Story.projection(t1, (p) => {
-          assert.isTrue(
-            errorText(p).some((message) =>
-              message.includes("provider event stream closed unexpectedly"),
-            ),
-          );
           assert.notEqual(p.turnItems.find((item) => item.id === "cmd:tests")?.status, "running");
           assert.equal(p.providerTurns[0]?.tokenUsage?.usedTokens, 125);
-          assert.equal(p.providerTurns[0]?.status, "running");
+          assert.equal(p.providerTurns[0]?.status, "cancelled");
         }),
       );
     },
   );
 
-  it.effect("[#19127] fails the run when its event stream ends without a terminal", () => {
+  it.effect("[#19127] ends the run when its event stream ends without a terminal", () => {
     const t1 = Thread.ref("stream-eof");
     return story(
       Story.runningTurn(t1, "work"),
@@ -650,13 +648,12 @@ describe("Regressions: Run Execution", () => {
       Story.emit(Provider.streamEnded(t1)),
       Story.call(Provider.interruptTurn, { threadId: t1 }),
       Story.succeed(Provider.interruptTurn),
-      Story.runs(t1, ["failed"]),
+      // The stream ending must not leave the run open. The lost turn is then continued.
+      Story.turnStarts(t1),
+      Story.runs(t1, ["cancelled", "running"]),
       Story.projection(t1, (p) => {
         assert.equal(p.providerTurns[0]?.tokenUsage?.usedTokens, 125);
-        assert.equal(p.providerTurns[0]?.status, "interrupted");
-        assert.isTrue(
-          p.providerThreads.every((providerThread) => providerThread.status === "idle"),
-        );
+        assert.equal(p.providerTurns[0]?.status, "cancelled");
       }),
     );
   });
