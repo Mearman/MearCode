@@ -410,6 +410,7 @@ describe("thread execution presentation", () => {
           ordinal: 1,
           status: "completed" as const,
           title: null,
+          message: "Stopped by the user.",
           startedAt: now,
           completedAt: now,
           updatedAt: now,
