@@ -72,10 +72,12 @@ Mobile keeps local copies of draft attachments so you can preview them and queue
 }
 ```
 
-## Quote an assistant response
+## Quote or reply to a message
 
-- **Web and desktop**: Select text in an assistant message, an HTML preview in the chat or an expanded proposed plan and click **Cite** in the toolbar next to the selection. Click the pencil on the chip to add or edit a comment; click the chip to jump back to the source.
-- **Mobile**: Long-press an assistant response or proposed plan, select text, and tap **Cite**. In an HTML preview in the chat, select text and tap the **Cite** button that appears. Tap a quote chip to edit its comment, remove it, or jump to the source.
+- **Web and desktop**: Select text in a message, an HTML preview in the chat or an expanded proposed plan and click **Cite** in the toolbar next to the selection. Click the pencil on the chip to add or edit a comment; click the chip to jump back to the source. To answer a whole message, hover it and click the reply arrow.
+- **Mobile**: Long-press a message or proposed plan, select text, and tap **Cite**. In an HTML preview in the chat, select text and tap the **Cite** button that appears. Tap a quote chip to edit its comment, remove it, or jump to the source.
+
+This works for the agent's responses, your own messages, and messages that another thread, an automation or a guest sent. The agent is told who sent the quoted message. Messages other than responses need an up-to-date server.
 
 Quoted text and comments count toward the message length limit and are preserved across copy/paste and [stashed prompts](#prompt-stash).
 

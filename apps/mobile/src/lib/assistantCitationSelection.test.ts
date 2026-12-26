@@ -1,5 +1,8 @@
 import { expect, it } from "vite-plus/test";
-import { collectMobileAssistantTextSelectors } from "./assistantCitationSelection";
+import {
+  collectMobileAssistantTextSelectors,
+  collectMobileUserTextSelectors,
+} from "./assistantCitationSelection";
 import {
   findAssistantCitationText,
   serializeAssistantCitation,
@@ -81,4 +84,16 @@ it("offers distinct source choices within a block and maps recursive folds witho
       });
     }
   }
+});
+
+it("finds a quote in a user message whose formulas show as typed, across its blocks", () => {
+  const blocks = ["Solve for **x** in $x$", "", "then x again"];
+  const [typed] = collectMobileUserTextSelectors(blocks, 0, "x in $x$");
+  expect(typed?.selector.text).toBe("x in $x$");
+  const [later] = collectMobileUserTextSelectors(blocks, 2, "x");
+  expect([later?.index, later?.count, later?.selector.prefix]).toEqual([
+    2,
+    3,
+    "Solve for x in $x$ then ",
+  ]);
 });

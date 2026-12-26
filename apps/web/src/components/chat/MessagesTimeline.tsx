@@ -26,6 +26,7 @@ import { MarkdownFindContext } from "./markdownFindContext";
 import { ChatCanvasTimelineContext } from "./ChatCanvasContext";
 import { WorkLogBlock, WorkLogRow } from "./WorkLog";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
+import { citedMessageAuthor } from "@t3tools/client-runtime/user-message";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import {
   type EnvironmentId,
@@ -288,6 +289,7 @@ interface MessagesTimelineProps {
   getShortcutContext?: (target?: EventTarget | null) => ShortcutMatchContext;
   onAskAssistantTextInSideChat?: (citation: AssistantCitation) => boolean;
   onReplyToResponse?: TimelineRowSharedState["onReplyToResponse"];
+  citesUserMessages?: boolean;
   isWorking: boolean;
   /** The thread is catching up from a cached copy, whose working state may be stale. */
   syncing?: boolean;
@@ -434,6 +436,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   getShortcutContext,
   onAskAssistantTextInSideChat,
   onReplyToResponse,
+  citesUserMessages = false,
   isWorking,
   syncing = false,
   runlessWorkActive = false,
@@ -688,7 +691,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       setRunFolds((folds) => expandRunFold(folds, activeFindRunId));
     }
   }
-  // A cited response folded inside a turn opens its fold once per activation;
+  // A cited message folded inside a turn opens its fold once per activation;
   // the user can fold it again. Only a citation that can still land opens one.
   // The marker stops the O(entries) fold lookup once the entry is found, since
   // the href stays in the URL after the citation settles.
@@ -702,9 +705,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     citationHistory._tag !== "failed"
       ? timelineEntries.find(
           (entry) =>
-            (entry.kind === "message" &&
-              entry.message.role === "assistant" &&
-              entry.message.id === citationRequest.citation.messageId) ||
+            (entry.kind === "message" && entry.message.id === citationRequest.citation.messageId) ||
             ((entry.kind === "html-render" ||
               entry.kind === "sent-message" ||
               entry.kind === "proposed-plan") &&
@@ -867,6 +868,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
       row.message.text.trim()
       ? row.message.text
       : null;
+  };
+  const citedAuthor = (messageId: string) => {
+    const row = rows.find(
+      (candidate) => candidate.kind === "message" && candidate.message.id === messageId,
+    );
+    return row?.kind === "message" ? citedMessageAuthor(row.message) : undefined;
   };
   const readFromHere =
     readAloudSettings.provider === "off"
@@ -1535,6 +1542,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onCiteAssistantText,
     onAskAssistantTextInSideChat,
     citationRequest: readyCitationRequest,
+    citesUserMessages,
     onReplyToResponse,
     listRef,
     timestampFormat,
@@ -1973,6 +1981,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
                 isWorking={isWorking}
                 viewport={timelineViewportElement}
                 threadRef={citationThreadRef}
+                authorOf={citedAuthor}
                 {...(onCiteAssistantText ? { onCite: onCiteAssistantText } : {})}
                 {...(getShortcutContext ? { getShortcutContext } : {})}
                 {...(onAskAssistantTextInSideChat

@@ -64,6 +64,7 @@ import { collectThreadFindRanges } from "./threadFindHighlights";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { rememberTimelinePosition } from "./timelineScrollAnchoring";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 
 const environmentQuery = vi.hoisted(() => ({
   error: "Pull request not found" as string | null,
@@ -1543,6 +1544,101 @@ describe("MessagesTimeline citations", () => {
       expect(cited?.textContent).toContain("the cited answer");
       expect(cited?.contains(document.activeElement)).toBe(true);
     });
+  });
+
+  const userEntry = (text: string, sender: Record<string, unknown>) =>
+    deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: [
+        v2Item("user_message", {
+          id: "cited-item",
+          messageId: MessageId.make("cited"),
+          text,
+          inputIntent: "turn_start",
+          attachments: [],
+          updatedAt: DateTime.makeUnsafe(CREATED_AT),
+          ...sender,
+        }),
+      ],
+      optimisticMessages: [],
+    });
+
+  it.each([
+    ["a folded message from another thread", { createdBy: "agent", senderThreadId: "sender" }],
+    ["a folded automation prompt", { createdBy: "user", scheduledTaskId: TASK_ID }],
+    ["a long message of the user's", { createdBy: "user" }],
+  ])("unfolds and highlights a quote at the end of %s", async (_name, sender) => {
+    setup();
+    await using _screen = await renderTimeline(
+      userEntry(`${"filler line\n\n".repeat(60)}the cited answer`, sender),
+      {
+        citesUserMessages: true,
+        citationRequest: CITATION_REQUEST,
+        citationHistory: { _tag: "found" },
+      },
+    );
+    await vi.waitFor(() => {
+      const cited = document.querySelector<HTMLElement>("[data-citation-highlighted]");
+      expect(cited).not.toBeNull();
+      const text = document.createTreeWalker(cited!, NodeFilter.SHOW_TEXT);
+      let quote: Node | null = null;
+      while (text.nextNode())
+        if (text.currentNode.textContent === "the cited answer") quote = text.currentNode;
+      const rect = quote!.parentElement!.getBoundingClientRect();
+      // Every box that clips the message shows the quote.
+      for (let box = cited!.parentElement; box !== null; box = box.parentElement) {
+        if (getComputedStyle(box).overflowY !== "visible") {
+          const bounds = box.getBoundingClientRect();
+          expect(rect.top).toBeGreaterThanOrEqual(bounds.top);
+          expect(rect.bottom).toBeLessThanOrEqual(bounds.bottom + 1);
+        }
+        if (box.matches(".messages-timeline-scroll")) break;
+      }
+    });
+  });
+
+  it("replies to a message another thread sent with its sender and without the reply it quotes", async () => {
+    setup();
+    const replies: ResponseContextRecord[] = [];
+    const quote = serializeAssistantCitation({
+      ...CITATION_REQUEST.citation,
+      messageId: MessageId.make("earlier"),
+      text: "assistant words",
+    });
+    const props = {
+      citesUserMessages: true,
+      onReplyToResponse: (record: ResponseContextRecord) => {
+        replies.push(record);
+        return true;
+      },
+    };
+    await using screen = await renderTimeline(
+      userEntry(`${quote} Please **check** this.`, {
+        createdBy: "agent",
+        senderThreadId: "sender",
+      }),
+      {
+        ...props,
+        routeThreadKey: "environment-local:thread-cited",
+        displayThreadKey: "environment-local:thread-cited",
+      },
+    );
+    await click(await vi.waitFor(() => screen.button(/Please/)));
+    await click(await vi.waitFor(() => screen.button("Reply to this message")));
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatchObject({
+      itemId: "cited-item",
+      citation: { author: { type: "agent", threadId: "sender" }, text: "Please check this." },
+    });
+    expect(replies[0]).not.toHaveProperty("subagents");
+  });
+
+  it("offers no reply on a user message when the server cannot say who sent it", async () => {
+    await using screen = await renderTimeline(userEntry("Mine", { createdBy: "user" }), {
+      onReplyToResponse: () => true,
+    });
+    await vi.waitFor(() => expect(screen.text()).toContain("Mine"));
+    expect(screen.buttons("Reply to this message")).toHaveLength(0);
+    expect(document.querySelector("[data-assistant-citation-source]")).toBeNull();
   });
 
   function CitationFollowTimeline({

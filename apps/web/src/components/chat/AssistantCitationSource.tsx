@@ -110,6 +110,17 @@ export interface AssistantCitationTarget extends AssistantCitationRequest {
   onComplete: () => void;
 }
 
+/** A folded message from another agent scrolls inside its bubble, which the list cannot scroll. */
+function scrollQuoteIntoBox(root: HTMLElement, range: Range) {
+  const box = root.closest<HTMLElement>("[data-citation-scroll-box]");
+  if (!box) return;
+  const bounds = box.getBoundingClientRect();
+  const quote = range.getBoundingClientRect();
+  if (quote.top < bounds.top || quote.bottom > bounds.bottom) {
+    box.scrollTop += quote.top - bounds.top - bounds.height / 3;
+  }
+}
+
 function observeAssistantCitationSource(
   {
     root,
@@ -183,6 +194,7 @@ function observeAssistantCitationSource(
     const index = state.indexByKey(itemKey);
     if (index === undefined || !(state.sizeAtIndex(index) > 0)) return;
     const range = resolveAssistantCitationRange(root, request.citation);
+    if (range && !activation.scrolled) scrollQuoteIntoBox(root, range);
     const rect = (range ?? root).getBoundingClientRect();
     if (rect.height <= 0 || scrollNode.clientHeight <= 0) {
       clear();
@@ -213,7 +225,7 @@ function observeAssistantCitationSource(
             request.onComplete();
             toastManager.add({
               type: "warning",
-              title: m(msg("Could not open the cited response")),
+              title: m(msg("Could not open the cited message")),
               description: m(msg("Click the citation to try again.")),
             });
           },
@@ -235,7 +247,7 @@ function observeAssistantCitationSource(
         toastManager.add({
           type: "warning",
           title: m(msg("The quoted text has changed")),
-          description: m(msg("Showing the source response. The saved quote is unchanged.")),
+          description: m(msg("Showing the source message. The saved quote is unchanged.")),
         });
       }
     }

@@ -14,6 +14,8 @@ import {
   subagentThreadTarget,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import {
+  citableUserMessageText,
+  citedMessageAuthor,
   resolveUserMessageFileCards,
   resolveUserMessageDelivery,
   resolveUserMessagePresentation,
@@ -150,6 +152,8 @@ export interface TimelineActions {
   readonly workspaceRoot: string | null;
   readonly canQuote: boolean;
   readonly canQuoteBase: boolean;
+  /** The server tells the agent who sent a cited message, so user messages can be cited too. */
+  readonly citesUserMessages: boolean;
   readonly onQuote: (citation: AssistantCitation) => void;
   readonly copyWorkRow: (
     request: Omit<WorkRowCopyRequest, "fetchTurnItem">,
@@ -179,6 +183,38 @@ function useCiteSelection(messageId: MessageId) {
   return useMemo(
     () => (canQuote ? citeSelection({ ...threadRef, messageId }, onQuote) : undefined),
     [canQuote, threadRef, messageId, onQuote],
+  );
+}
+
+/** Cites a user message: by selecting in its text, or from a sheet of its passages. */
+function useCiteUserMessage(message: Extract<ThreadFeedEntry, { type: "message" }>["message"]) {
+  const { threadRef, canQuote, onQuote, citesUserMessages } = useActions();
+  // An unsent message has no place in the thread yet for a citation to name.
+  const citable = canQuote && citesUserMessages && message.projectedItem !== undefined;
+  return useMemo(() => {
+    if (!citable) return null;
+    const source = { ...threadRef, messageId: message.id, author: citedMessageAuthor(message) };
+    return { source, onCite: citeSelection(source, onQuote) };
+  }, [citable, threadRef, message, onQuote]);
+}
+
+function QuoteUserMessageButton(props: {
+  readonly source: NonNullable<ReturnType<typeof useCiteUserMessage>>["source"];
+  readonly text: string;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const { onQuote } = useActions();
+  return (
+    <Pressable
+      onPress={() =>
+        openQuoteAssistantMessageSheet({ ...props.source, markdown: props.text, onCite: onQuote })
+      }
+      accessibilityTitle={m(msg("Quote message"))}
+      layout={COPY_LAYOUT_28}
+    >
+      <Icon name="text.bubble" size={13} color={theme.iconSubtle} />
+    </Pressable>
   );
 }
 
@@ -540,6 +576,7 @@ function UserMessageBubbleContent(props: {
     readonly record: ReviewCommentContextRecord;
     readonly start: number;
   }>;
+  readonly onCite: ReturnType<typeof citeSelection> | undefined;
   /** Inherited history (a side chat's parent) resolves its links in the thread it was sent in. */
   readonly reply: OrchestrationV2ProjectedTurnItem | undefined;
 }) {
@@ -622,6 +659,7 @@ function UserMessageBubbleContent(props: {
           workspaceRoot={workspaceRoot}
           text={props.markdown}
           variant="userBubble"
+          onCite={props.onCite}
           reply={props.reply}
         />
       ) : props.text.length > 0 ? (
@@ -699,6 +737,7 @@ const AutomationMessage = memo(function AutomationMessage(props: {
       ? message.projectedItem.item.modelSwitch
       : undefined;
   const presentation = resolveUserMessagePresentation(message);
+  const citation = useCiteUserMessage(message);
   const taskTitle = useScheduledTaskTitle(threadRef.environmentId, presentation.scheduledTaskId);
   const body = splitUserMessageFileQuotes(
     withSecretNames(presentation.text),
@@ -716,6 +755,7 @@ const AutomationMessage = memo(function AutomationMessage(props: {
   const markdown = text.length > 0 ? userMessageMarkdown(body.text, shown) : null;
   const attachments = message.attachments ?? [];
   const inlineAttachmentIds = inlineReferencedAttachmentIds(message);
+  const citableText = citableUserMessageText(body.text);
   const summary = (taskTitle ?? text.split(/\r?\n/, 1)[0] ?? "").normalize("NFC");
   const hasBody =
     text.length > 0 || attachments.length > 0 || citations.length > 0 || body.quotes.length > 0;
@@ -771,6 +811,7 @@ const AutomationMessage = memo(function AutomationMessage(props: {
                 text={text}
                 shown={shown}
                 quotes={body.quotes}
+                onCite={citation?.onCite}
                 reply={message.projectedItem}
               />
             </View>
@@ -800,6 +841,9 @@ const AutomationMessage = memo(function AutomationMessage(props: {
             </Text>
             {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
             <MessageLinkButton messageId={message.id} />
+            {citation && citableText.trim() ? (
+              <QuoteUserMessageButton source={citation.source} text={citableText} />
+            ) : null}
           </View>
         ) : null}
       </View>
@@ -816,6 +860,7 @@ const UserMessage = memo(function UserMessage(props: {
   const m = useMessages();
   const { threadRef } = useActions();
   const { message } = props.entry;
+  const citation = useCiteUserMessage(message);
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   // The column right of USER_OUTER_LAYOUT's 56 pt inset.
   const mediaWidth = Math.max(0, useTimelineEmbedWidth() - 40);
@@ -879,6 +924,7 @@ const UserMessage = memo(function UserMessage(props: {
       ? []
       : // A referenced file reads as a plain label in the text, so its card stays to open it.
         attachments.filter((attachment) => !(standaloneMedia && isMediaAttachment(attachment)));
+  const citableText = fileCards === null ? citableUserMessageText(body.text) : "";
   const recordings = props.entry.pendingRecordings ?? [];
   const hasAttachments = recordings.length > 0 || bubbleAttachments.length > 0;
   const voiceOnly =
@@ -968,6 +1014,7 @@ const UserMessage = memo(function UserMessage(props: {
               text={text}
               shown={shown}
               quotes={body.quotes}
+              onCite={citation?.onCite}
               reply={message.projectedItem}
             />
           </View>
@@ -985,6 +1032,9 @@ const UserMessage = memo(function UserMessage(props: {
           </Text>
           {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
           <MessageLinkButton messageId={message.id} />
+          {citation && citableText.trim() ? (
+            <QuoteUserMessageButton source={citation.source} text={citableText} />
+          ) : null}
         </View>
       </View>
     </View>

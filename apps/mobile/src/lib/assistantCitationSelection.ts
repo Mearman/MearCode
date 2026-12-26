@@ -102,11 +102,31 @@ export function collectMobileAssistantTextSelectors(
   m: M = mSource,
 ) {
   if (!text.trim()) return [];
+  return selectorsWithin(citationSegments(markdown, undefined, undefined, m), path, text);
+}
+
+/** The same for a user message, whose `blocks` render apart, unfolded and with formulas as typed. */
+export function collectMobileUserTextSelectors(
+  blocks: ReadonlyArray<string>,
+  index: number,
+  text: string,
+) {
+  if (!text.trim()) return [];
+  const segments = blocks.map((markdown, block) => ({
+    path: String(block),
+    text: renderedText(parseMarkdownDocument(markdown), (value) => value),
+  }));
+  return selectorsWithin(segments, String(index), text);
+}
+
+function selectorsWithin(
+  allSegments: ReadonlyArray<{ readonly path: string; readonly text: string }>,
+  path: string,
+  text: string,
+) {
   const normalize = (value: string) => value.replace(/\s+/g, " ");
   const quote = normalize(text);
-  const segments = citationSegments(markdown, undefined, undefined, m).filter(
-    (segment) => segment.text.trim().length > 0,
-  );
+  const segments = allSegments.filter((segment) => segment.text.trim().length > 0);
   const segmentIndex = segments.findIndex((segment) => segment.path === path);
   const segment = segments[segmentIndex];
   if (!segment) return [];

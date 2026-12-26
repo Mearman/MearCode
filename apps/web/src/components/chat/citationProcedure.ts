@@ -11,7 +11,7 @@ import { toastManager } from "../ui/toast";
 import type { AssistantCitationRequest } from "./AssistantCitationSource";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 
-/** Whether the cited response is in the loaded history, after paging toward it. */
+/** Whether the cited message is in the loaded history, after paging toward it. */
 export type CitedHistory =
   | { readonly _tag: "loading" }
   | { readonly _tag: "found" }
@@ -24,9 +24,9 @@ export type CitationPhase =
   | { readonly _tag: "failed" };
 
 export interface CitedThreadSnapshot {
-  readonly message: "assistant" | "other" | null;
+  readonly message: "loaded" | null;
   readonly hasMoreHistory: boolean;
-  /** Loaded deferred turn folds; a page that opens one made progress toward the response. */
+  /** Loaded deferred turn folds; a page that opens one made progress toward the message. */
   readonly deferredTurnFolds: number;
   readonly loadFailed?: true;
 }
@@ -46,7 +46,7 @@ const HISTORY_LOAD_ERROR = "Could not load history.";
 
 const COULD_NOT_LOAD = {
   _tag: "failed",
-  title: msg("Could not load the cited response"),
+  title: msg("Could not load the cited message"),
   description: msg(
     "Load earlier turns, then click the citation to try again. Your saved quote is unchanged.",
   ),
@@ -54,7 +54,7 @@ const COULD_NOT_LOAD = {
 
 const UNAVAILABLE = {
   _tag: "failed",
-  title: msg("The cited response is unavailable"),
+  title: msg("The cited message is unavailable"),
   description: msg("It may have been removed. The selected text is still saved in your citation."),
 } as const;
 
@@ -75,14 +75,7 @@ export async function loadCitedHistory(input: {
     const thread = await input.readThread();
     if (thread === null || input.signal.aborted) return { _tag: "aborted" };
     if (thread.loadFailed) return COULD_NOT_LOAD;
-    if (thread.message === "assistant") return { _tag: "found" };
-    if (thread.message === "other") {
-      return {
-        _tag: "failed",
-        title: msg("The citation does not refer to an assistant response"),
-        description: msg("The selected text is still saved in your citation."),
-      };
-    }
+    if (thread.message === "loaded") return { _tag: "found" };
     if (!thread.hasMoreHistory) return UNAVAILABLE;
     // A jump opens a couple of folds at a time, so newer folds would use up the budget. Steps
     // that open folds only shrink the count and end on their own; only the rest count.
@@ -116,7 +109,6 @@ export function resolveCitationPhase(input: {
   );
   // The history store can hold the message a render before the entries do.
   if (!source) return { _tag: "loading" };
-  if (source.kind === "message" && source.message.role !== "assistant") return { _tag: "failed" };
   const row = input.rows.find(
     (candidate) =>
       (candidate.kind === "message" && candidate.message.id === input.messageId) ||
@@ -169,7 +161,7 @@ export function citedThreadSnapshot(input: {
     (row) => row.item.deferredWork?.deferredTurn === true,
   ).length;
   return {
-    message: item === undefined ? null : item.type === "user_message" ? "other" : "assistant",
+    message: item === undefined ? null : "loaded",
     // A message the thread lacks can also sit in a gap a jump left or inside a deferred turn fold.
     hasMoreHistory:
       input.history.hasMoreHistory ||

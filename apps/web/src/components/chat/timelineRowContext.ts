@@ -56,6 +56,8 @@ export interface TimelineRowSharedState {
   onCiteAssistantText: ((citation: AssistantCitation) => boolean) | undefined;
   onAskAssistantTextInSideChat: ((citation: AssistantCitation) => boolean) | undefined;
   citationRequest: AssistantCitationTarget | null;
+  /** The server tells the agent who sent a cited message, so user messages can be cited too. */
+  citesUserMessages: boolean;
   /** Absent hides "Reply", as in the guest view. */
   onReplyToResponse: ((response: ResponseContextRecord) => boolean) | undefined;
   listRef: React.RefObject<LegendListRef | null>;
