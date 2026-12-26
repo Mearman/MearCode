@@ -752,14 +752,19 @@ describe("Spec: Turns cut by a lost provider", () => {
       },
     });
     const t1 = Thread.ref("cut-background-work");
+    const sleep = {
+      taskId: "b8sleep180",
+      kind: "command" as const,
+      description: "sleep 180",
+      awaited: true as const,
+    };
     return backgroundStory(
       Story.runningTurn(t1, "work"),
-      Story.emit(
-        Provider.backgroundTasks(t1, [
-          { taskId: "b8sleep180", kind: "command", description: "sleep 180", awaited: true },
-        ]),
-      ),
-      exits(t1),
+      Story.emit(Provider.backgroundTasks(t1, [sleep])),
+      // What the Claude adapter sends when its process exits: the loss, then a failed turn.
+      Story.emit(Provider.backgroundWorkLost(t1, [sleep])),
+      Story.emit(Provider.backgroundTasks(t1, [])),
+      Story.emit(lost(t1)),
       Story.turnStarts(t1, /b8sleep180/),
       // Recorded before the run ends, so the continuation cannot be written without it.
       Story.events(t1, (events) => {

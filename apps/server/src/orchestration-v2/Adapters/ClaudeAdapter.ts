@@ -9003,6 +9003,39 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
         });
 
+        // Work whose outcome had not reached the agent when its process went away.
+        const backgroundTasksLostWithProcess = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          dropWakes: boolean,
+        ) {
+          // A buffered outcome still reaches the agent through the wake already requested.
+          const buffered = dropWakes
+            ? undefined
+            : (yield* Ref.get(wakeBuffers)).get(nativeThreadId);
+          const reported = new Set(
+            buffered?.messages.flatMap((message) =>
+              message.type === "system" && message.subtype === "task_notification"
+                ? [message.task_id]
+                : [],
+            ),
+          );
+          const roster = rosterForNativeThread(
+            yield* Ref.get(pendingBackgroundTasksByNativeThread),
+            nativeThreadId,
+          );
+          const wakeRequested = (yield* Ref.get(requestedContinuations)).has(nativeThreadId);
+          return [
+            ...claudePendingBackgroundTasksFromRoster(
+              roster,
+              taskIdSetForNativeThread(
+                yield* Ref.get(awaitedBackgroundTasksByNativeThread),
+                nativeThreadId,
+              ),
+            ),
+            ...(yield* owedWakeTasksForNativeThread(nativeThreadId)),
+          ].filter((task) => !(wakeRequested && reported.has(task.taskId)));
+        });
+
         // The SDK emits no initial roster; reset roster and wake eligibility when opening a live query.
         const resetBackgroundTaskStateForNativeThreadProcess = Effect.fnUntraced(function* (
           nativeThreadId: string,
@@ -9038,19 +9071,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             bufferedTaskNotificationIds.has(taskId),
           );
           // Idle outcomes reach Claude only through a wake; a requested one still delivers its buffer.
-          const wakeRequested = (yield* Ref.get(requestedContinuations)).has(nativeThreadId);
           const lostBackgroundTasks =
             options?.exitedUnexpectedly === true
-              ? [
-                  ...claudePendingBackgroundTasksFromRoster(
-                    roster,
-                    taskIdSetForNativeThread(
-                      yield* Ref.get(awaitedBackgroundTasksByNativeThread),
-                      nativeThreadId,
-                    ),
-                  ),
-                  ...(yield* owedWakeTasksForNativeThread(nativeThreadId)),
-                ].filter((task) => !(wakeRequested && bufferedTaskNotificationIds.has(task.taskId)))
+              ? yield* backgroundTasksLostWithProcess(nativeThreadId, options.dropWakes === true)
               : [];
           if (options?.dropWakes) yield* clearWakeStateForNativeThread(nativeThreadId);
           scheduledWakeupsByNativeThread.delete(nativeThreadId);
@@ -12511,6 +12534,42 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const subagents = yield* Ref.get(sessionSubagentsByTaskId);
           const buffered = (yield* Ref.get(wakeBuffers)).get(closedQuery.nativeThreadId)?.messages;
           if (current === context) {
+            // Said before the turn ends, which clears the roster and starts the continuation.
+            const appThreadId = context.input.providerThread.appThreadId;
+            if (!interrupted && appThreadId !== null) {
+              const tasks = [
+                ...(yield* backgroundTasksLostWithProcess(closedQuery.nativeThreadId, false)),
+              ];
+              for (const [taskId, subagent] of subagents) {
+                if (
+                  subagent.task.status === "running" &&
+                  !closedQuery.subagentsFromEarlierProcesses.has(subagent) &&
+                  !tasks.some((task) => task.taskId === taskId) &&
+                  !buffered?.some(
+                    (message) =>
+                      message.type === "system" &&
+                      message.subtype === "task_notification" &&
+                      message.task_id === taskId,
+                  )
+                ) {
+                  const description = subagent.task.title ?? subagent.task.prompt;
+                  tasks.push({
+                    taskId,
+                    kind: "subagent",
+                    ...(description ? { description } : {}),
+                  });
+                }
+              }
+              if (tasks.length > 0) {
+                yield* emitProviderEvent({
+                  type: "background_work.lost",
+                  driver: CLAUDE_PROVIDER,
+                  threadId: appThreadId,
+                  providerThreadId: context.input.providerThread.id,
+                  tasks,
+                });
+              }
+            }
             yield* finalizeActiveTurn({
               context,
               status: interrupted ? "interrupted" : "failed",

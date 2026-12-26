@@ -1407,6 +1407,25 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           message: "GitHub Copilot stopped unexpectedly. Send a message to continue.",
         });
         for (const state of threads.values()) {
+          // Said before the turn ends, which empties the roster and starts the continuation.
+          const tasks = [
+            ...(state.providerThread.pendingBackgroundTasks ?? []),
+            ...[...state.agents].map(([taskId, agent]) => ({
+              taskId,
+              kind: "subagent" as const,
+              ...(agent.task.title ? { description: agent.task.title } : {}),
+            })),
+          ];
+          const threadId = state.providerThread.appThreadId;
+          if (tasks.length > 0 && threadId !== null) {
+            yield* emit({
+              type: "background_work.lost",
+              driver: COPILOT_PROVIDER,
+              threadId,
+              providerThreadId: state.providerThread.id,
+              tasks,
+            });
+          }
           state.session = null;
           state.wake = null;
           state.shells.clear();

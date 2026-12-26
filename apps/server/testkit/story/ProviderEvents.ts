@@ -1009,6 +1009,29 @@ export const ProviderEvents = {
       }),
     ),
 
+  /** A provider process that ended reports the background work it took. */
+  backgroundWorkLost: (
+    threadId: ThreadId,
+    tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+  ) =>
+    builder(
+      threadId,
+      `background work lost [${tasks.map((task) => task.taskId).join(", ")}]`,
+      (turn) =>
+        Effect.succeed({
+          events: [
+            {
+              type: "background_work.lost" as const,
+              driver: turn.driver,
+              threadId: turn.threadId,
+              providerThreadId: turn.providerThreadId,
+              tasks,
+            },
+          ],
+          ingested: (event) => event.type === "run.background-work-cancelled",
+        }),
+    ),
+
   /** Any turn item on the latest turn, such as a tool call, file change or answer. */
   turnItem: (threadId: ThreadId, item: StoryTurnItem) =>
     builder(

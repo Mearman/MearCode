@@ -1042,6 +1042,35 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("reports the background shell a dead server took", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed(
+        [
+          ...promptSeq(),
+          execStart(),
+          ...toolOk(
+            "call-shell",
+            "shell",
+            { command: "echo retained", background: true },
+            [{ type: "text", text: "Launched" }],
+            { shellID: "sh_lost" },
+          ),
+          ...shellOut("retained\n", 9),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...req("session.active", undefined, { status: 401, body: { message: "Unavailable" } }),
+        ],
+        { external: false },
+      );
+      yield* thread.startTurn("hi");
+      const lost = yield* harness.awaitEventOf("background_work.lost");
+      assert.include(
+        lost.tasks.map((task) => task.taskId),
+        "sh_lost",
+      );
+    }),
+  );
+
   it.effect.each([false, "failed", "burst", "thread", "poll", "stream"] as const)(
     "tracks native background shells after turn settlement (stop=%s)",
     (stop) =>

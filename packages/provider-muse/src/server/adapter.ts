@@ -1083,6 +1083,17 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           : failure instanceof Error
             ? failure.message
             : "Muse transport failed.";
+        // Said before the turn ends, which starts the continuation.
+        const tasks = thread?.pendingBackgroundTasks ?? [];
+        if (thread?.appThreadId != null && tasks.length > 0) {
+          yield* emit({
+            type: "background_work.lost",
+            driver: MUSE_PROVIDER,
+            threadId: thread.appThreadId,
+            providerThreadId: thread.id,
+            tasks,
+          });
+        }
         if (turn) yield* finish(turn, "failed", detail, "broken", undefined, processEnded);
         else {
           yield* updateThread({ status: "error" });

@@ -3732,6 +3732,41 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("reports the subagent an agent process exit took before it ends the turn", () =>
+    Effect.gen(function* () {
+      const acp = yield* openAcpHarness({
+        flavor: { extractSubagentUpdate: makeBgSubagentExtractor(() => "spawn") },
+        runtime: {
+          onPrompt: Effect.fn("lostSubagent.onPrompt")(function* (_p, _o, ctrl) {
+            yield* ctrl.emitSessionUpdate(
+              u.tcu("tool-call-generic-1", {
+                title: "Subagent",
+                kind: "other",
+                status: "in_progress",
+                rawInput: {},
+              }),
+            );
+            return yield* Effect.never;
+          }),
+        },
+      });
+      const turn = yield* acp.thread.startTurn("turn 1");
+      yield* acp.harness.awaitEventOf("turn_item.updated", (e) => e.turnItem.type === "subagent");
+      yield* acp.controller().terminate(new EffectAcpErrors.AcpProcessExitedError({ code: 9 }));
+      yield* turn.awaitTerminal();
+      const events = acp.harness.events();
+      const terminalAt = events.findIndex((event) => event.type === "turn.terminal");
+      assert.deepStrictEqual(
+        events
+          .slice(0, terminalAt)
+          .flatMap((event) =>
+            event.type === "background_work.lost" ? event.tasks.map((task) => task.kind) : [],
+          ),
+        ["subagent"],
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   // regression: #37368 open tool call must end as failed when agent exits or prompt RPC fails.
   it.effect.each(
     [false, true].flatMap((followAgentWorkState) => [

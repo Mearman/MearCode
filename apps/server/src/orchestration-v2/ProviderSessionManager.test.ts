@@ -7,6 +7,8 @@ import {
   EnvironmentId,
   EventId,
   ProjectId,
+  NodeId,
+  TurnItemId,
   ThreadId,
   type ProviderSessionId,
 } from "@t3tools/contracts/baseSchemas";
@@ -2352,6 +2354,107 @@ it.effect.each([
         layerTest({
           state,
           idleTimeoutMs: 60_000,
+          hangSessionScopeClose: true,
+          scopeCloseGate: closeGate,
+          workNotes: recorded,
+        }),
+      ),
+      Effect.scoped,
+    );
+  }),
+);
+
+it.effect("ProviderSessionManagerV2 names a lost native subagent before its run is cut", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const closeGate = yield* Deferred.make<void>();
+    const recorded = yield* Queue.unbounded<void>();
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-lost-subagent");
+      const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const providerThread = makeProviderThread({ idAllocator, threadId, providerSessionId, now });
+      yield* eventSink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+          {
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "provider-thread.updated",
+            threadId,
+            driver: CODEX_DRIVER,
+            occurredAt: now,
+            payload: providerThread,
+          },
+          {
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "run.created",
+            threadId,
+            runId,
+            nodeId: idAllocator.derive.rootNode({ runId }),
+            driver: CODEX_DRIVER,
+            occurredAt: now,
+            payload: makeRun(threadId, runId, now, {
+              status: "running",
+              providerThreadId: providerThread.id,
+              startedAt: now,
+            }),
+          },
+          {
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "turn-item.updated",
+            threadId,
+            runId,
+            driver: CODEX_DRIVER,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("turn-item:lost-subagent"),
+              threadId,
+              runId,
+              nodeId: idAllocator.derive.rootNode({ runId }),
+              providerThreadId: providerThread.id,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 101,
+              status: "running",
+              title: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              type: "subagent",
+              subagentId: NodeId.make("node:lost-subagent"),
+              origin: "provider_native",
+              driver: CODEX_DRIVER,
+              providerInstanceId: modelSelection.instanceId,
+              childThreadId: null,
+              prompt: "Audit the parser",
+              result: null,
+            },
+          },
+        ],
+      });
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      yield* Queue.end((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!);
+      // Recorded while the old scope is still closing, so before anything ends the item.
+      yield* Queue.take(recorded);
+      const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+      assert.deepStrictEqual(
+        runs[0]?.restartCancelledBackgroundWork?.map((work) => work.kind),
+        ["subagent"],
+      );
+      yield* Deferred.succeed(closeGate, undefined);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
           hangSessionScopeClose: true,
           scopeCloseGate: closeGate,
           workNotes: recorded,

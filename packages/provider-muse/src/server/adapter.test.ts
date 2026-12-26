@@ -597,6 +597,11 @@ describe("MuseAdapter", () => {
       assert.strictEqual(terminal.status, "failed");
       assert.strictEqual(terminal.status === "failed" && terminal.runtimeLost, true);
       assert.strictEqual(terminal.threadDisposition, "broken");
+      // The continuation is told what the dead host took, before the turn ends.
+      assert.deepStrictEqual(
+        harness.eventsOf("background_work.lost").flatMap((event) => event.tasks.map((t) => t.kind)),
+        ["subagent"],
+      );
       assert.isTrue(harness.requests().some((request) => request.status === "cancelled"));
       assert.strictEqual((yield* harness.awaitStreamExit())._tag, "Failure");
       assert.isTrue(

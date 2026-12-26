@@ -3971,6 +3971,35 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             });
           }
         });
+        // Said before the dead agent's work is ended and before its turn ends, which starts the
+        // continuation.
+        const reportedLostWork = new Set<string>();
+        const reportLostWork = Effect.fnUntraced(function* () {
+          const context = yield* Ref.get(activeTurn);
+          for (const thread of (yield* Ref.get(providerThreadByNativeSessionId)).values()) {
+            const tasks = [...(thread.pendingBackgroundTasks ?? [])];
+            if (context?.input.providerThread.id === thread.id) {
+              for (const { task } of context.subagents.values()) {
+                if (task.status !== "running" && task.status !== "pending") continue;
+                const taskId = task.nativeTaskRef?.nativeId ?? task.id;
+                if (tasks.some((known) => known.taskId === taskId)) continue;
+                tasks.push({ taskId, kind: "subagent", description: task.title ?? task.prompt });
+              }
+            }
+            // A lost process ends both its connection and its prompt, each of which reports.
+            const unreported = tasks.filter((task) => !reportedLostWork.has(task.taskId));
+            for (const { taskId } of unreported) reportedLostWork.add(taskId);
+            if (unreported.length > 0 && thread.appThreadId !== null) {
+              yield* emitProviderEvent({
+                type: "background_work.lost",
+                driver,
+                threadId: thread.appThreadId,
+                providerThreadId: thread.id,
+                tasks: unreported,
+              });
+            }
+          }
+        });
         const clearTerminatedBackgroundWork = Effect.fnUntraced(function* () {
           pendingWirePrompts.clear();
           yield* endReleasedTools("failed");
@@ -4006,6 +4035,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             runtimeGeneration,
             Effect.gen(function* () {
               yield* requireRuntimeRestart;
+              yield* reportLostWork();
               if (!followsAgentWorkState) {
                 // An open prompt fails with its transport. A turn held open after the prompt
                 // settled (running tool, pending request, or open reply) has no prompt to fail it.
@@ -11954,6 +11984,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       unstartedOnly: agentAnswered,
                     });
                     if (!agentAnswered) {
+                      yield* reportLostWork();
                       yield* terminalizeOpenSubagents(context, "failed");
                       yield* clearTerminatedBackgroundWork();
                     }

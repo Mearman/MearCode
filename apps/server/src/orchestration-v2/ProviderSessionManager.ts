@@ -1743,7 +1743,14 @@ export const layerWithOptions = (
           const { runs, turnItems } = yield* projectionStore.getThreadRecords(
             threadId,
             ["runs", "turnItems"],
-            { turnItemTypes: lostWorkItemTypes, turnItemStatuses: lostTurnItemStatuses },
+            {
+              turnItemTypes: lostWorkItemTypes,
+              // Before subscribers fail, nothing has ended the items the runtime took.
+              turnItemStatuses:
+                options?.activeRunsOnly === true
+                  ? [...lostTurnItemStatuses, ...activeTurnItemStatuses]
+                  : lostTurnItemStatuses,
+            },
           );
           // Either this release or the run's consumer ended it; a late completion means it finished.
           const lostItemIds = new Set(lostItems.map((item) => item.id));
@@ -2037,7 +2044,10 @@ export const layerWithOptions = (
                       releasedProviderThreads,
                       (thread) =>
                         writeReleasedWorkNote(
-                          { ...thread, lostItems: [] },
+                          {
+                            ...thread,
+                            lostItems: thread.lostItems.filter((item) => item.type === "subagent"),
+                          },
                           { activeRunsOnly: true },
                         ),
                       { discard: true },
