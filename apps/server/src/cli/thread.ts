@@ -46,6 +46,7 @@ import * as GlobalFlag from "effect/cli/GlobalFlag";
 
 import * as ServerConfig from "../config.ts";
 import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
+import { refusesArgument } from "../mcp/unknownArguments.ts";
 import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
 import { expandHomePath } from "../os-jank.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -617,6 +618,21 @@ export const resolveProject = Effect.fn("cli.thread.resolveProject")(function* (
 });
 
 /**
+ * A `t3_thread_read` from the copy of the thread that ran `runId`. An older server refuses `runId`
+ * and only ever reads its own copy, so it is asked without.
+ */
+const readThreadOfRun = <Args extends { readonly runId?: RunId }>(tools: ThreadTools, args: Args) =>
+  tools.call("t3_thread_read", args, OrchestratorMcpThreadReadResult).pipe(
+    Effect.catchIf(
+      (error) =>
+        error._tag === "ThreadToolFailedError" &&
+        refusesArgument(error.detail, "t3_thread_read", "runId"),
+      () =>
+        tools.call("t3_thread_read", Struct.omit(args, ["runId"]), OrchestratorMcpThreadReadResult),
+    ),
+  );
+
+/**
  * Every item on a timeline view, oldest first, from the copy of the thread that ran `runId`: once
  * the thread moves, the copy it left keeps the run.
  */
@@ -630,19 +646,15 @@ const readTimeline = Effect.fn("cli.thread.readTimeline")(function* (
   let afterPosition: number | null = -1;
   let page: OrchestratorMcpThreadReadResult;
   do {
-    page = yield* tools.call(
-      "t3_thread_read",
-      {
-        threadId,
-        runId,
-        view,
-        limit: READ_PAGE_LIMIT,
-        maxCharsPerItem: READ_ITEM_MAX_CHARS,
-        runLimit: 1,
-        afterPosition,
-      },
-      OrchestratorMcpThreadReadResult,
-    );
+    page = yield* readThreadOfRun(tools, {
+      threadId,
+      runId,
+      view,
+      limit: READ_PAGE_LIMIT,
+      maxCharsPerItem: READ_ITEM_MAX_CHARS,
+      runLimit: 1,
+      afterPosition,
+    });
     items.push(...page.items);
     afterPosition = page.nextPosition;
   } while (page.hasMore && afterPosition !== null);
@@ -724,18 +736,14 @@ const readFullText = Effect.fn("cli.thread.readFullText")(function* (
   let text = item.text ?? "";
   let nextTextOffset = item.textTruncated ? (item.nextTextOffset ?? null) : null;
   while (nextTextOffset !== null) {
-    const page = yield* tools.call(
-      "t3_thread_read",
-      {
-        threadId,
-        ...(runId === undefined ? {} : { runId }),
-        itemId: item.itemId,
-        textOffset: nextTextOffset,
-        runLimit: 1,
-        maxCharsPerItem: READ_ITEM_MAX_CHARS,
-      },
-      OrchestratorMcpThreadReadResult,
-    );
+    const page = yield* readThreadOfRun(tools, {
+      threadId,
+      ...(runId === undefined ? {} : { runId }),
+      itemId: item.itemId,
+      textOffset: nextTextOffset,
+      runLimit: 1,
+      maxCharsPerItem: READ_ITEM_MAX_CHARS,
+    });
     const chunk = page.items.find((candidate) => candidate.itemId === item.itemId);
     if (chunk === undefined) break;
     text += chunk.text ?? "";
@@ -812,11 +820,7 @@ const runsAfter = Effect.fn("cli.thread.runsAfter")(function* (
   threadId: ThreadId,
   runId: RunId,
 ) {
-  const { recentRuns } = yield* tools.call(
-    "t3_thread_read",
-    { threadId, runId, limit: 1, runLimit: 50 },
-    OrchestratorMcpThreadReadResult,
-  );
+  const { recentRuns } = yield* readThreadOfRun(tools, { threadId, runId, limit: 1, runLimit: 50 });
   const own = recentRuns.find((run) => run.runId === runId);
   if (own === undefined) return { later: [], sent: true };
   const later = recentRuns.filter((run) => run.ordinal > own.ordinal);
@@ -864,11 +868,7 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
       if (!waited.timedOut) return ended(waited);
       // A pending request on this run, or on an earlier run this one is queued
       // behind, blocks it until someone answers.
-      const { thread } = yield* tools.call(
-        "t3_thread_read",
-        { threadId, runId, limit: 1, runLimit: 1 },
-        OrchestratorMcpThreadReadResult,
-      );
+      const { thread } = yield* readThreadOfRun(tools, { threadId, runId, limit: 1, runLimit: 1 });
       if (thread.pendingRequestCount > 0) {
         // The count is thread-wide: if this run ended since the slice, the
         // request belongs to a later run.
@@ -916,11 +916,7 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
       return settled;
     }
     workOutlivedRun = true;
-    const { thread } = yield* tools.call(
-      "t3_thread_read",
-      { threadId, runId, limit: 1, runLimit: 1 },
-      OrchestratorMcpThreadReadResult,
-    );
+    const { thread } = yield* readThreadOfRun(tools, { threadId, runId, limit: 1, runLimit: 1 });
     // Earlier runs have ended, so the request is on a run this one's work woke.
     if (thread.pendingRequestCount > 0) return { type: "needs_input" } satisfies WaitOutcome;
   }

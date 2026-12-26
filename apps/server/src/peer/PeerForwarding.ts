@@ -27,6 +27,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import type * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 import type * as Tool from "effect/ai/Tool";
 
 import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
@@ -40,6 +41,7 @@ import {
   validateThreadWaitTimeoutMs,
 } from "../mcp/threadAccess.ts";
 import { AttachmentToolkit } from "../mcp/toolkits/attachment/tools.ts";
+import { refusesArgument } from "../mcp/unknownArguments.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -166,20 +168,31 @@ const linkStorageFailure = (error: PeerLinkError) =>
 export const remoteTarget = (scope: Scope, environmentId: EnvironmentId | undefined) =>
   environmentId === scope.environmentId ? undefined : environmentId;
 
-// Older peers reject beforePosition during parameter validation.
-const BEFORE_POSITION_REFUSAL =
-  /^Invalid parameters for tool 't3_thread_read': Unknown arguments? (?:"[^"]+", )*"beforePosition"(?:, "[^"]+")*\. Accepted arguments: /;
-const refusesBeforePosition = (failure: { readonly code: string; readonly message: string }) =>
-  failure.code === "invalid_request" && BEFORE_POSITION_REFUSAL.test(failure.message);
-
-/** A newest-page read, retried as the peer always served it when the peer refuses the cursor. */
-const readNewestOrRetry = Effect.fn("PeerForwarding.readNewestOrRetry")(function* <A>(
-  read: (args: unknown) => Effect.Effect<A, OrchestratorMcpFailure>,
-  newest: unknown,
-  params: unknown,
-) {
-  return yield* read(newest).pipe(Effect.catchIf(refusesBeforePosition, () => read(params)));
-});
+/**
+ * A `t3_thread_read` there, made again without those of `optional` that an older peer refuses as
+ * unknown. Without `runId`, its reply is about its own copy of the thread, as its reads always are.
+ */
+const readWithoutRefused = <A>(
+  read: (args: Record<string, unknown>) => Effect.Effect<A, OrchestratorMcpFailure>,
+  args: Record<string, unknown>,
+  optional: ReadonlyArray<string>,
+): Effect.Effect<A, OrchestratorMcpFailure> =>
+  read(args).pipe(
+    Effect.catch((failure) => {
+      const refused = optional.filter(
+        (name) =>
+          failure.code === "invalid_request" &&
+          refusesArgument(failure.message, "t3_thread_read", name),
+      );
+      return refused.length === 0
+        ? Effect.fail(failure)
+        : readWithoutRefused(
+            read,
+            Struct.omit(args, refused),
+            optional.filter((name) => !refused.includes(name)),
+          );
+    }),
+  );
 
 const DISCARD_TIMEOUT = "10 seconds";
 
@@ -527,13 +540,18 @@ const make = Effect.gen(function* () {
     ).pipe(Effect.interruptible, Effect.timeout(DISCARD_TIMEOUT), Effect.ignore);
 
   const readThread: PeerForwarding["Service"]["readThread"] = (scope, environmentId, input) =>
-    forward<OrchestratorMcpThreadReadResult>(
-      scope,
-      "t3_thread_read",
-      OrchestratorMcpThreadReadInput,
-      OrchestratorMcpThreadReadResult,
-      environmentId,
+    readWithoutRefused(
+      (args) =>
+        forward<OrchestratorMcpThreadReadResult>(
+          scope,
+          "t3_thread_read",
+          OrchestratorMcpThreadReadInput,
+          OrchestratorMcpThreadReadResult,
+          environmentId,
+          args,
+        ),
       input,
+      ["runId"],
     );
 
   const interruptThread: PeerForwarding["Service"]["interruptThread"] = (
@@ -580,13 +598,16 @@ const make = Effect.gen(function* () {
     links.disabled === undefined ? Effect.void : Effect.fail(linkedEnvironmentsOff);
 
   // Older peers page some cursorless reads forward; ask for the newest page, as a read here gets.
-  const newestPage = (toolName: string, params: unknown) => {
-    if (toolName !== "t3_thread_read") return undefined;
-    const input = params as OrchestratorMcpThreadReadInput;
-    return input.afterPosition === undefined && input.beforePosition === undefined
-      ? { ...input, beforePosition: Number.MAX_SAFE_INTEGER }
-      : undefined;
-  };
+  const forwardRead = <A>(
+    read: (args: unknown) => Effect.Effect<A, OrchestratorMcpFailure>,
+    input: OrchestratorMcpThreadReadInput,
+  ) =>
+    input.afterPosition === undefined && input.beforePosition === undefined
+      ? readWithoutRefused(read, { ...input, beforePosition: Number.MAX_SAFE_INTEGER }, [
+          "beforePosition",
+          "runId",
+        ])
+      : readWithoutRefused(read, input, ["runId"]);
 
   const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params, options) => {
     const forwardTool = (
@@ -601,7 +622,6 @@ const make = Effect.gen(function* () {
         args,
         options,
       );
-    const newest = newestPage(tool.name, params);
     const forwarded: Effect.Effect<
       Tool.Success<typeof tool>,
       OrchestratorMcpFailure
@@ -614,9 +634,9 @@ const make = Effect.gen(function* () {
             }),
           ),
         ) as Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure>)
-      : newest === undefined
-        ? forwardTool(params)
-        : readNewestOrRetry(forwardTool, newest, params);
+      : tool.name === "t3_thread_read"
+        ? forwardRead(forwardTool, params as OrchestratorMcpThreadReadInput)
+        : forwardTool(params);
     return Effect.andThen(requireEnabled, forwarded);
   };
 
