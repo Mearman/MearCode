@@ -644,6 +644,21 @@ it.effect("queues commands until startup signals readiness", () =>
   }),
 );
 
+it.effect("stops describing a server whose startup failed", () =>
+  Effect.gen(function* () {
+    const gate = yield* ServerRuntimeStartup.makeCommandGate;
+    yield* gate.checkCommandReady;
+    const error = new ServerRuntimeStartup.ServerRuntimeStartupError({
+      mode: "web",
+      host: null,
+      port: 3773,
+      cause: "startup failed",
+    });
+    yield* gate.failCommandReady(error);
+    assert.strictEqual(yield* Effect.flip(gate.checkCommandReady), error);
+  }),
+);
+
 it.effect("automatic pull backs off failing checkouts and paces slow ones", () =>
   Effect.gen(function* () {
     const attempts: string[] = [];
