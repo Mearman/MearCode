@@ -1,6 +1,8 @@
 import {
   ORCHESTRATION_CACHE_SCHEMA_VERSION,
   COMPACT_THREAD_CACHE_SCHEMA_VERSION,
+  decodeSyncStamp,
+  encodeSyncStamp,
   decodeStoredThreadSnapshot,
   Persistence,
   makeServerConfigReuse,
@@ -31,6 +33,10 @@ const yieldToScrollIdle = yieldToHostTimer.pipe(Effect.andThen(waitUntilScrollId
 
 const SERVER_CONFIG_CACHE_SCHEMA_VERSION = 1;
 const VCS_REFS_CACHE_SCHEMA_VERSION = 1;
+const SYNC_STAMP_SCHEMA_VERSION = 1;
+
+const syncStampCacheKey = (threadId: string | null) =>
+  threadId === null ? "shell" : `thread:${threadId}`;
 
 const StoredServerConfig = Schema.Struct({
   schemaVersion: Schema.Literal(SERVER_CONFIG_CACHE_SCHEMA_VERSION),
@@ -285,8 +291,33 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
       threadWriteOrder.removeThread(environmentId, threadId);
       return database
         .removeCache(environmentId, "thread", threadId)
-        .pipe(Effect.mapError(mapDatabaseError("remove-thread")));
+        .pipe(
+          Effect.andThen(
+            database.removeCache(environmentId, "sync-stamp", syncStampCacheKey(threadId)),
+          ),
+          Effect.mapError(mapDatabaseError("remove-thread")),
+        );
     }),
+    loadSyncStamp: Effect.fn("MobileEnvironmentCache.loadSyncStamp")((environmentId, threadId) =>
+      database
+        .loadCache(environmentId, "sync-stamp", syncStampCacheKey(threadId))
+        .pipe(
+          Effect.map(Option.flatMap(decodeSyncStamp)),
+          Effect.mapError(mapDatabaseError("load-sync-stamp")),
+        ),
+    ),
+    saveSyncStamp: Effect.fn("MobileEnvironmentCache.saveSyncStamp")(
+      (environmentId, threadId, stamp) =>
+        database
+          .saveCache(
+            environmentId,
+            "sync-stamp",
+            syncStampCacheKey(threadId),
+            SYNC_STAMP_SCHEMA_VERSION,
+            encodeSyncStamp(stamp),
+          )
+          .pipe(Effect.mapError(mapDatabaseError("save-sync-stamp"))),
+    ),
     loadServerConfig: Effect.fn("MobileEnvironmentCache.loadServerConfig")((environmentId) =>
       loadDecodedCache({
         database,

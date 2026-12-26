@@ -4162,6 +4162,8 @@
   "bc5b3e98befaf0e5": ["Umgebung ", ["environmentId"], " ist offline."],
   "a73d2c3ed489108b": ["Umgebung ", ["environmentId"], " ist blockiert."],
   "c1600e511e771dce": ["Umgebung ", ["environmentId"], " ist nicht verbunden."],
+  "946d2ad37da64f21": ["Gespeicherte Kopie, zuletzt abgeglichen ", ["unit", "select", { "hours": ["vor ", ["count"], " Std."], "minutes": ["vor ", ["count"], " Min."], "now": "gerade eben", "other": ["vor ", ["count"], " T."] }]],
+  "eb70206a057398e3": "Gespeicherte Kopie",
   "90164b8a5bf68c9f": ["Es konnte nicht bestätigt werden, dass der Server mit t3@", ["version"], " weiterläuft. Verbinde dich erneut, um das Ergebnis des Updates zu prüfen."],
   "0c081aa150cccda2": ["Das Update auf t3@", ["version"], " wurde beendet, bevor der Server den Neustart angenommen hat."],
   "a21dc78925a16ea3": "Die Desktop-App wurde fortgesetzt, ohne das vorbereitete Update zu installieren.",

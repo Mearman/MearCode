@@ -4128,6 +4128,8 @@
   "bc5b3e98befaf0e5": ["Miljön ", ["environmentId"], " är offline."],
   "a73d2c3ed489108b": ["Miljön ", ["environmentId"], " är blockerad."],
   "c1600e511e771dce": ["Miljön ", ["environmentId"], " är inte ansluten."],
+  "946d2ad37da64f21": ["Sparad kopia, senast synkad ", ["unit", "select", { "hours": [["count"], " h sedan"], "minutes": [["count"], " min sedan"], "now": "just nu", "other": [["count"], " d sedan"] }]],
+  "eb70206a057398e3": "Sparad kopia",
   "90164b8a5bf68c9f": ["Kunde inte bekräfta att servern startade igen på t3@", ["version"], ". Anslut igen för att kontrollera resultatet av uppdateringen."],
   "0c081aa150cccda2": ["Uppdateringen till t3@", ["version"], " avslutades innan servern godkände omstarten."],
   "a21dc78925a16ea3": "Skrivbordsappen startade igen utan att installera den förberedda uppdateringen.",

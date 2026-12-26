@@ -50,6 +50,12 @@ import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
 import * as Persistence from "../platform/persistence.ts";
+import {
+  confirmedAtFor,
+  makeSyncStamp,
+  syncPosition,
+  type SyncPosition,
+} from "../platform/syncStamp.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
@@ -241,6 +247,10 @@ interface ThreadResumeSnapshot {
   readonly eventLogId?: string | undefined;
   readonly persisted: boolean;
   readonly acceptsBoundedSnapshots?: boolean;
+  /** Where the saved copy stands, which can trail `sequence` when only open counts changed. */
+  readonly saved?: SyncPosition | undefined;
+  /** Moves with `persisted`, so a stamp never pairs a newer time with an older saved copy. */
+  readonly confirmedAt?: number | undefined;
 }
 
 export interface ThreadResumeCache {
@@ -352,17 +362,24 @@ export const saveLatestThreadPage = Effect.fn("EnvironmentThreads.saveLatestThre
   if (result._tag !== "present" || result.history === undefined) return;
   const history = historyMetaFromSnapshot({ ...result.snapshot, ...result.history });
   if (!shouldPersistThread(result.snapshot.projection, history)) return;
-  yield* services.cache.saveThreadIfNewer(
-    supervisor.target.environmentId,
-    snapshotToPersist(
-      result.snapshot.snapshotSequence,
-      result.snapshot.eventLogId,
-      result.snapshot.projection,
-      history,
-      true,
-    ),
-    unheld,
+  const environmentId = supervisor.target.environmentId;
+  const copy = snapshotToPersist(
+    result.snapshot.snapshotSequence,
+    result.snapshot.eventLogId,
+    result.snapshot.projection,
+    history,
+    true,
   );
+  const fetchedAt = yield* Clock.currentTimeMillis;
+  const wrote = yield* services.cache.saveThreadIfNewer(environmentId, copy, unheld);
+  // A copy that was already at this position is confirmed by the fetch just the same.
+  const confirms =
+    wrote ||
+    (yield* confirmedAtFor(services.cache.loadSyncStamp(environmentId, threadId), copy)) !==
+      undefined;
+  if (confirms) {
+    yield* services.cache.saveSyncStamp(environmentId, threadId, makeSyncStamp(fetchedAt, copy));
+  }
 });
 
 export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make")(function* (
@@ -423,6 +440,18 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const cachedThread = Option.map(cached, (snapshot) =>
     restoreCachedProjectionVisibility(snapshot.projection),
   );
+  const cachedConfirmedAt = Option.isNone(cached)
+    ? undefined
+    : yield* confirmedAtFor(cache.loadSyncStamp(environmentId, threadId), cached.value).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+  // Moves with every confirmation; the state takes it only where `lastConfirmedAt` says, so
+  // live updates publish nothing extra.
+  let confirmedAt = retained?.state.lastConfirmedAt ?? cachedConfirmedAt;
+  const withConfirmedAt = (current: EnvironmentThreadState): EnvironmentThreadState =>
+    confirmedAt === undefined || current.lastConfirmedAt === confirmedAt
+      ? current
+      : { ...current, lastConfirmedAt: confirmedAt };
   // Seed the resume cursor from the cached snapshot so a warm cache can catch up
   // via `afterSequence` instead of re-downloading the full thread body.
   const initialSequence =
@@ -439,6 +468,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           onSome: historyMetaFromSnapshot,
         }),
         sequence: initialSequence,
+        ...(cachedConfirmedAt === undefined ? {} : { lastConfirmedAt: cachedConfirmedAt }),
       };
   const state = yield* SubscriptionRef.make(initialState);
   const canLoadHistory = Option.isSome(httpClient) && Option.isSome(historyController);
@@ -452,6 +482,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     eventLogId,
     persisted: retained?.persisted ?? Option.isSome(cached),
     acceptsBoundedSnapshots: canLoadHistory,
+    saved:
+      retained === undefined
+        ? Option.getOrUndefined(Option.map(cached, syncPosition))
+        : retained.saved,
+    confirmedAt,
   };
   if (resumeCache?.owner === owner) resumeCache.snapshot = committed;
   const awaitingCompletion = yield* Ref.make(false);
@@ -474,7 +509,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       announceRequests(current.data.value.runtimeRequests);
     const projection = Option.getOrNull(current.data);
     committed = {
-      state: current,
+      state: withConfirmedAt(current),
+      saved: committed.saved,
+      confirmedAt,
       sequence,
       eventLogId,
       acceptsBoundedSnapshots: yield* Ref.get(acceptsBoundedSocketSnapshots),
@@ -486,6 +523,35 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     if (resumeCache?.owner === owner) {
       resumeCache.snapshot = (yield* isEnvironmentRegistered) ? committed : undefined;
     }
+  });
+  let stampedAt = cachedConfirmedAt;
+  // Only a saved copy that matches what is shown can be stamped: unsaved changes (a running
+  // turn, an expanded history) leave the copy with its older time.
+  const stampSaved = Effect.suspend(() => {
+    const at = committed.confirmedAt;
+    const position = committed.saved;
+    if (at === undefined || at === stampedAt || position === undefined || !committed.persisted)
+      return Effect.void;
+    if (committed.state.status === "deleted") return Effect.void;
+    if (resumeCache !== undefined && resumeCache.owner !== owner) return Effect.void;
+    return isEnvironmentRegistered.pipe(
+      Effect.flatMap((registered) =>
+        registered
+          ? cache.saveSyncStamp(environmentId, threadId, makeSyncStamp(at, position)).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  stampedAt = at;
+                }),
+              ),
+            )
+          : Effect.void,
+      ),
+      Effect.catch((error) =>
+        Effect.logWarning("Could not persist the thread sync time.").pipe(
+          Effect.annotateLogs({ environmentId, threadId, ...safeErrorLogAttributes(error) }),
+        ),
+      ),
+    );
   });
   const persistence = yield* Queue.sliding<OrchestrationV2ThreadDetailSnapshot>(1);
   let queuedSnapshot = Option.getOrUndefined(cached);
@@ -526,13 +592,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               )
             )
               return;
-            committed = { ...committed, persisted: true };
+            committed = { ...committed, persisted: true, saved: syncPosition(snapshot) };
             if (resumeCache?.owner === owner) {
               resumeCache.snapshot = registered ? committed : undefined;
             }
           }),
         ),
       ),
+      Effect.andThen(stampSaved),
       Effect.catch((error) =>
         Effect.logWarning("Could not persist the thread cache.").pipe(
           Effect.annotateLogs({
@@ -571,6 +638,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               ? persist(queuedSnapshot)
               : Effect.void,
       });
+      yield* stampSaved;
     }),
   );
 
@@ -599,15 +667,16 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const setDisconnected = Effect.gen(function* () {
     yield* Ref.set(awaitingCompletion, false);
     yield* SubscriptionRef.update(state, (current) => ({
-      ...current,
+      ...withConfirmedAt(current),
       status: current.status === "deleted" ? current.status : statusWithoutLiveData(current.data),
     }));
+    yield* stampSaved;
   });
   const setStreamError = (error: ThreadSyncError) =>
     Ref.set(awaitingCompletion, false).pipe(
       Effect.andThen(
         SubscriptionRef.update(state, (current) => ({
-          ...current,
+          ...withConfirmedAt(current),
           status:
             current.status === "deleted" ? current.status : statusWithoutLiveData(current.data),
           error: Option.some(error),
@@ -647,7 +716,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             ? EMPTY_THREAD_HISTORY_META
             : previous.history;
       return {
-        ...previous,
+        ...withConfirmedAt(previous),
         data: Option.some(thread),
         status: Option.isSome(previous.error)
           ? ("cached" as const)
@@ -722,7 +791,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     items: ReadonlyArray<SequencedItem>,
     // Replayed catch-up events may predate a backward host clock correction.
     live: boolean,
-    completeCatchUp = false,
+    /** Set when these items finish a catch-up: when the server confirmed the thread. */
+    completedAt?: number,
   ) {
     const appliedSequence = yield* SubscriptionRef.get(lastSequence);
     let seenSequence = appliedSequence;
@@ -745,6 +815,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     if (fresh.length === 0) return false;
 
     const waiting = yield* Ref.get(awaitingCompletion);
+    const completeCatchUp = completedAt !== undefined;
     const liveAfterBatch = !waiting || completeCatchUp;
     // Apply against the latest projection/history in one update so a concurrent
     // loadEarlier merge (or history-meta patch) cannot be clobbered by a stale
@@ -1034,6 +1105,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             },
             {
               ...current,
+              ...(completedAt === undefined ? {} : { lastConfirmedAt: completedAt }),
               status: liveAfterBatch ? ("live" as const) : ("synchronizing" as const),
               sequence: committedSequence,
             },
@@ -1117,17 +1189,22 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
   const applyItemLocked = Effect.fn("EnvironmentThreadState.applyItemLocked")(function* (
     item: OrchestrationV2ThreadStreamItem,
+    receivedAt: number,
   ) {
     if (item.kind === "synchronized") {
       yield* Ref.set(awaitingCompletion, false);
-      yield* SubscriptionRef.updateSome(state, (current) =>
-        Option.isSome(current.data) &&
-        current.status !== "deleted" &&
-        current.status !== "live" &&
-        Option.isNone(current.error)
-          ? Option.some({ ...current, status: "live" as const })
-          : Option.none(),
-      );
+      yield* SubscriptionRef.updateSome(state, (current) => {
+        if (
+          Option.isNone(current.data) ||
+          current.status === "deleted" ||
+          Option.isSome(current.error)
+        )
+          return Option.none();
+        confirmedAt = receivedAt;
+        return current.status === "live" && current.lastConfirmedAt === receivedAt
+          ? Option.none()
+          : Option.some({ ...current, status: "live" as const, lastConfirmedAt: receivedAt });
+      });
       return;
     }
 
@@ -1190,6 +1267,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         }
         const items = catchUp;
         catchUp = [];
+        const receivedAt = yield* Clock.currentTimeMillis;
         let live = !(yield* Ref.get(awaitingCompletion));
         let events: SequencedItem[] = [];
         let resyncing = false;
@@ -1204,13 +1282,19 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           }
           // Pass completeCatchUp rather than clearing awaitingCompletion early, so a clean
           // catch-up still publishes "live" in one change while a failed delta stays "synchronizing".
-          if (yield* applyEventsLocked(events, live, item.kind === "synchronized")) {
+          if (
+            yield* applyEventsLocked(
+              events,
+              live,
+              item.kind === "synchronized" ? receivedAt : undefined,
+            )
+          ) {
             resyncing = true;
             events = [];
             break;
           }
           events = [];
-          yield* applyItemLocked(item);
+          yield* applyItemLocked(item, receivedAt);
           if (item.kind === "synchronized") live = true;
         }
         if (!resyncing) {
@@ -1220,7 +1304,15 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           attempt = undefined;
           yield* Ref.set(awaitingCompletion, true);
         }
+        const completed = items.some((item) => item.kind === "synchronized");
+        // Live items confirm the thread too; publishing waits for a completion or disconnect.
+        if (!resyncing && !(yield* Ref.get(awaitingCompletion))) {
+          const current = yield* SubscriptionRef.get(state);
+          if (current.status === "live" && Option.isSome(current.data)) confirmedAt = receivedAt;
+        }
         yield* remember(items);
+        // A catch-up that changed nothing saves no copy, so the time is written on its own.
+        if (completed) yield* stampSaved;
       }),
     );
   });
@@ -1847,6 +1939,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                     httpResult.history !== undefined
                       ? historyMetaFromSnapshot({ ...httpResult.snapshot, ...httpResult.history })
                       : EMPTY_THREAD_HISTORY_META;
+                  confirmedAt = yield* Clock.currentTimeMillis;
                   yield* setThread(httpResult.snapshot.projection, { history });
                   yield* remember();
                 }),

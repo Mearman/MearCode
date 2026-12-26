@@ -1,4 +1,4 @@
-import { CircleAlertIcon, RefreshCwIcon } from "lucide-react";
+import { CircleAlertIcon, HistoryIcon, RefreshCwIcon } from "lucide-react";
 import {
   createContext,
   use,
@@ -12,6 +12,7 @@ import {
 import type { ThreadSyncPhase } from "@t3tools/client-runtime/state/threads";
 
 import { observeResize } from "~/lib/observeResize";
+import { useSavedCopyLabel } from "../../hooks/useSavedCopyLabel";
 import { threadSyncLabel } from "../../threadSync";
 import { cn } from "~/lib/utils";
 import { useMessages } from "gt-react";
@@ -120,6 +121,21 @@ export function ThreadSyncStatus({ phase }: { readonly phase: ThreadSyncPhase })
     >
       {phase === "failed" ? <CircleAlertIcon aria-hidden /> : <RefreshCwIcon aria-hidden />}
       <span className="truncate">{threadSyncLabel(phase, m)}</span>
+    </div>
+  );
+}
+
+/** The timeline is a copy: its machine is not connected. */
+export function SavedCopyStatus(props: { readonly lastConfirmedAt: number | undefined }) {
+  const label = useSavedCopyLabel({
+    hasContent: true,
+    connected: false,
+    lastConfirmedAt: props.lastConfirmedAt,
+  });
+  return (
+    <div className={cn(lineClassName, "pb-0")} role="status" data-composer-saved-copy>
+      <HistoryIcon aria-hidden />
+      <span className="truncate">{label}</span>
     </div>
   );
 }

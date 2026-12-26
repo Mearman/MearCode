@@ -24,6 +24,8 @@ import {
   makeStoredThreadSnapshotEncoder,
   makeThreadCacheWriteOrder,
   storedThreadIsOlderThan,
+  decodeSyncStamp,
+  encodeSyncStamp,
 } from "@t3tools/client-runtime/platform";
 import { TokenStore } from "@t3tools/client-runtime/authorization";
 import { getMessages, msg } from "gt-react";
@@ -170,6 +172,8 @@ const PERSISTENCE_FAILURE = {
   "load-thread": ({ cause }: { cause: string }) => msg`Could not load thread: ${{ cause }}`,
   "save-thread": ({ cause }: { cause: string }) => msg`Could not save thread: ${{ cause }}`,
   "remove-thread": ({ cause }: { cause: string }) => msg`Could not remove thread: ${{ cause }}`,
+  "load-sync-stamp": ({ cause }: { cause: string }) => msg`Could not load sync time: ${{ cause }}`,
+  "save-sync-stamp": ({ cause }: { cause: string }) => msg`Could not save sync time: ${{ cause }}`,
   "load-server-config": ({ cause }: { cause: string }) =>
     msg`Could not load server config: ${{ cause }}`,
   "save-server-config": ({ cause }: { cause: string }) =>
@@ -552,6 +556,14 @@ const packThread = Effect.fn("web.connectionStorage.packThread")(function* (text
 
 function threadCacheKey(environmentId: EnvironmentId, threadId: ThreadId) {
   return `${environmentId}:${threadId}`;
+}
+
+// Stamps sit beside their copies under keys of their own, so no database upgrade is needed and
+// an older build never reads them. A thread's stamp falls inside its environment's key range.
+function syncStampLocation(environmentId: EnvironmentId, threadId: ThreadId | null) {
+  return threadId === null
+    ? { store: SHELL_STORE_NAME, key: `${environmentId}:stamp` }
+    : { store: THREAD_STORE_NAME, key: `${threadCacheKey(environmentId, threadId)}:stamp` };
 }
 
 function queryCacheKey(environmentId: EnvironmentId, key: string) {
@@ -1233,11 +1245,32 @@ export const layer = Layer.effectContext(
       removeThread: Effect.fn("Persistence.EnvironmentCacheStore.removeThread")(
         function (environmentId, threadId) {
           threadWriteOrder.removeThread(environmentId, threadId);
+          const stamp = syncStampLocation(environmentId, threadId);
           return removeDatabaseValue(
             database,
             THREAD_STORE_NAME,
             threadCacheKey(environmentId, threadId),
-          ).pipe(Effect.mapError((cause) => persistenceError("remove-thread", cause)));
+          ).pipe(
+            Effect.andThen(removeDatabaseValue(database, stamp.store, stamp.key)),
+            Effect.mapError((cause) => persistenceError("remove-thread", cause)),
+          );
+        },
+      ),
+      loadSyncStamp: Effect.fn("Persistence.EnvironmentCacheStore.loadSyncStamp")(
+        function (environmentId, threadId) {
+          const { store, key } = syncStampLocation(environmentId, threadId);
+          return readDatabaseValue(database, store, key).pipe(
+            Effect.map(decodeSyncStamp),
+            Effect.mapError((cause) => persistenceError("load-sync-stamp", cause)),
+          );
+        },
+      ),
+      saveSyncStamp: Effect.fn("Persistence.EnvironmentCacheStore.saveSyncStamp")(
+        function (environmentId, threadId, stamp) {
+          const { store, key } = syncStampLocation(environmentId, threadId);
+          return writeDatabaseValue(database, store, key, encodeSyncStamp(stamp)).pipe(
+            Effect.mapError((cause) => persistenceError("save-sync-stamp", cause)),
+          );
         },
       ),
       clear: Effect.fn("Persistence.EnvironmentCacheStore.clear")(function (environmentId) {
@@ -1247,6 +1280,11 @@ export const layer = Layer.effectContext(
           [
             Effect.promise(() => projectFaviconCache.clearEnvironment(environmentId)),
             removeDatabaseValue(database, SHELL_STORE_NAME, environmentId),
+            removeDatabaseValue(
+              database,
+              SHELL_STORE_NAME,
+              syncStampLocation(environmentId, null).key,
+            ),
             removeDatabaseValuesInRange(
               database,
               THREAD_STORE_NAME,

@@ -4430,6 +4430,8 @@
   "bc5b3e98befaf0e5": ["Środowisko ", ["environmentId"], " jest offline."],
   "a73d2c3ed489108b": ["Środowisko ", ["environmentId"], " jest zablokowane."],
   "c1600e511e771dce": ["Środowisko ", ["environmentId"], " nie jest połączone."],
+  "946d2ad37da64f21": ["Zapisana kopia, ostatnio zgodna ", ["unit", "select", { "hours": [["count"], " godz. temu"], "minutes": [["count"], " min temu"], "now": "przed chwilą", "other": [["count"], " d temu"] }]],
+  "eb70206a057398e3": "Zapisana kopia",
   "90164b8a5bf68c9f": ["Nie udało się potwierdzić, że serwer wznowił działanie na t3@", ["version"], ". Połącz się ponownie, aby sprawdzić wynik aktualizacji."],
   "0c081aa150cccda2": ["Aktualizacja t3@", ["version"], " zakończyła się, zanim serwer przyjął ponowne uruchomienie."],
   "a21dc78925a16ea3": "Aplikacja desktopowa wznowiła działanie bez zainstalowania przygotowanej aktualizacji.",

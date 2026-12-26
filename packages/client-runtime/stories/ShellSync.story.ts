@@ -1150,4 +1150,28 @@ describe("Spec: Environment Shell Synchronization", () => {
       );
     },
   );
+
+  it.effect("keeps when the list was last in step, advanced by a confirmation of no change", () => {
+    const box = Shell.box("env-shell-last-in-step");
+
+    return Story.make({ name: "shell-last-in-step", hosts: [box] })(
+      Shell.setClock(),
+      Shell.open(box),
+      Shell.acceptSub(box),
+      Shell.push(box, Shell.snapshot(9), Shell.synced()),
+      Shell.awaitConfirmedAt(box, NOW),
+
+      Story.advance("1 hour"),
+      Shell.push(box, Shell.synced()),
+      Shell.awaitConfirmedAt(box, NOW + HOUR),
+      Story.advance("10 seconds"),
+
+      Shell.dropSocket(box, { awaitPhase: "cached" }),
+      Story.advance("1 hour"),
+      Shell.startFreshScope(box),
+      Shell.expectState(box, "the reopened copy keeps the sync time", (current) => {
+        expect(current.lastConfirmedAt).toBe(NOW + HOUR);
+      }),
+    );
+  });
 });

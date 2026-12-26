@@ -363,6 +363,7 @@ import {
   useThreadLastVisitedAt,
   useQuietThreadVisibleTurnItems,
   useThreadError,
+  useThreadLastConfirmedAt,
   useThreadStatus,
   useThreadHistory,
   useDescendantSubagentShells,
@@ -489,7 +490,7 @@ import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
-import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
+import { ThreadNow, ThreadSyncStatus, SavedCopyStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import { useDelayedStatus } from "../hooks/useDelayedStatus";
@@ -754,6 +755,7 @@ export default function ChatView(props: ChatViewProps) {
     : null;
   const threadStatus = useThreadStatus(routeThreadDetailRef);
   const threadSyncError = useThreadError(routeThreadDetailRef);
+  const threadLastConfirmedAt = useThreadLastConfirmedAt(routeThreadDetailRef);
   const threadSyncPhase = resolveThreadSyncPhase({
     detailExists: serverProjection !== null,
     shellExists: serverThread !== null,
@@ -1500,6 +1502,16 @@ export default function ChatView(props: ChatViewProps) {
   const activeEnvironmentUnavailable =
     activeEnvironment !== null && activeEnvironment.connection.phase !== "connected";
   const activeEnvironmentUnavailableLabel = activeEnvironment?.label ?? null;
+  // A reconnect is often over before it can be read; an offline machine is named at once.
+  const showsSavedCopy =
+    useDelayedStatus(
+      routeThreadKey,
+      activeEnvironmentUnavailable && serverProjection !== null ? true : null,
+      activeEnvironment?.connection.phase === "connecting" ||
+        activeEnvironment?.connection.phase === "reconnecting"
+        ? undefined
+        : 0,
+    ) === true;
   const activeEnvironmentUnavailableState = (() => {
     if (!activeEnvironmentUnavailable || !activeEnvironmentUnavailableLabel || !activeEnvironment) {
       return null;
@@ -4376,9 +4388,11 @@ export default function ChatView(props: ChatViewProps) {
                   isPreparingWorktree={isPreparingWorktree}
                   footer={timelineFooter}
                   footerStatus={
-                    shownThreadSyncPhase === null ? null : (
+                    shownThreadSyncPhase !== null ? (
                       <ThreadSyncStatus phase={shownThreadSyncPhase} />
-                    )
+                    ) : showsSavedCopy ? (
+                      <SavedCopyStatus lastConfirmedAt={threadLastConfirmedAt} />
+                    ) : null
                   }
                   listRef={legendListRef}
                   runs={serverProjection?.runs ?? []}

@@ -55,6 +55,11 @@ export interface EnvironmentThreadState {
   readonly history: ThreadHistoryMeta;
   /** The last server sequence `data` reflects, so readers can tell a write has landed without searching paged-out history. */
   readonly sequence: number;
+  /**
+   * When the server last confirmed `data`, in epoch milliseconds on this device's clock.
+   * Published on synchronisation and on disconnect; while live it may lag behind.
+   */
+  readonly lastConfirmedAt?: number;
 }
 
 export const EMPTY_ENVIRONMENT_THREAD_STATE: EnvironmentThreadState = {

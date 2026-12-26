@@ -625,6 +625,31 @@ describe("mobile SQLite environment cache store", () => {
     }),
   );
 
+  it.effect("keeps sync stamps beside copies and removes them with the copies", () =>
+    Effect.gen(function* () {
+      const memory = makeDatabase();
+      const store = yield* make().pipe(
+        Effect.provideService(MobileDatabase.MobileDatabase, memory.database),
+      );
+      const stamp = { confirmedAt: 1_000, snapshotSequence: 3, eventLogId: "log" };
+      const both = Effect.all([
+        store.loadSyncStamp(ENVIRONMENT_ID, null),
+        store.loadSyncStamp(ENVIRONMENT_ID, THREAD_ID),
+      ]);
+      const save = Effect.andThen(
+        store.saveSyncStamp(ENVIRONMENT_ID, null, stamp),
+        store.saveSyncStamp(ENVIRONMENT_ID, THREAD_ID, stamp),
+      );
+      yield* save;
+      expect(yield* both).toEqual([Option.some(stamp), Option.some(stamp)]);
+      yield* store.removeThread(ENVIRONMENT_ID, THREAD_ID);
+      expect(yield* both).toEqual([Option.some(stamp), Option.none()]);
+      yield* save;
+      yield* store.clear(ENVIRONMENT_ID);
+      expect(yield* both).toEqual([Option.none(), Option.none()]);
+    }),
+  );
+
   it.effect("defers cache writes while a list is scrolling and flushes once idle", () =>
     Effect.gen(function* () {
       const memory = makeDatabase();

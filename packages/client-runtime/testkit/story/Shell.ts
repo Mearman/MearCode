@@ -525,6 +525,12 @@ export const Shell = {
     return { kind: "cursor", sequence };
   },
 
+  awaitConfirmedAt(box: HostRef, epochMs: number): StoryStep {
+    return doStep(`${box.environmentId} confirmed at ${epochMs}`, (state) =>
+      awaitRef(requireShellState(state, box), (s) => s.lastConfirmedAt === epochMs),
+    );
+  },
+
   setClock(epochMs = NOW): StoryStep {
     return doStep(`set clock to ${epochMs}`, () => TestClock.setTime(epochMs));
   },

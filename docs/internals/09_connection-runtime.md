@@ -50,6 +50,11 @@ active connections stay manageable without extending the credential's lifetime.
   failed subscription "reconnecting" when the transport is healthy.
 - Cached projections stay readable offline, but must never imply a live connection or overwrite
   newer live data on reconnect.
+- When a saved copy was last in step is stored beside it, not in it, so that a server with no
+  changes moves the time without rewriting the copy. The
+  [stamp](../../packages/client-runtime/src/platform/syncStamp.ts) counts only for the exact
+  position it names, and the time in memory is published on synchronisation and disconnect, not
+  on each live update.
 - **Shell snapshots are intentionally partial.** Servers omit idle subagent children and older
   settled threads on demand; left-out rows load via thread-family, shelf, and search queries. A
   missing shell row therefore never proves a thread is deleted—code that deletes data or worktrees

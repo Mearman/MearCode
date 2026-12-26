@@ -1,3 +1,6 @@
+import { savedCopyLabel } from "@t3tools/client-runtime/state/saved-copy";
+import { useNowMinuteMs } from "../usage/UsageLimits";
+import { environmentShell } from "../../state/environments";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -325,6 +328,16 @@ export function ConnectionEnvironmentRow(props: {
   const [urlInput, setUrlInput] = useState(displayUrl);
   const status = useConnectionStatus(presentation);
   const connection = presentation.connection;
+  const hasShell = useAtomValue(environmentShell.hasSnapshotAtom(environmentId));
+  const savedCopy = savedCopyLabel(
+    {
+      hasContent: entry.enabled && hasShell,
+      connected: connection.phase === "connected",
+      lastConfirmedAt: useAtomValue(environmentShell.lastConfirmedAtAtom(environmentId)),
+    },
+    m,
+    useNowMinuteMs(),
+  );
   const statusLabel =
     !entry.enabled && !status.unsupported
       ? m(msg({ context: "environment is switched off" })`Off`)
@@ -407,6 +420,11 @@ export function ConnectionEnvironmentRow(props: {
               {traceId === null ? statusLabel : `${statusLabel} ${m(msg("Trace ID:"))} ${traceId}`}
             </Text>
           ) : null}
+          {savedCopy === null ? null : (
+            <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
+              {savedCopy}
+            </Text>
+          )}
           {freeze === null ? null : (
             <Text
               fontSize={12}

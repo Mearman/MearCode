@@ -134,7 +134,13 @@ import {
   SYNCING_SHOW_DELAY_MS,
 } from "@t3tools/client-runtime/state/shell";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
-import { threadEnvironment, unconfirmedEnvironmentAtom } from "../../state/threads";
+import {
+  environmentThreadDetails,
+  threadEnvironment,
+  unconfirmedEnvironmentAtom,
+} from "../../state/threads";
+import { useNowMinuteMs } from "../../lib/clock";
+import { savedCopyLabel } from "@t3tools/client-runtime/state/saved-copy";
 import { threadErrorText, type ThreadSyncError } from "@t3tools/client-runtime/state/threads";
 import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
 import { useProjects, useSideChats } from "../../state/entities";
@@ -191,6 +197,7 @@ function firstRouteParam(value: string | string[] | undefined): string | null {
 }
 
 const RECONNECT_ERROR_DELAY_MS = 5_000;
+const NO_LAST_CONFIRMED_ATOM = Atom.make<number | undefined>(undefined);
 const NO_ENVIRONMENT_ATOM = Atom.make(false);
 const AVAILABLE_CONNECTION_STATE_ATOM: Atom.Atom<{
   readonly connectionState: EnvironmentConnectionPhase;
@@ -1530,7 +1537,32 @@ function ThreadRouteContent(
     selectedThread === null ? "" : scopedThreadKey(selectedThread.environmentId, selectedThread.id);
   const delayedConnectionLabel = useDelayedStatus(statusKey, connectionStatusLabel);
   const delayedSyncLabel = useDelayedStatus(statusKey, threadSyncLabel, SYNCING_SHOW_DELAY_MS);
-  const threadStatusLabel = delayedConnectionLabel ?? delayedSyncLabel;
+  // A machine that is not connected leaves a copy on screen, named with when it was last in step.
+  const nowMinuteMs = useNowMinuteMs(routeConnectionState !== "connected");
+  const savedCopy = savedCopyLabel(
+    {
+      hasContent: selectedThreadDetail !== null,
+      connected: routeConnectionState === "connected",
+      lastConfirmedAt: useAtomValue(
+        selectedThreadDetailRef === null
+          ? NO_LAST_CONFIRMED_ATOM
+          : environmentThreadDetails.lastConfirmedAtAtom(selectedThreadDetailRef),
+      ),
+    },
+    m,
+    nowMinuteMs,
+  );
+  // A reconnect is often over before it can be read; an offline machine is named at once.
+  const delayedSavedCopy = useDelayedStatus(
+    statusKey,
+    savedCopy,
+    connectionRetrying ? undefined : 0,
+  );
+  const transientStatusLabel = delayedConnectionLabel ?? delayedSyncLabel;
+  const threadStatusLabel =
+    delayedSavedCopy === null
+      ? transientStatusLabel
+      : [delayedSavedCopy, transientStatusLabel].filter((label) => label !== null).join(" · ");
   const syncingMessages =
     delayedConnectionLabel === null &&
     delayedSyncLabel !== null &&
