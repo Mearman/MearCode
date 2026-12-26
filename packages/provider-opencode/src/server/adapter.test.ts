@@ -2520,6 +2520,164 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         }),
     );
 
+    // A restarted server reports no session as busy, whether its work ended or died with it.
+    const subagentCases = [
+      {
+        parent: "cut",
+        launched: "before",
+        task: "background",
+        child: "unfinished",
+        ends: "failed",
+      },
+      {
+        parent: "cut",
+        launched: "during",
+        task: "background",
+        child: "unfinished",
+        ends: "failed",
+      },
+      { parent: "cut", launched: "before", task: "blocking", child: "unfinished", ends: "failed" },
+      { parent: "cut", launched: "during", task: "blocking", child: "unfinished", ends: "failed" },
+      {
+        parent: "cut",
+        launched: "before",
+        task: "background",
+        child: "finished",
+        ends: "completed",
+      },
+      { parent: "cut", launched: "before", task: "blocking", child: "finished", ends: "completed" },
+      {
+        parent: "finished",
+        launched: "before",
+        task: "background",
+        child: "unfinished",
+        ends: "failed",
+      },
+      {
+        parent: "finished",
+        launched: "during",
+        task: "background",
+        child: "unfinished",
+        ends: "failed",
+      },
+      {
+        parent: "finished",
+        launched: "before",
+        task: "background",
+        child: "errored",
+        ends: "failed",
+      },
+      {
+        parent: "finished",
+        launched: "before",
+        task: "background",
+        child: "finished",
+        ends: "completed",
+      },
+      {
+        parent: "finished",
+        launched: "during",
+        task: "background",
+        child: "finished",
+        ends: "completed",
+      },
+      {
+        parent: "finished",
+        launched: "before",
+        task: "background",
+        child: "retrying",
+        ends: "running",
+      },
+      {
+        parent: "finished",
+        launched: "during",
+        task: "background",
+        child: "retrying",
+        ends: "running",
+      },
+    ] as const;
+
+    it.effect.each(subagentCases)(
+      "after a reconnect, a $task subagent launched $launched the gap that is $child under a $parent turn ends $ends",
+      ({ parent, launched, task, child, ends }) =>
+        Effect.gen(function* () {
+          let messages: ReadonlyArray<unknown> = [];
+          let childMessages: ReadonlyArray<unknown> = [];
+          let statuses: Record<string, unknown> = {};
+          const { thread, push, promptIds, harness } = yield* openHarness({
+            suffix: `history-sub-${parent}-${launched}-${task}-${child}`,
+            continueLost: true,
+            session: {
+              abort: async () => ok(true),
+              status: async () => ok(statuses),
+              messages: async ({ sessionID }: { sessionID: string }) =>
+                ok(sessionID === "child" ? childMessages : messages),
+            },
+          });
+          yield* push(connected);
+          const turn = yield* thread.startTurn("hello");
+          const prompt = promptIds[0]!;
+          const part =
+            task === "background"
+              ? ev.task("task-1", "completed", "child", { bg: true }).properties.part
+              : ev.task("task-1", "running", "child").properties.part;
+          yield* push(ev.user(prompt), ev.status("busy"));
+          if (launched === "before") {
+            yield* push(ev.created("child"), ev.status("busy", "child"), {
+              type: "message.part.updated",
+              properties: { sessionID: "root", part },
+            });
+          }
+          if (child === "retrying") statuses = { child: { type: "retry" } };
+          const inChild = (message: ReturnType<typeof hReply> | ReturnType<typeof hUser>) => ({
+            info: { ...message.info, sessionID: "child" },
+            parts: message.parts.map((p) => ({ ...p, sessionID: "child" })),
+          });
+          childMessages = [
+            inChild(hUser("msg_child", [{ type: "text", text: "look" }])),
+            inChild(
+              hReply(
+                "msg_child_reply",
+                "msg_child",
+                [hText("found")],
+                child === "finished"
+                  ? { finish: "stop" }
+                  : child === "errored"
+                    ? { error: { name: "APIError", data: { message: "boom" } } }
+                    : { time: { created: 2 } },
+              ),
+            ),
+          ];
+          const launching = hReply("msg_a", prompt, [], calls);
+          messages = [
+            hUser(prompt),
+            { ...launching, parts: [{ ...part, messageID: "msg_a" }] },
+            ...(parent === "finished" ? [hReply("msg_b", prompt, [hText("launched")])] : []),
+          ];
+          yield* push(connected);
+          const terminal = yield* turn.awaitTerminal();
+          assert.equal(terminal.status, parent === "finished" ? "completed" : "failed");
+          assert.equal(harness.eventsOf("subagent.updated").at(-1)?.subagent.status, ends);
+          const events = harness.events();
+          const lost = events.findIndex((e) => e.type === "background_work.lost");
+          // Work is lost only when nothing ended it, and said before the turn ends.
+          if (child === "unfinished") {
+            assert.isAtLeast(lost, 0);
+            assert.isBelow(
+              lost,
+              events.findIndex((e) => e.type === "turn.terminal"),
+            );
+            assert.deepEqual(
+              harness.eventsOf("background_work.lost").flatMap((e) => e.tasks.map((t) => t.kind)),
+              ["subagent"],
+            );
+          } else {
+            assert.equal(lost, -1);
+          }
+          if (child === "finished") assert.include(asstTexts(harness), "found");
+        }),
+    );
+
     it.effect("ends the session when its own server exits", () =>
       Effect.gen(function* () {
         const exitCode = yield* Deferred.make<number>();

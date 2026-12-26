@@ -561,6 +561,12 @@ interface OpenCodeSubagentContext {
   launch: ToolPart | null;
 }
 
+// A subagent whose own history never ended its work.
+interface UnfinishedSubagent {
+  readonly context: OpenCodeSubagentContext;
+  readonly part: ToolPart;
+}
+
 /** Root work OpenCode began with no T3 turn, such as a background task's result; held until a run admits it. */
 interface OpenCodeWake {
   readonly events: Array<OpenCodeEvent>;
@@ -2277,6 +2283,8 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         // Said before the turns end, which starts their continuations.
         const reportLostSubagents = Effect.fnUntraced(function* (
           isLost: (state: OpenCodeThreadState) => boolean,
+          // Named when the rest are still alive.
+          only?: ReadonlySet<string>,
         ) {
           for (const state of threads.values()) {
             const threadId = state.providerThread.appThreadId;
@@ -2285,7 +2293,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               .filter(({ context }) => {
                 let owner = context.parentState;
                 while (owner.parentSubagent !== null) owner = owner.parentSubagent.parentState;
-                return owner === state;
+                return owner === state && (only?.has(context.nativeItemId) ?? true);
               })
               .map(({ context }) => ({
                 taskId: context.nativeItemId,
@@ -2301,34 +2309,67 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               tasks,
             });
           }
-          runningSubagents.clear();
+          if (only === undefined) runningSubagents.clear();
+          else for (const id of only) runningSubagents.delete(id);
         });
 
-        // Messages and parts that ended while the event stream was down are never sent again.
-        const replayHistory = Effect.fnUntraced(function* (
+        const endSubagent = Effect.fnUntraced(function* (
+          subagent: UnfinishedSubagent,
+          status: TerminalTurnStatus,
+        ) {
+          const { context, part } = subagent;
+          const childSessionId = context.childSessionId!;
+          const childState = threads.get(childSessionId);
+          if (childState?.activeTurn) {
+            yield* finalizeTurn(childState, childState.activeTurn, status);
+          }
+          busySessionIds.delete(childSessionId);
+          unstartedSessionIds.delete(childSessionId);
+          yield* emitSubagent(context.parentState, context.parentTurn, part, status);
+        });
+
+        // Messages and parts that ended while the event stream was down are never sent again, for
+        // this session or the subagents under it. Returns the subagents nothing ever ended.
+        const replayHistory: (
           state: OpenCodeThreadState,
-          turn: ActiveOpenCodeTurn,
           history: ReadonlyArray<OpenCodeMessageWithParts>,
           statuses: Record<string, { readonly type: string }>,
-        ) {
+        ) => Effect.Effect<
+          ReadonlyArray<UnfinishedSubagent>,
+          Effect.Error<ReturnType<typeof handlePartUpdated>>
+        > = Effect.fnUntraced(function* (state, history, statuses) {
           const sessionID = state.nativeSessionId;
+          const isIdle = (id: string) => (statuses[id]?.type ?? "idle") === "idle";
+          const taskParts = new Map<string, ToolPart>();
+          const tasks = new Set(
+            Array.from(runningSubagents.values())
+              .filter(({ context }) => context.parentState === state)
+              .map(({ context }) => context.nativeItemId),
+          );
           for (const { info, parts } of history) {
             yield* handleMessageUpdated({ properties: { sessionID, info } });
-            if (info.role !== "assistant") continue;
+            const turn = state.activeTurn;
+            // A root turn's prompt is T3's own; a subagent's is part of its thread.
+            if (turn === null || (turn.isRoot && info.role !== "assistant")) continue;
             for (const part of parts) {
-              if (part.type === "tool") {
+              if (part.type === "tool" && part.tool.toLowerCase() === "task") {
+                const childSessionId = taskSessionId(part);
+                if (childSessionId === null) continue;
+                tasks.add(part.id);
+                taskParts.set(part.id, part);
+                // A settled subagent's part says only how it was launched, not how it ended.
+                if (subagentsByNativeItemId.has(part.id) && !runningSubagents.has(part.id))
+                  continue;
+                const launchedInBackground =
+                  part.state.status === "completed" && part.state.metadata["background"] === true;
+                if (launchedInBackground || !isIdle(childSessionId))
+                  busySessionIds.add(childSessionId);
+              } else if (part.type === "tool") {
                 // Nothing would end a tool that history still shows as unfinished.
                 if (part.state.status !== "completed" && part.state.status !== "error") continue;
-                if (part.tool.toLowerCase() === "task") {
-                  // A settled subagent's part says only how it was launched, not how it ended.
-                  if (subagentsByNativeItemId.has(part.id) && !runningSubagents.has(part.id))
-                    continue;
-                  const childSessionId = taskSessionId(part);
-                  if (childSessionId !== null && statuses[childSessionId]?.type === "busy")
-                    busySessionIds.add(childSessionId);
-                }
               } else if (
                 (part.type === "text" || part.type === "reasoning") &&
+                info.role === "assistant" &&
                 part.time?.end === undefined &&
                 info.time.completed === undefined
               ) {
@@ -2338,19 +2379,47 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               yield* handlePartUpdated({ properties: { sessionID, part, time: 0 } });
             }
           }
-          for (const { context } of Array.from(runningSubagents.values())) {
-            const childSessionId = context.childSessionId;
-            if (
-              context.parentState !== state ||
-              context.launch === null ||
-              childSessionId === null ||
-              unstartedSessionIds.has(childSessionId) ||
-              (statuses[childSessionId]?.type ?? "idle") !== "idle"
-            )
+
+          const unfinished: Array<UnfinishedSubagent> = [];
+          for (const id of tasks) {
+            const context = subagentsByNativeItemId.get(id);
+            const childSessionId = context?.childSessionId;
+            if (context?.parentState !== state || !childSessionId || !isIdle(childSessionId))
               continue;
-            busySessionIds.delete(childSessionId);
-            yield* settleLaunchedSubagents(childSessionId);
+            const childState = threads.get(childSessionId);
+            if (childState === undefined) continue;
+            const read = yield* readMessages(childSessionId).pipe(
+              Effect.timeout("10 seconds"),
+              Effect.option,
+            );
+            if (Option.isNone(read)) continue;
+            const prompts = read.value.filter(({ info }) => info.role === "user");
+            const startId =
+              childState.activeTurn?.nativeUserMessageId ??
+              prompts.find(({ info }) => !childState.userMessageIds.includes(info.id))?.info.id ??
+              prompts.at(-1)?.info.id;
+            const childHistory = read.value.slice(
+              read.value.findIndex(({ info }) => info.id === startId),
+            );
+            unfinished.push(...(yield* replayHistory(childState, childHistory, statuses)));
+            const { reply, finished } = openCodeHistoryOutcome(childHistory);
+            const status: TerminalTurnStatus | undefined = finished
+              ? "completed"
+              : reply?.error === undefined
+                ? undefined
+                : reply.error.name === "MessageAbortedError"
+                  ? "interrupted"
+                  : "failed";
+            const part = context.launch ?? taskParts.get(id);
+            if (runningSubagents.has(id) && part !== undefined) {
+              if (status === undefined) unfinished.push({ context, part });
+              else yield* endSubagent({ context, part }, status);
+            } else if (status !== undefined && childState.activeTurn !== null) {
+              // Its parent's part already ended it; only its own thread is left.
+              yield* finalizeTurn(childState, childState.activeTurn, status);
+            }
           }
+          return unfinished;
         });
 
         // A server that came back may have restarted, and then nothing ever ends the turn it had.
@@ -2384,10 +2453,23 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               ({ info }) => info.id === turn.nativeUserMessageId,
             );
             const history = promptIndex < 0 ? [] : messages.slice(promptIndex);
-            yield* replayHistory(state, turn, history, statuses);
+            const unfinished = yield* replayHistory(state, history, statuses);
             if ((statuses[sessionID]?.type ?? "idle") !== "idle") continue;
+            const endUnfinished = Effect.forEach(
+              unfinished,
+              (subagent) => endSubagent(subagent, "failed"),
+              { discard: true },
+            );
             const { reply, finished } = openCodeHistoryOutcome(history);
             if (finished) {
+              // The server went on without them, so they alone are lost.
+              if (unfinished.length > 0) {
+                yield* reportLostSubagents(
+                  (candidate) => candidate === state,
+                  new Set(unfinished.map(({ context }) => context.nativeItemId)),
+                );
+                yield* endUnfinished;
+              }
               yield* finalizeTurn(state, turn, "completed");
               continue;
             }
@@ -2401,6 +2483,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               stoppedExternalTurns.add(turn);
               yield* reportLostSubagents((candidate) => candidate === state);
             }
+            yield* endUnfinished;
             yield* finalizeTurn(state, turn, "failed", { failure });
             yield* settleLaunchedSubagents(sessionID, "failed");
           }
