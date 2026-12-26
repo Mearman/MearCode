@@ -230,10 +230,15 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     if (!source) return yield* skip("source-not-found");
     // A turn that stays cut says why in its thread, which every client shows. A turn that had
     // already finished was not cut, so only its background work is left unrestarted, unsaid.
+    // A retry's source is the failed continuation, so this reads back to the turn it continues.
+    const { settled } = restartContinuationNote(
+      source,
+      projection.runs,
+      projection.providerTurns,
+      projection.attempts,
+    );
     const refuse = Effect.fn("RestartContinuation.refuse")(function* (reason: string) {
-      const message = isRestartNoteSource(source, projection.providerTurns)
-        ? undefined
-        : continuationRefusedNotice(reason);
+      const message = settled ? undefined : continuationRefusedNotice(reason);
       if (message !== undefined) yield* threads.noteContinuationRefused({ ...ids, message });
       yield* skip(reason);
     });
