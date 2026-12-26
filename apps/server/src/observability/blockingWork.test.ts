@@ -34,14 +34,14 @@ describe("attribute", () => {
     });
   });
 
-  it("names collection, a process left unscheduled, and other CPU work", () => {
+  it("names collection, a process that used little CPU, and other CPU work", () => {
     const cause = (spans: ReadonlyArray<BlockingWork.BlockingSpan>, cpuMs: number) =>
       BlockingWork.attribute(spans, gap, cpuMs).cause;
     assert.strictEqual(
       cause([span("garbageCollection", 1_000, 3_500)], 4_000),
       "garbageCollection",
     );
-    assert.strictEqual(cause([], 100), "notScheduled");
+    assert.strictEqual(cause([], 100), "waitingOrNotScheduled");
     assert.strictEqual(cause([], 3_900), "otherCpuWork");
   });
 });
