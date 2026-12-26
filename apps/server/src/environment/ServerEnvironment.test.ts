@@ -340,6 +340,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
       yield* Effect.gen(function* () {
         const publicDescriptor = yield* ServerEnvironment.ServerEnvironmentPublicDescriptor;
         const encode = (value: string) => new TextEncoder().encode(value);
+        // Lets the read made at startup finish before anything changes.
+        yield* TestClock.adjust("1 second");
         stored.set(PUBLISH_AGENT_ACTIVITY_SECRET, encode("true"));
         stored.set(RELAY_URL_SECRET, encode("https://relay.example"));
         stored.set(RELAY_ENVIRONMENT_CREDENTIAL_SECRET, encode("credential"));
