@@ -11,7 +11,10 @@ import {
   canSuggestPrompt,
   offerablePromptSuggestion,
 } from "@t3tools/provider-core/server/promptSuggestion";
-import { LISTED_TASK_IDS_MAX, rememberListedTaskId } from "@t3tools/provider-core/server/listedTaskIds";
+import {
+  LISTED_TASK_IDS_MAX,
+  rememberListedTaskId,
+} from "@t3tools/provider-core/server/listedTaskIds";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
 import {
   commandDescription,
