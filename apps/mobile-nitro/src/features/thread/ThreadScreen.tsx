@@ -1,3 +1,5 @@
+import { savedCopyLabel } from "@t3tools/client-runtime/state/saved-copy";
+import { useNowMinuteMs } from "../usage/UsageLimits";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workflows";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -467,6 +469,29 @@ function useSyncingMessages(threadRef: ScopedThreadRef, hasDetail: boolean) {
   return checkingIn && shown;
 }
 
+/** Names the messages a copy, with when it was last in step, while its machine is not connected. */
+function useSavedThreadCopyLabel(threadRef: ScopedThreadRef, hasDetail: boolean) {
+  const m = useMessages();
+  const phase = useAtomValue(environmentPresentations.connectionPhaseAtom(threadRef.environmentId));
+  const connected = phase === "connected";
+  // A reconnect is often over before it can be read; an offline machine is named at once.
+  const retrying = phase === "connecting" || phase === "reconnecting";
+  const [retriedLong, setRetriedLong] = useState(false);
+  if (!retrying && retriedLong) setRetriedLong(false);
+  useEffect(() => {
+    if (!retrying) return;
+    const timer = setTimeout(() => setRetriedLong(true), SYNCING_SHOW_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [retrying]);
+  const lastConfirmedAt = useAtomValue(environmentThreadDetails.lastConfirmedAtAtom(threadRef));
+  const label = savedCopyLabel(
+    { hasContent: hasDetail, connected, lastConfirmedAt },
+    m,
+    useNowMinuteMs(),
+  );
+  return retrying && !retriedLong ? null : label;
+}
+
 export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspectorPreviewProps }) {
   const theme = useTheme();
   const bottomInset = useBottomInset();
@@ -492,6 +517,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
 
   const thread = useAtomValue(environmentThreadDetails.threadOutlineAtom(threadRef));
   const syncingMessages = useSyncingMessages(threadRef, thread !== null);
+  const savedCopy = useSavedThreadCopyLabel(threadRef, thread !== null);
   const shell = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
   const titleMenu = useThreadTitleMenu(environmentId, inspectorPreview ? null : shell);
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
@@ -1234,6 +1260,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   // A running git action shows here, like apps/mobile's progress toast.
   const subtitle =
     gitMenu.busy ??
+    savedCopy ??
     (syncingMessages
       ? m(msg("Syncing messages…"))
       : environmentLabel !== undefined

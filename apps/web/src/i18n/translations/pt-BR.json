@@ -1069,6 +1069,8 @@
   "bc5b3e98befaf0e5": ["O ambiente ", ["environmentId"], " está offline."],
   "a73d2c3ed489108b": ["O ambiente ", ["environmentId"], " está bloqueado."],
   "c1600e511e771dce": ["O ambiente ", ["environmentId"], " não está conectado."],
+  "946d2ad37da64f21": ["Cópia salva, sincronizada pela última vez ", ["unit", "select", { "hours": ["há ", ["count"], " h"], "minutes": ["há ", ["count"], " min"], "now": "agora mesmo", "other": ["há ", ["count"], " d"] }]],
+  "eb70206a057398e3": "Cópia salva",
   "90164b8a5bf68c9f": ["Não foi possível confirmar que o servidor voltou em t3@", ["version"], ". Reconecte para verificar o resultado da atualização."],
   "0c081aa150cccda2": ["A atualização t3@", ["version"], " terminou antes de o servidor aceitar a reinicialização."],
   "a21dc78925a16ea3": "O app para desktop voltou sem instalar a atualização preparada.",
@@ -13000,5 +13002,7 @@
   "ab9c53fd44bfd052": ["O T3 Code não envia dados de uso, a menos que uma compilação seja configurada com seu próprio ponto de coleta. Consulte as", " ", { "t": "a", "i": 1, "c": "notas de telemetria" }, "."],
   "b8ef14733ff14bf7": "O que o T3 Code envia, se enviar algo, e como ativar ou desativar.",
   "0308bab3285da649": "Adiadas",
-  "8e4718c779c60cce": "Concluídas"
+  "8e4718c779c60cce": "Concluídas",
+  "092cb92302c2d8ee": ["Não foi possível carregar o horário de sincronização: ", ["cause"]],
+  "190699330e80b587": ["Não foi possível salvar o horário de sincronização: ", ["cause"]]
 }

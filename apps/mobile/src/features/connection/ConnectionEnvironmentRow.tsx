@@ -26,6 +26,9 @@ import { ConnectionDiagnosisDetails, useConnectionDiagnosis } from "./Connection
 import { ConnectionFormField } from "./ConnectionFormField";
 import { ConnectionStatusDot } from "./ConnectionStatusDot";
 import { environmentStatusText } from "./environmentStatusText";
+import { useNowMinuteMs } from "../../lib/clock";
+import { environmentShell } from "../../state/shell";
+import { savedCopyLabel } from "@t3tools/client-runtime/state/saved-copy";
 import type { MessageResolver } from "../../i18n/messages";
 
 function connectionStatusLabel(
@@ -66,6 +69,19 @@ export function ConnectionEnvironmentRow(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const nowMinuteMs = useNowMinuteMs(props.environment.connectionState !== "connected");
+  const hasShell = useAtomValue(environmentShell.hasSnapshotAtom(props.environment.environmentId));
+  const savedCopy = savedCopyLabel(
+    {
+      hasContent: props.environment.isEnabled && hasShell,
+      connected: props.environment.connectionState === "connected",
+      lastConfirmedAt: useAtomValue(
+        environmentShell.lastConfirmedAtAtom(props.environment.environmentId),
+      ),
+    },
+    m,
+    nowMinuteMs,
+  );
   const [localUrl, setLocalUrl] = useState(props.environment.displayUrl);
   const url = props.draftUrl ?? localUrl;
   const setUrl = (nextUrl: string) => {
@@ -178,6 +194,11 @@ export function ConnectionEnvironmentRow(props: {
               ) : null}
             </Text>
           ) : null}
+          {savedCopy === null ? null : (
+            <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+              {savedCopy}
+            </Text>
+          )}
           {freeze ? (
             <Text
               className="text-xs text-warning-foreground"

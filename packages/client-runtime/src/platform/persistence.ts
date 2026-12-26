@@ -19,6 +19,7 @@ import type {
   PersistedConnectionTarget,
 } from "../connection/model.ts";
 import type { ShellCacheOrigin } from "./orchestrationCache.ts";
+import type { SyncStamp } from "./syncStamp.ts";
 
 export type { ShellCacheOrigin };
 
@@ -43,6 +44,8 @@ export class ConnectionPersistenceError extends Schema.TaggedError<ConnectionPer
       "load-thread",
       "save-thread",
       "remove-thread",
+      "load-sync-stamp",
+      "save-sync-stamp",
       "load-server-config",
       "save-server-config",
       "load-vcs-refs",
@@ -144,9 +147,20 @@ export class EnvironmentCacheStore extends Context.Service<
       snapshot: OrchestrationV2ThreadDetailSnapshot,
       wanted: () => boolean,
     ) => Effect.Effect<boolean, ConnectionPersistenceError>;
+    /** Also drops the thread's sync stamp. */
     readonly removeThread: (
       environmentId: EnvironmentId,
       threadId: ThreadId,
+    ) => Effect.Effect<void, ConnectionPersistenceError>;
+    /** The stamp of a thread's saved copy, or of the shell's when `threadId` is null. */
+    readonly loadSyncStamp: (
+      environmentId: EnvironmentId,
+      threadId: ThreadId | null,
+    ) => Effect.Effect<Option.Option<SyncStamp>, ConnectionPersistenceError>;
+    readonly saveSyncStamp: (
+      environmentId: EnvironmentId,
+      threadId: ThreadId | null,
+      stamp: SyncStamp,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
     readonly loadServerConfig: (
       environmentId: EnvironmentId,

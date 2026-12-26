@@ -11,6 +11,8 @@ import {
   RouteIcon,
 } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
+import { useSavedCopyLabel } from "../../hooks/useSavedCopyLabel";
+import { environmentShell } from "../../state/shell";
 import { useEffect, useEffectEvent, useState } from "react";
 import { AuthRelayWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -250,11 +252,18 @@ export function SavedBackendListRow({
     environment.serverConfig ??
       (lastDescriptor === undefined ? null : { environment: lastDescriptor }),
   );
+  const hasShell = useAtomValue(environmentShell.hasSnapshotAtom(environmentId));
+  const savedCopy = useSavedCopyLabel({
+    hasContent: enabled && hasShell,
+    connected: isConnected,
+    lastConfirmedAt: useAtomValue(environmentShell.lastConfirmedAtAtom(environmentId)),
+  });
   const routeCount = connectionRoutes(environment.entry).length;
   const subtitleText = [
     environmentTransportLabel(environment, connectedTarget, messages),
     // The headline below names the failure in full.
     diagnosis ? null : resumingServerUpdate ? gt`Restarting` : status.text,
+    savedCopy,
     enabled && versionMismatch ? serverVersion : null,
   ]
     .filter((value): value is string => value !== null)

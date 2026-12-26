@@ -43,4 +43,28 @@ describe("IndexedDB thread cache", () => {
       yield* cache.clear(environmentId);
     }).pipe(Effect.provide(ConnectionStorage.layer)),
   );
+
+  it.effect("keeps sync stamps beside copies and removes them with the copies", () =>
+    Effect.gen(function* () {
+      const cache = yield* Persistence.EnvironmentCacheStore;
+      const environmentId = EnvironmentId.make("sync-stamps");
+      const threadId = makeThreadProjectionFixture().thread.id;
+      const stamp = { confirmedAt: 1_000, snapshotSequence: 3, eventLogId: "log" };
+      const both = Effect.all([
+        cache.loadSyncStamp(environmentId, null),
+        cache.loadSyncStamp(environmentId, threadId),
+      ]);
+      const save = Effect.andThen(
+        cache.saveSyncStamp(environmentId, null, stamp),
+        cache.saveSyncStamp(environmentId, threadId, stamp),
+      );
+      yield* save;
+      expect(yield* both).toEqual([Option.some(stamp), Option.some(stamp)]);
+      yield* cache.removeThread(environmentId, threadId);
+      expect(yield* both).toEqual([Option.some(stamp), Option.none()]);
+      yield* save;
+      yield* cache.clear(environmentId);
+      expect(yield* both).toEqual([Option.none(), Option.none()]);
+    }).pipe(Effect.provide(ConnectionStorage.layer)),
+  );
 });

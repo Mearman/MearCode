@@ -39,6 +39,7 @@ import * as Connectivity from "../src/connection/connectivity.ts";
 import * as ConnectionWakeups from "../src/connection/wakeups.ts";
 import * as ClientCapabilities from "../src/platform/capabilities.ts";
 import * as Persistence from "../src/platform/persistence.ts";
+import type { SyncStamp } from "../src/platform/syncStamp.ts";
 import * as PlatformConnectionSource from "../src/platform/source.ts";
 import type { AppStateSource } from "../src/rpc/backgroundActivity.ts";
 import { EnvironmentQueryStore } from "../src/state/queryPersistence.ts";
@@ -68,6 +69,7 @@ export interface InMemoryStorage {
   readonly dpopTokens: Map<EnvironmentId, TokenStore.RemoteDpopAccessToken>;
   readonly shellCache: Map<EnvironmentId, Persistence.CachedShellSnapshot>;
   readonly threadCache: Map<string, OrchestrationV2ThreadDetailSnapshot>;
+  readonly syncStamps: Map<string, SyncStamp>;
   readonly serverConfigCache: Map<EnvironmentId, ServerConfig>;
   readonly vcsRefsCache: Map<string, VcsListRefsResult>;
   readonly queryCache: Map<string, string>;
@@ -170,6 +172,9 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
   const shellCache = new Map<EnvironmentId, Persistence.CachedShellSnapshot>();
   const threadCache = new Map<string, OrchestrationV2ThreadDetailSnapshot>();
   const serverConfigCache = new Map<EnvironmentId, ServerConfig>();
+  const syncStamps = new Map<string, SyncStamp>();
+  const stampKey = (environmentId: EnvironmentId, threadId: ThreadId | null) =>
+    `${environmentId}::${threadId ?? ""}`;
   const vcsRefsCache = new Map<string, VcsListRefsResult>();
   const queryCache = new Map<string, string>();
   const ownedDataCleared: Array<EnvironmentId> = [];
@@ -195,6 +200,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
     shellCache,
     threadCache,
     serverConfigCache,
+    syncStamps,
     vcsRefsCache,
     queryCache,
     ownedDataCleared,
@@ -449,6 +455,15 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
             Effect.sync(() => {
               counters.threadRemoves += 1;
               threadCache.delete(threadKey(environmentId, threadId));
+              syncStamps.delete(stampKey(environmentId, threadId));
+            }),
+          loadSyncStamp: (environmentId, threadId) =>
+            Effect.sync(() =>
+              Option.fromNullishOr(syncStamps.get(stampKey(environmentId, threadId))),
+            ),
+          saveSyncStamp: (environmentId, threadId, stamp) =>
+            Effect.sync(() => {
+              syncStamps.set(stampKey(environmentId, threadId), stamp);
             }),
           loadServerConfig: (environmentId) =>
             Effect.sync(() => Option.fromNullishOr(serverConfigCache.get(environmentId))),
@@ -485,6 +500,9 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
               }
               for (const key of Array.from(vcsRefsCache.keys())) {
                 if (key.startsWith(prefix)) vcsRefsCache.delete(key);
+              }
+              for (const key of Array.from(syncStamps.keys())) {
+                if (key.startsWith(prefix)) syncStamps.delete(key);
               }
               for (const key of Array.from(queryCache.keys())) {
                 if (key.startsWith(prefix)) queryCache.delete(key);

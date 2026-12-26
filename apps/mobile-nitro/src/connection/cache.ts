@@ -2,6 +2,8 @@ import {
   ORCHESTRATION_CACHE_SCHEMA_VERSION,
   Persistence,
   decodeOrDiscardOrchestrationCache,
+  decodeSyncStamp,
+  encodeSyncStamp,
   decodeStoredThreadSnapshot,
   makeServerConfigReuse,
   makeStoredShellSnapshotEncoder,
@@ -273,6 +275,10 @@ const paths = {
     `${paths.environment(environmentId)}/server-config.json`,
   thread: (environmentId: EnvironmentId, threadId: string) =>
     `${paths.environment(environmentId)}/threads/${encodeURIComponent(threadId)}.json`,
+  syncStamp: (environmentId: EnvironmentId, threadId: string | null) =>
+    threadId === null
+      ? `${paths.environment(environmentId)}/shell.stamp.json`
+      : `${paths.environment(environmentId)}/stamps/${encodeURIComponent(threadId)}.json`,
 };
 
 const sharedQueryStore = createEnvironmentQueryStore({
@@ -442,8 +448,18 @@ export const layer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
     ),
     removeThread: Effect.fn("NitroCache.removeThread")((environmentId, threadId) => {
       threadWriteOrder.removeThread(environmentId, threadId);
-      return remove(paths.thread(environmentId, threadId), "remove-thread");
+      return remove(paths.thread(environmentId, threadId), "remove-thread").pipe(
+        Effect.andThen(remove(paths.syncStamp(environmentId, threadId), "remove-thread")),
+      );
     }),
+    loadSyncStamp: Effect.fn("NitroCache.loadSyncStamp")((environmentId, threadId) =>
+      read(paths.syncStamp(environmentId, threadId), "load-sync-stamp").pipe(
+        Effect.map(decodeSyncStamp),
+      ),
+    ),
+    saveSyncStamp: Effect.fn("NitroCache.saveSyncStamp")((environmentId, threadId, stamp) =>
+      write(paths.syncStamp(environmentId, threadId), encodeSyncStamp(stamp), "save-sync-stamp"),
+    ),
     loadServerConfig: Effect.fn("NitroCache.loadServerConfig")((environmentId) =>
       read(paths.serverConfig(environmentId), "load-server-config").pipe(
         Effect.flatMap((raw) => {

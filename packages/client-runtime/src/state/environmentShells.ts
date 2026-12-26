@@ -35,6 +35,12 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
+import {
+  confirmedAtFor,
+  makeSyncStamp,
+  syncPosition,
+  type SyncPosition,
+} from "../platform/syncStamp.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
 import {
   type EnvironmentRpcInput,
@@ -75,6 +81,11 @@ export interface EnvironmentShellState {
   };
   /** Sequences of the thread removals applied since the latest authoritative snapshot. */
   readonly removedAt: ReadonlyMap<ThreadId, number>;
+  /**
+   * When the server last confirmed `snapshot`, in epoch milliseconds on this device's clock.
+   * Published on synchronisation and on disconnect; while live it may lag behind.
+   */
+  readonly lastConfirmedAt?: number;
 }
 
 /** The event sequence an environment's shell has applied through; undefined before its snapshot. */
@@ -255,6 +266,8 @@ interface LiveShell {
   readonly snapshot: OrchestrationV2ShellSnapshot;
   // Read together with the rows, so a save never pairs them with another snapshot's origin.
   readonly origin: Persistence.ShellCacheOrigin | undefined;
+  /** When the server last confirmed these rows; read together with them for the same reason. */
+  readonly confirmedAt: number | undefined;
 }
 
 export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")(function* () {
@@ -286,11 +299,24 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   const cachedSnapshot = Option.map(cached, ({ origin: _origin, ...rows }) =>
     withoutDeferredPullRequests(rows),
   );
+  const cachedConfirmedAt = Option.isNone(cachedSnapshot)
+    ? undefined
+    : yield* confirmedAtFor(cache.loadSyncStamp(environmentId, null), cachedSnapshot.value).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
   const state = yield* SubscriptionRef.make<EnvironmentShellState>({
     ...EMPTY_SHELL_STATE,
     snapshot: cachedSnapshot,
     status: shellStatusForSnapshot(cachedSnapshot),
+    ...(cachedConfirmedAt === undefined ? {} : { lastConfirmedAt: cachedConfirmedAt }),
   });
+  // Moves with every confirmation; the state takes it only where `lastConfirmedAt` says, so
+  // live updates publish nothing extra.
+  let confirmedAt = cachedConfirmedAt;
+  const withConfirmedAt = (current: EnvironmentShellState): EnvironmentShellState =>
+    confirmedAt === undefined || current.lastConfirmedAt === confirmedAt
+      ? current
+      : { ...current, lastConfirmedAt: confirmedAt };
   const awaitingCompletion = yield* Ref.make(false);
   const activeSubscription = yield* Ref.make<ShellSubscription | null>(null);
   const replaceActiveSubscription = (next: ShellSubscription | null) =>
@@ -314,8 +340,29 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     Option.isSome(cachedSnapshot) &&
     Option.isSome(cached) &&
     cached.value.loadPullRequests === undefined
-      ? { snapshot: cachedSnapshot.value, origin: cachedOrigin }
+      ? { snapshot: cachedSnapshot.value, origin: cachedOrigin, confirmedAt: cachedConfirmedAt }
       : undefined;
+  // Where the saved rows stand in the server's history, and the time last written for them.
+  let savedPosition: SyncPosition | undefined = Option.getOrUndefined(
+    Option.map(cachedSnapshot, syncPosition),
+  );
+  let stampedAt = cachedConfirmedAt;
+  // Only rows the cache holds can be stamped: a save that has not happened keeps the old time.
+  const stampSaved = Effect.fnUntraced(function* (at: number | undefined) {
+    if (at === undefined || at === stampedAt || savedPosition === undefined) return;
+    yield* cache.saveSyncStamp(environmentId, null, makeSyncStamp(at, savedPosition)).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          stampedAt = at;
+        }),
+      ),
+      Effect.catch((error) =>
+        Effect.logWarning("Could not persist the environment sync time.").pipe(
+          Effect.annotateLogs({ environmentId, ...safeErrorLogAttributes(error) }),
+        ),
+      ),
+    );
+  });
   // Rows still waiting for their deferred pull request links, which must not be saved:
   // the cache would keep them without links until the next server refresh.
   let pendingLinkRows: ReadonlySet<OrchestrationV2ThreadShell> = new Set();
@@ -325,7 +372,8 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     while (true) {
       if (!(yield* isEnvironmentRegistered)) return;
       const latest = yield* Ref.get(latestLive);
-      if (Option.isNone(latest) || latest.value === lastPersisted) return;
+      if (Option.isNone(latest)) return;
+      if (latest.value === lastPersisted) return yield* stampSaved(latest.value.confirmedAt);
       const { snapshot, origin } = latest.value;
       if (snapshot.threads.some((thread) => pendingLinkRows.has(thread))) return;
       if (
@@ -340,7 +388,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         // Keep the live cursor without rewriting the rows. Remember it here too so a
         // later authoritative reset to a lower sequence still reaches the cache.
         lastPersisted = latest.value;
-        return;
+        return yield* stampSaved(latest.value.confirmedAt);
       }
       const saved = yield* cache.saveShell(environmentId, snapshot, origin).pipe(
         Effect.as(true),
@@ -353,6 +401,8 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       );
       if (!saved) return;
       lastPersisted = latest.value;
+      savedPosition = syncPosition(snapshot);
+      yield* stampSaved(latest.value.confirmedAt);
       if (!flush) return;
     }
   }, persistenceLock.withPermit);
@@ -414,7 +464,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         }
         yield* SubscriptionRef.updateSome(state, (current) => {
           const status = shellStatusForSnapshot(current.snapshot);
-          return current.status === status ? Option.none() : Option.some({ ...current, status });
+          const next = withConfirmedAt(current);
+          return next === current && current.status === status
+            ? Option.none()
+            : Option.some({ ...next, status });
         });
       }),
     )
@@ -433,7 +486,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       }),
       Effect.andThen(
         SubscriptionRef.update(state, (current) => ({
-          ...current,
+          ...withConfirmedAt(current),
           status: shellStatusForSnapshot(current.snapshot),
           error: Option.some(new ShellSyncError({ cause: error })),
         })),
@@ -545,6 +598,8 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     let next = initial;
     let receivedAuthoritativeSnapshot = false;
     let snapshotRequired = false;
+    // Set when a completion marker or a server snapshot is among the items.
+    let publishesConfirmation = false;
     let deltas: Array<ShellStreamEvent> = [];
     const receivedAtMs = yield* Clock.currentTimeMillis;
     const flushDeltas = () => {
@@ -622,6 +677,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         if (Option.isSome(next.snapshot)) {
           const wasWaiting = waiting;
           waiting = false;
+          publishesConfirmation = true;
           const currentSnapshot = next.snapshot.value;
           const caughtUp =
             wasWaiting &&
@@ -677,7 +733,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           ? undefined
           : { resolvedRepositoryIdentityRoots: item.resolvedRepositoryIdentityRoots },
       );
-      if (authoritative) receivedAuthoritativeSnapshot = true;
+      if (authoritative) {
+        receivedAuthoritativeSnapshot = true;
+        publishesConfirmation = true;
+      }
       const generation = authoritative ? ++lastShellGeneration : next.generation;
       // An early HTTP load may publish before a socket claims it. In that case the
       // synchronization marker identifies the replacement session once it catches up.
@@ -728,6 +787,15 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         identity === null ? undefined : { ...identity, snapshotAt: yield* Clock.currentTimeMillis };
       yield* Ref.set(origin, nextOrigin);
     }
+    // Rows are confirmed by a server snapshot, or by a stream that has caught up.
+    const confirmed =
+      !snapshotRequired &&
+      Option.isSome(next.snapshot) &&
+      (receivedAuthoritativeSnapshot || (!waiting && !fromHttp));
+    if (confirmed) {
+      confirmedAt = receivedAtMs;
+      if (publishesConfirmation) next = withConfirmedAt(next);
+    }
     if (next === initial) return receivedAuthoritativeSnapshot;
     if (pendingLinkIds !== undefined && Option.isSome(next.snapshot)) {
       pendingLinkRows =
@@ -738,11 +806,15 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     if (Option.isSome(next.snapshot)) {
       yield* Ref.set(
         latestLive,
-        Option.some({ snapshot: next.snapshot.value, origin: nextOrigin }),
+        Option.some({ snapshot: next.snapshot.value, origin: nextOrigin, confirmedAt }),
       );
     }
     yield* SubscriptionRef.set(state, next);
-    if (next.snapshot !== initial.snapshot && Option.isSome(next.snapshot)) {
+    // A confirmation that changed no rows still moves the saved time.
+    if (
+      (next.snapshot !== initial.snapshot || publishesConfirmation) &&
+      Option.isSome(next.snapshot)
+    ) {
       yield* Queue.offer(persistence, next.snapshot.value);
     }
     return receivedAuthoritativeSnapshot;
@@ -866,7 +938,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       const live = yield* Ref.get(latestLive);
       if (Option.isNone(live)) return;
       const latest = Option.isSome(filled) ? filled.value : live.value.snapshot;
-      yield* Ref.set(latestLive, Option.some({ snapshot: latest, origin: live.value.origin }));
+      yield* Ref.set(latestLive, Option.some({ ...live.value, snapshot: latest }));
       yield* Queue.offer(persistence, latest);
     },
     (effect) => snapshotWriteLock.withPermit(effect),

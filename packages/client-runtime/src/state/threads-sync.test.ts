@@ -53,6 +53,7 @@ import * as ConnectionWakeups from "../connection/wakeups.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
+import type { SyncStamp } from "../platform/syncStamp.ts";
 import {
   ORCHESTRATION_THREAD_CACHE_SCHEMA_VERSION,
   StoredOrchestrationThreadSnapshot,
@@ -142,6 +143,8 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   readonly resumeCache?: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]>;
   readonly loadCached?: ReturnType<Persistence.EnvironmentCacheStore["Service"]["loadThread"]>;
   readonly saveThread?: Persistence.EnvironmentCacheStore["Service"]["saveThread"];
+  /** The store's sync stamps, shared between harnesses to model reopening. */
+  readonly stamps?: Map<ThreadId, SyncStamp>;
   readonly historyPaging?: "enabled" | "no-http" | "no-controller";
   readonly socketSnapshots?: true;
   readonly initialConfig?: Effect.Effect<object>;
@@ -170,6 +173,8 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const supervisorState = yield* SubscriptionRef.make<SupervisorConnectionState>(
     AVAILABLE_CONNECTION_STATE,
   );
+  const stamps = options?.stamps ?? new Map<ThreadId, SyncStamp>();
+  const stampWrites = yield* Queue.unbounded<SyncStamp>();
   const streamFrom = (queue: Queue.Queue<TestThreadInput>) =>
     Stream.fromQueue(queue).pipe(
       Stream.mapEffect((input) =>
@@ -271,6 +276,13 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
         : Effect.succeed(false),
     removeThread: (_environmentId, threadId) =>
       Ref.update(removedThreads, (current) => [...current, threadId]),
+    loadSyncStamp: (_environmentId, threadId) =>
+      Effect.sync(() => Option.fromNullishOr(threadId === null ? undefined : stamps.get(threadId))),
+    saveSyncStamp: (_environmentId, threadId, stamp) =>
+      Effect.suspend(() => {
+        if (threadId !== null) stamps.set(threadId, stamp);
+        return Queue.offer(stampWrites, stamp);
+      }),
     loadServerConfig: () => Effect.succeedNone,
     saveServerConfig: () => Effect.void,
     loadVcsRefs: () => Effect.succeedNone,
@@ -372,6 +384,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     supervisorSession,
     savedThreads,
     removedThreads,
+    stampWrites,
     wakeups,
     replaceSession: SubscriptionRef.set(
       supervisorSession,
@@ -765,6 +778,66 @@ describe("EnvironmentThreads", () => {
         expect(settled.status).toBe(status);
         expect(yield* Ref.get(harness.loaderCalls)).toBe(after);
       }),
+  );
+
+  it.effect("keeps when a saved thread was last in step across a reopen", () =>
+    Effect.gen(function* () {
+      const stamps = new Map<ThreadId, SyncStamp>();
+      // Each scope is a fresh open with nothing held in memory, and the server has no changes.
+      const syncOnce = Effect.scoped(
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            cached: BASE_PROJECTION,
+            completionMarker: true,
+            stamps,
+          });
+          yield* Queue.offer(harness.inputs, synchronized());
+          const written = yield* Queue.take(harness.stampWrites);
+          expect(yield* Ref.get(harness.savedThreads)).toEqual([]);
+          // The clock moves on and the host drops: the time shown stays the sync time.
+          yield* awaitThreadState(harness.observed, (value) => value.status === "live");
+          yield* TestClock.adjust("1 hour");
+          yield* SubscriptionRef.set(harness.supervisorState, AVAILABLE_CONNECTION_STATE);
+          yield* SubscriptionRef.set(harness.supervisorSession, Option.none());
+          const dropped = yield* awaitThreadState(
+            harness.observed,
+            (value) => value.status === "cached",
+          );
+          expect(dropped.lastConfirmedAt).toBe(written.confirmedAt);
+          return written.confirmedAt;
+        }),
+      );
+
+      yield* TestClock.setTime(1_000);
+      expect(yield* syncOnce).toBe(1_000);
+      yield* TestClock.setTime(5_000);
+      expect(yield* syncOnce).toBe(5_000);
+
+      yield* TestClock.setTime(9_000);
+      const reopened = yield* makeHarness({
+        cached: BASE_PROJECTION,
+        completionMarker: true,
+        stamps,
+      });
+      const shown = yield* awaitThreadState(reopened.observed, (value) =>
+        Option.isSome(value.data),
+      );
+      expect(shown.lastConfirmedAt).toBe(5_000);
+    }),
+  );
+
+  it.effect("gives no time to a copy the stored time does not belong to", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        cached: BASE_PROJECTION,
+        completionMarker: true,
+        stamps: new Map([
+          [THREAD_ID, { confirmedAt: 1_000, snapshotSequence: CACHED_SNAPSHOT_SEQUENCE - 1 }],
+        ]),
+      });
+      const shown = yield* awaitThreadState(harness.observed, (value) => Option.isSome(value.data));
+      expect(shown.lastConfirmedAt).toBeUndefined();
+    }),
   );
 
   it.effect("resumes a warm cache via afterSequence without an HTTP fetch", () =>
