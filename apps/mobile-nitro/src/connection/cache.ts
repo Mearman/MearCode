@@ -2,8 +2,6 @@ import {
   ORCHESTRATION_CACHE_SCHEMA_VERSION,
   Persistence,
   decodeOrDiscardOrchestrationCache,
-  decodeSyncStamp,
-  encodeSyncStamp,
   decodeStoredThreadSnapshot,
   makeServerConfigReuse,
   makeStoredShellSnapshotEncoder,
@@ -29,6 +27,7 @@ import { onLiveThreadShellDrawn } from "../platform/startupTrace.ts";
 import { isListScrolling, waitForScrollIdle } from "../ui/uikit.ts";
 import { createImageStore } from "./imageStore.ts";
 import { createEnvironmentQueryStore } from "./queryCache.ts";
+import { createSyncStampStore } from "./syncStampStore.ts";
 
 const waitUntilScrollIdle = Effect.suspend(() =>
   isListScrolling()
@@ -275,10 +274,6 @@ const paths = {
     `${paths.environment(environmentId)}/server-config.json`,
   thread: (environmentId: EnvironmentId, threadId: string) =>
     `${paths.environment(environmentId)}/threads/${encodeURIComponent(threadId)}.json`,
-  syncStamp: (environmentId: EnvironmentId, threadId: string | null) =>
-    threadId === null
-      ? `${paths.environment(environmentId)}/shell.stamp.json`
-      : `${paths.environment(environmentId)}/stamps/${encodeURIComponent(threadId)}.json`,
 };
 
 const sharedQueryStore = createEnvironmentQueryStore({
@@ -326,6 +321,13 @@ const remove = (path: string, operation: Operation) =>
     try: () => t3Platform().removeCacheFiles(path),
     catch: persistenceError(operation),
   });
+
+const syncStamps = createSyncStampStore({
+  read: (path) => read(path, "load-sync-stamp"),
+  write: (path, contents) => write(path, contents, "save-sync-stamp"),
+  remove: (path) => remove(path, "remove-thread"),
+  waitUntilIdle: waitUntilScrollIdle,
+});
 
 /** Decodes a cached record, dropping the file when it no longer decodes (an older schema). */
 const loadRecord = <A, B, E>(input: {
@@ -449,17 +451,11 @@ export const layer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
     removeThread: Effect.fn("NitroCache.removeThread")((environmentId, threadId) => {
       threadWriteOrder.removeThread(environmentId, threadId);
       return remove(paths.thread(environmentId, threadId), "remove-thread").pipe(
-        Effect.andThen(remove(paths.syncStamp(environmentId, threadId), "remove-thread")),
+        Effect.andThen(syncStamps.remove(environmentId, threadId)),
       );
     }),
-    loadSyncStamp: Effect.fn("NitroCache.loadSyncStamp")((environmentId, threadId) =>
-      read(paths.syncStamp(environmentId, threadId), "load-sync-stamp").pipe(
-        Effect.map(decodeSyncStamp),
-      ),
-    ),
-    saveSyncStamp: Effect.fn("NitroCache.saveSyncStamp")((environmentId, threadId, stamp) =>
-      write(paths.syncStamp(environmentId, threadId), encodeSyncStamp(stamp), "save-sync-stamp"),
-    ),
+    loadSyncStamp: Effect.fn("NitroCache.loadSyncStamp")(syncStamps.load),
+    saveSyncStamp: Effect.fn("NitroCache.saveSyncStamp")(syncStamps.save),
     loadServerConfig: Effect.fn("NitroCache.loadServerConfig")((environmentId) =>
       read(paths.serverConfig(environmentId), "load-server-config").pipe(
         Effect.flatMap((raw) => {

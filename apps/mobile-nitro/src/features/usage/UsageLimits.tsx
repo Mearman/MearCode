@@ -61,9 +61,14 @@ const PACE_LABEL = {
 
 const IDLE_ATOM = Atom.make(undefined);
 
-/** Epoch ms floored to the minute, advancing each wall-clock minute. */
-export function useNowMinuteMs(): number {
-  const minute = useSyncExternalStore(minuteTick.subscribe, minuteTick.getSnapshot);
+const holdMinute = () => () => undefined;
+
+/** Epoch ms floored to the minute, advancing each wall-clock minute while `live`. */
+export function useNowMinuteMs(live = true): number {
+  const minute = useSyncExternalStore(
+    live ? minuteTick.subscribe : holdMinute,
+    minuteTick.getSnapshot,
+  );
   return Date.parse(`${minute}:00Z`);
 }
 

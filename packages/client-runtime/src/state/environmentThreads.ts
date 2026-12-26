@@ -553,6 +553,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       ),
     );
   });
+  // A slow store must hold up neither `applyLock` nor the connection loop, so their stamps are
+  // written by a fiber of their own.
+  const stampRequests = yield* Queue.sliding<void>(1);
+  const requestStamp = Queue.offer(stampRequests, undefined);
   const persistence = yield* Queue.sliding<OrchestrationV2ThreadDetailSnapshot>(1);
   let queuedSnapshot = Option.getOrUndefined(cached);
   let savedSnapshot = queuedSnapshot;
@@ -599,7 +603,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           }),
         ),
       ),
-      Effect.andThen(stampSaved),
+      Effect.andThen(requestStamp),
       Effect.catch((error) =>
         Effect.logWarning("Could not persist the thread cache.").pipe(
           Effect.annotateLogs({
@@ -645,6 +649,12 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   // Each save rewrites the whole snapshot (often an IndexedDB blob file), and
   // closing the thread saves the latest state anyway, so this only bounds crash staleness.
   yield* runCachePersistence(persistence, persist, "2 minutes").pipe(Effect.forkScoped);
+  // Forked after the finalizer above, so it has stopped before that writes the last stamp.
+  yield* Queue.take(stampRequests).pipe(
+    Effect.andThen(stampSaved),
+    Effect.forever,
+    Effect.forkScoped,
+  );
 
   const setConnecting = SubscriptionRef.update(state, (current) =>
     current.status === "deleted" || Option.isSome(current.error)
@@ -670,7 +680,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       ...withConfirmedAt(current),
       status: current.status === "deleted" ? current.status : statusWithoutLiveData(current.data),
     }));
-    yield* stampSaved;
+    yield* requestStamp;
   });
   const setStreamError = (error: ThreadSyncError) =>
     Ref.set(awaitingCompletion, false).pipe(
@@ -1312,7 +1322,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         }
         yield* remember(items);
         // A catch-up that changed nothing saves no copy, so the time is written on its own.
-        if (completed) yield* stampSaved;
+        if (completed) yield* requestStamp;
       }),
     );
   });

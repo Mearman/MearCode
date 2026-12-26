@@ -642,6 +642,11 @@ describe("mobile SQLite environment cache store", () => {
       );
       yield* save;
       expect(yield* both).toEqual([Option.some(stamp), Option.some(stamp)]);
+      // An older build's storage screen decodes only the kinds it knows.
+      expect([...memory.values.keys()].sort()).toEqual([
+        cacheId(ENVIRONMENT_ID, "shell", "stamp"),
+        cacheId(ENVIRONMENT_ID, "thread", `${THREAD_ID}:stamp`),
+      ]);
       yield* store.removeThread(ENVIRONMENT_ID, THREAD_ID);
       expect(yield* both).toEqual([Option.some(stamp), Option.none()]);
       yield* save;
@@ -669,12 +674,18 @@ describe("mobile SQLite environment cache store", () => {
           .saveThread(ENVIRONMENT_ID, { ...THREAD_SNAPSHOT, snapshotSequence: 2 })
           .pipe(Effect.forkChild({ startImmediately: true }));
 
+        const stampSave = yield* store
+          .saveSyncStamp(ENVIRONMENT_ID, null, { confirmedAt: 1, snapshotSequence: 1 })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+
         yield* Effect.yieldNow;
+        expect(memory.values.has(cacheId(ENVIRONMENT_ID, "shell", "stamp"))).toBe(false);
         expect(memory.values.has(cacheId(ENVIRONMENT_ID, "shell", "snapshot"))).toBe(false);
         expect(memory.values.has(cacheId(ENVIRONMENT_ID, "thread", THREAD_ID))).toBe(false);
 
         setListScrolling(false, scrollOwner);
         yield* Fiber.join(shellSave);
+        yield* Fiber.join(stampSave);
         yield* Fiber.join(olderThreadSave);
         yield* Fiber.join(newerThreadSave);
 

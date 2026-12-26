@@ -35,8 +35,14 @@ const SERVER_CONFIG_CACHE_SCHEMA_VERSION = 1;
 const VCS_REFS_CACHE_SCHEMA_VERSION = 1;
 const SYNC_STAMP_SCHEMA_VERSION = 1;
 
-const syncStampCacheKey = (threadId: string | null) =>
-  threadId === null ? "shell" : `thread:${threadId}`;
+/**
+ * Stamps sit under the kinds of the copies they belong to: an older build's storage screen
+ * fails to read a kind it does not know.
+ */
+const syncStampRow = (threadId: string | null) =>
+  threadId === null
+    ? ({ kind: "shell", cacheKey: "stamp" } as const)
+    : ({ kind: "thread", cacheKey: `${threadId}:stamp` } as const);
 
 const StoredServerConfig = Schema.Struct({
   schemaVersion: Schema.Literal(SERVER_CONFIG_CACHE_SCHEMA_VERSION),
@@ -289,34 +295,37 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
     ),
     removeThread: Effect.fn("MobileEnvironmentCache.removeThread")((environmentId, threadId) => {
       threadWriteOrder.removeThread(environmentId, threadId);
+      const stamp = syncStampRow(threadId);
       return database
         .removeCache(environmentId, "thread", threadId)
         .pipe(
-          Effect.andThen(
-            database.removeCache(environmentId, "sync-stamp", syncStampCacheKey(threadId)),
-          ),
+          Effect.andThen(database.removeCache(environmentId, stamp.kind, stamp.cacheKey)),
           Effect.mapError(mapDatabaseError("remove-thread")),
         );
     }),
-    loadSyncStamp: Effect.fn("MobileEnvironmentCache.loadSyncStamp")((environmentId, threadId) =>
-      database
-        .loadCache(environmentId, "sync-stamp", syncStampCacheKey(threadId))
+    loadSyncStamp: Effect.fn("MobileEnvironmentCache.loadSyncStamp")((environmentId, threadId) => {
+      const row = syncStampRow(threadId);
+      return database
+        .loadCache(environmentId, row.kind, row.cacheKey)
         .pipe(
           Effect.map(Option.flatMap(decodeSyncStamp)),
           Effect.mapError(mapDatabaseError("load-sync-stamp")),
-        ),
-    ),
+        );
+    }),
     saveSyncStamp: Effect.fn("MobileEnvironmentCache.saveSyncStamp")(
-      (environmentId, threadId, stamp) =>
-        database
+      function* (environmentId, threadId, stamp) {
+        yield* waitUntilScrollIdle;
+        const row = syncStampRow(threadId);
+        yield* database
           .saveCache(
             environmentId,
-            "sync-stamp",
-            syncStampCacheKey(threadId),
+            row.kind,
+            row.cacheKey,
             SYNC_STAMP_SCHEMA_VERSION,
             encodeSyncStamp(stamp),
           )
-          .pipe(Effect.mapError(mapDatabaseError("save-sync-stamp"))),
+          .pipe(Effect.mapError(mapDatabaseError("save-sync-stamp")));
+      },
     ),
     loadServerConfig: Effect.fn("MobileEnvironmentCache.loadServerConfig")((environmentId) =>
       loadDecodedCache({
