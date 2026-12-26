@@ -17,7 +17,7 @@ import {
   type OrchestratorMcpImportedMessage,
   type OrchestratorMcpThreadImportInput,
 } from "@t3tools/contracts/orchestratorMcp";
-import { ThreadHandoffError, type PeerLink } from "@t3tools/contracts/peerLink";
+import { ThreadHandoffError, type PeerLinkSummary } from "@t3tools/contracts/peerLink";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ThreadHandoffOption, ThreadHandoffProjectChoice } from "@t3tools/contracts/rpc";
 import * as Context from "effect/Context";
@@ -67,11 +67,9 @@ const LFS_DOWNLOAD_GUIDANCE =
 type HandoffState = OrchestrationV2ThreadHandoff["state"];
 
 /**
- * Moves a thread to a linked environment with its conversation and files. One copy stays
- * live: this one takes no turns while moving and only reads once moved; a failed move releases
- * it. An agent can only ask, with a card in its thread: the user accepts it and picks the
- * machine, unless `moveThreadsWithoutApproval` is on here and the agent named a machine that
- * can take the thread as it stands. Accepted mid-turn, it waits for the turn to end, and a message before then cancels.
+ * Moves a thread and its files to a linked environment. One copy stays live, and a failed move releases it.
+ * An agent asks with a card, which its user accepts, or `moveThreadsWithoutApproval` does for a usable suggestion.
+ * Accepted mid-turn, the move waits for the turn to end, and a message before then cancels it.
  */
 export class ThreadHandoff extends Context.Service<
   ThreadHandoff,
@@ -1119,7 +1117,7 @@ const make = Effect.gen(function* () {
 
   const destinationFor = (
     thread: OrchestrationV2AppThread,
-    link: PeerLink,
+    link: PeerLinkSummary,
     { notGit, scratch }: { readonly notGit: boolean; readonly scratch: boolean },
   ): Effect.Effect<ThreadHandoffOption> => {
     const destination = { environmentId: link.environmentId, label: link.label };
@@ -1321,8 +1319,11 @@ const make = Effect.gen(function* () {
       );
       if (input.environmentId === undefined || !(yield* movesWithoutApproval)) return suggestion;
       // Anything a person would have to settle leaves the card up for them.
-      if (suggested === undefined) return suggestion;
-      const destination = yield* destinationFor(thread, suggested, yield* folderOf(thread));
+      const listed = (yield* links.list.pipe(Effect.orElseSucceed(() => []))).find(
+        (link) => link.environmentId === input.environmentId,
+      );
+      if (listed === undefined) return suggestion;
+      const destination = yield* destinationFor(thread, listed, yield* folderOf(thread));
       const named = input.projectId;
       const usable =
         named === undefined
