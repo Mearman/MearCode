@@ -27,6 +27,8 @@ import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import {
   injectMcpAppCsp,
@@ -37,6 +39,7 @@ import {
 } from "@t3tools/shared/mcpApp";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { ORCHESTRATION_PROTOCOL_HEADER } from "@t3tools/contracts/environment";
+import { ENVIRONMENT_DESCRIPTOR_PATH, EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import { layerOtlpSerialization } from "@t3tools/shared/observability";
 import {
   DESKTOP_READINESS_PROOF_PATH,
@@ -50,6 +53,7 @@ import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ServerConfig from "./config.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
+import { descriptorOf } from "./peer/PeerLinks.testkit.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 
@@ -416,6 +420,40 @@ it.layer(layerBrowserTraceAuth)("browser trace export", (it) => {
       expect(logged).toContain("Failed to export browser OTLP traces");
       expect(logged).not.toContain("url-password");
       expect(logged).not.toContain("query-secret");
+    }),
+  );
+});
+
+describe("environment description", () => {
+  class MetadataApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.metadata) {}
+
+  it.effect("answers from the public descriptor while the full one is not ready", () =>
+    Effect.gen(function* () {
+      const descriptor = descriptorOf("environment-test", "Test");
+      const layerDescriptors = Layer.mergeAll(
+        Layer.succeed(ServerEnvironment.ServerEnvironmentPublicDescriptor, {
+          get: Effect.succeed(descriptor),
+        }),
+        Layer.succeed(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(descriptor.environmentId),
+          getDescriptor: Effect.never,
+        }),
+      );
+      const { handler, dispose } = HttpRouter.toWebHandler(
+        HttpApiBuilder.layer(MetadataApi).pipe(
+          Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
+          Layer.provideMerge(layerDescriptors),
+          Layer.provide(NodeHttpServer.layerHttpServices),
+        ),
+        { disableLogger: true },
+      );
+      yield* Effect.addFinalizer(() => Effect.promise(() => dispose()));
+
+      const response = yield* Effect.promise(() =>
+        handler(new Request(`http://127.0.0.1${ENVIRONMENT_DESCRIPTOR_PATH}`)),
+      );
+
+      expect(response.status).toBe(200);
     }),
   );
 });

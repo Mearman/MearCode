@@ -83,11 +83,11 @@ export const freePort = () =>
     });
   });
 
-// The server listens before it serves and answers 503 until startup finishes.
+// The server listens before it takes commands. This route takes a ready server; the description does not.
 const waitForServing = Effect.fn("environment.waitForServing")(function* (origin: string) {
   const http = yield* HttpClient.HttpClient;
   for (let attempt = 0; attempt < 120; attempt++) {
-    const status = yield* http.get(`${origin}/.well-known/t3/environment`).pipe(
+    const status = yield* http.get(`${origin}/api/auth/session`).pipe(
       Effect.map((response) => response.status),
       Effect.orElseSucceed(() => 0),
     );
