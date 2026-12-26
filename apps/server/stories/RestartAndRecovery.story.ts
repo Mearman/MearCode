@@ -874,6 +874,106 @@ describe("Spec: Turns cut by a lost provider", () => {
     );
   });
 
+  const refuseStart = (thread: ThreadId) => [
+    Story.call(Provider.startTurn, { threadId: thread }),
+    Story.fail(
+      Provider.startTurn,
+      Provider.startError("session busy", { refusedBeforePrompt: true }),
+    ),
+  ];
+  const stillDown = (thread: ThreadId) =>
+    Story.emit(Provider.turnFailed(thread, { message: "still down", class: "transport_error" }));
+  const tickReleased = (thread: ThreadId) => [
+    Story.turnStarts(thread, /second tick/),
+    // What the person queued still waits for them.
+    Story.projection(thread, (p) => {
+      const mine = p.messages.find((message) => message.text === "mine");
+      assert.isTrue(p.runs.find((run) => run.userMessageId === mine?.id)?.queueHeld);
+    }),
+  ];
+
+  it.effect.each([
+    {
+      name: "a retry finds continuing turned off",
+      steps: (t: ThreadId) => [
+        Story.emit(lost(t)),
+        refuseStart(t),
+        Story.updateSettings({ continueThreadsAfterServerUpdate: false }),
+        Story.advance("1 minute"),
+      ],
+    },
+    {
+      name: "every start retry is refused",
+      steps: (t: ThreadId) => [
+        Story.emit(lost(t)),
+        refuseStart(t),
+        Story.advance("1 minute"),
+        refuseStart(t),
+        Story.advance("3 minutes"),
+        refuseStart(t),
+      ],
+    },
+    {
+      name: "a retry starts and then fails",
+      steps: (t: ThreadId) => [
+        Story.emit(lost(t)),
+        refuseStart(t),
+        Story.advance("61 seconds"),
+        Story.turnStarts(t),
+        stillDown(t),
+      ],
+    },
+    {
+      name: "the server restarts on the continuation and the next one fails",
+      steps: (t: ThreadId) => [
+        Story.emit(lost(t)),
+        Story.turnStarts(t),
+        Story.reconcile("startup"),
+        Story.turnStarts(t),
+        stillDown(t),
+      ],
+    },
+    {
+      name: "restarts reach the loss limit",
+      steps: (t: ThreadId) => [
+        ...[1, 2, 3].flatMap(() => [
+          Story.advance("8 minutes"),
+          Story.reconcile("startup"),
+          Story.turnStarts(t),
+        ]),
+        Story.advance("8 minutes"),
+        Story.reconcile("startup"),
+      ],
+    },
+    {
+      name: "a restart's own continuation fails",
+      steps: (t: ThreadId) => [Story.reconcile("startup"), Story.turnStarts(t), stillDown(t)],
+    },
+  ])("releases a scheduled tick when $name", ({ name, steps }) => {
+    const t1 = Thread.ref(`cut-tick-${name.replaceAll(/[^a-z]+/g, "-")}`);
+    return story(...scheduledRunCut(t1), ...steps(t1), ...tickReleased(t1));
+  });
+
+  it.effect("still says the runtime exited when a lost turn's continuation is retried", () => {
+    const t1 = Thread.ref("cut-retry-wording");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(lost(t1)),
+      refuseStart(t1),
+      Story.advance("1 minute"),
+      Story.turnStarts(t1),
+      Story.projection(t1, (p) => {
+        assert.deepEqual(
+          p.messages.flatMap((m) => (m.notification ? [m.notification.summary] : [])),
+          [
+            "The agent runtime exited and T3 Code resumed this turn",
+            "The agent runtime exited and T3 Code resumed this turn",
+          ],
+        );
+      }),
+    );
+  });
+
   it.effect("continues a turn the server restarted on while its lost stream was settling", () => {
     const t1 = Thread.ref("cut-restart-window");
     return story(
