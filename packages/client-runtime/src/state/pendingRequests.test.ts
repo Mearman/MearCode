@@ -492,6 +492,9 @@ describe("pending requests without their thread", () => {
       registry.set(fromThread, own);
       expect(registry.get(atoms.loadFailedAtom(ref))).toBe(false);
       expect(registry.get(atoms.childLoadFailedAtom(ref))).toBe(true);
+      const [held] = registry.get(atoms.pendingRequestsAtom(ref))!.approvals;
+      expect(held?.detail).toBe("rm -r build");
+      expect(held?.cut).toBeUndefined();
       registry.set(fromThread, null);
 
       lost = false;
@@ -502,6 +505,58 @@ describe("pending requests without their thread", () => {
       );
       expect(Option.getOrThrow(whole)?.approvals[0]?.cut).toBeUndefined();
       expect(registry.get(atoms.loadFailedAtom(ref))).toBe(false);
+    }),
+  );
+
+  it.effect("offers a retry for a secret card that did not load, then shows it", () =>
+    Effect.gen(function* () {
+      const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };
+      const secret = {
+        ...base("secret"),
+        type: "secret_request" as const,
+        label: "Token",
+        reason: "To publish",
+        secretStatus: "pending" as const,
+      };
+      const card: OrchestrationV2PendingRequests = {
+        snapshotSequence: 1,
+        runtimeRequests: [],
+        turnItems: [secret],
+        cut: [],
+      };
+      let lost = true;
+      const supervisor = yield* makeSupervisor({
+        reads: [],
+        commands: [],
+        capability: true,
+        serve: (requested) => {
+          if (requested.requestId === undefined) {
+            return {
+              ...card,
+              turnItems: [{ ...secret, reason: "" }],
+              cut: [RuntimeRequestId.make(secret.id)],
+            };
+          }
+          return lost ? Effect.fail({ _tag: "Lost" }) : card;
+        },
+      });
+      const { atoms, registry } = yield* mountAtoms(supervisor, waiting(secret.id, 1));
+      const failed = yield* Effect.forkChild(
+        AtomRegistry.toStream(registry, atoms.loadFailedAtom(ref)).pipe(
+          Stream.filter((value) => value),
+          Stream.runHead,
+        ),
+      );
+      yield* TestClock.adjust("1 minute");
+      yield* Fiber.join(failed);
+
+      lost = false;
+      atoms.retry(registry, ref);
+      const cards = yield* AtomRegistry.toStream(registry, atoms.waitingCardsAtom(ref)).pipe(
+        Stream.filter((rows) => rows.length > 0),
+        Stream.runHead,
+      );
+      expect(Option.getOrThrow(cards)[0]?.item).toMatchObject({ reason: "To publish" });
     }),
   );
 
