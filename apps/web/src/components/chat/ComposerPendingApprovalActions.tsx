@@ -61,11 +61,12 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   const m = useMessages();
   const canRememberApproval = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   // Provider options carry server-authored labels; only the built-in defaults are translated.
-  const options: ReadonlyArray<ProviderApprovalOption> = approvalDecisionOptions(
-    { cut },
-    providerOptions ??
-      DEFAULT_APPROVAL_OPTIONS.map((option) => ({ ...option, label: m(option.label) })),
-  );
+  const options: ReadonlyArray<ProviderApprovalOption> =
+    approvalDecisionOptions<ProviderApprovalOption>(
+      { cut },
+      providerOptions ??
+        DEFAULT_APPROVAL_OPTIONS.map((option) => ({ ...option, label: m(option.label) })),
+    );
   const primaryOptions = options.filter(
     (option) => option.decision === "decline" || option.decision === "accept",
   );

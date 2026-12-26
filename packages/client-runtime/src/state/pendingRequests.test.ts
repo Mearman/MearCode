@@ -24,6 +24,7 @@ import {
   AVAILABLE_CONNECTION_STATE,
   PrimaryConnectionTarget,
   type PreparedConnection,
+  type SupervisorConnectionState,
 } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { respondToThreadUserInput } from "../operations/commands.ts";
@@ -126,6 +127,11 @@ const makeSupervisor = Effect.fn("TestPendingRequests.makeSupervisor")(function*
       threadSnapshotPagination: true,
     } as never),
   } as unknown as RpcSession.RpcSession;
+  const connected: SupervisorConnectionState = {
+    ...AVAILABLE_CONNECTION_STATE,
+    desired: true,
+    phase: "connected",
+  };
   return EnvironmentSupervisor.EnvironmentSupervisor.of({
     target: new PrimaryConnectionTarget({
       environmentId: EnvironmentId.make("environment-1"),
@@ -133,11 +139,7 @@ const makeSupervisor = Effect.fn("TestPendingRequests.makeSupervisor")(function*
       httpBaseUrl: "https://environment.example.test",
       wsBaseUrl: "wss://environment.example.test",
     }),
-    state: yield* SubscriptionRef.make({
-      ...AVAILABLE_CONNECTION_STATE,
-      desired: true,
-      phase: "connected" as const,
-    }),
+    state: yield* SubscriptionRef.make(connected),
     session: yield* SubscriptionRef.make(Option.some(session)),
     prepared: yield* SubscriptionRef.make(Option.some({} as PreparedConnection)),
     connect: Effect.void,
