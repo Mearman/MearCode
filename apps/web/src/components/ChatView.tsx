@@ -495,7 +495,7 @@ import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/Thre
 import { ThreadNow, ThreadSyncStatus, SavedCopyStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
-import { threadModeNeedsSaving } from "@t3tools/client-runtime/state/unreadable-thread";
+import { saveThreadModes } from "@t3tools/client-runtime/state/resume-thread";
 import { useDelayedStatus } from "../hooks/useDelayedStatus";
 import { useTimelineFollow } from "./chat/useTimelineFollow";
 import {
@@ -2590,37 +2590,14 @@ export default function ChatView(props: ChatViewProps) {
       }
     }
 
-    if (threadModeNeedsSaving(serverThread, "runtimeMode", input.runtimeMode)) {
-      result = mapAtomCommandResult(
-        await setThreadRuntimeMode({
-          environmentId,
-          input: {
-            threadId: input.threadId,
-            runtimeMode: input.runtimeMode,
-            createdAt: input.createdAt,
-          },
-        }),
-        () => undefined,
-      );
-      if (result._tag === "Failure") {
-        return result;
-      }
-    }
-
-    if (threadModeNeedsSaving(serverThread, "interactionMode", input.interactionMode)) {
-      result = mapAtomCommandResult(
-        await setThreadInteractionMode({
-          environmentId,
-          input: {
-            threadId: input.threadId,
-            interactionMode: input.interactionMode,
-            createdAt: input.createdAt,
-          },
-        }),
-        () => undefined,
-      );
-    }
-    return result;
+    const saved = await saveThreadModes({
+      ...input,
+      environmentId,
+      thread: serverThread,
+      setRuntimeMode: setThreadRuntimeMode,
+      setInteractionMode: setThreadInteractionMode,
+    });
+    return saved === null ? result : mapAtomCommandResult(saved, () => undefined);
   };
 
   const {

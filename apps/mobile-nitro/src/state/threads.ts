@@ -27,11 +27,9 @@ import {
   unloadedOlderSettledCount,
 } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { saveThreadModes } from "@t3tools/client-runtime/state/resume-thread";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import {
-  savesModelPickAtOnce,
-  threadModeNeedsSaving,
-} from "@t3tools/client-runtime/state/unreadable-thread";
+import { savesModelPickAtOnce } from "@t3tools/client-runtime/state/unreadable-thread";
 import {
   type EnvironmentId,
   type ProjectId,
@@ -473,29 +471,27 @@ export function sendMessage(
         ...(input.onSent ? { waitForSession: true, onSent: input.onSent } : {}),
       },
     });
-  const saveModes = async () => {
+  const deliver = async () => {
     // A turn on an existing thread runs with the thread's saved modes, not the turn's.
-    if (threadModeNeedsSaving(thread.projection.thread, "runtimeMode", runtimeMode)) {
-      const saved = await runAtomCommand(appAtomRegistry, threadEnvironment.setRuntimeMode, {
-        environmentId: input.environmentId,
-        input: { threadId: input.threadId, runtimeMode },
-      });
-      if (saved._tag === "Failure") return saved;
-      // Released on the reply, so a later change from another client shows.
+    const saved = await saveThreadModes({
+      environmentId: input.environmentId,
+      threadId: input.threadId,
+      thread: thread.projection.thread,
+      runtimeMode,
+      interactionMode,
+      createdAt: new Date().toISOString(),
+      setRuntimeMode: (request) =>
+        runAtomCommand(appAtomRegistry, threadEnvironment.setRuntimeMode, request),
+      setInteractionMode: (request) =>
+        runAtomCommand(appAtomRegistry, threadEnvironment.setInteractionMode, request),
+    });
+    if (saved?._tag === "Failure") return saved;
+    // Released on the reply, so a later change from another client shows.
+    if (saved !== null) {
       updateComposerSettings(input, ({ runtimeMode: current, ...rest }) =>
         current === undefined || current === runtimeMode ? rest : { ...rest, runtimeMode: current },
       );
     }
-    return threadModeNeedsSaving(thread.projection.thread, "interactionMode", interactionMode)
-      ? runAtomCommand(appAtomRegistry, threadEnvironment.setInteractionMode, {
-          environmentId: input.environmentId,
-          input: { threadId: input.threadId, interactionMode },
-        })
-      : null;
-  };
-  const deliver = async () => {
-    const saved = await saveModes();
-    if (saved?._tag === "Failure") return saved;
     const compacted = input.compactFirst ? await compact() : null;
     return compacted?._tag === "Failure" ? compacted : send();
   };
