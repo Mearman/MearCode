@@ -8426,6 +8426,7 @@
   "32f50e2de26da758": "Versão",
   "7bc4713b617218c1": "servidor",
   "a6fb12d3c1a0859c": "Tentar atualizar novamente",
+  "9fa72c06f5051a89": "Os agentes podem mover a conversa desta máquina para um ambiente vinculado sem perguntar antes.",
   "72dea87608e4858d": ["Atualizar para ", ["version"]],
   "8989a7161d9ee018": "Permite que outros dispositivos abram os servidores locais desta máquina: abas do navegador carregadas no dispositivo, Abrir neste dispositivo e encaminhamento de portas. Desativado: as abas do navegador são transmitidas desta máquina.",
   "5eb790ca0f90e09a": "Permitir o túnel de pré-visualização",
