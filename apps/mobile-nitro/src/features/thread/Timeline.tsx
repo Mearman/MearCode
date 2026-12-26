@@ -63,11 +63,20 @@ import { replaceComposerContextReferences } from "@t3tools/shared/composerContex
 import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@t3tools/shared/proposedPlanText";
-import { hostedThreadLink } from "@t3tools/shared/threadLinks";
+import { hostedMessageLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, plural, part } from "gt-i18n";
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  memo,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import { useSecondClock } from "../../lib/useSecondClock.ts";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
@@ -446,6 +455,8 @@ export const CopyButton = memo(function CopyButton(props: {
   readonly text: string;
   readonly size?: number;
   readonly title?: string;
+  /** The button's symbol before the copy; a copy sheet by default. */
+  readonly icon?: ComponentProps<typeof Icon>["name"];
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -478,10 +489,28 @@ export const CopyButton = memo(function CopyButton(props: {
       accessibilityTitle={copied ? m(msg("Copied")) : (props.title ?? m(msg("Copy message")))}
       layout={layout}
     >
-      <Icon name={copied ? "checkmark" : "doc.on.doc"} size={13} color={theme.iconSubtle} />
+      <Icon
+        name={copied ? "checkmark" : (props.icon ?? "doc.on.doc")}
+        size={13}
+        color={theme.iconSubtle}
+      />
     </Pressable>
   );
 });
+
+/** Copies a link that opens this thread at the message. */
+function MessageLinkButton(props: { readonly messageId: MessageId; readonly size?: number }) {
+  const m = useMessages();
+  const { threadRef } = useActions();
+  return (
+    <CopyButton
+      text={hostedMessageLink(threadRef, props.messageId)}
+      title={m(msg("Copy message link"))}
+      icon="link"
+      {...(props.size === undefined ? {} : { size: props.size })}
+    />
+  );
+}
 
 export function automationRowId(messageId: string): string {
   return `automation:${messageId}`;
@@ -770,6 +799,7 @@ const AutomationMessage = memo(function AutomationMessage(props: {
               {formatMessageTime(message.createdAt)}
             </Text>
             {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
+            <MessageLinkButton messageId={message.id} />
           </View>
         ) : null}
       </View>
@@ -954,6 +984,7 @@ const UserMessage = memo(function UserMessage(props: {
             {formatMessageTime(message.createdAt)}
           </Text>
           {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
+          <MessageLinkButton messageId={message.id} />
         </View>
       </View>
     </View>
@@ -1021,6 +1052,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
       {props.showMeta ? (
         <View layout={ASSISTANT_META_LAYOUT}>
           <CopyButton text={text} size={30} />
+          <MessageLinkButton messageId={message.id} size={30} />
           {canQuote && hasText ? (
             <Pressable
               onPress={() =>

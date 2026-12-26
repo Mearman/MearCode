@@ -1,3 +1,5 @@
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useAtomValue } from "@effect/atom-react";
 import type { AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -283,6 +285,10 @@ function linkedThreadRef(link: ThreadLink, messageEnvironmentId: EnvironmentId):
  */
 export function openThreadLink(navigation: Navigation, via: ScopedThreadRef, link: ThreadLink) {
   const ref = linkedThreadRef(link, via.environmentId);
+  // Also when the thread is already on top: it still has to scroll.
+  if (link.messageId !== undefined) {
+    requestThreadMessageJump(scopedThreadKey(ref), link.messageId);
+  }
   const state = navigation.getState();
   const step = threadLinkStep(state.routes, state.index, ref);
   if (step === "stay") return;
