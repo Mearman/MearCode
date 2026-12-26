@@ -5787,6 +5787,7 @@
   "4b8bc85206949238": ["Uma mensagem pode ter no máximo ", ["max"], " anexos."],
   "e52142cc42fac170": "A edição anterior foi salva. Revise suas alterações mais recentes e salve novamente.",
   "52174c81d384c1b8": "Não foi possível abrir o navegador",
+  "070a0a0b69e08607": "Não foi possível encontrar onde esta mensagem foi enviada",
   "8431b608a2a2db79": "O chat paralelo foi criado, mas não chegou a este cliente.",
   "e83195b8efce45d6": "O chat paralelo não está mais disponível.",
   "9f2c6d51d49ab51c": "Não foi possível definir o modo de permissão do chat paralelo.",

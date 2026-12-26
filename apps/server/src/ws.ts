@@ -72,6 +72,7 @@ import {
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadStreamItem,
   OrchestrationV2SearchThreadError,
+  OrchestrationV2GetSendPointError,
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
@@ -3812,6 +3813,10 @@ const layerWsRpc = (
                   }),
               ),
             ),
+          [ORCHESTRATION_V2_WS_METHODS.getSendPoint]: (input) =>
+            threadManagement
+              .getSendPoint(input)
+              .pipe(Effect.mapError((cause) => new OrchestrationV2GetSendPointError({ cause }))),
           [ORCHESTRATION_V2_WS_METHODS.searchThread]: (input) =>
             resolveSearchThreadInput(input).pipe(
               Effect.flatMap((resolved) => threadManagement.searchThread(resolved)),

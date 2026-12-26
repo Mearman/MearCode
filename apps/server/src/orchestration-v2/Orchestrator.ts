@@ -27,6 +27,8 @@ import {
   type OrchestrationV2RefusalReason,
   type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationV2SearchThreadInput,
+  type OrchestrationV2GetSendPointInput,
+  type OrchestrationV2SendPoint,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2ThreadHistoryPage,
   type ThreadGroup,
@@ -668,6 +670,9 @@ export interface OrchestratorV2Shape {
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
   ) => Stream.Stream<OrchestrationV2SearchThreadResult, OrchestratorV2Error>;
+  readonly getSendPoint: (
+    input: OrchestrationV2GetSendPointInput,
+  ) => Effect.Effect<OrchestrationV2SendPoint, OrchestratorProjectionError>;
   readonly searchThread: (
     input: OrchestrationV2SearchThreadInput,
   ) => Effect.Effect<OrchestrationV2SearchThreadResult, OrchestratorV2Error>;
@@ -21605,6 +21610,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
           ),
         ),
+    getSendPoint: Effect.fn("OrchestratorV2.getSendPoint")(function (input) {
+      return projectionStore
+        .getSendPoint(input)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
+          ),
+        );
+    }),
     searchThread: Effect.fn("OrchestratorV2.searchThread")(function (input) {
       return projectionStore
         .searchThread(input)

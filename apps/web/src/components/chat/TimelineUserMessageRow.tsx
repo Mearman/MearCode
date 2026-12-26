@@ -1,3 +1,4 @@
+import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
@@ -114,6 +115,7 @@ import {
   userMessageFileLabel,
 } from "./TimelineUserMessageRow.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { useShowSendPoint } from "./useShowSendPoint";
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
 const MEDIA_EDGE_CLASS_NAME =
@@ -711,6 +713,7 @@ function UserTimelineRow({
   const [expanded, setExpanded] = useState(false);
   const revealFoldRef = findRevealRef(() => setExpanded(true));
   const canOpenThreads = use(SideThreadsOpenContext);
+  const showSendPoint = useShowSendPoint();
   const senderTitle =
     useThreadTitle(folded && canOpenThreads ? senderRef : null, ctx.activeThreadEnvironmentId) ||
     sender?.title?.trim();
@@ -1218,7 +1221,17 @@ function UserTimelineRow({
             onToggle={() => setExpanded((value) => !value)}
             onOpenLabel={
               senderRef !== null && canOpenThreads
-                ? () => ctx.onOpenThread(senderRef.threadId, senderRef.environmentId)
+                ? () => {
+                    ctx.onOpenThread(senderRef.threadId, senderRef.environmentId);
+                    const receiver = parseScopedThreadKey(ctx.routeThreadKey);
+                    if (receiver) {
+                      void showSendPoint(
+                        row.message,
+                        ctx.activeThreadEnvironmentId,
+                        receiver.threadId,
+                      );
+                    }
+                  }
                 : undefined
             }
           />

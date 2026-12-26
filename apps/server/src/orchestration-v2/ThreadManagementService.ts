@@ -18,6 +18,7 @@ import {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   type OrchestrationV2SearchThreadInput,
+  type OrchestrationV2GetSendPointInput,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2StopWorkflowInput,
@@ -468,6 +469,9 @@ export interface ThreadManagementServiceShape {
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
   ) => Stream.Stream<OrchestrationV2SearchThreadResult, Orchestrator.OrchestratorV2Error>;
+  readonly getSendPoint: (
+    input: OrchestrationV2GetSendPointInput,
+  ) => ReturnType<Orchestrator.OrchestratorV2["Service"]["getSendPoint"]>;
   readonly searchThread: (
     input: OrchestrationV2SearchThreadInput,
   ) => Effect.Effect<OrchestrationV2SearchThreadResult, Orchestrator.OrchestratorV2Error>;
@@ -2602,6 +2606,11 @@ const make = Effect.gen(function* () {
           Effect.as(orchestrator.searchThreadStream(input)),
         ),
       ),
+    getSendPoint: Effect.fn("ThreadManagementService.getSendPoint")(function (input) {
+      return ensureProjectionTranscript(input.threadId).pipe(
+        Effect.andThen(orchestrator.getSendPoint(input)),
+      );
+    }),
     searchThread: Effect.fn("ThreadManagementService.searchThread")(function (input) {
       return ensureProjectionTranscript(input.threadId).pipe(
         Effect.andThen(orchestrator.searchThread(input)),
