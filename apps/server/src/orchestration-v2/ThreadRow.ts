@@ -6,7 +6,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Predicate from "effect/Predicate";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -97,19 +97,15 @@ const encodeObject = Schema.encodeSync(
 );
 const decodeThread = Schema.decodeUnknownEffect(OrchestrationV2AppThreadJson);
 
-/** The row's own object. One without its id is no thread, so what it leaves out says nothing. */
-const decodeOwnObject = (threadId: ThreadId, payloadJson: string) =>
-  Schema.decodeUnknownEffect(
-    Schema.fromJsonString(
-      Schema.StructWithRest(Schema.Struct({ id: Schema.Literal(threadId) }), [
-        Schema.Record(Schema.String, Schema.Unknown),
-      ]),
-    ),
-  )(payloadJson);
-
-/** Whether nothing of the row can be read, so that the healer has to replace it. */
+/**
+ * Whether nothing of the row can be read, so that the healer has to replace it. A row without its
+ * id is no thread, so what it leaves out says nothing.
+ */
 export const isLostThreadRow = (threadId: ThreadId, payloadJson: string) =>
-  Effect.map(Effect.exit(decodeOwnObject(threadId, payloadJson)), Exit.isFailure);
+  Effect.map(
+    Effect.option(decodeObject(payloadJson)),
+    (stored) => Option.isNone(stored) || stored.value.id !== threadId,
+  );
 
 const readColumns = Effect.fn("ThreadRow.readColumns")(function* (
   sql: SqlClient.SqlClient,
@@ -141,7 +137,7 @@ const readInPart = Effect.fn("ThreadRow.readInPart")(function* (
   threadId: ThreadId,
   payloadJson: string,
 ) {
-  const stored = yield* decodeOwnObject(threadId, payloadJson);
+  const stored = yield* decodeObject(payloadJson);
   const columns = yield* readColumns(sql, threadId);
   const created = yield* readCreated(sql, threadId);
   const values: Record<string, unknown> = {};
@@ -174,9 +170,10 @@ export const readThreadRow = Effect.fnUntraced(function* (
   threadId: ThreadId,
   payloadJson: string,
 ) {
-  return yield* Effect.catch(STORED_RECORD_TABLES.threads.decode(payloadJson), () =>
-    readInPart(sql, threadId, payloadJson),
-  );
+  const decoded = yield* Effect.result(STORED_RECORD_TABLES.threads.decode(payloadJson));
+  if (decoded._tag === "Success") return decoded.success;
+  if (yield* isLostThreadRow(threadId, payloadJson)) return yield* Effect.fail(decoded.failure);
+  return yield* readInPart(sql, threadId, payloadJson);
 });
 
 /**

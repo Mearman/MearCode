@@ -66,6 +66,10 @@ const parseObject = (payload: string): Record<string, unknown> | undefined => {
   }
 };
 
+const encodeObject = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+
 const reasonOf = (error: Schema.SchemaError) => error.message.slice(0, 500);
 
 /** The rows of a table that a read of the thread decodes. */
@@ -220,7 +224,7 @@ const rebuildRun = Effect.fn("RecordHealing.rebuildRun")(function* (
 ) {
   const decode = STORED_RECORD_TABLES.runs.decode;
   const decodes = (value: Record<string, unknown>) =>
-    Effect.map(Effect.exit(decode(JSON.stringify(value))), Exit.isSuccess);
+    Effect.map(Effect.exit(decode(encodeObject(value))), Exit.isSuccess);
   const [newest] = yield* newestEvent(sql, threadId, record);
   if (newest === undefined || parseObject(newest.payload_json) === undefined) return undefined;
   const newestRun = yield* Effect.option(decode(newest.payload_json));
@@ -248,7 +252,7 @@ const rebuildRun = Effect.fn("RecordHealing.rebuildRun")(function* (
     const next: Record<string, unknown> = { ...run, [field]: value };
     if (yield* decodes(next)) run = next;
   }
-  return JSON.stringify(run);
+  return encodeObject(run);
 });
 
 /** The replacement for a record whose newest event is whole and says it is over. */
@@ -791,12 +795,12 @@ const putBack = Effect.fn("RecordHealing.putBack")(function* (
       .pipe(
         Effect.as(true),
         // A row with the same key or number was written since, so the original stays where it is.
-        Effect.catch((error) =>
-          error === "changed" ||
-          (SqlError.isSqlError(error) &&
-            (error.reason._tag === "UniqueViolation" || error.reason._tag === "ConstraintError"))
-            ? Effect.succeed(false)
-            : Effect.fail(error),
+        Effect.catchIf(
+          (error) =>
+            error === "changed" ||
+            (SqlError.isSqlError(error) &&
+              (error.reason._tag === "UniqueViolation" || error.reason._tag === "ConstraintError")),
+          () => Effect.succeed(false),
         ),
       );
     if (!restored) continue;

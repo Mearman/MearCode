@@ -22055,7 +22055,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
-  let threadsToRetry: Set<ThreadId> | undefined;
+  const threadsToRetry = new Set(
+    yield* projectionStore
+      .getThreadsToRetry()
+      .pipe(Effect.orElseSucceed((): ReadonlySet<ThreadId> => new Set())),
+  );
 
   const healRecords = Effect.fn("Orchestrator.healRecords")(function* (
     threadIds: ReadonlyArray<ThreadId>,
@@ -22146,11 +22150,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     retry: Effect.Effect<A, E, R> = effect,
   ) {
     if (yield* holdsThreadLock) return yield* effect;
-    threadsToRetry ??= new Set(
-      yield* projectionStore
-        .getThreadsToRetry()
-        .pipe(Effect.orElseSucceed((): ReadonlySet<ThreadId> => new Set())),
-    );
     if (threadId !== undefined && threadsToRetry.delete(threadId)) yield* healOrLog([threadId]);
     const seen = new Set<ThreadId>();
     const attempt = (read: Effect.Effect<A, E, R>, isFirst: boolean): Effect.Effect<A, E, R> =>
@@ -22591,52 +22590,49 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // Every public read and command heals what it cannot decode. The members themselves are also
   // used with a thread lock held, where healing would wait for that lock.
+  const healing =
+    <Args extends ReadonlyArray<unknown>, A, E, R>(
+      threadIdOf: (...args: Args) => ThreadId | undefined,
+      member: (...args: Args) => Effect.Effect<A, E, R>,
+    ) =>
+    (...args: Args) =>
+      withHealing(threadIdOf(...args), member(...args));
+  const first = (threadId: ThreadId) => threadId;
+  const named = (input: { readonly threadId: ThreadId }) => input.threadId;
+  const unnamed = () => undefined;
   return OrchestratorV2.of({
     ...service,
-    dispatch: (command) => withHealing(commandThreadId(command), service.dispatch(command)),
-    interruptRunFollowingRestart: (command, options) =>
-      withHealing(command.threadId, service.interruptRunFollowingRestart(command, options)),
-    autoArmLimitRecovery: (input) =>
-      withHealing(input.threadId, service.autoArmLimitRecovery(input)),
-    closeThreadIfUnchanged: (input) =>
-      withHealing(input.threadId, service.closeThreadIfUnchanged(input)),
-    getSendPoint: (input) => withHealing(input.threadId, service.getSendPoint(input)),
-    searchThread: (input) => withHealing(input.threadId, service.searchThread(input)),
-    getThreadHistoryPage: (threadId, ...options) =>
-      withHealing(threadId, service.getThreadHistoryPage(threadId, ...options)),
-    getTimelinePage: (threadId, options) =>
-      withHealing(threadId, service.getTimelinePage(threadId, options)),
-    getMessageCount: (threadId) => withHealing(threadId, service.getMessageCount(threadId)),
-    getMessagesById: (threadId, messageIds) =>
-      withHealing(threadId, service.getMessagesById(threadId, messageIds)),
-    getTurnItem: (input) => withHealing(input.threadId, service.getTurnItem(input)),
-    getThreadRecords: (threadId, fields, filter) =>
-      withHealing(threadId, service.getThreadRecords(threadId, fields, filter)),
-    getPendingRequestRecords: (threadId) =>
-      withHealing(threadId, service.getPendingRequestRecords(threadId)),
-    getThreadProjection: (threadId) => withHealing(threadId, service.getThreadProjection(threadId)),
-    getCheckpointContext: (threadId) =>
-      withHealing(threadId, service.getCheckpointContext(threadId)),
-    getThreadSnapshot: (threadId) => withHealing(threadId, service.getThreadSnapshot(threadId)),
-    getThreadSnapshotWindow: (threadId, options) =>
-      withHealing(threadId, service.getThreadSnapshotWindow(threadId, options)),
-    getPullRequestSnapshot: (options) =>
-      withHealing(undefined, service.getPullRequestSnapshot(options)),
-    getAgentAwarenessSnapshot: (threadId, options) =>
-      withHealing(threadId, service.getAgentAwarenessSnapshot(threadId, options)),
-    getShellSnapshot: (options) => withHealing(undefined, service.getShellSnapshot(options)),
-    listActiveShellIndex: () => withHealing(undefined, service.listActiveShellIndex()),
-    listActiveThreads: (...query) => withHealing(undefined, service.listActiveThreads(...query)),
-    listActiveThreadPage: (query) => withHealing(undefined, service.listActiveThreadPage(query)),
-    listOlderSettledThreads: (query) =>
-      withHealing(undefined, service.listOlderSettledThreads(query)),
+    dispatch: healing(commandThreadId, service.dispatch),
+    interruptRunFollowingRestart: healing(named, service.interruptRunFollowingRestart),
+    autoArmLimitRecovery: healing(named, service.autoArmLimitRecovery),
+    closeThreadIfUnchanged: healing(named, service.closeThreadIfUnchanged),
+    getSendPoint: healing(named, service.getSendPoint),
+    searchThread: healing(named, service.searchThread),
+    getThreadHistoryPage: healing(first, service.getThreadHistoryPage),
+    getTimelinePage: healing(first, service.getTimelinePage),
+    getMessageCount: healing(first, service.getMessageCount),
+    getMessagesById: healing(first, service.getMessagesById),
+    getTurnItem: healing(named, service.getTurnItem),
+    getThreadRecords: healing(first, service.getThreadRecords),
+    getPendingRequestRecords: healing(first, service.getPendingRequestRecords),
+    getThreadProjection: healing(first, service.getThreadProjection),
+    getCheckpointContext: healing(first, service.getCheckpointContext),
+    getThreadSnapshot: healing(first, service.getThreadSnapshot),
+    getThreadSnapshotWindow: healing(first, service.getThreadSnapshotWindow),
+    getPullRequestSnapshot: healing(unnamed, service.getPullRequestSnapshot),
+    getAgentAwarenessSnapshot: healing(first, service.getAgentAwarenessSnapshot),
+    getShellSnapshot: healing(unnamed, service.getShellSnapshot),
+    listActiveShellIndex: healing(unnamed, service.listActiveShellIndex),
+    listActiveThreads: healing(unnamed, service.listActiveThreads),
+    listActiveThreadPage: healing(unnamed, service.listActiveThreadPage),
+    listOlderSettledThreads: healing(unnamed, service.listOlderSettledThreads),
     readShellSnapshot: (options) =>
       withHealing(undefined, service.readShellSnapshot(options)).pipe(
         Effect.map((snapshot) =>
           withHealing(undefined, snapshot, Effect.flatten(service.readShellSnapshot(options))),
         ),
       ),
-    getThreadShell: (threadId) => withHealing(threadId, service.getThreadShell(threadId)),
+    getThreadShell: healing(first, service.getThreadShell),
   });
 });
 

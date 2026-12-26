@@ -786,11 +786,10 @@ export const layerExecutor: Layer.Layer<
         }
       }),
     });
-    return OrchestrationEffectExecutorV2.of({
-      // An unreadable record fails every attempt alike, so it is healed inside the first.
-      execute: (effect, options) =>
-        threads.withHealing(effect.threadId, executor.execute(effect, options)),
-    });
+    // An unreadable record fails every attempt alike, so it is healed inside the first.
+    const execute: typeof executor.execute = (effect, options) =>
+      threads.withHealing(effect.threadId, executor.execute(effect, options));
+    return OrchestrationEffectExecutorV2.of({ execute });
   }),
 );
 
