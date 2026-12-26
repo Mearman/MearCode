@@ -692,14 +692,6 @@ describe("MuseAdapter", () => {
       const third = (yield* nextPending()(requirement(2, "git push"))).runtimeRequest;
       assert.notStrictEqual(third.id, second.id);
       assert.strictEqual(statusOf(second.id), "resolved");
-      // Each step is a row of its own, after the one before it.
-      const ordinalOf = (id: string) =>
-        harness
-          .eventsOf("turn_item.updated")
-          .map((event) => event.turnItem)
-          .findLast((item) => item.type === "approval_request" && item.requestId === id)!.ordinal;
-      assert.isAbove(ordinalOf(second.id), ordinalOf(first.id));
-      assert.isAbove(ordinalOf(third.id), ordinalOf(second.id));
 
       yield* fake.emit("approval/resolved", { approvalId: "approval-1", turnId: nativeId });
       const resolved = yield* harness.awaitEventOf(
@@ -708,6 +700,14 @@ describe("MuseAdapter", () => {
           event.runtimeRequest.id === third.id && event.runtimeRequest.status === "resolved",
       );
       assert.strictEqual(resolved.runtimeRequest.id, third.id);
+      // Each step is a row of its own, after the one before it.
+      const ordinalOf = (id: string) =>
+        harness
+          .eventsOf("turn_item.updated")
+          .map((event) => event.turnItem)
+          .findLast((item) => item.type === "approval_request" && item.requestId === id)!.ordinal;
+      assert.isAbove(ordinalOf(second.id), ordinalOf(first.id));
+      assert.isAbove(ordinalOf(third.id), ordinalOf(second.id));
       yield* assertFails(turn.respond({ requestId: third.id, decision: "accept" }));
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
