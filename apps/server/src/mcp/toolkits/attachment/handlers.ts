@@ -86,8 +86,8 @@ const refusedUpload = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
 /**
- * The caller's pending uploads among `attachments`, open to be copied to a linked environment.
- * Held to what a send here holds them to, since the other environment cannot tell whose they were.
+ * The caller's own pending uploads among `attachments`, open to be copied to a linked
+ * environment. All are checked before any is sent, so a refusal leaves nothing there.
  */
 const openPendingUploads = Effect.fn("mcp.openPendingUploads")(function* (
   uploadOwners: PendingUploadOwners.PendingUploadOwners["Service"],
