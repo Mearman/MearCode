@@ -10259,6 +10259,8 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         lost.map((task) => task.taskId),
         [WAKE_TASK_ID, "review-agent"],
       );
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
 
   it.effect("keeps a replayed wake running when only the earlier wake's result is buffered", () =>
     Effect.gen(function* () {
