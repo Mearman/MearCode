@@ -13,6 +13,7 @@ import {
   type OrchestrationV2PendingRequests,
 } from "@t3tools/contracts/orchestrationV2";
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -195,6 +196,62 @@ const random = Layer.succeed(
   SecureRandom.make((size) => new Uint8Array(size)),
 );
 
+const waiting = (requestId: string, version: number) =>
+  ({
+    environmentId: EnvironmentId.make("environment-1"),
+    id: threadId,
+    waitingRequestId: requestId,
+    waitingRequestKey: `${requestId} ${version}`,
+  }) as EnvironmentThreadShell;
+
+/** The atoms over one waiting thread whose own stream has delivered nothing. */
+const mountAtoms = Effect.fn("TestPendingRequests.mountAtoms")(function* (
+  supervisor: EnvironmentSupervisor.EnvironmentSupervisor["Service"],
+  initial: EnvironmentThreadShell,
+) {
+  const clock = yield* Clock.Clock;
+  const runtime = Atom.runtime(
+    Layer.mergeAll(
+      Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, {
+        run: <A, E, R>(_id: EnvironmentId, effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        followStream: <A, E, R>(_id: EnvironmentId, stream: Stream.Stream<A, E, R>) =>
+          Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        stateChanges: () => SubscriptionRef.changes(supervisor.state),
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+      pageLoader([]),
+      // Retries wait on the test clock.
+      Layer.succeed(Clock.Clock, clock),
+    ),
+  );
+  const shell = Atom.make(initial).pipe(Atom.keepAlive);
+  const fromThread = Atom.make<PendingThreadRequests | null>(null).pipe(Atom.keepAlive);
+  const sequence = Atom.make(0).pipe(Atom.keepAlive);
+  const noRows = Atom.make([]);
+  const atoms = createPendingRequestAtoms({
+    runtime,
+    threadShellAtom: () => shell,
+    detail: {
+      pendingRequestsAtom: () => fromThread,
+      sequenceAtom: () => sequence,
+      visibleTurnItemsAtom: () => noRows,
+    },
+  });
+  const registry = AtomRegistry.make();
+  const stop = startPendingRequestLoader({
+    registry,
+    threadsAtom: Atom.make((get) => [get(shell)]),
+    readAtom: atoms.pendingReadAtom,
+  });
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      stop();
+      registry.dispose();
+    }),
+  );
+  return { atoms, registry, shell, fromThread, sequence };
+});
+
 describe("pending requests without their thread", () => {
   it.effect("answers a question before any thread frame arrives", () => {
     const reads: OrchestrationV2GetPendingRequestsInput[] = [];
@@ -361,57 +418,9 @@ describe("pending requests without their thread", () => {
         capability: true,
         serve: () => served,
       });
-      const runtime = Atom.runtime(
-        Layer.merge(
-          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, {
-            run: <A, E, R>(_id: EnvironmentId, effect: Effect.Effect<A, E, R>) =>
-              Effect.provideService(
-                effect,
-                EnvironmentSupervisor.EnvironmentSupervisor,
-                supervisor,
-              ),
-            followStream: <A, E, R>(_id: EnvironmentId, stream: Stream.Stream<A, E, R>) =>
-              Stream.provideService(
-                stream,
-                EnvironmentSupervisor.EnvironmentSupervisor,
-                supervisor,
-              ),
-            stateChanges: () => SubscriptionRef.changes(supervisor.state),
-          } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
-          pageLoader([]),
-        ),
-      );
-      const waiting = (requestId: string, version: number) =>
-        ({
-          environmentId,
-          id: threadId,
-          waitingRequestId: requestId,
-          waitingRequestKey: `${requestId} ${version}`,
-        }) as EnvironmentThreadShell;
-      const shell = Atom.make<EnvironmentThreadShell>(waiting("question", 1)).pipe(Atom.keepAlive);
-      const fromThread = Atom.make<PendingThreadRequests | null>(null).pipe(Atom.keepAlive);
-      const sequence = Atom.make(0).pipe(Atom.keepAlive);
-      const noRows = Atom.make([]);
-      const atoms = createPendingRequestAtoms({
-        runtime,
-        threadShellAtom: () => shell,
-        detail: {
-          pendingRequestsAtom: () => fromThread,
-          sequenceAtom: () => sequence,
-          visibleTurnItemsAtom: () => noRows,
-        },
-      });
-      const registry = AtomRegistry.make();
-      const stop = startPendingRequestLoader({
-        registry,
-        threadsAtom: Atom.make((get) => [get(shell)]),
-        readAtom: atoms.pendingReadAtom,
-      });
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          stop();
-          registry.dispose();
-        }),
+      const { atoms, registry, shell, fromThread, sequence } = yield* mountAtoms(
+        supervisor,
+        waiting("question", 1),
       );
       const shows = (ids: ReadonlyArray<string>) =>
         AtomRegistry.toStream(registry, atoms.pendingRequestsAtom(ref)).pipe(
@@ -432,21 +441,102 @@ describe("pending requests without their thread", () => {
       served = { ...both, snapshotSequence: 2 };
       registry.set(shell, waiting("approval", 3));
       yield* shows(["approval", "question"]);
-      // Answered here while the shell keeps naming the other, so nothing reads again.
-      markRequestAnswered(registry, ref, RuntimeRequestId.make("question"));
-      yield* shows(["approval"]);
-      // Another device settles a request: the shell still names the same one but lists fewer.
-      served = { ...both, snapshotSequence: 2 };
+      // Another device settles a request: the shell still names the same one but lists fewer,
+      // and the read in hand still holds both.
       registry.set(shell, {
         ...waiting("approval", 3),
         waitingRequestIds: ["approval"],
-        waitingRequestKey: "approval",
       });
+      yield* shows(["approval"]);
+      registry.set(shell, {
+        ...waiting("approval", 3),
+        waitingRequestIds: ["approval", "question"],
+      });
+      yield* shows(["approval", "question"]);
+      // Answered here while the shell keeps naming the other, so nothing reads again.
+      markRequestAnswered(registry, ref, RuntimeRequestId.make("question"));
       yield* shows(["approval"]);
 
       // The thread's stream takes over once it has applied what the read saw.
       registry.set(sequence, 3);
       yield* shows([]);
+    }),
+  );
+
+  it.effect("offers a retry for a request that did not load, and loads it", () =>
+    Effect.gen(function* () {
+      const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };
+      let lost = true;
+      const supervisor = yield* makeSupervisor({
+        reads: [],
+        commands: [],
+        capability: true,
+        serve: (requested) => {
+          if (requested.requestId === undefined) return read("rm", true);
+          return lost ? Effect.fail({ _tag: "Lost" }) : read("rm -r build", false);
+        },
+      });
+      const { atoms, registry, fromThread } = yield* mountAtoms(supervisor, waiting("approval", 1));
+      const becomes = (atom: Atom.Atom<boolean>, value: boolean) =>
+        AtomRegistry.toStream(registry, atom).pipe(
+          Stream.filter((next) => next === value),
+          Stream.runHead,
+        );
+      const failed = yield* Effect.forkChild(becomes(atoms.loadFailedAtom(ref), true));
+      yield* TestClock.adjust("1 minute");
+      yield* Fiber.join(failed);
+
+      // An open thread that already holds the request says nothing; a child's line stays.
+      const own = pendingRequestsFromRead(read("rm -r build", false));
+      registry.set(fromThread, own);
+      expect(registry.get(atoms.loadFailedAtom(ref))).toBe(false);
+      expect(registry.get(atoms.childLoadFailedAtom(ref))).toBe(true);
+      registry.set(fromThread, null);
+
+      lost = false;
+      atoms.retry(registry, ref);
+      yield* becomes(atoms.loadFailedAtom(ref), false);
+      expect(registry.get(atoms.waitingRequestsAtom(ref))?.approvals[0]).toMatchObject({
+        detail: "rm -r build",
+      });
+      expect(registry.get(atoms.waitingRequestsAtom(ref))?.approvals[0]?.cut).toBeUndefined();
+    }),
+  );
+
+  it.effect("says nothing is lost while the environment is merely disconnected", () =>
+    Effect.gen(function* () {
+      const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };
+      const supervisor = yield* makeSupervisor({ reads: [], commands: [], capability: true });
+      yield* SubscriptionRef.set(supervisor.state, {
+        ...AVAILABLE_CONNECTION_STATE,
+        desired: true,
+        phase: "offline",
+      });
+      const { atoms, registry } = yield* mountAtoms(supervisor, waiting("approval", 1));
+      yield* TestClock.adjust("1 minute");
+
+      expect(registry.get(atoms.loadFailedAtom(ref))).toBe(false);
+    }),
+  );
+
+  it.effect("reads a child's approvals from its stream where the server has no other way", () =>
+    Effect.gen(function* () {
+      const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };
+      const supervisor = yield* makeSupervisor({
+        reads: [],
+        commands: [],
+        capability: false,
+        paging: false,
+      });
+      const { atoms, registry, fromThread } = yield* mountAtoms(supervisor, waiting("approval", 1));
+      const own = pendingRequestsFromRead(read("rm -r build", false));
+      registry.set(fromThread, own);
+      const value = yield* AtomRegistry.toStream(registry, atoms.waitingRequestsAtom(ref)).pipe(
+        Stream.filter((next) => next !== null),
+        Stream.runHead,
+      );
+
+      expect(Option.getOrThrow(value)).toBe(own);
     }),
   );
 });
