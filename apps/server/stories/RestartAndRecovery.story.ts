@@ -495,6 +495,28 @@ describe("Spec: Turns cut by a lost provider", () => {
     );
   });
 
+  it.effect("holds what the person queued in the commit that cuts their turn", () => {
+    const t1 = Thread.ref("cut-holds-queue");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.when(Thread.queue(t1, "mine")),
+      Story.emit(lost(t1)),
+      Story.events(t1, (events) => {
+        const held = events.findIndex(
+          (e) => e.type === "run.updated" && e.payload.queueHeld === true,
+        );
+        const cut = events.findIndex(
+          (e) => e.type === "run.updated" && e.payload.status === "cancelled",
+        );
+        assert.isAtLeast(held, 0);
+        assert.isBelow(held, cut);
+      }),
+      Story.turnStarts(t1),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["cancelled", "queued:held", "completed"]),
+    );
+  });
+
   it.effect("fails a cut turn as before when continuing is off", () => {
     const t1 = Thread.ref("cut-off");
     return off(

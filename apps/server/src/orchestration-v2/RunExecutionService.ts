@@ -1,4 +1,5 @@
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
+import { joinQueueHold } from "@t3tools/shared/queueWait";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   type CheckpointRef,
@@ -810,7 +811,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   /** Joins the write that stores the provider's turn, which then waits until the prompt is taken. */
   readonly onPromptAccepted?: Effect.Effect<
     void,
-    EventSink.EventSinkV2Error | IdAllocator.IdAllocatorV2Error | ProjectionStoreV2Error
+    EventSink.EventSinkV2Error | IdAllocator.IdAllocatorV2Error | ProjectionStore.ProjectionStoreV2Error
   >;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
@@ -1270,7 +1271,15 @@ export const layer: Layer.Layer<
             ...restoredHandoffEvents,
           ],
         } satisfies Parameters<typeof eventSink.writeWithEffects>[0];
-        if (input.writeIfRunCurrent !== undefined) {
+        // A cut turn holds what waits behind it in the commit that cuts it: its continuation can
+        // settle before the run's reaction runs, and that would start the person's own messages.
+        const commit = Effect.fnUntraced(function* (queueHolds: Array<OrchestrationV2DomainEvent>) {
+          // Holds come first, so nothing reacting to the cut run finds the queue still free.
+          const events = [...queueHolds, ...finalization.events];
+          if (input.writeIfRunCurrent === undefined) {
+            yield* eventSink.writeWithEffects({ ...finalization, events });
+            return true;
+          }
           const result = yield* eventSink.writeIfRunCurrent({
             threadId: input.run.threadId,
             runId: input.run.id,
@@ -1290,7 +1299,7 @@ export const layer: Layer.Layer<
                   },
                 }
               : {}),
-            events: finalization.events,
+            events,
             effects: finalization.effects,
             // A failed attempt can leave a steer waiting forever ahead of its checkpoint.
             ...(input.terminal.status === "failed"
@@ -1303,18 +1312,46 @@ export const layer: Layer.Layer<
               : {}),
             keepStoredContextUsage: true,
           });
-          if (!result.committed) {
-            if (restoredHandoffEvents.length > 0) {
-              yield* eventSink.writeWithEffects({
-                effects: [],
-                events: restoredHandoffEvents,
-              });
-              yield* input.refreshAfterTurn;
-            }
-            return false;
+          return result.committed;
+        });
+        const committed =
+          input.cut === undefined
+            ? yield* commit([])
+            : // The lock keeps the queued runs as read until the holds are written.
+              yield* threadCommands.withLock(
+                input.run.threadId,
+                Effect.gen(function* () {
+                  const { runs } = yield* projectionStore.getThreadRecords(
+                    input.run.threadId,
+                    ["runs"],
+                    { runStatuses: ["queued"] },
+                  );
+                  return yield* commit(
+                    yield* Effect.forEach(
+                      runs.filter((run) => run.queueHeld !== true),
+                      (run) =>
+                        Effect.map(allocateEventId(), (id) => ({
+                          id,
+                          type: "run.updated" as const,
+                          threadId: run.threadId,
+                          runId: run.id,
+                          providerInstanceId: run.providerInstanceId,
+                          occurredAt: completedAt,
+                          payload: joinQueueHold(run, "provider_failed"),
+                        })),
+                    ),
+                  );
+                }),
+              );
+        if (!committed) {
+          if (restoredHandoffEvents.length > 0) {
+            yield* eventSink.writeWithEffects({
+              effects: [],
+              events: restoredHandoffEvents,
+            });
+            yield* input.refreshAfterTurn;
           }
-        } else {
-          yield* eventSink.writeWithEffects(finalization);
+          return false;
         }
         yield* turnAnalytics.runSettled({
           runId: input.run.id,
