@@ -151,18 +151,17 @@ interface MuseRetryRow {
   running: boolean;
 }
 
+/** Which step of a Muse request is asked. */
+const museStep = (native: PendingRequest["native"]) =>
+  JSON.stringify(
+    native.type === "approval" ? native.value.currentRequirementId : native.value.questions,
+  );
+
 /** Everything a Muse request puts to the person: equal text means the same question. */
 const museAsk = (native: PendingRequest["native"]) =>
-  JSON.stringify(
-    native.type === "approval"
-      ? [
-          native.value.currentRequirementId,
-          native.value.subject,
-          native.value.toolName,
-          native.value.availableChoices,
-        ]
-      : native.value.questions,
-  );
+  native.type === "approval"
+    ? JSON.stringify([museStep(native), native.value.subject, native.value.availableChoices])
+    : museStep(native);
 
 interface PendingRequest {
   readonly native:
@@ -1148,10 +1147,10 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         );
         // A T3 request id stands for one unchanging question: clients keep what they loaded and
         // answered by it. Muse asks each step under one approval id, so a changed step is a new request.
+        // Muse also reports an answered step's progress, which asks nothing new.
+        if (previous?.response && museStep(previous.native) === museStep(native)) return;
         const reused =
           previous && museAsk(previous.native) === museAsk(native) ? previous : undefined;
-        // Answered and unchanged, so nothing new is asked.
-        if (reused?.response) return;
         if (previous && !reused) {
           if (previous.shown)
             yield* resolvePending(previous, previous.response ? "resolved" : "cancelled");
