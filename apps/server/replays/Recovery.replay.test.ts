@@ -520,10 +520,14 @@ describe("orchestrator replay recovery", () => {
       const { phase1Commands, phase1Steps, phase2Commands, phase2Steps } =
         splitAfterFirstIdle(materialized);
       const { harness, assertComplete } = makeClaudeRestartReplayHarness(transcript);
+      let databaseOpens = 0;
       const options = {
-        databaseLayer: SqlitePersistence.layerFromPath(path.join(tempDir, "state.sqlite")).pipe(
-          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-        ),
+        databaseLayer: Layer.unwrap(
+          Effect.sync(() => {
+            databaseOpens += 1;
+            return SqlitePersistence.layerFromPath(path.join(tempDir, "state.sqlite"));
+          }),
+        ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
       };
       const childThreadOf = (result: OrchestratorV2ScenarioResult, parentThreadId: ThreadId) =>
         [...result.projections.values()].find(
@@ -559,6 +563,8 @@ describe("orchestrator replay recovery", () => {
           ),
         ),
       );
+      // Two clients setting up one new file race, and the loser fails with "database is locked".
+      assert.equal(databaseOpens, 1);
       const settled = projectionFor(before, transcript.scenario);
       assert.equal(settled.subagents[0]?.status, "running");
       assert.equal(childRootStatus(childThreadOf(before, settled.thread.id)), "running");
