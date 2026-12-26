@@ -31,6 +31,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { isUndecodableRecord } from "./StoredRecords.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import {
@@ -1289,6 +1290,36 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  /** Undefined for a thread that cannot be read, which must not keep the others from recovering. */
+  const readForRecovery = (threadId: ThreadId, trigger: "startup" | "shutdown") => {
+    const read = projections.getRuntimeRecoveryProjection(threadId);
+    const healed = Effect.gen(function* () {
+      // No session of the last process is left to close first, as a heal of live work would have to.
+      for (const plan of yield* projections.getHealPlans(threadId)) {
+        yield* eventSink.healThread(plan.threadId);
+      }
+      return yield* read;
+    });
+    return read.pipe(
+      Effect.catchIf(isUndecodableRecord, (error) =>
+        // Agents can still be at work at shutdown, and the next start heals the thread.
+        (trigger === "startup" ? healed : Effect.fail(error)).pipe(
+          Effect.catchIf(isUndecodableRecord, (cause) =>
+            Effect.logWarning("Left out a thread that recovery could not read", {
+              threadId,
+              trigger,
+              cause,
+            }).pipe(Effect.as(undefined)),
+          ),
+        ),
+      ),
+      Effect.mapError(
+        (cause) =>
+          new ProviderRuntimeRecoveryError({ operation: "read-projections", threadId, cause }),
+      ),
+    );
+  };
+
   const reconcile = Effect.fn("ProviderRuntimeRecoveryService.reconcile")(function* (
     trigger: "startup" | "shutdown",
   ) {
@@ -1339,16 +1370,8 @@ export const make = Effect.gen(function* () {
       const reconcileGroup = Effect.gen(function* () {
         for (const threadId of threadIds.slice(offset, offset + groupSize)) {
           const reconciled = yield* Effect.gen(function* () {
-            const projection = yield* projections.getRuntimeRecoveryProjection(threadId).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProviderRuntimeRecoveryError({
-                    operation: "read-projections",
-                    threadId,
-                    cause,
-                  }),
-              ),
-            );
+            const projection = yield* readForRecovery(threadId, trigger);
+            if (projection === undefined) return undefined;
             const enabled =
               continueAfterRestart !== null &&
               resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings

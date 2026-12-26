@@ -242,6 +242,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { isUndecodableRecord } from "./StoredRecords.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import {
   DispatchModeLimit,
@@ -637,6 +638,15 @@ export interface OrchestratorV2DispatchResult {
 
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
+  /**
+   * Runs `effect` for the thread. If a stored record that will not decode fails it, heals the
+   * thread's records and runs it once more. Does nothing for work that holds a thread lock: what
+   * took the lock is then the one to heal and retry.
+   */
+  readonly withHealing: <A, E, R>(
+    threadId: ThreadId,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
     threadId: ThreadId,
@@ -868,9 +878,15 @@ export class OrchestratorV2 extends Context.Service<OrchestratorV2, Orchestrator
   "t3/orchestration-v2/Orchestrator/OrchestratorV2",
 ) {}
 
-/** Run ordinals can skip values: a queued run moves past newer runs when it starts. */
-function nextRunOrdinal(projection: Pick<OrchestrationV2ThreadProjection, "runs">): number {
-  return projection.runs.reduce((max, run) => Math.max(max, run.ordinal), 0) + 1;
+/**
+ * Run ordinals can skip values: a queued run moves past newer runs when it starts, and a run set
+ * aside from the thread keeps its number.
+ */
+function nextRunOrdinal(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs">,
+  setAside: { readonly run: number },
+): number {
+  return projection.runs.reduce((max, run) => Math.max(max, run.ordinal), setAside.run) + 1;
 }
 
 /**
@@ -3386,7 +3402,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           turnItemTypes: ["user_message", "notification"],
           turnItemRunIds: newerRunIds,
         })).turnItems.length > 0;
-      const ordinal = startedAhead ? nextRunOrdinal(projection) : queuedRun.ordinal;
+      const ordinal = startedAhead
+        ? nextRunOrdinal(projection, yield* projectionStore.getSetAsideOrdinals(threadId))
+        : queuedRun.ordinal;
       const commandId = CommandId.make(`command:system:start-queued:${queuedRun.id}`);
       const rootNodeId = queuedRun.rootNodeId;
       const attemptId = queuedRun.activeAttemptId;
@@ -4728,11 +4746,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const threadIds = yield* projectionStore.getRecoveryThreadIds("queued-runs");
     let resumed = 0;
     for (const threadId of threadIds) {
-      const resumedThread = yield* Effect.gen(function* () {
-        if (!(yield* projectionStore.canStartQueuedRun(threadId))) return false;
-        yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
-        return true;
-      }).pipe(
+      const resumedThread = yield* withHealing(
+        threadId,
+        Effect.gen(function* () {
+          if (!(yield* projectionStore.canStartQueuedRun(threadId))) return false;
+          yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
+          return true;
+        }),
+      ).pipe(
         Effect.catch((cause) =>
           Effect.logWarning("Failed to resume queued V2 run after recovery", {
             threadId,
@@ -10117,7 +10138,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       const now = yield* DateTime.now;
-      const ordinal = nextRunOrdinal(projection);
+      const ordinal = nextRunOrdinal(
+        projection,
+        yield* mapDispatchError(command)(projectionStore.getSetAsideOrdinals(command.threadId)),
+      );
       const runId = yield* mapDispatchError(command)(
         idAllocator.allocate.run({ threadId: command.threadId, ordinal }),
       );
@@ -10582,7 +10606,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : "A fresh session can't start while a fork or merge is still being applied.",
       });
     }
-    const ordinal = nextRunOrdinal(projection);
+    const ordinal = nextRunOrdinal(
+      projection,
+      yield* mapDispatchError(command)(projectionStore.getSetAsideOrdinals(command.threadId)),
+    );
     const runId = yield* mapDispatchError(command)(
       idAllocator.allocate.run({ threadId: command.threadId, ordinal }),
     );
@@ -21557,7 +21584,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         Effect.forEach(
           threadIds,
           (threadId) =>
-            threadDispatch.withLock(threadId, requeueUnreadSteers(threadId)).pipe(
+            withHealing(
+              threadId,
+              threadDispatch.withLock(threadId, requeueUnreadSteers(threadId)),
+            ).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("Failed to requeue an unread steer during recovery", {
                   threadId,
@@ -21580,12 +21610,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         Effect.forEach(
           threadIds,
           (threadId) =>
-            Effect.gen(function* () {
-              const thread = yield* projectionStore.getThreadShell(threadId);
-              const parentThreadId = thread?.lineage.parentThreadId;
-              if (parentThreadId === undefined || parentThreadId === null) return;
-              yield* threadDispatch.withLock(parentThreadId, finalizeAppOwnedSubagent(threadId));
-            }).pipe(
+            withHealing(
+              threadId,
+              Effect.gen(function* () {
+                const thread = yield* projectionStore.getThreadShell(threadId);
+                const parentThreadId = thread?.lineage.parentThreadId;
+                if (parentThreadId === undefined || parentThreadId === null) return;
+                yield* threadDispatch.withLock(parentThreadId, finalizeAppOwnedSubagent(threadId));
+              }),
+            ).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("Failed to recover terminal app-owned subagent", {
                   childThreadId: threadId,
@@ -21648,6 +21681,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 }),
               )
               .pipe(
+                (delivery) => withHealing(threadId, delivery),
                 Effect.catchCause((cause) =>
                   Effect.logWarning("Failed to recover delegated completion delivery", {
                     threadId,
@@ -21870,8 +21904,86 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
-  return OrchestratorV2.of({
+  let threadsToRetry: Set<ThreadId> | undefined;
+
+  const healRecords = Effect.fn("Orchestrator.healRecords")(function* (
+    threadId: ThreadId | undefined,
+  ) {
+    const plans =
+      threadId === undefined ? [] : [...(yield* projectionStore.getHealPlans(threadId))];
+    if (plans.length === 0) {
+      // The record is in a thread that the read met but did not name.
+      for (const unreadableId of yield* projectionStore.getUnreadableThreadIds()) {
+        for (const plan of yield* projectionStore.getHealPlans(unreadableId)) {
+          if (!plans.some((known) => known.threadId === plan.threadId)) plans.push(plan);
+        }
+      }
+    }
+    let healed = false;
+    for (const plan of plans) {
+      const changed = yield* threadDispatch.withLock(
+        plan.threadId,
+        Effect.gen(function* () {
+          // An agent still at work would write to the records that are about to move.
+          for (const sessionId of plan.sessionIds) yield* providerSessions.close(sessionId);
+          const heal = yield* eventSink.healThread(plan.threadId);
+          if (heal === undefined) return false;
+          if (heal.stopped) {
+            yield* dispatchWithReceiptEffect({
+              type: "thread.stop",
+              commandId: yield* idAllocator.allocate.command({
+                fixtureName: "record-healing",
+                commandName: "stop",
+              }),
+              threadId: plan.threadId,
+            }).pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning("Could not end what a healed thread had delegated", {
+                  threadId: plan.threadId,
+                  cause,
+                }),
+              ),
+            );
+          }
+          return true;
+        }),
+      );
+      healed ||= changed;
+    }
+    return healed;
+  });
+
+  const healOrLog = (threadId: ThreadId | undefined) =>
+    healRecords(threadId).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not heal the records of a thread", { threadId, cause }).pipe(
+          Effect.as(false),
+        ),
+      ),
+    );
+
+  /** `retry` runs in place of `effect` the second time, for a read whose first half is done. */
+  const withHealing = <A, E, R>(
+    threadId: ThreadId | undefined,
+    effect: Effect.Effect<A, E, R>,
+    retry: Effect.Effect<A, E, R> = effect,
+  ): Effect.Effect<A, E, R> =>
+    Effect.gen(function* () {
+      if ((yield* ThreadCommandExecutor.HeldThreadLock).held) return yield* effect;
+      threadsToRetry ??= new Set(
+        yield* projectionStore
+          .getThreadsToRetry()
+          .pipe(Effect.orElseSucceed((): ReadonlySet<ThreadId> => new Set())),
+      );
+      if (threadId !== undefined && threadsToRetry.delete(threadId)) yield* healOrLog(threadId);
+      return yield* Effect.catchIf(effect, isUndecodableRecord, (error) =>
+        Effect.flatMap(healOrLog(threadId), (healed) => (healed ? retry : Effect.fail(error))),
+      );
+    });
+
+  const service = OrchestratorV2.of({
     resumeQueuedRuns,
+    withHealing,
     recoverDelegatedTasks,
     recoverDelegatedTask,
     cancelDelegatedTask,
@@ -22285,6 +22397,56 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       afterSequence === undefined
         ? domainEventsFromLatest(reactor)
         : domainEventsFrom(afterSequence, reactor),
+  });
+
+  // Every public read and command heals what it cannot decode. The members themselves are also
+  // used with a thread lock held, where healing would wait for that lock.
+  return OrchestratorV2.of({
+    ...service,
+    dispatch: (command) => withHealing(commandThreadId(command), service.dispatch(command)),
+    interruptRunFollowingRestart: (command, options) =>
+      withHealing(command.threadId, service.interruptRunFollowingRestart(command, options)),
+    autoArmLimitRecovery: (input) =>
+      withHealing(input.threadId, service.autoArmLimitRecovery(input)),
+    closeThreadIfUnchanged: (input) =>
+      withHealing(input.threadId, service.closeThreadIfUnchanged(input)),
+    getSendPoint: (input) => withHealing(input.threadId, service.getSendPoint(input)),
+    searchThread: (input) => withHealing(input.threadId, service.searchThread(input)),
+    getThreadHistoryPage: (threadId, ...options) =>
+      withHealing(threadId, service.getThreadHistoryPage(threadId, ...options)),
+    getTimelinePage: (threadId, options) =>
+      withHealing(threadId, service.getTimelinePage(threadId, options)),
+    getMessageCount: (threadId) => withHealing(threadId, service.getMessageCount(threadId)),
+    getMessagesById: (threadId, messageIds) =>
+      withHealing(threadId, service.getMessagesById(threadId, messageIds)),
+    getTurnItem: (input) => withHealing(input.threadId, service.getTurnItem(input)),
+    getThreadRecords: (threadId, fields, filter) =>
+      withHealing(threadId, service.getThreadRecords(threadId, fields, filter)),
+    getPendingRequestRecords: (threadId) =>
+      withHealing(threadId, service.getPendingRequestRecords(threadId)),
+    getThreadProjection: (threadId) => withHealing(threadId, service.getThreadProjection(threadId)),
+    getCheckpointContext: (threadId) =>
+      withHealing(threadId, service.getCheckpointContext(threadId)),
+    getThreadSnapshot: (threadId) => withHealing(threadId, service.getThreadSnapshot(threadId)),
+    getThreadSnapshotWindow: (threadId, options) =>
+      withHealing(threadId, service.getThreadSnapshotWindow(threadId, options)),
+    getPullRequestSnapshot: (options) =>
+      withHealing(undefined, service.getPullRequestSnapshot(options)),
+    getAgentAwarenessSnapshot: (threadId, options) =>
+      withHealing(threadId, service.getAgentAwarenessSnapshot(threadId, options)),
+    getShellSnapshot: (options) => withHealing(undefined, service.getShellSnapshot(options)),
+    listActiveShellIndex: () => withHealing(undefined, service.listActiveShellIndex()),
+    listActiveThreads: (...query) => withHealing(undefined, service.listActiveThreads(...query)),
+    listActiveThreadPage: (query) => withHealing(undefined, service.listActiveThreadPage(query)),
+    listOlderSettledThreads: (query) =>
+      withHealing(undefined, service.listOlderSettledThreads(query)),
+    readShellSnapshot: (options) =>
+      withHealing(undefined, service.readShellSnapshot(options)).pipe(
+        Effect.map((snapshot) =>
+          withHealing(undefined, snapshot, Effect.flatten(service.readShellSnapshot(options))),
+        ),
+      ),
+    getThreadShell: (threadId) => withHealing(threadId, service.getThreadShell(threadId)),
   });
 });
 

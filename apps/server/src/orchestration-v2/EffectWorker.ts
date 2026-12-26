@@ -194,7 +194,7 @@ export const layerExecutor: Layer.Layer<
         });
       },
     );
-    return OrchestrationEffectExecutorV2.of({
+    const executor = OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
         switch (effect.request.type) {
@@ -785,6 +785,11 @@ export const layerExecutor: Layer.Layer<
               );
         }
       }),
+    });
+    return OrchestrationEffectExecutorV2.of({
+      // An unreadable record fails every attempt alike, so it is healed inside the first.
+      execute: (effect, options) =>
+        threads.withHealing(effect.threadId, executor.execute(effect, options)),
     });
   }),
 );

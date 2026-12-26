@@ -8,6 +8,7 @@ import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwarene
 import {
   type PlanId,
   type GuestShareId,
+  ProviderSessionId,
   type ProviderThreadId,
   type ProviderTurnId,
   type RunAttemptId,
@@ -149,6 +150,8 @@ import {
   JAVASCRIPT_TRIM_WHITESPACE,
 } from "./deferredCommandMessage.ts";
 import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
+import * as RecordHealing from "./RecordHealing.ts";
+import { STORED_RECORD_NAMES, storedRecordSqlName, storedRecordTable } from "./StoredRecords.ts";
 import { PULL_REQUEST_WATCH_CANDIDATE_CONDITION } from "./pullRequestWatch.ts";
 import {
   OPEN_REMOTE_DELEGATED_TASK,
@@ -917,6 +920,12 @@ export interface OlderSettledThreadsListing {
   readonly groupCounts: ReadonlyArray<OrchestrationV2OlderSettledGroupCount>;
 }
 
+export interface HealPlan {
+  readonly threadId: ThreadId;
+  /** Sessions still at work on an unreadable record, to close before the thread is healed. */
+  readonly sessionIds: ReadonlyArray<ProviderSessionId>;
+}
+
 export interface ProjectionStoreV2Shape {
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
@@ -1417,6 +1426,28 @@ export interface ProjectionStoreV2Shape {
   readonly endDeletedThreadProviderWork: Effect.Effect<void, ProjectionStoreV2Error>;
   readonly getUnreadableThreadIds: () => Effect.Effect<
     ReadonlyArray<ThreadId>,
+    ProjectionStoreV2Error
+  >;
+  /** What to heal before a read of the thread can succeed, in the order to heal it. */
+  readonly getHealPlans: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<HealPlan>, ProjectionStoreV2Error>;
+  /**
+   * Heals one thread's records inside the caller's write transaction. The caller stores the events
+   * in it too, as `EventSinkV2.healThread` does.
+   */
+  readonly healThread: (
+    threadId: ThreadId,
+    now: DateTime.Utc,
+  ) => Effect.Effect<RecordHealing.ThreadHeal | undefined, ProjectionStoreV2Error>;
+  /** Threads with an original that a different build could not read and this one has not tried. */
+  readonly getThreadsToRetry: () => Effect.Effect<ReadonlySet<ThreadId>, ProjectionStoreV2Error>;
+  /** The highest numbers held by records set aside from the thread, which a new one must not repeat. */
+  readonly getSetAsideOrdinals: (threadId: ThreadId) => Effect.Effect<
+    {
+      readonly run: number;
+      readonly providerTurns: ReadonlyMap<string, number>;
+    },
     ProjectionStoreV2Error
   >;
   readonly getThreadSnapshot: (threadId: ThreadId) => Effect.Effect<
@@ -3201,6 +3232,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
   ProjectionStoreV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const healingBuild = yield* RecordHealing.HealingBuild;
     const digests = yield* Digest.Digest;
 
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
@@ -7954,8 +7986,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     JOIN orchestration_v2_projection_subagents AS task
                       ON task.subagent_id = json_extract(requested.payload_json, '$.delegatedTaskId')
                     WHERE requested.thread_id = child.thread_id
-                      AND json_valid(requested.payload_json)
-                      AND json_extract(requested.payload_json, '$.delegatedTaskId') IS NOT NULL
+                      AND CASE WHEN json_valid(requested.payload_json)
+                        THEN json_extract(requested.payload_json, '$.delegatedTaskId') IS NOT NULL END
                       AND requested.status IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')
                       AND task.child_thread_id = child.thread_id
                       AND json_extract(task.payload_json, '$.origin') = 'app_owned'
@@ -8166,93 +8198,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const actualThreadIds = new Set<ThreadId>();
         const unreadable = new Set<ThreadId>();
         const forkChildren = new Map<ThreadId, Array<ThreadId>>();
-        const tables: ReadonlyArray<{
-          readonly name: string;
-          readonly id: string;
-          readonly decode: (payload: string, entityId: string) => Effect.Effect<unknown, unknown>;
-        }> = [
-          {
-            name: "threads",
-            id: "thread_id",
-            decode: (payload: string, entityId: string) =>
-              decodeThreadPayload(payload).pipe(
-                Effect.tap((thread) =>
-                  Effect.sync(() => {
-                    if (thread.forkedFrom?.type !== "run") return;
-                    const sourceId = thread.forkedFrom.threadId;
-                    const children = forkChildren.get(sourceId) ?? [];
-                    children.push(ThreadId.make(entityId));
-                    forkChildren.set(sourceId, children);
-                  }),
-                ),
-              ),
-          },
-          { name: "runs", id: "run_id", decode: (payload) => decodeRunPayload(payload) },
-          {
-            name: "run_attempts",
-            id: "attempt_id",
-            decode: (payload) => decodeRunAttemptPayload(payload),
-          },
-          { name: "nodes", id: "node_id", decode: (payload) => decodeNodePayload(payload) },
-          {
-            name: "subagents",
-            id: "subagent_id",
-            decode: (payload) => decodeSubagentPayload(payload),
-          },
-          {
-            name: "provider_sessions",
-            id: "provider_session_id",
-            decode: (payload) => decodeProviderSessionPayload(payload),
-          },
-          {
-            name: "provider_threads",
-            id: "provider_thread_id",
-            decode: (payload) => decodeProviderThreadPayload(payload),
-          },
-          {
-            name: "provider_turns",
-            id: "provider_turn_id",
-            decode: (payload) => decodeProviderTurnPayload(payload),
-          },
-          {
-            name: "runtime_requests",
-            id: "runtime_request_id",
-            decode: (payload) => decodeRuntimeRequestPayload(payload),
-          },
-          {
-            name: "messages",
-            id: "message_id",
-            decode: (payload) => decodeMessagePayload(payload),
-          },
-          { name: "plans", id: "plan_id", decode: (payload) => decodePlanJson(payload) },
-          {
-            name: "turn_items",
-            id: "turn_item_id",
-            decode: (payload) => decodeTurnItemPayload(payload),
-          },
-          {
-            name: "checkpoint_scopes",
-            id: "scope_id",
-            decode: (payload) => decodeCheckpointScopePayload(payload),
-          },
-          {
-            name: "checkpoints",
-            id: "checkpoint_id",
-            decode: (payload) => decodeCheckpointPayload(payload),
-          },
-          {
-            name: "context_handoffs",
-            id: "context_handoff_id",
-            decode: (payload) => decodeContextHandoffPayload(payload),
-          },
-          {
-            name: "context_transfers",
-            id: "context_transfer_id",
-            decode: (payload) => decodeContextTransferPayload(payload),
-          },
-        ];
+        for (const fork of yield* sql<{ readonly thread_id: string; readonly source: string }>`
+          SELECT thread_id,
+            CASE WHEN json_valid(payload_json)
+              THEN json_extract(payload_json, '$.forkedFrom.threadId') END AS source
+          FROM orchestration_v2_projection_threads
+          WHERE CASE WHEN json_valid(payload_json)
+            THEN json_extract(payload_json, '$.forkedFrom.type') END = 'run'
+            AND source IS NOT NULL
+        `) {
+          const sourceId = ThreadId.make(fork.source);
+          const children = forkChildren.get(sourceId) ?? [];
+          children.push(ThreadId.make(fork.thread_id));
+          forkChildren.set(sourceId, children);
+        }
         const pageSize = 500;
-        for (const table of tables) {
+        for (const name of STORED_RECORD_NAMES) {
+          const table = { name, ...storedRecordTable(name) };
           let afterRowId = 0;
           while (true) {
             const rows = yield* sql<{
@@ -8266,15 +8228,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${sql(table.name === "context_transfers" ? "source_thread_id" : "thread_id")} AS thread_id,
                 ${table.name === "context_transfers" ? sql`target_thread_id` : sql`NULL`} AS target_thread_id,
                 payload_json
-              FROM ${sql(`orchestration_v2_projection_${table.name}`)}
+              FROM ${sql(storedRecordSqlName(name))}
               WHERE rowid > ${afterRowId}
               ORDER BY rowid ASC LIMIT ${pageSize}
             `;
             for (const row of rows) {
               if (table.name === "threads") actualThreadIds.add(ThreadId.make(row.entity_id));
-              const decoded = yield* Effect.exit(
-                Effect.suspend(() => table.decode(row.payload_json, row.entity_id)),
-              );
+              const decoded = yield* Effect.exit(table.decode(row.payload_json));
               if (decoded._tag === "Success") continue;
               if (table.name === "provider_sessions") {
                 const bindings = yield* sql<{ readonly thread_id: string }>`
@@ -8318,6 +8278,30 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           }
         }
         return [...unreadable].filter((threadId) => actualThreadIds.has(threadId)).sort();
+      },
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+    );
+
+    const healThread = Effect.fn("ProjectionStore.healThread")(
+      function* (threadId: ThreadId, now: DateTime.Utc) {
+        return yield* RecordHealing.healThread(sql, threadId, now, healingBuild);
+      },
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+    );
+
+    const getHealPlans = Effect.fn("ProjectionStore.getHealPlans")(
+      function* (threadId: ThreadId) {
+        const plans: Array<HealPlan> = [];
+        for (const connectedId of yield* RecordHealing.readConnectedThreads(sql, threadId)) {
+          const plan = yield* RecordHealing.readHealPlan(sql, connectedId, healingBuild);
+          if (plan !== undefined) {
+            plans.push({
+              threadId: connectedId,
+              sessionIds: plan.sessionIds.map((id) => ProviderSessionId.make(id)),
+            });
+          }
+        }
+        return plans;
       },
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
     );
@@ -15622,6 +15606,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),
       endDeletedThreadProviderWork,
       getUnreadableThreadIds: readOnReader(getUnreadableThreadIds),
+      getHealPlans: readOnReader(getHealPlans),
+      healThread,
+      getThreadsToRetry: readOnReader(() =>
+        RecordHealing.readThreadsToRetry(sql, healingBuild).pipe(
+          Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+        ),
+      ),
+      getSetAsideOrdinals: (threadId) =>
+        RecordHealing.readSetAsideOrdinals(sql, threadId).pipe(
+          Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+        ),
       getThreadSnapshot: readOnReader(getThreadSnapshot),
       getThreadSnapshotWindow: readOnReader(getThreadSnapshotWindow),
       getTimelinePage: readOnReader(getTimelinePage),

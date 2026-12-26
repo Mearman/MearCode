@@ -17,7 +17,7 @@ import { BUILD_MIGRATION_HEAD, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
 const createProbe: ForkMigration = [
-  8,
+  9,
   "Probe",
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql`CREATE TABLE fork_probe (id integer)`),
 ];
@@ -50,7 +50,7 @@ describe("fork migrations", () => {
         ...(yield* ForkMigrations),
         createProbe,
       ]);
-      const names = ["CommandRefusals", "PeerSends", "PeerSendUploads", "Probe"];
+      const names = ["CommandRefusals", "PeerSends", "PeerSendUploads", "HealedRecords", "Probe"];
 
       for (const dbPath of [fresh, existing]) {
         const opened = Effect.gen(function* () {
@@ -71,7 +71,7 @@ describe("fork migrations", () => {
   it.effect("refuses a history that would skip a fork migration", () =>
     Effect.gen(function* () {
       yield* runForkMigrations().pipe(Effect.provideService(ForkMigrations, [createProbe]));
-      const skipped: ForkMigration = [8, "Other", Effect.void];
+      const skipped: ForkMigration = [9, "Other", Effect.void];
       const exit = yield* runForkMigrations().pipe(
         Effect.provideService(ForkMigrations, [skipped]),
         Effect.exit,
@@ -91,7 +91,7 @@ describe("fork migrations", () => {
       const before = yield* rows("effect_sql_migrations").pipe(Effect.provide(client));
 
       const failure = yield* open(dbPath, Effect.void).pipe(
-        Effect.provideService(ForkMigrations, [[8, "Other", Effect.void]]),
+        Effect.provideService(ForkMigrations, [[9, "Other", Effect.void]]),
         Effect.flip,
       );
 

@@ -198,6 +198,7 @@ function nextProviderTurnOrdinal(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts" | "providerTurns">,
   providerThreadId: OrchestrationV2ProviderThread["id"],
   attemptId: OrchestrationV2RunAttempt["id"],
+  setAsideOrdinal: number,
 ) {
   const turns = projection.providerTurns.filter(
     (turn) => turn.providerThreadId === providerThreadId,
@@ -215,7 +216,7 @@ function nextProviderTurnOrdinal(
     .toSorted((a, b) => ordinalOf(a) - ordinalOf(b) || a.attemptOrdinal - b.attemptOrdinal);
   const unstored =
     started.length - 1 - started.findLastIndex((attempt) => storedAttemptIds.has(attempt.id));
-  return Math.max(0, ...turns.map((turn) => turn.ordinal)) + 1 + unstored;
+  return Math.max(setAsideOrdinal, ...turns.map((turn) => turn.ordinal)) + 1 + unstored;
 }
 
 /**
@@ -1116,6 +1117,7 @@ export const layer: Layer.Layer<
     ) {
       const { runId, threadId } = input;
       let projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
+      const setAside = yield* projectionStore.getSetAsideOrdinals(threadId);
       const run = projection.runs.find((candidate) => candidate.id === runId);
       if (run === undefined) {
         return yield* new ProviderTurnStartError({ runId, cause: `Run ${runId} was not found.` });
@@ -3921,7 +3923,12 @@ export const layer: Layer.Layer<
         relatedProviderThreadIds: routableSubagents.flatMap((subagent) =>
           subagent.providerThreadId === null ? [] : [subagent.providerThreadId],
         ),
-        providerTurnOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
+        providerTurnOrdinal: nextProviderTurnOrdinal(
+          projection,
+          providerThread.id,
+          attempt.id,
+          setAside.providerTurns.get(providerThread.id) ?? 0,
+        ),
         resume: manualResume && unsentResumeMessage === undefined,
         nativeThreadHasTurns:
           acceptedAttempts.some(
