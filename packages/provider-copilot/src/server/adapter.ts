@@ -1219,6 +1219,10 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
       ) {
         if (event.type === "system.notification") {
           const { kind } = event.data;
+          if (kind.type === "shell_completed" || kind.type === "shell_detached_completed") {
+            // A quick command can end before any task list shows it running.
+            rememberListedTaskId(state.listedShellIds, kind.shellId);
+          }
           if (kind.type === "shell_completed") {
             yield* projection.settleBackgroundCommand(kind.shellId, { exitCode: kind.exitCode });
           } else if (kind.type === "shell_detached_completed") {
@@ -1814,9 +1818,9 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             yield* settleEndedCommands(next.tasks, state.shells);
             const running = new Map<string, BackgroundShell>();
             for (const task of next.tasks) {
-              if (task.type !== "shell" || task.status !== "running") continue;
-              if (task.executionMode === "sync") continue;
+              if (task.type !== "shell" || task.executionMode === "sync") continue;
               rememberListedTaskId(state.listedShellIds, task.id);
+              if (task.status !== "running") continue;
               const known = state.shells.get(task.id);
               running.set(
                 task.id,
