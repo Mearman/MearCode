@@ -1473,6 +1473,10 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<ThreadId>,
     ProjectionStoreV2Error
   >;
+  /** The thread, and every thread whose records a read of it can meet. */
+  readonly getConnectedThreadIds: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
   /** What to heal before a read of the thread can succeed, in the order to heal it. */
   readonly getHealPlans: (
     threadId: ThreadId,
@@ -8736,6 +8740,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       function* (threadId: ThreadId, now: DateTime.Utc) {
         return yield* RecordHealing.healThread(sql, threadId, now, healingBuild);
       },
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+    );
+
+    const getConnectedThreadIds = Effect.fn("ProjectionStore.getConnectedThreadIds")(
+      (threadId: ThreadId) => RecordHealing.readConnectedThreads(sql, threadId),
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
     );
 
@@ -16447,6 +16456,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),
       endDeletedThreadProviderWork,
       getUnreadableThreadIds: readOnReader(getUnreadableThreadIds),
+      getConnectedThreadIds: readOnReader(getConnectedThreadIds),
       getHealPlans: readOnReader(getHealPlans),
       healThread,
       getThreadsToRetry: readOnReader(() =>

@@ -32,6 +32,7 @@ import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
@@ -1154,4 +1155,95 @@ it.effect("keeps a copy of every refused value of a thread that a change replace
       damaged,
     );
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("scans every record only for one that no thread is named for", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    let scans = 0;
+    const countScans = Effect.withTracer(
+      Tracer.make({
+        span: (options) => {
+          if (options.name === "ProjectionStore.getUnreadableThreadIds") scans += 1;
+          return new Tracer.NativeSpan(options);
+        },
+      }),
+    );
+    const known = ThreadId.make("thread:known");
+    const unnamed = ThreadId.make("thread:unnamed");
+    for (const threadId of [known, unnamed]) {
+      yield* createThread(threadId);
+      yield* storeTurn(threadId);
+      yield* damage("nodes", threadId, REFUSED);
+    }
+
+    let reads = 0;
+    yield* orchestrator
+      .withHealing(
+        known,
+        Effect.gen(function* () {
+          reads += 1;
+          if (reads > 1) return yield* projections.getThreadProjection(known);
+          const failure = yield* Effect.flip(projections.getThreadProjection(known));
+          // Another caller heals the thread between this read's failure and its own heal.
+          yield* orchestrator.getThreadProjection(known);
+          return yield* failure;
+        }),
+      )
+      .pipe(countScans);
+    assert.deepEqual([reads, scans], [2, 0]);
+
+    const cause = yield* Effect.flip(Schema.decodeUnknownEffect(Schema.String)(1));
+    yield* orchestrator
+      .withHealing(
+        known,
+        projections
+          .getThreadProjection(unnamed)
+          .pipe(Effect.mapError(() => new ProjectionStore.ProjectionStoreSetupError({ cause }))),
+      )
+      .pipe(countScans);
+    assert.equal(scans, 1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a live fork gets back the turns of its deleted source that a different build reads", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const source = ThreadId.make("thread:deleted-source");
+    const target = ThreadId.make("thread:live-fork");
+    const messagesOf = Effect.map(
+      Orchestrator.OrchestratorV2.use((orchestrator) => orchestrator.getThreadProjection(target)),
+      (projection) =>
+        projection.visibleTurnItems.flatMap((row) =>
+          row.item.type === "assistant_message" ? [row.item.text] : [],
+        ),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* createThread(source);
+      const first = yield* storeTurn(source, 1);
+      const second = yield* storeTurn(source, 2);
+      yield* fork(source, target, second.run);
+      assert.deepEqual(yield* messagesOf, ["Answer 1", "Answer 2"]);
+      const [whole] = yield* sql<{ readonly payload_json: string }>`
+        SELECT payload_json FROM orchestration_v2_projection_run_attempts
+        WHERE attempt_id = ${first.attempt}
+      `;
+      yield* damageRecord("run_attempts", first.attempt);
+      assert.deepEqual(yield* messagesOf, ["Answer 2"]);
+      // As if the first build had refused a row that was whole.
+      yield* sql`UPDATE fork_healed_records SET payload_json = ${whole?.payload_json}
+        WHERE record_id = ${first.attempt}`;
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("delete-source"),
+        threadId: source,
+      });
+    }).pipe(Effect.provide(serverOf("a")));
+    assert.deepEqual(yield* messagesOf.pipe(Effect.provide(serverOf("b"))), [
+      "Answer 1",
+      "Answer 2",
+    ]);
+  }).pipe(Effect.provide(layerDatabase)),
 );

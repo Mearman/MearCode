@@ -22076,8 +22076,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     });
     yield* addPlans(threadIds);
-    // The record is in a thread that the read met but did not name.
-    if (plans.size === 0) yield* addPlans(yield* projectionStore.getUnreadableThreadIds());
     for (const plan of plans.values()) {
       const heal = yield* threadDispatch.withLock(
         plan.threadId,
@@ -22127,8 +22125,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
-  const healOrLog = (threadIds: ReadonlyArray<ThreadId>) =>
-    healRecords(threadIds).pipe(
+  /** Heals the threads, or every unreadable one when a read met one that it did not name. */
+  const healOrLog = (threadIds: ReadonlyArray<ThreadId> | "unnamed") =>
+    (threadIds === "unnamed"
+      ? Effect.flatMap(projectionStore.getUnreadableThreadIds(), healRecords)
+      : healRecords(threadIds)
+    ).pipe(
       Effect.as(true),
       Effect.catch((cause) =>
         Effect.logWarning("Could not heal the records of a thread", { threadIds, cause }).pipe(
@@ -22136,6 +22138,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       ),
     );
+
+  const checkedForRetry = new Set<ThreadId>();
+  /** Puts back what this build can read of the thread and of those it shows, once. */
+  const retryOriginals = Effect.fnUntraced(function* (threadId: ThreadId) {
+    if (threadsToRetry.size === 0 || checkedForRetry.has(threadId)) return;
+    checkedForRetry.add(threadId);
+    const connected = yield* projectionStore
+      .getConnectedThreadIds(threadId)
+      .pipe(Effect.orElseSucceed(() => [threadId]));
+    const untried = connected.filter((id) => threadsToRetry.delete(id));
+    if (untried.length > 0) yield* healOrLog([threadId]);
+  });
 
   const holdsThreadLock = Effect.gen(function* () {
     const threadId = yield* ThreadCommandExecutor.HeldThreadLock;
@@ -22150,9 +22164,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     retry: Effect.Effect<A, E, R> = effect,
   ) {
     if (yield* holdsThreadLock) return yield* effect;
-    if (threadId !== undefined && threadsToRetry.delete(threadId)) yield* healOrLog([threadId]);
+    if (threadId !== undefined) yield* retryOriginals(threadId);
     const seen = new Set<ThreadId>();
-    const attempt = (read: Effect.Effect<A, E, R>, isFirst: boolean): Effect.Effect<A, E, R> =>
+    let hasScanned = false;
+    const attempt = (read: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
       Effect.catchIf(read, isUndecodableRecord, (error) =>
         Effect.gen(function* () {
           const named = new Set([
@@ -22160,14 +22175,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...threadsNamedBy(error),
           ]);
           const threadIds = [...named].filter((id) => !seen.has(id));
-          // Another caller may have healed the thread first, so what counts is a new thread to
-          // read past, not whether this heal found anything to do.
-          if (!isFirst && threadIds.length === 0) return yield* Effect.fail(error);
+          // Another caller may have healed a named thread first, so the read runs again before
+          // the scan of every record, which finds a thread that the read met but did not name.
+          if (threadIds.length === 0) {
+            if (hasScanned) return yield* Effect.fail(error);
+            hasScanned = true;
+          }
           for (const id of threadIds) seen.add(id);
-          return yield* (yield* healOrLog(threadIds)) ? attempt(retry, false) : Effect.fail(error);
+          const healed = yield* healOrLog(threadIds.length === 0 ? "unnamed" : threadIds);
+          return yield* healed ? attempt(retry) : Effect.fail(error);
         }),
       );
-    return yield* attempt(effect, true);
+    return yield* attempt(effect);
   });
 
   const service = OrchestratorV2.of({
