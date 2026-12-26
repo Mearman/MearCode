@@ -2773,6 +2773,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         const { runs, runtimeRequests } = yield* orchestrator.getThreadProjection(threadId);
         assert.lengthOf(runs, 0);
         assert.include(error, { _tag: "OrchestratorThreadMovedError", state, label: "Box" });
+        assert.deepStrictEqual(
+          "destination" in error ? error.destination : undefined,
+          state === "departed" ? { environmentId: EnvironmentId.make("box"), threadId } : undefined,
+        );
         assert.strictEqual(
           runtimeRequests.find((request) => request.id === requestId)?.status,
           "pending",

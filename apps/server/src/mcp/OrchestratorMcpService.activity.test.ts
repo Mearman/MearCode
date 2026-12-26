@@ -1025,6 +1025,45 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
       }),
   );
 
+  it.effect("sendToThread names the destination of a moved thread", () => {
+    const shell = makeShell({ threadId: childThreadId, title: "Moved", status: "completed" });
+    const projection = makeProjection(shell);
+    const destination = {
+      environmentId: EnvironmentId.make("environment-destination"),
+      threadId: ThreadId.make("thread:import:moved"),
+    };
+    return Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const refused = yield* service
+        .sendToThread(
+          { ...makeScope(), thread: undefined },
+          { threadId: childThreadId, message: "hi" },
+        )
+        .pipe(Effect.flip);
+      expect(refused.code).toBe("thread_not_sendable");
+      expect(refused.message).toContain(`environmentId "${destination.environmentId}"`);
+      expect(refused.message).toContain(`threadId "${destination.threadId}"`);
+    }).pipe(
+      Effect.provide(
+        layerService({
+          getThreadRecords: () => Effect.succeed(projection),
+          getProjectThreadRecords: () => Effect.succeed(projection),
+          getThreadShell: () => Effect.succeed(shell),
+          sendToThread: () =>
+            Effect.fail(
+              new Orchestrator.OrchestratorThreadMovedError({
+                commandId: CommandId.make("command:moved"),
+                threadId: childThreadId,
+                label: "Destination",
+                state: "departed",
+                destination,
+              }),
+            ),
+        }),
+      ),
+    );
+  });
+
   it.effect("readThread names where a moved thread continues", () => {
     const movedTo = {
       environmentId: EnvironmentId.make("environment-destination"),
