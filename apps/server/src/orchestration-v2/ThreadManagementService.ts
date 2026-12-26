@@ -2460,7 +2460,14 @@ const make = Effect.gen(function* () {
   const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = Effect.fn(
     "ThreadManagementService.stopDelegatedTasks",
   )(function* (input) {
-    const { subagents } = yield* orchestrator.getThreadRecords(input.threadId, ["subagents"]);
+    const { thread, subagents: tasks } = yield* orchestrator.getThreadRecords(input.threadId, [
+      "subagents",
+    ]);
+    // What now runs in a finished child of a thread that moved was started since, not by this copy.
+    const subagents =
+      thread.handoff?.state === "departed"
+        ? tasks.filter((task) => isOrchestrationV2WorkActive(task.status))
+        : tasks;
     const failures: Array<
       Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
     > = [];

@@ -1353,8 +1353,15 @@ it.effect.each([
     openItem: true,
     stopped: false,
   },
+  {
+    label: "leaves what a moved thread's finished children do now alone",
+    moved: true,
+    openItem: true,
+    stopped: false,
+  },
 ] satisfies ReadonlyArray<{
   label: string;
+  moved?: boolean;
   older?: Partial<OrchestrationV2Run>;
   openItem?: boolean;
   stopped: boolean;
@@ -1365,7 +1372,22 @@ it.effect.each([
     const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
     const sql = yield* SqlClient.SqlClient;
     const now = yield* DateTime.now;
-    const parent = makeThread(ThreadId.make("thread:stop-parent"), now);
+    const box = EnvironmentId.make("environment-box");
+    const moved = "moved" in scenario;
+    const parent = {
+      ...makeThread(ThreadId.make("thread:stop-parent"), now),
+      ...(moved
+        ? {
+            handoff: {
+              state: "departed" as const,
+              handoffId: "handoff:stop-parent",
+              environmentId: box,
+              label: "Box",
+              threadId: ThreadId.make("thread:parent-on-box"),
+            },
+          }
+        : {}),
+    };
     const child = makeThread(ThreadId.make("thread:stop-child"), now);
     const parentRun = makeRun(parent.id, RunId.make("parent-run"), now);
     const older = makeRun(child.id, RunId.make("older"), now, {
@@ -1379,34 +1401,46 @@ it.effect.each([
         threadCreatedEvent("parent", parent),
         threadCreatedEvent("child", child),
         runEvent("parent-run", "run.created", parentRun),
-        {
-          id: EventId.make("task"),
-          type: "subagent.updated",
+        ...[
+          { id: "task", childThreadId: child.id },
+          {
+            id: "remote-task",
+            childThreadId: null,
+            remoteChild: {
+              environmentId: box,
+              threadId: ThreadId.make("thread:child-on-box"),
+              label: "Box",
+              stoppedThere: true,
+            },
+          },
+        ].map(({ id, ...child }) => ({
+          id: EventId.make(id),
+          type: "subagent.updated" as const,
           threadId: parent.id,
           runId: parentRun.id,
           occurredAt: now,
           payload: {
-            id: NodeId.make("task"),
+            id: NodeId.make(id),
             threadId: parent.id,
             runId: parentRun.id,
             parentNodeId: NodeId.make("parent-node"),
-            origin: "app_owned",
-            createdBy: "agent",
+            origin: "app_owned" as const,
+            createdBy: "agent" as const,
             driver,
             providerInstanceId: codexInstanceId,
             providerThreadId: null,
-            childThreadId: child.id,
+            ...child,
             nativeTaskRef: null,
             prompt: "Do child work",
             title: null,
             model: null,
-            status: "completed",
+            status: "completed" as const,
             result: "Done",
             startedAt: now,
             completedAt: now,
             updatedAt: now,
           },
-        },
+        })),
         runEvent("older", "run.created", older),
         runEvent("newest", "run.created", newest),
         ...("openItem" in scenario
@@ -1434,6 +1468,10 @@ it.effect.each([
     });
     const receipt = yield* receipts.getByCommandId(CommandId.make(`stop-parent:stop:${child.id}`));
     expect(Option.isSome(receipt)).toBe(scenario.stopped);
+    // A finished task there may have been given more work, which stopping this thread also stops.
+    const { subagents } = yield* threads.getThreadRecords(parent.id, ["subagents"]);
+    const remote = subagents.find((task) => task.remoteChild !== undefined)?.remoteChild;
+    expect(remote?.stoppedThere).toBe(moved);
   }).pipe(Effect.provide(makeLayer())),
 );
 
