@@ -9,8 +9,7 @@ import {
   IssueUnavailableError,
   ThreadIssueLinkSource,
 } from "@t3tools/contracts/issue";
-import { OrchestratorMcpFailure   OrchestratorMcpThreadMoved,
-} from "@t3tools/contracts/orchestratorMcp";
+import { OrchestratorMcpFailure, OrchestratorMcpThreadMoved } from "@t3tools/contracts/orchestratorMcp";
 import { McpCapabilityUnavailableError } from "@t3tools/contracts/previewAutomation";
 import * as Schema from "effect/Schema";
 import * as Tool from "effect/ai/Tool";

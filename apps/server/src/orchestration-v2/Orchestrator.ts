@@ -1,6 +1,7 @@
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
 import {
+  EnvironmentId,
   type GuestShareId,
   type ProjectId,
   type GuestMessageId,

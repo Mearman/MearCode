@@ -13,6 +13,7 @@ import {
 import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  OrchestratorMcpThreadMoved,
 } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -604,6 +605,7 @@ it.layer(probeServer())("local tool access", (it) => {
 const box = EnvironmentId.make("environment-box");
 const linkedProbe = {
   ...probe,
+  success: Schema.Struct({ ran: Schema.String, moved: OrchestratorMcpThreadMoved }),
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),

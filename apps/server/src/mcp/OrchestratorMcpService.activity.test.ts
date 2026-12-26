@@ -1036,7 +1036,11 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       const refused = yield* service
         .sendToThread(
-          { ...makeScope(), thread: undefined },
+          {
+            ...makeScope(),
+            thread: undefined,
+            client: { sessionId: "moved", label: "Claude Code", access: "full-access" },
+          },
           { threadId: childThreadId, message: "hi" },
         )
         .pipe(Effect.flip);
