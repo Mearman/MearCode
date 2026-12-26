@@ -1,3 +1,4 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_THREAD_FIELD_CLASSES,
   type OrchestrationV2AppThread,
@@ -21,6 +22,20 @@ const providers = [
   },
 ];
 
+const rootThread = {
+  lineage: {
+    parentThreadId: null,
+    relationshipToParent: null,
+    rootThreadId: ThreadId.make("thread"),
+  },
+  handoff: null,
+};
+const noticeOf = (
+  unreadableFields: ReadonlyArray<string> | undefined,
+  shown = model,
+  thread: Parameters<typeof unreadableThreadNotice>[0] = rootThread,
+) => unreadableThreadNotice({ ...thread, unreadableFields }, shown, providers);
+
 const fieldsSetBy = (choice: UnreadableSettingChoice): ReadonlyArray<string> => {
   switch (choice.type) {
     case "project":
@@ -41,34 +56,35 @@ const named = (name: string) =>
 
 describe("unreadableThreadNotice", () => {
   it.each(named("setting"))("offers a way to set %s again", (field) => {
-    const notice = unreadableThreadNotice({ unreadableFields: [field] }, model, providers);
+    const notice = noticeOf([field]);
     expect(notice?.choices.flatMap(fieldsSetBy)).toContain(field);
   });
 
   it("sets every setting of a thread with nothing left to read", () => {
     const fields = named("setting");
-    const notice = unreadableThreadNotice({ unreadableFields: fields }, model, providers);
+    const notice = noticeOf(fields);
     expect(new Set(notice?.choices.flatMap(fieldsSetBy))).toEqual(new Set(fields));
   });
 
   it("offers no choice while something that nobody can set is unreadable", () => {
-    const notice = unreadableThreadNotice(
-      { unreadableFields: ["runtimeMode", "linkOrigin"] },
-      model,
-      providers,
-    );
+    const notice = noticeOf(["runtimeMode", "linkOrigin"]);
     expect(notice?.choices).toEqual([]);
+  });
+
+  it("offers no project to a side chat, which stays in the one of its parent", () => {
+    const sideChat = { ...rootThread, lineage: { ...rootThread.lineage, sideChat: true } };
+    expect(noticeOf(["projectId"], model, sideChat)?.choices).toEqual([]);
+    expect(noticeOf(["runtimeMode"], model, sideChat)?.choices).toHaveLength(1);
   });
 
   it("never offers a model that no provider has", () => {
     const standIn = { instanceId: ProviderInstanceId.make("unreadable-provider"), model: "none" };
-    const thread = { unreadableFields: ["modelSelection"] };
-    expect(unreadableThreadNotice(thread, standIn, providers)?.choices).toEqual([]);
+    expect(noticeOf(["modelSelection"], standIn)?.choices).toEqual([]);
   });
 
   it("says nothing about a thread that can run", () => {
-    expect(unreadableThreadNotice({}, model, providers)).toBeNull();
-    expect(unreadableThreadNotice({ unreadableFields: ["title"] }, model, providers)).toBeNull();
+    expect(noticeOf(undefined)).toBeNull();
+    expect(noticeOf(["title"])).toBeNull();
   });
 });
 

@@ -1226,7 +1226,6 @@
   "fdef871fce25764a": [["count", "plural", { "one": [["count"], " agent done"], "other": [["count"], " agents done"] }]],
   "7ac271fd763812bc": "Queued message",
   "cd3bfbcfbdf23bac": "This thread can only be read here",
-  "b185c5d47ca491bd": "This server cannot read what the thread is allowed to do.",
   "45fefda8ed839d5d": "Could not synchronize the thread.",
   "da591440b6b0d949": "Could not load earlier activity.",
   "716d2957c562c136": "Work history changed. Retry loading it.",

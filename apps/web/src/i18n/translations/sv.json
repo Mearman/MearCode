@@ -1265,7 +1265,6 @@
   "fdef871fce25764a": [["count", "plural", { "one": [["count"], " agent klar"], "other": [["count"], " agenter klara"] }]],
   "7ac271fd763812bc": "Köat meddelande",
   "cd3bfbcfbdf23bac": "Den här tråden kan bara läsas här",
-  "b185c5d47ca491bd": "Den här servern kan inte läsa vad tråden får göra.",
   "45fefda8ed839d5d": "Kunde inte synkronisera tråden.",
   "da591440b6b0d949": "Kunde inte läsa in tidigare aktivitet.",
   "716d2957c562c136": "Arbetshistoriken ändrades. Försök läsa in den igen.",

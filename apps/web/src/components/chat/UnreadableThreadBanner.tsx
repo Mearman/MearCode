@@ -24,7 +24,7 @@ import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 
 /** The notice of a thread that cannot run until settings that could not be read are set again. */
 export function useUnreadableThreadBannerItem(
-  thread: Pick<EnvironmentThreadShell, "environmentId" | "id" | "unreadableFields"> | null,
+  thread: EnvironmentThreadShell | null,
   shownModel: ModelSelection | null,
   providers: ReadonlyArray<ServerProvider>,
   canOperate: boolean,

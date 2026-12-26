@@ -4282,7 +4282,6 @@
   "435de8cfdaf4f8f6": [["total", "plural", { "one": [["live"], " of ", ["total"], " agent working"], "other": [["live"], " of ", ["total"], " agents working"] }]],
   "fdef871fce25764a": [["count", "plural", { "one": [["count"], " agent done"], "other": [["count"], " agents done"] }]],
   "cd3bfbcfbdf23bac": "This thread can only be read here",
-  "b185c5d47ca491bd": "This server cannot read what the thread is allowed to do.",
   "17722751dfd401dc": "Use the project folder",
   "3432cab7c6831c23": "Continue without a branch",
   "ba732e0b0a415891": ["Use ", ["model"]],

@@ -1612,7 +1612,6 @@
   "fdef871fce25764a": [["count", "plural", { "few": [["count"], " agenci gotowi"], "many": [["count"], " agentów gotowych"], "one": [["count"], " agent gotowy"], "other": [["count"], " agentów gotowych"] }]],
   "7ac271fd763812bc": "Wiadomość w kolejce",
   "cd3bfbcfbdf23bac": "Ten wątek można tu tylko czytać",
-  "b185c5d47ca491bd": "Ten serwer nie może odczytać, co wolno robić temu wątkowi.",
   "45fefda8ed839d5d": "Nie udało się zsynchronizować wątku.",
   "da591440b6b0d949": "Nie udało się wczytać wcześniejszej aktywności.",
   "716d2957c562c136": "Historia pracy się zmieniła. Spróbuj ją wczytać ponownie.",

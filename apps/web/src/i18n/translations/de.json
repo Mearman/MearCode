@@ -1271,7 +1271,6 @@
   "fdef871fce25764a": [["count", "plural", { "one": [["count"], " Agent fertig"], "other": [["count"], " Agenten fertig"] }]],
   "7ac271fd763812bc": "Eingereihte Nachricht",
   "cd3bfbcfbdf23bac": "Dieser Thread kann hier nur gelesen werden",
-  "b185c5d47ca491bd": "Dieser Server kann nicht lesen, was der Thread tun darf.",
   "45fefda8ed839d5d": "Der Thread konnte nicht synchronisiert werden.",
   "da591440b6b0d949": "Frühere Aktivitäten konnten nicht geladen werden.",
   "716d2957c562c136": "Der Arbeitsverlauf hat sich geändert. Lade ihn erneut.",

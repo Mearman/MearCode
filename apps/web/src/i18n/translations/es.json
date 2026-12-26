@@ -1252,7 +1252,6 @@
   "fdef871fce25764a": [["count", "plural", { "one": [["count"], " agente terminado"], "other": [["count"], " agentes terminados"] }]],
   "7ac271fd763812bc": "Mensaje en cola",
   "cd3bfbcfbdf23bac": "Este hilo solo se puede leer aquí",
-  "b185c5d47ca491bd": "Este servidor no puede leer lo que el hilo tiene permitido hacer.",
   "45fefda8ed839d5d": "No se pudo sincronizar el hilo.",
   "da591440b6b0d949": "No se pudo cargar la actividad anterior.",
   "716d2957c562c136": "El historial de trabajo cambió. Vuelve a cargarlo.",

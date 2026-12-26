@@ -1255,7 +1255,6 @@
   "fdef871fce25764a": [["count", "plural", { "one": [["count"], " agent terminé"], "other": [["count"], " agents terminés"] }]],
   "7ac271fd763812bc": "Message en file d’attente",
   "cd3bfbcfbdf23bac": "Cette conversation peut seulement être lue ici",
-  "b185c5d47ca491bd": "Ce serveur ne peut pas lire ce que la conversation est autorisée à faire.",
   "45fefda8ed839d5d": "Impossible de synchroniser le fil.",
   "da591440b6b0d949": "Impossible de charger l’activité antérieure.",
   "716d2957c562c136": "L’historique de travail a changé. Réessayez de le charger.",

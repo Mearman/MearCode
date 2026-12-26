@@ -4634,7 +4634,6 @@
   "435de8cfdaf4f8f6": [["total", "plural", { "few": [["live"], " z ", ["total"], " agentów pracuje"], "many": [["live"], " z ", ["total"], " agentów pracuje"], "one": [["live"], " z ", ["total"], " agenta pracuje"], "other": [["live"], " z ", ["total"], " agentów pracuje"] }]],
   "fdef871fce25764a": [["count", "plural", { "few": [["count"], " agenty gotowe"], "many": [["count"], " agentów gotowych"], "one": [["count"], " agent gotowy"], "other": [["count"], " agentów gotowych"] }]],
   "cd3bfbcfbdf23bac": "Ten wątek można tu tylko czytać",
-  "b185c5d47ca491bd": "Ten serwer nie może odczytać, co wolno robić temu wątkowi.",
   "17722751dfd401dc": "Użyj folderu projektu",
   "3432cab7c6831c23": "Kontynuuj bez gałęzi",
   "ba732e0b0a415891": ["Użyj ", ["model"]],

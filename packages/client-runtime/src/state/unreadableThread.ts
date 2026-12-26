@@ -16,6 +16,8 @@ import type {
   SetThreadToolOverridesInput,
   UpdateThreadMetadataInput,
 } from "../operations/index.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
+import { threadCanChangeProject } from "./peerLinks.ts";
 import { type AtomCommand, runAtomCommand } from "./runtime.ts";
 
 type UnreadableThread = Pick<OrchestrationV2AppThread, "unreadableFields">;
@@ -79,17 +81,21 @@ export interface UnreadableThreadNotice {
  * composer shows, which the user can change first.
  */
 export function unreadableThreadNotice(
-  thread: UnreadableThread,
+  thread: UnreadableThread & Pick<EnvironmentThreadShell, "lineage" | "handoff">,
   shownModel: ModelSelection | null,
   providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "models">>,
   resolve: M = mSource,
 ): UnreadableThreadNotice | null {
   const fields = blockingUnreadableFields(thread);
   if (fields.length === 0) return null;
-  if (!canSetUnreadableFields(thread)) {
+  // A side chat or a subagent stays in the project of its parent.
+  if (
+    !canSetUnreadableFields(thread) ||
+    (fields.includes("projectId") && !threadCanChangeProject(thread))
+  ) {
     return {
       title: resolve(msg("This thread can only be read here")),
-      detail: resolve(msg("This server cannot read what the thread is allowed to do.")),
+      detail: resolve(msg("Some settings of this thread cannot be read")),
       choices: [],
     };
   }
