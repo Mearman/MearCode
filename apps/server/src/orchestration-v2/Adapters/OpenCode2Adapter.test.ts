@@ -678,12 +678,15 @@ const reconnected = (
   ended?: "succeeded",
   asst: Record<string, unknown> = {},
   steers: ReadonlyArray<string> = [],
+  // Newest first, written after the execution that ended.
+  later: ReadonlyArray<unknown> = [],
 ): ReadonlyArray<ProviderReplayEntry> => [
   { type: "runtime_exit", status: "success" },
   out("event.subscribe"),
   ...activeSeq(active),
   ...msgList(
     [
+      ...later,
       ...(ended ? [idleMsg("msg_idle_gap", ended, 3)] : []),
       {
         id: "msg_assistant_gap",
@@ -2677,6 +2680,60 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         lost ? true : undefined,
       );
     }),
+  );
+
+  it.effect.each([
+    { name: "cut", later: [], continueLostTurns: true, status: "failed", lost: true },
+    {
+      name: "answered",
+      later: [idleMsg("msg_idle_steer", "succeeded", 6)],
+      continueLostTurns: true,
+      status: "completed",
+      lost: false,
+    },
+    {
+      name: "cut with continuation off",
+      later: [],
+      continueLostTurns: false,
+      status: "completed",
+      lost: false,
+    },
+  ])(
+    "judges a steer's execution, not the one before it, when it was $name during a disconnect",
+    ({ later, continueLostTurns, status, lost }) =>
+      Effect.gen(function* () {
+        const { thread } = yield* openResumed(
+          [
+            ...promptSeq("<any>", PROMPT_ID),
+            ...reconnected(
+              {},
+              "succeeded",
+              {},
+              [],
+              [
+                ...later,
+                {
+                  id: "msg_assistant_steer",
+                  time: { created: 5 },
+                  type: "assistant",
+                  agent: "build",
+                  model: defaultModel,
+                  content: [{ type: "text", text: "Half an ans" }],
+                },
+                userMsg("msg_user_steer", "steered", 4),
+              ],
+            ),
+            ...(lost ? [...interruptSeq(SESSION, false), ...activeSeq()] : []),
+          ],
+          { external: true, continueLostTurns },
+        );
+        const terminal = (yield* thread.turn("hi")).terminal;
+        assert.equal(terminal.status, status);
+        assert.equal(
+          terminal.status === "failed" ? terminal.runtimeLost : undefined,
+          lost ? true : undefined,
+        );
+      }),
   );
 
   it.effect("names the subagent a forgotten turn took before the turn ends", () =>

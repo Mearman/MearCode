@@ -4583,9 +4583,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           }
           // The dropped events may have included the start of a command a steer is waiting on.
           yield* backgroundForSteers(state, turn);
-          return idle === undefined
-            ? { outcome: "unfinished" as const }
-            : { outcome: idle.outcome, idleID: idle.id };
+          if (idle === undefined) return { outcome: "unfinished" as const };
+          // A later message, such as a steer's, began an execution the marker says nothing about.
+          const superseded =
+            recent.find(
+              (message) =>
+                message.type === "idle" || message.type === "user" || message.type === "assistant",
+            ) !== idle;
+          return { outcome: idle.outcome, idleID: idle.id, superseded };
         }),
       );
     });
@@ -4693,12 +4698,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         }
         // History without an end means the server forgot the turn, such as after a restart.
         const threadId = state.providerThread.appThreadId;
+        const unended =
+          ended?.outcome === "unfinished"
+            ? turn.heldEnd === undefined
+            : ended !== undefined && "superseded" in ended && ended.superseded;
         const forgotten =
-          ended?.outcome === "unfinished" &&
+          unended &&
           !(sessionId in active) &&
           state.subagent === undefined &&
           !turn.interrupted &&
-          turn.heldEnd === undefined &&
           threadId !== null &&
           (yield* continueLostTurns(threadId)) &&
           (yield* confirmStopped(state));
