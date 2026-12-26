@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { mSource } from "gt-i18n";
 
-import { savedCopyLabel } from "./savedCopy.ts";
+import { savedCopyHeaderLabel, savedCopyLabel } from "./savedCopy.ts";
 
 const NOW = 1_800_000_000_000;
 
@@ -28,5 +28,17 @@ describe("savedCopyLabel", () => {
   it("says nothing while connected or with nothing to show", () => {
     expect(label({ connected: true })).toBeNull();
     expect(label({ hasContent: false })).toBeNull();
+  });
+});
+
+describe("savedCopyHeaderLabel", () => {
+  it("leads with the age, so a cut-off header still shows it", () => {
+    expect(
+      savedCopyHeaderLabel(
+        { hasContent: true, connected: false, lastConfirmedAt: NOW },
+        mSource,
+        NOW + 5 * 60_000,
+      ),
+    ).toBe("5m ago · saved copy");
   });
 });
