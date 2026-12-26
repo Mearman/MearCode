@@ -1831,7 +1831,7 @@
   "09f80834666668e9": "Verificar atualizações dos provedores",
   "a3835242b9d3f31e": "Verifica se há versões mais novas dos CLIs de provedores instalados e busca atualizações do catálogo de modelos. Quando desativado, novos modelos podem não aparecer.",
   "c215cdcdd8d10f69": "Continuar após reiniciar",
-  "cc219dda86f357ab": "Retoma as threads interrompidas após uma atualização ou reinicialização.",
+  "30d3f4ceed40fa00": "Retoma as threads interrompidas após uma atualização, uma reinicialização ou a perda de conexão com o provedor.",
   "ed2b58aa84b4ca1c": "Manter ativo enquanto os agentes trabalham",
   "6422aaf10e826a7a": "Impede que o computador entre em repouso enquanto os agentes trabalham. Fechar a tampa do notebook ainda o coloca em repouso.",
   "b35682794f0edef1": "Conexões",
