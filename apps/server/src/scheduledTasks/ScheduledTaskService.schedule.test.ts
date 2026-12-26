@@ -941,6 +941,7 @@ it.effect("starts no gate script for a thread that moved away", () =>
       expect((yield* service.list()).tasks[0]?.lastRunError).toMatch(/moved to Work laptop/);
     }),
   ),
+);
 
 it.effect.each([
   { state: "pending", startsDuringGate: false },

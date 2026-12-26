@@ -502,7 +502,8 @@ const make = Effect.gen(function* () {
       Effect.tap(() => links.recordOutcome(input.environmentId, { error: null })),
       Effect.catchTags({
         PeerLinkError: (error) => Effect.fail(fromLinkError(error)),
-        PeerSessionNotStarted: () => Effect.fail(PeerTransportFailure.from({ kind: "sessionNotStarted" })),
+        PeerSessionNotStarted: () =>
+          Effect.fail(PeerTransportFailure.from({ kind: "sessionNotStarted" })),
         PeerGatewayError: (error) =>
           Effect.fail(
             PeerTransportFailure.from(
@@ -513,9 +514,7 @@ const make = Effect.gen(function* () {
           ),
         // Past the handshake, so the tool request left before the transport dropped.
         HttpClientError: () =>
-          Effect.fail(
-            PeerTransportFailure.from({ kind: "replyLost" }, undefined, repeat?.hint),
-          ),
+          Effect.fail(PeerTransportFailure.from({ kind: "replyLost" }, undefined, repeat?.hint)),
         PeerReplyUnreadable: (error) =>
           Effect.fail(
             new OrchestratorMcpFailure({

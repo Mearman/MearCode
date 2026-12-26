@@ -251,7 +251,6 @@ const check = (directory: string, path: string, mode: number, cwd?: string) =>
       return Effect.raceFirst(Effect.interruptible(probed), Effect.interruptible(gaveUp));
     },
   );
-  );
 
 // The PATH the child searches, from the environment Effect's Node spawner gives it.
 const childPath = ({ env, extendEnv }: ChildProcess.CommandOptions) => {

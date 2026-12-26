@@ -13,7 +13,6 @@ import {
   type HeadingShelf,
   type ThreadGroupDestination,
 } from "@t3tools/client-runtime/state/thread-groups";
-} from "@t3tools/client-runtime/state/thread-groups";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { flattenThemeColor, themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import { msg, plural, part } from "gt-i18n";

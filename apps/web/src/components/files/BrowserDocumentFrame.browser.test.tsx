@@ -70,22 +70,6 @@ describe("HtmlRenderDocument", () => {
     using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
     const onCite = vi.fn(() => true);
     const onAskInSideChat = vi.fn(() => true);
-    // The toolbar renders before the page hears that the citing chord is now the app's, so a chord
-    // sent as soon as the toolbar is visible can stay in the page.
-    let pageForwardsCite = false;
-    const listener = new AbortController();
-    using _listener = { [Symbol.dispose]: () => listener.abort() };
-    window.addEventListener(
-      "message",
-      ({ data }) => {
-        if (readHtmlRenderSelection(data) !== undefined) pageForwardsCite = false;
-        else if (data?.applied) {
-          pageForwardsCite = data.applied.some(({ key }: { key: string }) => key === "u");
-        }
-      },
-      { signal: listener.signal },
-    );
-    const citeChordReady = () => vi.waitFor(() => expect(pageForwardsCite).toBe(true));
     await using screen = await render(
       <div data-testid="scrollport" style={{ height: 300, overflowY: "auto" }}>
         <div className="relative" style={{ height: 1500 }}>
@@ -129,7 +113,6 @@ describe("HtmlRenderDocument", () => {
 
     await selectRevenue();
     const chord = { modifiers: 10, key: "U", code: "KeyU", windowsVirtualKeyCode: 85 };
-    await citeChordReady();
     await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "rawKeyDown" });
     await expect.element(menu).toHaveFocus();
     await userEvent.keyboard("{Enter}");

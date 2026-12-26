@@ -813,6 +813,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     if (confirmed) {
       confirmedAt = receivedAtMs;
       if (publishesConfirmation) next = withConfirmedAt(next);
+    }
     if (deletedThreads.size > 0) {
       yield* Effect.forEach(
         deletedThreads,

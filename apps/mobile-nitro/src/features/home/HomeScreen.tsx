@@ -23,7 +23,6 @@ import {
   type ThreadListThreadRow,
 } from "@t3tools/client-runtime/state/thread-list";
 import {
-import {
   createThreadGroupDestinationsCache,
   toggleThreadGroupCollapse,
   HEADING_SHELVES,
@@ -32,7 +31,6 @@ import {
   type HeadingShelf,
   threadFolderHeadingKey,
   threadGroupCollapsed,
-} from "@t3tools/client-runtime/state/thread-groups";
 } from "@t3tools/client-runtime/state/thread-groups";
 import { threadJumpHintLabels } from "@t3tools/client-runtime/thread-jump-hints";
 import { computeThreadMoveAvailability } from "@t3tools/client-runtime/state/thread-order";

@@ -65,6 +65,9 @@ describe("IndexedDB thread cache", () => {
       yield* save;
       yield* cache.clear(environmentId);
       expect(yield* both).toEqual([Option.none(), Option.none()]);
+    }).pipe(Effect.provide(ConnectionStorage.layer)),
+  );
+
   it.effect("a background save replaces a copy from before the server's backup was restored", () =>
     Effect.gen(function* () {
       const cache = yield* Persistence.EnvironmentCacheStore;

@@ -535,6 +535,7 @@ const run = Effect.fn("Story.run")(function* (
       }
       case "RestoreDatabase": {
         return yield* restoreDatabase.pipe(Effect.orDie);
+      }
       case "FailWrites": {
         if (step.failing) {
           // The page cap is clamped to the current size, so the trigger's blob cannot fit.

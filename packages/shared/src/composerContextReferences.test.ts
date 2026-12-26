@@ -315,18 +315,12 @@ describe("provider projection", () => {
   it("projects a reply to a message the agent did not write as its sender's, not its own", () => {
     const projected = projectComposerContextForProvider({
       text: "[Tell me when](t3-context://v1/response/response_m2) this is done",
-  it("keeps skills named in a replied-to response from reading as invocations", () => {
-    const text = "My attempt to invoke $implement was blocked.";
-    const projected = projectComposerContextForProvider({
-      text: `[${text}](t3-context://v1/response/response_m1) Try $diagnose instead`,
       records: [
         {
           version: 1,
           kind: "response",
           contextId: ctx("response_m2"),
           label: "Tell me when",
-          contextId: ctx("response_m1"),
-          label: text,
           citation: {
             version: 1,
             environmentId: "env-1" as never,
@@ -347,6 +341,22 @@ describe("provider projection", () => {
     expect(projected).toContain('sent by the agent in T3 thread "sender", not the user');
     expect(projected).not.toContain("response of yours. Reference, not");
     expect(projected).toContain('t3_thread_read({"threadId":"main","itemId":"item-2"})');
+  });
+
+  it("keeps skills named in a replied-to response from reading as invocations", () => {
+    const text = "My attempt to invoke $implement was blocked.";
+    const projected = projectComposerContextForProvider({
+      text: `[${text}](t3-context://v1/response/response_m1) Try $diagnose instead`,
+      records: [
+        {
+          version: 1,
+          kind: "response",
+          contextId: ctx("response_m1"),
+          label: text,
+          citation: {
+            version: 1,
+            environmentId: "env-1" as never,
+            threadId: "main" as never,
             messageId: "m1" as never,
             text,
             start: 0,
