@@ -4687,6 +4687,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (state.unsettled && !(state.sessionId in active)) state.unsettledStarted = true;
       }
       for (const childId of strays.keys()) if (!(childId in active)) strays.delete(childId);
+      // How subagents ended while nothing was listening, for the background calls waiting on them.
+      const finishedChildren = new Set<string>();
+      const lostChildren = new Set<string>();
+      const forgottenRoots = new Set<ThreadState>();
       for (const [sessionId, state] of running) {
         const turn = state.active;
         if (turn === undefined) continue;
@@ -4695,6 +4699,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (ended?.outcome === "missing") {
           delete active[Session.ID.make(sessionId)];
           busy.delete(sessionId);
+        }
+        if (state.subagent !== undefined && !(sessionId in active) && !turn.interrupted) {
+          if (ended?.outcome === "succeeded") finishedChildren.add(sessionId);
+          if (ended?.outcome === "unfinished") lostChildren.add(sessionId);
         }
         // History without an end means the server forgot the turn, such as after a restart.
         const threadId = state.providerThread.appThreadId;
@@ -4721,6 +4729,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             }
             if (forgotten && !turn.interrupted) {
               // Said before the turn ends, which starts its continuation.
+              forgottenRoots.add(state);
               yield* reportLostWork(state, lostAtDisconnect.get(state) ?? []);
               return yield* finishTurn(state, {
                 status: "failed",
@@ -4763,12 +4772,34 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           .withPermit(recoverImages(state).pipe(Effect.timeout(INVENTORY_TIMEOUT)))
           .pipe(Effect.ignore({ log: true }));
       }
+      // A forgotten turn's report already names its subagents.
+      const lostBackground = new Set<ThreadState>();
+      for (const state of background) {
+        const threadId = state.providerThread.appThreadId;
+        if (!forgottenRoots.has(state) && threadId !== null && (yield* continueLostTurns(threadId)))
+          lostBackground.add(state);
+      }
       yield* lock.withPermit(
         Effect.gen(function* () {
           for (const state of background) {
+            if (lostBackground.has(state)) {
+              yield* reportLostWork(
+                state,
+                lostTasksOf(state).filter((task) =>
+                  runningCalls(state).some(
+                    (call) =>
+                      call.nativeId === task.taskId &&
+                      call.child !== undefined &&
+                      lostChildren.has(call.child.sessionId),
+                  ),
+                ),
+              );
+            }
             for (const call of runningCalls(state)) {
               const child = call.child?.sessionId;
-              if (child === undefined || !(child in active)) {
+              if (child !== undefined && finishedChildren.has(child)) {
+                yield* settleCall(call, "completed", call.answer);
+              } else if (child === undefined || !(child in active)) {
                 yield* settleCall(call, "interrupted", LOST_BACKGROUND);
               }
             }

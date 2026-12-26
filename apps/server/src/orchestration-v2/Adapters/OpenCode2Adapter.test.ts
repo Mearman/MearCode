@@ -2765,6 +2765,55 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect.each([
+    { name: "died with the server", ends: [], status: "interrupted", lost: ["Sleep"] },
+    {
+      name: "finished while disconnected",
+      ends: [idleMsg("msg_idle_child", "succeeded", 3)],
+      status: "completed",
+      lost: [],
+    },
+  ])(
+    "after a reconnect under a finished turn, records a background subagent that $name",
+    ({ ends, status, lost }) =>
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openResumed(
+          [
+            ...promptSeq("<any>", PROMPT_ID),
+            execStart(),
+            ...subagentStart(SESSION, "call-background", CHILD, "Sleep"),
+            returnedRunning(),
+            ev("session.inbox.enqueued", {
+              sessionID: CHILD,
+              inboxID: "msg_child_prompt",
+              item: { type: "user", delivery: "steer", payload: { text: "look" } },
+            }),
+            execStart(CHILD),
+            execOk(),
+            { type: "runtime_exit", status: "success" },
+            out("event.subscribe"),
+            ...activeSeq(),
+            ...msgList([...ends, userMsg("msg_child_prompt", "look")], {
+              sessionID: CHILD,
+              limit: "50",
+            }),
+          ],
+          { external: true, continueLostTurns: true },
+        );
+        assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+        yield* harness.awaitEventOf(
+          "subagent.updated",
+          (event) => event.subagent.status === status,
+        );
+        assert.deepEqual(
+          harness
+            .eventsOf("background_work.lost")
+            .flatMap((event) => event.tasks.map((task) => task.description)),
+          lost,
+        );
+      }),
+  );
+
   it.effect.each([200, 503] as const)(
     "finishes a workspace command with no execution after HTTP %s status check",
     (status) =>
