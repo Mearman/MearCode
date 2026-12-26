@@ -812,7 +812,10 @@ describe("pending requests without their thread", () => {
         capability: true,
         serve: () => beforeCard,
       });
-      const { atoms, registry, fromThread } = yield* mountAtoms(supervisor, waiting("approval", 1));
+      const { atoms, registry, fromThread, sequence } = yield* mountAtoms(
+        supervisor,
+        waiting("approval", 1),
+      );
       // An older copy of the thread, which has the request and not its card.
       registry.set(fromThread, pendingRequestsFromRead({ ...withCard, turnItems: [] }));
       const failed = yield* Effect.forkChild(
@@ -827,30 +830,72 @@ describe("pending requests without their thread", () => {
       expect(registry.get(atoms.pendingRequestsAtom(ref))?.approvals).toMatchObject([
         { cut: true, loadFailed: true },
       ]);
+      // The thread's copy has no more than the request, so the open thread still says so.
+      expect(registry.get(atoms.loadFailedAtom(ref))).toBe(true);
+      registry.set(sequence, 5);
+      expect(registry.get(atoms.pendingRequestsAtom(ref))?.approvals).toMatchObject([
+        { cut: true },
+      ]);
     }),
   );
 
-  it.effect("refuses an approval whose card the newest page does not have yet", () =>
-    Effect.gen(function* () {
-      const supervisor = yield* makeSupervisor({ reads: [], commands: [], capability: false });
-      const value = yield* fetchPendingRequests(threadId, () => Effect.void).pipe(
+  /** A newest page per load, the last one repeating; `undefined` is a lost load. */
+  const pagesInTurn = (pages: Array<OrchestrationV2PendingRequests | undefined>) => ({
+    load: () =>
+      Effect.sync(() => {
+        const page = pages.length > 1 ? pages.shift() : pages[0];
+        return page === undefined
+          ? { _tag: "unavailable" as const }
+          : {
+              _tag: "present" as const,
+              snapshot: {
+                snapshotSequence: 1,
+                projection: { ...page, runs: [], messages: [] },
+              } as never,
+            };
+      }),
+  });
+
+  const loadStockPage = Effect.fnUntraced(function* (
+    pages: Array<OrchestrationV2PendingRequests | undefined>,
+    emitted: OrchestrationV2PendingRequests[] = [],
+  ) {
+    const supervisor = yield* makeSupervisor({ reads: [], commands: [], capability: false });
+    const loading = yield* Effect.forkChild(
+      fetchPendingRequests(threadId, (value) =>
+        Effect.sync(() => {
+          emitted.push(value);
+        }),
+      ).pipe(
         Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
-      );
+        Effect.provideService(ThreadSnapshotLoader.ThreadSnapshotLoader, pagesInTurn(pages)),
+      ),
+    );
+    yield* TestClock.adjust("1 minute");
+    return yield* Fiber.join(loading);
+  });
+
+  it.effect("takes the newest page again until it has the card", () =>
+    Effect.gen(function* () {
+      const emitted: OrchestrationV2PendingRequests[] = [];
+      const value = yield* loadStockPage([beforeCard, withCard], emitted);
+
+      expect(pendingRequestsFromRead(emitted[0]!).approvals).toMatchObject([{ cut: true }]);
+      expect(pendingRequestsFromRead(emitted[0]!).approvals[0]?.loadFailed).toBeUndefined();
+      const [whole] = pendingRequestsFromRead(value).approvals;
+      expect(whole?.detail).toBe("rm -r build");
+      expect(whole?.cut).toBeUndefined();
+    }),
+  );
+
+  it.effect("refuses an approval whose card never reaches the newest page", () =>
+    Effect.gen(function* () {
+      // The last load is lost, and what the one before held is kept.
+      const value = yield* loadStockPage([beforeCard, undefined]);
 
       expect(pendingRequestsFromRead(value).approvals).toMatchObject([
         { cut: true, loadFailed: true },
       ]);
-    }).pipe(
-      Effect.provideService(ThreadSnapshotLoader.ThreadSnapshotLoader, {
-        load: () =>
-          Effect.succeed({
-            _tag: "present" as const,
-            snapshot: {
-              snapshotSequence: 1,
-              projection: { ...beforeCard, runs: [], messages: [] },
-            } as never,
-          }),
-      }),
-    ),
+    }),
   );
 });

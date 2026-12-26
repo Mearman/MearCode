@@ -316,6 +316,17 @@ const projection: OrchestrationV2ThreadProjection = {
   ],
 };
 
+describe("an approval without its card", () => {
+  it("can only be refused until the card says what is asked", () => {
+    const { approvals } = derivePendingThreadRequests({
+      runtimeRequests: [{ ...projection.runtimeRequests[0]!, kind: "command" }],
+      turnItems: [],
+    });
+
+    expect(approvals).toMatchObject([{ cut: true }]);
+  });
+});
+
 describe("pending v2 questions", () => {
   it("keeps message responses available after the originating runtime exits", () => {
     expect(projection.providerSessions).toEqual([]);
