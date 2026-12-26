@@ -13,12 +13,14 @@ export interface BlockingSpan {
 /**
  * What held the loop in one gap. `cause` is a measured kind when it covers at least half of the
  * lag. Otherwise it is `notScheduled` when this process used under half of the lag in CPU time,
- * and `unmeasured` for any other work.
+ * and `otherCpuWork` when it was busy with work
+ * that is not measured here.
  */
 export interface Attribution {
-  readonly cause: BlockingSpan["kind"] | "notScheduled" | "unmeasured";
-  readonly processStarts: number;
-  readonly processStartMs: number;
+  readonly cause: BlockingSpan["kind"] | "notScheduled" | "otherCpuWork";
+  /** Absent, with the time, on a Node version that does not report where a start ends. */
+  readonly processStarts?: number;
+  readonly processStartMs?: number;
   readonly collections: number;
   readonly collectionMs: number;
 }
@@ -27,6 +29,7 @@ export const attribute = (
   spans: ReadonlyArray<BlockingSpan>,
   gap: { readonly lagMs: number; readonly from: number; readonly to: number },
   cpuMs: number,
+  measuresStarts = true,
 ): Attribution => {
   const totals = (kind: BlockingSpan["kind"]) => {
     const overlaps = spans
@@ -45,14 +48,21 @@ export const attribute = (
         : "garbageCollection"
       : cpuMs < half
         ? "notScheduled"
-        : "unmeasured";
+        : "otherCpuWork";
   return {
     cause,
-    processStarts: starts.count,
-    processStartMs: Math.round(starts.ms),
+    ...(measuresStarts
+      ? { processStarts: starts.count, processStartMs: Math.round(starts.ms) }
+      : {}),
     collections: collections.count,
     collectionMs: Math.round(collections.ms),
   };
+};
+
+/** Node added the `child_process.spawn` tracing channel in these releases. */
+export const reportsProcessStarts = (nodeVersion: string) => {
+  const [major = 0, minor = 0] = nodeVersion.split(".").map(Number);
+  return major >= 26 || (major === 25 && minor >= 9) || (major === 24 && minor >= 16);
 };
 
 /**

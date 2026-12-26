@@ -6,11 +6,13 @@ import * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { supportsEnvChdir } from "@t3tools/shared/envTrampoline";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 import { rawAsset } from "../rawAsset.ts";
+import { nextStartTurn } from "./startTurns.ts";
 
 // Windows runs CreateProcess synchronously on the calling thread, and antivirus or a busy disk can
 // hold it for seconds; Linux's spawn waits for chdir and the PATH search, which a hung mount
@@ -477,12 +479,24 @@ export const layer = Layer.unwrap(
   }),
 );
 
+// Node's spawner checks a working directory on the thread pool and starts natively straight after.
+// Several checks can finish in one turn, so each takes a turn of its own before its start.
+const layerTurnAfterAccess = Layer.effect(
+  FileSystem.FileSystem,
+  Effect.map(FileSystem.FileSystem, (fileSystem) => ({
+    ...fileSystem,
+    access: (...args: Parameters<typeof fileSystem.access>) =>
+      Effect.tap(fileSystem.access(...args), () => nextStartTurn),
+  })),
+);
+
 /** Workers on Windows, and on Linux where `NonBlockingSpawner` has no GNU `env -C` to use. */
 export const layerServer = Layer.unwrap(
   Effect.gen(function* () {
     const platform = yield* HostProcess.Platform;
     if (platform === "win32") return layer;
     if (platform === "linux" && !(yield* Effect.promise(supportsEnvChdir))) return layer;
-    return NodeChildProcessSpawner.layer;
+    // Fresh, so that a spawner built around the plain file system is not reused.
+    return Layer.fresh(NodeChildProcessSpawner.layer).pipe(Layer.provide(layerTurnAfterAccess));
   }),
 ).pipe(Layer.provide(NodeServices.layer));

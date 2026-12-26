@@ -34,7 +34,7 @@ describe("attribute", () => {
     });
   });
 
-  it("names collection, a process left unscheduled, and unmeasured work", () => {
+  it("names collection, a process left unscheduled, and other CPU work", () => {
     const cause = (spans: ReadonlyArray<BlockingWork.BlockingSpan>, cpuMs: number) =>
       BlockingWork.attribute(spans, gap, cpuMs).cause;
     assert.strictEqual(
@@ -42,8 +42,18 @@ describe("attribute", () => {
       "garbageCollection",
     );
     assert.strictEqual(cause([], 100), "notScheduled");
-    assert.strictEqual(cause([], 3_900), "unmeasured");
+    assert.strictEqual(cause([], 3_900), "otherCpuWork");
   });
+});
+
+it("leaves the process figures out where Node does not report them", () => {
+  assert.deepStrictEqual(
+    ["22.16.0", "24.15.0", "24.16.0", "25.8.0", "25.9.0", "26.0.0"].filter(
+      BlockingWork.reportsProcessStarts,
+    ),
+    ["24.16.0", "25.9.0", "26.0.0"],
+  );
+  assert.notProperty(BlockingWork.attribute([], gap, 100, false), "processStarts");
 });
 
 it.live("records a process start", () =>

@@ -120,6 +120,7 @@ const makeNodeSampler = Effect.gen(function* () {
           usage.userCPUTime -
           usage.systemCPUTime) /
           1000,
+        BlockingWork.reportsProcessStarts(process.versions.node),
       ),
       activeMs: loop.active,
       utilization: loop.utilization,
