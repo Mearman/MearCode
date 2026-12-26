@@ -808,6 +808,35 @@ describe("Spec: Turns cut by a lost provider", () => {
     );
   });
 
+  it.effect("says nothing when the retry for a finished turn's lost work is refused", () => {
+    const backgroundStory = Story.make({
+      name: "settled-retry-refusal",
+      providers: {
+        claudeAgent: { driver: "claudeAgent", backgroundTasksEndWithProcess: true },
+      },
+    });
+    const t1 = Thread.ref("settled-retry-refusal");
+    return backgroundStory(
+      Story.runningTurn(t1, "work"),
+      Story.emit(
+        Provider.backgroundTasks(t1, [
+          { taskId: "b8sleep180", kind: "command", description: "sleep 180", awaited: true },
+        ]),
+      ),
+      Story.emit(Provider.noWait(Provider.turnCompleted(t1))),
+      Story.emit(Provider.streamEnded(t1)),
+      Story.call(Provider.startTurn, { threadId: t1, text: /b8sleep180/ }),
+      Story.fail(
+        Provider.startTurn,
+        Provider.startError("session busy", { refusedBeforePrompt: true }),
+      ),
+      Story.when(Thread.snooze(t1, "2099-01-01T00:00:00.000Z")),
+      Story.advance("1 minute"),
+      Story.runs(t1, ["completed", "failed"]),
+      Story.projection(t1, (p) => assert.deepEqual(notices(p), [])),
+    );
+  });
+
   const tick = {
     createdBy: "agent" as const,
     creationSource: "server" as const,
