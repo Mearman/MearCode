@@ -3765,8 +3765,16 @@ describe("AcpAdapter", () => {
           "turn_item.updated",
           (e) => e.turnItem.nativeItemRef?.nativeId === "tracked-tool-call",
         );
-        if (agentExits) yield* acp.controller().terminate(acpTransportError("exited"));
-        assert.equal((yield* t1.awaitTerminal()).status, "failed");
+        if (agentExits) {
+          yield* acp.controller().terminate(new EffectAcpErrors.AcpProcessExitedError({ code: 9 }));
+        }
+        const terminal = yield* t1.awaitTerminal();
+        assert.equal(terminal.status, "failed");
+        // An error the running agent answered with is its own failure, not a lost process.
+        assert.equal(
+          terminal.status === "failed" ? terminal.runtimeLost : undefined,
+          agentExits ? true : undefined,
+        );
         assert.equal(
           acp
             .items()
