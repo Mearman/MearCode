@@ -1,4 +1,4 @@
-import type { HomeWidget, HomeWidgetError } from "@t3tools/contracts/homeWidget";
+import type { HomeWidgetError } from "@t3tools/contracts/homeWidget";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as HomeWidgets from "../../../homeWidgets.ts";
@@ -11,10 +11,6 @@ const PLACEMENT =
 
 const toFailure = (error: HomeWidgetError) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
-
-/** Newest first, then by id, since several may be made at once. */
-const byCreation = (left: HomeWidget, right: HomeWidget) =>
-  right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id);
 
 const linkedCallers = { refused: "change this environment's Home Screen widgets" } as const;
 
@@ -31,13 +27,9 @@ export const layer = McpToolAccess.toLayer(HomeWidgetToolkit, {
       }),
     { linkedCallers },
   ),
-  t3_widget_list: McpToolAccess.reads(({ cursor }) =>
+  t3_widget_list: McpToolAccess.reads(() =>
     HomeWidgets.HomeWidgetService.pipe(
       Effect.flatMap((widgets) => widgets.list()),
-      // Newest change first would move a row between two pages, so pages go by what stays.
-      Effect.map((reply) =>
-        cursor === undefined ? reply : { ...reply, widgets: reply.widgets.toSorted(byCreation) },
-      ),
       Effect.mapError(toFailure),
     ),
   ),
