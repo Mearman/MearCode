@@ -2010,7 +2010,6 @@ it.live("under the user's setting an agent's move departs without a card to answ
     Effect.gen(function* () {
       const path = yield* Path.Path;
       const { root, laptopRepo, boxRepo } = yield* makeRepos;
-      yield* git(boxRepo, ["remote", "remove", "origin"]);
       const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
       const turnEnds = yield* Deferred.make<void>();
