@@ -392,7 +392,7 @@ patchedDependencies:
   prosemirror-view@1.42.3: patches/prosemirror-view@1.42.3.patch
   # Small compressed messages skip libuv's thread pool, so slow file reads no longer hold up
   # pings and other short RPC messages.
-  ws@8.22.0: patches/ws@8.22.0.patch
+  ws@8.23.4: patches/ws@8.23.4.patch
 
 # Unmet peers fail resolution, so a pin outside a dependency's peer range is
 # caught when the lockfile changes instead of scrolling past as a warning.
