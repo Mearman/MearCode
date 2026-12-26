@@ -1,13 +1,19 @@
-import { expect, it } from "@effect/vitest";
+import * as NodeSqlite from "node:sqlite";
+
+import { expect, it, vi } from "@effect/vitest";
 import {
   CommandId,
+  ContextTransferId,
   EnvironmentId,
   EventId,
   MessageId,
   NodeId,
   ProjectId,
+  ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -39,6 +45,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import * as PersistenceFixtures from "../../testkit/PersistenceFixtures.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -376,6 +383,235 @@ function makeShellSnapshot(
     projects: [],
   };
 }
+
+/** Counts the rows SQLite hands to the server, whichever service asked for them. */
+function countRowsRead() {
+  let count = 0;
+  const all = NodeSqlite.StatementSync.prototype.all;
+  const spy = vi.spyOn(NodeSqlite.StatementSync.prototype, "all").mockImplementation(function (
+    this: NodeSqlite.StatementSync,
+    ...parameters
+  ) {
+    const rows = all.apply(this, parameters);
+    count += rows.length;
+    return rows;
+  });
+  return { count: () => count, stop: () => spy.mockRestore() };
+}
+
+/**
+ * A finished thread of `length` runs, whose last run is itself `length` steps long. Everything a
+ * page does not show grows with it: rewound and steered runs, answered questions, native turns of
+ * one attempt and, for a delegated child, one follow-up task with its result per run.
+ */
+const seedLongThread = Effect.fnUntraced(function* (input: {
+  readonly store: ProjectionStore.ProjectionStoreV2["Service"];
+  readonly name: string;
+  readonly length: number;
+  readonly parentThreadId?: ThreadId;
+  readonly taskIdOf?: (run: number) => NodeId;
+}) {
+  const { store, name, length, parentThreadId: parentId, taskIdOf } = input;
+  const threadId = ThreadId.make(`thread-${name}`);
+  let events = 0;
+  let ordinal = 0;
+  const base = () => ({ id: EventId.make(`event-${name}-${events++}`), occurredAt: now });
+  yield* store.apply(
+    PersistenceFixtures.threadCreatedEvent(
+      `event-${name}-thread`,
+      PersistenceFixtures.makeThread(threadId, now, {
+        projectId: ProjectId.make(`project:${parentId ?? threadId}`),
+        ...(parentId === undefined || taskIdOf === undefined
+          ? {}
+          : {
+              lineage: {
+                parentThreadId: parentId,
+                relationshipToParent: "subagent",
+                rootThreadId: parentId,
+              },
+              forkedFrom: { type: "node", nodeId: taskIdOf(1) },
+            }),
+      }),
+    ),
+  );
+  const providerThreadId = ProviderThreadId.make(`provider-thread-${name}`);
+  yield* store.apply(
+    PersistenceFixtures.providerThreadUpdatedEvent(
+      `event-${name}-provider-thread`,
+      PersistenceFixtures.makeProviderThread(threadId, providerThreadId, now),
+    ),
+  );
+  let providerTurnOrdinal = 0;
+  for (let index = 1; index <= length; index += 1) {
+    const runId = RunId.make(`run-${name}-${index}`);
+    const last = index === length;
+    const rewound = !last && index % 5 === 0;
+    const steered = !last && index % 5 === 1;
+    const attemptId = RunAttemptId.make(`attempt-${name}-${index}`);
+    const rootNodeId = NodeId.make(`root-${name}-${index}`);
+    const run = PersistenceFixtures.makeRun(threadId, runId, now, {
+      ordinal: index,
+      status: rewound ? "rolled_back" : "completed",
+      completedAt: now,
+      rootNodeId,
+      activeAttemptId: attemptId,
+      ...(taskIdOf === undefined ? {} : { delegatedTaskId: taskIdOf(index) }),
+    });
+    yield* store.apply(PersistenceFixtures.runEvent(base().id, "run.created", run));
+    const item = Effect.fnUntraced(function* (
+      kind: string,
+      fields: Parameters<typeof PersistenceFixtures.makeTurnItem>[3],
+    ) {
+      ordinal += 1;
+      yield* store.apply(
+        PersistenceFixtures.turnItemUpdatedEvent(
+          base().id,
+          PersistenceFixtures.makeTurnItem(
+            threadId,
+            TurnItemId.make(`item-${runId}-${kind}`),
+            now,
+            { ...fields, runId, ordinal },
+          ),
+        ),
+      );
+    });
+    const say = Effect.fnUntraced(function* (kind: string, text: string) {
+      const messageId = MessageId.make(`message-${runId}-${kind}`);
+      yield* store.apply(
+        PersistenceFixtures.messageUpdatedEvent(
+          base().id,
+          PersistenceFixtures.makeMessage(threadId, messageId, now, { runId, text }),
+        ),
+      );
+      yield* item(kind, { type: "assistant_message", messageId, text, streaming: false });
+    });
+    for (const [position, status] of (["superseded", "completed"] as const).entries()) {
+      if (status === "superseded" && !steered) continue;
+      const attemptRoot = status === "superseded" ? NodeId.make(`${rootNodeId}-cut`) : rootNodeId;
+      yield* store.apply({
+        ...base(),
+        type: "run-attempt.created",
+        threadId,
+        runId,
+        payload: {
+          id: status === "superseded" ? RunAttemptId.make(`${attemptId}-cut`) : attemptId,
+          runId,
+          attemptOrdinal: position + 1,
+          rootNodeId: attemptRoot,
+          providerInstanceId: parentInstanceId,
+          providerThreadId,
+          providerTurnId: null,
+          reason: status === "superseded" ? "initial" : "steering_restart",
+          status,
+          startedAt: now,
+          completedAt: now,
+        },
+      });
+      if (status === "superseded") {
+        yield* item("cut", {
+          type: "run_interrupt_result",
+          nodeId: attemptRoot,
+          message: "Interrupted.",
+        });
+      }
+    }
+    for (let turn = 1; turn <= (last ? length : 2); turn += 1) {
+      providerTurnOrdinal += 1;
+      yield* store.apply({
+        ...base(),
+        type: "provider-turn.updated",
+        threadId,
+        driver: PersistenceFixtures.TEST_PROVIDER_DRIVER,
+        payload: {
+          id: ProviderTurnId.make(`provider-turn-${runId}-${turn}`),
+          providerThreadId,
+          nodeId: rootNodeId,
+          runAttemptId: attemptId,
+          nativeTurnRef: null,
+          ordinal: providerTurnOrdinal,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+        },
+      });
+    }
+    yield* store.apply({
+      ...base(),
+      type: "runtime-request.updated",
+      threadId,
+      payload: {
+        id: RuntimeRequestId.make(`request-${runId}`),
+        nodeId: rootNodeId,
+        providerTurnId: ProviderTurnId.make(`provider-turn-${runId}-1`),
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "resolved",
+        responseCapability: { type: "not_resumable", reason: "Answered." },
+        createdAt: now,
+        resolvedAt: now,
+      },
+    });
+    for (let step = 1; step <= (last ? length : 2); step += 1) {
+      yield* say(`step-${step}`, `Step ${step} of run ${index}`);
+    }
+    yield* say("result", `Result of run ${index}`);
+    if (parentId === undefined || taskIdOf === undefined) continue;
+    yield* store.apply({
+      ...base(),
+      type: "subagent.updated",
+      threadId: parentId,
+      payload: {
+        id: taskIdOf(index),
+        threadId: parentId,
+        runId: null,
+        parentNodeId: rootNodeId,
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: PersistenceFixtures.TEST_PROVIDER_DRIVER,
+        providerInstanceId: parentInstanceId,
+        providerThreadId: null,
+        childThreadId: threadId,
+        nativeTaskRef: null,
+        prompt: `Task ${index}`,
+        title: null,
+        model: null,
+        completionDelivery: {
+          state: last ? "pending" : "acknowledged",
+          observedByRunId: null,
+        },
+        status: "completed",
+        result: `Result of run ${index}`,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      },
+    });
+    yield* store.apply({
+      ...base(),
+      type: "context-transfer.created",
+      threadId,
+      payload: {
+        id: ContextTransferId.make(`transfer-${runId}`),
+        type: "subagent_result",
+        sourceThreadId: threadId,
+        targetThreadId: parentId,
+        sourcePoint: { threadId, runId },
+        basePoint: null,
+        sourceProviderInstanceId: parentInstanceId,
+        targetProviderInstanceId: parentInstanceId,
+        targetRunId: null,
+        status: "pending",
+        resolution: null,
+        createdBy: "agent",
+        error: null,
+        createdAt: now,
+        updatedAt: now,
+        consumedAt: null,
+      },
+    });
+  }
+  return threadId;
+});
 
 it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
   it.effect(
@@ -1783,5 +2019,62 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         expect(sends).toEqual([delegatedChildId]);
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect("reading a page of a thread costs no more rows when the thread is longer", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const readerId = ThreadId.make("thread-mcp-page-reader");
+      const scope = makeScope();
+      const reader = { ...scope, thread: { ...scope.thread!, threadId: readerId } };
+      const readerThread = PersistenceFixtures.makeThread(readerId, now);
+      yield* store.apply(PersistenceFixtures.threadCreatedEvent("page-reader", readerThread));
+      yield* store.apply(
+        PersistenceFixtures.runEvent(
+          "page-reader-run",
+          "run.created",
+          PersistenceFixtures.makeRun(readerId, RunId.make("run-mcp-page-reader"), now, {
+            status: "running",
+          }),
+        ),
+      );
+      const pages = {
+        newest: {},
+        older: { beforePosition: 60 },
+        forward: { afterPosition: 5 },
+      } as const;
+      const measure = Effect.fnUntraced(function* (length: number, ownChild: boolean) {
+        const name = `mcp-page-${ownChild ? "child" : "plain"}-${length}`;
+        const taskIdOf = (run: number) => NodeId.make(`node-${name}-${run}`);
+        const threadId = yield* seedLongThread({
+          store,
+          name,
+          length,
+          ...(ownChild ? { parentThreadId: readerId, taskIdOf } : {}),
+        });
+        const deliveryState = store
+          .getThreadRecords(readerId, ["subagents"], { subagentIds: [taskIdOf(length)] })
+          .pipe(Effect.map(({ subagents }) => subagents[0]?.completionDelivery?.state));
+        // The older pages come first, so none of them reads a result the newest page settled.
+        const counts: Record<string, number> = {};
+        for (const page of ["older", "forward", "newest"] as const) {
+          if (ownChild) expect(yield* deliveryState).toBe("pending");
+          const rows = countRowsRead();
+          const read = yield* service
+            .readThread(reader, { threadId, ...pages[page] })
+            .pipe(Effect.ensuring(Effect.sync(rows.stop)));
+          counts[page] = rows.count();
+          expect(read.items).toHaveLength(10);
+          if (page === "newest") expect(read.thread.runCount).toBe(length);
+        }
+        if (ownChild) expect(yield* deliveryState).toBe("acknowledged");
+        return counts;
+      });
+      const measureAt = (length: number) =>
+        Effect.all({ plain: measure(length, false), ownChild: measure(length, true) });
+      const short = yield* measureAt(30);
+      expect(yield* measureAt(90)).toEqual(short);
+    }).pipe(Effect.provide(layerService({}))),
   );
 });
