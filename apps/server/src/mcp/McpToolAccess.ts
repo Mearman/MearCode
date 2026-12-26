@@ -26,7 +26,9 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
+  movedOnFrom,
   type MovedReadAnswer,
+  readCopyWithRun,
   readFollowingMoves,
   resolveThreadTargets,
   THREAD_ID_PARAMETERS,
@@ -639,12 +641,23 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
           scope,
           environmentId as EnvironmentId | undefined,
         );
-        const { threadId } = params as { readonly threadId?: ThreadId };
+        const { threadId, runId } = params as {
+          readonly threadId?: ThreadId;
+          readonly runId?: RunId;
+        };
         const answer = readsOnly?.(params);
         if (threadId === undefined || answer === undefined) return yield* call(target, params);
-        return yield* readFollowingMoves(target, threadId, answer, (at, followed) =>
-          call(at, { ...params, threadId: followed }),
-        );
+        const read = (at: EnvironmentId | undefined, copy: ThreadId) =>
+          call(at, { ...params, threadId: copy });
+        const askWhereMoved = (at: EnvironmentId, copy: ThreadId) =>
+          Option.isNone(forwarding)
+            ? Effect.fail(linksUnavailable)
+            : forwarding.value
+                .readThread(scope, at, { threadId: copy, limit: 1, runLimit: 1 })
+                .pipe(Effect.map(movedOnFrom));
+        return yield* runId === undefined
+          ? readFollowingMoves(target, threadId, answer, read, askWhereMoved)
+          : readCopyWithRun(target, threadId, read, askWhereMoved);
       });
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.

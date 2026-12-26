@@ -194,6 +194,7 @@ const targeted = {
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     targetThreadId: Schema.optional(ThreadId),
+    runId: Schema.optional(RunId),
     clientRequestId: Schema.optional(Schema.String),
   }),
 };
@@ -219,13 +220,23 @@ const LinkProbeToolkit = Toolkit.make(
   Tool.make("local_only", local),
 );
 
+const runHere = RunId.make("run:here");
+const runThere = RunId.make("run:there");
+const runNotFound = new OrchestratorMcpFailure({
+  code: "run_not_found",
+  message: "The run was not found.",
+});
+
 const ranWith = (input: {
   threadId?: ThreadId | undefined;
   targetThreadId?: ThreadId | undefined;
+  runId?: RunId | undefined;
 }) =>
-  Effect.succeed({
-    ran: `here ${input.threadId}${input.targetThreadId === undefined ? "" : ` ${input.targetThreadId}`}`,
-  });
+  input.runId !== undefined && input.runId !== runHere
+    ? Effect.fail(runNotFound)
+    : Effect.succeed({
+        ran: `here ${input.threadId}${input.targetThreadId === undefined ? "" : ` ${input.targetThreadId}`}`,
+      });
 
 const layerThreads = () => {
   const base = McpToolkitSupport.makeMcpTestBaseLayer({
@@ -293,27 +304,88 @@ const layerThreads = () => {
   return seed.pipe(Layer.provideMerge(base));
 };
 
+interface MovedAgain {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly threadId: ThreadId;
+}
+
+const threadOnBox = (threadId: ThreadId, movedTo?: MovedAgain) => {
+  const { thread } = idleThreadProjection(liveThreadShell(threadId));
+  return {
+    thread: {
+      threadId,
+      projectId: thread.projectId,
+      title: thread.title,
+      createdBy: thread.createdBy,
+      creationSource: thread.creationSource,
+      status: "completed",
+      latestRunId: runThere,
+      activeRunId: null,
+      providerInstanceId: thread.providerInstanceId,
+      model: thread.modelSelection.model,
+      runtimeMode: thread.runtimeMode,
+      interactionMode: thread.interactionMode,
+      linkedPullRequest: null,
+      titleRegeneration: null,
+      branch: null,
+      worktreePath: null,
+      parentThreadId: null,
+      relationshipToParent: null,
+      ...(movedTo === undefined ? {} : { movedTo }),
+      runCount: 1,
+      itemCount: 0,
+      pendingRequestCount: 0,
+      archived: false,
+      settled: false,
+      settledAt: null,
+      snoozed: false,
+      snoozedUntil: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    },
+    recentRuns: [],
+    items: [],
+    nextPosition: null,
+    hasMore: false,
+  };
+};
+
 // Stands in for the linked environments: `attic` is unreachable, and `there` on `box` can say it
-// moved again, to `attic` or back to where it started.
-const makeLinkServer = (movedAgain?: Record<string, unknown>) => {
+// moved again, to `attic` or back to where it started. With `older`, it says so as a peer that names
+// a destination only on `t3_thread_read` does.
+const makeLinkServer = (movedAgain?: MovedAgain, older = false) => {
   const threads = layerThreads();
   const layerPeerClient = Layer.succeed(
     PeerMcpClient.PeerMcpClient,
     PeerMcpClient.PeerMcpClient.of({
       upload: () => Effect.die("unused"),
-      call: (input) =>
-        input.environmentId === attic
-          ? Effect.fail(
-              new OrchestratorMcpFailure({
-                code: "orchestration_error",
-                message: "Attic did not answer.",
-              }),
-            )
-          : // oxlint-disable-next-line t3code/no-inline-schema-compile -- each tool call carries its own response schema
-            Schema.decodeEffect(input.success)({
-              ran: `${input.environmentId} ${(input.arguments as { threadId?: string }).threadId}`,
-              ...((input.arguments as { threadId?: string }).threadId === there ? movedAgain : {}),
-            }).pipe(Effect.orDie),
+      call: (input) => {
+        if (input.environmentId === attic) {
+          return Effect.fail(
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Attic did not answer.",
+            }),
+          );
+        }
+        const { threadId, runId } = input.arguments as { threadId: ThreadId; runId?: RunId };
+        const next = threadId === there ? movedAgain : undefined;
+        if (input.tool !== "t3_thread_read" && runId !== undefined && runId !== runThere) {
+          return Effect.fail(runNotFound);
+        }
+        // oxlint-disable-next-line t3code/no-inline-schema-compile -- each tool call carries its own response schema
+        return Schema.decodeEffect(input.success)(
+          input.tool === "t3_thread_read"
+            ? threadOnBox(threadId, next)
+            : {
+                ran: `${input.environmentId} ${threadId}`,
+                ...(next === undefined || older
+                  ? {}
+                  : { moved: { ...next, followed: false, note: "" } }),
+              },
+        ).pipe(Effect.orDie);
+      },
     }),
   );
   return McpHttpServer.toolkitRegistration(
@@ -605,7 +677,7 @@ it.effect.each([
 ] as const)("follows a thread that moved %s", ([, next, expected]) =>
   Effect.gen(function* () {
     expect(yield* call("reads", { threadId: departedId })).toMatchObject(expected);
-  }).pipe(Effect.provide(makeLinkServer({ moved: { ...next, followed: false, note: "" } }))),
+  }).pipe(Effect.provide(makeLinkServer(next))),
 );
 
 it.effect("fails a read of the latest state when the thread moved on out of reach", () =>
@@ -615,16 +687,94 @@ it.effect("fails a read of the latest state when the thread moved on out of reac
     expect(reply.message).toContain("Attic did not answer.");
     expect(reply.message).toContain(`<${link(attic, furtherId)}>`);
   }).pipe(
+    Effect.provide(makeLinkServer({ environmentId: attic, label: "Attic", threadId: furtherId })),
+  ),
+);
+
+it.effect("does not take an older peer's copy for the latest state of a thread that moved on", () =>
+  Effect.gen(function* () {
+    for (const args of [{ threadId: departedId }, { environmentId: box, threadId: there }]) {
+      const reply = yield* call("reads_latest", args);
+      expect(reply.ran).toBeUndefined();
+      expect(reply.message).toContain(`<${link(attic, furtherId)}>`);
+    }
+  }).pipe(
     Effect.provide(
-      makeLinkServer({
-        moved: {
-          environmentId: attic,
-          label: "Attic",
-          threadId: furtherId,
-          followed: false,
-          note: "",
-        },
-      }),
+      makeLinkServer({ environmentId: attic, label: "Attic", threadId: furtherId }, true),
+    ),
+  ),
+);
+
+it.effect("follows a thread an older peer sent on to where its latest state is", () =>
+  Effect.gen(function* () {
+    expect(yield* call("reads_latest", { threadId: departedId })).toMatchObject({
+      ran: `${box} ${chainedThere}`,
+      moved: { threadId: chainedThere, followed: true },
+    });
+  }).pipe(
+    Effect.provide(
+      makeLinkServer({ environmentId: box, label: "Box", threadId: chainedThere }, true),
+    ),
+  ),
+);
+
+it.effect.each([
+  ["here", runHere, `here ${departedId}`, false],
+  ["there", runThere, `${box} ${there}`, true],
+] as const)(
+  "answers about a run that ended %s from the copy that ran it",
+  ([, runId, ran, followed]) =>
+    Effect.gen(function* () {
+      for (const tool of ["reads", "reads_latest"]) {
+        const reply = yield* call(tool, { threadId: departedId, runId });
+        expect(reply).toMatchObject({
+          ran,
+          moved: { environmentId: box, threadId: there, followed },
+        });
+        expect(reply.moved?.note).not.toContain("out of date");
+      }
+    }).pipe(Effect.provide(makeLinkServer())),
+);
+
+it.effect("answers about a run a thread left behind whatever its destination does", () =>
+  Effect.gen(function* () {
+    const unreachable = yield* call("reads_latest", { threadId: lostId, runId: runHere });
+    expect(unreachable).toMatchObject({ ran: `here ${lostId}`, moved: { environmentId: attic } });
+    // A peer's copy that moved on keeps its runs as the one here does.
+    const onBox = yield* call("reads_latest", { threadId: departedId, runId: runThere });
+    expect(onBox).toMatchObject({
+      ran: `${box} ${there}`,
+      moved: { threadId: furtherId, followed: false },
+    });
+    const linked = yield* call("reads_latest", { threadId: departedId, runId: runHere }, peer);
+    expect(linked).toMatchObject({ ran: `here ${departedId}`, moved: { threadId: there } });
+  }).pipe(
+    Effect.provide(makeLinkServer({ environmentId: attic, label: "Attic", threadId: furtherId })),
+  ),
+);
+
+it.effect("says when no copy of a moved thread has the run", () =>
+  Effect.gen(function* () {
+    const reply = yield* call("reads_latest", { threadId: departedId, runId: "run:unknown" });
+    expect(reply.code).toBe("run_not_found");
+    expect(reply.message).not.toContain("could not be asked");
+    expect(reply.message).toContain(`<${link(box, there)}>`);
+    const unmoved = yield* call("reads_latest", { threadId: openId, runId: "run:unknown" });
+    expect(unmoved.message).toBe(runNotFound.message);
+  }).pipe(Effect.provide(makeLinkServer())),
+);
+
+it.effect("follows a run an older peer lacks to where the thread went from there", () =>
+  Effect.gen(function* () {
+    const reply = yield* call("reads_latest", {
+      environmentId: box,
+      threadId: there,
+      runId: "run:unknown",
+    });
+    expect(reply.message).toContain("Attic did not answer.");
+  }).pipe(
+    Effect.provide(
+      makeLinkServer({ environmentId: attic, label: "Attic", threadId: furtherId }, true),
     ),
   ),
 );

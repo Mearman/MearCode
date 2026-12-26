@@ -118,7 +118,8 @@ const movedResult = Schema.Struct({
 });
 const decodeMovedResult = Schema.decodeUnknownOption(movedResult);
 
-const movedOnFrom = (result: unknown): Destination | undefined => {
+/** Where a reply says its thread went. Peers of any version say so on `t3_thread_read`. */
+export const movedOnFrom = (result: unknown): Destination | undefined => {
   const decoded = Option.getOrUndefined(decodeMovedResult(result));
   return decoded?.moved ?? decoded?.thread?.movedTo;
 };
@@ -144,6 +145,96 @@ export type MovedReadAnswer = "earlier-copy" | "destination-only";
 
 const isMcpFailure = Schema.is(OrchestratorMcpFailure);
 
+const copyKey = (environmentId: EnvironmentId, threadId: ThreadId) =>
+  `${environmentId} ${threadId}`;
+
+const notAnswered = (threadId: ThreadId, at: Destination, failure: OrchestratorMcpFailure) =>
+  new OrchestratorMcpFailure({
+    code: failure.code,
+    message: `Thread ${threadId} moved to ${at.label}, which could not be asked about it: ${failure.message} It continues there as ${formatThreadLink(at)}`,
+  });
+
+const withMoved = <A>(value: A, at: Destination, followed: boolean, note: string) =>
+  ({
+    ...(value as object),
+    moved: {
+      environmentId: at.environmentId,
+      label: at.label,
+      threadId: at.threadId,
+      followed,
+      note,
+    },
+  }) as A;
+
+const readThere = (at: Destination) =>
+  `This thread moved to ${at.label} and this reply was read there. To act on it, pass its link as the thread: ${formatThreadLink(at)}`;
+
+/** Asks a linked environment where a thread it once held went, for a reply that does not say. */
+type AskWhereMoved = (
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+) => Effect.Effect<Destination | undefined, OrchestratorMcpFailure>;
+
+/**
+ * A read about one run, answered by the copy of the thread that ran it. A move takes the messages
+ * but not the runs, and only leaves once they have ended, so that copy's answer stays right. Only a
+ * copy without the run is followed to where the thread went.
+ */
+export const readCopyWithRun = Effect.fn("mcp.readCopyWithRun")(function* <A, E, R>(
+  target: EnvironmentId | undefined,
+  threadId: ThreadId,
+  read: (
+    target: EnvironmentId | undefined,
+    threadId: ThreadId,
+  ) => Effect.Effect<A, E | OrchestratorMcpFailure, R>,
+  askWhereMoved: AskWhereMoved,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const visited = new Set<string>();
+  let followedTo: Destination | undefined;
+  while (true) {
+    const environmentId = followedTo === undefined ? target : followedTo.environmentId;
+    const at = environmentId === scope.environmentId ? undefined : environmentId;
+    const id = followedTo?.threadId ?? threadId;
+    visited.add(copyKey(at ?? scope.environmentId, id));
+    const attempt = yield* Effect.result(read(at, id));
+    if (attempt._tag === "Success") {
+      const next = at === undefined ? yield* departedTo(id) : movedOnFrom(attempt.success);
+      if (next !== undefined) {
+        return withMoved(
+          attempt.success,
+          next,
+          false,
+          `This thread moved to ${next.label} after this run ended, so this reply was read from the copy that ran it. The thread continues there as ${formatThreadLink(next)}`,
+        );
+      }
+      return followedTo === undefined
+        ? attempt.success
+        : withMoved(attempt.success, followedTo, true, readThere(followedTo));
+    }
+    const failure: unknown = attempt.failure;
+    if (!isMcpFailure(failure)) return yield* Effect.fail(attempt.failure);
+    if (failure.code !== "run_not_found") {
+      return yield* followedTo === undefined ? failure : notAnswered(threadId, followedTo, failure);
+    }
+    // Links here are not a linked caller's to follow.
+    const next =
+      scope.client?.linked === true
+        ? undefined
+        : at === undefined
+          ? yield* departedTo(id)
+          : yield* askWhereMoved(at, id);
+    if (next === undefined || visited.has(copyKey(next.environmentId, next.threadId))) {
+      if (followedTo === undefined) return yield* failure;
+      return yield* new OrchestratorMcpFailure({
+        code: "run_not_found",
+        message: `Thread ${threadId} moved to ${followedTo.label}, and no copy of it has that run. It continues there as ${formatThreadLink(followedTo)}`,
+      });
+    }
+    followedTo = next;
+  }
+});
+
 /**
  * A read of `threadId` in `target` (here when undefined), followed to wherever the thread moved.
  * `read` checks each hop as a call naming that environment would be. A linked caller always gets
@@ -154,20 +245,27 @@ export const readFollowingMoves = Effect.fn("mcp.readFollowingMoves")(function* 
   threadId: ThreadId,
   answer: MovedReadAnswer,
   read: (target: EnvironmentId | undefined, threadId: ThreadId) => Effect.Effect<A, E, R>,
+  askWhereMoved: AskWhereMoved,
 ) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
-  const key = (environmentId: EnvironmentId, id: ThreadId) => `${environmentId} ${id}`;
-  const visited = new Set([key(target ?? scope.environmentId, threadId)]);
+  const visited = new Set([copyKey(target ?? scope.environmentId, threadId)]);
+  // A copy that moved on answers as if it were the thread, so a reply that does not say is checked.
+  const movedOn = (environmentId: EnvironmentId | undefined, id: ThreadId, value: A) => {
+    const said = movedOnFrom(value);
+    return said !== undefined || answer === "earlier-copy" || environmentId === undefined
+      ? Effect.succeed(said)
+      : askWhereMoved(environmentId, id);
+  };
   let reply: { readonly value: A } | undefined;
   let readAt: Destination | undefined;
   let next = target === undefined ? yield* departedTo(threadId) : undefined;
   if (next === undefined) {
     reply = { value: yield* read(target, threadId) };
-    next = movedOnFrom(reply.value);
+    next = yield* movedOn(target, threadId, reply.value);
   }
   let refusal: string | undefined;
-  while (next !== undefined && !visited.has(key(next.environmentId, next.threadId))) {
-    visited.add(key(next.environmentId, next.threadId));
+  while (next !== undefined && !visited.has(copyKey(next.environmentId, next.threadId))) {
+    visited.add(copyKey(next.environmentId, next.threadId));
     const at: Destination = next;
     const environmentId = at.environmentId === scope.environmentId ? undefined : at.environmentId;
     const further = environmentId === undefined ? yield* departedTo(at.threadId) : undefined;
@@ -180,32 +278,27 @@ export const readFollowingMoves = Effect.fn("mcp.readFollowingMoves")(function* 
       const failure: unknown = attempt.failure;
       if (answer === "destination-only" && scope.client?.linked !== true) {
         if (!isMcpFailure(failure)) return yield* Effect.fail(attempt.failure);
-        return yield* new OrchestratorMcpFailure({
-          code: failure.code,
-          message: `Thread ${threadId} moved to ${at.label}, which could not be asked about it: ${failure.message} It continues there as ${formatThreadLink(at)}`,
-        });
+        return yield* notAnswered(threadId, at, failure);
       }
       refusal = failure instanceof Error ? failure.message : String(failure);
       break;
     }
     reply = { value: attempt.success };
     readAt = at;
-    next = movedOnFrom(attempt.success);
+    next = yield* movedOn(environmentId, at.threadId, attempt.success);
   }
   reply ??= { value: yield* read(target, threadId) };
   // Somewhere further than what was read is what the agent most needs to hear.
-  const unread = next !== undefined && !visited.has(key(next.environmentId, next.threadId));
+  const unread = next !== undefined && !visited.has(copyKey(next.environmentId, next.threadId));
   const latest = unread || refusal !== undefined ? next : readAt;
   if (latest === undefined) return reply.value;
   const followed = latest === readAt;
-  const moved = {
-    environmentId: latest.environmentId,
-    label: latest.label,
-    threadId: latest.threadId,
+  return withMoved(
+    reply.value,
+    latest,
     followed,
-    note: followed
-      ? `This thread moved to ${latest.label} and this reply was read there. To act on it, pass its link as the thread: ${formatThreadLink(latest)}`
+    followed
+      ? readThere(latest)
       : `This thread moved to ${latest.label}. This reply is an earlier copy, which is out of date: it was not read from ${latest.label}${refusal === undefined ? "." : `: ${refusal}`} The thread continues there as ${formatThreadLink(latest)}`,
-  };
-  return { ...(reply.value as object), moved } as A;
+  );
 });

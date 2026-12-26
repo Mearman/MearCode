@@ -1335,3 +1335,142 @@ it.live("resolves a path inside a git worktree of the project's repository to th
     assert.deepStrictEqual(yield* resolveFrom([sample], path.join(worktree, "pkg")), sample);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect.each([
+  ["moved before the wait", []],
+  ["moved while the wait ran, after the agent's background work woke it", ["run-wake"]],
+] as const)("send --wait prints the reply of a run whose thread %s", ([, wakes]) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-wait-moved-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const at = "2026-01-01T00:00:00.000Z";
+    const runIds = [runId, ...wakes];
+    const thread = {
+      threadId,
+      projectId: "project-1",
+      title: "Moved",
+      createdBy: "user",
+      creationSource: "web",
+      status: "completed",
+      latestRunId: runId,
+      activeRunId: null,
+      providerInstanceId: "codex",
+      model: "test",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      linkedPullRequest: null,
+      titleRegeneration: null,
+      branch: null,
+      worktreePath: null,
+      parentThreadId: null,
+      relationshipToParent: null,
+      runCount: runIds.length,
+      itemCount: runIds.length,
+      pendingRequestCount: 0,
+      archived: false,
+      settled: false,
+      settledAt: null,
+      snoozed: false,
+      snoozedUntil: null,
+      createdAt: at,
+      updatedAt: at,
+    };
+    const session = provideToolSession((tool, args) => {
+      if (tool === "t3_pending_request") {
+        return Effect.succeed({ structuredContent: { requestIds: [] } });
+      }
+      if (tool === "t3_thread_send") {
+        return Effect.succeed({
+          structuredContent: {
+            threadId,
+            messageId: "message-1",
+            runId,
+            status: "queued",
+            delivery: "queued",
+          },
+        });
+      }
+      if (tool === "t3_thread_wait") {
+        const settled = args.untilDelegatedWorkSettled === true;
+        return Effect.succeed({
+          structuredContent: {
+            threadId,
+            runId,
+            status: "completed",
+            timedOut: false,
+            ...(settled ? { resultRun: { runId: runIds.at(-1), status: "completed" } } : {}),
+          },
+        });
+      }
+      if (tool !== "t3_thread_read") return Effect.die(`unexpected ${tool} call`);
+      // Read as a thread, it is where it went, which has none of the runs left here.
+      const here = runIds.some((id) => id === args.runId);
+      return Effect.succeed({
+        structuredContent: {
+          thread,
+          recentRuns: here
+            ? runIds.map((id, index) => ({
+                runId: id,
+                ordinal: index + 1,
+                status: "completed",
+                providerInstanceId: "codex",
+                model: "test",
+                requestedAt: at,
+                startedAt: at,
+                completedAt: at,
+              }))
+            : [],
+          items: here
+            ? runIds.map((id, index) => ({
+                position: index,
+                visibility: "local",
+                sourceThreadId: threadId,
+                itemId: `item-${id}`,
+                runId: id,
+                messageId: `message-${id}`,
+                createdBy: "agent",
+                creationSource: "provider",
+                type: "assistant_message",
+                status: "completed",
+                title: null,
+                text: `Reply of ${id}.`,
+                textTruncated: false,
+                updatedAt: at,
+              }))
+            : [],
+          nextPosition: null,
+          hasMore: false,
+        },
+      });
+    });
+
+    yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      "send",
+      threadId,
+      "Go on",
+      "--wait",
+      "--base-dir",
+      baseDir,
+    ]).pipe(session);
+
+    assert.strictEqual((yield* TestConsole.logLines).at(-1), `Reply of ${runIds.at(-1)}.`);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  ),
+);
