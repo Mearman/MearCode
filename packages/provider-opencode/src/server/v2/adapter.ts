@@ -5020,8 +5020,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         }
         return finished;
       });
-      // Returns the work to report as lost, read before the calls are settled.
-      const settleLost = Effect.fnUntraced(function* (state: ThreadState, ending?: ActiveTurn) {
+      // Returns what an exited server leaves to report once the calls are settled.
+      const settleLost = Effect.fnUntraced(function* (
+        state: ThreadState,
+        ending?: ActiveTurn,
+        reported = false,
+      ) {
         const roster = state.providerThread.pendingBackgroundTasks ?? [];
         // A server that did not exit still knows its subagents, so only history names a lost one.
         const unended = new Set(
@@ -5031,7 +5035,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               )
             : [],
         );
-        const named = lostTasksOf(state).filter((task) => unended.has(task.taskId));
+        // Reported before the calls settle, so that a subagent never reads as ended unexplained.
+        if (!serverExited && !reported) {
+          yield* reportLostWork(
+            state,
+            lostTasksOf(state).filter((task) => unended.has(task.taskId)),
+          );
+        }
         const lost = new Set<string>();
         for (const call of runningCalls(state)) {
           // The ending turn settles its own foreground calls.
@@ -5048,8 +5058,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           session.reports.clear();
         }
         for (const session of sessions.toReversed()) yield* syncRoster(session);
-        // A server that only dropped its stream still reports a finished subagent to the agent.
-        return serverExited ? roster.filter((task) => lost.has(task.taskId)) : named;
+        // A server that only dropped its stream had its losses reported above, so none are left.
+        return serverExited ? roster.filter((task) => lost.has(task.taskId)) : [];
       });
       for (const [sessionId, state] of running) {
         const turn = state.active;
@@ -5081,8 +5091,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           state.subagent === undefined &&
           !turn.interrupted &&
           threadId !== null &&
-          (yield* continueLostTurns(threadId)) &&
-          (yield* confirmStopped(state));
+          (yield* continueLostTurns(threadId));
+        // History did not see this turn end, so without a confirmed stop it has no end to record.
+        // Failing the read asks again, and after the last attempt `failAll` says it may run still.
+        if (forgotten && !(yield* confirmStopped(state))) {
+          return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+            driver,
+            detail: "OpenCode did not confirm that the turn stopped.",
+          });
+        }
         // A run stops reading events at an interrupted terminal, so lost work settles before it.
         const settlesLost = !(sessionId in active) && background.includes(state);
         if (settlesLost) yield* Effect.forEach(sessionsOf(state), recoverJobs, { discard: true });
@@ -5094,17 +5111,20 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             }
             // A subagent that finished unheard is not lost with the turn that launched it.
             const finished = yield* settleFinished(state);
-            const lost = settlesLost ? yield* settleLost(state, turn) : [];
-            if (ended?.outcome === "missing") {
-              yield* finishTurn(state, { status: "interrupted" }, "broken");
-              return yield* reportLostWork(state, lost);
-            }
-            if (forgotten && !turn.interrupted) {
+            const cut = forgotten && !turn.interrupted;
+            if (cut) {
               // Said before the turn ends, which starts its continuation.
               yield* reportLostWork(
                 state,
                 (lostAtDisconnect.get(state) ?? []).filter((task) => !finished.has(task.taskId)),
               );
+            }
+            const lost = settlesLost ? yield* settleLost(state, turn, cut) : [];
+            if (ended?.outcome === "missing") {
+              yield* finishTurn(state, { status: "interrupted" }, "broken");
+              return yield* reportLostWork(state, lost);
+            }
+            if (cut) {
               return yield* finishTurn(state, {
                 status: "failed",
                 failure: makeProviderFailure({
