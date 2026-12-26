@@ -1746,7 +1746,7 @@ export default function ChatView(props: ChatViewProps) {
     environmentId,
     activeThreadId,
     pendingRequests: serverPendingRequests,
-    savedModelSelection: serverThreadShell?.modelSelection,
+    savedModelSelection: serverThread?.modelSelection,
     supportsQuestionAttachments,
     composerDraftTarget,
     setComposerDraftPrompt,

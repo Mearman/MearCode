@@ -57,18 +57,24 @@ function pendingRequestsInPage(
   const completedRunRequestedAt = latestCompletedRunRequestedAt(
     projection.runs.filter((run) => !isSilentRunForShell(run, projection)),
   );
-  const passed = new Set<string>(
-    projection.turnItems
+  // Everything the page holds that no longer asks, so that naming one is not a failure to load it.
+  const passed = new Set<string>([
+    ...projection.runtimeRequests
+      .filter((request) => request.status !== "pending")
+      .map((request) => request.id),
+    ...projection.turnItems
       .filter(
         (item) =>
-          item.type === "link_request" &&
-          !(
-            linkCardStillAsks(item, userAuthoredAt) &&
-            linkCardStillAsks(item, completedRunRequestedAt)
-          ),
+          (item.type === "secret_request" && item.status !== "waiting") ||
+          (item.type === "link_request" &&
+            !(
+              item.status === "waiting" &&
+              linkCardStillAsks(item, userAuthoredAt) &&
+              linkCardStillAsks(item, completedRunRequestedAt)
+            )),
       )
       .map((item) => item.id),
-  );
+  ]);
   const runtimeRequests = projection.runtimeRequests.filter((entry) => entry.status === "pending");
   const pending = new Set<string>(runtimeRequests.map((entry) => entry.id));
   return {
@@ -131,7 +137,7 @@ type LoadedRequests = OrchestrationV2PendingRequests & {
   readonly unsupported?: true;
   /** Read from the newest page, which need not hold what the shell names. */
   readonly paged?: true;
-  /** Cards in that page which no longer ask. */
+  /** Requests and cards in that page which no longer ask. */
   readonly passed?: ReadonlyArray<string>;
 };
 
