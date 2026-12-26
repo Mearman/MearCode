@@ -1,3 +1,4 @@
+import { readableThreadPlace } from "@t3tools/client-runtime/state/unreadable-thread";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind, WorktreeSubmodules } from "@t3tools/contracts/environment";
 import type { VcsRef } from "@t3tools/contracts/git";
@@ -392,6 +393,34 @@ export function resolveBranchSelectionTarget(input: {
     nextWorktreePath,
     reuseExistingWorktree: false,
     staysInActiveCheckout: nextWorktreePath === activeWorktreePath,
+  };
+}
+
+/**
+ * What picking a branch does to a thread. One whose folder could not be read always moves, so the
+ * server is asked before Git changes the project's checkout, and never moves back to a stand-in.
+ */
+export function planBranchPick(
+  input: Omit<Parameters<typeof resolveBranchSelectionTarget>[0], "activeWorktreePath"> & {
+    thread: Parameters<typeof readableThreadPlace>[0];
+  },
+) {
+  const { thread, ...pick } = input;
+  const readable = readableThreadPlace(thread);
+  const target = resolveBranchSelectionTarget({
+    ...pick,
+    activeWorktreePath: readable.worktreePath,
+  });
+  const movesThread = target.nextWorktreePath !== thread.worktreePath;
+  return {
+    ...target,
+    staysInActiveCheckout: target.staysInActiveCheckout && !movesThread,
+    movesThread,
+    /** Where the thread goes if Git refuses the switch. */
+    returnTo:
+      readable.worktreePath === thread.worktreePath
+        ? readable
+        : { branch: null, worktreePath: target.nextWorktreePath },
   };
 }
 

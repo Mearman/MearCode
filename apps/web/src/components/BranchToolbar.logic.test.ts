@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { dedupeRemoteBranchesWithLocalMatches } from "@t3tools/shared/git";
 import {
   isWorktreeChangeBlocked,
+  planBranchPick,
   resolveBranchSelectionTarget,
   resolveDraftEnvModeAfterBranchChange,
   resolveEnvironmentSelectionAfterBranchChange,
@@ -200,6 +201,38 @@ describe("resolveBranchSelectionTarget", () => {
       reuseExistingWorktree: false,
       staysInActiveCheckout: true,
     });
+  });
+});
+
+describe("planBranchPick", () => {
+  const standIn = "/dev/null/unreadable-folder";
+  const pick = (worktreePath: string | null, unreadableFields?: ReadonlyArray<string>) =>
+    planBranchPick({
+      activeProjectCwd: "/repo",
+      thread: { branch: "main", worktreePath, unreadableFields },
+      refName: { isDefault: false, worktreePath: null },
+    });
+
+  it("moves a thread whose folder could not be read before Git touches the project folder", () => {
+    expect(pick(standIn, ["worktreePath"])).toMatchObject({
+      checkoutCwd: "/repo",
+      nextWorktreePath: null,
+      movesThread: true,
+      staysInActiveCheckout: false,
+      returnTo: { branch: null, worktreePath: null },
+    });
+  });
+
+  it("switches in place where the thread already is", () => {
+    for (const worktreePath of [null, "/repo/wt-a"]) {
+      expect(pick(worktreePath)).toMatchObject({
+        checkoutCwd: worktreePath ?? "/repo",
+        nextWorktreePath: worktreePath,
+        movesThread: false,
+        staysInActiveCheckout: true,
+        returnTo: { branch: "main", worktreePath },
+      });
+    }
   });
 });
 
