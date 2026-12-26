@@ -1,4 +1,4 @@
-import { EventId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { EventId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
@@ -17,6 +17,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import { isImportedHome } from "../homeImport/importedHome.ts";
 import { HEAL_NOTE_PREFIX } from "./healNote.ts";
 import {
+  ENDED,
   STORED_RECORD_NAMES,
   STORED_RECORD_TABLES,
   storedRecordSqlName,
@@ -354,6 +355,89 @@ const forgetConversations = (sql: SqlClient.SqlClient, ids: ReadonlyArray<string
     `,
     { discard: true },
   );
+
+/**
+ * Moves each fork of the thread to the newest run that is left up to the one it started from, which
+ * `thread.created` keeps, so that a fork loses only the turns that were set aside. What a fork or a
+ * merge still had to carry over from a run that is gone moves too, or ends.
+ */
+const followForkPoints = Effect.fn("RecordHealing.followForkPoints")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  now: DateTime.Utc,
+  eventId: () => EventId,
+) {
+  const nearestRun = Effect.fnUntraced(function* (runId: string | null) {
+    const [run] = yield* sql<{ readonly run_id: string }>`
+      SELECT run_id FROM orchestration_v2_projection_runs
+      WHERE thread_id = ${threadId} AND (run_id = ${runId} OR ordinal < (
+        SELECT json_extract(columns_json, '$.ordinal') FROM fork_healed_records
+        WHERE thread_id = ${threadId} AND record_kind = 'runs' AND record_id = ${runId}
+          AND replacement_json IS NULL
+      ) AND ${sql.literal(ENDED)})
+      ORDER BY ordinal DESC LIMIT 1
+    `;
+    return run?.run_id;
+  });
+  const forks = yield* sql<{
+    readonly thread_id: string;
+    readonly current: string;
+    readonly created: string | null;
+  }>`
+    SELECT thread_id, json_extract(payload_json, '$.forkedFrom.runId') AS current, (
+      SELECT json_extract(event.payload_json, '$.forkedFrom.runId')
+      FROM orchestration_events AS event
+      WHERE event.aggregate_kind = 'thread' AND event.stream_id = fork.thread_id
+        AND event.event_type = 'thread.created' AND json_valid(event.payload_json)
+      ORDER BY event.sequence DESC LIMIT 1
+    ) AS created
+    FROM orchestration_v2_projection_threads AS fork
+    WHERE CASE WHEN json_valid(payload_json)
+      THEN json_extract(payload_json, '$.forkedFrom.type') = 'run'
+        AND json_extract(payload_json, '$.forkedFrom.threadId') = ${threadId} END
+  `;
+  for (const fork of forks) {
+    const runId = yield* nearestRun(fork.created ?? fork.current);
+    if (runId === undefined || runId === fork.current) continue;
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(payload_json, '$.forkedFrom.runId', ${runId})
+      WHERE thread_id = ${fork.thread_id}
+    `;
+  }
+  const transfers = yield* sql<{
+    readonly context_transfer_id: string;
+    readonly payload_json: string;
+  }>`
+    SELECT context_transfer_id, payload_json FROM orchestration_v2_projection_context_transfers
+    WHERE source_thread_id = ${threadId} AND status = 'pending'
+      AND CASE WHEN json_valid(payload_json)
+        THEN json_extract(payload_json, '$.sourcePoint.runId') END IN (
+          SELECT record_id FROM fork_healed_records
+          WHERE thread_id = ${threadId} AND record_kind = 'runs' AND replacement_json IS NULL
+        )
+  `;
+  const events: Array<OrchestrationV2DomainEvent> = [];
+  for (const row of transfers) {
+    const transfer = yield* STORED_RECORD_TABLES.context_transfers.decode(row.payload_json);
+    const runId =
+      transfer.type === "fork" ? yield* nearestRun(transfer.sourcePoint.runId ?? null) : undefined;
+    events.push({
+      id: eventId(),
+      type: "context-transfer.updated",
+      threadId: transfer.targetThreadId,
+      occurredAt: now,
+      payload: {
+        ...transfer,
+        ...(runId === undefined
+          ? { status: "failed" as const, error: "The turn it started from could not be read." }
+          : { sourcePoint: { ...transfer.sourcePoint, runId: RunId.make(runId) } }),
+        updatedAt: now,
+      },
+    });
+  }
+  return events;
+});
 
 const ACTIVE_RUN = ["preparing", "starting", "running", "waiting"] as const;
 const OPEN = ["pending", "running", "waiting"] as const;
@@ -862,7 +946,15 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
 
   let eventCount = 0;
   const eventId = () => EventId.make(`event:healed:${healId}:${eventCount++}`);
-  const events = stopped ? yield* endWork(sql, threadId, now, eventId) : [];
+  const forksShowing = yield* liveForksShowing(
+    sql,
+    threadId,
+    returned.size > 0 ? 0 : firstRunOrdinal,
+  );
+  const events = [
+    ...(stopped ? yield* endWork(sql, threadId, now, eventId) : []),
+    ...(changed.has("runs") ? yield* followForkPoints(sql, threadId, now, eventId) : []),
+  ];
   const describe = (counts: ReadonlyMap<StoredRecordName, number>, inFork = false) =>
     [...counts].flatMap(([name, amount]) =>
       inFork && storedRecordTable(name).setAside === "conversation" ? [] : [countOf(name, amount)],
@@ -886,11 +978,7 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
     stopped: false,
   });
   if (forkMessage !== "") {
-    for (const forkId of yield* liveForksShowing(
-      sql,
-      threadId,
-      returned.size > 0 ? 0 : firstRunOrdinal,
-    )) {
+    for (const forkId of forksShowing) {
       events.push(
         noteEvent(eventId(), `${HEAL_NOTE_PREFIX}${healId}:${forkId}`, forkId, now, forkMessage),
       );

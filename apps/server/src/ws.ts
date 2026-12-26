@@ -231,6 +231,7 @@ import {
   ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
   ProjectionStoreThreadNotFoundError,
 } from "./orchestration-v2/ProjectionStore.ts";
+import { isHealNote } from "./orchestration-v2/healNote.ts";
 import {
   coalesceLiveUpdatedEvents,
   coalesceThreadLiveStream,
@@ -1641,7 +1642,40 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           Stream.mapError(
             threadError(`Failed while streaming orchestration V2 thread ${input.threadId}`),
           ),
+          withHealedSnapshots,
         );
+
+    // A heal changes rows without an event for each, so its note is delivered as a snapshot.
+    const withHealedSnapshots = <E, R>(
+      stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>,
+    ) =>
+      Stream.suspend(() => {
+        let coveredThrough = -1;
+        return Stream.mapArrayEffect(stream, (items) => {
+          if (
+            coveredThrough < 0 &&
+            !items.some((item) => item.kind === "event" && isHealNote(item.event))
+          )
+            return Effect.succeed([items]);
+          return Effect.gen(function* () {
+            const delivered: Array<OrchestrationV2ThreadStreamItem> = [];
+            for (const item of items) {
+              if (item.kind === "event") {
+                // Text deltas count from what the snapshot already holds.
+                if (item.sequence <= coveredThrough) continue;
+                if (isHealNote(item.event)) {
+                  const snapshot = yield* loadSnapshot();
+                  coveredThrough = snapshot.snapshotSequence;
+                  delivered.push(snapshot);
+                  continue;
+                }
+              }
+              delivered.push(item);
+            }
+            return [delivered];
+          });
+        }).pipe(Stream.flattenIterable);
+      });
 
     const loadReplayThrough = (afterSequence: number, throughSequence: number) =>
       applicationEvents
@@ -1684,7 +1718,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           : items,
       ).pipe(Stream.concat(eventStreamFrom(liveAfterSequence)), withLiveDedupe);
 
-    const snapshotThenLive = Effect.fn("ws.orchestrationV2.threadSnapshotThenLive")(function* () {
+    const loadSnapshot = Effect.fn("ws.orchestrationV2.loadThreadSnapshot")(function* () {
       const useBoundedSnapshot = shouldUseBoundedThreadSnapshot(input);
       const snapshot = yield* (
         useBoundedSnapshot
@@ -1726,7 +1760,11 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
               projection: dedupeBodies ? dedupeSnapshotBodies(projection) : projection,
             };
           })();
-      return initialThenLive([snapshotItem], snapshotSequence);
+      return snapshotItem;
+    });
+    const snapshotThenLive = Effect.fn("ws.orchestrationV2.threadSnapshotThenLive")(function* () {
+      const snapshot = yield* loadSnapshot();
+      return initialThenLive([snapshot], snapshot.snapshotSequence);
     });
 
     // Subscribe before reading persisted events to retain concurrent publishes; clients dedupe overlap by sequence.
@@ -1801,6 +1839,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       ) {
         return yield* snapshotThenLive();
       }
+      if (replayed.some((item) => isHealNote(item.event))) return yield* snapshotThenLive();
       // A deleted thread reads as gone: its replay starts at the deletion.
       const deletion = replayed.findLastIndex((item) => item.event.type === "thread.deleted");
       const replay = coalesceLiveUpdatedEvents(

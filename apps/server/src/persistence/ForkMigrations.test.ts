@@ -95,7 +95,7 @@ describe("fork migrations", () => {
         Effect.flip,
       );
 
-      assert.include(failure.message, "8_Other");
+      assert.include(failure.message, "9_Other");
       assert.deepStrictEqual(
         yield* rows("effect_sql_migrations").pipe(Effect.provide(client)),
         before,
