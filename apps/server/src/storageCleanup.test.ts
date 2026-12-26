@@ -517,42 +517,47 @@ const cleanupFixture = (
       Effect.provideService(
         SqlClient.SqlClient,
         sqlOverride ??
-          (((strings: TemplateStringsArray) =>
-            Effect.sync(() =>
-              strings.join("").includes("retained_checkpoint_threads")
-                ? []
-                : openSessionCwd !== null &&
-                    strings.join("").includes("projection_provider_sessions")
-                  ? [
-                      {
-                        payload_json: JSON.stringify({
-                          id: "session-1",
-                          driver: "codex",
-                          providerInstanceId: "codex",
-                          status: "ready",
-                          cwd: openSessionCwd,
-                          model: null,
-                          capabilities: CodexProviderCapabilities,
-                          createdAt: "2026-06-01T12:00:00.000Z",
-                          updatedAt: "2026-06-01T12:00:00.000Z",
-                          lastError: null,
-                        }),
-                      },
-                    ]
-                  : strings.join("").includes("deleted_at IS NOT NULL")
-                    ? deletedThreads.map((thread) => ({
-                        payload_json: JSON.stringify(thread),
-                        workspaceRoot: repo,
-                      }))
-                    : strings.join("").includes('AS "worktreePath"')
-                      ? [
-                          ...threads.flatMap((thread) => thread.worktreePath ?? []),
-                          ...storedWorktreePaths,
-                        ].map((worktreePath) => ({ worktreePath }))
-                      : strings.join("").includes("scheduled_tasks")
-                        ? scheduledThreadIds.map((threadId) => ({ threadId }))
-                        : [],
-            )) as unknown as SqlClient.SqlClient),
+          (Object.assign(
+            (template: TemplateStringsArray | string) => {
+              const strings = typeof template === "string" ? [template] : template;
+              return Effect.sync(() =>
+                strings.join("").includes("retained_checkpoint_threads")
+                  ? []
+                  : openSessionCwd !== null &&
+                      strings.join("").includes("projection_provider_sessions")
+                    ? [
+                        {
+                          payload_json: JSON.stringify({
+                            id: "session-1",
+                            driver: "codex",
+                            providerInstanceId: "codex",
+                            status: "ready",
+                            cwd: openSessionCwd,
+                            model: null,
+                            capabilities: CodexProviderCapabilities,
+                            createdAt: "2026-06-01T12:00:00.000Z",
+                            updatedAt: "2026-06-01T12:00:00.000Z",
+                            lastError: null,
+                          }),
+                        },
+                      ]
+                    : strings.join("").includes("deleted_at IS NOT NULL")
+                      ? deletedThreads.map((thread) => ({
+                          payload_json: JSON.stringify(thread),
+                          workspaceRoot: repo,
+                        }))
+                      : strings.join("").includes('AS "worktreePath"')
+                        ? [
+                            ...threads.flatMap((thread) => thread.worktreePath ?? []),
+                            ...storedWorktreePaths,
+                          ].map((worktreePath) => ({ worktreePath }))
+                        : strings.join("").includes("scheduled_tasks")
+                          ? scheduledThreadIds.map((threadId) => ({ threadId }))
+                          : [],
+              );
+            },
+            { literal: (text: string) => text },
+          ) as unknown as SqlClient.SqlClient),
       ),
       Effect.provideService(GitManager.GitManager, {
         invalidateStatus: () => Effect.void,
@@ -1076,7 +1081,9 @@ describe("checkpoint ref cleanup", () => {
             .pipe(Effect.map((rows) => rows.map((row) => row.detail).join("\n")));
         };
         // A correlated CO-ROUTINE re-runs the recursive CTE once per deleted thread.
-        const candidates = yield* planOf((text) => text.includes("retained_checkpoint_threads"));
+        const candidates = yield* planOf((text) =>
+          text.includes("WITH RECURSIVE retained_checkpoint_threads"),
+        );
         expect(candidates).not.toContain("CO-ROUTINE retained_checkpoint_threads");
         // A bare SCAN reads every live thread to find the few deleted ones.
         expect(candidates).not.toMatch(/^SCAN t$/m);
@@ -2867,7 +2874,7 @@ describe("orphan worktree reports", () => {
           undefined,
           new Proxy(sql, {
             apply(target, thisArg, args) {
-              const text = args[0].join("");
+              const text = Array.isArray(args[0]) ? args[0].join("") : "";
               if (text.includes("SELECT DISTINCT") && text.includes('AS "worktreePath"'))
                 query = text;
               return Reflect.apply(target, thisArg, args);
