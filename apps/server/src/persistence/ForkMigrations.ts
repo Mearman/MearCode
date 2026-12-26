@@ -72,10 +72,56 @@ const peerSendUploads: ForkMigration = [
   ),
 ];
 
+// The originals of records that were rebuilt or left out because this build could not read them.
+// AUTOINCREMENT, because the note of each heal takes its identity from an id here.
+const healedRecords: ForkMigration = [
+  8,
+  "HealedRecords",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE fork_healed_records (
+        healed_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        thread_id TEXT NOT NULL,
+        unit INTEGER NOT NULL,
+        record_kind TEXT NOT NULL,
+        record_id TEXT NOT NULL,
+        columns_json TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        replacement_json TEXT,
+        reason TEXT NOT NULL,
+        restorable INTEGER NOT NULL,
+        build TEXT NOT NULL,
+        tried_build TEXT NOT NULL,
+        healed_at TEXT NOT NULL
+      )
+    `;
+    yield* sql`CREATE INDEX fork_healed_records_thread_idx ON fork_healed_records(thread_id, record_kind)`;
+    yield* sql`
+      CREATE INDEX fork_healed_records_restorable_idx ON fork_healed_records(tried_build, thread_id)
+      WHERE restorable = 1
+    `;
+    // Clean-up asks before each batch whether a live thread names a folder or source that it cannot read.
+    // The condition has to repeat `namesUnreadablePlace` word for word, or SQLite refuses the index.
+    yield* sql`
+      CREATE INDEX fork_threads_unreadable_place_idx ON orchestration_v2_projection_threads(thread_id)
+      WHERE deleted_at IS NULL AND CASE WHEN json_valid(payload_json) THEN
+        CASE json_type(payload_json, '$.worktreePath') WHEN 'null' THEN 0
+          WHEN 'text' THEN trim(json_extract(payload_json, '$.worktreePath')) = '' ELSE 1 END
+        OR CASE json_type(payload_json, '$.forkedFrom') WHEN 'null' THEN 0 WHEN 'object' THEN
+          CASE json_extract(payload_json, '$.forkedFrom.type')
+            WHEN 'run' THEN json_type(payload_json, '$.forkedFrom.threadId') IS NOT 'text'
+            WHEN 'node' THEN 0 WHEN 'provider_thread' THEN 0 ELSE 1 END
+        ELSE 1 END
+      ELSE 1 END
+    `;
+  }),
+];
+
 /** The fork's own migrations, in id order. A reference so that tests can supply their own. */
 export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
   "t3/persistence/ForkMigrations",
-  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads] },
+  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads, healedRecords] },
 );
 
 /**

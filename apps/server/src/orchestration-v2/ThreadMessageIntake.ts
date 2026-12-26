@@ -36,6 +36,7 @@ function dispatchWasNotAccepted(
     case "OrchestratorCommandIdConflictError":
     case "OrchestratorSubagentThreadReadOnlyError":
     case "OrchestratorImportedThreadReadOnlyError":
+    case "OrchestratorThreadFieldsUnreadableError":
     case "OrchestratorThreadMovedError":
     case "OrchestratorThreadAboveModeLimitError":
     case "OrchestratorProviderSelectionBusyError":

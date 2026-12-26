@@ -231,6 +231,8 @@ import {
   ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
   ProjectionStoreThreadNotFoundError,
 } from "./orchestration-v2/ProjectionStore.ts";
+import { isHealNote } from "./orchestration-v2/healNote.ts";
+import { readUnreadableRecords } from "./orchestration-v2/RecordHealing.ts";
 import {
   coalesceLiveUpdatedEvents,
   coalesceThreadLiveStream,
@@ -357,6 +359,7 @@ import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewG
 import { listLinkedPullRequestThreads } from "./pullRequest/linkedThreads.ts";
 import { pullRequestSyncKey } from "./pullRequest/pullRequestSyncKey.ts";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.ts";
 import * as OtlpEndpointCheck from "./observability/OtlpEndpointCheck.ts";
@@ -1641,7 +1644,42 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           Stream.mapError(
             threadError(`Failed while streaming orchestration V2 thread ${input.threadId}`),
           ),
+          withHealedSnapshots,
         );
+
+    // A heal changes rows without an event for each, so its note is delivered as a snapshot.
+    const withHealedSnapshots = <E, R>(
+      stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>,
+    ) =>
+      Stream.suspend(() => {
+        let coveredThrough = -1;
+        const together = (items: ReadonlyArray<OrchestrationV2ThreadStreamItem>) =>
+          [items] as const;
+        return Stream.mapArrayEffect(stream, (items) => {
+          if (
+            coveredThrough < 0 &&
+            !items.some((item) => item.kind === "event" && isHealNote(item.event))
+          )
+            return Effect.succeed(together(items));
+          return Effect.gen(function* () {
+            const delivered: Array<OrchestrationV2ThreadStreamItem> = [];
+            for (const item of items) {
+              if (item.kind === "event") {
+                // Text deltas count from what the snapshot already holds.
+                if (item.sequence <= coveredThrough) continue;
+                if (isHealNote(item.event)) {
+                  const snapshot = yield* loadSnapshot();
+                  coveredThrough = snapshot.snapshotSequence;
+                  delivered.push(snapshot);
+                  continue;
+                }
+              }
+              delivered.push(item);
+            }
+            return together(delivered);
+          });
+        }).pipe(Stream.flattenIterable);
+      });
 
     const loadReplayThrough = (afterSequence: number, throughSequence: number) =>
       applicationEvents
@@ -1684,7 +1722,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           : items,
       ).pipe(Stream.concat(eventStreamFrom(liveAfterSequence)), withLiveDedupe);
 
-    const snapshotThenLive = Effect.fn("ws.orchestrationV2.threadSnapshotThenLive")(function* () {
+    const loadSnapshot = Effect.fn("ws.orchestrationV2.loadThreadSnapshot")(function* () {
       const useBoundedSnapshot = shouldUseBoundedThreadSnapshot(input);
       const snapshot = yield* (
         useBoundedSnapshot
@@ -1726,7 +1764,11 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
               projection: dedupeBodies ? dedupeSnapshotBodies(projection) : projection,
             };
           })();
-      return initialThenLive([snapshotItem], snapshotSequence);
+      return snapshotItem;
+    });
+    const snapshotThenLive = Effect.fn("ws.orchestrationV2.threadSnapshotThenLive")(function* () {
+      const snapshot = yield* loadSnapshot();
+      return initialThenLive([snapshot], snapshot.snapshotSequence);
     });
 
     // Subscribe before reading persisted events to retain concurrent publishes; clients dedupe overlap by sequence.
@@ -1801,6 +1843,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       ) {
         return yield* snapshotThenLive();
       }
+      if (replayed.some((item) => isHealNote(item.event))) return yield* snapshotThenLive();
       // A deleted thread reads as gone: its replay starts at the deletion.
       const deletion = replayed.findLastIndex((item) => item.event.type === "thread.deleted");
       const replay = coalesceLiveUpdatedEvents(
@@ -2364,6 +2407,12 @@ export const layerServerConfigWsRpc = (options: {
                 : { ...provider, mcpStartupFailures };
             });
 
+      const sql = yield* SqlClient.SqlClient;
+      const countUnreadableRecords = readUnreadableRecords(sql).pipe(
+        NodeSqliteClient.readOnly,
+        Effect.tapError((cause) => Effect.logWarning("Could not count unreadable records", cause)),
+        Effect.orElseSucceed(() => undefined),
+      );
       const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (loadOptions: {
         readonly usageLimitsCommand: boolean;
         readonly workspaceSnapshotsOnDemand: boolean;
@@ -2382,8 +2431,10 @@ export const layerServerConfigWsRpc = (options: {
           scratchWorkspaceRoot,
           lastEventLoopStall,
           refusedUpdates,
+          unreadableRecords,
         } = yield* Effect.all(
           {
+            unreadableRecords: countUnreadableRecords,
             keybindingsConfig: loadOptions.omitKeybindings
               ? Effect.succeed({ keybindings: [], issues: [] })
               : keybindings.loadConfigState,
@@ -2514,6 +2565,7 @@ export const layerServerConfigWsRpc = (options: {
           }),
           newProjectsRoot: managedFolders.namedProjectsRoot,
           ...(lastEventLoopStall === undefined ? {} : { lastEventLoopStall }),
+          ...(unreadableRecords === undefined ? {} : { unreadableRecords }),
           serverTime: DateTime.formatIso(yield* DateTime.now),
         };
       });

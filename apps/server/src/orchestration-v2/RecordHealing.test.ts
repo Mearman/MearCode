@@ -1,0 +1,1048 @@
+import { assert, it } from "@effect/vitest";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import {
+  CommandId,
+  EventId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderSessionId,
+  ProviderThreadId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  blockingUnreadableFields,
+  canSetUnreadableFields,
+  linkOriginIsFenced,
+  type OrchestrationV2Command,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ThreadStreamItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
+
+import {
+  makeMessage,
+  makeNode,
+  makeProviderSession,
+  makeProviderThread,
+  makeRun,
+  makeTurnItem,
+  messageUpdatedEvent,
+  nodeUpdatedEvent,
+  providerThreadUpdatedEvent,
+  runEvent,
+  TEST_MODEL_SELECTION,
+  TEST_PROVIDER_DRIVER,
+  TEST_PROVIDER_INSTANCE_ID,
+  turnItemUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import { markImportedHome } from "../homeImport/importedHome.ts";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { subscribeOrchestrationV2Thread } from "../ws.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as EventSink from "./EventSink.ts";
+import { isHealNoteId } from "./healNote.ts";
+import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
+import { HealingBuild, readUnreadableRecords } from "./RecordHealing.ts";
+import { THREAD_FIELDS, UNREADABLE_WORKTREE_PATH } from "./ThreadRow.ts";
+import {
+  isUndecodableRecord,
+  STORED_RECORD_NAMES,
+  storedRecordSqlName,
+  storedRecordTable,
+  type StoredRecordName,
+} from "./StoredRecords.ts";
+
+const adapter = {
+  instanceId: TEST_PROVIDER_INSTANCE_ID,
+  driver: ProviderDriverKind.make("codex"),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+  openSession: () => Effect.die("The effect worker is off, so nothing opens a session"),
+} as ProviderAdapter.ProviderAdapter["Service"];
+const layerDatabase = SqlitePersistence.layerMemory;
+/** A server of the build on the database that the test holds, so that two can follow each other. */
+const serverOf = (build: string) =>
+  Layer.unwrap(
+    Effect.map(SqlClient.SqlClient, (sql) => {
+      const layerSql = Layer.succeed(SqlClient.SqlClient, sql);
+      return Layer.mergeAll(
+        OrchestrationEventStore.layer.pipe(Layer.provide(layerSql)),
+        ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerSql)),
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "record-healing" },
+          ProviderAdapterRegistry.layerFromAdapters([adapter]),
+          { databaseLayer: layerSql, runEffectWorker: false },
+        ),
+      ).pipe(Layer.provide(Layer.succeed(HealingBuild, build)));
+    }),
+  );
+const layerTest = serverOf("a").pipe(Layer.provideMerge(layerDatabase));
+
+const REFUSED = "{}";
+const BROKEN = "{broken";
+
+const createThread = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  options: Partial<Extract<OrchestrationV2Command, { type: "thread.create" }>> = {},
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make(`create:${threadId}`),
+    threadId,
+    projectId: ProjectId.make("project:healing"),
+    title: threadId,
+    modelSelection: TEST_MODEL_SELECTION,
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+    ...options,
+  });
+});
+
+const turnIds = (threadId: ThreadId, ordinal: number) => {
+  const of = (kind: string) => `${kind}:${threadId}:${ordinal}`;
+  return {
+    run: RunId.make(of("run")),
+    attempt: RunAttemptId.make(of("attempt")),
+    node: NodeId.make(of("node")),
+    message: MessageId.make(of("message")),
+    answer: MessageId.make(of("answer")),
+    messageItem: TurnItemId.make(of("message-item")),
+    answerItem: TurnItemId.make(of("answer-item")),
+    session: ProviderSessionId.make(`session:${threadId}`),
+    conversation: ProviderThreadId.make(`conversation:${threadId}`),
+  };
+};
+
+/** A turn as its own events store it, finished unless `status` says that it is still at work. */
+const storeTurn = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  ordinal = 1,
+  status: "completed" | "running" = "completed",
+) {
+  const sink = yield* EventSink.EventSinkV2;
+  const now = yield* DateTime.now;
+  const ids = turnIds(threadId, ordinal);
+  const completedAt = status === "completed" ? now : null;
+  const event = (name: string) => `event:${ids.run}:${name}`;
+  const events: ReadonlyArray<OrchestrationV2DomainEvent> = [
+    {
+      id: EventId.make(event("session")),
+      type: "provider-session.attached",
+      threadId,
+      driver: TEST_PROVIDER_DRIVER,
+      providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
+      occurredAt: now,
+      payload: makeProviderSession(ids.session, now),
+    },
+    providerThreadUpdatedEvent(
+      event("conversation"),
+      makeProviderThread(threadId, ids.conversation, now, {
+        providerSessionId: ids.session,
+        lastRunOrdinal: ordinal,
+        status: status === "completed" ? "idle" : "active",
+      }),
+    ),
+    runEvent(
+      event("run"),
+      "run.created",
+      makeRun(threadId, ids.run, now, {
+        ordinal,
+        status,
+        completedAt,
+        userMessageId: ids.message,
+        rootNodeId: ids.node,
+        activeAttemptId: ids.attempt,
+        providerThreadId: ids.conversation,
+      }),
+    ),
+    {
+      id: EventId.make(event("attempt")),
+      type: "run-attempt.created",
+      threadId,
+      runId: ids.run,
+      nodeId: ids.node,
+      providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
+      occurredAt: now,
+      payload: {
+        id: ids.attempt,
+        runId: ids.run,
+        attemptOrdinal: 1,
+        rootNodeId: ids.node,
+        providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
+        providerThreadId: ids.conversation,
+        providerTurnId: null,
+        reason: "initial",
+        status,
+        startedAt: now,
+        completedAt,
+      },
+    },
+    nodeUpdatedEvent(
+      event("node"),
+      makeNode(threadId, ids.node, now, {
+        runId: ids.run,
+        kind: "root_turn",
+        status,
+        countsForRun: true,
+        providerThreadId: ids.conversation,
+      }),
+    ),
+    messageUpdatedEvent(
+      event("message"),
+      makeMessage(threadId, ids.message, now, {
+        role: "user",
+        runId: ids.run,
+        nodeId: ids.node,
+        text: `Question ${ordinal}`,
+      }),
+    ),
+    messageUpdatedEvent(
+      event("answer"),
+      makeMessage(threadId, ids.answer, now, {
+        runId: ids.run,
+        nodeId: ids.node,
+        text: `Answer ${ordinal}`,
+        streaming: status === "running",
+      }),
+    ),
+    turnItemUpdatedEvent(
+      event("message-item"),
+      makeTurnItem(threadId, ids.messageItem, now, {
+        type: "user_message",
+        createdBy: "user",
+        creationSource: "web",
+        messageId: ids.message,
+        inputIntent: "turn_start",
+        text: `Question ${ordinal}`,
+        attachments: [],
+        runId: ids.run,
+        nodeId: ids.node,
+        ordinal: ordinal * 100,
+      }),
+    ),
+    turnItemUpdatedEvent(
+      event("answer-item"),
+      makeTurnItem(threadId, ids.answerItem, now, {
+        type: "assistant_message",
+        messageId: ids.answer,
+        text: `Answer ${ordinal}`,
+        streaming: status === "running",
+        runId: ids.run,
+        nodeId: ids.node,
+        status,
+        ordinal: ordinal * 100 + 1,
+      }),
+    ),
+  ];
+  yield* sink.write({ events });
+  return ids;
+});
+
+/** Damages the thread's row in the table, or stores a damaged one that a finished turn left. */
+const damage = Effect.fnUntraced(function* (
+  name: StoredRecordName,
+  threadId: ThreadId,
+  payload: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const table = storedRecordTable(name);
+  const ids = turnIds(threadId, 1);
+  const known: Partial<Record<StoredRecordName, string>> = {
+    runs: ids.run,
+    run_attempts: ids.attempt,
+    nodes: ids.node,
+    messages: ids.answer,
+    turn_items: ids.answerItem,
+    provider_sessions: ids.session,
+    provider_threads: ids.conversation,
+  };
+  const id = known[name] ?? `${name}:${threadId}`;
+  if (known[name] === undefined) {
+    const columns = yield* sql<{ name: string; type: string; notnull: number; hidden: number }>`
+      SELECT name, type, "notnull", hidden FROM pragma_table_xinfo(${storedRecordSqlName(name)})
+    `;
+    const values: Record<string, string> = {
+      thread_id: threadId,
+      source_thread_id: threadId,
+      target_thread_id: threadId,
+      run_id: ids.run,
+      target_run_id: ids.run,
+      node_id: ids.node,
+      run_attempt_id: ids.attempt,
+      provider_thread_id: ids.conversation,
+      status: /'(\w+)'/.exec(table.finished)?.[1] ?? "",
+      [table.id]: id,
+      payload_json: payload,
+    };
+    const row = Object.fromEntries(
+      columns.flatMap((column) => {
+        if (column.hidden !== 0) return [];
+        const value = values[column.name] ?? (column.type === "INTEGER" ? 1 : "");
+        return column.notnull === 0 && values[column.name] === undefined
+          ? []
+          : [[column.name, value]];
+      }),
+    );
+    yield* sql`INSERT INTO ${sql(storedRecordSqlName(name))} ${sql.insert(row)}`;
+  } else {
+    yield* sql`
+      UPDATE ${sql(storedRecordSqlName(name))} SET payload_json = ${payload}
+      WHERE ${sql(table.id)} = ${id}
+    `;
+  }
+  return id;
+});
+
+const send = Effect.fnUntraced(function* (threadId: ThreadId, name = "send") {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  return yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make(`${name}:${threadId}`),
+    threadId,
+    messageId: MessageId.make(`message:${name}:${threadId}`),
+    text: "Go on",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+    createdBy: "user",
+    creationSource: "web",
+  });
+});
+
+const healNotes = (threadId: ThreadId) =>
+  Orchestrator.OrchestratorV2.use((orchestrator) =>
+    orchestrator.getThreadProjection(threadId),
+  ).pipe(
+    Effect.map((projection) =>
+      projection.turnItems.flatMap((item) =>
+        item.type === "system_notice" && isHealNoteId(item.id) ? [item] : [],
+      ),
+    ),
+  );
+
+const originals = Effect.fnUntraced(function* (threadId: ThreadId, name: StoredRecordName) {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* sql<{ readonly record_id: string; readonly payload_json: string }>`
+    SELECT record_id, payload_json FROM fork_healed_records
+    WHERE thread_id = ${threadId} AND record_kind = ${name}
+  `;
+});
+
+const HEALED_NAMES = STORED_RECORD_NAMES.filter(
+  (name) => storedRecordTable(name).setAside !== "read-in-part",
+);
+/** SQLite reads this table's JSON in an index of its own, so it refuses to store broken JSON. */
+const REFUSES_BROKEN_JSON: ReadonlyArray<StoredRecordName> = ["provider_turns"];
+
+it.effect("states what a heal does to every table that stores a record", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const tables = yield* sql<{ readonly name: string }>`
+      SELECT tables.name FROM pragma_table_list AS tables
+      WHERE tables.name LIKE 'orchestration_v2_projection_%'
+        AND EXISTS (SELECT 1 FROM pragma_table_info(tables.name) WHERE name = 'payload_json')
+      ORDER BY tables.name
+    `;
+    assert.deepEqual(
+      tables.map((table) => table.name),
+      STORED_RECORD_NAMES.map(storedRecordSqlName).toSorted(),
+    );
+  }).pipe(Effect.provide(layerDatabase)),
+);
+
+const DAMAGED = [
+  { kind: "a value its contract refuses", payload: REFUSED },
+  { kind: "broken JSON", payload: BROKEN },
+];
+
+it.effect.each(DAMAGED)("one record with $kind does not close its thread", ({ payload }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    for (const name of HEALED_NAMES) {
+      const threadId = ThreadId.make(`thread:${name}`);
+      yield* createThread(threadId);
+      yield* storeTurn(threadId);
+      const damaged = yield* Effect.exit(damage(name, threadId, payload));
+      if (payload === BROKEN && REFUSES_BROKEN_JSON.includes(name)) {
+        assert.isTrue(Exit.isFailure(damaged), name);
+        continue;
+      }
+      assert.isTrue(Exit.isSuccess(damaged), name);
+      const id = Exit.isSuccess(damaged) ? damaged.value : "";
+
+      const sent = yield* Effect.exit(send(threadId));
+      assert.isTrue(Exit.isSuccess(sent), `${name}: ${String(sent)}`);
+
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.isTrue(
+        projection.messages.some((message) => message.text === "Go on"),
+        name,
+      );
+      assert.equal((yield* healNotes(threadId)).length, 1, name);
+      assert.deepInclude(
+        yield* originals(threadId, name),
+        { record_id: id, payload_json: payload },
+        name,
+      );
+      const events = yield* sql`SELECT count(*) AS count FROM orchestration_events`;
+      yield* orchestrator.getThreadSnapshot(threadId);
+      yield* orchestrator.getShellSnapshot();
+      assert.deepEqual(yield* sql`SELECT count(*) AS count FROM orchestration_events`, events);
+    }
+    const [hidden] = yield* sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS count FROM fork_healed_records WHERE replacement_json IS NULL
+    `;
+    const unreadable = yield* readUnreadableRecords(sql);
+    assert.equal(
+      unreadable?.records.reduce((sum, record) => sum + record.count, 0),
+      hidden?.count,
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(DAMAGED)("lists and starts with $kind in every table", ({ payload }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+    const threadIds = HEALED_NAMES.map((name) => ThreadId.make(`thread:${name}`));
+    for (const [index, name] of HEALED_NAMES.entries()) {
+      const threadId = threadIds[index]!;
+      yield* createThread(threadId);
+      yield* storeTurn(threadId);
+      yield* Effect.exit(damage(name, threadId, payload));
+    }
+    yield* recovery.recover;
+    yield* orchestrator.recoverDelegatedTasks;
+    const shells = yield* orchestrator.getShellSnapshot();
+    assert.deepEqual(shells.threads.map((thread) => thread.id).toSorted(), threadIds.toSorted());
+    for (const threadId of threadIds) {
+      assert.equal((yield* orchestrator.getThreadProjection(threadId)).thread.id, threadId);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+const damageRecord = Effect.fnUntraced(function* (
+  name: StoredRecordName,
+  id: string,
+  payload = REFUSED,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const changed = yield* sql`
+    UPDATE ${sql(storedRecordSqlName(name))} SET payload_json = ${payload}
+    WHERE ${sql(storedRecordTable(name).id)} = ${id} RETURNING 1
+  `;
+  assert.equal(changed.length, 1);
+});
+
+const fork = Effect.fnUntraced(function* (source: ThreadId, target: ThreadId, runId: RunId) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  yield* orchestrator.dispatch({
+    type: "thread.fork",
+    commandId: CommandId.make(`fork:${target}`),
+    sourceThreadId: source,
+    targetThreadId: target,
+    sourcePoint: { type: "run", runId },
+    createdBy: "user",
+    creationSource: "web",
+  });
+});
+
+it.effect("stops the turn that needed the record, holds the queue and grants nothing", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+    const threadId = ThreadId.make("thread:working");
+    yield* createThread(threadId);
+    const ids = yield* storeTurn(threadId, 1, "running");
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("queue"),
+      threadId,
+      messageId: MessageId.make("message:queued"),
+      text: "Then this",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* damageRecord("turn_items", ids.answerItem);
+
+    const check = Effect.gen(function* () {
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        projection.runs.map((run) => [run.status, run.queueHeld ?? false]),
+        [
+          ["interrupted", false],
+          ["queued", true],
+        ],
+      );
+      assert.equal(projection.thread.runtimeMode, "approval-required");
+      assert.isFalse(projection.turnItems.some((item) => item.status === "running"));
+      assert.equal((yield* healNotes(threadId)).length, 1);
+    });
+    yield* check;
+    yield* recovery.recover;
+    yield* orchestrator.resumeQueuedRuns;
+    yield* check;
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  { name: "the turn that it started from", damaged: [2], shown: ["Question 1", "Question 3"] },
+  { name: "every turn", damaged: [1, 2], shown: ["Question 3"] },
+])("a fork opens and goes on after its deleted source lost $name", ({ damaged, shown }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const source = ThreadId.make("thread:source");
+    const target = ThreadId.make("thread:fork");
+    yield* createThread(source);
+    yield* storeTurn(source, 1);
+    yield* storeTurn(source, 2);
+    yield* fork(source, target, turnIds(source, 2).run);
+    yield* storeTurn(target, 3);
+    yield* orchestrator.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("delete-source"),
+      threadId: source,
+    });
+    for (const ordinal of damaged) {
+      yield* damageRecord("run_attempts", turnIds(source, ordinal).attempt);
+    }
+    yield* damageRecord("nodes", turnIds(target, 3).node, BROKEN);
+
+    const projection = yield* orchestrator.getThreadProjection(target);
+    assert.deepEqual(
+      projection.visibleTurnItems.flatMap(({ item }) =>
+        item.type === "user_message" ? [item.text] : [],
+      ),
+      shown,
+    );
+    const hidden = `${damaged.length * 2} messages`;
+    assert.isTrue((yield* healNotes(target)).some((note) => note.message.includes(hidden)));
+    yield* send(target);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("sets aside in an imported home what it would rebuild elsewhere", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:imported");
+    yield* createThread(threadId);
+    const ids = yield* storeTurn(threadId);
+    yield* markImportedHome();
+    yield* damageRecord("messages", ids.answer);
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(
+      projection.messages.map((message) => message.id),
+      [ids.message],
+    );
+    assert.equal((yield* originals(threadId, "messages")).length, 1);
+    yield* damageThread(threadId);
+    const { thread } = yield* orchestrator.getThreadProjection(threadId);
+    assert.isTrue(thread.importedCopy);
+    assert.deepEqual(yield* refusalOf(threadId), blockingUnreadableFields(thread));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("starts a new conversation in every thread of a session that went", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:session");
+    yield* createThread(threadId);
+    const ids = yield* storeTurn(threadId);
+    yield* damageRecord("provider_sessions", ids.session);
+    yield* send(threadId);
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    const run = projection.runs.at(-1);
+    assert.equal(run?.ordinal, 2);
+    assert.notEqual(run?.providerThreadId, ids.conversation);
+    assert.isTrue((yield* healNotes(threadId))[0]?.message.includes("new agent session"));
+
+    // The next session can take the id of the one that went, and a later heal must leave it alone.
+    yield* storeTurn(threadId, 3);
+    yield* damageRecord("nodes", ids.node);
+    const later = yield* orchestrator.getThreadProjection(threadId);
+    assert.isTrue(later.providerThreads.some((thread) => thread.id === ids.conversation));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("gives no number of a turn that was set aside to a new one", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:numbers");
+    yield* createThread(threadId);
+    yield* storeTurn(threadId, 1);
+    const newest = yield* storeTurn(threadId, 2);
+    const positions = yield* sql<{ readonly ordinal: number }>`
+      SELECT ordinal FROM orchestration_v2_turn_item_positions
+      WHERE turn_item_id IN ${sql.in([newest.messageItem, newest.answerItem])}
+    `;
+    yield* damageRecord("run_attempts", newest.attempt);
+    yield* send(threadId);
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(
+      projection.runs.map((run) => run.ordinal),
+      [1, 3],
+    );
+    const taken = new Set(positions.map((position) => position.ordinal));
+    assert.equal(taken.size, 2);
+    assert.isFalse(projection.turnItems.some((item) => taken.has(item.ordinal)));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("changes nothing when the original cannot be kept, and heals once it can", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:no-copy");
+    yield* createThread(threadId);
+    const ids = yield* storeTurn(threadId);
+    yield* damageRecord("nodes", ids.node);
+    yield* sql`
+      CREATE TRIGGER refuse_copy BEFORE INSERT ON fork_healed_records
+      BEGIN SELECT RAISE(ABORT, 'no room'); END
+    `;
+    const events = sql`SELECT count(*) AS count FROM orchestration_events`;
+    const before = yield* events;
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(orchestrator.getThreadProjection(threadId))));
+    assert.deepEqual(yield* events, before);
+    assert.deepEqual(
+      yield* sql`SELECT payload_json FROM orchestration_v2_projection_nodes WHERE node_id = ${ids.node}`,
+      [{ payload_json: REFUSED }],
+    );
+    yield* sql`DROP TRIGGER refuse_copy`;
+    yield* orchestrator.getThreadProjection(threadId);
+    assert.equal((yield* healNotes(threadId)).length, 1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a different build puts back the finished originals that it can read, once", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:put-back");
+    // As if the first build had refused rows that were whole.
+    const faulty = Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* createThread(threadId);
+      const first = yield* storeTurn(threadId, 1);
+      const second = yield* storeTurn(threadId, 2, "running");
+      const rows = yield* sql<{ readonly id: string; readonly payload_json: string }>`
+        SELECT attempt_id AS id, payload_json FROM orchestration_v2_projection_run_attempts
+        WHERE run_id IN ${sql.in([first.run, second.run])}
+      `;
+      yield* damageRecord("run_attempts", first.attempt);
+      yield* damageRecord("run_attempts", second.attempt);
+      assert.deepEqual((yield* orchestrator.getThreadProjection(threadId)).runs, []);
+      for (const row of rows) {
+        yield* sql`
+          UPDATE fork_healed_records SET payload_json = ${row.payload_json}
+          WHERE record_id = ${row.id}
+        `;
+      }
+      yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual((yield* orchestrator.getThreadProjection(threadId)).runs, []);
+      return first;
+    });
+    const first = yield* faulty.pipe(Effect.provide(serverOf("a")));
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+      const afterSequence = yield* store.latestAgentSequence(threadId);
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        projection.runs.map((run) => [run.id, run.status]),
+        [[first.run, "completed"]],
+      );
+      const resumed = yield* subscribeOrchestrationV2Thread({
+        threadId,
+        afterSequence,
+        requestCompletionMarker: true,
+      }).pipe(
+        Stream.unwrap,
+        Stream.takeUntil((item) => item.kind === "synchronized"),
+        Stream.runCollect,
+      );
+      assert.deepEqual(
+        resumed.flatMap((item) =>
+          item.kind === "snapshot" ? [item.projection.runs.map((run) => run.id)] : [],
+        ),
+        [[first.run]],
+      );
+      assert.deepEqual(
+        projection.messages.map((message) => message.id),
+        [first.message, first.answer],
+      );
+      assert.equal((yield* healNotes(threadId)).length, 2);
+      assert.equal((yield* originals(threadId, "runs")).length, 1);
+    }).pipe(Effect.provide(serverOf("b")));
+    yield* Orchestrator.OrchestratorV2.use((orchestrator) =>
+      orchestrator.getThreadProjection(threadId),
+    ).pipe(Effect.andThen(healNotes(threadId)), Effect.provide(serverOf("c")), (read) =>
+      Effect.map(read, (notes) => assert.equal(notes.length, 2)),
+    );
+  }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect("a client at the newest event before a heal gets a snapshot, connected or not", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+    const source = ThreadId.make("thread:viewed");
+    const target = ThreadId.make("thread:viewed-fork");
+    yield* createThread(source);
+    const ids = yield* storeTurn(source);
+    yield* fork(source, target, ids.run);
+
+    const healed = (items: ReadonlyArray<OrchestrationV2ThreadStreamItem>) =>
+      items.flatMap((item) =>
+        item.kind === "snapshot"
+          ? [item.projection.turnItems.filter((turnItem) => isHealNoteId(turnItem.id)).length]
+          : [],
+      );
+    const clients = yield* Effect.forEach([source, target], (threadId) =>
+      Effect.gen(function* () {
+        const afterSequence = yield* store.latestAgentSequence(threadId);
+        const subscribe = subscribeOrchestrationV2Thread({
+          threadId,
+          afterSequence,
+          requestCompletionMarker: true,
+        });
+        const synchronized = yield* Deferred.make<void>();
+        const connected = yield* subscribe.pipe(
+          Stream.unwrap,
+          Stream.tap((item) =>
+            item.kind === "synchronized" ? Deferred.succeed(synchronized, undefined) : Effect.void,
+          ),
+          Stream.takeUntil((item) => item.kind === "snapshot"),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(synchronized);
+        return { connected, subscribe };
+      }),
+    );
+
+    yield* damageRecord("nodes", ids.node);
+    yield* orchestrator.getThreadProjection(source);
+    for (const { connected, subscribe } of clients) {
+      assert.deepEqual(healed(yield* Fiber.join(connected)), [1]);
+      const resumed = yield* subscribe.pipe(
+        Stream.unwrap,
+        Stream.takeUntil((item) => item.kind === "synchronized"),
+        Stream.runCollect,
+      );
+      assert.deepEqual(healed(resumed), [1]);
+    }
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("ends the work of a delegated task whose record was set aside", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const parent = ThreadId.make("thread:parent");
+    yield* createThread(parent);
+    const ids = yield* storeTurn(parent, 1, "running");
+    yield* orchestrator.dispatch({
+      type: "delegated_task.request",
+      commandId: CommandId.make("delegate"),
+      parentThreadId: parent,
+      parentRunId: ids.run,
+      parentNodeId: ids.node,
+      task: "Review",
+      modelSelection: TEST_MODEL_SELECTION,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    const [task] = yield* sql<{ readonly subagent_id: string; readonly child_thread_id: string }>`
+      SELECT subagent_id, child_thread_id FROM orchestration_v2_projection_subagents
+    `;
+    assert.isDefined(task);
+    yield* damageRecord("subagents", task.subagent_id);
+    yield* orchestrator.getThreadProjection(parent);
+    const child = yield* orchestrator.getThreadProjection(ThreadId.make(task.child_thread_id));
+    assert.isFalse(child.runs.some((run) => ["starting", "running"].includes(run.status)));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("delivers once a message that is sent while its thread heals", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:concurrent");
+    yield* createThread(threadId);
+    const ids = yield* storeTurn(threadId);
+    yield* damageRecord("nodes", ids.node);
+    const [, first, second] = yield* Effect.all(
+      [orchestrator.getThreadProjection(threadId), send(threadId), send(threadId)],
+      { concurrency: "unbounded" },
+    );
+    assert.equal(first.sequence, second.sequence);
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    assert.equal(projection.messages.filter((message) => message.text === "Go on").length, 1);
+    assert.equal(projection.runs.length, 2);
+    assert.equal((yield* healNotes(threadId)).length, 1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a command to a side chat heals while its parent is deleted", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const parent = ThreadId.make("thread:side-parent");
+    const side = ThreadId.make("thread:side");
+    yield* createThread(parent);
+    const ids = yield* storeTurn(parent);
+    yield* orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("side-chat"),
+      sourceThreadId: parent,
+      targetThreadId: side,
+      sourcePoint: { type: "run", runId: ids.run },
+      sideChat: true,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* storeTurn(side, 2);
+    yield* damageRecord("nodes", ids.node);
+    yield* damageRecord("nodes", turnIds(side, 2).node);
+    const [, deleted] = yield* Effect.all(
+      [
+        Effect.exit(send(side)),
+        Effect.exit(
+          orchestrator.dispatch({
+            type: "thread.delete",
+            commandId: CommandId.make("delete-parent"),
+            threadId: parent,
+          }),
+        ),
+      ],
+      { concurrency: "unbounded" },
+    );
+    assert.isTrue(Exit.isSuccess(deleted), String(deleted));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+const decodeText = Schema.decodeUnknownResult(Schema.String);
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+
+it("heals only for a stored value", () => {
+  const read = (cause: unknown) =>
+    new ProjectionStore.ProjectionStoreReadError({ threadId: ThreadId.make("thread"), cause });
+  const refused = decodeText(1);
+  assert.isTrue(Result.isFailure(refused));
+  if (!Result.isFailure(refused)) return;
+  assert.isTrue(isUndecodableRecord(read(refused.failure)));
+  assert.isFalse(isUndecodableRecord(refused.failure));
+  for (const message of ["database is locked", "database or disk is full", "disk I/O error"]) {
+    const reason = new SqlError.UnknownError({ cause: new Error(message) });
+    assert.isFalse(isUndecodableRecord(read(new SqlError.SqlError({ reason }))));
+  }
+  const reason = new SqlError.UnknownError({ cause: new Error("malformed JSON") });
+  assert.isTrue(isUndecodableRecord(read(new SqlError.SqlError({ reason }))));
+});
+
+/** Stores a value that the field's contract refuses, or JSON that will not parse for no field. */
+const damageThread = Effect.fnUntraced(function* (threadId: ThreadId, field?: string) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* field === undefined
+    ? sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${BROKEN}
+        WHERE thread_id = ${threadId}`
+    : sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, ${`$.${field}`}, 7)
+        WHERE thread_id = ${threadId}`;
+});
+
+const threadPayload = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const sql = yield* SqlClient.SqlClient;
+  const [row] = yield* sql<{ readonly payload_json: string }>`
+    SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+  `;
+  return row?.payload_json;
+});
+
+const refusalOf = (threadId: ThreadId) =>
+  Effect.map(Effect.result(send(threadId)), (sent) =>
+    sent._tag === "Failure" && sent.failure._tag === "OrchestratorThreadFieldsUnreadableError"
+      ? sent.failure.fields
+      : sent._tag,
+  );
+
+const settings = (threadId: ThreadId, worktreePath: string | null) => {
+  const base = (name: string) => ({ threadId, commandId: CommandId.make(`${name}:${threadId}`) });
+  return [
+    { ...base("folder"), type: "thread.metadata.update", branch: "main", worktreePath },
+    { ...base("model"), type: "thread.model-selection.set", modelSelection: TEST_MODEL_SELECTION },
+    { ...base("tools"), type: "thread.tool-overrides.set", toolOverrides: {} },
+  ] satisfies ReadonlyArray<OrchestrationV2Command>;
+};
+
+it.effect("reads a thread without the field that its row holds a refused value of", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    for (const field of THREAD_FIELDS) {
+      // A row without its id is no thread, so nothing of it is read.
+      if (field === "id") continue;
+      const threadId = ThreadId.make(`thread:${field}`);
+      yield* createThread(threadId);
+      yield* storeTurn(threadId);
+      yield* damageThread(threadId, field);
+      const damaged = yield* threadPayload(threadId);
+
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(projection.thread.id, threadId, field);
+      assert.isTrue(
+        (yield* orchestrator.getShellSnapshot()).threads.some((shell) => shell.id === threadId),
+        field,
+      );
+      assert.equal(yield* threadPayload(threadId), damaged, field);
+
+      const blocking = blockingUnreadableFields(projection.thread);
+      if (blocking.length === 0) {
+        assert.equal(yield* refusalOf(threadId), "Success", field);
+        continue;
+      }
+      assert.deepEqual(blocking, [field]);
+      assert.deepEqual(yield* refusalOf(threadId), [field]);
+      if (!canSetUnreadableFields(projection.thread)) continue;
+      for (const command of settings(threadId, null)) yield* orchestrator.dispatch(command);
+      assert.equal(yield* refusalOf(threadId), "Success", field);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  { kind: "JSON that will not parse", field: undefined },
+  { kind: "no id of its own", field: "id" },
+])("a thread row with $kind keeps its columns and asks for the rest", ({ field }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:lost");
+    yield* createThread(threadId);
+    yield* storeTurn(threadId, 1, "running");
+    yield* damageThread(threadId, field);
+    const damaged = yield* threadPayload(threadId);
+
+    const { thread, runs } = yield* orchestrator.getThreadProjection(threadId);
+    assert.equal(thread.title, threadId);
+    assert.equal(thread.runtimeMode, "approval-required");
+    assert.deepEqual(
+      runs.map((run) => run.status),
+      ["interrupted"],
+    );
+    assert.deepEqual(blockingUnreadableFields(thread), [
+      "modelSelection",
+      "branch",
+      "worktreePath",
+      "toolOverrides",
+    ]);
+    assert.deepEqual(yield* refusalOf(threadId), blockingUnreadableFields(thread));
+    assert.deepEqual(
+      (yield* originals(threadId, "threads")).map((original) => original.payload_json),
+      [damaged],
+    );
+    assert.equal((yield* healNotes(threadId)).length, 1);
+    for (const command of settings(threadId, null)) yield* orchestrator.dispatch(command);
+    assert.equal(yield* refusalOf(threadId), "Success");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("an unreadable limit of a thread stays until the event that made it is read", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:limited");
+    const linkOrigin = { sessionId: "session", label: "Laptop", access: "read-only" } as const;
+    yield* createThread(threadId, { linkOrigin });
+    yield* damageThread(threadId, "linkOrigin");
+    const known = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(known.thread.linkOrigin, linkOrigin);
+    assert.deepEqual(known.thread.unreadableFields, []);
+
+    yield* sql`UPDATE orchestration_events SET payload_json = ${BROKEN}
+      WHERE event_type = 'thread.created'`;
+    const { thread } = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(blockingUnreadableFields(thread), ["linkOrigin"]);
+    assert.isFalse(canSetUnreadableFields(thread));
+    assert.isTrue(thread.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin));
+    for (const type of ["thread.settle", "queue.resume", "thread.link-origin.adopt"] as const) {
+      const refused = yield* Effect.result(
+        orchestrator.dispatch({ type, commandId: CommandId.make(type), threadId }),
+      );
+      assert.isTrue(
+        refused._tag === "Failure" &&
+          refused.failure._tag === "OrchestratorThreadFieldsUnreadableError",
+        type,
+      );
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps a refused value through other changes, for a build that can read it", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:kept");
+    yield* createThread(threadId);
+    yield* damageThread(threadId, "worktreePath");
+    yield* damageThread(threadId, "pinnedAt");
+    const damaged = yield* threadPayload(threadId);
+    const stored = Effect.map(threadPayload(threadId), (payload) => decodeJson(payload));
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("rename"),
+      threadId,
+      title: "Renamed",
+    });
+    assert.deepInclude(yield* stored, { title: "Renamed", worktreePath: 7, pinnedAt: 7 });
+    assert.notProperty(yield* stored, "unreadableFields");
+    yield* orchestrator.dispatch({
+      type: "thread.pin",
+      commandId: CommandId.make("pin"),
+      threadId,
+    });
+    const pinned = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(pinned.thread.unreadableFields, ["worktreePath"]);
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("folder"),
+      threadId,
+      worktreePath: UNREADABLE_WORKTREE_PATH,
+    });
+    assert.deepInclude(yield* stored, { worktreePath: UNREADABLE_WORKTREE_PATH });
+    assert.equal(
+      (yield* orchestrator.getThreadProjection(threadId)).thread.unreadableFields,
+      undefined,
+    );
+    assert.deepEqual(
+      (yield* originals(threadId, "threads")).map((original) => original.payload_json),
+      [damaged],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);

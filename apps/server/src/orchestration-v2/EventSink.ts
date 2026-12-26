@@ -48,6 +48,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import type { ThreadHeal } from "./RecordHealing.ts";
 import { isImportedHome } from "../homeImport/importedHome.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -244,6 +245,17 @@ export interface EventSinkV2Shape {
       readonly committed: boolean;
       readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
     },
+    EventSinkV2Error
+  >;
+  /**
+   * Heals the thread's records and stores the events that tell of it in one transaction. Undefined
+   * when there was nothing to heal.
+   */
+  readonly healThread: (threadId: ThreadId) => Effect.Effect<
+    | (Pick<ThreadHeal, "stopped" | "abandoned"> & {
+        readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
+      })
+    | undefined,
     EventSinkV2Error
   >;
   readonly commitCommand: (input: {
@@ -1828,8 +1840,46 @@ const layerBase: Layer.Layer<
       threadViewers.isViewed,
     );
 
+    const healThread = Effect.fn("orchestrationV2.EventSink.healThread")(function* (
+      threadId: ThreadId,
+    ) {
+      yield* Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": threadId });
+      const now = yield* DateTime.now;
+      const result = yield* commitThenPublish(
+        [threadId],
+        Effect.gen(function* () {
+          const heal = yield* projectionStore.healThread(threadId, now);
+          if (heal === undefined) return undefined;
+          const storedEvents = yield* eventStore.append({
+            events: yield* normalizeEvents(heal.events),
+          });
+          const outcomes = yield* applyStoredEvents(storedEvents);
+          const cancelledEffectIds = heal.stopped
+            ? yield* effectOutbox.cancelUnsettled({
+                threadId,
+                effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
+                reason: "A record of the work under way could not be read.",
+              })
+            : [];
+          return { ...heal, storedEvents, outcomes, cancelledEffectIds };
+        }),
+        (healed) =>
+          Effect.gen(function* () {
+            if (healed === undefined) return;
+            if (healed.cancelledEffectIds.length > 0)
+              yield* effectOutbox.signalCancellations(healed.cancelledEffectIds);
+            yield* publishStoredEvents(healed.storedEvents, healed.outcomes);
+          }),
+      );
+      return result;
+    });
+
     return EventSinkV2.of({
       consumeProviderEvents: coordinator.consume,
+      healThread: (threadId) =>
+        healThread(threadId).pipe(
+          Effect.mapError((cause) => new EventSinkWriteError({ eventCount: 0, cause })),
+        ),
       withProviderBatch,
       write: (input) =>
         writeEffect({ ...input, effects: [] }).pipe(

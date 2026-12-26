@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION } from "./ProjectionStore.ts";
+import { liveThreadNamesUnreadablePlace, namesUnreadablePlace } from "./ThreadRow.ts";
 import { DEFERRED_WORK_ITEM_TYPES, STEP_NODE_ITEM_TYPES } from "./threadHistoryPaging.ts";
 import { expireToolItemOutput } from "./toolItemStorage.ts";
 
@@ -30,14 +31,37 @@ const encodeItem = Schema.encodeSync(Schema.fromJsonString(OrchestrationV2TurnIt
 /** Names the row that holds the newest compaction whose earlier output is already gone. */
 export const expiredOutputMark = (threadId: string) => `expired-output:${threadId}`;
 
-/** CTE of threads whose history a live run fork, or a fork of it, still shows, or a pending merge-back reads. */
-export const shownThreads = (sql: SqlClient.SqlClient) => sql`shown(thread_id) AS (
+/**
+ * Threads that live run forks, and the forks among those, were made from. An empty id stands for a
+ * source that cannot be read: it could be any thread, so clean-up then has to leave them all.
+ */
+export const liveForkSources = (sql: SqlClient.SqlClient) => sql`
     SELECT CASE WHEN json_valid(payload_json)
       THEN json_extract(payload_json, '$.forkedFrom.threadId') END
     FROM orchestration_v2_projection_threads
     WHERE deleted_at IS NULL
       AND (CASE WHEN json_valid(payload_json)
         THEN json_extract(payload_json, '$.forkedFrom.type') END) = 'run'
+    UNION
+    SELECT '' WHERE ${liveThreadNamesUnreadablePlace(sql)}`;
+
+/** The recursive arm that goes with `liveForkSources`, for the CTE of the given name. */
+export const sourcesOfShownForks = (sql: SqlClient.SqlClient, shown: string) => sql`
+    -- A row that cannot be read no longer names its source, but the transfer that made the fork does.
+    SELECT CASE WHEN ${namesUnreadablePlace(sql, "fork.")} THEN COALESCE((
+        SELECT transfer.source_thread_id
+        FROM orchestration_v2_projection_context_transfers AS transfer
+        WHERE transfer.type = 'fork' AND transfer.target_thread_id = fork.thread_id
+      ), '')
+      ELSE json_extract(fork.payload_json, '$.forkedFrom.threadId') END
+    FROM ${sql(shown)} AS shown_thread
+    JOIN orchestration_v2_projection_threads AS fork ON fork.thread_id = shown_thread.thread_id
+    WHERE CASE WHEN ${namesUnreadablePlace(sql, "fork.")} THEN 1
+      ELSE json_extract(fork.payload_json, '$.forkedFrom.type') = 'run' END`;
+
+/** CTE of threads whose history a live run fork, or a fork of it, still shows, or a pending merge-back reads. */
+export const shownThreads = (sql: SqlClient.SqlClient) => sql`shown(thread_id) AS (
+    ${liveForkSources(sql)}
     UNION
     SELECT transfer.source_thread_id
     FROM orchestration_v2_projection_context_transfers AS transfer
@@ -46,17 +70,7 @@ export const shownThreads = (sql: SqlClient.SqlClient) => sql`shown(thread_id) A
     WHERE transfer.type = 'merge_back' AND transfer.status = 'pending'
       AND target.deleted_at IS NULL
     UNION
-    SELECT CASE WHEN json_valid(fork.payload_json)
-      THEN CASE WHEN json_extract(fork.payload_json, '$.forkedFrom.type') = 'run'
-        THEN json_extract(fork.payload_json, '$.forkedFrom.threadId') END
-      -- A damaged fork row no longer names its source, but the transfer that made the fork does.
-      ELSE (
-        SELECT transfer.source_thread_id
-        FROM orchestration_v2_projection_context_transfers AS transfer
-        WHERE transfer.type = 'fork' AND transfer.target_thread_id = fork.thread_id
-      ) END
-    FROM shown
-    JOIN orchestration_v2_projection_threads AS fork ON fork.thread_id = shown.thread_id
+    ${sourcesOfShownForks(sql, "shown")}
   )`;
 
 /**
@@ -65,16 +79,18 @@ export const shownThreads = (sql: SqlClient.SqlClient) => sql`shown(thread_id) A
  */
 export const makeStepRetention = (sql: SqlClient.SqlClient) => {
   const stepTypes = sql.in(DEFERRED_WORK_ITEM_TYPES);
+  const shownIds = sql`
+    WITH RECURSIVE ${shownThreads(sql)}
+    SELECT thread_id FROM shown WHERE thread_id IS NOT NULL
+  `;
   // Both rules check this again in their write, since a pass runs for hours beside new forks.
   const protectedThread = sql`(
     -- Restoring files checks a side chat's steps to learn whether it touched them.
-    -- A damaged row may be a side chat.
     CASE WHEN json_valid(thread.payload_json)
-      THEN json_extract(thread.payload_json, '$.lineage.sideChat') IS 1 ELSE 1 END
-    OR thread.thread_id IN (
-      WITH RECURSIVE ${shownThreads(sql)}
-      SELECT thread_id FROM shown WHERE thread_id IS NOT NULL
-    )
+      THEN json_type(thread.payload_json, '$.lineage') IS NOT 'object'
+        OR json_extract(thread.payload_json, '$.lineage.sideChat') IS 1
+      ELSE 1 END
+    OR thread.thread_id IN (${shownIds}) OR '' IN (${shownIds})
   )`;
   // A provider's own subagent works in turns without a run.
   const working = sql`(
@@ -115,9 +131,10 @@ export const makeStepRetention = (sql: SqlClient.SqlClient) => {
         SELECT thread.rowid AS row_id, thread.thread_id, thread.updated_at,
           thread.deleted_at IS NULL
             AND thread.updated_at <= CASE
-              WHEN CASE WHEN json_valid(thread.payload_json)
-                THEN json_extract(thread.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-                  OR json_type(thread.payload_json, '$.delegatedFrom') = 'object' END
+              WHEN json_valid(thread.payload_json) AND (
+                json_extract(thread.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+                OR json_type(thread.payload_json, '$.delegatedFrom') = 'object'
+              )
               THEN ${idleSince(SUBAGENT_IDLE_DAYS)} ELSE ${idleSince(THREAD_IDLE_DAYS)}
             END
             AND NOT ${protectedThread} AND NOT ${working}

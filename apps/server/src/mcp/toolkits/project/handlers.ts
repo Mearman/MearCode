@@ -507,16 +507,26 @@ const launchesThread = McpToolAccess.startsThreads(
       } else {
         workspaceStrategy = input.workspaceStrategy;
       }
-      const projectSettings =
+      const resolvedSettings =
         replaying || project === undefined
           ? undefined
           : yield* ServerSettings.ServerSettingsService.pipe(
               Effect.flatMap((settings) => settings.getSettings),
               Effect.mapError(unavailable),
-              Effect.map(
-                (settings) => resolveProjectSettings(settings, projectId, project).settings,
-              ),
+              Effect.map((settings) => resolveProjectSettings(settings, projectId, project)),
             );
+      const projectSettings = resolvedSettings?.settings;
+      if (
+        workspaceStrategy === undefined &&
+        caller === undefined &&
+        project?.unreadableFields?.includes("defaultThreadEnvMode") &&
+        resolvedSettings?.sources.defaultThreadEnvMode === "environment"
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "The project's choice between a worktree and its own folder cannot be read. No thread was created. Pass workspaceStrategy.",
+        });
       let validatedModelSelection = input.modelSelection;
       if (!replaying && input.modelSelection !== undefined) {
         const requestedSelection = input.modelSelection;

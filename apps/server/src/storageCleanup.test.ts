@@ -517,42 +517,47 @@ const cleanupFixture = (
       Effect.provideService(
         SqlClient.SqlClient,
         sqlOverride ??
-          (((strings: TemplateStringsArray) =>
-            Effect.sync(() =>
-              strings.join("").includes("retained_checkpoint_threads")
-                ? []
-                : openSessionCwd !== null &&
-                    strings.join("").includes("projection_provider_sessions")
-                  ? [
-                      {
-                        payload_json: JSON.stringify({
-                          id: "session-1",
-                          driver: "codex",
-                          providerInstanceId: "codex",
-                          status: "ready",
-                          cwd: openSessionCwd,
-                          model: null,
-                          capabilities: CodexProviderCapabilities,
-                          createdAt: "2026-06-01T12:00:00.000Z",
-                          updatedAt: "2026-06-01T12:00:00.000Z",
-                          lastError: null,
-                        }),
-                      },
-                    ]
-                  : strings.join("").includes("deleted_at IS NOT NULL")
-                    ? deletedThreads.map((thread) => ({
-                        payload_json: JSON.stringify(thread),
-                        workspaceRoot: repo,
-                      }))
-                    : strings.join("").includes('AS "worktreePath"')
-                      ? [
-                          ...threads.flatMap((thread) => thread.worktreePath ?? []),
-                          ...storedWorktreePaths,
-                        ].map((worktreePath) => ({ worktreePath }))
-                      : strings.join("").includes("scheduled_tasks")
-                        ? scheduledThreadIds.map((threadId) => ({ threadId }))
-                        : [],
-            )) as unknown as SqlClient.SqlClient),
+          (Object.assign(
+            (template: TemplateStringsArray | string) => {
+              const strings = typeof template === "string" ? [template] : template;
+              return Effect.sync(() =>
+                strings.join("").includes("retained_checkpoint_threads")
+                  ? []
+                  : openSessionCwd !== null &&
+                      strings.join("").includes("projection_provider_sessions")
+                    ? [
+                        {
+                          payload_json: JSON.stringify({
+                            id: "session-1",
+                            driver: "codex",
+                            providerInstanceId: "codex",
+                            status: "ready",
+                            cwd: openSessionCwd,
+                            model: null,
+                            capabilities: CodexProviderCapabilities,
+                            createdAt: "2026-06-01T12:00:00.000Z",
+                            updatedAt: "2026-06-01T12:00:00.000Z",
+                            lastError: null,
+                          }),
+                        },
+                      ]
+                    : strings.join("").includes("deleted_at IS NOT NULL")
+                      ? deletedThreads.map((thread) => ({
+                          payload_json: JSON.stringify(thread),
+                          workspaceRoot: repo,
+                        }))
+                      : strings.join("").includes('AS "worktreePath"')
+                        ? [
+                            ...threads.flatMap((thread) => thread.worktreePath ?? []),
+                            ...storedWorktreePaths,
+                          ].map((worktreePath) => ({ worktreePath }))
+                        : strings.join("").includes("scheduled_tasks")
+                          ? scheduledThreadIds.map((threadId) => ({ threadId }))
+                          : [],
+              );
+            },
+            { literal: (text: string) => text },
+          ) as unknown as SqlClient.SqlClient),
       ),
       Effect.provideService(GitManager.GitManager, {
         invalidateStatus: () => Effect.void,
@@ -917,6 +922,31 @@ describe("checkpoint ref cleanup", () => {
     ),
   );
 
+  it.live("keeps every ref while a live thread names a place that cannot be read", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, sql, addThread, listRefs } = yield* checkpointCleanupFixture();
+        const source = yield* addThread("source", { deleted: true });
+        const fork = yield* addThread("fork", { source: "source" });
+        const [stored] = yield* sql<{ readonly payload_json: string }>`
+          SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = 'fork'
+        `;
+        for (const damaged of [
+          sql`'{broken'`,
+          sql`json_set(payload_json, '$.forkedFrom', 7)`,
+          sql`json_set(payload_json, '$.forkedFrom', NULL, '$.worktreePath', 7)`,
+        ]) {
+          yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${damaged}
+            WHERE thread_id = 'fork'`;
+          yield* service.runNow;
+          expect(yield* listRefs()).toEqual([...source, ...fork].sort());
+          yield* sql`UPDATE orchestration_v2_projection_threads
+            SET payload_json = ${stored?.payload_json ?? ""} WHERE thread_id = 'fork'`;
+        }
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
   it.live("removes a deleted thread's checkpoint rows once its refs are gone", () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -1051,7 +1081,9 @@ describe("checkpoint ref cleanup", () => {
             .pipe(Effect.map((rows) => rows.map((row) => row.detail).join("\n")));
         };
         // A correlated CO-ROUTINE re-runs the recursive CTE once per deleted thread.
-        const candidates = yield* planOf((text) => text.includes("retained_checkpoint_threads"));
+        const candidates = yield* planOf((text) =>
+          text.includes("WITH RECURSIVE retained_checkpoint_threads"),
+        );
         expect(candidates).not.toContain("CO-ROUTINE retained_checkpoint_threads");
         // A bare SCAN reads every live thread to find the few deleted ones.
         expect(candidates).not.toMatch(/^SCAN t$/m);
@@ -2833,55 +2865,64 @@ describe("orphan worktree reports", () => {
       ),
   );
 
-  it.live("uses the worktree-path index and tolerates malformed payloads", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        let query = "";
-        const fixture = yield* cleanupFixture(
-          undefined,
-          new Proxy(sql, {
-            apply(target, thisArg, args) {
-              const text = args[0].join("");
-              if (text.includes("SELECT DISTINCT") && text.includes('AS "worktreePath"'))
-                query = text;
-              return Reflect.apply(target, thisArg, args);
-            },
-          }),
-        );
-        const timestamp = DateTime.formatIso(at(0));
-        for (const [id, payload] of [
-          ["referenced", JSON.stringify({ worktreePath: fixture.worktree })],
-          ["malformed", "{not-json"],
-        ] as const) {
-          yield* sql`
+  it.live(
+    "reports orphan folders from the worktree-path index, but none while a live payload is malformed",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          let query = "";
+          const fixture = yield* cleanupFixture(
+            undefined,
+            new Proxy(sql, {
+              apply(target, thisArg, args) {
+                const text = Array.isArray(args[0]) ? args[0].join("") : "";
+                if (text.includes("SELECT DISTINCT") && text.includes('AS "worktreePath"'))
+                  query = text;
+                return Reflect.apply(target, thisArg, args);
+              },
+            }),
+          );
+          const timestamp = DateTime.formatIso(at(0));
+          for (const [id, payload] of [
+            ["referenced", JSON.stringify({ worktreePath: fixture.worktree, forkedFrom: null })],
+            ["malformed", "{not-json"],
+          ] as const) {
+            yield* sql`
             INSERT INTO orchestration_v2_projection_threads
               (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
                created_at, updated_at, archived_at, payload_json)
             VALUES (${id}, 'project-1', ${id}, 'codex', 'full-access', 'default',
                     ${timestamp}, ${timestamp}, ${timestamp}, ${payload})
           `;
-        }
-        fixture.setThreads([]);
-        yield* fixture.fs.utimes(fixture.worktree, 1, 1);
-        const orphan = `${fixture.config.worktreesDir}/repository/orphan`;
-        yield* fixture.fs.makeDirectory(orphan, { recursive: true });
-        yield* fixture.fs.utimes(orphan, 1, 1);
-        const report = yield* fixture.service.runNow;
-        expect(report.counts.failed).toBe(0);
-        expect(
-          report.entries
-            .filter((entry) => entry.kind === "worktree" && entry.threadId === null)
-            .map((entry) => entry.path),
-        ).toEqual([orphan]);
-        const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`);
-        const details = plan.map((row) => row.detail).join("\n");
-        expect(details).toContain(
-          "USING COVERING INDEX orchestration_v2_projection_threads_worktree_path_idx",
-        );
-        expect(details).not.toContain("TEMP B-TREE");
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
-    ),
+          }
+          fixture.setThreads([]);
+          yield* fixture.fs.utimes(fixture.worktree, 1, 1);
+          const orphan = `${fixture.config.worktreesDir}/repository/orphan`;
+          yield* fixture.fs.makeDirectory(orphan, { recursive: true });
+          yield* fixture.fs.utimes(orphan, 1, 1);
+          const reportedOrphans = fixture.service.runNow.pipe(
+            Effect.map((report) => {
+              expect(report.counts.failed).toBe(0);
+              return report.entries
+                .filter((entry) => entry.kind === "worktree" && entry.threadId === null)
+                .map((entry) => entry.path);
+            }),
+          );
+          expect(yield* reportedOrphans).toEqual([]);
+          yield* sql`
+          UPDATE orchestration_v2_projection_threads SET deleted_at = ${timestamp}
+          WHERE thread_id = 'malformed'
+        `;
+          expect(yield* reportedOrphans).toEqual([orphan]);
+          const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`);
+          const details = plan.map((row) => row.detail).join("\n");
+          expect(details).toContain(
+            "USING COVERING INDEX orchestration_v2_projection_threads_worktree_path_idx",
+          );
+          expect(details).not.toContain("TEMP B-TREE");
+        }).pipe(Effect.provide(Sqlite.layerMemory)),
+      ),
   );
 
   it.live.each([

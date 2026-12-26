@@ -718,8 +718,95 @@ export const OrchestrationV2AppThread = Schema.Struct({
     ),
   ),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
+  /**
+   * Only on a thread whose stored row did not decode as a whole: the fields that hold a stand-in,
+   * because neither the row nor what the thread was created with says what they were. Worked out
+   * for each read and never stored.
+   */
+  unreadableFields: Schema.optional(Schema.Array(Schema.String)),
 });
 export type OrchestrationV2AppThread = typeof OrchestrationV2AppThread.Type;
+
+/**
+ * What a thread does without a field of its stored row: `display` is left out, `setting` waits for
+ * a person to set it, and nothing sets `fixed`. `thread.created` still tells an `origin`, without
+ * which nobody knows what limits the thread.
+ */
+export const ORCHESTRATION_V2_THREAD_FIELD_CLASSES = {
+  id: "origin",
+  createdBy: "origin",
+  creationSource: "origin",
+  historyOrigin: "origin",
+  linkOrigin: "origin",
+  delegatedFrom: "origin",
+  launchedFrom: "origin",
+  workflowRun: "origin",
+  lineage: "origin",
+  forkedFrom: "origin",
+  importedCopy: "fixed",
+  handoff: "fixed",
+  projectId: "setting",
+  providerInstanceId: "setting",
+  modelSelection: "setting",
+  runtimeMode: "setting",
+  interactionMode: "setting",
+  branch: "setting",
+  worktreePath: "setting",
+  toolOverrides: "setting",
+  title: "display",
+  linkedPullRequest: "display",
+  pullRequests: "display",
+  branchPullRequest: "display",
+  issues: "display",
+  activeProviderThreadId: "display",
+  movedSubagentBranches: "display",
+  createdAt: "display",
+  updatedAt: "display",
+  archivedAt: "display",
+  settledOverride: "display",
+  settledAt: "display",
+  unsettledAt: "display",
+  snoozedUntil: "display",
+  snoozedAt: "display",
+  lastSnoozeWakeAt: "display",
+  limitRecovery: "display",
+  guestShare: "display",
+  pinnedAt: "display",
+  autoSettleDisabledAt: "display",
+  pinOrderKey: "display",
+  activeOrderKey: "display",
+  activeOrderAt: "display",
+  tags: "display",
+  group: "display",
+  lastVisitedAt: "display",
+  opens: "display",
+  titleRegeneration: "display",
+  lastTitleRegeneration: "display",
+  titleRenamed: "display",
+  rollbackRequestId: "display",
+  rollbackFailure: "display",
+  rollbackUnrestored: "display",
+  deletedAt: "display",
+  unreadableFields: "display",
+} as const satisfies Record<
+  keyof OrchestrationV2AppThread,
+  "display" | "setting" | "fixed" | "origin"
+>;
+
+const threadFieldClass = (field: string) =>
+  Object.entries(ORCHESTRATION_V2_THREAD_FIELD_CLASSES).find(([name]) => name === field)?.[1];
+
+/** The unreadable fields that keep a thread from working. A name from a newer server counts. */
+export const blockingUnreadableFields = (
+  thread: Pick<OrchestrationV2AppThread, "unreadableFields">,
+): ReadonlyArray<string> =>
+  (thread.unreadableFields ?? []).filter((field) => threadFieldClass(field) !== "display");
+
+/** Whether a person can set every unreadable field that keeps the thread from working. */
+export const canSetUnreadableFields = (
+  thread: Pick<OrchestrationV2AppThread, "unreadableFields">,
+): boolean =>
+  blockingUnreadableFields(thread).every((field) => threadFieldClass(field) === "setting");
 
 /** A visit changes read state only, so its event leaves the rest of the thread out. */
 export const OrchestrationV2ThreadVisit = Schema.Struct({
@@ -2955,6 +3042,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   ),
   lastTitleRegeneration: Schema.optional(Schema.NullOr(OrchestrationV2LastTitleRegeneration)),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
+  unreadableFields: OrchestrationV2AppThread.fields.unreadableFields,
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
 
@@ -3049,6 +3137,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   titleRegeneration: OrchestrationV2ThreadShell.fields.titleRegeneration,
   lastTitleRegeneration: OrchestrationV2ThreadShell.fields.lastTitleRegeneration,
   deletedAt: Schema.optionalKey(OrchestrationV2ThreadShell.fields.deletedAt),
+  unreadableFields: OrchestrationV2ThreadShell.fields.unreadableFields,
 } satisfies Record<Exclude<keyof typeof OrchestrationV2ThreadShell.fields, "id">, unknown>);
 export type OrchestrationV2ThreadShellPatch = typeof OrchestrationV2ThreadShellPatch.Type;
 

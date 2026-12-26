@@ -1,7 +1,10 @@
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import {
+  blockingUnreadableFields,
+  OrchestrationV2AppThread,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isRuntimeModeAbove, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
@@ -107,6 +110,20 @@ const refuseAboveCeiling = (
     : Effect.void;
 };
 
+/** Every turn and session gets its folder and mode here, so none of them runs on a stand-in. */
+const refuseUnreadable = (thread: OrchestrationV2AppThread) => {
+  const fields = blockingUnreadableFields(thread);
+  return fields.length === 0
+    ? Effect.void
+    : Effect.fail(
+        new RuntimePolicyResolveError({
+          projectId: thread.projectId,
+          providerInstanceId: thread.providerInstanceId,
+          cause: `This version cannot read some settings of this thread: ${fields.join(", ")}.`,
+        }),
+      );
+};
+
 /** Lays the policy's ceiling over another runtime policy, as `layerFromProjectStore` does. */
 export const layerEnforcingCeiling: Layer.Layer<
   RuntimePolicyV2,
@@ -148,6 +165,7 @@ export const layerFromProjectStore: Layer.Layer<
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
+        yield* refuseUnreadable(input.thread);
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
         const supportedRuntimeModes =
           instance === undefined
