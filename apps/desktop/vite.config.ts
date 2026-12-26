@@ -9,6 +9,7 @@ import { isDesktopRuntimeExternalDependency } from "../../scripts/lib/desktop-ex
 import { forkIdentity, productNameDefine } from "../../scripts/lib/product-name-define.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 import { releaseRepositoryDefine } from "../../scripts/lib/release-repository.ts";
+import { testWorkerLimit } from "../../packages/shared/src/testing/workerLimit.ts";
 
 const repoEnv = loadRepoEnv();
 // Fails a fork build that has no repository to name, before it bundles anything.
@@ -225,6 +226,7 @@ export default defineConfig({
     },
   ],
   test: {
+    ...testWorkerLimit(),
     // The Windows lane runs workspace suites concurrently; filesystem-heavy
     // desktop integration tests can exceed Vitest's 5 second default there.
     testTimeout: 15_000,

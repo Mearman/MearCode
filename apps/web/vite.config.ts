@@ -25,6 +25,7 @@ import { productNameTransformPlugin } from "../../scripts/lib/product-name-trans
 import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { releaseRepositoryDefine } from "../../scripts/lib/release-repository";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
+import { testWorkerLimit } from "../../packages/shared/src/testing/workerLimit";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
 import { desktopFrontendPlugin } from "./vite/desktopFrontend";
 import { tailwindPlugins } from "./vite/tailwind";
@@ -600,6 +601,7 @@ export default defineConfig(({ command, mode }) => {
     // Workers are bundled apart, with only the plugins listed here.
     worker: { format: "es", plugins: () => [productNamePlugin(), wholeCjkFontsOnlyPlugin()] },
     test: {
+      ...testWorkerLimit(),
       projects: [
         ...(namesUnitTest === false ? [] : [defineProject(unitTestProject)]),
         ...(namesBrowserTest === false ? [] : [defineProject(browserTestProject)]),

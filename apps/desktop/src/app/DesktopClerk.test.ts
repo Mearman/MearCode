@@ -186,7 +186,7 @@ describe("DesktopClerk", () => {
         "createClerkBridge",
       ]);
       assert.deepEqual(storageMock.mock.calls, [
-        [{ path: NodePath.join(NodePath.resolve(clerkStateDir), "clerk") }],
+        [{ path: NodePath.posix.resolve(clerkStateDir, "clerk") }],
       ]);
       // The bridge gets a wrapper that reaches the keychain storage while the setting is on.
       void createClerkBridgeMock.mock.calls[0]?.[0]?.storage.removeItem("session");

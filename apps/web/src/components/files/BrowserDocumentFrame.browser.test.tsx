@@ -4,7 +4,6 @@ import {
   HTML_RENDER_SELECTION_SCRIPT,
   injectHtmlRenderBootstrap,
   readFilePreviewScroll,
-  readHtmlRenderSelection,
 } from "@t3tools/shared/htmlRender";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -51,36 +50,25 @@ const sizeChanged = (height: number) => ({
 
 describe("HtmlRenderDocument", () => {
   it("offers the same selection toolbar for preview text as for replies", async () => {
-    // Echoes the shortcuts the page has applied, after its bridge's own listener has run.
-    const html = injectHtmlRenderBootstrap(
-      `<!doctype html><html><body style="margin:0;height:1500px"><span style="position:absolute;top:276px">Revenue</span><script>
-        addEventListener("message", ({ data }) => {
-          if (data?.params?.shortcuts) parent.postMessage({ applied: data.params.shortcuts }, "*");
-        });
-      </script></body></html>`,
-    );
+    const html =
+      injectHtmlRenderBootstrap(`<!doctype html><html><body style="margin:0;height:1500px"><span style="position:absolute;top:276px">Revenue</span><script>
+      addEventListener("message", ({ data }) => {
+        const shortcuts = data.params?.shortcuts;
+        if (shortcuts) parent.postMessage({ canCite: shortcuts.some(({ key }) => key === "u") }, "*");
+      });
+    </script></body></html>`);
+    let canCite: boolean | undefined;
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener("message", ({ data }) => (canCite = data?.canCite ?? canCite), {
+      signal: listener.signal,
+    });
     const src = URL.createObjectURL(
       new Blob([html, HTML_RENDER_SELECTION_SCRIPT], { type: "text/html" }),
     );
     using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
     const onCite = vi.fn(() => true);
     const onAskInSideChat = vi.fn(() => true);
-    // The toolbar renders before the page hears that the citing chord is now the app's, so a chord
-    // sent as soon as the toolbar is visible can stay in the page.
-    let pageForwardsCite = false;
-    const listener = new AbortController();
-    using _listener = { [Symbol.dispose]: () => listener.abort() };
-    window.addEventListener(
-      "message",
-      ({ data }) => {
-        if (readHtmlRenderSelection(data) !== undefined) pageForwardsCite = false;
-        else if (data?.applied) {
-          pageForwardsCite = data.applied.some(({ key }: { key: string }) => key === "u");
-        }
-      },
-      { signal: listener.signal },
-    );
-    const citeChordReady = () => vi.waitFor(() => expect(pageForwardsCite).toBe(true));
     await using screen = await render(
       <div data-testid="scrollport" style={{ height: 300, overflowY: "auto" }}>
         <div className="relative" style={{ height: 1500 }}>
@@ -97,6 +85,13 @@ describe("HtmlRenderDocument", () => {
     const revenue = page.frameLocator(screen.getByTitle("Chart")).getByText("Revenue");
     await revenue.dblClick();
     const cite = screen.getByRole("button", { name: "Cite selection in composer" });
+    // The page forwards the Cite shortcut only once it has heard of it, which can be after the menu shows.
+    const selectRevenue = async () => {
+      await vi.waitFor(() => expect(canCite).toBe(false));
+      await revenue.dblClick();
+      await expect.element(cite).toBeVisible();
+      await vi.waitFor(() => expect(canCite).toBe(true));
+    };
     await expect.element(cite).toBeVisible();
     const menu = screen.getByRole("toolbar", { name: "Selection actions" });
     expect(menu.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
@@ -115,10 +110,8 @@ describe("HtmlRenderDocument", () => {
     expect(onCite).toHaveBeenCalledWith("Revenue");
     await expect.element(cite).not.toBeInTheDocument();
 
-    await revenue.dblClick();
-    await expect.element(cite).toBeVisible();
+    await selectRevenue();
     const chord = { modifiers: 10, key: "U", code: "KeyU", windowsVirtualKeyCode: 85 };
-    await citeChordReady();
     await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "rawKeyDown" });
     await expect.element(menu).toHaveFocus();
     await userEvent.keyboard("{Enter}");
@@ -126,18 +119,14 @@ describe("HtmlRenderDocument", () => {
     expect(onCite).toHaveBeenCalledTimes(1);
 
     await revenue.click();
-    await revenue.dblClick();
-    await expect.element(cite).toBeVisible();
-    await citeChordReady();
+    await selectRevenue();
     await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "rawKeyDown" });
     await expect.element(menu).toHaveFocus();
     await cdp().send("Input.dispatchKeyEvent", { ...chord, type: "keyUp" });
     await vi.waitFor(() => expect(onCite).toHaveBeenCalledTimes(2));
     await expect.element(cite).not.toBeInTheDocument();
 
-    await revenue.dblClick();
-    await expect.element(cite).toBeVisible();
-    await citeChordReady();
+    await selectRevenue();
     await userEvent.keyboard("{Control>}{Shift>}{u>}");
     await expect.element(menu).toHaveFocus();
     await userEvent.keyboard("{/Shift}{/Control}");

@@ -33,10 +33,14 @@ export const InterruptiblePathChecks = Context.Reference<boolean>(
   { defaultValue: () => false },
 );
 
+type CheckResult = NodeJS.ErrnoException | undefined;
+
 interface PendingCheck {
+  readonly key: string;
   readonly directory: string;
-  readonly run: () => Promise<NodeJS.ErrnoException | undefined>;
-  readonly resume: (error: NodeJS.ErrnoException | undefined) => void;
+  readonly run: (signal: AbortSignal) => Promise<CheckResult>;
+  readonly abort: AbortController;
+  readonly callers: Set<(error: CheckResult) => void>;
   readonly slots: ProbeSlots;
   /** Clears the mark of a call that outlived its caller's deadline. */
   clearOverdue?: () => void;
@@ -50,8 +54,28 @@ interface PendingCheck {
 // A directory has an entry while one of its checks runs or waits for a probe slot. Checks run one
 // at a time per directory, and a running one keeps both until its call returns.
 const directoryWaiters = new Map<string, Set<PendingCheck>>();
+// Checks that have not started, by key. Callers of the same check share it; one already running
+// may have looked before the caller created the path.
+const unstarted = new Map<string, PendingCheck>();
 
-// The `#!` interpreter of a script.
+// Launches repeat a few commands. A native binary with an unchanged identity skips the rest of its
+// check, and a PATH searched before goes straight to its result. `env` still searches PATH itself,
+// so a command added earlier in PATH wins; an earlier entry that turns into a symlink loop or a
+// hung mount, or a noexec remount, now shows up in `env` instead of here.
+const REMEMBERED_LIMIT = 256;
+const nativeBinaries = new Map<string, string>();
+const searches = new Map<string, string>();
+const remember = (map: Map<string, string>, key: string, value: string) => {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > REMEMBERED_LIMIT) map.delete(map.keys().next().value!);
+};
+const identity = (stats: NodeFS.BigIntStats) =>
+  [stats.dev, stats.ino, stats.mode, stats.uid, stats.gid, stats.size, stats.ctimeNs].join(":");
+
+const ELF_MAGIC = 0x7f454c46;
+
+// The `#!` interpreter of a script, or the identity of a binary the kernel runs itself.
 const shebangInterpreter = async (path: string | Buffer, signal: AbortSignal) => {
   const file = await NodeFSP.open(path, "r").catch(() => undefined);
   if (file === undefined) return undefined;
@@ -59,6 +83,9 @@ const shebangInterpreter = async (path: string | Buffer, signal: AbortSignal) =>
     if (signal.aborted) return undefined;
     const buffer = Buffer.alloc(256);
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+    if (bytesRead >= 4 && buffer.readUInt32BE(0) === ELF_MAGIC) {
+      return { native: identity(await file.stat({ bigint: true })) };
+    }
     if (bytesRead < 2 || buffer[0] !== 0x23 || buffer[1] !== 0x21) return undefined;
     // Kept as bytes: the kernel reads the path undecoded.
     const isBlank = (byte: number | undefined) => byte === 0x20 || byte === 0x09;
@@ -87,9 +114,14 @@ const access = async (
   try {
     // Follows `#!` interpreters, each of which execve fails on as it would on the script itself.
     for (let depth = 0, target: string | Buffer = path; ; depth++) {
+      if (mode !== NodeFS.constants.X_OK) {
+        await probeAccess(target, mode);
+        return undefined;
+      }
+      const stats = await NodeFSP.stat(target, { bigint: true });
+      if (signal.aborted) return undefined;
+      if (depth === 0 && nativeBinaries.get(path) === identity(stats)) return undefined;
       await probeAccess(target, mode);
-      if (signal.aborted || mode !== NodeFS.constants.X_OK) return undefined;
-      const stats = await NodeFSP.stat(target);
       if (signal.aborted) return undefined;
       // X_OK passes on a searchable directory, which Linux execve refuses with EACCES.
       if (stats.isDirectory()) {
@@ -103,6 +135,13 @@ const access = async (
       }
       const interpreter = await shebangInterpreter(target, signal);
       if (signal.aborted || interpreter === undefined) return undefined;
+      if ("native" in interpreter) {
+        // The same file before and after the checks, so they hold for this identity.
+        if (depth === 0 && interpreter.native === identity(stats)) {
+          remember(nativeBinaries, path, interpreter.native);
+        }
+        return undefined;
+      }
       target =
         cwd === undefined || interpreter[0] === 0x2f
           ? interpreter
@@ -122,12 +161,13 @@ const takeFirst = (queue: Set<PendingCheck> | undefined) => {
 const enqueue = (entry: PendingCheck) => {
   entry.leave = entry.slots.acquire("spawn", (release) => {
     entry.running = true;
-    void entry.run().then((error) => {
+    unstarted.delete(entry.key);
+    void entry.run(entry.abort.signal).then((error) => {
       entry.settled = true;
       entry.clearOverdue?.();
       releaseDirectory(entry.directory);
       release();
-      entry.resume(error);
+      for (const resume of entry.callers) resume(error);
     });
   });
 };
@@ -139,6 +179,8 @@ const releaseDirectory = (directory: string) => {
 };
 
 const cancelCheck = (entry: PendingCheck) => {
+  entry.abort.abort();
+  if (unstarted.get(entry.key) === entry) unstarted.delete(entry.key);
   if (entry.leave === undefined) directoryWaiters.get(entry.directory)?.delete(entry);
   else if (entry.leave()) releaseDirectory(entry.directory);
 };
@@ -152,27 +194,38 @@ const check = (directory: string, path: string, mode: number, cwd?: string) =>
     Effect.all([AccessProbe, ProbeSlots, ProbeDeadline]),
     ([probeAccess, slots, deadline]) => {
       let current: PendingCheck | undefined;
-      const probed = Effect.callback<NodeJS.ErrnoException | undefined>((resume, signal) => {
-        const entry: PendingCheck = {
-          slots,
+      const probed = Effect.callback<CheckResult>((resume) => {
+        const key = `${mode}\0${path}\0${cwd ?? ""}`;
+        const caller = (error: CheckResult) => resume(Effect.succeed(error));
+        const shared = unstarted.get(key);
+        const entry: PendingCheck = shared ?? {
+          key,
           directory,
-          run: () => access(path, mode, cwd, probeAccess, signal),
-          resume: (error) => resume(Effect.succeed(error)),
+          slots,
+          run: (signal) => access(path, mode, cwd, probeAccess, signal),
+          abort: new AbortController(),
+          callers: new Set(),
         };
+        entry.callers.add(caller);
         current = entry;
-        const waiters = directoryWaiters.get(directory);
-        if (waiters === undefined) {
-          directoryWaiters.set(directory, new Set());
-          enqueue(entry);
-        } else {
-          waiters.add(entry);
+        if (shared === undefined) {
+          unstarted.set(key, entry);
+          const waiters = directoryWaiters.get(directory);
+          if (waiters === undefined) {
+            directoryWaiters.set(directory, new Set());
+            enqueue(entry);
+          } else {
+            waiters.add(entry);
+          }
         }
-        return Effect.sync(() => cancelCheck(entry));
+        return Effect.sync(() => {
+          if (entry.callers.delete(caller) && entry.callers.size === 0) cancelCheck(entry);
+        });
       });
       // Skipping an unstarted check is safe: the child that enters the directory or runs the file
       // meets the same error and can be killed.
       const skipped = Effect.undefined;
-      const gaveUp: Effect.Effect<NodeJS.ErrnoException | undefined> = Effect.suspend(() => {
+      const gaveUp: Effect.Effect<CheckResult> = Effect.suspend(() => {
         const releases = slots.releases("spawn");
         const running = current?.running === true;
         // Not in the slot queue: waiting behind this directory's own check.
@@ -276,18 +329,30 @@ const findExecutable = Effect.fnUntraced(function* (
     : (childPath(command.options) ?? DEFAULT_PATH)
         .split(":")
         .map((entry) => `${fromCwd(entry || ".")}/${command.command}`);
-  let failure: "ENOENT" | "EACCES" | "ENOTDIR" = "ENOENT";
-  for (const candidate of candidates) {
-    const error = yield* check(
+  const checkCandidate = (candidate: string) =>
+    check(
       candidate.slice(0, candidate.lastIndexOf("/")) || "/",
       candidate,
       NodeFS.constants.X_OK,
       cwd,
     );
+  // A script skipped on the way can have an interpreter relative to the cwd.
+  const search = [cwd ?? "", ...candidates].join("\0");
+  const found = searches.get(search);
+  if (found !== undefined) {
+    if ((yield* checkCandidate(found)) === undefined) return;
+    searches.delete(search);
+  }
+  let failure: "ENOENT" | "EACCES" | "ENOTDIR" = "ENOENT";
+  for (const candidate of candidates) {
+    const error = yield* checkCandidate(candidate);
     const code = error?.code;
     if (code === "ELOOP") return yield* thrownSpawnFailure(command, "ELOOP");
     // Any other errno is left for `env` to report through its exit code.
-    if (code !== "ENOENT" && code !== "EACCES" && code !== "ENOTDIR") return;
+    if (code !== "ENOENT" && code !== "EACCES" && code !== "ENOTDIR") {
+      if (error === undefined && candidate !== candidates[0]) remember(searches, search, candidate);
+      return;
+    }
     if (failure !== "EACCES") failure = code;
   }
   if (failure === "ENOTDIR") return yield* thrownSpawnFailure(command, "ENOTDIR");
