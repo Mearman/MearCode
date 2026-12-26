@@ -13,7 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import type * as Scope from "effect/Scope";
-import type * as SqlClient from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import type * as Migrator from "effect/sql/Migrator";
 import type * as SqlError from "effect/sql/SqlError";
 
@@ -280,12 +280,18 @@ export function layerProviderReplay<Transcript extends ProviderReplayTranscript,
     options.replayGate === undefined ? {} : { replayGate: options.replayGate },
   );
   // Scenario commands name runs before the server has made them. Built afresh, so that an
-  // allocator the test already built is not reused without the setting.
-  return Layer.fresh(
-    layerWithRegistry(scenario, layerRegistry, options).pipe(
-      Layer.provide(Layer.succeed(IdAllocator.PredictableRunIds, true)),
+  // allocator the test already built is not reused without the setting. The database stays outside:
+  // a test that also provides `databaseLayer` must get this client, not a second one on the file.
+  return Layer.unwrap(
+    Effect.map(SqlClient.SqlClient, (sql) =>
+      Layer.fresh(
+        layerWithRegistry(scenario, layerRegistry, {
+          ...options,
+          databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
+        }).pipe(Layer.provide(Layer.succeed(IdAllocator.PredictableRunIds, true))),
+      ),
     ),
-  );
+  ).pipe(Layer.provide(options.databaseLayer ?? SqlitePersistence.layerMemory));
 }
 
 export function layerWithRegistry<Error>(
