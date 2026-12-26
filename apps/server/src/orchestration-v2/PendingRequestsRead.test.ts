@@ -84,6 +84,32 @@ describe("readPendingRequests", () => {
     }),
   );
 
+  it.effect("names an approval or question whose card is not stored yet as cut", () =>
+    Effect.gen(function* () {
+      const early = {
+        getPendingRequestRecords: () =>
+          Effect.succeed({
+            snapshotSequence: 3,
+            runtimeRequests: [
+              request("short"),
+              request("early"),
+              { ...request("ask"), kind: "user_input" as const },
+              { ...request("tool"), kind: "dynamic_tool_call" as const },
+            ],
+            turnItems: [approval("short", "ls")],
+          }),
+      };
+
+      expect((yield* readPendingRequests(early, { threadId })).cut).toEqual(["early", "ask"]);
+      const named = yield* readPendingRequests(early, {
+        threadId,
+        requestId: RuntimeRequestId.make("early"),
+      });
+      expect(named.turnItems).toEqual([]);
+      expect(named.cut).toEqual(["early"]);
+    }),
+  );
+
   it.effect("returns one request whole when it is named", () =>
     Effect.gen(function* () {
       const read = yield* readPendingRequests(threads, {
