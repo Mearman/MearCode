@@ -317,15 +317,17 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
           <ComposerBanner.Body className="ps-6 pe-4 pb-1 wrap-anywhere sm:ps-5.5">
             <div id={questionTextId}>
               <ChatMarkdown
-                text={prompt.cut ? `${activeQuestion.question}…` : activeQuestion.question}
+                text={activeQuestion.question}
                 cwd={cwd}
                 threadRef={threadRef}
                 lineBreaks
                 className={cn("pt-0.5 text-foreground/85", questionTextAlign)}
               />
             </div>
-            {prompt.cut && !prompt.loadFailed ? (
-              <p className="text-muted-foreground text-xs">{m(msg("Loading…"))}</p>
+            {prompt.cut ? (
+              <p className="text-muted-foreground text-xs">
+                {prompt.loadFailed ? "…" : m(msg("Loading…"))}
+              </p>
             ) : null}
             {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
             <div

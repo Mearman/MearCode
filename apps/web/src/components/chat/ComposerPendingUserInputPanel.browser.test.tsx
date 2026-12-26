@@ -241,10 +241,13 @@ it("shows the next question from the top after the previous one was scrolled", a
   expect(current.scrollTop).toBe(0);
 });
 
-it("marks a question it has only in part", async () => {
+it.each([
+  { loadFailed: undefined, mark: "Loading…" },
+  { loadFailed: true as const, mark: "…" },
+])("marks a question it has only in part: $mark", async ({ loadFailed, mark }) => {
   await using screen = await render(
     <ComposerPendingUserInputPanel
-      pendingUserInputs={[{ ...prompt, cut: true }]}
+      pendingUserInputs={[{ ...prompt, cut: true, loadFailed }]}
       cwd={undefined}
       threadRef={threadRef}
       respondingRequestIds={[]}
@@ -255,6 +258,5 @@ it("marks a question it has only in part", async () => {
       onDismiss={vi.fn()}
     />,
   );
-  await expect.element(screen.getByText("How should this ship?…")).toBeVisible();
-  await expect.element(screen.getByText("Loading…")).toBeVisible();
+  await expect.element(screen.getByText(mark, { exact: true })).toBeVisible();
 });

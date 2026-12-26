@@ -418,16 +418,13 @@ export function PendingUserInputCard(props: {
         layout={{ flex: undefined, flexShrink: 1 }}
       >
         <ScrollViewContent layout={{ gap: 10 }}>
-          {request.cut && !request.loadFailed ? <Text>{m(msg("Loading…"))}</Text> : null}
+          {request.cut ? <Text>{request.loadFailed ? "…" : m(msg("Loading…"))}</Text> : null}
           {request.questions.map((question) => {
             const draft = drafts[question.id];
             const hint = question.multiSelect ? m(msg("Select all that apply")) : null;
             return (
               <View key={question.id} layout={{ gap: 8, paddingTop: 4 }}>
-                <MessageMarkdown
-                  threadRef={props.threadRef}
-                  text={request.cut ? `${question.question}…` : question.question}
-                />
+                <MessageMarkdown threadRef={props.threadRef} text={question.question} />
                 {question.header.trim() && question.header.trim() !== question.question.trim() ? (
                   <Text fontSize={14} fontWeight="medium" color={theme.secondary}>
                     {question.header}

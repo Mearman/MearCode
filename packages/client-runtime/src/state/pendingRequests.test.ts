@@ -696,6 +696,26 @@ describe("pending requests without their thread", () => {
     }),
   );
 
+  it.effect("says nothing is lost when the page holds the named request as settled", () =>
+    Effect.gen(function* () {
+      const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };
+      const supervisor = yield* makeSupervisor({ reads: [], commands: [], capability: false });
+      const settled = { ...base("secret"), type: "secret_request" as const, status: "completed" };
+      const { atoms, registry, shell } = yield* mountAtoms(
+        supervisor,
+        waiting("item-secret", 1),
+        pageOf([settled]),
+      );
+      yield* TestClock.adjust("1 second");
+      expect(registry.get(atoms.loadFailedAtom(ref))).toBe(false);
+      registry.set(shell, waiting("item-gone", 2));
+      yield* AtomRegistry.toStream(registry, atoms.loadFailedAtom(ref)).pipe(
+        Stream.filter((value) => value),
+        Stream.runHead,
+      );
+    }),
+  );
+
   it.effect("lets a slow read finish while only the thread's time changes", () =>
     Effect.gen(function* () {
       const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };

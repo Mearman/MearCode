@@ -6,11 +6,14 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import {
   derivePendingThreadRequests,
   makeThreadRequestsResolvedAnnouncer,
 } from "@t3tools/client-runtime/state/thread-requests";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useLayoutEffect, useRef, type ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -18,6 +21,16 @@ import { userEvent } from "vite-plus/test/browser";
 vi.mock(import("../ChatMarkdown"), async (importOriginal) => ({
   ...(await importOriginal()),
   default: (({ text }: { text: string }) => <p>{text}</p>) as never,
+}));
+
+const respond = vi.hoisted(() => vi.fn());
+
+vi.mock("../../state/use-orchestration-command", () => ({
+  useOrchestrationCommand: () => respond,
+}));
+vi.mock(import("../../state/session"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  readEnvironmentScope: () => true,
 }));
 
 import { act, fakeTimers, render } from "../../../test/render";
@@ -90,15 +103,22 @@ interface ProbeProps {
   projection: OrchestrationV2ThreadProjection;
   loading?: boolean;
   draftTarget?: DraftId;
+  savedModelSelection?: ModelSelection;
 }
 
-function useProbeRequests({ environmentId, projection, loading = false, draftTarget }: ProbeProps) {
+function useProbeRequests({
+  environmentId,
+  projection,
+  loading = false,
+  draftTarget,
+  savedModelSelection,
+}: ProbeProps) {
   const promptRef = useRef("");
   const composerRef = useRef(null);
   const requests = usePendingThreadRequests({
     environmentId,
     activeThreadId: projection.thread.id,
-    savedModelSelection: loading ? undefined : projection.thread.modelSelection,
+    savedModelSelection,
     pendingRequests: loading ? null : derivePendingThreadRequests(projection),
     supportsQuestionAttachments: false,
     composerDraftTarget: draftTarget ?? { environmentId, threadId: projection.thread.id },
@@ -420,4 +440,33 @@ it("gives the image back to a custom answer restored with undo, which keeps its 
     images: [expect.objectContaining({ id: "shade", previewUrl: "blob:shade" })],
     threadContexts: [reference],
   });
+});
+
+it("answers with a model picked while the thread has not synced", async () => {
+  respond.mockResolvedValue(AsyncResult.success({ sequence: 1 }));
+  const environmentId = EnvironmentId.make("model-environment");
+  const saved = { instanceId: ProviderInstanceId.make("codex"), model: "saved-model" };
+  const pick = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "picked-model" };
+  useComposerDraftStore
+    .getState()
+    .setModelSelection({ environmentId, threadId: threadRef.threadId }, pick, { explicit: true });
+  await render(
+    <PendingRequestsProbe
+      environmentId={environmentId}
+      projection={questionProjection(threadRef.threadId)}
+      savedModelSelection={saved}
+    />,
+  );
+  for (const index of [0, 1, 2]) {
+    await act(() =>
+      requests.onSelectActivePendingUserInputOption(`question-${index}`, "Incremental"),
+    );
+    await act(() => requests.onAdvanceActivePendingUserInput());
+  }
+
+  await vi.waitFor(() =>
+    expect(respond).toHaveBeenCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ modelSelection: pick }) }),
+    ),
+  );
 });

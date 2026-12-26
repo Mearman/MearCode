@@ -193,10 +193,13 @@ export function submitUserInput(ref: ThreadRef, request: ThreadPendingUserInput)
   if (answers === null || request.responseCapability === "not_resumable") {
     return Promise.resolve(undefined);
   }
-  // The shell's copy of the saved model is known before the thread has synced.
-  const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
+  // The shell's copy of the saved model is known before the thread has synced. A thread the
+  // shell does not list has only its own.
+  const saved =
+    appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref))?.modelSelection ??
+    appAtomRegistry.get(environmentThreadDetails.threadAtom(ref))?.projection.thread.modelSelection;
   const pick = appAtomRegistry.get(composerSettingsAtom(ref)).modelSelection;
-  const selection = questionAnswerModel(request, thread?.modelSelection, pick);
+  const selection = questionAnswerModel(request, saved, pick);
   return whileResponding(request.requestId, async () => {
     const result = await runAtomCommand(appAtomRegistry, threadEnvironment.respondToUserInput, {
       environmentId: ref.environmentId,
