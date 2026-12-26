@@ -214,7 +214,7 @@ export const readCopyWithRun = Effect.fn("mcp.readCopyWithRun")(function* <A, E,
           attempt.success,
           next,
           false,
-          `This thread moved to ${next.label} after this run ended, so this reply was read from the copy that ran it. The thread continues there as ${formatThreadLink(next)}`,
+          `This thread moved to ${next.label}. This reply was read from an earlier copy, which keeps the runs that ended there. The thread continues in ${next.label} as ${formatThreadLink(next)}`,
         );
       }
       return followedTo === undefined
