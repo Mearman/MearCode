@@ -468,9 +468,12 @@ export const orchestratorMcpListFields = (hidden: ReadonlyArray<string>) =>
     }),
   );
 
+/** A row number, or for an agent in a thread there also the last row it got, as `10:<id>`. */
+export const OrchestratorMcpRowCursor = Schema.Union([NonNegativeInt, Schema.String]);
+
 /** What a list tool that pages by row number takes. */
 export const orchestratorMcpListPage = (hidden: ReadonlyArray<string>, maximum = 100) => ({
-  cursor: Schema.optional(NonNegativeInt),
+  cursor: Schema.optional(OrchestratorMcpRowCursor),
   limit: Schema.optional(clampedPositiveInt(maximum)),
   fields: orchestratorMcpListFields(hidden),
 });
@@ -609,7 +612,7 @@ export const OrchestratorMcpThreadListResult = Schema.Struct({
   projectId: Schema.NullOr(ProjectId),
   currentThreadId: Schema.NullOr(ThreadId),
   threads: Schema.Array(OrchestratorMcpThreadListRow),
-  nextCursor: Schema.NullOr(NonNegativeInt),
+  nextCursor: Schema.NullOr(OrchestratorMcpRowCursor),
   total: NonNegativeInt,
 });
 export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListResult.Type;

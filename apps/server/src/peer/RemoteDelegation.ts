@@ -228,7 +228,7 @@ const make = Effect.gen(function* () {
       });
     }
     const rows: Array<ProjectListRow> = [];
-    let cursor: number | null = 0;
+    let cursor: Tool.Success<typeof ProjectToolkit.tools.t3_project_list>["nextCursor"] = 0;
     while (cursor !== null) {
       const listed: Tool.Success<typeof ProjectToolkit.tools.t3_project_list> =
         yield* forwarding.call(scope, ProjectToolkit.tools.t3_project_list, environmentId, {

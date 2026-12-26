@@ -100,26 +100,25 @@ const fixture = (name: string, policy: Policy) => {
         ),
   );
   const servers = name === "t3_mcp_servers_read";
-  const listed = (page: typeof rows, from = 0) =>
-    servers ? Object.fromEntries(page.map((row, index) => [`server-${from + index}`, row])) : page;
-  const without = (index: number): Reply => ({
-    [policy.rows]: servers
-      ? Object.fromEntries(Object.entries(listed(rows)).toSpliced(index, 1))
-      : rows.toSpliced(index, 1),
-  });
-  return {
-    reply: { [policy.rows]: listed(rows) },
-    without,
-    /** Answers as the tool's handler does: with every row, or with a page of them. */
-    handle: (params: Reply): Effect.Effect<Reply> => {
-      if (policy.paging === "slice") return Effect.succeed({ [policy.rows]: listed(rows) });
+  const entries = rows.map((row, index) => [`server-${index}`, row] as const);
+  const listed = (kept: typeof entries) =>
+    servers ? Object.fromEntries(kept) : kept.map(([, row]) => row);
+  /** Answers as the tool's handler does: with every row, or with a page of them. */
+  const answering =
+    (kept: typeof entries) =>
+    (params: Reply): Effect.Effect<Reply> => {
+      if (policy.paging === "slice") return Effect.succeed({ [policy.rows]: listed(kept) });
       const start = typeof params.cursor === "number" ? params.cursor : 0;
       const end = start + (typeof params.limit === "number" ? params.limit : ROWS);
       return Effect.succeed({
-        [policy.rows]: rows.slice(start, end),
-        nextCursor: end < ROWS ? end : null,
+        [policy.rows]: listed(kept.slice(start, end)),
+        nextCursor: end < kept.length ? end : null,
       });
-    },
+    };
+  return {
+    reply: { [policy.rows]: listed(entries) },
+    handle: answering(entries),
+    without: (index: number) => answering(entries.toSpliced(index, 1)),
   };
 };
 
@@ -289,18 +288,75 @@ describe("listTools", () => {
 
   it.effect.each(lists.filter(({ policy }) => policy.paging === "slice"))(
     "$name finds the next page after a row of the last one is gone",
-    ({ name, policy, reply, without }) =>
+    ({ name, policy, handle, without }) =>
       Effect.gen(function* () {
-        const page = (params: Reply, listed: Reply) =>
-          listHere(name, agent, { ...listing(policy), limit: 2, ...params }, () =>
-            Effect.succeed(listed),
-          );
-        const cursor = nextCursorOf(yield* page({}, reply));
-        const second = rowsOf(policy, yield* page({ cursor }, reply));
+        const page = (params: Reply, answer: typeof handle) =>
+          listHere(name, agent, { ...listing(policy), limit: 2, ...params }, answer);
+        const cursor = nextCursorOf(yield* page({}, handle));
+        const second = rowsOf(policy, yield* page({ cursor }, handle));
         assert.deepEqual(rowsOf(policy, yield* page({ cursor }, without(0))), second);
         // The row the cursor names is gone, so nothing says where to go on.
         const refused = yield* page({ cursor }, without(1)).pipe(Effect.asVoid, Effect.flip);
         assert.include(refused.message, "without a cursor");
+      }),
+  );
+
+  it.effect.each(lists.filter(({ policy }) => policy.paging === "offset"))(
+    "$name refuses the next page once a row of the last one is gone",
+    ({ name, policy, reply, handle, without }) =>
+      Effect.gen(function* () {
+        const page = (params: Reply, answer: typeof handle) =>
+          listHere(name, agent, { ...listing(policy), limit: 2, ...params }, answer);
+        const rows = rowsOf(policy, yield* listHere(name, agent, listing(policy), handle));
+        const cursor = nextCursorOf(yield* page({}, handle));
+        assert.deepEqual(rowsOf(policy, yield* page({ cursor }, handle)), rows.slice(2, 4));
+        // The rows after it moved up, so the next page would pass one over.
+        for (const index of [0, 1]) {
+          const refused = yield* page({ cursor }, without(index)).pipe(Effect.asVoid, Effect.flip);
+          assert.include(refused.message, "without a cursor");
+        }
+        // Older releases and outside clients know the number of a row alone.
+        for (const scope of outside) {
+          const numbered = yield* listHere(
+            name,
+            scope,
+            { ...listing(policy), limit: 2, cursor: 2 },
+            handle,
+          );
+          assert.deepEqual(rowsOf(policy, numbered), rowsOf(policy, reply).slice(2, 4));
+          assert.equal(nextCursorOf(numbered), 4);
+        }
+      }),
+  );
+
+  it.effect.each(
+    lists.filter(({ name }) =>
+      ["t3_thread_list", "t3_project_list", "t3_queue", "t3_worktree_list"].includes(name),
+    ),
+  )(
+    "$name pages a linked environment by row number, and refuses once a row is gone",
+    ({ name, policy, handle, without }) =>
+      Effect.gen(function* () {
+        const page = Effect.fn("page")(function* (params: Reply, answer: typeof handle) {
+          const there = yield* listThere(name, agent, { ...listing(policy), limit: 2, ...params });
+          if (there === undefined) return assert.fail("not a list");
+          const sent: Reply = there.params;
+          assert.notTypeOf(sent.cursor, "string");
+          return { sent, answered: yield* there.shape(yield* answer(sent)) };
+        });
+        const first = yield* page({}, handle);
+        const cursor = nextCursorOf(first.answered);
+        const rows = rowsOf(policy, (yield* page({ limit: 4 }, handle)).answered);
+        const second = yield* page({ cursor }, handle);
+        assert.deepEqual(rowsOf(policy, second.answered), rows.slice(2, 4));
+        for (const index of [0, 1]) {
+          const refused = yield* page({ cursor }, without(index)).pipe(Effect.asVoid, Effect.flip);
+          assert.include(refused.message, "without a cursor");
+        }
+        // The other environment refuses a page longer than its longest.
+        const longest = policy.maximum;
+        assert.isDefined(longest);
+        assert.equal((yield* page({ cursor, limit: longest }, handle)).sent.limit, longest);
       }),
   );
 

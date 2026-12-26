@@ -2,7 +2,6 @@ import { McpAttachmentInput } from "../attachment/input.ts";
 import {
   GitRefName,
   NonBlankString,
-  NonNegativeInt,
   TrimmedNonEmptyString,
   ThreadId,
   RunId,
@@ -16,6 +15,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import {
   orchestratorMcpListPage,
+  OrchestratorMcpRowCursor,
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -111,7 +111,7 @@ const ProjectListTool = Tool.make("t3_project_list", {
   }),
   success: Schema.Struct({
     projects: Schema.Array(ProjectListRow),
-    nextCursor: Schema.NullOr(NonNegativeInt),
+    nextCursor: Schema.NullOr(OrchestratorMcpRowCursor),
   }),
 })
   .annotate(Tool.Readonly, true)

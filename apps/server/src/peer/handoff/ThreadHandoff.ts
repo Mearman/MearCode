@@ -400,11 +400,11 @@ const make = Effect.gen(function* () {
       } as const;
     }
     const rowsById = new Map<ProjectId, ProjectListRow>();
-    let cursor: number | null = 0;
+    let cursor: number | string | null = 0;
     while (cursor !== null) {
       const page: {
         readonly projects: ReadonlyArray<ProjectListRow>;
-        readonly nextCursor: number | null;
+        readonly nextCursor: number | string | null;
       } = yield* forwarding
         .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })
         .pipe(Effect.mapError(fromRemote));

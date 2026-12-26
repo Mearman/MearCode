@@ -5178,7 +5178,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
       ] as const) {
         const listed: Array<ThreadId> = [];
         let pages = 0;
-        let cursor: number | null = 0;
+        let cursor: OrchestratorMcpThreadListResult["nextCursor"] = 0;
         while (cursor !== null) {
           const page: OrchestratorMcpThreadListResult = yield* mcp.listThreads(scope, {
             allProjects: true,
@@ -5198,6 +5198,67 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
         );
       }
     }).pipe(Effect.provide(paged));
+  });
+
+  it.effect("refuses an agent's next page once a thread of the last one is gone", () => {
+    const agent: McpInvocationScope = {
+      ...client,
+      thread: {
+        threadId: ThreadId.make("thread:lister"),
+        providerSessionId: "session:lister",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+    };
+    const threads = Array.from({ length: 5 }, (_, index) =>
+      shell(`thread:shifting-${index}`, "project:shifting", false),
+    );
+    let listed = threads;
+    const shifting = layerOrchestratorMcp({
+      wrapThreads: (real) =>
+        ThreadManagementService.ThreadManagementService.of({
+          ...real,
+          listActiveThreadPage: (input) => activePage(listed)(input),
+          listProjectThreads: () => Effect.succeed(listed),
+          getThreadRecords: (threadId) =>
+            Effect.succeed(idleThreadProjection(liveThreadShell(threadId))),
+          // The second thread has no shell: it is counted and not listed.
+          readShellSnapshot: (options) =>
+            Effect.succeed(
+              Effect.succeed(
+                makeShellSnapshot(
+                  threads.filter(
+                    (thread, index) => index !== 1 && options?.threadIds?.includes(thread.id),
+                  ),
+                ),
+              ),
+            ),
+        }),
+    });
+    return Effect.gen(function* () {
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const idsOf = (page: OrchestratorMcpThreadListResult) =>
+        page.threads.map((thread) => thread.threadId);
+      // Unfiltered, and by a filter that reads every candidate.
+      for (const filter of [{}, { titleContains: "thread:shifting" }]) {
+        listed = threads;
+        const page = (cursor?: OrchestratorMcpThreadListResult["nextCursor"]) =>
+          mcp.listThreads(agent, {
+            allProjects: true,
+            limit: 2,
+            ...filter,
+            ...(cursor == null ? {} : { cursor }),
+          });
+        const first = yield* page();
+        assert.deepStrictEqual(idsOf(first), [threads[0]!.id]);
+        const second = yield* page(first.nextCursor);
+        assert.deepStrictEqual(idsOf(second), [threads[2]!.id, threads[3]!.id]);
+        assert.deepStrictEqual(idsOf(yield* page(second.nextCursor)), [threads[4]!.id]);
+        listed = threads.slice(1);
+        const refused = yield* page(second.nextCursor).pipe(Effect.flip);
+        assert.include(refused.message, "without a cursor");
+      }
+    }).pipe(Effect.provide(shifting));
   });
 
   it.effect(

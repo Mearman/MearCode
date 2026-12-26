@@ -652,7 +652,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         },
       );
       const answer = forwarded === undefined ? result : yield* forwarded(params, target, result);
-      return list === undefined ? answer : list.shape(answer);
+      return list === undefined ? answer : yield* list.shape(answer);
     });
     handlers[name] = (input: Readonly<Record<string, unknown>>) =>
       Effect.gen(function* () {

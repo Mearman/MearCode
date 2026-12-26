@@ -1230,6 +1230,43 @@ it.effect("pages a linked environment's scheduled tasks, and answers an older ca
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+const ThreadPage = Schema.Struct({
+  threads: Schema.Array(Schema.Struct({ threadId: ThreadId })),
+  nextCursor: Schema.NullOr(Schema.Union([Schema.Finite, Schema.String])),
+});
+const decodeThreadPage = Schema.decodeUnknownEffect(ThreadPage);
+
+it.effect("pages a linked environment's threads one by one, each checked against the last", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a } = yield* setupLinked("auto");
+      const page = (args: Record<string, unknown>) =>
+        a
+          .call("thread:laptop-full", "t3_thread_list", {
+            environmentId: box.environmentId,
+            allProjects: true,
+            ...args,
+          })
+          .pipe(Effect.flatMap(({ structuredContent }) => decodeThreadPage(structuredContent)));
+      const whole = yield* page({ limit: 100 });
+      const seen: Array<ThreadId> = [];
+      const cursors: Array<unknown> = [];
+      let cursor: typeof ThreadPage.Type.nextCursor = "";
+      while (cursor !== null) {
+        const next: typeof ThreadPage.Type = yield* page({ limit: 1, cursor });
+        seen.push(...next.threads.map((thread) => thread.threadId));
+        cursors.push(next.nextCursor);
+        cursor = next.nextCursor;
+      }
+      expect(seen).toEqual(whole.threads.map((thread) => thread.threadId));
+      expect(cursors).toEqual([
+        ...seen.slice(0, -1).map((threadId, index) => `${index + 1}:${threadId}`),
+        null,
+      ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("lists every scheduled task of an environment whose list has no pages", () =>
   Effect.gen(function* () {
     const older = yield* olderBox("list_scheduled_tasks", ["cursor", "limit", "fields"]);

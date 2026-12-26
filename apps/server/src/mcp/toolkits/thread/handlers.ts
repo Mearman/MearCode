@@ -20,6 +20,7 @@ import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { offsetOf } from "../../listTools.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   type DepartedCopyRule,
@@ -514,7 +515,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           return base === undefined ? [] : [{ ...base, ...queueEntryDetails(entry) }];
         };
         if (input.action === "list") {
-          const cursor = input.cursor ?? 0;
+          const cursor = offsetOf(input.cursor);
           const end = cursor + (input.limit ?? 20);
           return {
             items: entries.slice(cursor, end).flatMap((entry) => detailed(entry, 1000)),

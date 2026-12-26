@@ -39,20 +39,22 @@ interface ListPolicy {
   /** Undefined for rows that are plain ids. */
   readonly fields?: Readonly<Record<string, FieldDecision>> | undefined;
   /**
-   * `slice`: the handler answers with every row, and the page is cut here. Its reply had nothing to
-   * say that more rows follow, so a caller that names no page gets them all.
-   * `offset`: the handler pages by row number, so a page may also be cut short here.
-   * `own`: the handler pages by a cursor only it can move.
+   * `slice`: the handler gives every row, and is cut here. A caller that names no page gets them all.
+   * `offset`: it pages by row number. `counted`: so too, over rows it may not return, so it also cuts.
+   * `own`: it pages by a cursor only it can move.
    */
-  readonly paging: "slice" | "offset" | "own";
+  readonly paging: "slice" | "offset" | "counted" | "own";
   /**
-   * The fields that together name a row of a `slice`. Its cursor is the last row given, so rows removed between pages hide none. Without them a row is a plain id, or named by the record.
+   * The fields that together name a row, for a cursor to name the last one given. A `slice` without
+   * them has rows that are plain ids, or named by the record.
    */
   readonly keyedBy?: ReadonlyArray<string>;
   /** The fields to order the pages of a `slice` by, where its rows change places between calls. */
   readonly pagedInOrderOf?: ReadonlyArray<string>;
   /** The page of an agent in a thread here that names no `limit`. */
   readonly agentLimit: number;
+  /** The longest page any release of an `offset` or `counted` tool gives: one refuses a longer. */
+  readonly maximum?: number;
   /** Took `limit` before it had a cursor, so a `limit` alone does not say the caller can page. */
   readonly limitAloneIsOneReply?: true;
   /** The `action` that lists, for a tool with others. */
@@ -184,7 +186,9 @@ const LIST_TOOLS = {
   },
   t3_thread_list: {
     rows: "threads",
-    paging: "own",
+    paging: "counted",
+    keyedBy: ["threadId"],
+    maximum: 100,
     agentLimit: 10,
     fields: {
       threadId: "always",
@@ -228,6 +232,8 @@ const LIST_TOOLS = {
   t3_project_list: {
     rows: "projects",
     paging: "offset",
+    keyedBy: ["id"],
+    maximum: 100,
     agentLimit: 20,
     fields: {
       id: "always",
@@ -254,6 +260,8 @@ const LIST_TOOLS = {
   t3_queue: {
     rows: "items",
     paging: "offset",
+    keyedBy: ["queuedRunId"],
+    maximum: 100,
     agentLimit: 10,
     action: "list",
     fields: {
@@ -339,6 +347,8 @@ const LIST_TOOLS = {
   t3_preview_list: {
     rows: "sessions",
     paging: "offset",
+    keyedBy: ["tabId"],
+    maximum: 50,
     agentLimit: 20,
     fields: {
       tabId: "always",
@@ -363,6 +373,8 @@ const LIST_TOOLS = {
   t3_worktree_list: {
     rows: "refs",
     paging: "offset",
+    keyedBy: ["name"],
+    maximum: 200,
     agentLimit: 50,
     fields: {
       name: "always",
@@ -700,7 +712,7 @@ const checkFields = (
 
 type Entry = readonly [key: string, row: unknown];
 
-/** What a cursor calls a row of a `slice`. */
+/** What a cursor calls a row. */
 const rowKey = ({ keyedBy }: ListPolicy, [key, row]: Entry) => {
   if (typeof row === "string") return row;
   return keyedBy === undefined || !Predicate.isObject(row)
@@ -723,10 +735,40 @@ const inPageOrder = ({ pagedInOrderOf }: ListPolicy, rows: ReadonlyArray<Entry>)
         return 0;
       });
 
+/** Without a row number to move, a page is the handler's to cut. */
+const cutsItsOwn = ({ paging }: ListPolicy) => paging === "own" || paging === "counted";
+
 const cursorAfter = (policy: ListPolicy, page: ReadonlyArray<Entry>) => {
   const last = page.at(-1);
   return last === undefined ? null : rowKey(policy, last);
 };
+
+const rowGone = (name: string) =>
+  new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message: `The list changed at the row this cursor names. Call ${name} again without a cursor.`,
+  });
+
+/** The row number a handler is called with: `readOffset` takes an agent's cursor apart before. */
+export const offsetOf = (cursor: unknown) => (typeof cursor === "number" ? cursor : 0);
+
+/** An agent's cursor into a list paged by row number: how many rows came before, and the last. */
+export const offsetCursor = (offset: number, last: string) => `${offset}:${last}`;
+
+/** Takes a cursor apart. One without `after` is a plain number, as links and clients have. */
+export const readOffset = (name: string, cursor: unknown) => {
+  if (typeof cursor !== "string" || cursor === "")
+    return Effect.succeed({ start: offsetOf(cursor), after: undefined });
+  const [, digits, after] = /^(\d+)(?::(.+))?$/s.exec(cursor) ?? [];
+  const start = Number(digits);
+  return Number.isSafeInteger(start) && (start > 0 || after === undefined)
+    ? Effect.succeed({ start, after })
+    : Effect.fail(rowGone(name));
+};
+
+/** Refuses a page whose first row is not `after`, the last one given, since rows have moved. */
+export const checkResumed = (name: string, after: string | undefined, first: string | undefined) =>
+  after === undefined || first === after ? Effect.void : Effect.fail(rowGone(name));
 
 /** The reply with this caller's fields, and for an agent no more rows than fit its budget. */
 const fitReply = (
@@ -754,20 +796,70 @@ const fitReply = (
     [policy.rows]: isRecord ? Object.fromEntries(kept) : kept.map(([, row]) => row),
   });
   // Without a cursor to continue from, as from a linked environment that cannot page, all stay.
-  if (!agent || policy.paging === "own" || reply.nextCursor === undefined) return withRows(rows);
+  if (!agent || cutsItsOwn(policy) || reply.nextCursor === undefined) return withRows(rows);
+  const start = offsetOf(input.cursor);
+  const widest = rows.reduce((widest, entry) => {
+    const key = rowKey(policy, entry);
+    return key.length > widest.length ? key : widest;
+  }, "");
   const kept = rowsWithinBytes(
-    { ...reply, [policy.rows]: [] },
+    { ...reply, [policy.rows]: [], nextCursor: offsetCursor(start + rows.length, widest) },
     isRecord ? rows : rows.map(([, row]) => row),
     AGENT_LIST_MAX_BYTES,
   );
   if (kept === rows.length) return withRows(rows);
   const page = rows.slice(0, kept);
-  const start = typeof input.cursor === "number" ? input.cursor : 0;
   return {
     ...withRows(page),
     nextCursor: policy.paging === "slice" ? cursorAfter(policy, page) : start + kept,
   };
 };
+
+/**
+ * One page of a list by row number. After a cursor of an agent it also asks for the last row that
+ * agent got, at most `maximum` rows in all: `answer` checks that row, leaves it out, and gives an
+ * agent such a cursor in turn. Any other caller gets a row number, as every release knows it.
+ */
+const offsetPage = Effect.fn("listTools.offsetPage")(function* (
+  name: string,
+  policy: ListPolicy,
+  scope: ListScope,
+  input: ListArguments & Reply,
+  limit: number | undefined,
+  maximum: number,
+) {
+  const { start, after } = yield* readOffset(name, input.cursor);
+  const again = after === undefined ? 0 : 1;
+  const answer = Effect.fn("listTools.offsetPage.answer")(function* (reply: unknown) {
+    if (!Predicate.isObject(reply)) return reply;
+    const listed = reply[policy.rows];
+    if (!Array.isArray(listed)) return reply;
+    const keyOf = (row: unknown) => (row === undefined ? undefined : rowKey(policy, ["", row]));
+    yield* checkResumed(name, after, keyOf(listed[0]));
+    const fitted = fitReply(
+      policy,
+      scope,
+      { ...input, cursor: start },
+      { ...reply, [policy.rows]: listed.slice(again) },
+    );
+    const given = fitted[policy.rows];
+    const last = Array.isArray(given) ? keyOf(given.at(-1)) : undefined;
+    const { nextCursor } = fitted;
+    // Fewer rows than were counted leave it open which one the number stands after.
+    const known =
+      scope.thread !== undefined &&
+      last !== undefined &&
+      typeof nextCursor === "number" &&
+      Array.isArray(given) &&
+      given.length === nextCursor - start;
+    return known ? { ...fitted, nextCursor: offsetCursor(nextCursor, last) } : fitted;
+  });
+  const params: Reply = {
+    ...(input.cursor === undefined ? {} : { cursor: start - again }),
+    ...(limit === undefined ? {} : { limit: Math.min(limit + again, maximum) }),
+  };
+  return { params, answer };
+});
 
 /**
  * Runs a call of the tool `name` here as `handle` answers it, with the page and the fields its
@@ -784,6 +876,12 @@ export const listHere = <E, R>(
   const input: ListArguments & Reply = params;
   const limit = input.limit ?? (scope.thread === undefined ? undefined : policy.agentLimit);
   const checked = checkFields(name, policy, scope, namedFields(input));
+  if (policy.paging === "offset") {
+    return checked.pipe(
+      Effect.andThen(offsetPage(name, policy, scope, input, limit, Number.MAX_SAFE_INTEGER)),
+      Effect.flatMap((page) => Effect.flatMap(handle({ ...params, ...page.params }), page.answer)),
+    );
+  }
   if (policy.paging !== "slice") {
     return checked.pipe(
       Effect.andThen(handle(limit === undefined ? params : { ...params, limit })),
@@ -809,12 +907,7 @@ export const listHere = <E, R>(
       const all = inPageOrder(policy, Object.entries(listed));
       const last = after === "" ? -1 : all.findIndex((entry) => rowKey(policy, entry) === after);
       if (after !== "" && last === -1) {
-        return Effect.fail(
-          new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: `The row this cursor names has left the list. Call ${name} again without a cursor.`,
-          }),
-        );
+        return Effect.fail(rowGone(name));
       }
       const start = last + 1;
       const end = limit === undefined ? all.length : start + limit;
@@ -850,11 +943,22 @@ export const listThere = Effect.fn("listTools.listThere")(function* (
     return {
       params: Struct.omit(params, ["limit", "cursor", "fields"]),
       droppable: undefined,
-      shape: (reply: unknown) => reply,
+      shape: (reply: unknown) => Effect.succeed(reply),
     };
   }
   const input: ListArguments & Reply = params;
   yield* checkFields(name, policy, scope, namedFields(input));
+  if (policy.paging === "offset" || policy.paging === "counted") {
+    const limit = input.limit ?? (scope.thread === undefined ? undefined : policy.agentLimit);
+    const longest = policy.maximum ?? policy.agentLimit;
+    const { params: page, answer } = yield* offsetPage(name, policy, scope, input, limit, longest);
+    const sent: Reply = { ...params, ...page };
+    return {
+      params: sent,
+      droppable: [["limit"], ["fields"]],
+      shape: answer,
+    };
+  }
   const paging =
     scope.thread === undefined
       ? {}
@@ -874,6 +978,6 @@ export const listThere = Effect.fn("listTools.listThere")(function* (
     params: { ...params, ...paging },
     droppable,
     shape: (reply: unknown) =>
-      Predicate.isObject(reply) ? fitReply(policy, scope, input, reply) : reply,
+      Effect.succeed(Predicate.isObject(reply) ? fitReply(policy, scope, input, reply) : reply),
   };
 });
