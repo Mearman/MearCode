@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ScheduledTaskId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
@@ -775,6 +775,43 @@ describe("Spec: Turns cut by a lost provider", () => {
         assert.isAtLeast(recorded, 0);
         assert.isBelow(recorded, cut);
       }),
+    );
+  });
+
+  const tick = {
+    createdBy: "agent" as const,
+    creationSource: "server" as const,
+    scheduledTaskId: ScheduledTaskId.make("task:cut-tick"),
+    freshContext: true,
+  };
+
+  const scheduledRunCut = (thread: ThreadId) => [
+    Story.when(Thread.create(thread)),
+    Story.when(Thread.send(thread, "first tick", tick)),
+    Story.turnStarts(thread, /first tick/),
+    Story.emit(Provider.turnRunning(thread)),
+    Story.when(Thread.queue(thread, "second tick", tick), Thread.queue(thread, "mine")),
+  ];
+
+  it.effect("releases a scheduled tick when the cut turn is not continued", () => {
+    const t1 = Thread.ref("cut-declined-tick");
+    return story(
+      ...scheduledRunCut(t1),
+      Story.emitBeforeEffects(lost(t1)),
+      Story.updateSettings({ continueThreadsAfterServerUpdate: false }),
+      Story.turnStarts(t1, /second tick/),
+      Story.projection(t1, (p) => assert.isTrue(p.runs[2]?.queueHeld)),
+    );
+  });
+
+  it.effect("releases a scheduled tick when the continuation itself fails", () => {
+    const t1 = Thread.ref("cut-failed-tick");
+    return story(
+      ...scheduledRunCut(t1),
+      Story.emit(lost(t1)),
+      Story.turnStarts(t1),
+      Story.emit(Provider.turnFailed(t1, { message: "still down", class: "transport_error" })),
+      Story.turnStarts(t1, /second tick/),
     );
   });
 
