@@ -1561,7 +1561,33 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           });
           const failure = yield* visit(rootId, false);
           if (failure) return yield* failure;
+          return visited;
         }, Effect.timeout("15 seconds"));
+
+        // True once a server T3 cannot kill says neither the session nor a child of it is working,
+        // so that asking again cannot run beside the old turn.
+        const confirmStopped = Effect.fnUntraced(
+          function* (rootId: string) {
+            yield* sdkCall("session.abort", { sessionID: rootId }, (signal) =>
+              client.session.abort({ sessionID: rootId }, { signal }),
+            ).pipe(Effect.catchIf(isOpenCodeNotFound, () => Effect.void));
+            const sessionIds = yield* abortDescendants(rootId);
+            const statuses = unwrapData(
+              "session.status",
+              yield* sdkCall("session.status", { sessionID: rootId }, (signal) =>
+                client.session.status(undefined, { signal }),
+              ),
+            );
+            return Array.from(sessionIds).every(
+              (sessionId) => (statuses[sessionId]?.type ?? "idle") === "idle",
+            );
+          },
+          Effect.timeout("15 seconds"),
+          Effect.orElseSucceed(() => false),
+        );
+        // Turns on an external server that it confirmed stopped after the event stream was lost.
+        const stoppedExternalTurns = new WeakSet<ActiveOpenCodeTurn>();
+        const unstoppedExternalTurns = new WeakSet<ActiveOpenCodeTurn>();
 
         const updateProviderSession =
           /* Provider events include streaming deltas; avoid a span for each update. */
@@ -2219,10 +2245,12 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         });
 
         // Said before the turns end, which starts their continuations.
-        const reportLostSubagents = Effect.fnUntraced(function* () {
+        const reportLostSubagents = Effect.fnUntraced(function* (
+          isLost: (state: OpenCodeThreadState) => boolean,
+        ) {
           for (const state of threads.values()) {
             const threadId = state.providerThread.appThreadId;
-            if (threadId === null || state.parentSubagent !== null) continue;
+            if (threadId === null || state.parentSubagent !== null || !isLost(state)) continue;
             const tasks = Array.from(runningSubagents.values())
               .filter(({ context }) => {
                 let owner = context.parentState;
@@ -2787,6 +2815,15 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               if (nativeStreamFailure !== null) {
                 status = "failed";
                 terminal = { failure: nativeStreamFailure, threadDisposition: "broken" };
+                if (unstoppedExternalTurns.has(turn)) {
+                  terminal = {
+                    ...terminal,
+                    failure: makeProviderFailure({
+                      message: `${nativeStreamFailure.message} The turn may still be running on the external OpenCode server, so it was not continued.`,
+                      class: "transport_error",
+                    }),
+                  };
+                }
               }
               let lastError = sessionEntity.lastError;
               if (status === "completed" && turn.contextOverflow !== null) {
@@ -2892,8 +2929,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                         turn,
                         `terminal-failure:${turn.providerTurnId}`,
                       ),
-                      // An external server outlives this session and may still be running the turn.
-                      ...(nativeStreamFailure === null || connection.external
+                      // An external server outlives this session, so it must say the turn stopped.
+                      ...(nativeStreamFailure === null ||
+                      (connection.external && !stoppedExternalTurns.has(turn))
                         ? {}
                         : { runtimeLost: true as const }),
                       status,
@@ -3843,13 +3881,28 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               const detail = Exit.isSuccess(exit)
                 ? "OpenCode event stream ended unexpectedly."
                 : OpenCodeRuntime.openCodeRuntimeErrorDetail(Cause.squash(exit.cause));
+              // Asked before anything is published: the failure events can release this session.
+              if (connection.external) {
+                for (const state of threads.values()) {
+                  const turn = state.activeTurn;
+                  if (turn === null || !turn.isRoot) continue;
+                  // A late admission read must not settle the turn this aborts as completed.
+                  turn.admissionGeneration += 1;
+                  if (yield* confirmStopped(state.nativeSessionId)) stoppedExternalTurns.add(turn);
+                  else unstoppedExternalTurns.add(turn);
+                }
+              }
               nativeStreamFailure = makeProviderFailure({
                 message: detail,
                 class: "transport_error",
               });
               yield* updateProviderSession("error", detail);
-              // An external server keeps its subagents running.
-              if (!connection.external) yield* reportLostSubagents();
+              // An external server keeps the subagents of a turn it did not stop.
+              yield* reportLostSubagents(
+                (state) =>
+                  !connection.external ||
+                  (state.activeTurn !== null && stoppedExternalTurns.has(state.activeTurn)),
+              );
               for (const state of threads.values()) {
                 // No continuation can admit a wake this stream will never finish.
                 state.wake = null;
@@ -3878,7 +3931,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                       class: "transport_error",
                     });
                     yield* updateProviderSession("error", detail);
-                    yield* reportLostSubagents();
+                    yield* reportLostSubagents(() => true);
                     for (const state of threads.values()) {
                       state.wake = null;
                       if (state.activeTurn !== null) {

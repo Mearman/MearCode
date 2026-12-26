@@ -1964,13 +1964,40 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
     it.effect.each([
       { server: "its own", owned: true, how: "stream" as const },
       { server: "its own", owned: true, how: "exit" as const },
-      { server: "an external", owned: false, how: "stream" as const },
-    ])("names the subagent a lost $how takes from $server server", ({ owned, how }) =>
+      {
+        server: "an external",
+        owned: false,
+        how: "stream" as const,
+        // What the old server says when asked to stop the turn it may still be running.
+        answers: "idle" as const,
+      },
+      {
+        server: "a still busy external",
+        owned: false,
+        how: "stream" as const,
+        answers: "busy" as const,
+      },
+      {
+        server: "an unreachable external",
+        owned: false,
+        how: "stream" as const,
+        answers: "gone" as const,
+      },
+    ])("names the subagent a lost $how takes from $server server", ({ owned, how, answers }) =>
       Effect.gen(function* () {
         const exitCode = yield* Deferred.make<number>();
+        const aborted: Array<string> = [];
         const { thread, push, promptIds, nativeEvents, harness } = yield* openHarness({
-          suffix: `lost-subagent-${String(owned)}-${how}`,
+          suffix: `lost-subagent-${String(owned)}-${how}-${answers ?? "own"}`,
           ...(owned ? { exitCode: Deferred.await(exitCode) } : {}),
+          session: {
+            abort: async ({ sessionID }: { sessionID: string }) => {
+              if (answers === "gone") throw new Error("connect ECONNREFUSED");
+              aborted.push(sessionID);
+              return ok(true);
+            },
+            status: async () => ok(answers === "busy" ? { root: { type: "busy" } } : {}),
+          },
         });
         const turn = yield* thread.startTurn("hello");
         yield* push(
@@ -1993,11 +2020,25 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         yield* harness.awaitEventOf("subagent.updated", (e) => e.subagent.status === "running");
         if (how === "exit") yield* Deferred.succeed(exitCode, 1);
         else nativeEvents.close();
-        yield* turn.awaitTerminal();
+        yield* TestClock.adjust("20 seconds");
+        const terminal = yield* turn.awaitTerminal();
+        const stopped = owned || answers === "idle";
+        assert.equal(
+          terminal.status === "failed" ? terminal.runtimeLost : undefined,
+          stopped ? true : undefined,
+        );
+        if (answers === "idle") assert.include(aborted, "root");
+        // An old turn that cannot be confirmed stopped says why it is left alone.
+        if (!stopped) {
+          assert.include(
+            terminal.status === "failed" ? terminal.failure.message : "",
+            "may still be running",
+          );
+        }
         const types = harness.events().map((event) => event.type);
         assert.deepEqual(
           harness.eventsOf("background_work.lost").flatMap((event) => event.tasks),
-          owned
+          stopped
             ? [
                 {
                   taskId: "part-task",
@@ -2008,7 +2049,7 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
             : [],
         );
         // The loss is said before the turn ends, which is what starts its continuation.
-        if (owned) {
+        if (stopped) {
           assert.isBelow(types.indexOf("background_work.lost"), types.indexOf("turn.terminal"));
         }
       }),
@@ -2019,6 +2060,7 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
       { server: "an external", owned: false },
     ])("says a turn was lost with the event stream only for $server server", ({ owned }) =>
       Effect.gen(function* () {
+        // This server cannot be asked what it is doing, so nothing confirms an external turn stopped.
         const { thread, push, promptIds, nativeEvents } = yield* openHarness({
           suffix: `lost-stream-${String(owned)}`,
           ...(owned ? { exitCode: Effect.never } : {}),

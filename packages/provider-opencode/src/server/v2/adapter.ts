@@ -4349,42 +4349,77 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     // Terminal events are volatile; reconnects lose events and restarted servers cannot end lost executions.
     let streamFailure: string | undefined;
     let reconnected = yield* Deferred.make<void>();
+    // True once a server T3 cannot kill says no session of this thread is working, so that
+    // asking again cannot run beside the old turn.
+    const confirmStopped = Effect.fnUntraced(
+      function* (thread: ThreadState) {
+        const sessionIds = [
+          ...sessionsOf(thread).map((state) => state.sessionId),
+          ...[...strays].flatMap(([childId, caller]) =>
+            rootOf(caller) === thread ? [childId] : [],
+          ),
+        ];
+        yield* Effect.forEach(
+          sessionIds,
+          (sessionId) =>
+            client.session
+              .interrupt({ sessionID: Session.ID.make(sessionId) })
+              .pipe(Effect.catchTags({ SessionNotFoundError: () => Effect.void })),
+          { discard: true },
+        );
+        const active = yield* client.session.active();
+        return sessionIds.every((sessionId) => !(sessionId in active));
+      },
+      Effect.timeout(INTERRUPT_TIMEOUT),
+      Effect.orElseSucceed(() => false),
+    );
     const failAll = Effect.fnUntraced(function* (message: string) {
       streamFailure = message;
       yield* Deferred.succeed(reconnected, undefined);
-      // Said before the turns end, which starts their continuations. An external server
-      // outlives this session, so it takes nothing with it.
-      if (!connection.external) {
+      // An external server outlives this session, so only a turn it confirms stopped is lost.
+      const unstopped = new Set<ThreadState>();
+      if (connection.external) {
         for (const state of threads.values()) {
-          const tasks = [...(state.providerThread.pendingBackgroundTasks ?? [])];
-          for (const call of runningCalls(state)) {
-            if (tasks.some((task) => task.taskId === call.nativeId)) continue;
-            tasks.push({
-              taskId: call.nativeId,
-              kind: "subagent",
-              ...(call.title?.trim() ? { description: call.title.trim() } : {}),
-            });
-          }
-          const threadId = state.providerThread.appThreadId;
-          if (tasks.length === 0 || threadId === null || state.subagent !== undefined) continue;
-          yield* emit({
-            type: "background_work.lost",
-            driver: OPENCODE_PROVIDER,
-            threadId,
-            providerThreadId: state.providerThread.id,
-            tasks,
-          });
+          if (state.subagent !== undefined) continue;
+          if (state.active === undefined || !(yield* confirmStopped(state))) unstopped.add(state);
         }
       }
+      // Said before the turns end, which starts their continuations.
       for (const state of threads.values()) {
-        const failure = makeProviderFailure({ message, class: "transport_error" });
+        if (unstopped.has(rootOf(state))) continue;
+        const tasks = [...(state.providerThread.pendingBackgroundTasks ?? [])];
+        for (const call of runningCalls(state)) {
+          if (tasks.some((task) => task.taskId === call.nativeId)) continue;
+          tasks.push({
+            taskId: call.nativeId,
+            kind: "subagent",
+            ...(call.title?.trim() ? { description: call.title.trim() } : {}),
+          });
+        }
+        const threadId = state.providerThread.appThreadId;
+        if (tasks.length === 0 || threadId === null || state.subagent !== undefined) continue;
+        yield* emit({
+          type: "background_work.lost",
+          driver: OPENCODE_PROVIDER,
+          threadId,
+          providerThreadId: state.providerThread.id,
+          tasks,
+        });
+      }
+      for (const state of threads.values()) {
+        const stopped = !unstopped.has(rootOf(state));
+        const failure = makeProviderFailure({
+          message: stopped
+            ? message
+            : `${message} The turn may still be running on the external OpenCode server, so it was not continued.`,
+          class: "transport_error",
+        });
         yield* finishTurn(
           state,
           {
             status: "failed",
             failure,
-            // An external server outlives this session and may still be running the turn.
-            ...(connection.external ? {} : { runtimeLost: true as const }),
+            ...(stopped ? { runtimeLost: true as const } : {}),
           },
           "broken",
         );

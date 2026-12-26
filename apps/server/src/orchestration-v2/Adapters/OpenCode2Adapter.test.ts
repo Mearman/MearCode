@@ -2743,9 +2743,36 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
   );
 
   it.effect.each([
-    { name: "external 503s", external: true, status: 503, tries: 5 },
-    { name: "owned 401", external: false, status: 401, tries: 1 },
-  ])("bounds recovery on $name", ({ external, status, tries }) =>
+    {
+      name: "external 503s",
+      external: true,
+      status: 503,
+      tries: 5,
+      afterwards: req(
+        "session.interrupt",
+        { sessionID: SESSION },
+        { status: 503, body: { message: "Unavailable" } },
+      ),
+      runtimeLost: undefined,
+    },
+    {
+      name: "external 503s with the turn then confirmed stopped",
+      external: true,
+      status: 503,
+      tries: 5,
+      afterwards: [...interruptSeq(), ...activeSeq()],
+      runtimeLost: true,
+    },
+    {
+      name: "external 503s with the turn still running",
+      external: true,
+      status: 503,
+      tries: 5,
+      afterwards: [...interruptSeq(), ...activeSeq({ [SESSION]: { type: "running" } })],
+      runtimeLost: undefined,
+    },
+    { name: "owned 401", external: false, status: 401, tries: 1, runtimeLost: true },
+  ])("bounds recovery on $name", ({ external, status, tries, afterwards, runtimeLost }) =>
     Effect.gen(function* () {
       const q = yield* Queue.unbounded<void>();
       const { thread } = yield* openResumed(
@@ -2756,6 +2783,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             out("event.subscribe"),
             ...req("session.active", undefined, { status, body: { message: "Unavailable" } }),
           ]).flat(),
+          ...(afterwards ?? []),
         ],
         {
           external,
@@ -2775,10 +2803,13 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       const terminal = yield* turn.awaitTerminal();
       assert.equal(terminal.status, "failed");
       // An external server may still be running the turn, so continuing could run it twice.
-      assert.equal(
-        terminal.status === "failed" ? terminal.runtimeLost : undefined,
-        external ? undefined : true,
-      );
+      assert.equal(terminal.status === "failed" ? terminal.runtimeLost : undefined, runtimeLost);
+      if (external && runtimeLost === undefined) {
+        assert.include(
+          terminal.status === "failed" ? terminal.failure.message : "",
+          "may still be running",
+        );
+      }
     }),
   );
 
