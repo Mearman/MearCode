@@ -20,7 +20,10 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
-import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import {
+  ENVIRONMENT_DESCRIPTOR_PATH,
+  EnvironmentHttpApi,
+} from "@t3tools/contracts/environmentHttp";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -37,8 +40,10 @@ import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
+import { requestUrl } from "./requestUrl.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
@@ -1017,11 +1022,20 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provide(NetService.layer),
 );
 
+// A starting server describes itself, so that it is told apart from one that is gone. Every other
+// route, the desktop's readiness proof among them, waits until it takes commands.
 const layerCommandReadiness = HttpRouter.middleware(
   (httpEffect) =>
-    Effect.flatMap(ServerRuntimeStartup.ServerRuntimeStartup, (startup) =>
-      startup.awaitCommandReady.pipe(Effect.orDie, Effect.andThen(httpEffect)),
-    ),
+    Effect.gen(function* () {
+      const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const describes = Option.exists(
+        requestUrl(request),
+        (url) => url.pathname === ENVIRONMENT_DESCRIPTOR_PATH,
+      );
+      yield* Effect.orDie(describes ? startup.awaitDescribable : startup.awaitCommandReady);
+      return yield* httpEffect;
+    }),
   { global: true },
 );
 

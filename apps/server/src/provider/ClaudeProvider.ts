@@ -645,9 +645,7 @@ const probeClaudeCapabilities = (
     const spawnVia =
       platform === "win32"
         ? "launcher-thread"
-        : platform === "linux"
-          ? LaunchedChild.makeLaunch(yield* ChildProcessSpawner.ChildProcessSpawner)
-          : undefined;
+        : LaunchedChild.makeLaunch(yield* ChildProcessSpawner.ChildProcessSpawner);
     // Load before calling the SDK: a timeout here interrupts the probe before any CLI spawns.
     const { query: claudeQuery } = yield* Effect.tryPromise({
       try: () => import("@anthropic-ai/claude-agent-sdk"),

@@ -1763,8 +1763,9 @@ export const makeClaudeQueryRunner = (
     const providerProcesses = yield* ProviderProcesses.ProviderProcesses;
     const platform = yield* HostProcess.Platform;
     const runFork = Effect.runForkWith(yield* Effect.context<never>());
-    // On Linux the server's spawner is the process launcher, so the CLI never forks the server.
-    const launchChild = platform === "linux" ? LaunchedChild.makeLaunch(spawner) : undefined;
+    // The SDK's spawn hook is synchronous, so only the server's spawner gives the start a turn of
+    // its own, and on Linux keeps the CLI from forking the server. Windows starts off-thread below.
+    const launchChild = LaunchedChild.makeLaunch(spawner);
     const hostEnvironment = yield* HostProcess.Environment;
     const portDiscovery = yield* PortScanner.PortDiscovery;
     const processRunner = yield* ProcessRunner.make();

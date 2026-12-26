@@ -43,8 +43,7 @@ const make = Effect.gen(function* () {
   const directory = path.join((yield* ServerConfig.ServerConfig).stateDir, "mcp-catalogs");
   const context = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
   const runFork = Effect.runForkWith(context);
-  const launch =
-    platform === "linux" ? LaunchedChild.makeLaunch(spawner) : LaunchedChild.spawnNative;
+  const launch = LaunchedChild.makeLaunch(spawner);
 
   const start = Effect.fn("CommandRelay.start")(function* (
     session: McpProviderSessionConfig,

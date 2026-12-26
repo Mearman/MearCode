@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- an aborted executable probe must not wait for the child to exit a stalled mount.
 import * as NodeChildProcess from "node:child_process";
 
+import { nextStartTurn } from "../process/startTurns.ts";
 import { withTerminalLease } from "../workspace/workspaceLease.ts";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ResourceMonitorProcessTableEntry } from "@t3tools/contracts/resourceTelemetry";
@@ -870,9 +871,11 @@ const withShellPreparationTimeout = <A, E, R>(
 
 /** @internal Succeeds with the first of `paths` that is an executable file. */
 export const probeShellExecutable = (paths: ReadonlyArray<string>) =>
-  Effect.promise(
-    (signal) =>
-      new Promise<string | undefined>((resolve) => {
+  Effect.andThen(
+    nextStartTurn,
+    Effect.promise(
+      (signal) =>
+        new Promise<string | undefined>((resolve) => {
         // Keep filesystem checks off the server's libuv pool. Pass paths as data to the probe.
         NodeChildProcess.execFile(
           "/bin/sh",
@@ -886,6 +889,7 @@ export const probeShellExecutable = (paths: ReadonlyArray<string>) =>
           (error, stdout) => resolve(error ? undefined : stdout),
         ).unref();
       }),
+    ),
   );
 
 const resolveShellCandidates = Effect.fn("terminal.resolveShellCandidates")(function* (

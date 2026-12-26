@@ -130,6 +130,8 @@ export class ServiceLauncherClient extends Context.Service<
       readonly targetVersion: string;
       readonly dbPath: string;
     }) => Effect.Effect<string, ServiceLauncherClientError | ServiceLauncherRejectedError>;
+    /** This start is an update the launcher can still roll back, until `prepareTrial` commits it. */
+    readonly trialPending: boolean;
     /** Owned `t3` launchers move to the new runtime only when this start commits the trial. */
     readonly prepareTrial: (input: {
       readonly baseDir: string;
@@ -520,6 +522,7 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
   return ServiceLauncherClient.of({
     managed,
     protocol: context?.protocol,
+    trialPending: pending !== undefined,
     requestUpdate,
     prepareTrial,
   });

@@ -5,6 +5,7 @@ import * as NodeSea from "node:sea";
 import type { SpeechStreamText } from "@t3tools/contracts/speech";
 import { createSpeechAudio } from "./audio.ts";
 import { rawAsset } from "../rawAsset.ts";
+import { startTurn } from "../process/startTurns.ts";
 
 const entry =
   `const createSpeechAudio = ${createSpeechAudio.toString()};\n` +
@@ -71,6 +72,7 @@ function keepStderrTail(stderr: NodeJS.ReadableStream | null): () => Error | und
 }
 
 export async function listNativeSpeechGpuDevices(moduleUrl?: string) {
+  await startTurn();
   const child = NodeChildProcess.spawn(process.execPath, speechWorkerArgs("discover", moduleUrl), {
     stdio: ["ignore", "ignore", "pipe", "ipc"],
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
@@ -135,6 +137,7 @@ async function loadNativeSpeechModelOnce(
   acceleration = "auto",
   vadPath?: string,
 ) {
+  await startTurn();
   signal.throwIfAborted();
   const child = NodeChildProcess.spawn(process.execPath, speechWorkerArgs("model"), {
     stdio: ["ignore", "ignore", "pipe", "ipc"],
