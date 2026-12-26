@@ -240,3 +240,21 @@ it("shows the next question from the top after the previous one was scrolled", a
   const current = document.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
   expect(current.scrollTop).toBe(0);
 });
+
+it("marks a question it has only in part", async () => {
+  await using screen = await render(
+    <ComposerPendingUserInputPanel
+      pendingUserInputs={[{ ...prompt, cut: true }]}
+      cwd={undefined}
+      threadRef={threadRef}
+      respondingRequestIds={[]}
+      answers={{}}
+      questionIndex={0}
+      onToggleOption={() => true}
+      onAdvance={vi.fn()}
+      onDismiss={vi.fn()}
+    />,
+  );
+  await expect.element(screen.getByText("How should this ship?…")).toBeVisible();
+  await expect.element(screen.getByText("Loading…")).toBeVisible();
+});
