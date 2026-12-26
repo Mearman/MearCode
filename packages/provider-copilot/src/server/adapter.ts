@@ -1418,6 +1418,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           new ProviderAdapter.ProviderAdapterEventStreamError({
             driver: COPILOT_PROVIDER,
             providerSessionId: input.providerSessionId,
+            sessionEnded: true,
             cause,
           }),
         );

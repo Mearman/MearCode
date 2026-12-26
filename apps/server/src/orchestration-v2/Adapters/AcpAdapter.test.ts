@@ -1266,6 +1266,10 @@ describe("AcpAdapter", () => {
       const terminal = yield* turn.awaitTerminal();
       assert.equal(terminal.status, agentExits ? "failed" : "cancelled");
       assert.equal(terminal.failure?.class, agentExits ? "transport_error" : undefined);
+      assert.equal(
+        terminal.status === "failed" ? terminal.runtimeLost : undefined,
+        agentExits ? true : undefined,
+      );
       const statuses = acp
         .items()
         .flatMap((i) => (i.nativeItemRef?.nativeId === "orphaned-tool" ? [i.status] : []));
