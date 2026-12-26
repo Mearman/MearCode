@@ -272,7 +272,7 @@ describe("pending requests without their thread", () => {
       const only = (id: "question" | "approval", sequence: number) => ({
         snapshotSequence: sequence,
         runtimeRequests: both.runtimeRequests.filter((entry) => entry.id === id),
-        turnItems: both.turnItems.filter((item) => item.requestId === id),
+        turnItems: both.turnItems.filter((item) => "requestId" in item && item.requestId === id),
         cut: [],
       });
       let served: OrchestrationV2PendingRequests = only("question", 1);

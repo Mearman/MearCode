@@ -374,17 +374,12 @@ export function usePendingThreadRequests(input: {
   ) => {
     if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
       return;
-    if (
-      pendingApprovals.find((approval) => approval.requestId === requestId)?.responseCapability !==
-      "live"
-    )
-      return;
+    const target = pendingApprovals.find((approval) => approval.requestId === requestId);
+    if (target?.responseCapability !== "live" || !mayDecide(target, decision)) return;
 
     setRespondingRequestIds((existing) =>
       existing.includes(requestId) ? existing : [...existing, requestId],
     );
-    const approval = activePendingApprovals.find((entry) => entry.requestId === requestId);
-    if (approval && !mayDecide(approval, decision)) return;
     const result = await respondToThreadApproval({
       environmentId,
       input: {
