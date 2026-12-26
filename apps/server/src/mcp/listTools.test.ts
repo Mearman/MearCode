@@ -89,11 +89,20 @@ const rowsOf = (policy: Policy, reply: unknown): ReadonlyArray<unknown> =>
 const nextCursorOf = (reply: unknown) =>
   Predicate.hasProperty(reply, "nextCursor") ? reply.nextCursor : null;
 
-describe("listTools", () => {
-  for (const [name, policy] of listPolicies) {
-    const { reply, handle } = fixture(name, policy);
+const lists = Array.from(listPolicies, ([name, policy]) => ({
+  name,
+  policy,
+  ...fixture(name, policy),
+}));
+const listsWithFields = lists.flatMap((list) => {
+  const { fields } = list.policy;
+  return fields === undefined ? [] : [{ ...list, fields }];
+});
 
-    it.effect(`${name} gives an agent short pages that hold every row once`, () =>
+describe("listTools", () => {
+  it.effect.each(lists)(
+    "$name gives an agent short pages that hold every row once",
+    ({ name, policy, handle }) =>
       Effect.gen(function* () {
         const seen: Array<string> = [];
         let cursor: unknown;
@@ -105,7 +114,7 @@ describe("listTools", () => {
             { ...listing(policy), ...(cursor === undefined ? {} : { cursor }) },
             handle,
           );
-          // `listThreads` cuts its own pages, by rows that take several shapes.
+          // `listThreads` cuts its own pages, by rows of which some fields are never all set.
           if (name !== "t3_thread_list")
             assert.isAtMost(Buffer.byteLength(JSON.stringify(page)), AGENT_LIST_MAX_BYTES);
           const rows = rowsOf(policy, page);
@@ -124,9 +133,11 @@ describe("listTools", () => {
           Array.from({ length: ROWS }, (_, index) => `${index}`),
         );
       }),
-    );
+  );
 
-    it.effect(`${name} gives a caller that may not know of pages today's reply`, () =>
+  it.effect.each(lists)(
+    "$name gives a caller that may not know of pages today's reply",
+    ({ name, policy, reply, handle }) =>
       Effect.gen(function* () {
         for (const scope of outside) {
           const answered = yield* listHere(name, scope, listing(policy), handle);
@@ -134,22 +145,20 @@ describe("listTools", () => {
           if (policy.paging === "slice") assert.deepEqual(answered, reply);
         }
       }),
-    );
+  );
 
-    const { fields } = policy;
-    if (fields === undefined) continue;
-
-    it.effect(`${name} returns each field a call names`, () =>
+  it.effect.each(listsWithFields)(
+    "$name returns each field a call names",
+    ({ name, policy, fields, handle }) =>
       Effect.gen(function* () {
+        const refusal = (params: Reply) =>
+          listHere(name, agent, params, handle).pipe(Effect.asVoid, Effect.flip);
         for (const [field, decision] of Object.entries(fields)) {
           const params = { ...listing(policy), fields: [field], limit: 1 };
           if (decision === "withheld") {
-            const refused = yield* listHere(name, agent, params, handle).pipe(Effect.flip);
-            assert.equal(refused.code, "invalid_request");
-            assert.notProperty(
-              rowsOf(policy, yield* listHere(name, link, params, handle))[0],
-              field,
-            );
+            assert.equal((yield* refusal(params)).code, "invalid_request");
+            const [row] = rowsOf(policy, yield* listHere(name, link, params, handle));
+            assert.notProperty(row, field);
             continue;
           }
           for (const scope of [agent, ...outside]) {
@@ -158,20 +167,21 @@ describe("listTools", () => {
           }
         }
         const unknown = { ...listing(policy), fields: ["no-such-field"] };
-        const refused = yield* listHere(name, agent, unknown, handle).pipe(Effect.flip);
-        assert.include(refused.message, '"no-such-field"');
+        assert.include((yield* refusal(unknown)).message, '"no-such-field"');
         // A linked environment may be newer and know more fields.
         yield* listHere(name, link, unknown, handle);
       }),
-    );
+  );
 
-    it(`${name} names only fields an agent has to ask for`, () => {
+  it.each(listsWithFields)(
+    "$name names only fields an agent has to ask for",
+    ({ name, fields }) => {
       const schema = JSON.stringify(Tool.getJsonSchema(tools[name]!));
       const examples =
         /Only these row fields, e\.g\. ([^."]+)\./.exec(schema)?.[1]?.split(", ") ?? [];
       const asked = Object.keys(fields).filter((field) => fields[field] === "asked");
       assert.includeMembers(asked, examples);
       assert.equal(examples.length > 0, asked.length > 0);
-    });
-  }
+    },
+  );
 });

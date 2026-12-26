@@ -2169,7 +2169,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           );
           for (const provider of providers) {
             assert.deepEqual(
-              byId.get(provider.instanceId)?.models.map((model) => model.id),
+              byId.get(provider.instanceId)?.models?.map((model) => model.id),
               provider.models.map((model) => model.slug),
             );
           }
@@ -2191,7 +2191,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             assert.deepEqual(
               refreshed.providers
                 .find((entry) => entry.providerInstanceId === provider.instanceId)
-                ?.models.map((model) => model.id),
+                ?.models?.map((model) => model.id),
               provider.models.map((model) => model.slug),
             );
           }
@@ -2396,7 +2396,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     const listing = (capabilities: OrchestratorMcpCapabilitiesResult) =>
       capabilities.providers.map((provider) => ({
         id: provider.providerInstanceId,
-        models: provider.models.map((entry) => entry.id),
+        models: provider.models?.map((entry) => entry.id),
         omitted: provider.omittedModels ?? 0,
       }));
 
@@ -2485,7 +2485,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     it.effect("describes models by id, distinct label, and option values", () =>
       Effect.gen(function* () {
         const codex = (yield* capabilitiesWith()).providers[0];
-        assert.deepEqual(codex?.models.slice(0, 4), [
+        assert.deepEqual(codex?.models?.slice(0, 4), [
           {
             id: "gpt-6",
             label: "Sol",

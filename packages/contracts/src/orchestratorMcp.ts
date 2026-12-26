@@ -568,11 +568,8 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
 export type OrchestratorMcpThreadListItem = typeof OrchestratorMcpThreadListItem.Type;
 
 /**
- * A listed thread. Clients outside a thread (the CLI, linked environments on other versions) get
- * every `OrchestratorMcpThreadListItem` field. An agent's rows leave out most unset and default ones,
- * a `projectId` the list already names, and `latestRunId`, which `t3_thread_read` returns. They
- * always have `settledAt` and `snoozedUntil`, null when it is neither, so not the matching booleans.
- * A call that names `fields` gets those, with the id, title and status.
+ * A listed thread. Clients outside a thread (the CLI, linked environments on other versions) that
+ * name no `fields` get every `OrchestratorMcpThreadListItem` field.
  */
 export const OrchestratorMcpThreadListRow = OrchestratorMcpThreadListItem.mapFields(
   Struct.mapPick(

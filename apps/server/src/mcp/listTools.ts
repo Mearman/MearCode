@@ -65,7 +65,8 @@ type Tools = typeof DeviceStandardToolkit.tools &
   typeof ThreadToolkit.tools &
   typeof WorktreeToolkit.tools;
 
-type KeyOf<T> = T extends unknown ? keyof T & string : never;
+/** The named keys of each member of `T`: a tool without parameters takes a record of nothing. */
+type KeyOf<T> = T extends unknown ? (string extends keyof T ? never : keyof T & string) : never;
 type ParameterOf<Name> = Name extends keyof Tools ? KeyOf<Tool.Parameters<Tools[Name]>> : never;
 type ReplyOf<Name> = Name extends keyof Tools ? Tool.Success<Tools[Name]> : never;
 type RowOf<Replies, Rows> = Replies extends unknown

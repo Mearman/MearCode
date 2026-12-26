@@ -1162,6 +1162,7 @@ const TaskPage = Schema.Struct({
   tasks: Schema.Array(Schema.Struct({ scheduledTaskId: ScheduledTaskId })),
   nextCursor: Schema.optional(Schema.NullOr(Schema.Number)),
 });
+const decodeTaskPage = Schema.decodeUnknownEffect(TaskPage);
 const listBoxTasks = (a: Laptop, args: Record<string, unknown>) =>
   a
     .call("thread:laptop-full", "list_scheduled_tasks", {
@@ -1169,11 +1170,7 @@ const listBoxTasks = (a: Laptop, args: Record<string, unknown>) =>
       projectId: boxProject,
       ...args,
     })
-    .pipe(
-      Effect.flatMap(({ structuredContent }) =>
-        Schema.decodeUnknownEffect(TaskPage)(structuredContent),
-      ),
-    );
+    .pipe(Effect.flatMap(({ structuredContent }) => decodeTaskPage(structuredContent)));
 
 it.effect("pages a linked environment's scheduled tasks, and answers an older caller whole", () =>
   Effect.scoped(
