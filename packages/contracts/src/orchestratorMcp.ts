@@ -580,6 +580,9 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
   threadId: ThreadId.annotate({
     description: "Thread id, or its `t3-thread://` link.",
   }),
+  runId: Schema.optional(RunId).annotate({
+    description: "Reads the copy of a moved thread that ran this run.",
+  }),
   itemId: Schema.optional(TurnItemId),
   textOffset: Schema.optional(NonNegativeInt),
   view: Schema.optional(Schema.Literals(["messages", "activity"])),

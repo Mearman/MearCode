@@ -616,11 +616,15 @@ export const resolveProject = Effect.fn("cli.thread.resolveProject")(function* (
   return match;
 });
 
-/** Every item on a timeline view, oldest first. */
+/**
+ * Every item on a timeline view, oldest first, from the copy of the thread that ran `runId`: once
+ * the thread moves, the copy it left keeps the run.
+ */
 const readTimeline = Effect.fn("cli.thread.readTimeline")(function* (
   tools: ThreadTools,
   threadId: ThreadId,
   view: "messages" | "activity",
+  runId: RunId,
 ) {
   const items: Array<OrchestratorMcpThreadTimelineItem> = [];
   let afterPosition: number | null = -1;
@@ -630,6 +634,7 @@ const readTimeline = Effect.fn("cli.thread.readTimeline")(function* (
       "t3_thread_read",
       {
         threadId,
+        runId,
         view,
         limit: READ_PAGE_LIMIT,
         maxCharsPerItem: READ_ITEM_MAX_CHARS,
@@ -709,11 +714,12 @@ export const readLatestMessages = Effect.fn("cli.thread.readLatestMessages")(fun
   return { thread, moved, messages: messages.slice(Math.max(0, messages.length - count)) };
 });
 
-/** Item text past the read's per-item cap. */
+/** Item text past the read's per-item cap. With `runId`, from the copy of the thread that ran it. */
 const readFullText = Effect.fn("cli.thread.readFullText")(function* (
   tools: ThreadTools,
   threadId: ThreadId,
   item: OrchestratorMcpThreadTimelineItem,
+  runId?: RunId,
 ) {
   let text = item.text ?? "";
   let nextTextOffset = item.textTruncated ? (item.nextTextOffset ?? null) : null;
@@ -722,6 +728,7 @@ const readFullText = Effect.fn("cli.thread.readFullText")(function* (
       "t3_thread_read",
       {
         threadId,
+        ...(runId === undefined ? {} : { runId }),
         itemId: item.itemId,
         textOffset: nextTextOffset,
         runLimit: 1,
@@ -748,12 +755,13 @@ const runResultText = Effect.fn("cli.thread.runResultText")(function* (
     tools,
     threadId,
     type === "assistant_message" ? "messages" : "activity",
+    runId,
   );
   const item = items.findLast(
     (candidate) =>
       candidate.runId === runId && candidate.type === type && !isWithdrawnReply(candidate),
   );
-  return item === undefined ? null : yield* readFullText(tools, threadId, item);
+  return item === undefined ? null : yield* readFullText(tools, threadId, item, runId);
 });
 
 /** The latest run's last error once it ended without completing, else null. */
@@ -806,14 +814,14 @@ const runsAfter = Effect.fn("cli.thread.runsAfter")(function* (
 ) {
   const { recentRuns } = yield* tools.call(
     "t3_thread_read",
-    { threadId, limit: 1, runLimit: 50 },
+    { threadId, runId, limit: 1, runLimit: 50 },
     OrchestratorMcpThreadReadResult,
   );
   const own = recentRuns.find((run) => run.runId === runId);
   if (own === undefined) return { later: [], sent: true };
   const later = recentRuns.filter((run) => run.ordinal > own.ordinal);
   if (later.length === 0) return { later, sent: false };
-  const { items } = yield* readTimeline(tools, threadId, "messages");
+  const { items } = yield* readTimeline(tools, threadId, "messages", runId);
   const sent = items.some(
     (item) => item.type === "user_message" && later.some((run) => run.runId === item.runId),
   );
@@ -858,7 +866,7 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
       // behind, blocks it until someone answers.
       const { thread } = yield* tools.call(
         "t3_thread_read",
-        { threadId, limit: 1, runLimit: 1 },
+        { threadId, runId, limit: 1, runLimit: 1 },
         OrchestratorMcpThreadReadResult,
       );
       if (thread.pendingRequestCount > 0) {
@@ -910,7 +918,7 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
     workOutlivedRun = true;
     const { thread } = yield* tools.call(
       "t3_thread_read",
-      { threadId, limit: 1, runLimit: 1 },
+      { threadId, runId, limit: 1, runLimit: 1 },
       OrchestratorMcpThreadReadResult,
     );
     // Earlier runs have ended, so the request is on a run this one's work woke.

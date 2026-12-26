@@ -4312,6 +4312,20 @@ const make = Effect.gen(function* () {
         input.threadId,
         requestedRunLimit,
       );
+      const { runId } = input;
+      if (runId !== undefined && !target.runs.some((run) => run.id === runId)) {
+        const { runs } = yield* threadManagement
+          .getThreadRecords(shell.id, ["runs"], { runIds: [runId] })
+          .pipe(Effect.mapError(threadManagementFailure));
+        if (runs.length === 0) {
+          return yield* threadManagementFailure(
+            new ThreadManagementService.ThreadManagementRunNotFoundError({
+              threadId: shell.id,
+              runId,
+            }),
+          );
+        }
+      }
       const view = input.view ?? "messages";
       const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
       const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
