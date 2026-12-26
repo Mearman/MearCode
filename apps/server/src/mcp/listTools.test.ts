@@ -304,6 +304,22 @@ describe("listTools", () => {
       }),
   );
 
+  // The source puts the widget changed last first, and the devices of a host just refreshed last.
+  it.effect.each(lists.filter(({ name }) => name === "t3_widget_list" || name === "device_list"))(
+    "$name keeps to its pages when the rows change places",
+    ({ name, policy, reply }) =>
+      Effect.gen(function* () {
+        const page = (params: Reply, listed: Reply) =>
+          listHere(name, agent, { limit: 2, ...params }, () => Effect.succeed(listed));
+        const cursor = nextCursorOf(yield* page({}, reply));
+        const moved = { ...reply, [policy.rows]: [...rowsOf(policy, reply)].reverse() };
+        assert.deepEqual(
+          rowsOf(policy, yield* page({ cursor }, moved)),
+          rowsOf(policy, yield* page({ cursor }, reply)),
+        );
+      }),
+  );
+
   it.effect.each(lists.filter(({ policy }) => policy.action !== undefined))(
     "$name sends another action to a linked environment without page or fields",
     ({ name }) =>

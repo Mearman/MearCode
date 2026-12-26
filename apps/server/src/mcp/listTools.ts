@@ -49,6 +49,8 @@ interface ListPolicy {
    * The fields that together name a row of a `slice`. Its cursor is the last row given, so rows removed between pages hide none. Without them a row is a plain id, or named by the record.
    */
   readonly keyedBy?: ReadonlyArray<string>;
+  /** The fields to order the pages of a `slice` by, where its rows change places between calls. */
+  readonly pagedInOrderOf?: ReadonlyArray<string>;
   /** The page of an agent in a thread here that names no `limit`. */
   readonly agentLimit: number;
   /** Took `limit` before it had a cursor, so a `limit` alone does not say the caller can page. */
@@ -322,6 +324,8 @@ const LIST_TOOLS = {
     rows: "widgets",
     paging: "slice",
     keyedBy: ["id"],
+    // The one changed last comes first.
+    pagedInOrderOf: ["createdAt", "id"],
     agentLimit: 10,
     fields: {
       id: "always",
@@ -374,6 +378,8 @@ const LIST_TOOLS = {
     rows: "devices",
     paging: "slice",
     keyedBy: ["hostId", "id"],
+    // Each host's come after the others' once it is listed again.
+    pagedInOrderOf: ["hostId", "platform", "name", "id"],
     agentLimit: 50,
     fields: {
       hostId: "always",
@@ -702,6 +708,21 @@ const rowKey = ({ keyedBy }: ListPolicy, [key, row]: Entry) => {
     : keyedBy.map((field) => String(row[field])).join(" ");
 };
 
+// By number, so an iPhone 9 comes before an iPhone 17.
+const text = new Intl.Collator("en", { numeric: true });
+
+const inPageOrder = ({ pagedInOrderOf }: ListPolicy, rows: ReadonlyArray<Entry>) =>
+  pagedInOrderOf === undefined
+    ? rows
+    : rows.toSorted(([, left], [, right]) => {
+        if (!Predicate.isObject(left) || !Predicate.isObject(right)) return 0;
+        for (const field of pagedInOrderOf) {
+          const order = text.compare(String(left[field]), String(right[field]));
+          if (order !== 0) return order;
+        }
+        return 0;
+      });
+
 const cursorAfter = (policy: ListPolicy, page: ReadonlyArray<Entry>) => {
   const last = page.at(-1);
   return last === undefined ? null : rowKey(policy, last);
@@ -785,7 +806,7 @@ export const listHere = <E, R>(
       const listed = answer[policy.rows];
       if (!paged || !Predicate.isObjectOrArray(listed))
         return Effect.succeed(fitReply(policy, scope, input, answer));
-      const all = Object.entries(listed);
+      const all = inPageOrder(policy, Object.entries(listed));
       const last = after === "" ? -1 : all.findIndex((entry) => rowKey(policy, entry) === after);
       if (after !== "" && last === -1) {
         return Effect.fail(
