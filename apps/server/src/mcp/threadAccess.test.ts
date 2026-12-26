@@ -1,21 +1,46 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { CommandId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  EventId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadMoved,
+} from "@t3tools/contracts/orchestratorMcp";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
-import { liveThreadShell } from "./McpToolAccess.testkit.ts";
+import * as McpToolAccess from "./McpToolAccess.ts";
+import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import { assertTargetWithinLimits, readThread } from "./threadAccess.ts";
 
 const bareId = ThreadId.make("5d0b4a3e-8c1f-4a52-9d37-2f6c7e1b9a04");
@@ -134,4 +159,331 @@ it.effect("tells callers when an environmentId was passed as threadId", () =>
     expect(error.message).toContain("t3-thread://v2/<environmentId>/<threadId>");
     expect(error.message).not.toContain("t3_environment_links");
   }),
+);
+
+const here = EnvironmentId.make("environment-here");
+const box = EnvironmentId.make("environment-box");
+const attic = EnvironmentId.make("environment-attic");
+const supervisedId = ThreadId.make("thread:supervised");
+const openId = ThreadId.make("thread:open");
+const fullAccessId = ThreadId.make("thread:full-access");
+const encodedId = ThreadId.make("thread:with space");
+const departedId = ThreadId.make("thread:departed");
+const lostId = ThreadId.make("thread:departed-to-an-unreachable-machine");
+const there = ThreadId.make("thread:there");
+const chainedThere = ThreadId.make("thread:chained-there");
+const furtherId = ThreadId.make("thread:further");
+
+const link = (environmentId: EnvironmentId, threadId: string) =>
+  `t3-thread://v2/${environmentId}/${threadId}`;
+
+const Ran = Schema.Struct({ ran: Schema.String, moved: OrchestratorMcpThreadMoved });
+const probeFields = {
+  success: Ran,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagement.ThreadManagementService,
+  ],
+};
+const targeted = {
+  ...probeFields,
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: Schema.optional(ThreadId),
+    targetThreadId: Schema.optional(ThreadId),
+  }),
+};
+const LinkProbeToolkit = Toolkit.make(
+  Tool.make("reads", targeted),
+  Tool.make("writes_threads", targeted),
+  Tool.make("local_only", {
+    ...probeFields,
+    parameters: Schema.Struct({ threadId: Schema.optional(ThreadId) }),
+  }),
+);
+
+const ranWith = (input: { threadId?: ThreadId | undefined; targetThreadId?: ThreadId | undefined }) =>
+  Effect.succeed({
+    ran: `here ${input.threadId}${input.targetThreadId === undefined ? "" : ` ${input.targetThreadId}`}`,
+  });
+
+const layerThreads = () => {
+  const base = McpToolkitSupport.makeMcpTestBaseLayer({
+    prefix: "t3-mcp-thread-links-",
+    name: "mcp-thread-links",
+    environmentDescriptor: descriptorOf(here, "Here"),
+  });
+  const epoch = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+  const seed = Layer.effectDiscard(
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const departed = (threadId: ThreadId, environmentId: EnvironmentId, label: string) => ({
+        handoff: {
+          state: "departed" as const,
+          handoffId: `handoff:${threadId}`,
+          environmentId,
+          label,
+          threadId: there,
+        },
+      });
+      for (const [threadId, runtimeMode, extra] of [
+        [supervisedId, "approval-required", {}],
+        [openId, "approval-required", {}],
+        [fullAccessId, "full-access", {}],
+        [encodedId, "approval-required", {}],
+        [departedId, "approval-required", departed(departedId, box, "Box")],
+        [lostId, "approval-required", departed(lostId, attic, "Attic")],
+      ] as const) {
+        const shell = liveThreadShell(threadId, { runtimeMode });
+        yield* projections.apply({
+          id: EventId.make(`thread:${threadId}`),
+          type: "thread.created",
+          threadId,
+          occurredAt: epoch,
+          payload: { ...idleThreadProjection(shell).thread, ...extra },
+        });
+      }
+      yield* projections.apply({
+        id: EventId.make("run:supervised"),
+        type: "run.updated",
+        threadId: supervisedId,
+        runId: RunId.make("run:supervised"),
+        occurredAt: epoch,
+        payload: {
+          id: RunId.make("run:supervised"),
+          threadId: supervisedId,
+          ordinal: 1,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          providerThreadId: null,
+          userMessageId: MessageId.make("msg:supervised"),
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "running",
+          requestedAt: epoch,
+          startedAt: epoch,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+    }),
+  );
+  return seed.pipe(Layer.provideMerge(base));
+};
+
+// Stands in for the linked environments: `attic` is unreachable, and `there` on `box` can say it
+// moved again, to `attic` or back to where it started.
+const makeLinkServer = (movedAgain: Record<string, unknown> | undefined = undefined) => {
+  const threads = layerThreads();
+  const layerPeerClient = Layer.succeed(
+    PeerMcpClient.PeerMcpClient,
+    PeerMcpClient.PeerMcpClient.of({
+      call: (input) =>
+        input.environmentId === attic
+          ? Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Attic did not answer.",
+              }),
+            )
+          : // oxlint-disable-next-line t3code/no-inline-schema-compile -- each tool call carries its own response schema
+            Schema.decodeEffect(input.success)({
+              ran: `${input.environmentId} ${(input.arguments as { threadId?: string }).threadId}`,
+              ...((input.arguments as { threadId?: string }).threadId === there
+                ? movedAgain
+                : {}),
+            }).pipe(Effect.orDie),
+    }),
+  );
+  return McpHttpServer.toolkitRegistration(
+    LinkProbeToolkit,
+    McpToolAccess.toLayer(LinkProbeToolkit, {
+      reads: McpToolAccess.reads(ranWith),
+      writes_threads: McpToolAccess.writesThreads(
+        (input) => [input.threadId, input.targetThreadId],
+        ranWith,
+      ),
+      local_only: McpToolAccess.writesThreads((input) => [input.threadId], ranWith),
+    }),
+  ).pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(
+      PeerForwarding.layer.pipe(Layer.provide(layerPeerClient), Layer.provide(threads)),
+    ),
+    Layer.provideMerge(threads),
+  );
+};
+
+const agent: McpInvocationContext.McpInvocationScope = {
+  environmentId: here,
+  requestNamespace: "provider:supervised",
+  thread: {
+    threadId: supervisedId,
+    providerSessionId: "provider:supervised",
+    providerInstanceId: ProviderInstanceId.make("codex"),
+  },
+  client: undefined,
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 0,
+};
+const peer: McpInvocationContext.McpInvocationScope = {
+  ...client,
+  environmentId: here,
+  client: { ...claudeCode, linked: true },
+};
+
+const decodeReply = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      ran: Schema.optional(Schema.String),
+      code: Schema.optional(Schema.String),
+      message: Schema.optional(Schema.String),
+      moved: OrchestratorMcpThreadMoved,
+    }),
+  ),
+);
+
+const call = (
+  tool: string,
+  args: Record<string, unknown>,
+  scope: McpInvocationContext.McpInvocationScope = agent,
+) =>
+  McpServer.McpServer.pipe(
+    Effect.flatMap((server) => server.callTool({ name: tool, arguments: args })),
+    Effect.flatMap(({ content }) =>
+      decodeReply(content.map((part) => (part.type === "text" ? part.text : "")).join("")),
+    ),
+    Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+    Effect.provideService(
+      McpSchema.McpServerClient,
+      McpSchema.McpServerClient.of({
+        clientId: 1,
+        protocolVersion: "2025-06-18",
+        clientCapabilities: {},
+        clientInfo: { name: "mcp-test", version: "1" },
+        initializePayload: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "mcp-test", version: "1" },
+        },
+        getClient: Effect.die("unused"),
+      }),
+    ),
+  );
+
+it.layer(makeLinkServer())("thread links", (it) => {
+  it.effect("refuses a link to a thread the caller may not change, exactly as its id", () =>
+    Effect.gen(function* () {
+      for (const tool of ["writes_threads", "local_only"]) {
+        const byId = yield* call(tool, { threadId: fullAccessId });
+        const byLink = yield* call(tool, { threadId: link(here, fullAccessId) });
+        expect(byId.code).toBe("runtime_mode_escalation_denied");
+        expect(byLink).toEqual(byId);
+      }
+      const byTarget = yield* call("writes_threads", {
+        targetThreadId: link(here, fullAccessId),
+      });
+      expect(byTarget.code).toBe("runtime_mode_escalation_denied");
+    }),
+  );
+
+  it.effect.each([
+    link(here, openId),
+    `[Open thread](${link(here, openId)})`,
+    `<${link(here, openId)}>`,
+    `t3-thread://v1/${openId}`,
+    `https://app.t3.codes/threads/${here}/thread%3Aopen`,
+  ])("takes %s as the id it names", (threadId) =>
+    Effect.gen(function* () {
+      expect((yield* call("local_only", { threadId })).ran).toBe(`here ${openId}`);
+    }),
+  );
+
+  it.effect("takes a percent-encoded link as the decoded id it is stored under", () =>
+    Effect.gen(function* () {
+      const reply = yield* call("reads", { threadId: link(here, "thread:with%20space") });
+      expect(reply.ran).toBe(`here ${encodedId}`);
+    }),
+  );
+
+  it.effect("routes a link to another machine there, checked like its environmentId", () =>
+    Effect.gen(function* () {
+      for (const tool of ["reads", "writes_threads"]) {
+        expect((yield* call(tool, { threadId: link(box, openId) })).ran).toBe(`${box} ${openId}`);
+        const byId = yield* call(tool, { environmentId: box, threadId: openId }, peer);
+        const byLink = yield* call(tool, { threadId: link(box, openId) }, peer);
+        expect(byId.code).toBe("capability_denied");
+        expect(byLink).toEqual(byId);
+      }
+    }),
+  );
+
+  it.effect.each([
+    ["writes_threads", { environmentId: here, threadId: link(box, openId) }],
+    ["writes_threads", { threadId: link(box, openId), targetThreadId: link(here, openId) }],
+    ["local_only", { threadId: link(box, openId) }],
+  ] as const)("does nothing when %s is given %o", ([tool, args]) =>
+    Effect.gen(function* () {
+      expect((yield* call(tool, args)).code).toBe("invalid_request");
+    }),
+  );
+
+  it.effect.each([departedId, link(here, departedId)])(
+    "reads a moved thread named %s where it went, and says so",
+    (threadId) =>
+      Effect.gen(function* () {
+        const reply = yield* call("reads", { threadId });
+        expect(reply.ran).toBe(`${box} ${there}`);
+        expect(reply.moved).toMatchObject({ environmentId: box, threadId: there, followed: true });
+      }),
+  );
+
+  it.effect("answers from the copy left behind when the destination cannot be read", () =>
+    Effect.gen(function* () {
+      const reply = yield* call("reads", { threadId: lostId });
+      expect(reply.ran).toBe(`here ${lostId}`);
+      expect(reply.moved).toMatchObject({ environmentId: attic, threadId: there, followed: false });
+      expect(reply.moved?.note).toContain("Attic did not answer.");
+    }),
+  );
+
+  it.effect("does not use this environment's links to follow for a linked caller", () =>
+    Effect.gen(function* () {
+      const reply = yield* call("reads", { threadId: departedId }, peer);
+      expect(reply.ran).toBe(`here ${departedId}`);
+      expect(reply.moved).toMatchObject({ environmentId: box, followed: false });
+    }),
+  );
+
+  it.effect("leaves a write to a moved thread here, unforwarded", () =>
+    Effect.gen(function* () {
+      const reply = yield* call("writes_threads", { threadId: departedId });
+      expect(reply.ran).toBe(`here ${departedId}`);
+    }),
+  );
+});
+
+it.effect.each([
+  [
+    "on again",
+    { environmentId: box, label: "Box", threadId: chainedThere },
+    { ran: `${box} ${chainedThere}`, moved: { threadId: chainedThere, followed: true } },
+  ],
+  [
+    "somewhere unreachable",
+    { environmentId: attic, label: "Attic", threadId: furtherId },
+    { ran: `${box} ${there}`, moved: { threadId: furtherId, followed: false } },
+  ],
+  [
+    "back to where the read started",
+    { environmentId: here, label: "Here", threadId: departedId },
+    { ran: `${box} ${there}`, moved: { threadId: there, followed: true } },
+  ],
+] as const)("follows a thread that moved %s", ([, next, expected]) =>
+  Effect.gen(function* () {
+    expect(yield* call("reads", { threadId: departedId })).toMatchObject(expected);
+  }).pipe(Effect.provide(makeLinkServer({ moved: { ...next, followed: false, note: "" } }))),
 );

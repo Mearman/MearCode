@@ -1,12 +1,28 @@
+import * as NodeFS from "node:fs";
 import { expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import * as Tool from "effect/ai/Tool";
 
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+import { THREAD_ID_PARAMETERS } from "./threadTargets.ts";
+import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
+import { DeviceToolkit } from "./toolkits/device/tools.ts";
+import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
+import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
+import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
+import { HtmlToolkit } from "./toolkits/html/tools.ts";
+import { IssuesToolkit } from "./toolkits/issues/tools.ts";
+import { MessageToolkit } from "./toolkits/message/tools.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
+import { PreviewToolkit } from "./toolkits/preview/tools.ts";
+import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
-import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
+import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
+import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
+import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 
 it("drops JSON noise, merges tagged unions, and keeps null where it is required", () => {
   const Every = Schema.Struct({ ms: Schema.Int });
@@ -148,4 +164,57 @@ it("advertises null for the nested model selection ids t3_thread_import accepts 
     },
     required: ["model"],
   });
+});
+
+const toolkits: Record<string, { readonly tools: Record<string, Tool.Any> }> = {
+  attachment: AttachmentToolkit,
+  device: DeviceToolkit,
+  environment: EnvironmentToolkit,
+  feedback: FeedbackToolkit,
+  homeWidgets: HomeWidgetToolkit,
+  html: HtmlToolkit,
+  issues: IssuesToolkit,
+  message: MessageToolkit,
+  orchestrator: OrchestratorToolkit,
+  preview: PreviewToolkit,
+  previewControls: PreviewControlsToolkit,
+  project: ProjectToolkit,
+  pullRequests: PullRequestsToolkit,
+  theme: ThemeToolkit,
+  thread: ThreadToolkit,
+  toolSearch: ToolSearchToolkit,
+  workflow: WorkflowToolkit,
+  worktree: WorktreeToolkit,
+};
+
+// A thread link is turned into an id only in the parameters `resolveThreadTargets` knows.
+it("names every parameter that takes a thread id", () => {
+  expect(Object.keys(toolkits).toSorted()).toEqual(
+    NodeFS.readdirSync(new URL("./toolkits/", import.meta.url))
+      .filter((name) => NodeFS.existsSync(new URL(`./toolkits/${name}/tools.ts`, import.meta.url)))
+      .toSorted(),
+  );
+  const found = new Set<string>();
+  const collect = (node: unknown, path: ReadonlyArray<string>): void => {
+    if (typeof node !== "object" || node === null) return;
+    for (const [key, value] of Object.entries(node)) {
+      if (path.at(-1) === "properties" && /threadids?$/i.test(key)) {
+        found.add([...path.filter((part) => part !== "properties"), key].join("."));
+      }
+      collect(value, [...path, key]);
+    }
+  };
+  for (const toolkit of Object.values(toolkits)) {
+    for (const tool of Object.values(toolkit.tools)) {
+      collect(advertisedJsonSchema(tool), [tool.name]);
+    }
+  }
+  const unknown = [...found].filter(
+    (parameter) =>
+      // A review thread belongs to a pull request on the forge.
+      !parameter.endsWith(".reviewThreadId") &&
+      !THREAD_ID_PARAMETERS.some((name) => parameter.split(".").slice(1).join(".") === name),
+  );
+  expect(found.size).toBeGreaterThan(0);
+  expect(unknown).toEqual([]);
 });
