@@ -4871,7 +4871,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           }
           // The dropped events may have included the start of a command a steer is waiting on.
           yield* backgroundForSteers(state, turn);
-          return idle === undefined ? undefined : { outcome: idle.outcome, idleID: idle.id };
+          return idle === undefined
+            ? { outcome: "unfinished" as const }
+            : { outcome: idle.outcome, idleID: idle.id };
         }),
       );
     });
@@ -5024,6 +5026,17 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           delete active[Session.ID.make(sessionId)];
           busy.delete(sessionId);
         }
+        // History without an end means the server forgot the turn, such as after a restart.
+        const threadId = state.providerThread.appThreadId;
+        const forgotten =
+          ended?.outcome === "unfinished" &&
+          !(sessionId in active) &&
+          state.subagent === undefined &&
+          !turn.interrupted &&
+          turn.heldEnd === undefined &&
+          threadId !== null &&
+          (yield* continueLostTurns(threadId)) &&
+          (yield* confirmStopped(state));
         // A run stops reading events at an interrupted terminal, so lost work settles before it.
         const settlesLost = !(sessionId in active) && background.includes(state);
         if (settlesLost) yield* Effect.forEach(sessionsOf(state), recoverJobs, { discard: true });
@@ -5037,6 +5050,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             if (ended?.outcome === "missing") {
               yield* finishTurn(state, { status: "interrupted" }, "broken");
               return yield* reportLost(state, lost);
+            }
+            if (forgotten && !turn.interrupted) {
+              return yield* finishTurn(state, {
+                status: "failed",
+                failure: makeProviderFailure({
+                  message: "The OpenCode server no longer has this turn running.",
+                  class: "transport_error",
+                }),
+                runtimeLost: true,
+              });
             }
             const terminal: TurnTerminal =
               ended?.outcome === "succeeded"
@@ -5055,7 +5078,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               state,
               turn,
               terminal,
-              ended?.idleID === undefined ? undefined : { idleID: ended.idleID },
+              ended === undefined || !("idleID" in ended) || ended.idleID === undefined
+                ? undefined
+                : { idleID: ended.idleID },
             );
             yield* reportLost(state, lost);
           }),
