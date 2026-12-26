@@ -23,8 +23,10 @@ In the desktop app, change **Settings → About → Update track** to switch con
 
 **Settings → Maintenance → Continue threads after restarts** is enabled by default. After an update, crash, or reboot (once MearCode starts again), supported active threads automatically resume—and threads waiting on subagents or monitors are woken and notified that background work stopped.
 
+- A turn whose provider exits or whose connection to it drops also resumes, without MearCode restarting. An error the running provider reports does not.
+- A turn that was cut short and is not resumed says why in the thread. A turn you stopped stays stopped.
 - Threads waiting for your approval/answer/secret—or archived, snoozed, or settled—are not auto-resumed.
-- After 3 consecutive crash recoveries of an unfinished turn, the thread waits for your next message.
+- After 3 consecutive recoveries of an unfinished turn, the thread waits for your next message.
 - Updating from V1? Read [Threads from older MearCode versions](./thread-migration.md).
 
 ## Update a connected server manually

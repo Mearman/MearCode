@@ -145,6 +145,7 @@ const run = Effect.fn("Story.run")(function* (
     ).pipe(Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker))),
   ).pipe(Effect.orDie);
   const orchestrator = Context.get(runtime, Orchestrator.OrchestratorV2);
+  const serverSettings = Context.get(runtime, ServerSettings.ServerSettingsService);
   const eventSink = Context.get(runtime, EventSink.EventSinkV2);
   const worker = Context.get(runtime, EffectWorker.OrchestrationEffectWorkerV2);
   const recovery = Context.get(
@@ -297,7 +298,13 @@ const run = Effect.fn("Story.run")(function* (
         builder.peerId === undefined
           ? yield* builder.build(commandContext, threadId)
           : yield* builder.build(commandContext, threadId, resolve(builder.peerId));
-      const result = yield* orchestrator.dispatch(command).pipe(Effect.result);
+      const result = yield* (
+        builder.followsRestart === true && command.type === "run.interrupt"
+          ? orchestrator
+              .interruptRunFollowingRestart(command, { unstartedOnly: true })
+              .pipe(Effect.map(({ dispatch }) => ({ storedEvents: dispatch?.storedEvents ?? [] })))
+          : orchestrator.dispatch(command)
+      ).pipe(Effect.result);
       if (result._tag === "Success") {
         lastOutcome = { _tag: "Accepted" };
         const bound = builder.bindAlias?.(result.success.storedEvents);
@@ -359,6 +366,8 @@ const run = Effect.fn("Story.run")(function* (
         if (step.afterEvent !== undefined) {
           yield* emitEvent(step.afterEvent);
           yield* idle;
+          // With no command, the effects it queued stay unclaimed for the next step.
+          if (step.commands.length === 0) return;
         }
         yield* dispatchAll(step.commands, index);
         if (step.beforeEffects !== undefined) {
@@ -509,6 +518,12 @@ const run = Effect.fn("Story.run")(function* (
           });
         }
         return;
+      }
+      case "UpdateSettings": {
+        yield* serverSettings
+          .updateSettings(step.patch)
+          .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
+        return yield* settle;
       }
       case "ResumeQueuedRuns": {
         yield* orchestrator.resumeQueuedRuns.pipe(

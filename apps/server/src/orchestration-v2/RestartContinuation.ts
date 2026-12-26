@@ -214,14 +214,11 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     if (!enabled) return yield* skip("settings-unavailable");
     const threads = yield* ThreadManagementService.ThreadManagementService;
     // A turn that stays cut says why in its thread, which every client shows.
-    const refuse = (reason: string) =>
-      Effect.gen(function* () {
-        const message = continuationRefusedNotice(reason);
-        if (message !== undefined) {
-          yield* threads.noteContinuationRefused({ ...ids, message });
-        }
-        yield* skip(reason);
-      });
+    const refuse = Effect.fn("RestartContinuation.refuse")(function* (reason: string) {
+      const message = continuationRefusedNotice(reason);
+      if (message !== undefined) yield* threads.noteContinuationRefused({ ...ids, message });
+      yield* skip(reason);
+    });
     const messageId = MessageId.make(`message:restart-continuation:${input.sourceRunId}`);
     const projection = yield* threads.getThreadRecords(
       input.threadId,
