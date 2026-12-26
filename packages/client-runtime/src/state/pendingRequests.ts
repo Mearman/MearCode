@@ -168,6 +168,26 @@ function waitingCardRows(
 
 const NO_CARDS: ReadonlyArray<OrchestrationV2ProjectedTurnItem> = [];
 
+const answeredKey = (ref: ScopedThreadRef, requestId: string) =>
+  `${threadKey(ref)}\u0000${requestId}`;
+
+/** Requests this device has answered or dismissed, which a read made before may still hold. */
+const answeredRequestsAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("environment-thread-answered-requests"),
+);
+
+/** Call once the server has accepted an answer to `requestId`. */
+export function markRequestAnswered(
+  registry: AtomRegistry.AtomRegistry,
+  ref: ScopedThreadRef,
+  requestId: RuntimeRequestId,
+): void {
+  registry.update(answeredRequestsAtom, (answered) =>
+    new Set(answered).add(answeredKey(ref, requestId)),
+  );
+}
+
 /**
  * Pending requests that do not need their thread. The read follows the shell: it runs when the
  * shell first names a waiting request and again when `waitingRequestKey` changes.
@@ -205,23 +225,40 @@ export function createPendingRequestAtoms<R, E>(input: {
       ),
   });
 
-  /** The last read for a waiting thread; null when it waits on nothing or has not answered. */
-  const readAtomFamily = Atom.family((key: string) => {
+  /** The last answer for a waiting thread, which may be older than what the shell now says. */
+  const answerAtomFamily = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
     return Atom.make((get): OrchestrationV2PendingRequests | null => {
       if (get(waitingKey(key)) === null) return null;
       const result = get(
         query({ environmentId: ref.environmentId, input: { threadId: ref.threadId } }),
       );
-      const read = Option.getOrNull(AsyncResult.value(result));
-      // The previous answer stays while the next loads. Without the request the shell now names it
-      // is out of date, and would show what has been answered.
+      return Option.getOrNull(AsyncResult.value(result));
+    });
+  });
+
+  /** The last answer while it is still true of the thread; null otherwise. */
+  const readAtomFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    return Atom.make((get): OrchestrationV2PendingRequests | null => {
+      const read = get(answerAtomFamily(key));
+      if (read === null) return null;
+      // The previous answer stays while the next loads. Without the request the shell now names it is out of date.
       const named = get(input.threadShellAtom(ref))?.waitingRequestId;
-      return read !== null &&
-        (read.runtimeRequests.some((request) => request.id === named) ||
-          read.turnItems.some((item) => item.id === named))
-        ? read
-        : null;
+      if (
+        !read.runtimeRequests.some((request) => request.id === named) &&
+        !read.turnItems.some((item) => item.id === named)
+      )
+        return null;
+      // Nothing reads again when a request other than the named one is answered.
+      const answered = get(answeredRequestsAtom);
+      const open = (requestId: RuntimeRequestId) => !answered.has(answeredKey(ref, requestId));
+      if (read.runtimeRequests.every((request) => open(request.id))) return read;
+      return {
+        ...read,
+        runtimeRequests: read.runtimeRequests.filter((request) => open(request.id)),
+        turnItems: read.turnItems.filter((item) => !("requestId" in item) || open(item.requestId)),
+      };
     }).pipe(Atom.withLabel(`environment-thread-pending-read:${key}`));
   });
 
@@ -238,10 +275,11 @@ export function createPendingRequestAtoms<R, E>(input: {
     const ref = parseThreadKey(key);
     return Atom.make((get) => {
       const fromThread = get(input.detail.pendingRequestsAtom(ref));
-      const read = get(readAtomFamily(key));
-      if (read === null) return fromThread;
-      if (fromThread !== null && get(input.detail.sequenceAtom(ref)) >= read.snapshotSequence)
+      const last = get(answerAtomFamily(key));
+      if (last === null) return fromThread;
+      if (fromThread !== null && get(input.detail.sequenceAtom(ref)) >= last.snapshotSequence)
         return fromThread;
+      // Null while the next read loads: an older copy of the thread would pass for "all answered", which drops drafts.
       return get(waitingRequestsAtomFamily(key));
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-pending-requests:${key}`));
   });
