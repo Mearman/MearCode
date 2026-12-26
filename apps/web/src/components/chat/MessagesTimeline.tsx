@@ -29,7 +29,7 @@ import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import {
   type EnvironmentId,
-  type MessageId,
+  MessageId,
   type RunAttemptId,
   type RunId,
   ThreadId,
@@ -108,6 +108,8 @@ import type { ShortcutMatchContext } from "~/keybindings";
 import { type AssistantCitationRequest } from "./AssistantCitationSource";
 import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
+import { useTimelineEntryJump, useTimelineEntryJumpTarget } from "./useTimelineEntryJump";
+import { timelineEntryRow } from "./timelineEntryRow";
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
   resolveTimelineIsAtEnd,
@@ -653,9 +655,15 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const screenReaderAnnouncements = useClientSettings(
     (settings) => settings.screenReaderAnnouncements,
   );
+  const jump = useTimelineEntryJumpTarget(routeThreadKey);
+  // Zen mode hides the calls a jump points at, as it hides what find matches.
   const toolCallVisibility =
-    findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
-  const revealedMessageId = citationRequest?.citation.messageId ?? null;
+    (findActive || jump.entryId !== null) && preferredToolCallVisibility === "zen"
+      ? "hideAll"
+      : preferredToolCallVisibility;
+  const revealedMessageId =
+    citationRequest?.citation.messageId ??
+    (jump.entryId === null ? null : MessageId.make(jump.entryId));
   // Imported turns and post-steer work fold under synthetic keys, not the entries' run ids.
   const findFoldRunIds = findActive
     ? timelineTurnFoldRunIdsByEntryId(
@@ -727,6 +735,39 @@ const ConversationTimeline = memo(function ConversationTimeline({
     if (citedAttempt?.status === "superseded") {
       setExpandedAttemptIds((previous) =>
         previous.has(citedAttempt.id) ? previous : new Set(previous).add(citedAttempt.id),
+      );
+    }
+  }
+  const jumpEntry =
+    jump.entryId === null
+      ? undefined
+      : timelineEntries.find(
+          (entry) =>
+            entry.id === jump.entryId ||
+            (entry.kind === "message" && entry.message.id === jump.entryId),
+        );
+  // Like a citation, a jump opens its turn's fold once; the user can fold it again.
+  const [jumpExpandedFor, setJumpExpandedFor] = useState<string | null>(null);
+  if (!jump.pending && jumpExpandedFor !== null) setJumpExpandedFor(null);
+  if (jump.pending && jumpEntry && jumpExpandedFor !== jumpEntry.id) {
+    setJumpExpandedFor(jumpEntry.id);
+    const jumpRunId = timelineTurnFoldRunIdsByEntryId(
+      {
+        timelineEntries,
+        latestRun,
+        runningRunId,
+        isWorking,
+        runlessWorkActive,
+        toolCallVisibility,
+        revealedMessageId,
+      },
+      m,
+    ).get(jumpEntry.id);
+    if (jumpRunId) setRunFolds((folds) => expandRunFold(folds, jumpRunId));
+    const jumpAttempt = jumpEntry.attempt;
+    if (jumpAttempt?.status === "superseded") {
+      setExpandedAttemptIds((previous) =>
+        previous.has(jumpAttempt.id) ? previous : new Set(previous).add(jumpAttempt.id),
       );
     }
   }
@@ -1731,6 +1772,31 @@ const ConversationTimeline = memo(function ConversationTimeline({
     toolCallVisibility,
     rows,
     contentInsetEndAdjustment,
+  });
+
+  // The row showing the jump's entry, opening the tool group that holds it.
+  const jumpTargetRow = jumpEntry ? timelineEntryRow(rows, timelineEntries, jumpEntry) : null;
+  const jumpGroupId =
+    jumpTargetRow?.row.kind === "work-toggle" && !jumpTargetRow.row.expanded
+      ? jumpTargetRow.row.groupId
+      : null;
+  const [jumpOpenedGroup, setJumpOpenedGroup] = useState<string | null>(null);
+  if (jump.pending && jumpGroupId !== null && jumpOpenedGroup !== jumpGroupId) {
+    setJumpOpenedGroup(jumpGroupId);
+    setExpandedWorkGroupIds((existing) => new Set(existing).add(jumpGroupId));
+  }
+  useTimelineEntryJump({
+    threadKey: routeThreadKey,
+    entryId: jump.entryId,
+    pending: jump.pending,
+    ready: findListReady && !restoringThreadPosition && jumpGroupId === null,
+    loaded: jumpEntry !== undefined,
+    rowIndex: jumpTargetRow?.index ?? -1,
+    firstEntryId: timelineEntries[0]?.id,
+    listRef,
+    container: timelineViewportElement,
+    historyControls,
+    onLand: navigateTimeline,
   });
 
   const activeFindDeferredTurnKey =

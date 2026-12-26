@@ -412,6 +412,7 @@ import {
 } from "../../state/threads";
 import { ThreadWorkflowOpening, useWorkflowOpening } from "./thread-workflow-opening";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useShowSendPoint } from "./useShowSendPoint";
 import { useV2ItemSupport } from "../../state/v2-item-support";
 import {
   fileRoutePathSegments,
@@ -1888,6 +1889,8 @@ function OpenSenderThreadButton(props: {
   readonly senderThreadId: ThreadId;
   /** In a linked environment, shown only when this client is connected to it. */
   readonly linked?: boolean;
+  /** Also scroll the opened thread to where the message was sent. */
+  readonly onOpen: () => void;
 }) {
   const openLinkedThread = useOpenLinkedThread();
   const linkedEnvironment = useEnvironmentPresentation(props.linked ? props.environmentId : null);
@@ -1896,12 +1899,13 @@ function OpenSenderThreadButton(props: {
     <Pressable
       accessibilityRole="link"
       hitSlop={6}
-      onPress={() =>
+      onPress={() => {
         openLinkedThread({
           environmentId: String(props.environmentId),
           threadId: String(props.senderThreadId),
-        })
-      }
+        });
+        props.onOpen();
+      }}
     >
       <Text className="font-t3-medium text-xs text-foreground-secondary">
         <T>Open thread</T>
@@ -2393,6 +2397,7 @@ function renderFeedEntry(
     readonly threadTitle: string;
     readonly workflowOpening: WorkflowOpening | null;
     readonly m: ReturnType<typeof useMessages>;
+    readonly showSendPoint: ReturnType<typeof useShowSendPoint>;
   },
 ) {
   const entry = info.item;
@@ -3121,6 +3126,9 @@ function renderFeedEntry(
                   environmentId={senderRef.environmentId}
                   senderThreadId={senderRef.threadId}
                   linked={message.linkedSender !== undefined}
+                  onOpen={() =>
+                    void props.showSendPoint(message, props.environmentId, props.threadId)
+                  }
                 />
               ) : null}
               {deliveryBadge}
@@ -3699,6 +3707,7 @@ function PerfContentMark(props: { readonly probe: PerfProbe; readonly thread: st
 }
 
 export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
+  const showSendPoint = useShowSendPoint();
   const gt = useGT();
   const locale = useLocale();
   const m = useMessages();
@@ -5448,6 +5457,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           ) : null}
           {renderFeedEntry(info, {
             m,
+            showSendPoint,
             detailRef: props.detailRef,
             formatMessageTime,
             environmentId: props.environmentId,

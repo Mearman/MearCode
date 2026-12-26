@@ -256,6 +256,10 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       idleTtlMs: 0,
     }),
+    getSendPoint: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:send-point",
+      tag: ORCHESTRATION_V2_WS_METHODS.getSendPoint,
+    }),
     stopWorkflow: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:orchestration:stop-workflow",
       tag: ORCHESTRATION_V2_WS_METHODS.stopWorkflow,

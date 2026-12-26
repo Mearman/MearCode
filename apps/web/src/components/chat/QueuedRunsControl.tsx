@@ -62,6 +62,7 @@ import { GuestMessageName } from "./guestMessageStyle";
 import { ModelMentionChip } from "./ModelMentionChip";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
+import { useShowSendPoint } from "./useShowSendPoint";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
 
 export interface EditQueuedRunRequest {
@@ -355,6 +356,7 @@ export function QueuedRunsControl({
             >
               <QueuedMessage
                 environmentId={props.environmentId}
+                threadId={props.threadId}
                 message={item.message}
                 status={item.status}
                 previewText={previewText}
@@ -611,6 +613,7 @@ function QueuedMessageText(props: {
 /** A queued turn wears its sent form's attribution; only the dashed edge and controls differ. */
 function QueuedMessage(props: {
   readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
   readonly message: QueuedRunMessage | undefined;
   /** Position and why the message waits, when the server says. */
   readonly status: string | undefined;
@@ -630,6 +633,7 @@ function QueuedMessage(props: {
     attribution === "agent" && props.message ? messageSenderReference(props.message) : null;
   const senderRef = sender === null ? null : threadReferenceRef(sender, props.environmentId);
   const [expanded, setExpanded] = useState(false);
+  const showSendPoint = useShowSendPoint();
   const taskTitle = useScheduledTaskTitle(props.environmentId, scheduledTaskId);
   const senderTitle = useThreadTitle(senderRef, props.environmentId) || sender?.title?.trim();
   const summaryText =
@@ -690,7 +694,12 @@ function QueuedMessage(props: {
             onOpenLabel={
               senderRef === null
                 ? undefined
-                : () => props.onOpenThread(senderRef.threadId, senderRef.environmentId)
+                : () => {
+                    props.onOpenThread(senderRef.threadId, senderRef.environmentId);
+                    if (props.message) {
+                      void showSendPoint(props.message, props.environmentId, props.threadId);
+                    }
+                  }
             }
           />
         ) : null}

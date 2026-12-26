@@ -6985,6 +6985,7 @@
   "2dc9aa6d357cd5bd": "Ta bort köat meddelande",
   "8354df41546ca2a0": [["term", "select", { "cr": "Klistra in en URL till en ändringsbegäran eller ange 123 / #123 för trådens repo.", "mr": "Klistra in en URL till en merge request eller ange 123 / #123 för trådens repo.", "other": "Klistra in en URL till en pull request eller ange 123 / #123 för trådens repo." }]],
   "1e1ed38dd443dc18": [["term", "select", { "cr": "URL till ändringsbegäran eller #42", "mr": "URL till merge request eller #42", "other": "URL till pull request eller #42" }]],
+  "070a0a0b69e08607": "Det gick inte att hitta var meddelandet skickades",
   "5661986afecc9e5e": "Omstyrning · väntar på att läsas",
   "270bc6ec122a3a2f": "Styr om väntar på att agenten läser den när det pågående kommandot är klart",
   "f79d0bbc0cdc88f6": "Styr om",

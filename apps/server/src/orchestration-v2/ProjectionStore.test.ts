@@ -3251,6 +3251,78 @@ const assertReadsThroughMessageOrdinalIndex = Effect.fn("assertReadsThroughMessa
   },
 );
 
+// Each send is one call in the sending thread; the receiving thread knows only the message.
+const sendPointFindsTheCallThatSent = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const threadId = ThreadId.make("thread:send-point");
+  const targetThreadId = ThreadId.make("thread:send-point:target");
+  yield* store.apply(recordsThreadCreated(threadId));
+  const item = (ordinal: number, runId: string, payload: object) => ({
+    id: EventId.make(`event:send-point:${ordinal}`),
+    type: "turn-item.updated",
+    threadId,
+    occurredAt: recordsAt(ordinal),
+    payload: {
+      id: TurnItemId.make(`item:send-point:${ordinal}`),
+      threadId,
+      runId: RunId.make(runId),
+      nodeId: NodeId.make(`node:${runId}`),
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      status: "completed",
+      title: null,
+      startedAt: recordsAt(ordinal),
+      completedAt: recordsAt(ordinal),
+      updatedAt: recordsAt(ordinal),
+      ...payload,
+    },
+  });
+  const call = (ordinal: number, runId: string, output: object) =>
+    item(ordinal, runId, { type: "dynamic_tool", toolName: "tool", input: {}, output });
+  const reply = (ordinal: number, runId: string) =>
+    item(ordinal, runId, {
+      type: "assistant_message",
+      messageId: MessageId.make(`message:send-point:${ordinal}`),
+      text: "reply",
+      streaming: false,
+    });
+  for (const event of [
+    call(1, "run:one", { threadId: targetThreadId }),
+    call(2, "run:one", { messageId: "message:sent:first" }),
+    call(3, "run:one", { messageId: "message:sent:second" }),
+    reply(4, "run:two"),
+    call(5, "run:three", { threadId: targetThreadId }),
+    reply(6, "run:three"),
+  ]) {
+    yield* store.apply(event as never);
+  }
+  const point = (messageId: string, second: number) =>
+    store
+      .getSendPoint({
+        threadId,
+        targetThreadId,
+        messageId: MessageId.make(messageId),
+        sentAt: recordsAt(second),
+      })
+      .pipe(Effect.map(({ entryId }) => entryId));
+
+  // The call whose result names the message, whichever call came last.
+  assert.strictEqual(yield* point("message:sent:first", 9), "item:send-point:2");
+  assert.strictEqual(yield* point("message:sent:second", 9), "item:send-point:3");
+  // A brief: the call naming the receiving thread in the run active then.
+  assert.strictEqual(yield* point("message:brief", 9), "item:send-point:5");
+  // A report has no call, and an earlier run's call is not it: the reply at the time.
+  assert.strictEqual(yield* point("message:report", 4), "item:send-point:4");
+  assert.isNull(yield* point("message:before-anything", 0));
+});
+
+it.effect("finds where a thread sent a message", () =>
+  sendPointFindsTheCallThatSent.pipe(Effect.provide(layerTest)),
+);
+
 // Each message's first item orders it, not the stored message order (the assistant reply is stored
 // first); the message-ordinal statement reads those ordinals through migration 94's index.
 const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {

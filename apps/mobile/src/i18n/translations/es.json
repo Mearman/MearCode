@@ -7221,6 +7221,7 @@
     ]
   ],
   "1e1ed38dd443dc18": [["term", "select", { "cr": "URL de la solicitud de cambios o #42", "mr": "URL de la merge request o #42", "other": "URL de la pull request o #42" }]],
+  "070a0a0b69e08607": "No se ha encontrado dónde se envió este mensaje",
   "5661986afecc9e5e": "Redirección · esperando a que se lea",
   "270bc6ec122a3a2f": "Redirección esperando a que el agente la lea cuando termine el comando en ejecución",
   "f79d0bbc0cdc88f6": "Redirigido",

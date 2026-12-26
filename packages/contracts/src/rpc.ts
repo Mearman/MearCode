@@ -1,4 +1,7 @@
 import {
+  OrchestrationV2GetSendPointError,
+  OrchestrationV2GetSendPointInput,
+  OrchestrationV2SendPoint,
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -2399,6 +2402,12 @@ const WsOrchestrationV2GetFullThreadDiffRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2GetSendPointRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.getSendPoint, {
+  payload: OrchestrationV2GetSendPointInput,
+  success: OrchestrationV2SendPoint,
+  error: Schema.Union([OrchestrationV2GetSendPointError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2SearchThreadRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.searchThread, {
   payload: OrchestrationV2SearchThreadInput,
   success: OrchestrationV2SearchThreadResult,
@@ -3079,6 +3088,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SearchThreadsRpc,
   WsOrchestrationV2SearchThreadRpc,
   WsOrchestrationV2SearchThreadStreamRpc,
+  WsOrchestrationV2GetSendPointRpc,
   WsOrchestrationV2GetArchivedShellSnapshotRpc,
   WsOrchestrationV2GetThreadFamilyRpc,
   WsOrchestrationV2GetThreadTitlesRpc,

@@ -55,6 +55,8 @@ import {
   orchestrationV2RunWorkStartedAt,
   type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationV2SearchThreadInput,
+  type OrchestrationV2GetSendPointInput,
+  type OrchestrationV2SendPoint,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2AppThread,
@@ -913,6 +915,10 @@ export interface ProjectionStoreV2Shape {
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
   ) => Stream.Stream<OrchestrationV2SearchThreadResult, ProjectionStoreV2Error>;
+  /** The entry of `input.threadId` that sent `input.messageId`, or the nearest before it. */
+  readonly getSendPoint: (
+    input: OrchestrationV2GetSendPointInput,
+  ) => Effect.Effect<OrchestrationV2SendPoint, ProjectionStoreReadError>;
   readonly searchThread: (
     input: OrchestrationV2SearchThreadInput,
   ) => Effect.Effect<OrchestrationV2SearchThreadResult, ProjectionStoreV2Error>;
@@ -11177,6 +11183,44 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ),
       );
 
+    const getSendPoint = Effect.fn("ProjectionStore.getSendPoint")(
+      function* (input: OrchestrationV2GetSendPointInput) {
+        const { threadId, messageId, targetThreadId } = input;
+        const sentAt = DateTime.formatIso(input.sentAt);
+        const found = (rows: ReadonlyArray<{ id: string }>) =>
+          rows[0] === undefined ? null : TurnItemId.make(rows[0].id);
+        // A send's result names the delivered message, so this one is exact.
+        const sent = found(
+          yield* sql<{ id: string }>`
+            SELECT turn_item_id AS id FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${threadId} AND type = 'dynamic_tool'
+              AND instr(payload_json, ${messageId}) > 0
+            ORDER BY ordinal LIMIT 1`,
+        );
+        if (sent !== null) return { entryId: sent };
+        const [last] = yield* sql<{ id: string; run_id: string | null }>`
+          SELECT turn_item_id AS id, run_id FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId}
+            AND COALESCE(json_extract(payload_json, '$.startedAt'), updated_at) <= ${sentAt}
+          ORDER BY ordinal DESC LIMIT 1`;
+        if (last === undefined) return { entryId: null };
+        // A brief's call names the thread it started, not the message. A report has no call
+        // at all, so it falls back to the reply the sender was on.
+        const named = found(
+          yield* sql<{ id: string }>`
+            SELECT turn_item_id AS id FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${threadId} AND run_id IS ${last.run_id}
+              AND type IN ('dynamic_tool', 'subagent')
+              AND instr(payload_json, ${targetThreadId}) > 0
+              AND COALESCE(json_extract(payload_json, '$.startedAt'), updated_at) <= ${sentAt}
+            ORDER BY ordinal DESC LIMIT 1`,
+        );
+        return { entryId: named ?? TurnItemId.make(last.id) };
+      },
+      (effect, { threadId }) =>
+        effect.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),
+    );
+
     const { searchThread, searchThreadStream } = yield* makeThreadFind((threadId) =>
       readSnapshotTimelineIndex(threadId, false).pipe(Effect.map((index) => index.visible)),
     );
@@ -15389,6 +15433,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getTimelinePage: readOnReader(getTimelinePage),
       getThreadHistoryPage: readOnReader(getThreadHistoryPage),
       searchThread: readOnReader(searchThread),
+      getSendPoint: readOnReader(getSendPoint),
       searchThreadStream,
       getThreadAttachmentIds: readOnReader(getThreadAttachmentIds),
       isRunShownByLiveFork: readOnReader(isRunShownByLiveFork),

@@ -4594,6 +4594,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   searchThreads: "orchestration.searchThreads",
   searchThread: "orchestration.searchThread",
   searchThreadStream: "orchestration.searchThreadStream",
+  getSendPoint: "orchestration.getSendPoint",
   getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
   getThreadFamily: "orchestration.getThreadFamily",
   getThreadTitles: "orchestration.getThreadTitles",
@@ -5474,7 +5475,33 @@ export class OrchestrationV2SearchThreadError extends Schema.TaggedError<Orchest
   }
 }
 
+/** Asks the sending thread where it sent a message that another thread received. */
+export const OrchestrationV2GetSendPointInput = Schema.Struct({
+  /** The thread that sent the message, in the environment asked. */
+  threadId: ThreadId,
+  /** The message as the receiving thread stores it, and that thread. */
+  messageId: MessageId,
+  targetThreadId: ThreadId,
+  sentAt: Schema.DateTimeUtc,
+});
+export type OrchestrationV2GetSendPointInput = typeof OrchestrationV2GetSendPointInput.Type;
+
+/** The sending thread's entry to open at, or null when it has none from before the send. */
+export const OrchestrationV2SendPoint = Schema.Struct({
+  entryId: Schema.NullOr(TurnItemId),
+});
+export type OrchestrationV2SendPoint = typeof OrchestrationV2SendPoint.Type;
+
+export class OrchestrationV2GetSendPointError extends Schema.TaggedError<OrchestrationV2GetSendPointError>()(
+  "OrchestrationV2GetSendPointError",
+  { cause: Schema.Defect() },
+) {}
+
 export const OrchestrationV2RpcSchemas = {
+  getSendPoint: {
+    input: OrchestrationV2GetSendPointInput,
+    output: OrchestrationV2SendPoint,
+  },
   searchThread: {
     input: OrchestrationV2SearchThreadInput,
     output: OrchestrationV2SearchThreadResult,
