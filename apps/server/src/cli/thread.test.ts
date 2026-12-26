@@ -5,6 +5,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpThreadReadInput } from "@t3tools/contracts/orchestratorMcp";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -21,7 +22,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 import * as Command from "effect/cli/Command";
 import { vi } from "vite-plus/test";
 
-import type { McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
+import { AcpMcpBridgeError, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
 import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
@@ -1336,10 +1337,17 @@ it.live("resolves a path inside a git worktree of the project's repository to th
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+// What the read tool of a server without `runId` takes. It refuses a call with anything else.
+const olderReadArguments = Object.keys(OrchestratorMcpThreadReadInput.fields).filter(
+  (name) => name !== "runId",
+);
+
 it.effect.each([
-  ["moved before the wait", []],
-  ["moved while the wait ran, after the agent's background work woke it", ["run-wake"]],
-] as const)("send --wait prints the reply of a run whose thread %s", ([, wakes]) =>
+  ["moved before the wait", [], false],
+  ["moved while the wait ran, after the agent's background work woke it", ["run-wake"], false],
+  ["is on a server that does not know runId", [], true],
+  ["is on a server that does not know runId, after its work woke it", ["run-wake"], true],
+] as const)("send --wait prints the reply of a run whose thread %s", ([, wakes, older]) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -1353,6 +1361,7 @@ it.effect.each([
     });
     const at = "2026-01-01T00:00:00.000Z";
     const runIds = [runId, ...wakes];
+    let slices = 0;
     const thread = {
       threadId,
       projectId: "project-1",
@@ -1400,6 +1409,12 @@ it.effect.each([
       }
       if (tool === "t3_thread_wait") {
         const settled = args.untilDelegatedWorkSettled === true;
+        // A run longer than one slice is read between slices.
+        if (args.runId !== undefined && (slices += 1) === 1) {
+          return Effect.succeed({
+            structuredContent: { threadId, runId, status: "running", timedOut: true },
+          });
+        }
         return Effect.succeed({
           structuredContent: {
             threadId,
@@ -1411,8 +1426,13 @@ it.effect.each([
         });
       }
       if (tool !== "t3_thread_read") return Effect.die(`unexpected ${tool} call`);
+      const unknown = Object.keys(args).filter((name) => !olderReadArguments.includes(name));
+      if (older && unknown.length > 0) {
+        const message = `Invalid parameters for tool 't3_thread_read': Unknown argument${unknown.length === 1 ? "" : "s"} ${unknown.map((name) => JSON.stringify(name)).join(", ")}. Accepted arguments: ${olderReadArguments.join(", ")}.`;
+        return Effect.fail(new AcpMcpBridgeError({ message, rpcError: { code: -32602, message } }));
+      }
       // Read as a thread, it is where it went, which has none of the runs left here.
-      const here = runIds.some((id) => id === args.runId);
+      const here = older || runIds.some((id) => id === args.runId);
       return Effect.succeed({
         structuredContent: {
           thread,

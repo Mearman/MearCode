@@ -35,6 +35,7 @@ import * as Stream from "effect/Stream";
 
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import { refusesArgument } from "../../mcp/unknownArguments.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
@@ -152,12 +153,8 @@ const movedBranch = (handoffId: string, index: number, from: string | null) => {
 };
 
 // An older peer can omit the group or pin, but must not silently lose the branches.
-const refusesArgument = (failure: OrchestratorMcpFailure, name: string) =>
-  failure.code === "invalid_request" &&
-  /^Invalid parameters for tool 't3_thread_import': Unknown arguments? (.+?)\. Accepted arguments: /
-    .exec(failure.message)?.[1]
-    ?.split(", ")
-    .includes(`"${name}"`) === true;
+const importRefuses = (failure: OrchestratorMcpFailure, name: string) =>
+  failure.code === "invalid_request" && refusesArgument(failure.message, "t3_thread_import", name);
 
 // Older peers returned invalid_request for conflicts that prove the thread already landed.
 const ALREADY_IMPORTED_REFUSAL = /^This handoff was already imported /;
@@ -182,9 +179,9 @@ const isLegacyWorkspaceRefusal = (message: string) =>
 const fromRemote = (cause: OrchestratorMcpFailure) =>
   new ThreadHandoffError({
     reason: "failed",
-    message: refusesArgument(cause, "scratch")
+    message: importRefuses(cause, "scratch")
       ? "Update T3 Code on the other machine before moving a No project thread."
-      : refusesArgument(cause, "subagentBranches")
+      : importRefuses(cause, "subagentBranches")
         ? "Update T3 Code on the other machine before moving a thread with subagent branches."
         : cause.message,
     cause,
@@ -865,14 +862,14 @@ const make = Effect.gen(function* () {
       const sendImport = importWith({ ...importArgs, ...placement }).pipe(
         Effect.catchIf(
           (error) =>
-            (refusesArgument(error, "group") || refusesArgument(error, "pin")) &&
-            !refusesArgument(error, "subagentBranches"),
+            (importRefuses(error, "group") || importRefuses(error, "pin")) &&
+            !importRefuses(error, "subagentBranches"),
           (error) => {
             const { group, pin } = placement;
             return importWith({
               ...importArgs,
-              ...(group && !refusesArgument(error, "group") ? { group } : {}),
-              ...(pin && !refusesArgument(error, "pin") ? { pin } : {}),
+              ...(group && !importRefuses(error, "group") ? { group } : {}),
+              ...(pin && !importRefuses(error, "pin") ? { pin } : {}),
             });
           },
         ),

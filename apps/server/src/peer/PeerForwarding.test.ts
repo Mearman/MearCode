@@ -1053,6 +1053,52 @@ it.effect("runs any tool that takes a linked environment there", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("reads a run's thread in an environment whose read tool is older", () =>
+  Effect.gen(function* () {
+    // The box refuses the renamed arguments as an older one refuses these, in its own words.
+    const newer = ["runId", "beforePosition"];
+    const native = yield* FetchHttpClient.Fetch;
+    const older: typeof globalThis.fetch = async (input, init) => {
+      const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+      const asOlder = newer.reduce(
+        (text, name) => text.replaceAll(`"${name}"`, `"x-${name}"`),
+        body,
+      );
+      if (!body.includes('"t3_thread_read"') || asOlder === body) return native(input, init);
+      const response = await native(input, { ...init, body: new TextEncoder().encode(asOlder) });
+      const headers = new Headers(response.headers);
+      headers.delete("content-length");
+      const reply = newer.reduce(
+        (text, name) => text.replaceAll(`x-${name}`, name),
+        await response.text(),
+      );
+      return new Response(reply, { status: response.status, headers });
+    };
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { a, seen } = yield* setupLinked("auto");
+        for (const args of [{ runId: boxRun }, { runId: boxRun, afterPosition: 0 }, {}]) {
+          const read = yield* a.call("thread:laptop-full", "t3_thread_read", {
+            environmentId: box.environmentId,
+            threadId: boxThread,
+            ...args,
+          });
+          expect(read.isError, JSON.stringify(read.content)).toBe(false);
+          expect(read.structuredContent).toMatchObject({ thread: { threadId: boxThread } });
+        }
+        expect((yield* Ref.get(seen)).reads).toHaveLength(3);
+        // One the caller passes is not dropped, since the reply would be another page.
+        const paged = yield* a.call("thread:laptop-full", "t3_thread_read", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          beforePosition: 5,
+        });
+        expect(failureOf(paged)?.message).toContain('Unknown argument "beforePosition"');
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, older));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("refuses what a linked environment cannot take before anything leaves", () =>
   Effect.scoped(
     Effect.gen(function* () {
