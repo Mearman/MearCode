@@ -1007,6 +1007,7 @@ describe("checkpoint ref cleanup", () => {
           const livePrefix = (yield* checkpointRefForScopeOrdinal({
             scopeId: CheckpointScopeId.make("scope:live"),
             ordinalWithinScope: 0,
+            runId: RunId.make("run:live"),
           })).slice(0, -1);
           yield* command(repo, ["pack-refs", "--all"]);
           const packedRefs = `${repo}/.git/packed-refs`;

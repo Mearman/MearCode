@@ -139,6 +139,7 @@ describe("planShellResume", () => {
         },
         7,
         7,
+        Effect.succeed([]),
         eventLogId,
         ceiling,
       );

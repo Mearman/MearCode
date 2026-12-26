@@ -2373,7 +2373,13 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       yield* turn.steer("follow up");
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
       assert.deepEqual(thread.currentProviderThread().pendingBackgroundTasks, [
-        { taskId: "sh_1", kind: "command", description: "sleep 90", awaited: true },
+        {
+          taskId: "sh_1",
+          runId: RunId.make("run:thread:opencode2-adapter:1"),
+          kind: "command",
+          description: "sleep 90",
+          awaited: true,
+        },
       ]);
     }),
   );
@@ -2437,7 +2443,13 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       yield* turn.steer("follow up");
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
       assert.deepEqual(thread.currentProviderThread().pendingBackgroundTasks, [
-        { taskId: "sh_1", kind: "command", description: "sleep 600", awaited: true },
+        {
+          taskId: "sh_1",
+          runId: RunId.make("run:thread:opencode2-adapter:1"),
+          kind: "command",
+          description: "sleep 600",
+          awaited: true,
+        },
       ]);
     }),
   );

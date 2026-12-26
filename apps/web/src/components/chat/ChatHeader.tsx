@@ -127,13 +127,6 @@ export const ChatHeader = memo(function ChatHeader({
     AuthOrchestrationOperateScope,
   );
   const canShareWithGuest = useAtomValue(canShareWithGuestAtom(activeThreadEnvironmentId));
-  const originThreadRef =
-    originThreadEnvironmentId !== undefined && originThreadId !== undefined
-      ? scopeThreadRef(originThreadEnvironmentId, originThreadId)
-      : null;
-  const canShareOriginWithGuest = useAtomValue(
-    canShareWithGuestAtom(originThreadEnvironmentId ?? activeThreadEnvironmentId),
-  );
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
@@ -252,18 +245,6 @@ export const ChatHeader = memo(function ChatHeader({
     canShareWithGuest,
     shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command),
   });
-  const { openMenu: openOriginMenu } = useThreadActionMenu({
-    threadRef: originThreadRef,
-    projectCwd: null,
-    canShareWithGuest: canShareOriginWithGuest,
-  });
-  const handleOriginContextMenu = (event: ReactMouseEvent) => {
-    // The header's own handler opens the current thread's menu.
-    event.stopPropagation();
-    if (originThreadRef === null) return;
-    event.preventDefault();
-    openOriginMenu({ x: event.clientX, y: event.clientY }, contextMenuSourceOf(event));
-  };
   const openMenuFromTitle = (event: ReactMouseEvent<HTMLButtonElement>) => {
     if (isTrailingDoubleClick(event.detail)) return;
     const rect = event.currentTarget.getBoundingClientRect();
