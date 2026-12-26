@@ -62,10 +62,20 @@ const peerSends: ForkMigration = [
   }),
 ];
 
+// The copies a send left on the linked environment, so that a repeat names those and not new ones.
+const peerSendUploads: ForkMigration = [
+  7,
+  "PeerSendUploads",
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql`ALTER TABLE fork_peer_sends ADD COLUMN uploads TEXT`,
+  ),
+];
+
 /** The fork's own migrations, in id order. A reference so that tests can supply their own. */
 export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
   "t3/persistence/ForkMigrations",
-  { defaultValue: () => [commandRefusals, peerSends] },
+  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads] },
 );
 
 /**

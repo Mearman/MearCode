@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -57,6 +58,17 @@ export class PeerMcpClient extends Context.Service<
       readonly secretName?: string | undefined;
       readonly success: S;
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;
+    /**
+     * Streams `bytes` to `relativeUrl`, the signed URL an upload prepared there answers at. Fails
+     * with the error of `bytes` when the file could not be read here.
+     */
+    readonly upload: <E>(input: {
+      readonly environmentId: EnvironmentId;
+      readonly relativeUrl: string;
+      readonly bytes: Stream.Stream<Uint8Array, E>;
+      readonly sizeBytes: number;
+      readonly mimeType: string;
+    }) => Effect.Effect<void, OrchestratorMcpFailure | E>;
   }
 >()("t3/peer/PeerMcpClient") {}
 
@@ -467,7 +479,53 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return PeerMcpClient.of({ call });
+  const upload: PeerMcpClient["Service"]["upload"] = Effect.fn("PeerMcpClient.upload")(function* <
+    E,
+  >(
+    input: Omit<Parameters<PeerMcpClient["Service"]["upload"]>[0], "bytes"> & {
+      readonly bytes: Stream.Stream<Uint8Array, E>;
+    },
+  ) {
+    const { url } = yield* links.resolve(input.environmentId).pipe(Effect.mapError(fromLinkError));
+    // The client reports a body that failed as its own transport error.
+    const unread = yield* Ref.make(Option.none<E>());
+    const body = input.bytes.pipe(Stream.tapError((error) => Ref.set(unread, Option.some(error))));
+    const response = yield* httpClient
+      .execute(
+        HttpClientRequest.post(`${url}${input.relativeUrl}`).pipe(
+          HttpClientRequest.setBody(HttpBody.stream(body, input.mimeType, input.sizeBytes)),
+        ),
+      )
+      .pipe(
+        Effect.catch(() =>
+          Effect.flatMap(
+            Ref.get(unread),
+            Option.match({
+              onSome: (error) => Effect.fail<OrchestratorMcpFailure | E>(error),
+              onNone: () =>
+                Effect.fail(
+                  // The request error is left out: it names the signed upload URL.
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "The linked environment stopped answering mid-upload.",
+                  }),
+                ),
+            }),
+          ),
+        ),
+      );
+    if (response.status === 204) return;
+    // The route answers a refusal with its reason as text.
+    const detail = (yield* response.text.pipe(Effect.orElseSucceed(() => ""))).trim();
+    return yield* new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: `The linked environment refused the upload (HTTP ${response.status})${
+        detail === "" ? "." : `: ${detail.slice(0, 300)}`
+      }`,
+    });
+  });
+
+  return PeerMcpClient.of({ call, upload });
 });
 
 export const layer = Layer.effect(PeerMcpClient, make);

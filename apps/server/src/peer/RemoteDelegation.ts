@@ -409,18 +409,20 @@ const make = Effect.gen(function* () {
             },
           },
           {
-            operation: "delegate_task",
-            clientRequestId: key,
-            madeHere: input.clientRequestId === undefined,
-            // The launch also carries defaults from the parent, which may change before a repeat.
-            asked: {
-              task: input.task,
-              title: input.title,
-              role: input.role,
-              isolation: input.isolation,
-              runtimeMode: input.runtimeMode,
-              interactionMode: input.interactionMode,
-              target,
+            sendKey: {
+              operation: "delegate_task",
+              clientRequestId: key,
+              madeHere: input.clientRequestId === undefined,
+              // The launch also carries defaults from the parent, which may change before a repeat.
+              asked: {
+                task: input.task,
+                title: input.title,
+                role: input.role,
+                isolation: input.isolation,
+                runtimeMode: input.runtimeMode,
+                interactionMode: input.interactionMode,
+                target,
+              },
             },
           },
         )

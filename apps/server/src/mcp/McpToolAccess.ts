@@ -65,6 +65,7 @@ let declare: <P, A, E, R>(
   remote: RemoteCheck<P> | undefined,
   forwarded?: Forwarded<P, A, E, R>,
   readsOnly?: ReadsOnly<P>,
+  openUploads?: OpenUploads<P, E, R>,
 ) => Declaration<(params: P) => Effect.Effect<A, E, R>>;
 
 /** What a call that only reads may answer with once its thread has moved; undefined for a write. */
@@ -91,6 +92,14 @@ let forwardedOf: <Handler>(
   declaration: Declaration<Handler>,
 ) => Forwarded<never, unknown, unknown, unknown> | undefined;
 
+/** Opens the files waiting here that a call bound for a linked environment takes along. */
+type OpenUploads<P, E, R> = (
+  params: P,
+) => Effect.Effect<ReadonlyArray<PeerForwarding.OutgoingUpload>, E, R>;
+let openUploadsOf: <Handler>(
+  declaration: Declaration<Handler>,
+) => OpenUploads<never, unknown, unknown> | undefined;
+
 type CheckedHandlerOf<D> = D extends Declaration<infer Handler> ? Handler : never;
 
 interface CheckedHandler extends Struct.Lambda {
@@ -109,28 +118,33 @@ export class Declaration<out Handler> {
   readonly #remote: RemoteCheck<never> | undefined;
   readonly #forwarded: Forwarded<never, unknown, unknown, unknown> | undefined;
   readonly #readsOnly: ReadsOnly<never> | undefined;
+  readonly #openUploads: OpenUploads<never, unknown, unknown> | undefined;
   private constructor(
     token: typeof builtHere,
     handle: Handler,
     remote: RemoteCheck<never> | undefined,
     forwarded: Forwarded<never, unknown, unknown, unknown> | undefined,
     readsOnly: ReadsOnly<never> | undefined,
+    openUploads: OpenUploads<never, unknown, unknown> | undefined,
   ) {
     refuseOutsideConstruction(token);
     this.#handle = handle;
     this.#remote = remote;
     this.#forwarded = forwarded;
     this.#readsOnly = readsOnly;
+    this.#openUploads = openUploads;
   }
   static {
-    declare = (handle, remote, forwarded, readsOnly) =>
+    declare = (handle, remote, forwarded, readsOnly, openUploads) =>
       new Declaration(
         builtHere,
         handle,
         remote,
         forwarded as Forwarded<never, unknown, unknown, unknown> | undefined,
         readsOnly as ReadsOnly<never> | undefined,
+        openUploads as OpenUploads<never, unknown, unknown> | undefined,
       );
+    openUploadsOf = (declaration) => declaration.#openUploads;
     readsOnlyOf = (declaration) => declaration.#readsOnly;
     checkedHandler = Struct.lambda<CheckedHandler>((declaration) => declaration.#handle);
     remoteCheckOf = (declaration) => declaration.#remote;
@@ -417,17 +431,20 @@ export const either = <P, A, E, R, A2, E2, R2>(
 
 /**
  * `declaration`, whose result from a linked environment then goes through
- * `forwarded` here, for what this environment records about the call.
+ * `forwarded` here, for what this environment records about the call. With `openUploads`, the call
+ * takes the caller's pending uploads along; without, one that names attachments is refused.
  */
-export const afterForwarding = <P, A, E, R, E2, R2>(
+export const afterForwarding = <P, A, E, R, E2, R2, E3 = never, R3 = never>(
   declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
   forwarded: Forwarded<P, A, E2, R2>,
+  openUploads?: OpenUploads<P, E3, R3>,
 ) =>
   declare(
-    checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2, R | R2>,
+    checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2 | E3, R | R2 | R3>,
     remoteCheckOf(declaration) as RemoteCheck<P> | undefined,
     forwarded,
     readsOnlyOf(declaration) as ReadsOnly<P> | undefined,
+    openUploads,
   );
 
 const fullAccessRequired =
@@ -589,6 +606,9 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     const forwarded = forwardedOf(declaration) as
       | Forwarded<object, unknown, Tool.Failure<Tools[keyof Tools]>, never>
       | undefined;
+    const openUploads = openUploadsOf(declaration) as
+      | OpenUploads<object, OrchestratorMcpFailure, never>
+      | undefined;
     if (remote === undefined)
       return yield* Effect.die(
         `${name} takes a linked environment, but it acts as its calling thread, which is here.`,
@@ -602,10 +622,13 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
       yield* (remote as RemoteCheck<typeof params>)(params);
       if (Option.isNone(forwarding)) return yield* linksUnavailable;
-      const result = yield* forwarding.value.call(scope, tool, target, {
-        ...params,
-        environmentId: target,
-      });
+      const result = yield* forwarding.value.call(
+        scope,
+        tool,
+        target,
+        { ...params, environmentId: target },
+        openUploads === undefined ? undefined : { openUploads: openUploads(params) },
+      );
       return forwarded === undefined ? result : yield* forwarded(params, target, result);
     });
     handlers[name] = (input: Readonly<Record<string, unknown>>) =>

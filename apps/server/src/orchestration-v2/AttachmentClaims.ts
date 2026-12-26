@@ -33,6 +33,18 @@ export const validateAttachmentLimits = Effect.fn("AttachmentClaims.validateAtta
   },
 );
 
+/** What one message may carry: no more than a provider takes, and no attachment twice. */
+export const validateAttachmentSet = Effect.fn("AttachmentClaims.validateAttachmentSet")(function* (
+  attachments: ReadonlyArray<ChatAttachment>,
+) {
+  yield* validateAttachmentLimits(attachments);
+  if (new Set(attachments.map((attachment) => attachment.id)).size !== attachments.length) {
+    return yield* new AttachmentClaimError({
+      message: "Duplicate attachment ids are not allowed.",
+    });
+  }
+});
+
 export interface ClaimedAttachments {
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly claimedPaths: ReadonlyArray<string>;
@@ -64,15 +76,7 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
     readonly threadId: string;
     readonly attachments: ReadonlyArray<ChatAttachment>;
   }) {
-    yield* validateAttachmentLimits(input.attachments);
-    if (
-      new Set(input.attachments.map((attachment) => attachment.id)).size !==
-      input.attachments.length
-    ) {
-      return yield* new AttachmentClaimError({
-        message: "Duplicate attachment ids are not allowed.",
-      });
-    }
+    yield* validateAttachmentSet(input.attachments);
     if (!input.attachments.some(attachmentIsPendingUpload)) {
       return { attachments: input.attachments, claimedPaths: [] } satisfies ClaimedAttachments;
     }

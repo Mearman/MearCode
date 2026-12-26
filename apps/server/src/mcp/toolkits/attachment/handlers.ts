@@ -1,11 +1,18 @@
+import { AgentAttachmentCreateUploadUrlInput } from "@t3tools/contracts/assets";
 import { MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as Hex from "effect/encoding/Hex";
 import type * as Tool from "effect/ai/Tool";
+import { resolveAttachmentPathById } from "../../../attachmentStore.ts";
+import * as ServerConfig from "../../../config.ts";
 import * as AssetSigner from "../../../assets/AssetSigner.ts";
 import * as PendingUploadOwners from "../../../assets/PendingUploadOwners.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -27,6 +34,7 @@ import {
   readThread,
   unavailable,
 } from "../../threadAccess.ts";
+import type { McpAttachmentInput } from "./input.ts";
 import { AttachmentToolkit } from "./tools.ts";
 
 const attachmentSendIds = Effect.fn("mcp.attachmentSendIds")(function* (
@@ -71,6 +79,64 @@ export function resolveAttachmentReferences(
       : Effect.succeed(canonical);
   });
 }
+
+const decodeUploadDescription = Schema.decodeUnknownEffect(AgentAttachmentCreateUploadUrlInput);
+
+const refusedUpload = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+/**
+ * The caller's pending uploads among `attachments`, open to be copied to a linked environment.
+ * Held to what a send here holds them to, since the other environment cannot tell whose they were.
+ */
+const openPendingUploads = Effect.fn("mcp.openPendingUploads")(function* (
+  uploadOwners: PendingUploadOwners.PendingUploadOwners["Service"],
+  attachments: ReadonlyArray<typeof McpAttachmentInput.Type>,
+) {
+  yield* Claims.validateAttachmentSet(attachments).pipe(
+    Effect.mapError((error) => refusedUpload(error.message)),
+  );
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+  const fileSystem = yield* FileSystem.FileSystem;
+  return yield* Effect.forEach(
+    attachments.filter(Claims.attachmentIsPendingUpload),
+    Effect.fnUntraced(function* ({ id, type, name, mimeType, sizeBytes }) {
+      if (!uploadOwners.owns(id, McpInvocationContext.pendingUploadOwner(scope))) {
+        return yield* refusedUpload(
+          `Only the caller that prepared a pending upload can send it to a linked environment. Upload '${name}' again and send that one.`,
+        );
+      }
+      const file = resolveAttachmentPathById({ attachmentsDir, attachmentId: id });
+      const stored = file === null ? Option.none() : yield* Effect.option(fileSystem.stat(file));
+      if (file === null || Option.isNone(stored)) {
+        return yield* refusedUpload(`Attachment '${name}' cannot be sent: attachment not found.`);
+      }
+      if (Number(stored.value.size) !== sizeBytes) {
+        return yield* refusedUpload(
+          `Attachment '${name}' cannot be sent: stored size does not match.`,
+        );
+      }
+      const description = yield* decodeUploadDescription({
+        type,
+        name,
+        mimeType: mimeType.toLowerCase(),
+        sizeBytes,
+      }).pipe(
+        Effect.mapError(() =>
+          refusedUpload(
+            `Attachment '${name}' cannot be sent: attachment type does not match the upload.`,
+          ),
+        ),
+      );
+      return {
+        id,
+        file: description,
+        bytes: fileSystem.stream(file).pipe(Stream.mapError(unavailable)),
+      };
+    }),
+  );
+});
 
 export const layer = McpToolAccess.toLayer(
   AttachmentToolkit,
@@ -118,82 +184,96 @@ export const layer = McpToolAccess.toLayer(
           }),
         { linkedCallers: "allowed" },
       ),
-      t3_thread_send_attachments: McpToolAccess.writesThreads(
-        (input) => [input.threadId],
-        (input) =>
+      t3_thread_send_attachments: McpToolAccess.afterForwarding(
+        McpToolAccess.writesThreads(
+          (input) => [input.threadId],
+          (input) =>
+            Effect.gen(function* () {
+              const { caller, projection, scope, threads } = yield* readThread(
+                input.threadId,
+                ["messages"],
+                input.attachments.every(Claims.attachmentIsPendingUpload)
+                  ? { messageIds: [] }
+                  : undefined,
+              );
+              yield* assertSendableThread(projection.thread, caller?.id);
+              const { commandId, messageId } = yield* attachmentSendIds(
+                scope,
+                projection.thread.id,
+                input,
+              );
+              const moved = threadMovedError(
+                { commandId, threadId: projection.thread.id },
+                projection.thread.handoff,
+              );
+              if (moved !== undefined && !(yield* threads.hasAcceptedReceipt(commandId))) {
+                return yield* movedThreadRefusal(moved);
+              }
+              if (projection.thread.archivedAt !== null)
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "Unarchive the target thread before sending attachments.",
+                });
+              const attachments = yield* resolveAttachmentReferences(
+                input.attachments,
+                projection.messages.flatMap((message) => message.attachments),
+              );
+              const result = yield* sendToThread({
+                retryable: input.clientRequestId !== undefined,
+                projectId: projection.thread.projectId,
+                threadId: projection.thread.id,
+                commandId,
+                messageId,
+                ...(caller === undefined ? {} : { senderThreadId: caller.id }),
+                // A linked environment's agent has no thread here; the link names it.
+                ...(caller === undefined && scope.client?.senderThread !== undefined
+                  ? { linkedSender: scope.client.senderThread }
+                  : {}),
+                text: input.message ?? "",
+                attachments,
+                mode: "auto",
+                createdBy: "agent",
+                creationSource: "mcp",
+              }).pipe(
+                Effect.mapError((error) => {
+                  switch (error._tag) {
+                    case "AttachmentSendConflictError":
+                      return new OrchestratorMcpFailure({
+                        code: "invalid_request",
+                        message: error.message,
+                      });
+                    case "AttachmentClaimError":
+                      return new OrchestratorMcpFailure({
+                        code: "orchestration_error",
+                        message: error.message,
+                      });
+                    default:
+                      return isThreadManagementError(error)
+                        ? threadManagementFailure(error)
+                        : dispatchFailure(error);
+                  }
+                }),
+              );
+              return {
+                threadId: projection.thread.id,
+                messageId,
+                runId: result.run.id,
+                status: result.run.status,
+              };
+            }),
+        ),
+        // The message there has its own copies, so the uploads here are done with.
+        (input, _environmentId, result) =>
           Effect.gen(function* () {
-            const { caller, projection, scope, threads } = yield* readThread(
-              input.threadId,
-              ["messages"],
-              input.attachments.every(Claims.attachmentIsPendingUpload)
-                ? { messageIds: [] }
-                : undefined,
-            );
-            yield* assertSendableThread(projection.thread, caller?.id);
-            const { commandId, messageId } = yield* attachmentSendIds(
-              scope,
-              projection.thread.id,
-              input,
-            );
-            const moved = threadMovedError(
-              { commandId, threadId: projection.thread.id },
-              projection.thread.handoff,
-            );
-            if (moved !== undefined && !(yield* threads.hasAcceptedReceipt(commandId))) {
-              return yield* movedThreadRefusal(moved);
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            for (const { id } of input.attachments) {
+              if (!uploadOwners.owns(id, McpInvocationContext.pendingUploadOwner(scope))) continue;
+              yield* Upload.deletePendingAttachment(id);
+              yield* uploadOwners.forget(id);
             }
-            if (projection.thread.archivedAt !== null)
-              return yield* new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message: "Unarchive the target thread before sending attachments.",
-              });
-            const attachments = yield* resolveAttachmentReferences(
-              input.attachments,
-              projection.messages.flatMap((message) => message.attachments),
-            );
-            const result = yield* sendToThread({
-              retryable: input.clientRequestId !== undefined,
-              projectId: projection.thread.projectId,
-              threadId: projection.thread.id,
-              commandId,
-              messageId,
-              ...(caller === undefined ? {} : { senderThreadId: caller.id }),
-              // A linked environment's agent has no thread here; the link names it.
-              ...(caller === undefined && scope.client?.senderThread !== undefined
-                ? { linkedSender: scope.client.senderThread }
-                : {}),
-              text: input.message ?? "",
-              attachments,
-              mode: "auto",
-              createdBy: "agent",
-              creationSource: "mcp",
-            }).pipe(
-              Effect.mapError((error) => {
-                switch (error._tag) {
-                  case "AttachmentSendConflictError":
-                    return new OrchestratorMcpFailure({
-                      code: "invalid_request",
-                      message: error.message,
-                    });
-                  case "AttachmentClaimError":
-                    return new OrchestratorMcpFailure({
-                      code: "orchestration_error",
-                      message: error.message,
-                    });
-                  default:
-                    return isThreadManagementError(error)
-                      ? threadManagementFailure(error)
-                      : dispatchFailure(error);
-                }
-              }),
-            );
-            return {
-              threadId: projection.thread.id,
-              messageId,
-              runId: result.run.id,
-              status: result.run.status,
-            };
+            return result;
           }),
+        (input) => openPendingUploads(uploadOwners, input.attachments),
       ),
     };
   }),
