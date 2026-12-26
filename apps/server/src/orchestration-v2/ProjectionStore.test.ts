@@ -15545,6 +15545,24 @@ it.effect("reads what a thread waits on without the thread", () =>
       [requestId("question"), requestId("approval")],
     );
     assert.deepEqual(itemIds(records), ["question", "approval", "secret", "link"]);
+    // The shell names one request and lists every other the thread waits on, both ways it is built.
+    const openIds = Effect.gen(function* () {
+      const stored = yield* store.getThreadShell(threadId);
+      const built = ProjectionStore.threadShellFromProjection(
+        yield* store.getThreadProjection(threadId),
+      );
+      assert.deepEqual(
+        stored?.pendingRuntimeRequest?.openIds,
+        built.pendingRuntimeRequest?.openIds,
+      );
+      return stored?.pendingRuntimeRequest?.openIds;
+    });
+    assert.deepEqual(yield* openIds, [
+      "item:waiting-read:link",
+      "item:waiting-read:secret",
+      requestId("approval"),
+      requestId("question"),
+    ]);
 
     // A message the user wrote after the link card moves past it.
     yield* store.apply(
@@ -15561,6 +15579,11 @@ it.effect("reads what a thread waits on without the thread", () =>
       "question",
       "approval",
       "secret",
+    ]);
+    assert.deepEqual(yield* openIds, [
+      "item:waiting-read:secret",
+      requestId("approval"),
+      requestId("question"),
     ]);
 
     yield* store.apply({
