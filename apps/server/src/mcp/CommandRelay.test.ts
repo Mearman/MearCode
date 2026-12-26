@@ -34,14 +34,14 @@ const text = (response: HttpServerResponse.HttpServerResponse) =>
 it.live.each(["linux", "darwin"] as const)(
   "starts a server on each client's first call, once a thread has saved its tools on %s",
   (platform) =>
-  Effect.gen(function* () {
-    let spawned = 0;
-    const native = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const cwd = yield* fs.makeTempDirectoryScoped();
-    const log = path.join(cwd, "starts");
-    const script = `
+    Effect.gen(function* () {
+      let spawned = 0;
+      const native = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const log = path.join(cwd, "starts");
+      const script = `
       require("node:fs").appendFileSync("starts", process.env.T3CODE_THREAD_ID + " ");
       let calls = 0;
       require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
@@ -52,115 +52,115 @@ it.live.each(["linux", "darwin"] as const)(
           {content:[{type:"text",text:"call "+ ++calls}]};
         console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
       });`;
-    const command = {
-      type: "stdio" as const,
-      command: process.execPath,
-      args: ["-e", script],
-      env: [],
-    };
-    const relayFor = Effect.fnUntraced(function* (thread: string) {
-      const relay = yield* CommandRelay.CommandRelay;
-      const gateway = yield* McpGateway.McpGateway;
-      const tools = agentTools(
-        [
-          { name: "counter", transport: command },
-          { name: "watcher", transport: command, eager: true },
-        ],
-        [],
-      );
-      const session: McpProviderSessionConfig = {
-        environmentId: EnvironmentId.make("environment"),
-        threadId: ThreadId.make(thread),
-        providerSessionId: thread,
-        providerInstanceId: ProviderInstanceId.make("codex"),
-        endpoint: "http://127.0.0.1:3773/mcp",
-        authorizationHeader: `Bearer ${thread}`,
-        browserToolsAvailable: false,
-        tools,
+      const command = {
+        type: "stdio" as const,
+        command: process.execPath,
+        args: ["-e", script],
+        env: [],
       };
-      yield* gateway.route({ ...session, tools, enabled: true, credentialId: thread });
-      const host = {
-        agent: "codex",
-        cwd,
-        environment: {},
-      };
-      const relayed = yield* relay.relay(session, host);
-      // Agents given their servers again, such as every turn, must see the same address.
-      assert.deepEqual((yield* relay.relay(session, host)).tools, relayed.tools);
-      const [counter, watcher] = relayed.tools?.servers ?? [];
-      assert.deepEqual(watcher?.transport, command);
-      if (counter?.transport.type !== "http") return assert.fail("not relayed");
-      assert.deepEqual(
-        counter.transport.headers.map(({ value }) => value),
-        [`Bearer ${thread}`],
-      );
-      const routes = yield* gateway.stdio(session.threadId, thread);
-      yield* Effect.addFinalizer(() => gateway.forgetThread(session.threadId));
-      const route = routes?.get(counter.transport.url.split("/up/")[1]!);
-      return route ?? assert.fail("no route");
-    });
-    const starts = fs.readFileString(log).pipe(Effect.map((all) => all.trim().split(" ")));
-
-    yield* Effect.gen(function* () {
-      const connect = Effect.fnUntraced(function* (
-        route: Effect.Success<ReturnType<typeof relayFor>>,
-      ) {
-        const hello = yield* route.handle("POST", undefined, rpc("initialize"));
-        const id = hello.headers["mcp-session-id"];
-        const list = yield* text(yield* route.handle("POST", id, rpc("tools/list")));
-        assert.include(list, "count");
-        return {
-          id,
-          call: route.handle("POST", id, rpc("tools/call")).pipe(Effect.flatMap(text)),
+      const relayFor = Effect.fnUntraced(function* (thread: string) {
+        const relay = yield* CommandRelay.CommandRelay;
+        const gateway = yield* McpGateway.McpGateway;
+        const tools = agentTools(
+          [
+            { name: "counter", transport: command },
+            { name: "watcher", transport: command, eager: true },
+          ],
+          [],
+        );
+        const session: McpProviderSessionConfig = {
+          environmentId: EnvironmentId.make("environment"),
+          threadId: ThreadId.make(thread),
+          providerSessionId: thread,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          endpoint: "http://127.0.0.1:3773/mcp",
+          authorizationHeader: `Bearer ${thread}`,
+          browserToolsAvailable: false,
+          tools,
         };
+        yield* gateway.route({ ...session, tools, enabled: true, credentialId: thread });
+        const host = {
+          agent: "codex",
+          cwd,
+          environment: {},
+        };
+        const relayed = yield* relay.relay(session, host);
+        // Agents given their servers again, such as every turn, must see the same address.
+        assert.deepEqual((yield* relay.relay(session, host)).tools, relayed.tools);
+        const [counter, watcher] = relayed.tools?.servers ?? [];
+        assert.deepEqual(watcher?.transport, command);
+        if (counter?.transport.type !== "http") return assert.fail("not relayed");
+        assert.deepEqual(
+          counter.transport.headers.map(({ value }) => value),
+          [`Bearer ${thread}`],
+        );
+        const routes = yield* gateway.stdio(session.threadId, thread);
+        yield* Effect.addFinalizer(() => gateway.forgetThread(session.threadId));
+        const route = routes?.get(counter.transport.url.split("/up/")[1]!);
+        return route ?? assert.fail("no route");
       });
-      // Nothing is saved yet, so the first thread has to start it.
-      yield* connect(yield* relayFor("first"));
-      assert.deepEqual(yield* starts, ["first"]);
+      const starts = fs.readFileString(log).pipe(Effect.map((all) => all.trim().split(" ")));
 
-      const second = yield* relayFor("second");
-      const parent = yield* connect(second);
-      const subagent = yield* connect(second);
-      assert.deepEqual(yield* starts, ["first"]);
-      assert.include(yield* parent.call, "call 1");
-      assert.include(yield* parent.call, "call 2");
-      assert.include(yield* subagent.call, "call 1");
-      assert.deepEqual(yield* starts, ["first", "second", "second"]);
-      // One client leaving does not take the other's server.
-      yield* second.handle("DELETE", subagent.id, undefined);
-      assert.include(yield* parent.call, "call 3");
+      yield* Effect.gen(function* () {
+        const connect = Effect.fnUntraced(function* (
+          route: Effect.Success<ReturnType<typeof relayFor>>,
+        ) {
+          const hello = yield* route.handle("POST", undefined, rpc("initialize"));
+          const id = hello.headers["mcp-session-id"];
+          const list = yield* text(yield* route.handle("POST", id, rpc("tools/list")));
+          assert.include(list, "count");
+          return {
+            id,
+            call: route.handle("POST", id, rpc("tools/call")).pipe(Effect.flatMap(text)),
+          };
+        });
+        // Nothing is saved yet, so the first thread has to start it.
+        yield* connect(yield* relayFor("first"));
+        assert.deepEqual(yield* starts, ["first"]);
 
-      // Switched off, its process stops. Its client's session still works once it is on again.
-      const gateway = yield* McpGateway.McpGateway;
-      yield* gateway.policyChanged(DEFAULT_SERVER_SETTINGS);
-      assert.include(yield* parent.call, "call 1");
-      // Each server started through the server's spawner, which gives a start its own turn.
-      assert.strictEqual(spawned, (yield* starts).length);
-    }).pipe(
-      Effect.provide(
-        CommandRelay.layer.pipe(
-          Layer.provideMerge(McpGateway.layer),
-          Layer.provideMerge(
-            ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
-          ),
-          Layer.provide(McpClientOAuth.layer),
-          Layer.provide(ServerSecretStore.layer),
-          Layer.provide(ServerConfig.layerTest(cwd, { prefix: "t3-command-relay-test-" })),
-          Layer.provide(Layer.merge(FetchHttpClient.layer, NodeCrypto.layer)),
-          Layer.provide(
-            Layer.succeed(
-              ChildProcessSpawner.ChildProcessSpawner,
-              ChildProcessSpawner.make((command) => {
-                spawned++;
-                return native.spawn(command);
-              }),
+        const second = yield* relayFor("second");
+        const parent = yield* connect(second);
+        const subagent = yield* connect(second);
+        assert.deepEqual(yield* starts, ["first"]);
+        assert.include(yield* parent.call, "call 1");
+        assert.include(yield* parent.call, "call 2");
+        assert.include(yield* subagent.call, "call 1");
+        assert.deepEqual(yield* starts, ["first", "second", "second"]);
+        // One client leaving does not take the other's server.
+        yield* second.handle("DELETE", subagent.id, undefined);
+        assert.include(yield* parent.call, "call 3");
+
+        // Switched off, its process stops. Its client's session still works once it is on again.
+        const gateway = yield* McpGateway.McpGateway;
+        yield* gateway.policyChanged(DEFAULT_SERVER_SETTINGS);
+        assert.include(yield* parent.call, "call 1");
+        // Each server started through the server's spawner, which gives a start its own turn.
+        assert.strictEqual(spawned, (yield* starts).length);
+      }).pipe(
+        Effect.provide(
+          CommandRelay.layer.pipe(
+            Layer.provideMerge(McpGateway.layer),
+            Layer.provideMerge(
+              ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
             ),
+            Layer.provide(McpClientOAuth.layer),
+            Layer.provide(ServerSecretStore.layer),
+            Layer.provide(ServerConfig.layerTest(cwd, { prefix: "t3-command-relay-test-" })),
+            Layer.provide(Layer.merge(FetchHttpClient.layer, NodeCrypto.layer)),
+            Layer.provide(
+              Layer.succeed(
+                ChildProcessSpawner.ChildProcessSpawner,
+                ChildProcessSpawner.make((command) => {
+                  spawned++;
+                  return native.spawn(command);
+                }),
+              ),
+            ),
+            Layer.provide(Layer.succeed(HostProcess.Platform, platform)),
           ),
-          Layer.provide(Layer.succeed(HostProcess.Platform, platform)),
         ),
-      ),
-    );
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("stops the server of a client that left without ending its session", () =>

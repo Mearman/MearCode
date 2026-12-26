@@ -10,9 +10,7 @@ let turns = Promise.resolve();
  * blocks the loop, so starts that wait here leave I/O served between any two of them.
  */
 export const startTurn = (): Promise<void> =>
-  (turns = turns.then(
-    () => new Promise<void>((resolve) => void NodeTimers.setImmediate(resolve)),
-  ));
+  (turns = turns.then(() => new Promise<void>((resolve) => void NodeTimers.setImmediate(resolve))));
 
 /** `startTurn` as an effect. */
 export const nextStartTurn: Effect.Effect<void> = Effect.promise(startTurn);

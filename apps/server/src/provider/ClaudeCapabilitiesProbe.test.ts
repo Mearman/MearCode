@@ -321,32 +321,32 @@ it.effect.each(["linux", "darwin"] as const)(
   "drops a launch that has not started as soon as the probe is interrupted on %s",
   (platform) =>
     Effect.gen(function* () {
-    const workspace = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
-    const waiting = yield* Deferred.make<void>();
-    let dropped = false;
-    // A spawn whose path check waits on a hung mount.
-    const spawner = ChildProcessSpawner.make(() =>
-      Deferred.succeed(waiting, undefined).pipe(
-        Effect.andThen(Effect.never),
-        Effect.onInterrupt(() =>
-          Effect.sync(() => {
-            dropped = true;
-          }),
+      const workspace = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const waiting = yield* Deferred.make<void>();
+      let dropped = false;
+      // A spawn whose path check waits on a hung mount.
+      const spawner = ChildProcessSpawner.make(() =>
+        Deferred.succeed(waiting, undefined).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              dropped = true;
+            }),
+          ),
+          Effect.interruptible,
         ),
-        Effect.interruptible,
-      ),
-    );
-    const probe = yield* probeClaudeCapabilities(
-      yield* decodeClaudeSettings({ binaryPath: "/hung/claude" }),
-      { PATH: hostPath, HOME: workspace },
-      workspace,
-    ).pipe(
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      Effect.provideService(HostProcess.Platform, platform),
-      Effect.forkChild,
-    );
-    yield* Deferred.await(waiting);
-    yield* Fiber.interrupt(probe);
-    assert.isTrue(dropped);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      );
+      const probe = yield* probeClaudeCapabilities(
+        yield* decodeClaudeSettings({ binaryPath: "/hung/claude" }),
+        { PATH: hostPath, HOME: workspace },
+        workspace,
+      ).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(HostProcess.Platform, platform),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(waiting);
+      yield* Fiber.interrupt(probe);
+      assert.isTrue(dropped);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

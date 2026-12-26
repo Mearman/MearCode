@@ -10,7 +10,10 @@ const moduleUrl = "data:text/javascript,throw new Error()";
 
 it.live.each([
   ["device discovery", () => listNativeSpeechGpuDevices(moduleUrl)],
-  ["a model load", (signal: AbortSignal) => loadNativeSpeechModel("asr.gguf", signal, moduleUrl, "cpu")],
+  [
+    "a model load",
+    (signal: AbortSignal) => loadNativeSpeechModel("asr.gguf", signal, moduleUrl, "cpu"),
+  ],
   [
     "a synthesis model load",
     (signal: AbortSignal) =>
