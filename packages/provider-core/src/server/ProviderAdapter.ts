@@ -1104,12 +1104,14 @@ export interface ProviderAdapterSessionRuntime {
   }) => Effect.Effect<
     {
       readonly matched: ReadonlyArray<string>;
+      /** Ids this session listed for this provider thread whose work no longer runs. */
+      readonly finished?: ReadonlyArray<string>;
       /**
        * Why nothing matched. `foreground_subagent`: the tasks run and were marked, but stop when the
-       * subagent that owns them ends its turn, so they cannot wake it. The others are for analytics:
-       * whether this session ever listed one of the ids.
+       * subagent that owns them ends its turn, so they cannot wake it. `never_listed` is for
+       * analytics: this session never listed any of the ids.
        */
-      readonly unmatchedKind?: "finished" | "never_listed" | "foreground_subagent";
+      readonly unmatchedKind?: "never_listed" | "foreground_subagent";
     },
     ProviderAdapterError
   >;

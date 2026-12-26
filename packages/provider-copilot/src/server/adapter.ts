@@ -14,6 +14,7 @@ import {
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { parseElicitationForm } from "@t3tools/provider-acp/server/elicitationForm";
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
+import { rememberListedTaskId } from "@t3tools/provider-core/server/listedTaskIds";
 import {
   makeProviderFailure,
   makeProviderRetryTurnItem,
@@ -298,6 +299,7 @@ interface ThreadState {
   readonly notices: Array<SideProblem>;
   taskRevision: number;
   readonly shells: Map<string, BackgroundShell>;
+  readonly listedShellIds: Set<string>;
   context: { readonly usedTokens: number; readonly maxTokens: number } | undefined;
 }
 
@@ -1814,6 +1816,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             for (const task of next.tasks) {
               if (task.type !== "shell" || task.status !== "running") continue;
               if (task.executionMode === "sync") continue;
+              rememberListedTaskId(state.listedShellIds, task.id);
               const known = state.shells.get(task.id);
               running.set(
                 task.id,
@@ -2495,6 +2498,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             notices: [],
             taskRevision: 0,
             shells: new Map(),
+            listedShellIds: new Set(),
             context: undefined,
           };
           threads.set(nativeId, state);
@@ -3038,7 +3042,10 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                 return true;
               });
               if (state !== undefined && matched.length > 0) yield* publishThread(state);
-              return { matched };
+              const finished = [...new Set(taskIds)].filter(
+                (taskId) => !state?.shells.has(taskId) && state?.listedShellIds.has(taskId),
+              );
+              return { matched, ...(finished.length === 0 ? {} : { finished }) };
             }),
           ),
         stopSubagent: ({ providerThread, nativeTaskId, requestedAt }) =>
