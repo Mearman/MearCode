@@ -4320,9 +4320,7 @@ const make = Effect.gen(function* () {
       );
       const page = counted.flatMap(({ id }) => shells.get(id) ?? []);
       const currentThreadId = parent?.thread.id ?? null;
-      const items = page.map((shell) =>
-        listItemFromShell(scope, shell, nowMs),
-      );
+      const items = page.map((shell) => listItemFromShell(scope, shell, nowMs));
       const envelope = { projectId, currentThreadId, total };
       const rows = listRowsFor<OrchestratorMcpThreadListRow>(
         "t3_thread_list",

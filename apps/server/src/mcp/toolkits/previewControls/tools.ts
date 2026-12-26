@@ -3,7 +3,11 @@ import {
   OrchestratorMcpFailure,
   orchestratorMcpListPage,
 } from "@t3tools/contracts/orchestratorMcp";
-import { PreviewListResult, PreviewTabId } from "@t3tools/contracts/preview";
+import {
+  PreviewListResult,
+  PreviewSessionSnapshot,
+  PreviewTabId,
+} from "@t3tools/contracts/preview";
 import { PreviewAutomationError } from "@t3tools/contracts/previewAutomation";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
