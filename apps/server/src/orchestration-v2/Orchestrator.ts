@@ -21789,6 +21789,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             yield* writeSystemEvents([yield* restartRetryPendingEvent(source, false)]);
           }
           if (thread.archivedAt !== null) return;
+          // Only a turn cut short, or a failed continuation of one, left the queue waiting here.
+          // Lost background work queues the same effect for runs that merely ended or failed.
+          const cut =
+            source?.status === "cancelled" ||
+            (source?.status === "failed" && source.restartContinuationOfRunId !== undefined);
+          if (!cut) return;
           yield* releaseUnattendedHolds(input.threadId, input.sourceRunId);
           yield* startNextQueuedRun(input.threadId);
         }),

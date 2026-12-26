@@ -517,6 +517,35 @@ describe("Spec: Turns cut by a lost provider", () => {
     );
   });
 
+  // The crash leaves only a note about the command, so nothing was cut and nothing is owed.
+  it.effect("keeps a queued agent message held after a crash with continuing off", () => {
+    const crashing = Story.make({
+      name: "cut-off-held",
+      continueThreadsAfterServerUpdate: false,
+      providers: { claudeAgent: { driver: "claudeAgent", backgroundTasksEndWithProcess: true } },
+    });
+    const t1 = Thread.ref("cut-off-held");
+    return crashing(
+      Story.runningTurn(t1, "work"),
+      Story.emit(
+        Provider.backgroundTasks(t1, [
+          { taskId: "b8sleep180", kind: "command", description: "sleep 180", awaited: true },
+        ]),
+      ),
+      Story.when(Thread.queue(t1, "report back", { createdBy: "agent", creationSource: "mcp" })),
+      Story.emit(
+        Provider.turnFailed(t1, { message: "The API is unreachable.", class: "transport_error" }),
+      ),
+      Story.runs(t1, ["failed", "queued:held"]),
+      // The process dies later and takes the command with it.
+      Story.emit(Provider.streamEnded(t1)),
+      Story.events(t1, (events) =>
+        assert.isTrue(events.some((e) => e.type === "run.background-work-cancelled")),
+      ),
+      Story.runs(t1, ["failed", "queued:held"]),
+    );
+  });
+
   it.effect("fails a cut turn as before when continuing is off", () => {
     const t1 = Thread.ref("cut-off");
     return off(

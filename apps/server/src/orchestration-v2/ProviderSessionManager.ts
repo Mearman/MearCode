@@ -1910,6 +1910,8 @@ export const layerWithOptions = (
               !released.endedTurns.has(busyTurnKey(released.providerThreadId, run.ordinal))
             )
               continue;
+            // An ordinary failure is not continued, whatever it took with it.
+            if (run.status === "failed" && run.restartContinuationOfRunId === undefined) continue;
             effects.push({
               id: `effect:restart-continuation:${run.id}`,
               commandId: CommandId.make(`command:provider-exit-continuation:${run.id}`),
