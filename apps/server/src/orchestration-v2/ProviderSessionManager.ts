@@ -1728,6 +1728,7 @@ export const layerWithOptions = (
             ReleasedProviderThread,
             "threadId" | "providerSessionId" | "providerThreadId" | "lostTasks" | "lostItems"
           >,
+          options?: { readonly activeRunsOnly: true },
         ) {
           const { threadId, providerSessionId, lostTasks, lostItems } = released;
           if (lostTasks.length === 0 && lostItems.length === 0) return;
@@ -1755,6 +1756,11 @@ export const layerWithOptions = (
           for (const { providerThreadId, work } of lost) {
             const run = latestStartedRun(runs, providerThreadId);
             if (run === undefined) continue;
+            if (
+              options?.activeRunsOnly === true &&
+              !(run.status === "preparing" || run.status === "starting" || run.status === "running")
+            )
+              continue;
             const entry = workByRun.get(run.id) ?? { run, work: [] };
             entry.work.push(work);
             workByRun.set(run.id, entry);
@@ -2007,6 +2013,19 @@ export const layerWithOptions = (
                   });
                   if (input.cancelIdleFiber !== false) {
                     yield* cancelIdleFiber(entry.idleFiber);
+                  }
+                  // A turn still running is cut once subscribers fail, and its continuation
+                  // names only the work already recorded on the run.
+                  if (input.reason === "runtime_error") {
+                    yield* Effect.forEach(
+                      releasedProviderThreads,
+                      (thread) =>
+                        writeReleasedWorkNote(
+                          { ...thread, lostItems: [] },
+                          { activeRunsOnly: true },
+                        ),
+                      { discard: true },
+                    ).pipe(logReleaseFailure(input.providerSessionId));
                   }
                   const afterDrain = Effect.forEach(
                     releasedProviderThreads,

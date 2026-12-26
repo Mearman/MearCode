@@ -21277,38 +21277,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
   );
 
-  const noteContinuationRefused = Effect.fn("Orchestrator.noteContinuationRefused")(function* (input: {
-    readonly threadId: ThreadId;
-    readonly sourceRunId: RunId;
-    readonly message: string;
-  }) {
-    const toError = (cause: unknown) =>
-      new OrchestratorProjectionError({ threadId: input.threadId, cause });
-    const run = yield* projectionStore
-      .getRun(input.threadId, input.sourceRunId)
-      .pipe(Effect.mapError(toError));
-    if (run === undefined) return;
-    const now = yield* DateTime.now;
-    yield* writeSystemEvents([
-      {
-        type: "turn-item.updated",
-        threadId: input.threadId,
-        runId: run.id,
-        ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
-        providerInstanceId: run.providerInstanceId,
-        occurredAt: now,
-        payload: continuationRefusedItem({
-          id: idAllocator.derive.runSignalTurnItem({
-            runId: run.id,
-            signal: "continuation-refused",
+  const noteContinuationRefused = Effect.fn("Orchestrator.noteContinuationRefused")(
+    function* (input: {
+      readonly threadId: ThreadId;
+      readonly sourceRunId: RunId;
+      readonly message: string;
+    }) {
+      const toError = (cause: unknown) =>
+        new OrchestratorProjectionError({ threadId: input.threadId, cause });
+      const run = yield* projectionStore
+        .getRun(input.threadId, input.sourceRunId)
+        .pipe(Effect.mapError(toError));
+      if (run === undefined) return;
+      const now = yield* DateTime.now;
+      yield* writeSystemEvents([
+        {
+          type: "turn-item.updated",
+          threadId: input.threadId,
+          runId: run.id,
+          ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: continuationRefusedItem({
+            id: idAllocator.derive.runSignalTurnItem({
+              runId: run.id,
+              signal: "continuation-refused",
+            }),
+            run,
+            message: input.message,
+            now,
           }),
-          run,
-          message: input.message,
-          now,
-        }),
-      },
-    ]).pipe(Effect.mapError(toError));
-  });
+        },
+      ]).pipe(Effect.mapError(toError));
+    },
+  );
 
   const recoverDelegatedTask = Effect.fn("Orchestrator.recoverDelegatedTask")(
     function* (

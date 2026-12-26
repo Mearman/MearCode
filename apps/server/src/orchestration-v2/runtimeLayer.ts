@@ -176,8 +176,6 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
       PreviewAgentActivity.layer,
       layerCheckpointServiceProvided,
       layerEventSink,
-      EffectOutbox.layer,
-      ProjectionStore.layer,
       ThreadViewers.layer,
       IdAllocator.layer,
       layerProviderEventIngestorProvided,
@@ -185,6 +183,7 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
       ThreadCommandExecutor.layer,
     ),
   ),
+  Layer.provide(Layer.mergeAll(EffectOutbox.layer, ProjectionStore.layer)),
 );
 
 const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pipe(

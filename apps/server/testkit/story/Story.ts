@@ -30,6 +30,7 @@ export const Story = {
   restoreDatabase: Step.restoreDatabase,
   browserFocus: Step.browserFocus,
   resumeQueuedRuns: Step.resumeQueuedRuns,
+  updateSettings: Step.updateSettings,
   advance: Step.advance,
   reconcile: Step.reconcile,
   runningTurn: Step.runningTurn,

@@ -1,3 +1,4 @@
+import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2DomainEvent,
@@ -93,6 +94,7 @@ export type Step =
       readonly expected: boolean;
     }
   | { readonly _tag: "ResumeQueuedRuns" }
+  | { readonly _tag: "UpdateSettings"; readonly patch: ServerSettingsPatch }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
       readonly _tag: "Reconcile";
@@ -212,6 +214,11 @@ export const browserFocus = (threadId: ThreadId, expected: boolean): Step => ({
 });
 
 export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
+
+export const updateSettings = (patch: ServerSettingsPatch): Step => ({
+  _tag: "UpdateSettings",
+  patch,
+});
 
 /** Runs a self-contained effect outside the server, such as a change to the workspace. */
 export const run = (

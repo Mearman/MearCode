@@ -747,7 +747,10 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly relatedThreadIds?: ReadonlyArray<ThreadId>;
   readonly relatedProviderThreadIds?: ReadonlyArray<ProviderThreadId>;
   readonly readLatestProviderTurnOrdinal?: ProviderAdapter.ProviderAdapterTurnInput["readLatestProviderTurnOrdinal"];
-  readonly shouldStartProviderTurn?: () => Effect.Effect<boolean, ProjectionStore.ProjectionStoreV2Error>;
+  readonly shouldStartProviderTurn?: () => Effect.Effect<
+    boolean,
+    ProjectionStore.ProjectionStoreV2Error
+  >;
   readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStore.ProjectionStoreV2Error>;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
   readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
@@ -888,7 +891,10 @@ export const layer: Layer.Layer<
         readonly checkpointScope: OrchestrationV2CheckpointScope;
         readonly providerThread: OrchestrationV2ProviderThread;
         readonly attempt: OrchestrationV2RunAttempt;
-        readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStore.ProjectionStoreV2Error>;
+        readonly shouldFinalizeRun?: () => Effect.Effect<
+          boolean,
+          ProjectionStore.ProjectionStoreV2Error
+        >;
         readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
         readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
         readonly openRunOwnedSubagents?: OpenRunOwnedSubagentProjection;
@@ -1590,7 +1596,10 @@ export const layer: Layer.Layer<
           } satisfies LossCut;
         });
         // A failure to decide must not leave the run unsettled.
-        const lossCut = (providerTurn: OrchestrationV2ProviderTurn | null, promptDropped: boolean) =>
+        const lossCut = (
+          providerTurn: OrchestrationV2ProviderTurn | null,
+          promptDropped: boolean,
+        ) =>
           planLossCut(providerTurn, promptDropped).pipe(
             Effect.catchCauseIf(
               (cause) => !Cause.hasInterruptsOnly(cause),
