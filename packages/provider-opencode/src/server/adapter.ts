@@ -1202,6 +1202,9 @@ function isMessageAbortedError(event: Extract<OpenCodeEvent, { type: "session.er
   return event.properties.error?.name === "MessageAbortedError";
 }
 
+// Tries to settle a turn before a subagent with an unreadable history is taken as unfinished.
+const SUBAGENT_READ_ATTEMPTS = 6;
+
 // The reply to the newest user message (a steer or a compaction's "continue" is one), and whether
 // OpenCode's own loop would have ended on it.
 function openCodeHistoryOutcome(history: ReadonlyArray<OpenCodeMessageWithParts>) {
@@ -2415,6 +2418,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             );
             if (Option.isNone(read)) {
               unread = true;
+              const launch = context.launch ?? taskParts.get(id);
+              if (runningSubagents.has(id) && launch !== undefined)
+                unfinished.push({ context, part: launch });
               continue;
             }
             const prompts = read.value.filter(({ info }) => info.role === "user");
@@ -2451,7 +2457,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         // A server that came back may have restarted, and then nothing ever ends the turn it had.
         // True when it could not say yet and has to be asked again.
         const settleForgottenTurn = Effect.fnUntraced(
-          function* (state: OpenCodeThreadState, turn: ActiveOpenCodeTurn) {
+          function* (state: OpenCodeThreadState, turn: ActiveOpenCodeTurn, attempt: number) {
             const threadId = state.providerThread.appThreadId;
             if (
               !turnIsLive(state, turn) ||
@@ -2480,7 +2486,8 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             const history = promptIndex < 0 ? [] : messages.slice(promptIndex);
             const { unfinished, unread } = yield* replayHistory(state, history, statuses);
             if ((statuses[sessionID]?.type ?? "idle") !== "idle") return false;
-            if (unread) return true;
+            // A subagent history that keeps failing to read must not hold the turn open for ever.
+            if (unread && attempt < SUBAGENT_READ_ATTEMPTS) return true;
             const endUnfinished = Effect.forEach(
               unfinished,
               (subagent) => endSubagent(subagent, "failed"),
@@ -2528,6 +2535,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           connectionNumber: number,
         ) {
           let delay = Duration.seconds(1);
+          let attempt = 1;
           let again = true;
           while (again) {
             yield* Effect.sleep(delay);
@@ -2535,7 +2543,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             again = yield* eventPermit.withPermit(
               Effect.suspend(() =>
                 reconnects === connectionNumber
-                  ? settleForgottenTurn(state, turn)
+                  ? settleForgottenTurn(state, turn, ++attempt)
                   : Effect.succeed(false),
               ),
             );
@@ -2547,7 +2555,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           for (const state of threads.values()) {
             const turn = state.activeTurn;
             if (turn === null || !turn.isRoot) continue;
-            if (yield* settleForgottenTurn(state, turn)) {
+            if (yield* settleForgottenTurn(state, turn, 1)) {
               yield* retryForgottenTurn(state, turn, connectionNumber).pipe(Effect.forkIn(scope));
             }
           }
