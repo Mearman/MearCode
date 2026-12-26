@@ -355,8 +355,12 @@ const threadOnBox = (threadId: ThreadId, movedTo?: MovedAgain) => {
 
 // Stands in for the linked environments: `attic` is unreachable, and `there` on `box` can say it
 // moved again, to `attic` or back to where it started. With `older`, it says so as a peer that names
-// a destination only on `t3_thread_read` does.
-const makeLinkServer = (movedAgain?: MovedAgain, older = false) => {
+// a destination only on `t3_thread_read` does. With `readFailure`, that read fails there.
+const makeLinkServer = (
+  movedAgain?: MovedAgain,
+  older = false,
+  readFailure?: OrchestratorMcpFailure,
+) => {
   const threads = layerThreads();
   const layerPeerClient = Layer.succeed(
     PeerMcpClient.PeerMcpClient,
@@ -370,6 +374,9 @@ const makeLinkServer = (movedAgain?: MovedAgain, older = false) => {
               message: "Attic did not answer.",
             }),
           );
+        }
+        if (input.tool === "t3_thread_read" && readFailure !== undefined) {
+          return Effect.fail(readFailure);
         }
         const { threadId, runId } = input.arguments as { threadId: ThreadId; runId?: RunId };
         const next = threadId === there ? movedAgain : undefined;
@@ -712,6 +719,29 @@ it.effect("does not take an older peer's copy for the latest state of a thread t
   }).pipe(
     Effect.provide(
       makeLinkServer({ environmentId: attic, label: "Attic", threadId: furtherId }, true),
+    ),
+  ),
+);
+
+it.effect("keeps the latest state a peer gave when it cannot then say if the thread moved on", () =>
+  Effect.gen(function* () {
+    expect(yield* call("reads_latest", { threadId: departedId })).toMatchObject({
+      ran: `${box} ${there}`,
+      moved: { environmentId: box, threadId: there, followed: true },
+    });
+    const direct = yield* call("reads_latest", { environmentId: box, threadId: openId });
+    expect(direct.ran).toBe(`${box} ${openId}`);
+    expect(direct.moved).toBeUndefined();
+  }).pipe(
+    Effect.provide(
+      makeLinkServer(
+        undefined,
+        true,
+        new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "The linked environment's answer did not match this version.",
+        }),
+      ),
     ),
   ),
 );
