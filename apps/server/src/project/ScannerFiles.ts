@@ -80,15 +80,9 @@ export const AnswerDeadline = Context.Reference<Effect.Effect<void>>(
   },
 );
 
-/** Completes when a path that a read timed out on has had long enough to answer. Tests replace it. */
-export const PathDeadline = Context.Reference<Effect.Effect<void>>(
-  "t3/project/ScannerFiles/PathDeadline",
-  {
-    defaultValue: () =>
-      Effect.sleep("5 seconds").pipe(
-        Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
-      ),
-  },
+/** How long a path that a read timed out on has to answer. Counts real time, as disks do. */
+const pathDeadline = Effect.sleep("5 seconds").pipe(
+  Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
 );
 
 /** The file system of the server's own folders, when the scanner's reads another way. */
@@ -283,13 +277,12 @@ export const makeHelperClient = (host: {
     function* (path: string) {
       if ([...probing].some((other) => isAtOrBelow(path, other))) return;
       probing.add(path);
-      const deadline = yield* PathDeadline;
       const place = { path, operation: "find-sessions" as const };
       let listed: BlockedListing | undefined;
       const asked = touch(path);
       const answer = yield* Effect.forkChild(asked, { startImmediately: true });
       const waited = Effect.promise(() => prober?.ready ?? Promise.resolve(false)).pipe(
-        Effect.andThen(deadline),
+        Effect.andThen(pathDeadline),
         Effect.andThen(
           Effect.sync(() => {
             listed = host.blockedPaths.report({ ...place, cause: "stalled" });
