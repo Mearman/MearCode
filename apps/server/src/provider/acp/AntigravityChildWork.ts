@@ -1640,11 +1640,9 @@ const fullTaskId = (conversationId: string, taskId: string) =>
   taskId.includes("/") ? taskId : `${conversationId}/${taskId}`;
 
 /**
- * Sorts the task ids an agent names into those its transcripts still show running and those that
- * ended; the rest were never announced. `holdableRunning` says whether any task, named or not,
- * still runs that could hold a turn: the root conversation's, and not a daemon. A bare `task-N`
- * names the root conversation's task. Reads the root's transcript and inbox and its
- * subagents', and fails if a transcript cannot be read.
+ * Splits the named task ids into running and ended ones by the root's and subagents' records;
+ * unannounced ids are in neither, and a bare `task-N` is the root's. `holdableRunning`: any root
+ * task other than a daemon still runs. Fails if a transcript cannot be read.
  */
 export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgroundTasks")(
   function* (input: {
