@@ -75,6 +75,7 @@ export const Onboarding = {
       readonly reason: ConnectionBlockedError["reason"];
       readonly traceId?: string;
       readonly expectZeroTokenExchanges?: boolean;
+      readonly savedEnvironment?: ConnectionBlockedError["savedEnvironment"];
     },
   ): StoryStep {
     return expectStep(`pairing ${ref.environmentId} blocked (${options.reason})`, (state) =>
@@ -96,6 +97,9 @@ export const Onboarding = {
             _tag: "ConnectionBlockedError",
             reason: options.reason,
             ...(options.traceId === undefined ? {} : { traceId: options.traceId }),
+            ...(options.savedEnvironment === undefined
+              ? {}
+              : { savedEnvironment: options.savedEnvironment }),
           });
         }
         if (options.expectZeroTokenExchanges === true) {
@@ -431,6 +435,59 @@ export const Onboarding = {
           : [],
       );
       expect(Object.fromEntries(sources)).toEqual(expected);
+    });
+  },
+
+  /** The saved bearer routes, by the origin and with the token each one signs in with. */
+  expectRouteTokens(ref: HostRef, expected: Readonly<Record<string, string>>): StoryStep {
+    return expectStep(`${ref.environmentId} route tokens`, (state) => {
+      const tokens = [...state.storage.profiles.values()].flatMap((profile) => {
+        if (
+          profile._tag !== "BearerConnectionProfile" ||
+          profile.environmentId !== ref.environmentId
+        ) {
+          return [];
+        }
+        const credential = state.storage.credentials.get(profile.connectionId);
+        return [
+          [
+            new URL(profile.httpBaseUrl).origin,
+            credential?._tag === "BearerConnectionCredential" ? credential.token : null,
+          ] as const,
+        ];
+      });
+      expect(Object.fromEntries(tokens)).toEqual(expected);
+      // A credential left behind by a removed route would still be on the device.
+      expect(state.storage.credentials.size).toBe(Object.keys(expected).length);
+    });
+  },
+
+  /** `code` was redeemed once, at `origin`, and `origin` never saw any of `savedTokens`. */
+  expectRedeemedOnce(
+    ref: HostRef,
+    options: {
+      readonly code: string;
+      readonly origin: string;
+      readonly savedTokens: ReadonlyArray<string>;
+    },
+  ): StoryStep {
+    return expectStep(`${options.code} redeemed once at ${options.origin}`, (state) => {
+      const host = state.host(ref);
+      const redeemed = host.httpRequests.filter(
+        (request) =>
+          request.pathname === "/oauth/token" &&
+          new URLSearchParams(request.body ?? "").get("subject_token") === options.code,
+      );
+      expect(redeemed.map((request) => new URL(request.url).origin)).toEqual([options.origin]);
+      const seen = JSON.stringify([
+        host.httpRequests.filter((request) => new URL(request.url).origin === options.origin),
+        host.sockets
+          .filter((socket) => new URL(socket.url).host === new URL(options.origin).host)
+          .map(({ url, headers, sent }) => ({ url, headers, sent })),
+      ]);
+      // The connection itself reached the address, so the check below had something to read.
+      expect(seen).toContain("/api/auth/websocket-ticket");
+      for (const token of options.savedTokens) expect(seen).not.toContain(token);
     });
   },
 
