@@ -4,11 +4,16 @@ import type {
   OrchestrationV2ShellSnapshot,
   ThreadRelayedQuestion,
 } from "@t3tools/contracts/orchestrationV2";
+import * as Cause from "effect/Cause";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
+import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
+import { isLinkedThreadGone, type LinkedThreadView } from "../linkedThread.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
+import type { LinkedThreadViewTarget } from "./peerLinks.ts";
 import type { PendingThreadRequests, ThreadPendingUserInput } from "./threadRequests.ts";
 
 /** Another thread's question as the thread it was relayed to shows it. */
@@ -21,7 +26,7 @@ export interface RelayedQuestion {
     | { readonly type: "ready"; readonly request: ThreadPendingUserInput }
     | { readonly type: "loading" }
     | { readonly type: "failed" }
-    /** This client has no connection to the asking thread's environment, so it cannot say more. */
+    /** This client has no connection to the asking thread's environment, or has lost it. */
     | { readonly type: "unreachable" };
 }
 
@@ -41,10 +46,14 @@ const sameQuestion = (a: RelayedQuestion, b: RelayedQuestion) =>
 
 /**
  * The questions relayed to a thread that still wait on the user. Each is read from the thread that
- * asked, so one that is answered, dismissed or stopped anywhere leaves by itself.
+ * asked, so one that is answered, dismissed or stopped anywhere leaves by itself. Without a
+ * connection to that thread's environment, the environment that links to it says when it closes.
  */
 export function createRelayedQuestionsAtom(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
+  readonly connectionPhaseAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<EnvironmentConnectionPhase | undefined>;
   readonly snapshotAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<OrchestrationV2ShellSnapshot | null>;
@@ -52,22 +61,62 @@ export function createRelayedQuestionsAtom(input: {
   /** Reads pending requests without subscribing to their thread. */
   readonly pendingRequestsAtom: (ref: ScopedThreadRef) => Atom.Atom<PendingThreadRequests | null>;
   readonly loadFailedAtom: (ref: ScopedThreadRef) => Atom.Atom<boolean>;
+  /** Streams a linked environment's thread through the environment that holds the link. */
+  readonly linkedThreadViewAtom: (
+    target: LinkedThreadViewTarget,
+  ) => Atom.Atom<AsyncResult.AsyncResult<LinkedThreadView, unknown>>;
 }) {
+  // A closed question never opens again, so its thread's stream is not kept open for it.
+  const closed = new Set<string>();
+  const isClosedElsewhere = (
+    get: Atom.Context,
+    viaEnvironmentId: EnvironmentId,
+    relay: ThreadRelayedQuestion,
+  ): boolean => {
+    const key = relayedQuestionKey(relay);
+    if (closed.has(key)) return true;
+    const { environmentId, threadId, requestId } = relay;
+    const read = get(
+      input.linkedThreadViewAtom({
+        environmentId: viaEnvironmentId,
+        input: { environmentId, threadId },
+      }),
+    );
+    if (AsyncResult.isFailure(read)) return isLinkedThreadGone(Cause.squash(read.cause));
+    if (!AsyncResult.isSuccess(read)) return false;
+    const { error, thread } = read.value;
+    // A stream that was lost still holds the thread as it was before.
+    if (error !== null || thread.projection === null) return false;
+    const request = thread.projection.runtimeRequests.find(({ id }) => id === requestId);
+    // A page always holds the pending ones, but a new one can reach it after the relay does.
+    if (request === undefined) return true;
+    if (request.status === "pending") return false;
+    closed.add(key);
+    return true;
+  };
   const family = Atom.family((key: string) => {
     let previous = NONE;
     return Atom.make((get) => {
-      const relays = get(input.threadShellAtom(parseThreadKey(key)))?.source.relayedQuestions;
+      const ref = parseThreadKey(key);
+      const relays = get(input.threadShellAtom(ref))?.source.relayedQuestions;
       if (relays === undefined || relays.length === 0) return (previous = NONE);
       const next = relays.flatMap((relay): ReadonlyArray<RelayedQuestion> => {
         const { environmentId, threadId, requestId } = relay;
         const thread = { environmentId, threadId };
+        const unreachable = (title: string): ReadonlyArray<RelayedQuestion> =>
+          isClosedElsewhere(get, ref.environmentId, relay)
+            ? []
+            : [{ relay, thread, title, state: { type: "unreachable" } }];
         const catalog = get(input.catalogValueAtom);
         if (catalog.entries.get(environmentId)?.enabled !== true) {
-          return catalog.isReady
-            ? [{ relay, thread, title: relay.title, state: { type: "unreachable" } }]
-            : [];
+          return catalog.isReady ? unreachable(relay.title) : [];
         }
+        const phase = get(input.connectionPhaseAtom(environmentId));
         const shell = get(input.threadShellAtom(thread));
+        // What was read before the connection was lost may miss this question, or still hold it.
+        if (phase !== "connected" && phase !== "connecting") {
+          return unreachable(shell?.title ?? relay.title);
+        }
         if (shell === null) {
           return get(input.snapshotAtom(environmentId)) === null
             ? [{ relay, thread, title: relay.title, state: { type: "loading" } }]

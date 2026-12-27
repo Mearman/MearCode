@@ -28,4 +28,4 @@ When a thread is waiting on a question that only you can answer, the agent of an
 - **Answer in either place.** Your answer goes straight to the thread that asked, and only the first one counts. The question leaves both threads once it is answered, dismissed or no longer needed.
 - **Attachments**: To attach files to an answer, open the thread that asked.
 - **Remove from this thread** hides the question where it was shown. It stays open in the thread that asked.
-- **Machines you are not connected to**: You see which thread asked and can open it, but need to connect to that machine to answer.
+- **Machines you are not connected to**: You see which thread asked and can open it, but need to connect to that machine to answer. The same goes for a machine that is offline.
