@@ -204,10 +204,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
         { name, screen, conditions }: (typeof CLIENTS)[number],
         options: Pick<Parameters<typeof startMeasuredClient>[0], "before" | "slowAnswer"> = {},
       ) {
-        const { shown } = yield* connect(conditions, {
+        const { client, shown } = yield* connect(conditions, {
           screen,
           ...options,
         });
+        yield* client.atoms.refreshed;
         return {
           client: name,
           openEnvironment: OPEN_MACHINE,
