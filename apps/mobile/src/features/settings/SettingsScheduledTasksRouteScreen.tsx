@@ -77,6 +77,7 @@ import {
   SCHEDULED_TASK_SEND_MODE_COPY,
   SCHEDULED_TASK_SEND_MODES,
 } from "@t3tools/client-runtime/scheduled-task-send-mode";
+import { scheduledTaskSkippedRunNote } from "@t3tools/client-runtime/scheduled-task-skipped-run";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { usePreparedConnection } from "../../state/session";
 import { buildModelOptions } from "../../lib/modelOptions";
@@ -1740,6 +1741,11 @@ function EnvironmentTasks({
                   <T>
                     Last run failed: <Var>{task.lastRunError}</Var>
                   </T>
+                </Text>
+              ) : null}
+              {task.lastSkippedRun ? (
+                <Text className="text-sm text-foreground-muted" numberOfLines={3}>
+                  {scheduledTaskSkippedRunNote(task, m)}
                 </Text>
               ) : null}
             </Pressable>

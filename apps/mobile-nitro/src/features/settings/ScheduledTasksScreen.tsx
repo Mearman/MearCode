@@ -23,6 +23,7 @@ import {
   SCHEDULED_TASK_SEND_MODE_COPY,
   SCHEDULED_TASK_SEND_MODES,
 } from "@t3tools/client-runtime/scheduled-task-send-mode";
+import { scheduledTaskSkippedRunNote } from "@t3tools/client-runtime/scheduled-task-skipped-run";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   isAtomCommandInterrupted,
@@ -254,6 +255,11 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
             {task.lastRunError ? (
               <Text fontSize={14} color={theme.danger} numberOfLines={2}>
                 {m(msg`Last run failed: ${{ error: task.lastRunError }}`)}
+              </Text>
+            ) : null}
+            {task.lastSkippedRun ? (
+              <Text fontSize={14} color={theme.secondary} numberOfLines={3}>
+                {scheduledTaskSkippedRunNote(task, m)}
               </Text>
             ) : null}
           </Pressable>

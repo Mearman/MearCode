@@ -76,6 +76,7 @@ import {
   SCHEDULED_TASK_SEND_MODE_COPY,
   SCHEDULED_TASK_SEND_MODES,
 } from "@t3tools/client-runtime/scheduled-task-send-mode";
+import { scheduledTaskSkippedRunNote } from "@t3tools/client-runtime/scheduled-task-skipped-run";
 import {
   isAtomCommandInterrupted,
   atomCommandFailureMessage,
@@ -988,6 +989,7 @@ function ScheduledTaskRow({
   const [deliveriesOpen, setDeliveriesOpen] = useState(false);
   const isWebhook = task.schedule.type === "webhook";
   const runStatus = reportedScheduledRunStatus(task);
+  const skippedRunNote = scheduledTaskSkippedRunNote(task, messages);
   const toggle = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
     label: "scheduled task enabled",
   });
@@ -1085,6 +1087,7 @@ function ScheduledTaskRow({
             </span>
           ) : null}
           {task.lastRunError ? <span className="text-destructive">{task.lastRunError}</span> : null}
+          {skippedRunNote === null ? null : <span>{skippedRunNote}</span>}
         </div>
       }
       control={

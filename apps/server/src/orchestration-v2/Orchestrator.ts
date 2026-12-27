@@ -180,6 +180,7 @@ import * as Stream from "effect/Stream";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import { remoteQuestionMessagePrefix } from "../peer/remoteQuestion.ts";
+import type { TimedOccurrenceChange } from "../scheduledTasks/TimedOccurrences.ts";
 import {
   isCheckpointRestoreIsolated,
   SHARED_WORKSPACE_RESTORE_MESSAGE,
@@ -9046,6 +9047,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return runs.toSorted((a, b) => b.ordinal - a.ordinal)[0] ?? source;
   });
 
+  /** The runs of the same task that a newer timed run replaces, in the order they would start. */
+  const waitingTimedRuns = Effect.fn("Orchestrator.waitingTimedRuns")(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
+  ) {
+    // A declined steer comes back with its own, older message, which replaces nothing.
+    if (command.scheduledTaskId === undefined || command.steerFollowUpOfRunId !== undefined) {
+      return [];
+    }
+    const queued = queuedRunsInDeliveryOrder(projection);
+    if (queued.length === 0) return [];
+    const messages = yield* projectionStore
+      .getMessagesById(
+        command.threadId,
+        queued.map((run) => run.userMessageId),
+      )
+      .pipe(mapDispatchError(command));
+    const sameTask = queued.filter(
+      (run) => messages.get(run.userMessageId)?.scheduledTaskId === command.scheduledTaskId,
+    );
+    if (sameTask.length === 0) return [];
+    const timed = yield* eventSink
+      .readTimedOccurrences([command.messageId, ...sameTask.map((run) => run.userMessageId)])
+      .pipe(mapDispatchError(command));
+    return timed.has(command.messageId)
+      ? sameTask.filter((run) => timed.has(run.userMessageId))
+      : [];
+  });
+
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -9053,6 +9083,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     options?: {
       readonly preserveQueueHold: boolean;
       readonly askingProviderThreadId?: ProviderThreadId | undefined;
+      /** Set to the waiting timed runs whose place this message takes. */
+      readonly replaced?: Ref.Ref<ReadonlyArray<OrchestrationV2Run>>;
     },
   ) {
     yield* ensureWithinTurnInputLimit(command, command.text);
@@ -9323,6 +9355,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : `Thread ${command.threadId} is archived.`,
       });
     }
+
+    // Cancelled before anything below reads the queue, so the new run is placed as if the older one
+    // had never waited.
+    const replacedRuns = yield* waitingTimedRuns(command, projection);
+    if (replacedRuns.length > 0) {
+      const now = yield* DateTime.now;
+      const records = yield* projectionStore
+        .getThreadRecords(command.threadId, ["nodes", "attempts"], {
+          nodeIds: replacedRuns.flatMap((run) => run.rootNodeId ?? []),
+          attemptIds: replacedRuns.flatMap((run) => run.activeAttemptId ?? []),
+        })
+        .pipe(mapDispatchError(command));
+      for (const run of replacedRuns) {
+        for (const cancelled of queuedRunCancellationEvents(records, run, now)) {
+          projection = applyToProjection(projection, yield* emit(events, command)(cancelled));
+        }
+      }
+      if (options?.replaced !== undefined) yield* Ref.set(options.replaced, replacedRuns);
+    }
+    const [replacedFirst] = replacedRuns;
+    // A replaced run that nothing held was waiting its turn, and so does the one that replaces it.
+    const replacedInLine = replacedRuns.find((run) => run.queueHeld !== true);
 
     if (projection.thread.lastVisitedAt === null && !isNativeMaintenanceCommand(command)) {
       const now = yield* DateTime.now;
@@ -10051,7 +10105,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       deferred === undefined || command.restartContinuationOfRunId !== undefined
         ? undefined
         : projection.runs.find((run) => run.id === deferred.runId && run.status === "queued");
-    const queueBehindRun = activeRun ?? worktreeMissingRun ?? steerFollowUpSource ?? deferredRun;
+    const queueBehindRun =
+      activeRun ?? worktreeMissingRun ?? steerFollowUpSource ?? deferredRun ?? replacedInLine;
     const pendingMergeBackTransfers = pendingMergeBackTransfersForThread(projection);
     const startsOrQueuesRun =
       dispatchMode.type === "defer_start" ||
@@ -10287,6 +10342,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .map((candidate) => candidate.queuePosition ?? candidate.ordinal),
           ) + 1;
       }
+      // Stop holds what waits behind the turn it ends, also a newer run in the same place.
+      const stoppedHold =
+        replacedFirst !== undefined &&
+        activeRun !== undefined &&
+        (yield* stopReachedRun(command, command.threadId, activeRun.id))
+          ? queueHoldCauseOf(replacedFirst)
+          : undefined;
       // A restart cancels its run; nobody knows whether the provider read the steer, so a person
       // decides. A message joining a held queue takes the cause it finds.
       const holdCause: QueueHoldCause | null | undefined =
@@ -10296,14 +10358,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? "stopped"
             : steerFollowUpSource?.status === "cancelled"
               ? "steer_unconfirmed"
-              : heldRunsToRelease.length === 0 &&
-                  queueIsHeld &&
-                  !skipsInheritedHold &&
-                  queuedRunStop?.skipsHeldQueue !== true
-                ? queuedRunsInDeliveryOrder(projection)
-                    .filter((candidate) => candidate.queueHeld === true)
-                    .map(queueHoldCauseOf)[0]
-                : undefined;
+              : replacedInLine !== undefined
+                ? undefined
+                : stoppedHold !== undefined
+                  ? stoppedHold
+                  : heldRunsToRelease.length === 0 &&
+                      queueIsHeld &&
+                      !skipsInheritedHold &&
+                      queuedRunStop?.skipsHeldQueue !== true
+                    ? queuedRunsInDeliveryOrder(projection)
+                        .filter((candidate) => candidate.queueHeld === true)
+                        .map(queueHoldCauseOf)[0]
+                    : undefined;
       const draftRun: OrchestrationV2Run = {
         id: runId,
         threadId: command.threadId,
@@ -10321,6 +10387,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           queuedRunStop !== undefined
             ? 1
             : (steerFollowUpQueuePosition ??
+              replacedFirst?.queuePosition ??
+              replacedFirst?.ordinal ??
               Math.max(
                 0,
                 ...projection.runs
@@ -15510,6 +15578,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         } satisfies PendingOrchestrationEffectV2,
       ]);
     }
+    return queuedMessage.id;
   });
 
   const subagentCount = (threadId: ThreadId) =>
@@ -19709,6 +19778,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly reason: string;
       };
       readonly updateDelegatedCompletionOnlyRunId?: RunId;
+      readonly timedOccurrences?: TimedOccurrenceChange;
     },
     OrchestratorV2Error
   > {
@@ -19728,6 +19798,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
+    let timedOccurrences: TimedOccurrenceChange | undefined;
     switch (command.type) {
       case "thread.create": {
         yield* dispatchThreadCreate(command, events);
@@ -20096,7 +20167,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 text: guestSend.text,
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
-        cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
+        const replaced = yield* Ref.make<ReadonlyArray<OrchestrationV2Run>>([]);
+        cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects, {
+          preserveQueueHold: false,
+          replaced,
+        });
+        const replacedRuns = yield* Ref.get(replaced);
+        if (replacedRuns.length > 0) {
+          timedOccurrences = {
+            type: "replaced",
+            messageIds: replacedRuns.map((run) => run.userMessageId),
+            by: command.messageId,
+          };
+        }
         yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
         break;
       }
@@ -20290,7 +20373,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         updateDelegatedCompletionOnlyRunId = yield* dispatchQueuedRunCancel(command, events);
         break;
       case "queued-run.edit":
-        yield* dispatchQueuedRunEdit(command, events, effects);
+        timedOccurrences = {
+          type: "edited",
+          messageId: yield* dispatchQueuedRunEdit(command, events, effects),
+        };
         break;
       case "run.output.submit":
         yield* dispatchRunOutputSubmit(command, events);
@@ -20373,6 +20459,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(updateDelegatedCompletionOnlyRunId === undefined
         ? {}
         : { updateDelegatedCompletionOnlyRunId }),
+      ...(timedOccurrences === undefined ? {} : { timedOccurrences }),
     };
   });
 
@@ -20752,6 +20839,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(plan.updateDelegatedCompletionOnlyRunId === undefined
           ? {}
           : { updateDelegatedCompletionOnlyRunId: plan.updateDelegatedCompletionOnlyRunId }),
+        ...(plan.timedOccurrences === undefined ? {} : { timedOccurrences: plan.timedOccurrences }),
       })
       .pipe(
         Effect.mapError(
@@ -20858,7 +20946,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A read after a push releases the wakes held for it, as does a stopped or unlinked watch. The
     // command has committed, so a failed start must not fail it: the reactor would resend the wake.
     // Like a send, it can beat the run-end reaction, so the ended run's unread steers go first.
+    // A timed run that took the place of one waiting in an idle thread may be next in line too.
     if (
+      (command.type === "message.dispatch" && plan.timedOccurrences !== undefined) ||
       command.type === "thread.pull-request-watch.sync" ||
       command.type === "thread.pull-request.watch" ||
       command.type === "thread.pull-request.unlink"
@@ -20868,7 +20958,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
-            : Effect.logWarning("Failed to start the queue after a pull request watch change", {
+            : Effect.logWarning("Failed to start the queue after a command", {
                 threadId: command.threadId,
                 cause,
               }),

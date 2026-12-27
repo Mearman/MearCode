@@ -246,6 +246,17 @@ export type ScheduledTaskUpsertSchedule = typeof ScheduledTaskUpsertSchedule.Typ
 export const ScheduledTaskRunStatus = Schema.Literals(["never", "running", "succeeded", "failed"]);
 export type ScheduledTaskRunStatus = typeof ScheduledTaskRunStatus.Type;
 
+/** Why a timed run was skipped. A closed list here, an open string on the wire. */
+export type ScheduledTaskSkipReason = "next_run_due";
+
+/** A timed run that never started. `at` is when it was sent to its thread's queue. */
+export const ScheduledTaskSkippedRun = Schema.Struct({
+  at: IsoDateTime,
+  /** A `ScheduledTaskSkipReason`. A string, so a reason from a newer server never fails the list. */
+  reason: Schema.String,
+});
+export type ScheduledTaskSkippedRun = typeof ScheduledTaskSkippedRun.Type;
+
 export const ScheduledTaskSendMode = Schema.Literals(["queue", "auto"]);
 export type ScheduledTaskSendMode = typeof ScheduledTaskSendMode.Type;
 
@@ -308,6 +319,8 @@ export const ScheduledTask = Schema.Struct({
   lastRunQueued: Schema.optional(Schema.Boolean),
   /** The last run was sent and its turn has not ended, so its status is not final yet. */
   lastRunInProgress: Schema.optional(Schema.Boolean),
+  /** The timed run before the latest one, when it was skipped. Cleared by the next timed run. */
+  lastSkippedRun: Schema.optional(ScheduledTaskSkippedRun),
   runCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   /** Shell command run before each scheduled run; the run starts only if it exits 0. */
   gateScript: Schema.optional(TrimmedNonEmptyString),

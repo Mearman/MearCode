@@ -7772,6 +7772,8 @@
   "a49146194dd37d55": "Attend la fin du tour en cours, puis démarre un nouveau tour.",
   "db00c929f2ff47c0": "Réorienter ou démarrer",
   "8f978068b714399f": "Réoriente le tour en cours lorsqu’il peut recevoir de nouvelles instructions. Sinon, fonctionne comme « File d’attente », qui démarre un nouveau tour lorsque le fil est inactif.",
+  "d874c11f939e934c": "L’exécution précédente a été ignorée : elle attendait encore dans le fil quand la suivante devait commencer.",
+  "e9e799cb8d58c1ea": "L’exécution précédente a été ignorée.",
   "e28153207f21dbf5": "Tous les jours à 02:00",
   "c7ad0565a997b609": "Vérification nocturne des dépendances",
   "a9578aef80c2bf95": "Mettre à jour les dépendances obsolètes et ouvrir une PR si les tests passent.",

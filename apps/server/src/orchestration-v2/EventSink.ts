@@ -50,6 +50,7 @@ import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isImportedHome } from "../homeImport/importedHome.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as TimedOccurrences from "../scheduledTasks/TimedOccurrences.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>()(
@@ -256,6 +257,8 @@ export interface EventSinkV2Shape {
     readonly cancelUnsettledEffects?: EffectCancellation;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    /** Recorded in the command's transaction, and not again when the command is replayed. */
+    readonly timedOccurrences?: TimedOccurrences.TimedOccurrenceChange;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -277,6 +280,10 @@ export interface EventSinkV2Shape {
   readonly readRefusalReason: (
     commandId: CommandId,
   ) => Effect.Effect<string | undefined, EventSinkV2Error>;
+  /** The messages among these that a task's schedule sent and nobody edited. */
+  readonly readTimedOccurrences: (
+    messageIds: ReadonlyArray<MessageId>,
+  ) => Effect.Effect<ReadonlySet<MessageId>, EventSinkV2Error>;
   readonly commitProjectCommand: (input: {
     readonly commandId: CommandId;
     readonly projectId: ProjectId;
@@ -1471,6 +1478,11 @@ const layerBase: Layer.Layer<
             error: null,
           };
           yield* commandReceipts.upsert(receipt);
+          if (input.timedOccurrences !== undefined) {
+            yield* TimedOccurrences.apply(input.timedOccurrences).pipe(
+              Effect.provideService(SqlClient.SqlClient, sql),
+            );
+          }
           return { receipt, storedEvents, outcomes, committed: true as const, cancelledEffectIds };
         }),
         (result) =>
@@ -1957,6 +1969,11 @@ const layerBase: Layer.Layer<
           SELECT reason FROM fork_command_refusals WHERE command_id = ${commandId}
         `.pipe(
           Effect.map((rows) => rows[0]?.reason),
+          Effect.mapError((cause) => new EventSinkStreamError({ cause })),
+        ),
+      readTimedOccurrences: (messageIds) =>
+        TimedOccurrences.timedAmong(messageIds).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
           Effect.mapError((cause) => new EventSinkStreamError({ cause })),
         ),
       readByCommandId: (input) =>

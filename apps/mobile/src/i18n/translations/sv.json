@@ -7512,6 +7512,8 @@
   "a49146194dd37d55": "Väntar tills den aktuella omgången är klar och startar sedan en ny omgång.",
   "db00c929f2ff47c0": "Styr om eller starta",
   "8f978068b714399f": "Styr om den aktuella omgången när den kan ta emot ny inmatning. Annars fungerar det som ”Köa”, som startar en ny omgång när tråden är inaktiv.",
+  "d874c11f939e934c": "Föregående körning hoppades över: den väntade fortfarande i tråden när nästa skulle starta.",
+  "e9e799cb8d58c1ea": "Föregående körning hoppades över.",
   "e28153207f21dbf5": "Dagligen kl. 02:00",
   "c7ad0565a997b609": "Nattlig beroendekontroll",
   "a9578aef80c2bf95": "Uppdatera inaktuella beroenden och öppna en PR om testerna går igenom.",

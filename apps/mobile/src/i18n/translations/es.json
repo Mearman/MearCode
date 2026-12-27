@@ -7748,6 +7748,8 @@
   "a49146194dd37d55": "Espera a que termine el turno actual y luego inicia un turno nuevo.",
   "db00c929f2ff47c0": "Redirigir o iniciar",
   "8f978068b714399f": "Redirige el turno actual cuando puede recibir nuevas instrucciones. Si no, funciona como «En cola», que inicia un turno nuevo cuando el hilo está inactivo.",
+  "d874c11f939e934c": "Se omitió la ejecución anterior: seguía esperando en el hilo cuando tocaba la siguiente.",
+  "e9e799cb8d58c1ea": "Se omitió la ejecución anterior.",
   "e28153207f21dbf5": "Todos los días a las 02:00",
   "c7ad0565a997b609": "Comprobación nocturna de dependencias",
   "a9578aef80c2bf95": "Actualiza las dependencias desactualizadas y abre una PR si pasan las pruebas.",

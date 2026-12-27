@@ -111,6 +111,7 @@ import {
   dedupeError,
   holdWebhookDelivery,
 } from "./webhookDedupe.ts";
+import * as TimedOccurrences from "./TimedOccurrences.ts";
 import { describeFailedWebhookFilter, findFailedWebhookFilter } from "./webhookFilter.ts";
 import { constantTimeEquals, verifyWebhookSignature } from "./webhookVerification.ts";
 import { withLocalTracing } from "@t3tools/shared/relayTracing";
@@ -306,6 +307,9 @@ interface ScheduledTaskRow {
   readonly last_run_error: string | null;
   readonly last_run_queued: number;
   readonly pending_outcome_message_id: MessageId | null;
+  /** Only the reads that list or load a task select these two. */
+  readonly skipped_run_at?: string | null;
+  readonly skipped_run_reason?: string | null;
   readonly run_count: number;
   readonly gate_script: string | null;
   readonly webhook_token: string | null;
@@ -395,6 +399,7 @@ function iso(value: DateTime.DateTime): string {
 }
 
 const RUN_OUTCOME_WAIT_MS = 24 * 60 * 60 * 1_000;
+// Only stock T3 Code and older builds write this. Both can have used this database.
 const HELD_OCCURRENCE_ERROR =
   "A previous occurrence is held in the thread queue. Resume or remove it to run this task again.";
 const UNSUCCESSFUL_RUN_ERRORS = {
@@ -536,6 +541,9 @@ const decodeRow = Effect.fnUntraced(
       ...(row.pending_outcome_message_id === null || row.last_run_status !== "succeeded"
         ? {}
         : { lastRunInProgress: true }),
+      ...(row.skipped_run_at == null
+        ? {}
+        : { lastSkippedRun: { at: row.skipped_run_at, reason: row.skipped_run_reason } }),
       runCount: row.run_count,
       ...(row.gate_script === null ? {} : { gateScript: row.gate_script }),
       ...(webhook === undefined ? {} : { webhook }),
@@ -660,6 +668,12 @@ export const layer = Layer.effect(
       Effect.asVoid,
     );
 
+    const lastSkipped = (column: "sent_at" | "skip_reason") => sql`
+      (SELECT ${sql(column)} FROM fork_timed_occurrences
+        WHERE task_id = scheduled_tasks.task_id AND skipped_by IS NOT NULL
+        ORDER BY sent_at DESC LIMIT 1)
+    `;
+
     const selectAllRows = () =>
       sql<ScheduledTaskRow>`
       SELECT
@@ -687,6 +701,8 @@ export const layer = Layer.effect(
         last_run_error,
         last_run_queued,
         pending_outcome_message_id,
+        ${lastSkipped("sent_at")} AS skipped_run_at,
+        ${lastSkipped("skip_reason")} AS skipped_run_reason,
         run_count,
         gate_script,
         webhook_token,
@@ -734,6 +750,8 @@ export const layer = Layer.effect(
         last_run_error,
         last_run_queued,
         pending_outcome_message_id,
+        ${lastSkipped("sent_at")} AS skipped_run_at,
+        ${lastSkipped("skip_reason")} AS skipped_run_reason,
         run_count,
         gate_script,
         webhook_token,
@@ -1073,6 +1091,11 @@ export const layer = Layer.effect(
         ),
     );
 
+    const timedAmong = (messageIds: ReadonlyArray<MessageId>) =>
+      TimedOccurrences.timedAmong(messageIds).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+      );
+
     // Reads only queued runs (and, for fresh-session tasks, any runs awaiting background work)
     // plus their messages, so the cost per due interval stays bounded regardless of run history.
     const unfinishedOccurrence = Effect.fn("ScheduledTaskService.unfinishedOccurrence")(function* (
@@ -1121,18 +1144,21 @@ export const layer = Layer.effect(
           .filter((message) => message.scheduledTaskId === taskId)
           .map((message) => [message.id, message] as const),
       );
+      if (awaiting.some((run) => taskMessages.has(run.userMessageId))) {
+        return { state: "awaiting" as const };
+      }
+      // A webhook delivery or "Run now" that waits is a request of its own, and so is an edited run.
+      const timed = yield* timedAmong([...taskMessages.keys()]);
       const occurrences = queued
-        .filter((run) => taskMessages.has(run.userMessageId))
+        .filter((run) => timed.has(run.userMessageId))
         .toSorted((left, right) => left.ordinal - right.ordinal);
       const [firstQueued] = occurrences;
       const message = firstQueued && taskMessages.get(firstQueued.userMessageId);
-      return occurrences.some((run) => run.queueHeld === true)
-        ? { state: "held" as const }
-        : firstQueued !== undefined && message !== undefined
-          ? { state: "queued" as const, runId: firstQueued.id, message }
-          : awaiting.some((run) => taskMessages.has(run.userMessageId))
-            ? { state: "awaiting" as const }
-            : null;
+      return firstQueued !== undefined &&
+        message !== undefined &&
+        !occurrences.some((run) => run.queueHeld === true)
+        ? { state: "queued" as const, runId: firstQueued.id, message }
+        : null;
     });
 
     // The run already started the thread, so a failed write only costs the binding.
@@ -1599,8 +1625,7 @@ export const layer = Layer.effect(
         if (trigger === "scheduled" && isMoving(handoff)) return yield* holdForMove(active);
         // Nothing runs here for a thread that left; the send below records why and disables the task.
         const departed = handoff?.state === "departed";
-        // A thread that stays busy would otherwise collect one copy of the
-        // prompt per interval. A failed read falls through to the normal send.
+        // A failed read falls through to the normal send.
         const checksQueuedRun =
           trigger === "scheduled" &&
           !departed &&
@@ -1613,6 +1638,11 @@ export const layer = Layer.effect(
           if (
             pendingMessageId !== null &&
             scheduledTaskEffectiveSendMode(active) === "auto" &&
+            (yield* timedAmong([pendingMessageId]).pipe(
+              Effect.mapError((cause) =>
+                taskError("Could not check what sent the last run.", { taskId: active.id, cause }),
+              ),
+            )).has(pendingMessageId) &&
             (yield* threadManagement.hasUnreadSteer(threadId, pendingMessageId).pipe(
               Effect.mapError((cause) =>
                 taskError("Could not check scheduled steer delivery.", {
@@ -1660,17 +1690,17 @@ export const layer = Layer.effect(
                     }).pipe(Effect.as(false)),
                   ),
                 ));
-            yield* rescheduleMissedRun(
-              active,
-              startedAt,
-              steered
-                ? "previous occurrence steered into the running turn"
-                : occurrence.state === "awaiting"
-                  ? "previous occurrence still awaiting background work"
-                  : "previous occurrence still queued",
-              occurrence.state === "held" ? HELD_OCCURRENCE_ERROR : undefined,
-            );
-            return { task: active, threadId: null, dispatchFailed: false };
+            // Otherwise this run is sent, and the orchestrator puts it in the waiting one's place.
+            if (steered || occurrence.state === "awaiting") {
+              yield* rescheduleMissedRun(
+                active,
+                startedAt,
+                steered
+                  ? "previous occurrence steered into the running turn"
+                  : "previous occurrence still awaiting background work",
+              );
+              return { task: active, threadId: null, dispatchFailed: false };
+            }
           }
         }
         // Run now and webhook deliveries are explicit requests, so only timed runs check first.
@@ -1717,8 +1747,36 @@ export const layer = Layer.effect(
           if (isMoving(handoff)) return yield* new WebhookDeliveryHeld();
         }
 
-        if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
-        else
+        const fireKey =
+          webhook === undefined
+            ? directRunFireKey(active.id, startedAt, trigger)
+            : `${active.id}:webhook:${webhook.deliveryId}`;
+        const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
+
+        if (webhook === undefined) {
+          const start = markRunning(active.id, startedAtIso);
+          yield* trigger === "scheduled"
+            ? sql
+                .withTransaction(
+                  start.pipe(
+                    Effect.andThen(
+                      TimedOccurrences.record({
+                        taskId: active.id,
+                        messageId,
+                        sentAt: startedAtIso,
+                      }).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+                    ),
+                  ),
+                )
+                .pipe(
+                  Effect.mapError((cause) =>
+                    isScheduledTaskError(cause)
+                      ? cause
+                      : taskError("Could not start the timed run.", { taskId: active.id, cause }),
+                  ),
+                )
+            : start;
+        } else
           yield* sql
             .withTransaction(
               Effect.gen(function* () {
@@ -1738,12 +1796,7 @@ export const layer = Layer.effect(
 
         yield* notifyChanged;
 
-        const fireKey =
-          webhook === undefined
-            ? directRunFireKey(active.id, startedAt, trigger)
-            : `${active.id}:webhook:${webhook.deliveryId}`;
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
-        const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
         const prompt = webhook?.prompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
 

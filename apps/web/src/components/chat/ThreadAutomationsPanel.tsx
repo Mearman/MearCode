@@ -9,6 +9,7 @@ import { useState } from "react";
 import { textDirection } from "~/textDirection";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { scheduledTaskSkippedRunNote } from "@t3tools/client-runtime/scheduled-task-skipped-run";
 import { type ScheduledTask, reportedScheduledRunStatus } from "@t3tools/contracts/scheduledTask";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
@@ -205,6 +206,9 @@ export function ThreadAutomationsPanel(props: {
                   <p className="text-muted-foreground">
                     {taskScheduleLine(task, timestampFormat, tasksQuery.data?.timeZone, m)}
                   </p>
+                  {task.lastSkippedRun === undefined ? null : (
+                    <p className="text-muted-foreground">{scheduledTaskSkippedRunNote(task, m)}</p>
+                  )}
                 </>
               }
               side="left"
