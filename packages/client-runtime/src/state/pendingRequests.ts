@@ -528,8 +528,10 @@ export function createPendingRequestAtoms<R, E>(input: {
     const ref = parseThreadKey(key);
     return Atom.make((get): ReadonlyArray<string> => {
       const answer = get(answerAtomFamily(key));
+      // Getting the query starts it, so only for a thread that waits on something.
+      if (answer === null) return [];
       const result = get(queryFor(ref));
-      if (answer === null || result.waiting) return [];
+      if (result.waiting) return [];
       const named = get(input.threadShellAtom(ref))?.waitingRequestId;
       if (answer.unread) return named === undefined ? [] : [named];
       if (
