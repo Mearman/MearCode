@@ -722,7 +722,9 @@ export const entriesLostByEdit = (
     .filter((entry) => {
       const { path, raw } = entry;
       if (SERVER_OWNED_SETTINGS.has(path[0])) return false;
-      if ("target" in entry) return isIn(before, entry.target) && !isIn(after, entry.target);
+      if ("target" in entry) {
+        return !holdsNothing(raw) && isIn(before, entry.target) && !isIn(after, entry.target);
+      }
       if (isListItem(path)) {
         return !holdsNothing(raw) && !Array.isArray(getPath(after, path.slice(0, -1)));
       }

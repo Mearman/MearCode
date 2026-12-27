@@ -3895,6 +3895,17 @@ it.effect("old provider settings survive an edit over an empty list of instances
   }).pipe(Effect.provide(layerSettingsFile)),
 );
 
+it.effect("a provider can be removed beside an empty entry with another spelling of its key", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    yield* file.write({
+      providerInstances: { codex: { driver: "codex", displayName: "Valid" }, " codex ": {} },
+    });
+    yield* file.service.updateProviderInstance({ operation: "remove", instanceId: codexInstance });
+    assert.notProperty(yield* file.read, "providerInstances");
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
 it.effect("an edit that leaves out nothing of an invalid entry corrects it", () =>
   Effect.gen(function* () {
     const file = yield* settingsFile;
