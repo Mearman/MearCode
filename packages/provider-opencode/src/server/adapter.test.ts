@@ -2366,6 +2366,18 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         tools: ["failed"],
       },
       {
+        name: "stopped while a tool ran beside one the person refused",
+        history: (p) => [
+          hUser(p),
+          hReply("msg_a", p, [hRefused(PERMISSION_REFUSED), hTool("running")], {
+            time: { created: 2 },
+          }),
+        ],
+        ends: "lost",
+        texts: [],
+        tools: ["failed"],
+      },
+      {
         name: "ended a reply for an unknown reason",
         history: (p) => [hUser(p), hReply("msg_a", p, [hText("half")], { finish: "unknown" })],
         ends: "lost",

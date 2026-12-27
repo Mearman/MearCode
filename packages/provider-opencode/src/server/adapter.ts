@@ -1250,7 +1250,9 @@ function openCodeHistoryOutcome(history: ReadonlyArray<OpenCodeMessageWithParts>
     !(
       reply.summary === true && user!.parts.some((part) => part.type === "compaction" && part.auto)
     );
-  return { reply, finished: ended || (refused && reply?.error === undefined) };
+  // OpenCode records a refusal before the step's other tools end, so only a completed reply ended.
+  const stopped = refused && reply?.error === undefined && reply?.time.completed !== undefined;
+  return { reply, finished: ended || stopped };
 }
 
 // Node's fetch reports these when the connection failed before the request was sent.
