@@ -760,6 +760,7 @@
   "a9406cb603a18154": "Attached images",
   "d18a37db2d462005": ["File: ", ["name"]],
   "27a6b1d0f7d6626c": "New thread",
+  "9489c97b64ab8060": "Could not save the change on this device for later sync.",
   "65a50986c7272583": "Read-only",
   "9de35f14a75f98a8": "You have control",
   "643c9b87c32198a6": "Agent has control",
@@ -1005,6 +1006,40 @@
   "87bf9917a9349f91": [["hours"], "h ", ["minutes"], "m"],
   "16fdda75ed209332": "The environment has no session.",
   "73697a9ce78c8797": "The source environment is not connected.",
+  "c7675b0879b1857c": "The thread changed in the meantime, so this was not applied.",
+  "ea49a77870c5c534": "The thread is no longer in the list.",
+  "6f9d905941d0b9f6": "It may already have been applied, so it was not sent again.",
+  "9256181b4c24842a": "The snooze ended before it could be sent.",
+  "acf47738aaece886": "The environment refused it.",
+  "ac0102b5ec3c6af7": "A thread was not settled",
+  "1c7ec5b1db103126": ["“", ["thread"], "” was not settled"],
+  "9ac2f9a486251112": "A thread was not snoozed",
+  "d6a1aa0fc131f430": ["“", ["thread"], "” was not snoozed"],
+  "e5b2930581e7109b": "A stored action was not sent",
+  "45a7caa9e7f712d9": "Some stored changes cannot be read",
+  "f036897ef7caa9bb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "This version cannot read ",
+          ["count"],
+          " change stored on this device. It is kept and was not sent."
+        ],
+        "other": [
+          "This version cannot read ",
+          ["count"],
+          " changes stored on this device. They are kept and were not sent."
+        ]
+      }
+    ]
+  ],
+  "acc03b4574ee55a1": "Pending",
+  "62f63baa5c1beb19": "Waiting to sync with its environment",
+  "48827272758b9af4": "Waiting to sync with its environment. This device may delete the change before that, and a private window does when it closes.",
+  "6624612c3a2fadc3": "Not saved",
+  "a48d029d2923d63a": "Waiting to sync with its environment. This browser saves nothing, so the change is lost when you close this page.",
   "a4737907fab5726a": "The folder for threads without a project has not reached this device yet. Try again.",
   "6a34c0d17c259cc9": "No project",
   "c4b7304c1507325a": [["count", "plural", { "one": ["Remove checkout \"", ["label"], "\" and delete its ", ["count"], " thread?"], "other": ["Remove checkout \"", ["label"], "\" and delete its ", ["count"], " threads?"] }]],
@@ -11437,8 +11472,6 @@
   "5d951bbad16901a1": "Pinned",
   "c44f94c59e5d5430": [["count", "plural", { "one": [0, " subagent running"], "other": [0, " subagents running"] }]],
   "2e39e8c8279662d7": "Wake thread now",
-  "a8f30f631e2b010e": "Waiting to sync with its environment",
-  "374dac09151d4578": "Pending",
   "aca5896600bf173e": "You're currently checked out on another branch.",
   "f3e8ac2b1320c301": ["Handed off from ", { "i": 1, "v": "v" }],
   "4b53176b7af3d87a": "Snooze thread",

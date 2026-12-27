@@ -769,6 +769,7 @@
   "a9406cb603a18154": "Imagens anexadas",
   "d18a37db2d462005": ["Arquivo: ", ["name"]],
   "27a6b1d0f7d6626c": "Nova thread",
+  "9489c97b64ab8060": "Não foi possível salvar a alteração neste dispositivo para sincronizar depois.",
   "65a50986c7272583": "Somente leitura",
   "9de35f14a75f98a8": "Você tem o controle",
   "643c9b87c32198a6": "O agente tem o controle",
@@ -1038,6 +1039,45 @@
   "87bf9917a9349f91": [["hours"], " h ", ["minutes"], " min"],
   "16fdda75ed209332": "O ambiente não tem sessão.",
   "73697a9ce78c8797": "O ambiente de origem não está conectado.",
+  "c7675b0879b1857c": "A thread mudou nesse meio-tempo, então isso não foi aplicado.",
+  "ea49a77870c5c534": "A thread não está mais na lista.",
+  "6f9d905941d0b9f6": "Isso pode já ter sido aplicado, então não foi enviado de novo.",
+  "9256181b4c24842a": "O adiamento terminou antes de poder ser enviado.",
+  "acf47738aaece886": "O ambiente recusou.",
+  "ac0102b5ec3c6af7": "Uma thread não foi concluída",
+  "1c7ec5b1db103126": ["“", ["thread"], "” não foi concluída"],
+  "9ac2f9a486251112": "Uma thread não foi adiada",
+  "d6a1aa0fc131f430": ["“", ["thread"], "” não foi adiada"],
+  "e5b2930581e7109b": "Uma ação salva não foi enviada",
+  "45a7caa9e7f712d9": "Não é possível ler algumas alterações salvas",
+  "f036897ef7caa9bb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Esta versão não consegue ler ",
+          ["count"],
+          " alteração salva neste dispositivo. Ela foi mantida e não foi enviada."
+        ],
+        "many": [
+          "Esta versão não consegue ler ",
+          ["count"],
+          " alterações salvas neste dispositivo. Elas foram mantidas e não foram enviadas."
+        ],
+        "other": [
+          "Esta versão não consegue ler ",
+          ["count"],
+          " alterações salvas neste dispositivo. Elas foram mantidas e não foram enviadas."
+        ]
+      }
+    ]
+  ],
+  "acc03b4574ee55a1": "Pendente",
+  "62f63baa5c1beb19": "Aguardando sincronização com o ambiente",
+  "48827272758b9af4": "Aguardando a sincronização com o ambiente. Este dispositivo pode excluir a alteração antes disso, e uma janela privada faz isso ao ser fechada.",
+  "6624612c3a2fadc3": "Não salvo",
+  "a48d029d2923d63a": "Aguardando a sincronização com o ambiente. Este navegador não salva nada, então a alteração é perdida quando você fecha esta página.",
   "a4737907fab5726a": "A pasta das threads sem projeto ainda não chegou a este dispositivo. Tente novamente.",
   "6a34c0d17c259cc9": "Nenhum projeto",
   "c4b7304c1507325a": [["count", "plural", { "one": ["Remover o checkout \"", ["label"], "\" e excluir a ", ["count"], " thread dele?"], "other": ["Remover o checkout \"", ["label"], "\" e excluir as ", ["count"], " threads dele?"] }]],
@@ -11927,8 +11967,6 @@
   "5d951bbad16901a1": "Fixadas",
   "c44f94c59e5d5430": [["count", "plural", { "one": [0, " subagente em execução"], "other": [0, " subagentes em execução"] }]],
   "2e39e8c8279662d7": "Despertar thread agora",
-  "a8f30f631e2b010e": "Aguardando sincronização com o ambiente",
-  "374dac09151d4578": "Pendente",
   "aca5896600bf173e": "Você está com outro branch em checkout no momento.",
   "f3e8ac2b1320c301": ["Transferida de ", { "i": 1, "v": "v" }],
   "4b53176b7af3d87a": "Adiar thread",

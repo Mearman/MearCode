@@ -762,6 +762,7 @@
   "a9406cb603a18154": "Images jointes",
   "d18a37db2d462005": ["Fichier : ", ["name"]],
   "27a6b1d0f7d6626c": "Nouveau fil",
+  "9489c97b64ab8060": "Impossible d’enregistrer la modification sur cet appareil pour la synchroniser plus tard.",
   "65a50986c7272583": "Lecture seule",
   "9de35f14a75f98a8": "Vous avez le contrôle",
   "643c9b87c32198a6": "L’agent a le contrôle",
@@ -1027,6 +1028,45 @@
   "87bf9917a9349f91": [["hours"], " h ", ["minutes"], " min"],
   "16fdda75ed209332": "L’environnement n’a pas de session.",
   "73697a9ce78c8797": "L’environnement source n’est pas connecté.",
+  "c7675b0879b1857c": "Le fil a changé entre-temps, donc cela n’a pas été appliqué.",
+  "ea49a77870c5c534": "Le fil n’est plus dans la liste.",
+  "6f9d905941d0b9f6": "Cela a peut-être déjà été appliqué, donc rien n’a été renvoyé.",
+  "9256181b4c24842a": "Le report s’est terminé avant de pouvoir être envoyé.",
+  "acf47738aaece886": "L’environnement l’a refusé.",
+  "ac0102b5ec3c6af7": "Un fil n’a pas été clos",
+  "1c7ec5b1db103126": ["« ", ["thread"], " » n’a pas été clos"],
+  "9ac2f9a486251112": "Un fil n’a pas été reporté",
+  "d6a1aa0fc131f430": ["« ", ["thread"], " » n’a pas été reporté"],
+  "e5b2930581e7109b": "Une action enregistrée n’a pas été envoyée",
+  "45a7caa9e7f712d9": "Certaines modifications enregistrées sont illisibles",
+  "f036897ef7caa9bb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Cette version ne peut pas lire ",
+          ["count"],
+          " modification enregistrée sur cet appareil. Elle est conservée et n’a pas été envoyée."
+        ],
+        "many": [
+          "Cette version ne peut pas lire ",
+          ["count"],
+          " modifications enregistrées sur cet appareil. Elles sont conservées et n’ont pas été envoyées."
+        ],
+        "other": [
+          "Cette version ne peut pas lire ",
+          ["count"],
+          " modifications enregistrées sur cet appareil. Elles sont conservées et n’ont pas été envoyées."
+        ]
+      }
+    ]
+  ],
+  "acc03b4574ee55a1": "En attente",
+  "62f63baa5c1beb19": "En attente de synchronisation avec son environnement",
+  "48827272758b9af4": "En attente de synchronisation avec son environnement. Cet appareil peut supprimer la modification avant cela, et une fenêtre privée le fait à sa fermeture.",
+  "6624612c3a2fadc3": "Non enregistré",
+  "a48d029d2923d63a": "En attente de synchronisation avec son environnement. Ce navigateur n’enregistre rien : la modification est perdue si vous fermez cette page.",
   "a4737907fab5726a": "Le dossier des fils sans projet n’est pas encore arrivé sur cet appareil. Réessayez.",
   "6a34c0d17c259cc9": "Aucun projet",
   "c4b7304c1507325a": [["count", "plural", { "one": ["Retirer le checkout « ", ["label"], " » et supprimer son fil (", ["count"], ") ?"], "other": ["Retirer le checkout « ", ["label"], " » et supprimer ses ", ["count"], " fils ?"] }]],
@@ -12028,8 +12068,6 @@
   "5d951bbad16901a1": "Épinglés",
   "c44f94c59e5d5430": [["count", "plural", { "one": [0, " sous-agent en cours"], "other": [0, " sous-agents en cours"] }]],
   "2e39e8c8279662d7": "Réveiller le fil maintenant",
-  "a8f30f631e2b010e": "En attente de synchronisation avec son environnement",
-  "374dac09151d4578": "En attente",
   "aca5896600bf173e": "Vous êtes actuellement sur une autre branche.",
   "f3e8ac2b1320c301": ["Transféré depuis ", { "i": 1, "v": "v" }],
   "4b53176b7af3d87a": "Reporter le fil",

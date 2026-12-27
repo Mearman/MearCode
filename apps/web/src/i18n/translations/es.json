@@ -759,6 +759,7 @@
   "a9406cb603a18154": "Imágenes adjuntas",
   "d18a37db2d462005": ["Archivo: ", ["name"]],
   "27a6b1d0f7d6626c": "Nuevo hilo",
+  "9489c97b64ab8060": "No se pudo guardar el cambio en este dispositivo para sincronizarlo más tarde.",
   "65a50986c7272583": "Solo lectura",
   "9de35f14a75f98a8": "Tienes el control",
   "643c9b87c32198a6": "El agente tiene el control",
@@ -1024,6 +1025,45 @@
   "87bf9917a9349f91": [["hours"], " h ", ["minutes"], " min"],
   "16fdda75ed209332": "El entorno no tiene sesión.",
   "73697a9ce78c8797": "El entorno de origen no está conectado.",
+  "c7675b0879b1857c": "El hilo cambió mientras tanto, así que esto no se aplicó.",
+  "ea49a77870c5c534": "El hilo ya no está en la lista.",
+  "6f9d905941d0b9f6": "Es posible que ya se haya aplicado, así que no se volvió a enviar.",
+  "9256181b4c24842a": "El tiempo pospuesto terminó antes de poder enviarse.",
+  "acf47738aaece886": "El entorno lo rechazó.",
+  "ac0102b5ec3c6af7": "Un hilo no se resolvió",
+  "1c7ec5b1db103126": ["«", ["thread"], "» no se resolvió"],
+  "9ac2f9a486251112": "Un hilo no se pospuso",
+  "d6a1aa0fc131f430": ["«", ["thread"], "» no se pospuso"],
+  "e5b2930581e7109b": "No se envió una acción guardada",
+  "45a7caa9e7f712d9": "No se pueden leer algunos cambios guardados",
+  "f036897ef7caa9bb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Esta versión no puede leer ",
+          ["count"],
+          " cambio guardado en este dispositivo. Se conserva y no se envió."
+        ],
+        "many": [
+          "Esta versión no puede leer ",
+          ["count"],
+          " cambios guardados en este dispositivo. Se conservan y no se enviaron."
+        ],
+        "other": [
+          "Esta versión no puede leer ",
+          ["count"],
+          " cambios guardados en este dispositivo. Se conservan y no se enviaron."
+        ]
+      }
+    ]
+  ],
+  "acc03b4574ee55a1": "Pendiente",
+  "62f63baa5c1beb19": "Esperando para sincronizar con su entorno",
+  "48827272758b9af4": "A la espera de sincronizarse con su entorno. Este dispositivo puede eliminar el cambio antes, y una ventana privada lo hace al cerrarse.",
+  "6624612c3a2fadc3": "Sin guardar",
+  "a48d029d2923d63a": "A la espera de sincronizarse con su entorno. Este navegador no guarda nada, así que el cambio se pierde al cerrar esta página.",
   "a4737907fab5726a": "La carpeta de hilos sin proyecto aún no ha llegado a este dispositivo. Inténtalo de nuevo.",
   "6a34c0d17c259cc9": "Sin proyecto",
   "c4b7304c1507325a": [["count", "plural", { "one": ["¿Quitar el checkout \"", ["label"], "\" y eliminar su ", ["count"], " hilo?"], "other": ["¿Quitar el checkout \"", ["label"], "\" y eliminar sus ", ["count"], " hilos?"] }]],
@@ -11965,8 +12005,6 @@
   "5d951bbad16901a1": "Fijados",
   "c44f94c59e5d5430": [["count", "plural", { "one": [0, " subagente en ejecución"], "other": [0, " subagentes en ejecución"] }]],
   "2e39e8c8279662d7": "Reactivar hilo ahora",
-  "a8f30f631e2b010e": "Esperando para sincronizar con su entorno",
-  "374dac09151d4578": "Pendiente",
   "aca5896600bf173e": "Ahora mismo tienes otra rama en el checkout.",
   "f3e8ac2b1320c301": ["Traspasado desde ", { "i": 1, "v": "v" }],
   "4b53176b7af3d87a": "Posponer hilo",

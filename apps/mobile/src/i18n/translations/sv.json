@@ -3839,6 +3839,7 @@
   "52e0f2acd8eefc92": "Bifogad bild",
   "a9406cb603a18154": "Bifogade bilder",
   "d18a37db2d462005": ["Fil: ", ["name"]],
+  "9489c97b64ab8060": "Det gick inte att spara ändringen på den här enheten för senare synkronisering.",
   "9de35f14a75f98a8": "Du har kontrollen",
   "643c9b87c32198a6": "Agenten har kontrollen",
   "d7e20b83b8345d80": "En annan tittare har kontrollen",
@@ -4110,6 +4111,39 @@
   "87bf9917a9349f91": [["hours"], " h ", ["minutes"], " min"],
   "16fdda75ed209332": "Miljön har ingen session.",
   "73697a9ce78c8797": "Källmiljön är inte ansluten.",
+  "c7675b0879b1857c": "Tråden har ändrats under tiden, så detta tillämpades inte.",
+  "ea49a77870c5c534": "Tråden finns inte längre i listan.",
+  "6f9d905941d0b9f6": "Det kan redan ha tillämpats, så det skickades inte igen.",
+  "9256181b4c24842a": "Snoozen tog slut innan den kunde skickas.",
+  "acf47738aaece886": "Miljön nekade det.",
+  "ac0102b5ec3c6af7": "En tråd markerades inte som klar",
+  "1c7ec5b1db103126": ["”", ["thread"], "” markerades inte som klar"],
+  "9ac2f9a486251112": "En tråd snoozades inte",
+  "d6a1aa0fc131f430": ["”", ["thread"], "” snoozades inte"],
+  "e5b2930581e7109b": "En sparad åtgärd skickades inte",
+  "45a7caa9e7f712d9": "Vissa sparade ändringar kan inte läsas",
+  "f036897ef7caa9bb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Den här versionen kan inte läsa ",
+          ["count"],
+          " ändring som sparats på enheten. Den finns kvar och har inte skickats."
+        ],
+        "other": [
+          "Den här versionen kan inte läsa ",
+          ["count"],
+          " ändringar som sparats på enheten. De finns kvar och har inte skickats."
+        ]
+      }
+    ]
+  ],
+  "62f63baa5c1beb19": "Väntar på synkronisering med sin miljö",
+  "48827272758b9af4": "Väntar på att synkroniseras med sin miljö. Enheten kan ta bort ändringen innan dess, och ett privat fönster gör det när det stängs.",
+  "6624612c3a2fadc3": "Inte sparad",
+  "a48d029d2923d63a": "Väntar på att synkroniseras med sin miljö. Den här webbläsaren sparar ingenting, så ändringen försvinner när du stänger sidan.",
   "a4737907fab5726a": "Mappen för trådar utan projekt har inte nått den här enheten än. Försök igen.",
   "c4b7304c1507325a": [["count", "plural", { "one": ["Ta bort utcheckningen ”", ["label"], "” och radera dess ", ["count"], " tråd?"], "other": ["Ta bort utcheckningen ”", ["label"], "” och radera dess ", ["count"], " trådar?"] }]],
   "0227b7751f2891ac": [["count", "plural", { "one": ["Ta bort projektet ”", ["label"], "” och radera dess ", ["count"], " tråd?"], "other": ["Ta bort projektet ”", ["label"], "” och radera dess ", ["count"], " trådar?"] }]],

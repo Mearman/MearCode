@@ -3873,6 +3873,7 @@
   "52e0f2acd8eefc92": "Angehängtes Bild",
   "a9406cb603a18154": "Angehängte Bilder",
   "d18a37db2d462005": ["Datei: ", ["name"]],
+  "9489c97b64ab8060": "Die Änderung konnte auf diesem Gerät nicht für die spätere Synchronisierung gespeichert werden.",
   "9de35f14a75f98a8": "Du hast die Steuerung",
   "643c9b87c32198a6": "Der Agent hat die Steuerung",
   "d7e20b83b8345d80": "Ein anderer Betrachter hat die Steuerung",
@@ -4144,6 +4145,39 @@
   "87bf9917a9349f91": [["hours"], " Std. ", ["minutes"], " Min."],
   "16fdda75ed209332": "Die Umgebung hat keine Sitzung.",
   "73697a9ce78c8797": "Die Quellumgebung ist nicht verbunden.",
+  "c7675b0879b1857c": "Der Thread hat sich inzwischen geändert, daher wurde dies nicht angewendet.",
+  "ea49a77870c5c534": "Der Thread ist nicht mehr in der Liste.",
+  "6f9d905941d0b9f6": "Es wurde möglicherweise bereits angewendet und daher nicht erneut gesendet.",
+  "9256181b4c24842a": "Das Zurückstellen war beendet, bevor es gesendet werden konnte.",
+  "acf47738aaece886": "Die Umgebung hat es abgelehnt.",
+  "ac0102b5ec3c6af7": "Ein Thread wurde nicht erledigt",
+  "1c7ec5b1db103126": ["„", ["thread"], "“ wurde nicht erledigt"],
+  "9ac2f9a486251112": "Ein Thread wurde nicht zurückgestellt",
+  "d6a1aa0fc131f430": ["„", ["thread"], "“ wurde nicht zurückgestellt"],
+  "e5b2930581e7109b": "Eine gespeicherte Aktion wurde nicht gesendet",
+  "45a7caa9e7f712d9": "Einige gespeicherte Änderungen können nicht gelesen werden",
+  "f036897ef7caa9bb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Diese Version kann ",
+          ["count"],
+          " auf diesem Gerät gespeicherte Änderung nicht lesen. Sie bleibt erhalten und wurde nicht gesendet."
+        ],
+        "other": [
+          "Diese Version kann ",
+          ["count"],
+          " auf diesem Gerät gespeicherte Änderungen nicht lesen. Sie bleiben erhalten und wurden nicht gesendet."
+        ]
+      }
+    ]
+  ],
+  "62f63baa5c1beb19": "Wartet auf die Synchronisierung mit seiner Umgebung",
+  "48827272758b9af4": "Wartet auf die Synchronisierung mit der Umgebung. Dieses Gerät kann die Änderung vorher löschen, und ein privates Fenster tut das beim Schließen.",
+  "6624612c3a2fadc3": "Nicht gespeichert",
+  "a48d029d2923d63a": "Wartet auf die Synchronisierung mit der Umgebung. Dieser Browser speichert nichts, daher geht die Änderung verloren, wenn du diese Seite schließt.",
   "a4737907fab5726a": "Der Ordner für Threads ohne Projekt ist noch nicht auf diesem Gerät angekommen. Versuche es erneut.",
   "c4b7304c1507325a": [["count", "plural", { "one": ["Checkout „", ["label"], "“ entfernen und seinen ", ["count"], " Thread löschen?"], "other": ["Checkout „", ["label"], "“ entfernen und seine ", ["count"], " Threads löschen?"] }]],
   "0227b7751f2891ac": [["count", "plural", { "one": ["Projekt „", ["label"], "“ entfernen und seinen ", ["count"], " Thread löschen?"], "other": ["Projekt „", ["label"], "“ entfernen und seine ", ["count"], " Threads löschen?"] }]],

@@ -4143,6 +4143,7 @@
   "52e0f2acd8eefc92": "Załączony obraz",
   "a9406cb603a18154": "Załączone obrazy",
   "d18a37db2d462005": ["Plik: ", ["name"]],
+  "9489c97b64ab8060": "Nie udało się zapisać zmiany na tym urządzeniu do późniejszej synchronizacji.",
   "9de35f14a75f98a8": "Masz kontrolę",
   "643c9b87c32198a6": "Agent ma kontrolę",
   "d7e20b83b8345d80": "Inny widz ma kontrolę",
@@ -4401,6 +4402,49 @@
   "87bf9917a9349f91": [["hours"], " godz. ", ["minutes"], " min"],
   "16fdda75ed209332": "Środowisko nie ma sesji.",
   "73697a9ce78c8797": "Środowisko źródłowe nie jest połączone.",
+  "c7675b0879b1857c": "Wątek zmienił się w międzyczasie, więc tego nie zastosowano.",
+  "ea49a77870c5c534": "Wątku nie ma już na liście.",
+  "6f9d905941d0b9f6": "To mogło już zostać zastosowane, więc nie wysłano tego ponownie.",
+  "9256181b4c24842a": "Uśpienie skończyło się, zanim można je było wysłać.",
+  "acf47738aaece886": "Środowisko to odrzuciło.",
+  "ac0102b5ec3c6af7": "Wątek nie został dokończony",
+  "1c7ec5b1db103126": ["Wątek „", ["thread"], "” nie został dokończony"],
+  "9ac2f9a486251112": "Wątek nie został uśpiony",
+  "d6a1aa0fc131f430": ["Wątek „", ["thread"], "” nie został uśpiony"],
+  "e5b2930581e7109b": "Zapisana czynność nie została wysłana",
+  "45a7caa9e7f712d9": "Nie można odczytać niektórych zapisanych zmian",
+  "f036897ef7caa9bb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Ta wersja nie może odczytać ",
+          ["count"],
+          " zmiany zapisanej na tym urządzeniu. Zmiana została zachowana i nie została wysłana."
+        ],
+        "few": [
+          "Ta wersja nie może odczytać ",
+          ["count"],
+          " zmian zapisanych na tym urządzeniu. Zmiany zostały zachowane i nie zostały wysłane."
+        ],
+        "many": [
+          "Ta wersja nie może odczytać ",
+          ["count"],
+          " zmian zapisanych na tym urządzeniu. Zmiany zostały zachowane i nie zostały wysłane."
+        ],
+        "other": [
+          "Ta wersja nie może odczytać ",
+          ["count"],
+          " zmiany zapisanych na tym urządzeniu. Zmiany zostały zachowane i nie zostały wysłane."
+        ]
+      }
+    ]
+  ],
+  "62f63baa5c1beb19": "Oczekiwanie na synchronizację ze swoim środowiskiem",
+  "48827272758b9af4": "Czeka na synchronizację ze swoim środowiskiem. To urządzenie może wcześniej usunąć zmianę, a okno prywatne robi to przy zamknięciu.",
+  "6624612c3a2fadc3": "Nie zapisano",
+  "a48d029d2923d63a": "Czeka na synchronizację ze swoim środowiskiem. Ta przeglądarka niczego nie zapisuje, więc zmiana przepadnie po zamknięciu tej strony.",
   "a4737907fab5726a": "Folder dla wątków bez projektu nie dotarł jeszcze na to urządzenie. Spróbuj ponownie.",
   "c4b7304c1507325a": [
     [
