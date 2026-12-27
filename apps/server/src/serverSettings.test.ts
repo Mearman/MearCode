@@ -11,6 +11,8 @@ import {
   DEFAULT_SERVER_SETTINGS,
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
   ProjectSettingsOverrides,
+  resolveProjectProviderInstanceEnabled,
+  resolveProviderInstanceEnabled,
   ServerSettings,
   ServerSettingsPatch,
   UsageLimitSourceConfig,
@@ -42,6 +44,7 @@ import * as ServerSettingsModule from "./serverSettings.ts";
 import { PersistedServerSettings } from "./settingsFileEntries.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
+import { deriveProviderInstanceConfigMap } from "./provider/ProviderInstanceRegistryHydration.ts";
 
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 // Clients from before HTTP sources decode only "cliproxy" and reject the whole settings payload.
@@ -3327,4 +3330,272 @@ it.effect(
       yield* file.service.updateSettings({ projectSettingsOverrides: { [cleared]: null } });
       assert.deepEqual((yield* file.read).projectSettingsOverrides, { other: invalid });
     }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+const insertProjectRow = Effect.fn(function* (projectId: string, scripts: string) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    INSERT INTO projection_projects (
+      project_id, title, workspace_root, auto_pull, scripts_json, created_at, updated_at
+    )
+    VALUES (
+      ${projectId}, ${"Project"}, ${`/tmp/${projectId}`}, ${1}, ${scripts},
+      ${"2026-08-25T00:00:00.000Z"}, ${"2026-08-25T00:00:00.000Z"}
+    )
+  `;
+});
+
+it.effect.each([
+  { label: "whole entry", invalid: 7, correct: { branchNamePrefix: "fixed" } },
+  {
+    label: "own values",
+    invalid: { defaultProjectScripts: "none", defaultAutoPull: "yes", branchNamePrefix: "fixed" },
+    correct: { branchNamePrefix: "fixed" },
+  },
+])("a project's old settings wait while its $label cannot be read", ({ invalid, correct }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const script = { id: "setup", name: "Setup", command: "make", icon: "play" };
+    const scripts = [{ ...script, runOnWorktreeCreate: false }];
+    // `other` has the same old values, and must get them now, and only once.
+    for (const id of ["blocked", "other"]) {
+      yield* insertProjectRow(id, JSON.stringify([{ ...scripts[0], command: "database" }]));
+    }
+    yield* file.write({
+      projectSettingsOverrides: { blocked: invalid },
+      projectScriptOverrides: { blocked: scripts, other: scripts },
+    });
+
+    const loaded = yield* file.service.getSettings;
+    const old = { defaultAutoPull: true, defaultProjectScripts: scripts };
+    assert.deepEqual<unknown>(loaded.projectSettingsOverrides[ProjectId.make("other")], old);
+    const strict = loaded.projectSettingsOverrides[ProjectId.make("blocked")];
+    assert.isFalse(strict?.defaultAutoPull);
+    assert.deepEqual(strict?.defaultProjectScripts, []);
+    yield* file.service.updateSettings({
+      projectSettingsOverrides: { [ProjectId.make("other")]: null },
+    });
+    const saved = yield* file.text;
+    assert.deepEqual(JSON.parse(saved).projectSettingsOverrides, { blocked: invalid });
+    // The server watches this file, so a load must not write it again.
+    yield* file.service.updateSettings({}, () => false);
+    assert.equal(yield* file.text, saved);
+
+    yield* file.write({
+      ...JSON.parse(saved),
+      projectSettingsOverrides: { blocked: correct },
+    });
+    yield* file.save("corrected");
+    const corrected = yield* file.read;
+    assert.deepEqual(corrected.projectSettingsOverrides, { blocked: { ...correct, ...old } });
+    // Applied once, so a reset stays a reset.
+    yield* file.service.updateSettings({
+      projectSettingsOverrides: { [ProjectId.make("blocked")]: null },
+    });
+    yield* file.save("reset");
+    assert.isUndefined((yield* file.read).projectSettingsOverrides);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("clearing an unreadable project also clears the old settings that wait for it", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const project = ProjectId.make("project");
+    yield* insertProjectRow(project, "[]");
+    yield* file.write({
+      projectSettingsOverrides: { [project]: 7 },
+      projectAgentBrowserAccessOverrides: { [project]: "no" },
+    });
+    assert.sameMembers(yield* skippedSettingsEntries, [
+      "projectSettingsOverrides.project",
+      "projectAgentBrowserAccessOverrides.project",
+    ]);
+    const waiting = yield* file.save("changed").pipe(Effect.andThen(file.read));
+    assert.deepEqual(waiting.projectSettingsWaiting, {
+      project: { enableAgentBrowserAccess: "no", defaultAutoPull: true },
+    });
+    yield* file.service.updateSettings({ projectSettingsOverrides: { [project]: null } });
+    yield* file.save("changed again");
+    const cleared = yield* file.read;
+    assert.isUndefined(cleared.projectSettingsOverrides);
+    assert.isUndefined(cleared.projectSettingsWaiting);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("migrations of one setting wait for the entry they write", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      INSERT INTO provider_session_runtime (
+        thread_id, provider_name, adapter_key, runtime_mode, status, last_seen_at
+      )
+      VALUES ('thread', 'cursor', 'cursor', 'full-access', 'stopped', '2026-08-25T00:00:00.000Z')
+    `;
+    const cursor = { driver: "cursor", displayName: "Cursor" };
+    yield* file.write({
+      providers: {},
+      providerInstances: { cursor: { ...cursor, accentColor: 5 } },
+      idleCompaction: "of",
+      compactIdleThreads: "beforeCacheExpires",
+      favorites: "wrong",
+    });
+    const loaded = yield* file.save("changed");
+    assert.equal(loaded.idleCompaction, "off");
+    // Null would have a client copy its own favourites over the entry.
+    assert.deepEqual(loaded.favorites, []);
+
+    const saved = yield* file.read;
+    assert.equal(saved.compactIdleThreads, "beforeCacheExpires");
+    const { idleCompaction: _wrong, ...rest } = saved;
+    yield* file.write({ ...rest, providerInstances: { cursor } });
+    const corrected = yield* file.save("corrected");
+    assert.deepEqual<unknown>(corrected.providerInstances[ProviderInstanceId.make("cursor")], {
+      ...cursor,
+      displayName: "Grok Build",
+      enabled: true,
+    });
+    assert.equal(corrected.idleCompaction, "beforeCacheExpires");
+
+    yield* file.write({ compactIdleThreads: "of" });
+    assert.equal((yield* file.save("changed")).idleCompaction, "off");
+    yield* file.write({ ...(yield* file.read), compactIdleThreads: "beforeCacheExpires" });
+    assert.equal((yield* file.save("corrected")).idleCompaction, "beforeCacheExpires");
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect.each([
+  { label: "instance", invalid: { opencode: { driver: "opencode", accentColor: 5 } } },
+  { label: "map of instances", invalid: [{ driver: "opencode" }] },
+  { label: "instance with a padded key", invalid: { " opencode ": { driver: 5 } } },
+])("no project turns on an unreadable $label", ({ invalid }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const project = ProjectId.make("project");
+    const opencode = ProviderInstanceId.make("opencode");
+    const on = { providerInstances: { [opencode]: { enabled: true } } };
+    const assertOff = (settings: ServerSettings) => {
+      assert.isFalse(resolveProjectProviderInstanceEnabled(settings, project, opencode));
+      const running = deriveProviderInstanceConfigMap(settings)[opencode];
+      assert.isTrue(running === undefined || !resolveProviderInstanceEnabled(running));
+    };
+    yield* file.write({
+      providerInstances: invalid,
+      projectSettingsOverrides: { [project]: on },
+    });
+
+    const loaded = yield* file.service.getSettings;
+    assertOff(loaded);
+    const overrides = loaded.projectSettingsOverrides[project];
+    assertOff(
+      yield* file.service.updateSettings({
+        projectSettingsOverrides: { [project]: { ...overrides, branchNamePrefix: "edited" } },
+      }),
+    );
+    // The switch itself was not edited, so it works again once the instance is readable.
+    assert.deepEqual((yield* file.read).projectSettingsOverrides[project], {
+      ...on,
+      branchNamePrefix: "edited",
+    });
+    assertOff(yield* file.service.updateSettings({ projectSettingsOverrides: { [project]: on } }));
+    assertOff(yield* file.service.getSettings);
+
+    const corrected = yield* file.service.updateProviderInstance({
+      operation: "upsert",
+      instanceId: opencode,
+      instance: {
+        driver: ProviderDriverKind.make("opencode"),
+        displayName: "Corrected",
+        enabled: false,
+      },
+    });
+    assert.isTrue(resolveProjectProviderInstanceEnabled(corrected, project, opencode));
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("a provider runs without its old settings only once they could be read", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const codex = ProviderInstanceId.make("codex");
+    const config = { homePath: "/work/codex" };
+    yield* file.write({ providerInstances: [1], providers: { codex: config } });
+    const loaded = yield* file.service.getSettings;
+    assert.isFalse(resolveProjectProviderInstanceEnabled(loaded, null, codex));
+    // A new instance replaces the unreadable map, and the waiting settings apply again.
+    const replaced = yield* file.service.updateProviderInstance({
+      operation: "create",
+      instanceId: ProviderInstanceId.make("work"),
+      instance: { driver: ProviderDriverKind.make("codex") },
+    });
+    assert.deepEqual<unknown>(replaced.providerInstances[codex], { driver: "codex", config });
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("every setting that is on by default reads as off when it is invalid", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const defaults = Object.entries(DEFAULT_SERVER_SETTINGS);
+    const onByDefault = defaults.flatMap(([key, value]) => (value === true ? [key] : []));
+    yield* file.write({
+      ...Object.fromEntries(onByDefault.map((key) => [key, "of"])),
+      agentFeedback: { mode: "of" },
+    });
+    const loaded = yield* file.service.getSettings;
+    assert.deepEqual(loaded.agentFeedback, { mode: "off" });
+    assert.deepEqual(
+      Object.entries(loaded).flatMap(([key, value]) =>
+        value === true && onByDefault.includes(key) ? [key] : [],
+      ),
+      // Which commit a new worktree starts from grants nothing.
+      ["newWorktreesStartFromOrigin"],
+    );
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+const codexInstance = ProviderInstanceId.make("codex");
+
+it.effect("a key with spaces around it is one entry with its trimmed form", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const bad = { driver: "codex", accentColor: 5 };
+    const wrong = { branchNamePrefix: 5, disabledSkills: { " skill ": "yes" } };
+    yield* file.write({
+      providerInstances: { " codex ": bad },
+      textGenerators: { " writer ": 5 },
+      projectAutoPullOverrides: { " old ": "no" },
+      projectSettingsOverrides: { " project ": wrong, " whole ": 5 },
+    });
+    assert.isFalse((yield* file.save("changed")).providerInstances[codexInstance]?.enabled);
+    const saved = yield* file.read;
+    assert.deepEqual(saved.providerInstances, { codex: bad });
+    assert.deepEqual(saved.textGenerators, { writer: 5 });
+    assert.deepEqual(saved.projectSettingsOverrides, {
+      project: { branchNamePrefix: 5, disabledSkills: { skill: "yes" } },
+      whole: 5,
+      old: { defaultAutoPull: "no" },
+    });
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect.each([
+  { first: " codex ", second: "codex" },
+  { first: "codex", second: " codex " },
+])("two spellings of one key never replace each other, $first first", ({ first, second }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const entries: Readonly<Record<string, unknown>> = {
+      codex: { driver: "codex", displayName: "Valid" },
+      " codex ": { driver: "codex", accentColor: 5 },
+    };
+    yield* file.write({
+      providerInstances: { [first]: entries[first], [second]: entries[second] },
+    });
+    assert.deepEqual(yield* skippedSettingsEntries, ["providerInstances. codex "]);
+    const loaded = yield* file.save("changed");
+    assert.equal(loaded.providerInstances[codexInstance]?.displayName, "Valid");
+    assert.deepEqual((yield* file.read).providerInstances, entries);
+    // The other spelling would otherwise take its place at the next load.
+    yield* file.service.updateProviderInstance({ operation: "remove", instanceId: codexInstance });
+    assert.isUndefined((yield* file.read).providerInstances);
+  }).pipe(Effect.provide(layerSettingsFile)),
 );

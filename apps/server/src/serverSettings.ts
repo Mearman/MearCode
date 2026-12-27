@@ -88,14 +88,18 @@ import {
 } from "./settingsSecrets.ts";
 
 import {
+  derivedFromSkipped,
   entryName,
   holdBlockedMigrations,
+  isBlocked,
   PersistedServerSettings,
   restoreSkippedEntries,
   skipUndecodableEntries,
   type SkippedEntry,
   type WaitingEntry,
+  waitingProjectSetting,
   withoutClearedProjects,
+  withUnreadProvidersOff,
 } from "./settingsFileEntries.ts";
 
 export {
@@ -153,7 +157,10 @@ const normalizeProviderInstances = (settings: ServerSettings): ServerSettings =>
 
 // Older builds named these providers "Cursor" and "Grok". The flag is saved with the next write,
 // so the rename happens once and users can pick those names again.
-function migrateProviderDisplayNames(settings: ServerSettings): ServerSettings {
+function migrateProviderDisplayNames(
+  settings: ServerSettings,
+  skipped: ReadonlyArray<SkippedEntry>,
+): ServerSettings {
   if (settings.providerDisplayNamesMigrated) return settings;
   const providerInstances = Object.fromEntries(
     Object.entries(settings.providerInstances).map(([instanceId, instance]) => [
@@ -167,7 +174,16 @@ function migrateProviderDisplayNames(settings: ServerSettings): ServerSettings {
         : instance,
     ]),
   );
-  return { ...settings, providerInstances, providerDisplayNamesMigrated: true };
+  // A skipped instance with an old name still has to be renamed once it is corrected.
+  const isWaiting = skipped.some(
+    ({ path: [setting, id], raw }) =>
+      setting === "providerInstances" &&
+      (id === undefined ||
+        (Predicate.isObject(raw) &&
+          "displayName" in raw &&
+          (raw.displayName === "Cursor" || raw.displayName === "Grok"))),
+  );
+  return { ...settings, providerInstances, providerDisplayNamesMigrated: !isWaiting };
 }
 
 const normalizeServerSettings = (
@@ -713,8 +729,18 @@ function readInstanceBinaryPaths(file: unknown): unknown {
   return { ...file, providerInstances };
 }
 
-/** A setting we cannot read may hold an opt-out, so opt-in behaviour stays off. */
+/**
+ * A setting we cannot read may hold an opt-out, so opt-in behaviour stays off. The model
+ * preferences are empty instead of null, because null has a client write its own over them.
+ */
 const RESTRICTIVE_SETTINGS = {
+  favorites: [],
+  providerModelPreferences: {},
+  agentFeedback: { mode: "off" },
+  enableProviderUpdateChecks: false,
+  keepAwakeWhileAgentsWork: false,
+  idleCompaction: "off",
+  compactIdleThreads: "off",
   continueThreadsAfterServerUpdate: false,
   usageHistoryRetentionDays: "unlimited",
   deleteOldToolCalls: false,
@@ -776,7 +802,7 @@ const unreadableFile = (
   failure,
   skipped: [],
   skippedNames: [],
-  waiting: [],
+  held: [],
   moved: false,
 });
 
@@ -788,7 +814,7 @@ function decodeParsedSettingsFile(
     decodePersistedServerSettingsExit(
       managed.withDefaults(readInstanceBinaryPaths(readMcpServerSnippets(file))),
     );
-  const { file, skipped, names, moved } = skipUndecodableEntries(
+  const { file, skipped, waiting, names, moved } = skipUndecodableEntries(
     parsed,
     (candidate) => [
       ...issuePathsOf(decode(candidate)),
@@ -800,36 +826,17 @@ function decodeParsedSettingsFile(
   const legacy = decodeLegacyProviderSettingsExit(file);
   if (Exit.isFailure(decoded)) return unreadableFile(decoded.cause, managed);
   if (Exit.isFailure(legacy)) return unreadableFile(legacy.cause, managed);
-  const held = holdBlockedMigrations(legacy.value, skipped);
+  const blocked = holdBlockedMigrations(legacy.value, skipped, HISTORY_RESTORED_DRIVERS);
+  const providers = withUnreadProvidersOff(decoded.value, file, skipped, blocked.waiting);
   return {
-    settings: withWaitingProvidersOff(decoded.value, held.waiting),
-    legacy: held.legacy,
+    settings: providers.settings,
+    legacy: blocked.legacy,
     failure: undefined,
     skipped,
     skippedNames: names,
-    waiting: held.waiting,
+    // Values a save puts back too, though nothing is wrong with them.
+    held: [...waiting, ...blocked.waiting, ...providers.kept, ...derivedFromSkipped(file, skipped)],
     moved,
-  };
-}
-
-/** Providers the legacy block turned off stay off while it waits for `providerInstances` to be corrected. */
-function withWaitingProvidersOff(
-  settings: ServerSettings,
-  waiting: ReadonlyArray<WaitingEntry>,
-): ServerSettings {
-  const off = waiting.flatMap(({ path: [block, driver], raw }) =>
-    block === "providers" &&
-    isProviderDriverKind(driver) &&
-    Predicate.isObject(raw) &&
-    "enabled" in raw &&
-    raw.enabled === false
-      ? [[defaultInstanceIdForDriver(driver), { driver, enabled: false }] as const]
-      : [],
-  );
-  if (off.length === 0) return settings;
-  return {
-    ...settings,
-    providerInstances: { ...Object.fromEntries(off), ...settings.providerInstances },
   };
 }
 
@@ -1057,13 +1064,24 @@ interface LegacyProjectSettingsRow {
   readonly scripts: string;
 }
 
-// projectSettingsFolded prevents restarts from undoing later UI resets.
+const encodeProjectSettingsOverrides = Schema.encodeSync(ProjectSettingsOverrides);
+
+// projectSettingsFolded prevents restarts from undoing later UI resets. So the fold does not wait
+// for a project whose overrides are skipped: that project's old values wait in the file instead.
 function foldLegacyProjectSettings(
   settings: ServerSettings,
   rows: ReadonlyArray<LegacyProjectSettingsRow>,
   hasMovedEntries: boolean,
-): ServerSettings {
-  if (settings.projectSettingsFolded) return settings;
+  skipped: ReadonlyArray<SkippedEntry>,
+): { readonly settings: ServerSettings; readonly waiting: ReadonlyArray<WaitingEntry> } {
+  if (settings.projectSettingsFolded) {
+    return {
+      settings: hasMovedEntries
+        ? { ...settings, ...deriveLegacyProjectOverrides(settings) }
+        : settings,
+      waiting: [],
+    };
+  }
   if (
     !hasMovedEntries &&
     rows.length === 0 &&
@@ -1071,8 +1089,9 @@ function foldLegacyProjectSettings(
     Object.keys(settings.projectAutoPullOverrides).length === 0 &&
     Object.keys(settings.projectScriptOverrides).length === 0
   ) {
-    return settings;
+    return { settings, waiting: [] };
   }
+  const waiting = new Map<string, WaitingEntry>();
   const entries: Record<string, ProjectSettingsOverrides> = {
     ...settings.projectSettingsOverrides,
   };
@@ -1082,6 +1101,16 @@ function foldLegacyProjectSettings(
     value: ProjectSettingsOverrides[K] | undefined,
   ) => {
     if (value === undefined) return;
+    const held = waitingProjectSetting(
+      projectId,
+      key,
+      encodeProjectSettingsOverrides({ [key]: value })[key],
+    );
+    if (isBlocked(skipped, held.target)) {
+      const name = entryName(held.target);
+      if (!waiting.has(name)) waiting.set(name, held);
+      return;
+    }
     const entry = entries[projectId] ?? {};
     if (Object.hasOwn(entry, key)) return;
     entries[projectId] = { ...entry, [key]: value };
@@ -1116,10 +1145,13 @@ function foldLegacyProjectSettings(
     Object.entries(entries).filter(([, entry]) => Object.keys(entry).length > 0),
   );
   return {
-    ...settings,
-    projectSettingsOverrides,
-    projectSettingsFolded: true,
-    ...deriveLegacyProjectOverrides({ projectSettingsOverrides }),
+    settings: {
+      ...settings,
+      projectSettingsOverrides,
+      projectSettingsFolded: true,
+      ...deriveLegacyProjectOverrides({ projectSettingsOverrides }),
+    },
+    waiting: [...waiting.values()],
   };
 }
 
@@ -1284,7 +1316,7 @@ const make = Effect.gen(function* () {
         legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
       }
       settings = file.settings;
-      skipped = [...file.skipped, ...file.waiting];
+      skipped = [...file.skipped, ...file.held];
       hasMovedEntries = file.moved;
       if (file.failure !== undefined) {
         parseFailure = Option.some(Cause.squash(file.failure));
@@ -1368,10 +1400,13 @@ const make = Effect.gen(function* () {
           ? settings
           : migrateLegacyProviderSettings(settings, legacyProviders, yield* readProviderHistory),
       ),
+      skipped,
     );
-    const folded = settingsFileTrusted
-      ? foldLegacyProjectSettings(loaded, legacyProjectRows, hasMovedEntries)
-      : loaded;
+    const { settings: folded, waiting } = settingsFileTrusted
+      ? foldLegacyProjectSettings(loaded, legacyProjectRows, hasMovedEntries, skipped)
+      : { settings: loaded, waiting: [] };
+    // What already waits was read first, so it outranks the same setting read again.
+    skipped = [...waiting, ...skipped];
     // Remove retired keys only after copying secrets and writing the new file; failures retry on next load.
     const legacySecretsCopied = yield* Effect.forEach(
       settingsFileTrusted
@@ -1798,13 +1833,20 @@ const make = Effect.gen(function* () {
               yield* rollbackSecretChanges;
               return yield* Effect.failCause(writeExit.cause);
             }
-            yield* Cache.set(settingsCache, cacheKey, {
-              settings: next,
-              parseFailure: Option.none(),
-              skipped: kept,
-            });
-            materialized = { source: next, value: toEffective(materializedExit.value) };
-            return materialized.value;
+            if (kept.length === 0) {
+              yield* Cache.set(settingsCache, cacheKey, {
+                settings: next,
+                parseFailure: Option.none(),
+                skipped: [],
+              });
+              materialized = { source: next, value: toEffective(materializedExit.value) };
+              return materialized.value;
+            }
+            // Only a read of the file says what the entries that were put back mean beside this edit.
+            const { settings: reread } = yield* reloadSettings;
+            const value = toEffective(yield* materializeSettingsSecrets(reread));
+            materialized = { source: reread, value };
+            return value;
           }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
         );
         yield* emitChange(resolved);

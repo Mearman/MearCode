@@ -9,10 +9,7 @@ import {
   ThreadEnvMode,
   WorktreeSubmodules,
 } from "@t3tools/contracts/environment";
-import {
-  defaultInstanceIdForDriver,
-  isProviderDriverKind,
-} from "@t3tools/contracts/providerInstance";
+import { isProviderDriverKind, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   keepUnknownOverrideKeys,
   ProjectSettingsOverrides,
@@ -22,6 +19,7 @@ import {
 import { UsageModelFilter } from "@t3tools/contracts/usage";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import type * as SchemaAST from "effect/SchemaAST";
@@ -35,7 +33,7 @@ export interface SkippedEntry {
   readonly raw: unknown;
 }
 
-/** A value a migration at load could not move, because its `target` is a skipped entry. */
+/** A value that is not in use, but belongs in `target`: that entry is skipped, or has another spelling of the same key. */
 export interface WaitingEntry extends SkippedEntry {
   readonly target: EntryPath;
 }
@@ -95,6 +93,8 @@ export const PersistedServerSettings = Schema.Struct({
 });
 
 const PROJECTS = "projectSettingsOverrides";
+/** Only in the file: by project, the old settings that wait for its overrides to be corrected. */
+export const WAITING_PROJECT_SETTINGS = "projectSettingsWaiting";
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   Predicate.isObject(value) && !Array.isArray(value);
@@ -130,18 +130,30 @@ const isMap = (ast: SchemaAST.AST): boolean =>
       ast.indexSignatures.length > 0 &&
       ast.propertySignatures.length === 0;
 
-const mapKeys = (fields: Schema.Struct.Fields): ReadonlySet<string> =>
-  new Set(
-    Object.entries(fields).flatMap(([key, field]) =>
-      isMap(Schema.toEncoded(field).ast) ? [key] : [],
-    ),
+type KeyReader = (key: string) => string;
+
+const keyParameter = (ast: SchemaAST.AST): SchemaAST.AST | undefined =>
+  ast._tag === "Union"
+    ? ast.types.map(keyParameter).find((parameter) => parameter !== undefined)
+    : ast._tag === "Objects"
+      ? ast.indexSignatures[0]?.parameter
+      : undefined;
+
+/** The settings that are maps, and how each reads its keys: many trim them. A key it cannot read stays as it is. */
+const mapKeys = (fields: Schema.Struct.Fields): ReadonlyMap<string, KeyReader> =>
+  new Map(
+    Object.entries(fields).flatMap(([setting, field]) => {
+      if (!isMap(Schema.toEncoded(field).ast)) return [];
+      const parameter = keyParameter(field.ast) ?? Schema.String.ast;
+      const read = Schema.decodeUnknownOption(Schema.make<Schema.Codec<unknown>>(parameter));
+      return [[setting, (key: string) => String(Option.getOrElse(read(key), () => key))]];
+    }),
   );
+const SETTING_KEYS = mapKeys(PersistedServerSettings.fields);
+const PROJECT_SETTING_KEYS = mapKeys(PersistedProjectOverrides.fields);
 /** Each speech service's key stands alone too, though the setting is not a map. */
-const SETTING_MAPS = new Set([
-  ...mapKeys(PersistedServerSettings.fields),
-  "cloudSpeechCredentials",
-]);
-const PROJECT_SETTING_MAPS = mapKeys(PersistedProjectOverrides.fields);
+const SETTING_MAPS = new Set([...SETTING_KEYS.keys(), "cloudSpeechCredentials"]);
+const PROJECT_SETTING_MAPS = new Set(PROJECT_SETTING_KEYS.keys());
 
 /** The maps that held project settings before `projectSettingsOverrides`, and the key each has there. */
 const OLD_PROJECT_MAPS: ReadonlyMap<unknown, keyof ProjectSettingsOverrides> = new Map([
@@ -176,7 +188,48 @@ function entryAt(file: unknown, path: EntryPath): EntryPath | undefined {
     : setting;
 }
 
+/**
+ * Spells every map key as the schema reads it, so an entry, what it reads as and its place in a
+ * save have one path. Of two spellings of one key the exact one is used, and the other is `aside`.
+ */
+function withReadKeys(original: unknown): {
+  readonly file: unknown;
+  readonly aside: ReadonlyArray<WaitingEntry>;
+} {
+  const aside: Array<WaitingEntry> = [];
+  const respell = (tree: unknown, path: EntryPath, readKey: KeyReader): unknown => {
+    const map = getPath(tree, path);
+    if (!isPlainRecord(map)) return tree;
+    const keys = Object.keys(map);
+    if (keys.every((key) => readKey(key) === key)) return tree;
+    const taken = new Set(keys.filter((key) => readKey(key) === key));
+    const next = Object.entries(map).flatMap(([key, raw]) => {
+      const read = readKey(key);
+      if (read !== key && taken.has(read)) {
+        // An old map is only read to fill in what a project lacks, so its other spelling is not needed.
+        if (!OLD_PROJECT_MAPS.has(path[0])) {
+          aside.push({ path: [...path, key], raw, target: [...path, read] });
+        }
+        return [];
+      }
+      taken.add(read);
+      return [[read, raw] as const];
+    });
+    return setPath(tree, path, Object.fromEntries(next));
+  };
+  let file = original;
+  for (const [setting, readKey] of SETTING_KEYS) file = respell(file, [setting], readKey);
+  const projects = getPath(file, [PROJECTS]);
+  for (const project of isPlainRecord(projects) ? Object.keys(projects) : []) {
+    for (const [setting, readKey] of PROJECT_SETTING_KEYS) {
+      file = respell(file, [PROJECTS, project, setting], readKey);
+    }
+  }
+  return { file, aside };
+}
+
 const isMcpServerName = Schema.is(McpServerName);
+const readDriver = Schema.decodeUnknownOption(ProviderDriverKind);
 
 /** What an entry reads as when its absence would inherit or default to something less strict. */
 function standInFor(
@@ -188,7 +241,7 @@ function standInFor(
   const [setting, id, projectSetting, member] = path;
   if (path.length === 1) return restrictive[String(setting)];
   if (setting === "providerInstances") {
-    const driver = isPlainRecord(raw) && isProviderDriverKind(raw.driver) ? raw.driver : id;
+    const driver = Option.getOrElse(readDriver(getPath(raw, ["driver"])), () => id);
     return { driver, enabled: false };
   }
   if (setting !== PROJECTS) return undefined;
@@ -224,6 +277,53 @@ const pathKey = (path: EntryPath) => JSON.stringify(path);
 const isAtOrWithin = (path: EntryPath, parent: EntryPath) =>
   isWithin(path, parent) || pathKey(path) === pathKey(parent);
 
+/** Whether `target` is, or is part of, an entry that was skipped. */
+export const isBlocked = (skipped: ReadonlyArray<SkippedEntry>, target: EntryPath) =>
+  skipped.some(({ path }) => isAtOrWithin(target, path));
+
+/** Whether a project's overrides can take a value: they are a record, or not there yet. */
+const isOpenProject = (file: unknown, project: string | number) =>
+  [[PROJECTS], [PROJECTS, project]].every((path) => {
+    const value = getPath(file, path);
+    return value === undefined || isPlainRecord(value);
+  });
+
+interface MovedEntry {
+  readonly from: EntryPath;
+  /** Where in the project overrides it is now, unless it waits or is no longer needed. */
+  readonly to: EntryPath | undefined;
+}
+
+/** Moves each waiting value into its project's overrides if they can take it now. */
+function applyWaitingProjectSettings(file: unknown): unknown {
+  let next = file;
+  for (const { path, raw, target } of waitingProjectSettings(file)) {
+    const [, project] = target;
+    if (project === undefined || !isOpenProject(next, project) || isIn(next, target)) continue;
+    next = setPath(setPath(next, target, raw), path, undefined);
+  }
+  return next;
+}
+
+function waitingProjectSettings(file: unknown): ReadonlyArray<WaitingEntry> {
+  const projects = getPath(file, [WAITING_PROJECT_SETTINGS]);
+  return Object.entries(isPlainRecord(projects) ? projects : {}).flatMap(([project, settings]) =>
+    Object.entries(isPlainRecord(settings) ? settings : {}).map(([key, raw]) =>
+      waitingProjectSetting(project, key, raw),
+    ),
+  );
+}
+
+export const waitingProjectSetting = (
+  project: string | number,
+  key: string,
+  raw: unknown,
+): WaitingEntry => ({
+  path: [WAITING_PROJECT_SETTINGS, project, key],
+  raw,
+  target: [PROJECTS, project, key],
+});
+
 /**
  * Moves what does not decode in the old project maps to `projectSettingsOverrides`, where a value
  * is skipped, read strictly and, once corrected, used. The old maps are read only once and are
@@ -232,34 +332,28 @@ const isAtOrWithin = (path: EntryPath, parent: EntryPath) =>
 function moveOldProjectEntries(
   file: unknown,
   issuePaths: ReadonlyArray<EntryPath>,
-): {
-  readonly file: unknown;
-  readonly moved: ReadonlyArray<{ readonly from: EntryPath; readonly to: EntryPath }>;
-} {
-  const moved = new Map<string, { readonly from: EntryPath; readonly to: EntryPath }>();
+): { readonly file: unknown; readonly moved: ReadonlyArray<MovedEntry> } {
+  const moved = new Map<string, MovedEntry>();
+  const isCopy = getPath(file, ["projectSettingsFolded"]) === true;
   let next = file;
   for (const [map, project] of issuePaths) {
     const key = OLD_PROJECT_MAPS.get(map);
     if (map === undefined || key === undefined) continue;
     if (project === undefined || !isPlainRecord(getPath(file, [map]))) {
-      if (getPath(file, ["projectSettingsFolded"]) === true) next = setPath(next, [map], undefined);
+      if (isCopy) next = setPath(next, [map], undefined);
       continue;
     }
     const from = [map, project];
-    const to = [PROJECTS, project, key];
-    // Below a value that is not a record there is no place to move to.
-    if (
-      moved.has(pathKey(from)) ||
-      [[PROJECTS], [PROJECTS, project]].some((parent) => {
-        const value = getPath(next, parent);
-        return value !== undefined && !isPlainRecord(value);
-      })
-    ) {
-      continue;
-    }
-    if (!isIn(next, to)) next = setPath(next, to, getPath(file, from));
+    // Without the project overrides as a whole the file is rejected, so nothing may change in it.
+    const projects = getPath(next, [PROJECTS]);
+    if (moved.has(pathKey(from)) || (projects !== undefined && !isPlainRecord(projects))) continue;
+    const raw = getPath(file, from);
+    const waiting = waitingProjectSetting(project, key, raw);
+    const isOpen = isOpenProject(next, project) && !isIn(next, waiting.target);
+    if (isOpen) next = setPath(next, waiting.target, raw);
+    else if (!isCopy && !isIn(next, waiting.path)) next = setPath(next, waiting.path, raw);
     next = setPath(next, from, undefined);
-    moved.set(pathKey(from), { from, to });
+    moved.set(pathKey(from), { from, to: isOpen ? waiting.target : undefined });
   }
   return { file: next, moved: [...moved.values()] };
 }
@@ -276,13 +370,17 @@ export function skipUndecodableEntries(
   restrictive: Readonly<Record<string, unknown>>,
 ): {
   readonly file: unknown;
-  readonly skipped: ReadonlyArray<SkippedEntry>;
+  readonly skipped: ReadonlyArray<SkippedEntry | WaitingEntry>;
+  /** Old settings of projects whose overrides are skipped. */
+  readonly waiting: ReadonlyArray<WaitingEntry>;
   /** The skipped entries as `original` names them. */
   readonly names: ReadonlyArray<string>;
-  /** `skipped` has entries that are elsewhere in `original`, so the file needs a write. */
+  /** An entry is elsewhere in `original`, or waits there for no reason, so the file needs a write. */
   readonly moved: boolean;
 } {
-  const { file, moved } = moveOldProjectEntries(original, issuePaths(original));
+  const { file: read, aside } = withReadKeys(original);
+  const applied = applyWaitingProjectSettings(read);
+  const { file, moved } = moveOldProjectEntries(applied, issuePaths(applied));
   const skipped = new Map<string, { readonly path: EntryPath; readonly standIn: unknown }>();
   const removedFrom = (list: EntryPath) =>
     new Set(
@@ -345,17 +443,24 @@ export function skipUndecodableEntries(
     }
     current = candidate();
   }
+  const entries = [...skipped.values()].map(({ path }) => ({ path, raw: getPath(file, path) }));
+  const stored = waitingProjectSettings(file);
+  const waiting = stored.filter(({ target }) => isBlocked(entries, target));
   return {
     file: current,
-    skipped: [...skipped.values()].map(({ path }) => ({ path, raw: getPath(file, path) })),
+    skipped: [...entries, ...aside],
+    waiting,
     names: [
-      ...[...skipped.values()].map(({ path }) => {
-        const move = moved.find(({ to }) => isAtOrWithin(path, to) && !isIn(original, to));
-        return entryName(move ? [...move.from, ...path.slice(move.to.length)] : path);
+      ...entries.map(({ path }) => {
+        const move = moved.find(({ to }) => to !== undefined && isAtOrWithin(path, to));
+        return entryName(
+          move?.to === undefined ? path : [...move.from, ...path.slice(move.to.length)],
+        );
       }),
-      ...moved.filter(({ to }) => isIn(original, to)).map(({ from }) => entryName(from)),
+      ...moved.filter(({ to }) => to === undefined).map(({ from }) => entryName(from)),
+      ...aside.map(({ path }) => entryName(path)),
     ],
-    moved: moved.length > 0,
+    moved: moved.length > 0 || applied !== read || waiting.length < stored.length,
   };
 }
 
@@ -370,7 +475,8 @@ type LegacyBlock = Readonly<Record<string, unknown>> | undefined;
 /**
  * Splits the legacy blocks into what the migrations at load may move now and what has to wait,
  * because the entry it belongs in was skipped: writing there would replace the user's value. What
- * waits stays in the file and moves at the first load after that entry is corrected.
+ * waits stays in the file and moves at the first load after that entry is corrected. A `providers`
+ * block, even an empty one, also has the `restored` drivers turned on if they were in use.
  */
 export function holdBlockedMigrations<
   Legacy extends {
@@ -381,6 +487,7 @@ export function holdBlockedMigrations<
 >(
   legacy: Legacy,
   skipped: ReadonlyArray<SkippedEntry>,
+  restored: ReadonlySet<string>,
 ): {
   readonly legacy: {
     readonly providers: LegacyBlock;
@@ -391,26 +498,27 @@ export function holdBlockedMigrations<
 } {
   const waiting: Array<WaitingEntry> = [];
   const isHeld = (path: EntryPath, raw: unknown, target: EntryPath) => {
-    if (raw === undefined || !skipped.some((entry) => isAtOrWithin(target, entry.path))) {
-      return false;
-    }
+    if (raw === undefined || !isBlocked(skipped, target)) return false;
     waiting.push({ path, raw, target });
     return true;
   };
   const host = (kind: "bitbucket" | "github") =>
     isHeld([kind], legacy[kind], ["sourceControlHosts", kind]) ? undefined : legacy[kind];
-  const providers = Object.entries(legacy.providers ?? {}).filter(
-    ([kind, raw]) =>
-      !isProviderDriverKind(kind) ||
-      !isHeld(["providers", kind], raw, ["providerInstances", defaultInstanceIdForDriver(kind)]),
-  );
-  const held = waiting.length > 0;
+  const { providers } = legacy;
+  // A driver's kind is the id of its default instance.
+  const isProviderHeld = (kind: string, raw: unknown) =>
+    isHeld(["providers", kind], raw, ["providerInstances", kind]);
+  const ready = Object.entries(providers ?? {}).filter(([kind, raw]) => !isProviderHeld(kind, raw));
+  // Any entry that waits keeps the block, and one is enough.
+  if (providers !== undefined) {
+    for (const driver of restored) if (waiting.length === 0) isProviderHeld(driver, {});
+  }
   return {
     legacy: {
       providers:
-        legacy.providers === undefined || (held && providers.length === 0)
+        providers === undefined || (waiting.length > 0 && ready.length === 0)
           ? undefined
-          : Object.fromEntries(providers),
+          : Object.fromEntries(ready),
       bitbucket: host("bitbucket"),
       github: host("github"),
     },
@@ -419,9 +527,70 @@ export function holdBlockedMigrations<
 }
 
 /**
- * Puts skipped entries back into `written`, the settings about to be saved, so a save cannot erase
- * what the server could not read. An entry the user changed in this save (`before` to `after`)
- * keeps the new value. List items always return, since a list can keep them beside the user's. A
+ * Keeps a provider off everywhere while its settings are skipped or wait: a project that turns it
+ * on would run it without them, on whatever account is the default. `kept` are the projects'
+ * switches as the file has them.
+ */
+export function withUnreadProvidersOff(
+  settings: ServerSettings,
+  file: unknown,
+  skipped: ReadonlyArray<SkippedEntry>,
+  waiting: ReadonlyArray<WaitingEntry>,
+): { readonly settings: ServerSettings; readonly kept: ReadonlyArray<SkippedEntry> } {
+  const waits = waiting.flatMap(({ path: [block, driver] }) =>
+    block === "providers" && isProviderDriverKind(driver) ? [driver] : [],
+  );
+  const kept: Array<SkippedEntry> = [];
+  const projectSettingsOverrides = Object.fromEntries(
+    Object.entries(settings.projectSettingsOverrides).map(([project, overrides]) => {
+      const switches = Object.entries(overrides.providerInstances ?? {}).map(([id, override]) => {
+        if (override.enabled !== true || !isBlocked(skipped, ["providerInstances", id])) {
+          return [id, override];
+        }
+        const path = [PROJECTS, project, "providerInstances", id];
+        kept.push({ path, raw: getPath(file, path) });
+        return [id, {}];
+      });
+      return [
+        project,
+        switches.length === 0
+          ? overrides
+          : { ...overrides, providerInstances: Object.fromEntries(switches) },
+      ];
+    }),
+  );
+  return {
+    settings: {
+      ...settings,
+      projectSettingsOverrides,
+      providerInstances: {
+        ...Object.fromEntries(waits.map((driver) => [driver, { driver, enabled: false }])),
+        ...settings.providerInstances,
+      },
+    },
+    kept,
+  };
+}
+
+/**
+ * The server keeps `idleCompaction` and the older `compactIdleThreads` the same. While one of them
+ * is skipped, what it derives for the other must not reach the file and outrank the correction.
+ */
+export function derivedFromSkipped(
+  file: unknown,
+  skipped: ReadonlyArray<SkippedEntry>,
+): ReadonlyArray<SkippedEntry> {
+  const pair = ["idleCompaction", "compactIdleThreads"];
+  return pair.some((setting) => isBlocked(skipped, [setting]))
+    ? pair
+        .filter((setting) => !isBlocked(skipped, [setting]))
+        .map((setting) => ({ path: [setting], raw: getPath(file, [setting]) }))
+    : [];
+}
+
+/**
+ * Puts skipped entries back into `written`, the settings about to be saved. An entry the user changed
+ * in this save (`before` to `after`) keeps the new value, but list items always return beside it. A
  * waiting value returns unless the user removed the entry it is for.
  */
 export function restoreSkippedEntries(
@@ -439,6 +608,19 @@ export function restoreSkippedEntries(
   },
 ): unknown {
   const kept = skipped.filter(({ path }) => !SERVER_OWNED_SETTINGS.has(path[0]));
+  const remove = (tree: unknown, path: EntryPath) =>
+    isIn(tree, path) ? setPath(tree, path, undefined) : tree;
+  const unread = kept.filter((entry) => !("target" in entry));
+  // Saved, what an entry read as while it was skipped would outrank the value that waits for it.
+  const withoutStandIns = kept.reduce<unknown>(
+    (tree, entry) =>
+      "target" in entry &&
+      isBlocked(unread, entry.target) &&
+      Equal.equals(getPath(before, entry.target), getPath(after, entry.target))
+        ? remove(tree, entry.target)
+        : tree,
+    written,
+  );
   const withEntries = kept
     .filter(({ path }) => !isListItem(path))
     .reduce<unknown>((tree, entry) => {
@@ -448,8 +630,9 @@ export function restoreSkippedEntries(
           ? getPath(before, entry.target) === undefined ||
             getPath(after, entry.target) !== undefined
           : Equal.equals(getPath(before, path), getPath(after, path));
-      return keeps ? setPath(tree, path, raw) : tree;
-    }, written);
+      if (!keeps) return tree;
+      return raw === undefined ? remove(tree, path) : setPath(tree, path, raw);
+    }, withoutStandIns);
   return kept
     .filter(({ path }) => isListItem(path))
     .toSorted((a, b) => Number(a.path.at(-1)) - Number(b.path.at(-1)))
@@ -462,9 +645,12 @@ export function restoreSkippedEntries(
     }, withEntries);
 }
 
-/** `skipped` without the entries in the overrides of the projects a save clears. */
+/** `skipped` without the entries in, or waiting for, the overrides of the projects a save clears. */
 export const withoutClearedProjects = (
   skipped: ReadonlyArray<SkippedEntry | WaitingEntry>,
   patch: Readonly<Record<string, unknown>> | undefined,
 ) =>
-  skipped.filter(({ path }) => path[0] !== PROJECTS || getPath(patch, path.slice(1, 2)) !== null);
+  skipped.filter((entry) => {
+    const [setting, project] = "target" in entry ? entry.target : entry.path;
+    return setting !== PROJECTS || project === undefined || getPath(patch, [project]) !== null;
+  });
