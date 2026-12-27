@@ -93,14 +93,20 @@ export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>
   },
 );
 
+/** How long a machine may take to say which driver an instance there has. After that it is unknown. */
+export const DRIVER_LOOKUP_TIMEOUT = PeerLinks.REMOTE_PROBE_TIMEOUT;
+
 /**
- * How long a launch waits for the same parent's previous one to that machine: as long as a waking
- * machine may take to answer the probe and the handshake that come before a launch. One that takes
- * longer may hang for minutes. Tests set it by hand.
+ * How long a launch waits for the same parent's previous one to that machine: as long as the
+ * driver look-up may take, and then a waking machine to answer the probe and the handshake that come
+ * before a launch. One that takes longer may hang for minutes. Tests set it by hand.
  */
 export const LaunchTurnWait = Context.Reference<Duration.Duration>(
   "t3/peer/RemoteDelegation/LaunchTurnWait",
-  { defaultValue: () => Duration.times(PeerLinks.REMOTE_PROBE_TIMEOUT, 2) },
+  {
+    defaultValue: () =>
+      Duration.sum(DRIVER_LOOKUP_TIMEOUT, Duration.times(PeerLinks.REMOTE_PROBE_TIMEOUT, 2)),
+  },
 );
 
 type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
@@ -342,7 +348,10 @@ const make = Effect.gen(function* () {
     });
   });
 
-  /** The instance there of the driver the caller named, preferring the one this thread runs on, as a task here does. */
+  /**
+   * The instance there of the driver the caller named, preferring the one this thread runs on, as a
+   * task here does. `driver` is what that machine says, undefined for an instance it does not list.
+   */
   const resolveRemoteInstance = Effect.fn("RemoteDelegation.resolveRemoteInstance")(function* (
     scope: ThreadScope,
     environmentId: EnvironmentId,
@@ -363,7 +372,7 @@ const make = Effect.gen(function* () {
           message: `Provider instance ${named.providerInstanceId} there uses driver ${named.driverKind}, not ${requested.driverKind}.`,
         });
       }
-      return requested.providerInstanceId;
+      return { instanceId: requested.providerInstanceId, driver: named?.driverKind };
     }
     const candidates = providers.filter(
       (provider) => provider.driverKind === requested.driverKind && provider.canRunChildTask,
@@ -378,7 +387,7 @@ const make = Effect.gen(function* () {
         message: `No instance of driver ${requested.driverKind} there can run a child task. orchestrator_capabilities with this environmentId lists its providers.`,
       });
     }
-    return chosen.providerInstanceId;
+    return { instanceId: chosen.providerInstanceId, driver: chosen.driverKind };
   });
 
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
@@ -415,14 +424,15 @@ const make = Effect.gen(function* () {
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
-      const instanceId =
+      const resolved =
         target.driverKind === undefined
-          ? (target.providerInstanceId ?? inherited.instanceId)
+          ? undefined
           : yield* resolveRemoteInstance(scope, target.environmentId, {
               driverKind: target.driverKind,
               providerInstanceId: target.providerInstanceId,
               inheritedInstanceId: inherited.instanceId,
             });
+      const instanceId = resolved?.instanceId ?? target.providerInstanceId ?? inherited.instanceId;
       const model =
         target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
       if (model === undefined) {
@@ -477,26 +487,29 @@ const make = Effect.gen(function* () {
       // Both belong to the parent thread, so they outlive its provider session.
       const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
-      // An instance id there may belong to any driver, so that machine is asked when it matters.
-      const driver =
-        target.driverKind ??
-        (input.isolation !== "worktree" && namesCommand(task)
-          ? yield* forwarding.call(scope, RemoteCapabilitiesTool, target.environmentId, {}).pipe(
+      // An instance id there may belong to any driver, so that machine is asked when it matters. The
+      // answer is awaited in the launch queue, so that asking does not cost this task its place.
+      const driverLookup = yield* (
+        resolved !== undefined || input.isolation === "worktree" || !namesCommand(task)
+          ? Effect.succeed(resolved?.driver)
+          : forwarding.call(scope, RemoteCapabilitiesTool, target.environmentId, {}).pipe(
               Effect.map(
                 ({ providers }) =>
                   providers.find((provider) => provider.providerInstanceId === instanceId)
                     ?.driverKind,
               ),
+              Effect.timeout(DRIVER_LOOKUP_TIMEOUT),
               // Not known, so the task is told of no siblings.
               Effect.orElseSucceed(() => undefined),
             )
-          : undefined);
+      ).pipe(Effect.forkChild);
       // The thread there has no id to record until it is launched, so tasks sent to one machine
       // together go one at a time, each told of those before it. One that is slow is not waited for
       // long, and those after it are then not told of it.
       const { launched, recorded } = yield* inLaunchTurn(
         canonicalJsonDigest([scope.thread.threadId, target.environmentId]),
         Effect.gen(function* () {
+          const driver = yield* Fiber.join(driverLookup);
           // Named here because the machine there cannot see this parent's other tasks. A repeat finds
           // the thread by its key, whatever tasks have come or gone since. That machine may name the
           // task's branch from this message, so one that gets its own worktree is told of no siblings.

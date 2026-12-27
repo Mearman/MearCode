@@ -1958,6 +1958,12 @@ it.effect(
           driver: { driverKind: "claudeAgent", model: "claude-sonnet-4-6" },
           // Inherits the parent's instance, which the box does not list.
           unknown: {},
+          // The box cannot confirm the driver the call names for an instance it does not list.
+          unlisted: {
+            driverKind: "claudeAgent",
+            providerInstanceId: "claude-elsewhere",
+            model: "claude-sonnet-4-6",
+          },
         };
         yield* a.call("delegate_task", delegation("Build the API.", "first"));
         for (const [key, target] of Object.entries(targets)) {
@@ -1967,12 +1973,55 @@ it.effect(
           });
           expect(result.isError, JSON.stringify(result.content)).toBe(false);
         }
-        const [, byInstance, byDriver, unknown] = yield* Ref.get(thread.messages);
+        const [, byInstance, byDriver, unknown, unlisted] = yield* Ref.get(thread.messages);
         expect(byInstance).toContain("[T3 Code: ");
         expect(byDriver).toContain("[T3 Code: ");
         expect(unknown).toBe("Fix GET /health there.");
+        expect(unlisted).toBe("Fix GET /health there.");
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a driver look-up there that does not answer keeps its task's place, for a while", () =>
+  Effect.gen(function* () {
+    const native = yield* FetchHttpClient.Fetch;
+    const asked = yield* Deferred.make<void>();
+    /** The later task has the last answer it needs before its launch. */
+    const laterReady = yield* Deferred.make<void>();
+    const silent: typeof globalThis.fetch = (input, init) => {
+      const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+      if (!body.includes('"orchestrator_capabilities"')) {
+        const answer = native(input, init);
+        return Deferred.isDoneUnsafe(asked) && body.includes('"cursor":100')
+          ? answer.finally(() => Deferred.doneUnsafe(laterReady, Effect.void))
+          : answer;
+      }
+      Deferred.doneUnsafe(asked, Effect.void);
+      return new Promise((_, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      });
+    };
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { a, thread } = yield* setupDelegation();
+        yield* a.call("delegate_task", delegation("Build the API.", "api"));
+        const asking = yield* a
+          .call("delegate_task", delegation("Fix GET /health there.", "health"))
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(asked);
+        const later = yield* a
+          .call("delegate_task", delegation("Build the page.", "page"))
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(laterReady);
+        yield* TestClock.adjust(RemoteDelegation.DRIVER_LOOKUP_TIMEOUT);
+        for (const result of [yield* Fiber.join(asking), yield* Fiber.join(later)])
+          expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        const [, health, page] = yield* Ref.get(thread.messages);
+        expect(health).toBe("Fix GET /health there.");
+        expect(page).toMatch(/^Build the page\.\n\n\[T3 Code: /);
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, silent));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("of two tasks sent there at once, the second is told of the first", () =>
