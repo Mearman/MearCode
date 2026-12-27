@@ -207,7 +207,10 @@ const make = Effect.gen(function* () {
   /** The newest launch under each key, done once it ends. */
   const launches = new Map<string, Deferred.Deferred<void>>();
 
-  /** Runs `launch` once the one before it under `key` ends, or has taken `launchTurnWait`. */
+  /**
+   * Runs `launch` once the one before it under `key` ends, or after waiting `launchTurnWait` for it,
+   * which includes any time that one spent waiting itself.
+   */
   const inLaunchTurn = <A, E, R>(key: string, launch: Effect.Effect<A, E, R>) =>
     Effect.acquireUseRelease(
       Effect.map(Deferred.make<void>(), (done) => {
