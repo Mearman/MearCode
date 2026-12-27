@@ -257,6 +257,7 @@ import {
   isSnoozed,
   threadShellFromProjection,
   ProjectionStoreV2,
+  type ProjectionDelegatedTaskState,
   type ProjectionRecordField,
   type ProjectionTimelinePage,
   type ProjectionTimelinePageOptions,
@@ -733,6 +734,10 @@ export interface OrchestratorV2Shape {
     fields: ReadonlyArray<K>,
     filter?: ProjectionRecordFilter,
   ) => Effect.Effect<ProjectionRecords<K>, OrchestratorV2Error>;
+  readonly getDelegatedTaskState: (
+    threadId: ThreadId,
+    taskId?: NodeId,
+  ) => Effect.Effect<ProjectionDelegatedTaskState, OrchestratorV2Error>;
   readonly getPendingRequestRecords: (
     threadId: ThreadId,
   ) => Effect.Effect<
@@ -21672,18 +21677,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       taskId?: NodeId,
       onPendingContinuation?: (run: OrchestrationV2Run) => void,
     ) {
-      const child = yield* projectionStore.getThreadRecords(
-        childThreadId,
-        ["runs", "messages", "subagents", "providerThreads", "turnItems", "runtimeRequests"],
-        {
-          messageRoles: ["user"],
-          turnItemTypes: ["user_message", "notification"],
-          turnItemStatuses: ["pending"],
-          runtimeRequestStatuses: ["pending"],
-        },
-      );
+      const child = yield* projectionStore.getDelegatedTaskState(childThreadId, taskId);
       if (taskId !== undefined) {
-        const runs = delegatedTaskRuns(child, taskId);
+        const runs = child.taskRuns;
         const run = delegatedTaskResultRun(runs, child.messages);
         if (
           run === undefined ||
@@ -22113,6 +22109,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       function (threadId, fields, filter) {
         return projectionStore
           .getThreadRecords(threadId, fields, filter)
+          .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+      },
+    ),
+    getDelegatedTaskState: Effect.fn("OrchestratorV2.getDelegatedTaskState")(
+      function (threadId, taskId) {
+        return projectionStore
+          .getDelegatedTaskState(threadId, taskId)
           .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       },
     ),

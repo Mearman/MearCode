@@ -24,6 +24,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -103,7 +104,6 @@ import {
 import { foldSearchText } from "@t3tools/shared/path";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { replaceHiddenModel } from "@t3tools/shared/listedModels";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
@@ -133,12 +133,9 @@ import * as ServerConfig from "../config.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
-  SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
   subagentStopNotice,
   delegatedTaskProgress,
-  delegatedTaskReportRuns,
-  monitorUpdateRunIds,
 } from "@t3tools/provider-core/server/subagentProjection";
 import {
   DispatchModeLimit,
@@ -146,13 +143,13 @@ import {
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import type {
   ActiveThreadListEntry,
+  ProjectionDelegatedTaskState,
   ProjectionRecordField,
   ProjectionRecordFilter,
 } from "../orchestration-v2/ProjectionStore.ts";
 import {
   delegatedTaskAwaitsWork,
   delegatedTaskResultRun,
-  delegatedTaskRuns,
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -770,18 +767,14 @@ function delegatedTaskRun(
 }
 
 function delegatedTaskWork(
-  child: Pick<
-    OrchestrationV2ThreadProjection,
-    "runs" | "messages" | "contextTransfers" | "subagents" | "providerThreads"
-  >,
+  child: ProjectionDelegatedTaskState,
   task: OrchestrationV2Subagent,
+  childRun: OrchestrationV2Run | undefined,
 ) {
-  const childRun = delegatedTaskRun(child, task);
   const progress = delegatedTaskProgress(child, {
     unsettled: task.result === null && task.cancelledRunId === undefined,
   });
-  const followupRuns =
-    childRun?.delegatedTaskId === task.id ? delegatedTaskRuns(child, task.id) : undefined;
+  const followupRuns = childRun?.delegatedTaskId === task.id ? child.taskRuns : undefined;
   const taskResultRun =
     followupRuns === undefined
       ? progress.resultRun
@@ -789,7 +782,7 @@ function delegatedTaskWork(
           followupRuns,
           task.cancelledRunId === undefined ? child.messages : [],
         );
-  return { childRun, progress, followupRuns, taskResultRun };
+  return { progress, followupRuns, taskResultRun };
 }
 
 function hasPendingChildRuns(
@@ -996,46 +989,6 @@ function pageShowsRunResult(
     ) &&
     (notice === undefined || onPage((item) => item.itemId === notice.id))
   );
-}
-
-function latestTerminalResultRun(
-  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs">,
-  delegatedRun: OrchestrationV2Run | undefined,
-  awaitingContinuationRun: OrchestrationV2Run | undefined,
-): OrchestrationV2Run | undefined {
-  const monitorRunIds = monitorUpdateRunIds(projection.messages, projection.runs);
-  // A restart-cut run, and each cut run before it in the chain, has no outcome while a
-  // continuation is pending, live, or ran to a result.
-  const runsById = new Map(projection.runs.map((run) => [run.id, run]));
-  const supersededRunIds = new Set<RunId>();
-  const supersede = (runId: RunId | undefined) => {
-    let id = runId;
-    while (id !== undefined && !supersededRunIds.has(id)) {
-      supersededRunIds.add(id);
-      id = runsById.get(id)?.restartContinuationOfRunId;
-    }
-  };
-  supersede(awaitingContinuationRun?.id);
-  for (const run of projection.runs) {
-    if (
-      !ThreadManagementService.isTerminalRunStatus(run.status) ||
-      (run.status !== "rolled_back" && run.startedAt !== null)
-    )
-      supersede(run.restartContinuationOfRunId);
-  }
-  return projection.runs
-    .filter(
-      (run) =>
-        ThreadManagementService.isTerminalRunStatus(run.status) &&
-        !monitorRunIds.has(run.id) &&
-        !supersededRunIds.has(run.id) &&
-        run.status !== "rolled_back" &&
-        (run.id === delegatedRun?.id || run.startedAt !== null),
-    )
-    .reduce<OrchestrationV2Run | undefined>(
-      (latest, run) => (latest === undefined || runRanAfter(run, latest) ? run : latest),
-      undefined,
-    );
 }
 
 function canExposeTaskRunResult(run: OrchestrationV2Run | undefined): run is OrchestrationV2Run {
@@ -2450,6 +2403,32 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const loadChildRecords = <K extends ProjectionRecordField>(
+    childThreadId: ThreadId,
+    fields: ReadonlyArray<K>,
+    filter: ProjectionRecordFilter,
+  ) =>
+    threadManagement
+      .getThreadRecords(childThreadId, fields, filter)
+      .pipe(Effect.mapError(threadManagementFailure));
+
+  /** Where a delegated child's work on `task` stands. `sent` holds what the task's result came from. */
+  const loadTaskWork = Effect.fn("OrchestratorMcpService.loadTaskWork")(function* (
+    parentThreadId: ThreadId,
+    childThreadId: ThreadId,
+    task: OrchestrationV2Subagent,
+  ) {
+    // Read first: a run that starts between the two reads then leaves the task working, not settled.
+    const child = yield* threadManagement
+      .getDelegatedTaskState(childThreadId, task.id)
+      .pipe(Effect.mapError(threadManagementFailure));
+    const sent = yield* loadChildRecords(childThreadId, ["runs", "contextTransfers"], {
+      delegatedTaskResult: { parentThreadId, taskId: task.id },
+    });
+    const childRun = delegatedTaskRun(sent, task);
+    return { child, sent, childRun, ...delegatedTaskWork(child, task, childRun) };
+  });
+
   const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
@@ -2469,25 +2448,10 @@ const make = Effect.gen(function* () {
     if (task.childThreadId === null) {
       return yield* readRemoteTask(scope, task, waitTimedOut, acknowledgeTerminal);
     }
-    const childControls = yield* threadManagement
-      .getThreadRecords(
-        task.childThreadId,
-        [
-          "runs",
-          "messages",
-          "contextTransfers",
-          "subagents",
-          "providerThreads",
-          "providerTurns",
-          "runtimeRequests",
-          "nodes",
-        ],
-        // Progress reads only active or undelivered tasks under the child.
-        { messageRoles: ["user"], omitSettledLeafNodes: true, omitSettledSubagents: true },
-      )
-      .pipe(Effect.mapError(threadManagementFailure));
-    const { childRun, progress, followupRuns, taskResultRun } = delegatedTaskWork(
-      childControls,
+    const childThreadId = task.childThreadId;
+    const { child, sent, childRun, progress, followupRuns, taskResultRun } = yield* loadTaskWork(
+      scope.thread.threadId,
+      childThreadId,
       task,
     );
     const taskWorkState =
@@ -2495,25 +2459,28 @@ const make = Effect.gen(function* () {
         ? progress.state
         : !isTerminalTaskStatus(taskStatusForRun(taskResultRun))
           ? "working"
-          : delegatedTaskAwaitsWork(followupRuns, childControls)
+          : delegatedTaskAwaitsWork(followupRuns, child)
             ? "waiting_for_children"
             : "result_available";
     const heldForRestart =
       task.result === null &&
       taskWorkState === "result_available" &&
       (yield* threadManagement
-        .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
+        .delegatedTaskResultPending(childThreadId, childRun?.delegatedTaskId)
         .pipe(Effect.mapError(threadManagementFailure)));
     const recoveredQuestion =
       taskResultRun !== undefined &&
       (yield* threadManagement
-        .recoveredQuestionPending(task.childThreadId, taskResultRun, childControls.runtimeRequests)
+        .recoveredQuestionPending(childThreadId, taskResultRun, child.runtimeRequests)
         .pipe(Effect.mapError(threadManagementFailure)));
-    const terminalRun = latestTerminalResultRun(
-      childControls,
-      childRun,
-      heldForRestart ? taskResultRun : undefined,
-    );
+    const [terminalRun] = (yield* loadChildRecords(childThreadId, ["runs"], {
+      latestOutcomeRun: {
+        ...(childRun === undefined ? {} : { startedRunId: childRun.id }),
+        ...(heldForRestart && taskResultRun !== undefined
+          ? { awaitingRunId: taskResultRun.id }
+          : {}),
+      },
+    })).runs;
     const workState =
       task.result !== null ? "result_available" : heldForRestart ? "working" : taskWorkState;
     const runStatus = taskStatusForRun(taskResultRun ?? childRun);
@@ -2535,66 +2502,80 @@ const make = Effect.gen(function* () {
       terminalRun.id !== summaryRun?.id
         ? terminalRun
         : undefined;
-    const runsNeedingText = [summaryRun, latestSummaryRun].filter(
-      (run): run is OrchestrationV2Run => run !== undefined,
-    );
-    // Only the task's own result looks back for its report, and only among its own runs.
-    const reportRuns =
-      task.result === null &&
-      taskResultRun !== undefined &&
-      runsNeedingText.some((run) => run.id === taskResultRun.id)
-        ? delegatedTaskReportRuns(childControls, taskResultRun)
-        : [];
-    const resultRunIds = [...new Set([...runsNeedingText, ...reportRuns].map((run) => run.id))];
-    const resultRecords =
-      resultRunIds.length === 0
-        ? { messages: [], turnItems: [] }
-        : yield* threadManagement
-            .getThreadRecords(task.childThreadId, ["messages", "turnItems"], {
-              messageRoles: ["assistant"],
-              messageRunIds: resultRunIds,
-              turnItemRunIds: resultRunIds,
-              turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
-            })
-            .pipe(Effect.mapError(threadManagementFailure));
+    const resultTransfer = taskResultTransfer(scope.thread.threadId, sent, task) ?? null;
+    const executionRun =
+      task.result === null
+        ? (taskResultRun ?? childRun)
+        : (sent.runs.find((run) => run.id === resultTransfer?.sourcePoint.runId) ?? childRun);
+    const reportRuns = new Map<RunId, OrchestrationV2Run>();
+    const resultMessages: Array<OrchestrationV2ConversationMessage> = [];
+    const resultItems: Array<OrchestrationV2TurnItem> = [];
+    for (const run of [summaryRun, latestSummaryRun]) {
+      if (run === undefined) continue;
+      const own = yield* loadChildRecords(childThreadId, ["messages", "turnItems"], {
+        resultOfRunId: run.id,
+      });
+      resultMessages.push(...own.messages);
+      resultItems.push(...own.turnItems);
+      // Only the task's own result looks back for its report, and only among its own runs.
+      if (task.result !== null || run.id !== taskResultRun?.id || run.status !== "completed")
+        continue;
+      const said = subagentResultForRun({ ...own, providerTurns: [] }, run);
+      if (
+        said.messageId !== null ||
+        said.turnItemId !== null ||
+        subagentStopNotice(own, run) !== undefined
+      )
+        continue;
+      const earlier = yield* loadChildRecords(childThreadId, ["runs"], {
+        reportBeforeRunId: run.id,
+      });
+      for (const reported of earlier.runs) {
+        const report = yield* loadChildRecords(childThreadId, ["messages", "turnItems"], {
+          resultOfRunId: reported.id,
+        });
+        reportRuns.set(reported.id, reported);
+        resultMessages.push(...report.messages);
+        resultItems.push(...report.turnItems);
+      }
+    }
+    const { providerTurns } = yield* loadChildRecords(childThreadId, ["providerTurns"], {
+      providerTurnAttemptIds: [
+        executionRun,
+        summaryRun,
+        latestSummaryRun,
+        ...reportRuns.values(),
+      ].flatMap((run) => run?.activeAttemptId ?? []),
+      latestProviderTurnPerAttempt: true,
+    });
     const resultText = (run: OrchestrationV2Run) =>
       subagentResultForRun(
         {
-          providerTurns: childControls.providerTurns,
-          messages: [...childControls.messages, ...resultRecords.messages],
-          turnItems: resultRecords.turnItems,
-          runs: run.id === taskResultRun?.id ? reportRuns : [],
+          providerTurns,
+          messages: resultMessages,
+          turnItems: resultItems,
+          runs: run.id === taskResultRun?.id ? [...reportRuns.values()] : [],
         },
         run,
       ).text;
     const derivedResult = summaryRun === undefined ? task.result : resultText(summaryRun);
     const latestTerminalSummary =
       latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
-    const resultTransfers = childControls.contextTransfers.filter(
-      (transfer) =>
-        transfer.type === "subagent_result" &&
-        transfer.sourceThreadId === task.childThreadId &&
-        transfer.targetThreadId === scope.thread.threadId,
-    );
-    const resultTransferForRun = (run: OrchestrationV2Run | undefined) =>
-      !canExposeTaskRunResult(run)
-        ? null
-        : (resultTransfers.find((transfer) => transfer.sourcePoint.runId === run.id) ??
-          (run.id === childRun?.id
-            ? resultTransfers.find((transfer) => transfer.sourcePoint.runId === undefined)
-            : undefined) ??
-          null);
-    const resultTransfer = taskResultTransfer(scope.thread.threadId, childControls, task) ?? null;
+    const terminalTransfers = canExposeTaskRunResult(terminalRun)
+      ? (yield* loadChildRecords(childThreadId, ["contextTransfers"], {
+          resultTransferOfRun: { parentThreadId: scope.thread.threadId, runId: terminalRun.id },
+        })).contextTransfers
+      : [];
+    const terminalTransfer =
+      terminalTransfers.find((transfer) => transfer.sourcePoint.runId === terminalRun?.id) ??
+      (terminalRun?.id === childRun?.id
+        ? terminalTransfers.find((transfer) => transfer.sourcePoint.runId === undefined)
+        : undefined);
     const terminalStatus = terminalRun === undefined ? null : taskStatusForRun(terminalRun);
     const resultContextTransferId = resultTransfer?.id ?? null;
-    const latestTerminalResultContextTransferId = resultTransferForRun(terminalRun)?.id ?? null;
-    const executionRun =
-      task.result === null
-        ? (taskResultRun ?? childRun)
-        : (childControls.runs.find((run) => run.id === resultTransfer?.sourcePoint.runId) ??
-          childRun);
+    const latestTerminalResultContextTransferId = terminalTransfer?.id ?? null;
     const modelSelection = executionRun?.modelSelection ??
-      childControls.thread.modelSelection ?? {
+      child.thread.modelSelection ?? {
         instanceId: task.providerInstanceId,
         model: task.model,
       };
@@ -2603,16 +2584,16 @@ const make = Effect.gen(function* () {
       childThreadId: task.childThreadId,
       link: formatThreadLink(
         { environmentId: scope.environmentId, threadId: task.childThreadId },
-        childControls.thread.title,
+        child.thread.title,
       ),
       childRunId: childRun?.id ?? null,
       childNodeId: task.id,
       status,
       workState,
-      hasPendingChildRuns: hasPendingChildRuns(childControls, childRun),
+      hasPendingChildRuns: hasPendingChildRuns(child, childRun),
       providerInstanceId: modelSelection.instanceId,
       model: modelSelection.model,
-      executedModel: runExecutedModel(childControls, executionRun),
+      executedModel: runExecutedModel({ providerTurns }, executionRun),
       options: modelSelection.options ?? [],
       summary: derivedResult,
       resultContextTransferId,
@@ -2627,7 +2608,7 @@ const make = Effect.gen(function* () {
       hasPendingQuestion:
         !isTerminalTaskStatus(status) &&
         (recoveredQuestion ||
-          childControls.runtimeRequests.some(
+          child.runtimeRequests.some(
             (request) =>
               request.kind === "user_input" &&
               request.status === "pending" &&
@@ -2636,7 +2617,7 @@ const make = Effect.gen(function* () {
       pendingApproval:
         isTerminalTaskStatus(status) || task.completionDelivery?.state === "disposed"
           ? null
-          : pendingTaskApproval(childControls, task.id, childRun),
+          : pendingTaskApproval(child, task.id, childRun),
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
@@ -2651,7 +2632,8 @@ const make = Effect.gen(function* () {
     ) {
       yield* acknowledgeTask(scope, taskId, "task-status-acknowledge");
     }
-    if (resultRunIds.length > 0) observe?.("taskResultLookup", resultRecords.turnItems);
+    if (summaryRun !== undefined || latestSummaryRun !== undefined)
+      observe?.("taskResultLookup", resultItems);
     return response;
   });
 
@@ -4736,14 +4718,11 @@ const make = Effect.gen(function* () {
           (request) => request.status === "pending" && request.kind === "user_input",
         )
       ) {
-        const child = yield* threadManagement
-          .getThreadRecords(
-            input.threadId,
-            ["runs", "messages", "contextTransfers", "subagents", "providerThreads"],
-            { messageRoles: ["user"], omitSettledSubagents: true },
-          )
-          .pipe(Effect.mapError(threadManagementFailure));
-        const { taskResultRun } = delegatedTaskWork(child, ownedTask);
+        const { taskResultRun } = yield* loadTaskWork(
+          ownedTask.threadId,
+          input.threadId,
+          ownedTask,
+        );
         wakesCaller =
           taskResultRun === undefined ||
           !(yield* threadManagement
