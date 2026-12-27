@@ -30,6 +30,7 @@ import {
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
   continuationFailedBeforePrompt,
+  continuationGivenUp,
   continuationRefusedNotice,
   MAX_CONTINUATION_CHAIN,
   isAwaitedWork,
@@ -261,7 +262,12 @@ const readContinuation = Effect.fn("RestartContinuation.readContinuation")(funct
   );
   const refuse = Effect.fn("RestartContinuation.refuse")(function* (reason: string) {
     const message = settled ? undefined : continuationRefusedNotice(reason);
-    if (message !== undefined) yield* threads.noteContinuationRefused({ ...ids, message });
+    if (message !== undefined)
+      yield* threads.noteContinuationRefused({
+        ...ids,
+        message,
+        givenUp: continuationGivenUp(reason),
+      });
     yield* skip(reason);
   });
   if (

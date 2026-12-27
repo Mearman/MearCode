@@ -28,13 +28,18 @@ export type ThreadListStatusInput = Pick<
   | "remoteWorking"
 > & {
   readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
-  readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest"> | undefined;
+  readonly source?:
+    | Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest" | "latestRunGivenUpAt">
+    | undefined;
 };
 
 export type ThreadUnseenCompletionInput = Pick<EnvironmentThreadShell, "latestRun"> & {
   readonly lastVisitedAt?: string | null | undefined;
   readonly source?:
-    | Pick<EnvironmentThreadShell["source"], "latestRunQuiet" | "lastResultAt">
+    | Pick<
+        EnvironmentThreadShell["source"],
+        "latestRunQuiet" | "lastResultAt" | "latestRunGivenUpAt"
+      >
     | undefined;
 };
 
@@ -108,6 +113,7 @@ export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadLi
   if (thread.runtime?.status === "failed") {
     return thread.runtime.lastErrorClass === "usage_limit" ? "limited" : "failed";
   }
+  if (thread.source?.latestRunGivenUpAt !== undefined) return "failed";
   return "ready";
 }
 
@@ -115,7 +121,11 @@ export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadLi
 export function resolveThreadListRowStatus(thread: ThreadListRowStatusInput): ThreadListStatus {
   const status = resolveThreadListStatus(thread);
   // A runtime failure without a failed run has nothing to date it, so it stays.
-  if (status !== "failed" || thread.latestRun?.status !== "failed") return status;
+  if (
+    status !== "failed" ||
+    (thread.latestRun?.status !== "failed" && thread.source?.latestRunGivenUpAt === undefined)
+  )
+    return status;
   return hasUnseenRunFailure(thread) ? status : "ready";
 }
 

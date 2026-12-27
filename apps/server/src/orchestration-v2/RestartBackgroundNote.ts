@@ -801,6 +801,19 @@ const CONTINUATION_REFUSALS: Readonly<Record<string, string>> = {
   "restart-limit": `it was already continued ${MAX_CONTINUATION_CHAIN} times and was cut again`,
 };
 
+/** Refusals nobody chose: the turn stays unfinished until the person comes back to it. */
+const GIVEN_UP_REFUSALS: ReadonlySet<string> = new Set([
+  "instance-disabled",
+  "provider-unavailable",
+  "start-failed",
+  "above-ceiling",
+  "restart-limit",
+]);
+
+export function continuationGivenUp(reason: string): boolean {
+  return GIVEN_UP_REFUSALS.has(reason);
+}
+
 /** The notice that tells the thread why its cut turn was not continued; undefined to say nothing. */
 export function continuationRefusedNotice(reason: string): string | undefined {
   const because = CONTINUATION_REFUSALS[reason];

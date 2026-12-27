@@ -652,11 +652,15 @@ export interface OrchestratorV2Shape {
     readonly threadId: ThreadId;
     readonly sourceRunId: RunId;
   }) => Effect.Effect<void, OrchestratorV2Error>;
-  /** Writes in the thread why a cut run was not continued. Repeating it rewrites the same row. */
+  /**
+   * Writes in the thread why a cut run was not continued. Repeating it rewrites the same row.
+   * `givenUp` marks the run as one T3 could not continue, which thread lists show as failed.
+   */
   readonly noteContinuationRefused: (input: {
     readonly threadId: ThreadId;
     readonly sourceRunId: RunId;
     readonly message: string;
+    readonly givenUp: boolean;
   }) => Effect.Effect<void, OrchestratorV2Error>;
   /** Commits cancellation with the child's Stop after descendants accept stopping. */
   readonly cancelDelegatedTask: <E, R>(input: {
@@ -21861,34 +21865,54 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly threadId: ThreadId;
       readonly sourceRunId: RunId;
       readonly message: string;
+      readonly givenUp: boolean;
     }) {
-      const toError = (cause: unknown) =>
-        new OrchestratorProjectionError({ threadId: input.threadId, cause });
-      const run = yield* projectionStore
-        .getRun(input.threadId, input.sourceRunId)
-        .pipe(Effect.mapError(toError));
-      if (run === undefined) return;
-      const now = yield* DateTime.now;
-      yield* writeSystemEvents([
-        {
-          type: "turn-item.updated",
-          threadId: input.threadId,
-          runId: run.id,
-          ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
-          providerInstanceId: run.providerInstanceId,
-          occurredAt: now,
-          payload: continuationRefusedItem({
-            id: idAllocator.derive.runSignalTurnItem({
-              runId: run.id,
-              signal: "continuation-refused",
-            }),
-            run,
-            message: input.message,
-            now,
-          }),
-        },
-      ]).pipe(Effect.mapError(toError));
+      yield* threadDispatch.withLock(
+        input.threadId,
+        Effect.gen(function* () {
+          const run = yield* projectionStore.getRun(input.threadId, input.sourceRunId);
+          if (run === undefined) return;
+          const now = yield* DateTime.now;
+          const common = {
+            threadId: input.threadId,
+            runId: run.id,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: now,
+          };
+          yield* writeSystemEvents([
+            {
+              ...common,
+              type: "turn-item.updated",
+              ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+              payload: continuationRefusedItem({
+                id: idAllocator.derive.runSignalTurnItem({
+                  runId: run.id,
+                  signal: "continuation-refused",
+                }),
+                run,
+                message: input.message,
+                now,
+              }),
+            },
+            ...(input.givenUp
+              ? [
+                  {
+                    ...common,
+                    type: "run.updated" as const,
+                    payload: { ...run, continuationGivenUpAt: now },
+                  },
+                ]
+              : []),
+          ]);
+        }),
+      );
     },
+    (effect, input) =>
+      effect.pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
+        ),
+      ),
   );
 
   const recoverDelegatedTask = Effect.fn("Orchestrator.recoverDelegatedTask")(
