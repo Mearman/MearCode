@@ -937,6 +937,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       return Option.some(slow ? { ...rest, slow: true as const } : rest);
     });
 
+  const linkResumed = Ref.get(activeLease).pipe(
+    Effect.flatMap((lease) => Option.getOrUndefined(lease)?.session.linkResumed ?? Effect.void),
+  );
+
   const signal = (next: SupervisorSignal) => Queue.offer(signals, next).pipe(Effect.asVoid);
 
   const logManagedRelayAccountChange = Effect.logInfo(
@@ -2188,7 +2192,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         reason === "application-active-long"
           ? forgetSilentRoutes
           : Effect.void
-        ).pipe(Effect.andThen(signal({ _tag: "Wakeup", reason }))),
+        ).pipe(
+          // Ahead of the signal, whose probe is the first round trip after the suspension.
+          Effect.andThen(
+            ConnectionWakeups.isApplicationActiveWakeup(reason) ? linkResumed : Effect.void,
+          ),
+          Effect.andThen(signal({ _tag: "Wakeup", reason })),
+        ),
       ),
     ),
   );

@@ -57,7 +57,7 @@ Routes MearCode finds for a machine you added through T3 Connect still sign in t
 
 ### Slow connections
 
-If replies from a machine keep taking a second or more, its row in **Settings → Environments** and its open threads say **Slow connection**. You stay connected and can keep working. The note goes away once the link has been quick for about a minute, or for several minutes while an agent is streaming. A machine that is overloaded can look the same, because its replies are late too.
+If replies from a machine keep arriving late, or the link keeps losing packets, its row in **Settings → Environments** and its open threads say **Slow connection**. You stay connected and can keep working. The note goes away once the link has been steady for about two minutes, or up to a quarter of an hour while an agent streams without a pause. Another machine that is overloaded can look the same, because its replies are late too. The note never appears for the computer you are using.
 
 ### Tailscale HTTPS
 
