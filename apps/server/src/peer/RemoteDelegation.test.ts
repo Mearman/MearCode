@@ -34,7 +34,9 @@ import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -1989,6 +1991,36 @@ it.effect("a task waiting behind another's launch is not sent once the parent is
       expect(yield* Ref.get(thread.stops)).toEqual(["thread.stop", "delegated-tasks"]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a launch there that does not answer holds up the next one only for a while", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, thread } = yield* setupDelegation();
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* Ref.set(
+        thread.afterLaunch,
+        Ref.set(thread.afterLaunch, Effect.void).pipe(
+          Effect.andThen(Deferred.succeed(entered, undefined)),
+          Effect.andThen(Deferred.await(release)),
+        ),
+      );
+      const slow = yield* a
+        .call("delegate_task", delegation("Build the API.", "api"))
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(entered);
+      const next = yield* a.call("delegate_task", delegation("Build the page.", "page"));
+      expect(next.isError, JSON.stringify(next.content)).toBe(false);
+      expect(yield* Ref.get(thread.messages)).toEqual(["Build the API.", "Build the page."]);
+      yield* Deferred.succeed(release, undefined);
+      const answered = yield* Fiber.join(slow);
+      expect(answered.isError, JSON.stringify(answered.content)).toBe(false);
+    }),
+  ).pipe(
+    Effect.provideService(RemoteDelegation.LaunchTurnWait, Duration.zero),
+    Effect.provide(NodeHttpServer.layerTest),
+  ),
 );
 
 it.effect("a delegation repeated after the laptop restarts is still one task", () =>

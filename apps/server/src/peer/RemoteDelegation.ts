@@ -29,6 +29,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -85,6 +86,16 @@ export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>
         ),
       ),
   },
+);
+
+/**
+ * How long a launch waits for the same parent's previous one to that machine: as long as a waking
+ * machine may take to answer the probe and the handshake that come before a launch. One that takes
+ * longer may hang for minutes. Tests set it by hand.
+ */
+export const LaunchTurnWait = Context.Reference<Duration.Duration>(
+  "t3/peer/RemoteDelegation/LaunchTurnWait",
+  { defaultValue: () => Duration.times(PeerLinks.REMOTE_PROBE_TIMEOUT, 2) },
 );
 
 type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
@@ -178,6 +189,7 @@ const isFinal = (error: OrchestratorMcpFailure) =>
 
 const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
+  const launchTurnWait = yield* LaunchTurnWait;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -192,7 +204,28 @@ const make = Effect.gen(function* () {
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
   const resultLocks = yield* KeyedLock.make<string>();
-  const launchLocks = yield* KeyedLock.make<string>();
+  /** The newest launch under each key, done once it ends. */
+  const launches = new Map<string, Deferred.Deferred<void>>();
+
+  /** Runs `launch` once the one before it under `key` ends, or has taken `launchTurnWait`. */
+  const inLaunchTurn = <A, E, R>(key: string, launch: Effect.Effect<A, E, R>) =>
+    Effect.acquireUseRelease(
+      Effect.map(Deferred.make<void>(), (done) => {
+        const previous = launches.get(key);
+        launches.set(key, done);
+        return { done, previous };
+      }),
+      ({ previous }) =>
+        (previous === undefined
+          ? Effect.void
+          : Deferred.await(previous).pipe(Effect.timeoutOption(launchTurnWait))
+        ).pipe(Effect.andThen(launch)),
+      ({ done }) =>
+        Effect.suspend(() => {
+          if (launches.get(key) === done) launches.delete(key);
+          return Deferred.succeed(done, undefined);
+        }),
+    );
 
   // One follower runs per open task and holds what it read across a wait of
   // up to FOLLOW_WAIT_MS, so it reads its own task, never the parent's whole
@@ -416,8 +449,9 @@ const make = Effect.gen(function* () {
       const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
       // The thread there has no id to record until it is launched, so tasks sent to one machine
-      // together go one at a time, each told of those before it.
-      const { launched, recorded } = yield* launchLocks.withLock(
+      // together go one at a time, each told of those before it. One that is slow is not waited for
+      // long, and those after it are then not told of it.
+      const { launched, recorded } = yield* inLaunchTurn(
         canonicalJsonDigest([scope.thread.threadId, target.environmentId]),
         Effect.gen(function* () {
           // Named here because the machine there cannot see this parent's other tasks. A repeat finds
