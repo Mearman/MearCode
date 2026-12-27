@@ -68,13 +68,13 @@ export function createRelayedQuestionsAtom(input: {
 }) {
   // A closed question never opens again, so its thread's stream is not kept open for it.
   const closed = new Set<string>();
-  const isClosedElsewhere = (
+  const readElsewhere = (
     get: Atom.AtomContext,
     viaEnvironmentId: EnvironmentId,
     relay: ThreadRelayedQuestion,
-  ): boolean => {
+  ): "open" | "closed" | "unknown" => {
     const key = relayedQuestionKey(relay);
-    if (closed.has(key)) return true;
+    if (closed.has(key)) return "closed";
     const { environmentId, threadId, requestId } = relay;
     const read = get(
       input.linkedThreadViewAtom({
@@ -82,17 +82,20 @@ export function createRelayedQuestionsAtom(input: {
         input: { environmentId, threadId },
       }),
     );
-    if (AsyncResult.isFailure(read)) return isLinkedThreadGone(Cause.squash(read.cause));
-    if (!AsyncResult.isSuccess(read)) return false;
+    if (AsyncResult.isFailure(read)) {
+      return isLinkedThreadGone(Cause.squash(read.cause)) ? "closed" : "unknown";
+    }
+    if (!AsyncResult.isSuccess(read)) return "unknown";
     const { error, thread } = read.value;
-    // A stream that was lost still holds the thread as it was before.
-    if (error !== null || thread.projection === null) return false;
-    const request = thread.projection.runtimeRequests.find(({ id }) => id === requestId);
-    // A page always holds the pending ones, but a new one can reach it after the relay does.
-    if (request === undefined) return true;
-    if (request.status === "pending") return false;
+    const request = thread.projection?.runtimeRequests.find(({ id }) => id === requestId);
+    if (request === undefined) {
+      // A page holds every pending request, but a lost stream's is from before it was lost. Not
+      // remembered, because the relay can arrive before the question does.
+      return thread.projection === null || error !== null ? "unknown" : "closed";
+    }
+    if (request.status === "pending") return "open";
     closed.add(key);
-    return true;
+    return "closed";
   };
   const family = Atom.family((key: string) => {
     let previous = NONE;
@@ -103,29 +106,36 @@ export function createRelayedQuestionsAtom(input: {
       const next = relays.flatMap((relay): ReadonlyArray<RelayedQuestion> => {
         const { environmentId, threadId, requestId } = relay;
         const thread = { environmentId, threadId };
-        const unreachable = (title: string): ReadonlyArray<RelayedQuestion> =>
-          isClosedElsewhere(get, ref.environmentId, relay)
-            ? []
-            : [{ relay, thread, title, state: { type: "unreachable" } }];
+        const unreachable = (title: string): ReadonlyArray<RelayedQuestion> => [
+          { relay, thread, title, state: { type: "unreachable" } },
+        ];
         const catalog = get(input.catalogValueAtom);
         if (catalog.entries.get(environmentId)?.enabled !== true) {
-          return catalog.isReady ? unreachable(relay.title) : [];
+          return catalog.isReady && readElsewhere(get, ref.environmentId, relay) !== "closed"
+            ? unreachable(relay.title)
+            : [];
         }
         const phase = get(input.connectionPhaseAtom(environmentId));
         const shell = get(input.threadShellAtom(thread));
-        // What was read before the connection was lost may miss this question, or still hold it.
+        // Older servers name only one of the thread's requests, so the read decides for those.
+        const waits =
+          shell?.waitingRequestKey !== undefined &&
+          shell.waitingRequestIds?.includes(requestId) !== false;
         if (phase !== "connected" && phase !== "connecting") {
-          return unreachable(shell?.title ?? relay.title);
+          const elsewhere = readElsewhere(get, ref.environmentId, relay);
+          // When the linking environment cannot say, what was read before the connection was lost does.
+          const isOpen =
+            elsewhere === "unknown"
+              ? waits || (shell === null && get(input.snapshotAtom(environmentId)) === null)
+              : elsewhere === "open";
+          return isOpen ? unreachable(shell?.title ?? relay.title) : [];
         }
         if (shell === null) {
           return get(input.snapshotAtom(environmentId)) === null
             ? [{ relay, thread, title: relay.title, state: { type: "loading" } }]
             : [];
         }
-        // Older servers name only one of the thread's requests, so the read decides for those.
-        if (shell.waitingRequestKey === undefined) return [];
-        const listed = shell.waitingRequestIds;
-        if (listed !== undefined && !listed.includes(requestId)) return [];
+        if (!waits) return [];
         const entry = { relay, thread, title: shell.title };
         const pending = get(input.pendingRequestsAtom(thread));
         const request = pending?.userInputs.find((candidate) => candidate.requestId === requestId);

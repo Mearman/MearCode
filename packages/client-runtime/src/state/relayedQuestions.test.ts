@@ -200,15 +200,27 @@ it("says why a question cannot be shown yet", () => {
 });
 
 it("says that the asking machine is out of reach instead of loading without end", () => {
-  const { registry, phase, askerShell, states } = setup();
-  // A thread read before the connection was lost may not know this question yet.
-  for (const shell of [askingShell([requestId]), askingShell(null), null]) {
-    registry.set(askerShell, shell);
-    for (const lost of ["reconnecting", "offline", "error"] as const) {
-      registry.set(phase, lost);
-      expect(states()).toEqual(["unreachable"]);
+  const { registry, phase, snapshot, linked, askerShell, states } = setup();
+  for (const lost of ["reconnecting", "offline", "error"] as const) {
+    registry.set(phase, lost);
+    registry.set(askerShell, askingShell([requestId]));
+    expect(states()).toEqual(["unreachable"]);
+    // Answered before the connection was lost.
+    for (const shell of [askingShell(["another"]), askingShell(null), null]) {
+      registry.set(linked, AsyncResult.initial());
+      registry.set(askerShell, shell);
+      expect(states()).toEqual([]);
+      // Asked after it was lost, which the linking machine knows, also once it loses the thread too.
+      for (const error of [null, new Error("did not answer")]) {
+        registry.set(linked, linkedView("pending", error));
+        expect(states()).toEqual(["unreachable"]);
+      }
     }
+    registry.set(linked, AsyncResult.initial());
   }
+  registry.set(snapshot, null);
+  expect(states()).toEqual(["unreachable"]);
+
   registry.set(askerShell, askingShell([requestId]));
   registry.set(phase, "connected");
   expect(states()).toEqual(["ready"]);
