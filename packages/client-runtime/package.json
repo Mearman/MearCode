@@ -224,6 +224,7 @@
     "./state/thread-execution": "./src/state/threadExecution.ts",
     "./state/pending-user-input": "./src/state/pendingUserInput.ts",
     "./state/thread-requests": "./src/state/threadRequests.ts",
+    "./state/relayed-questions": "./src/state/relayedQuestions.ts",
     "./state/queue-status": "./src/state/queueStatus.ts",
     "./state/thread-workflows": "./src/state/threadWorkflows.ts",
     "./state/composer-dispatch": "./src/state/composerDispatch.ts",

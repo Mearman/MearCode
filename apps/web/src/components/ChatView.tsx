@@ -9,6 +9,7 @@ import { resolveThreadOrigin } from "@t3tools/client-runtime/thread-origin";
 import { useThreadTitle } from "../state/threadTitles";
 import { useThreadAncestors } from "../state/entities";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
+import { RelayedQuestions } from "./chat/RelayedQuestions";
 import { WaitingRequestCards } from "./chat/WaitingRequestCards";
 import {
   draftRuntimeModeLimitsInstance,
@@ -4548,6 +4549,10 @@ export default function ChatView(props: ChatViewProps) {
                   >
                     {activeThreadRef ? <WaitingRequestCards threadRef={activeThreadRef} /> : null}
                     <ChildThreadApprovals
+                      threadRef={activeThreadRef}
+                      onOpenThread={onOpenRelatedThreadStable}
+                    />
+                    <RelayedQuestions
                       threadRef={activeThreadRef}
                       onOpenThread={onOpenRelatedThreadStable}
                     />

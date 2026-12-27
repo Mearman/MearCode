@@ -1,6 +1,8 @@
 import { openingThreadRows } from "@t3tools/client-runtime/state/opening-thread";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
+import { RelayedQuestions } from "./RelayedQuestions";
+import { childrenNotRelayed } from "@t3tools/client-runtime/state/relayed-questions";
 import { WaitingRequestCards } from "./WaitingRequestCards";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -199,6 +201,7 @@ import {
 import {
   environmentThreadDetails,
   environmentThreadShells,
+  relayedQuestionsAtom,
   threadEnvironment,
 } from "../../state/threads";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -689,6 +692,8 @@ function ThreadDetailBody(
     environmentId: props.environmentId,
     threadId: props.selectedThread.id,
   });
+  const relayedQuestions = useAtomValue(relayedQuestionsAtom(props.selectedThreadDetailRef));
+  const announcedChildInputs = childrenNotRelayed(childThreadInputs, relayedQuestions);
   const composerError = messages(
     useAtomValue(threadComposerErrorsAtom)[selectedThreadKey]?.message ?? null,
   );
@@ -1080,11 +1085,11 @@ function ThreadDetailBody(
     if (props.creationState?.kind === "failed") {
       return null;
     }
-    const childInput = childThreadInputs[0];
+    const [childInput] = announcedChildInputs;
     if (childInput && contentPresentationKind === "ready") {
       return {
         kind: "child-input",
-        label: childThreadInputsTitle(childThreadInputs, messages),
+        label: childThreadInputsTitle(announcedChildInputs, messages),
         accessibilityLabel: childInput.hasPendingApprovals
           ? gt`Open approval from ${{ title: childInput.title }}`
           : gt`Open question from ${{ title: childInput.title }}`,
@@ -2139,6 +2144,11 @@ function ThreadDetailBody(
                     <ChildThreadApprovals
                       threadRef={props.selectedThreadDetailRef}
                       maxHeight={pendingUserInputMaxHeight}
+                    />
+                    <RelayedQuestions
+                      threadRef={props.selectedThreadDetailRef}
+                      maxHeight={pendingUserInputMaxHeight}
+                      onInputFocusChange={handleOwnedInputFocusChange}
                     />
                     <ThreadGuestShareBar
                       threadRef={props.selectedThreadDetailRef}

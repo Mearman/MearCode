@@ -71,6 +71,7 @@ let declare: <P, A, E, R>(
   forwarded?: Forwarded<P, A, E, R>,
   readsOnly?: ReadsOnly<P>,
   openUploads?: OpenUploads<P, E, R>,
+  sentAs?: SentAs<P>,
 ) => Declaration<(params: P) => Effect.Effect<A, E, R>>;
 
 /** What a call that only reads may answer with once its thread has moved; undefined for a write. */
@@ -105,6 +106,10 @@ let openUploadsOf: <Handler>(
   declaration: Declaration<Handler>,
 ) => OpenUploads<never, unknown, unknown> | undefined;
 
+/** What a call bound for a linked environment asks there, when that is not the call itself. */
+type SentAs<P> = (params: P) => P;
+let sentAsOf: <Handler>(declaration: Declaration<Handler>) => SentAs<never> | undefined;
+
 type CheckedHandlerOf<D> = D extends Declaration<infer Handler> ? Handler : never;
 
 interface CheckedHandler extends Struct.Lambda {
@@ -124,6 +129,7 @@ export class Declaration<out Handler> {
   readonly #forwarded: Forwarded<never, unknown, unknown, unknown> | undefined;
   readonly #readsOnly: ReadsOnly<never> | undefined;
   readonly #openUploads: OpenUploads<never, unknown, unknown> | undefined;
+  readonly #sentAs: SentAs<never> | undefined;
   private constructor(
     token: typeof builtHere,
     handle: Handler,
@@ -131,6 +137,7 @@ export class Declaration<out Handler> {
     forwarded: Forwarded<never, unknown, unknown, unknown> | undefined,
     readsOnly: ReadsOnly<never> | undefined,
     openUploads: OpenUploads<never, unknown, unknown> | undefined,
+    sentAs: SentAs<never> | undefined,
   ) {
     refuseOutsideConstruction(token);
     this.#handle = handle;
@@ -138,9 +145,10 @@ export class Declaration<out Handler> {
     this.#forwarded = forwarded;
     this.#readsOnly = readsOnly;
     this.#openUploads = openUploads;
+    this.#sentAs = sentAs;
   }
   static {
-    declare = (handle, remote, forwarded, readsOnly, openUploads) =>
+    declare = (handle, remote, forwarded, readsOnly, openUploads, sentAs) =>
       new Declaration(
         builtHere,
         handle,
@@ -148,7 +156,9 @@ export class Declaration<out Handler> {
         forwarded as Forwarded<never, unknown, unknown, unknown> | undefined,
         readsOnly as ReadsOnly<never> | undefined,
         openUploads as OpenUploads<never, unknown, unknown> | undefined,
+        sentAs as SentAs<never> | undefined,
       );
+    sentAsOf = (declaration) => declaration.#sentAs;
     openUploadsOf = (declaration) => declaration.#openUploads;
     readsOnlyOf = (declaration) => declaration.#readsOnly;
     checkedHandler = Struct.lambda<CheckedHandler>((declaration) => declaration.#handle);
@@ -263,6 +273,18 @@ export const actsAsCaller = <P, A, E, R>(
     requireThreadCaller.pipe(Effect.andThen(writingCaller)),
     (params: P, { caller }) => handle(params, caller?.activeRunId ?? null),
     undefined,
+  );
+
+/**
+ * Reads another thread and records something on the calling thread. The thread it names is not
+ * changed, so it may run above the caller's modes. For one on a linked environment, wrap it in
+ * `afterForwarding` with a `sentAs` that only reads there.
+ */
+export const recordsForCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+  declareWrite(
+    requireThreadCaller.pipe(Effect.andThen(writingCaller)),
+    (params: P) => handle(params),
+    () => requireThreadCaller.pipe(Effect.andThen(writingCaller)),
   );
 
 /**
@@ -442,11 +464,13 @@ export const either = <P, A, E, R, A2, E2, R2>(
  * `declaration`, whose result from a linked environment then goes through
  * `forwarded` here, for what this environment records about the call. With `openUploads`, the call
  * takes the caller's pending uploads along; without, one that names attachments is refused.
+ * With `sentAs`, the linked environment gets what it returns instead of the call's own parameters.
  */
 export const afterForwarding = <P, A, E, R, E2, R2, E3 = never, R3 = never>(
   declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
   forwarded: Forwarded<P, A, E2, R2>,
   openUploads?: OpenUploads<P, E3, R3>,
+  sentAs?: SentAs<P>,
 ) =>
   declare(
     checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2 | E3, R | R2 | R3>,
@@ -454,6 +478,7 @@ export const afterForwarding = <P, A, E, R, E2, R2, E3 = never, R3 = never>(
     forwarded,
     readsOnlyOf(declaration) as ReadsOnly<P> | undefined,
     openUploads,
+    sentAs,
   );
 
 const fullAccessRequired =
@@ -627,6 +652,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     const openUploads = openUploadsOf(declaration) as
       | OpenUploads<object, OrchestratorMcpFailure, never>
       | undefined;
+    const sentAs = sentAsOf(declaration) as SentAs<object> | undefined;
     if (remote === undefined)
       return yield* Effect.die(
         `${name} takes a linked environment, but it acts as its calling thread, which is here.`,
@@ -640,18 +666,25 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
       yield* (remote as RemoteCheck<typeof params>)(params);
       if (Option.isNone(forwarding)) return yield* linksUnavailable;
-      const list = yield* listThere(name, scope, { ...params });
+      const asked = sentAs?.(params) ?? params;
+      const list = yield* listThere(name, scope, { ...asked });
       const result = yield* forwarding.value.call(
         scope,
         tool,
         target,
-        { ...(list?.params ?? params), environmentId: target },
+        { ...(list?.params ?? asked), environmentId: target },
         {
           ...(openUploads === undefined ? {} : { openUploads: openUploads(params) }),
           droppable: list?.droppable,
         },
       );
-      const answer = forwarded === undefined ? result : yield* forwarded(params, target, result);
+      const answer =
+        forwarded === undefined
+          ? result
+          : // What it records may need more from that environment, as a thread's title.
+            yield* forwarded(params, target, result).pipe(
+              Effect.provideService(PeerForwarding.PeerForwarding, forwarding.value),
+            );
       return list === undefined ? answer : yield* list.shape(answer);
     });
     handlers[name] = (input: Readonly<Record<string, unknown>>) =>
