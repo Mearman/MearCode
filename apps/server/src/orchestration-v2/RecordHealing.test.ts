@@ -66,7 +66,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { HealingBuild, readUnreadableRecords } from "./RecordHealing.ts";
-import { THREAD_FIELDS, UNREADABLE_WORKTREE_PATH } from "./ThreadRow.ts";
+import { THREAD_FIELD_COLUMNS, THREAD_FIELDS, UNREADABLE_WORKTREE_PATH } from "./ThreadRow.ts";
 import {
   isUndecodableRecord,
   STORED_RECORD_NAMES,
@@ -1212,6 +1212,97 @@ it.effect("setting a permission mode that could not be read leaves the queue to 
       threadId,
     });
     assert.notEqual((yield* queued)?.status, "queued");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+/** Damages the field in the row and in its column, so that nothing tells what it was. */
+const loseField = Effect.fnUntraced(function* (threadId: ThreadId, field: string, column: string) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* damageThread(threadId, field);
+  yield* sql`UPDATE orchestration_v2_projection_threads SET ${sql(column)} = ''
+    WHERE thread_id = ${threadId}`;
+});
+
+it.effect("a write to a thread leaves the column of a field that it cannot read as it is", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    for (const [field, column] of Object.entries(THREAD_FIELD_COLUMNS)) {
+      // A row without its id is no thread, so nothing of it is read.
+      if (field === "id") continue;
+      const threadId = ThreadId.make(`thread:column:${field}`);
+      yield* createThread(threadId);
+      yield* loseField(threadId, field, column);
+      const before = yield* projections.getThread(threadId);
+      assert.deepEqual(before.unreadableFields, [field]);
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make(`event:pin:${field}`),
+            type: "thread.pinned",
+            threadId,
+            occurredAt: now,
+            payload: { ...before, pinnedAt: now },
+          },
+        ],
+      });
+      const after = yield* projections.getThread(threadId);
+      assert.deepEqual(after.unreadableFields, [field]);
+      assert.isNotNull(after.pinnedAt);
+      assert.deepEqual(
+        yield* sql`SELECT ${sql(column)} AS value, default_provider = provider_instance_id AS same
+          FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}`,
+        [{ value: "", same: field === "providerInstanceId" ? 0 : 1 }],
+      );
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  { field: "runtimeMode", other: "interactionMode" },
+  { field: "interactionMode", other: "runtimeMode" },
+] as const)("setting $field does not set an unreadable $other", ({ field, other }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const threadId = ThreadId.make("thread:two-modes");
+    yield* createThread(threadId, { interactionMode: "plan" });
+    yield* storeTurn(threadId, 1, "running");
+    yield* send(threadId, "queued", { type: "queue_after_active" });
+    yield* loseField(threadId, "runtimeMode", "runtime_mode");
+    yield* loseField(threadId, "interactionMode", "interaction_mode");
+    yield* sink.write({ events: [turnEnded(threadId, yield* DateTime.now, "completed")] });
+    const blocking = Effect.map(orchestrator.getThreadProjection(threadId), ({ thread }) =>
+      blockingUnreadableFields(thread),
+    );
+    const queuedStatus = Effect.gen(function* () {
+      yield* orchestrator.resumeQueuedRuns;
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      return runs.find((run) => run.userMessageId === `message:queued:${threadId}`)?.status;
+    });
+    const base = (name: string) => ({ commandId: CommandId.make(name), threadId });
+    for (const command of [
+      {
+        ...base("visit"),
+        type: "thread.visit",
+        visitedAt: DateTime.formatIso(yield* DateTime.now),
+      },
+      { ...base("pin"), type: "thread.pin" },
+    ] satisfies ReadonlyArray<OrchestrationV2Command>) {
+      yield* orchestrator.dispatch(command);
+      assert.sameMembers([...(yield* blocking)], [field, other], command.type);
+      assert.equal(yield* queuedStatus, "queued", command.type);
+    }
+    yield* orchestrator.dispatch(
+      field === "runtimeMode"
+        ? { ...base("set"), type: "thread.runtime-mode.set", runtimeMode: "auto-accept-edits" }
+        : { ...base("set"), type: "thread.interaction-mode.set", interactionMode: "plan" },
+    );
+    assert.deepEqual(yield* blocking, [other]);
+    assert.deepEqual(yield* refusalOf(threadId), [other]);
+    assert.equal(yield* queuedStatus, "queued");
   }).pipe(Effect.provide(layerTest)),
 );
 

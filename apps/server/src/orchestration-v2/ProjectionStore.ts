@@ -154,7 +154,7 @@ import {
 } from "./deferredCommandMessage.ts";
 import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
 import * as RecordHealing from "./RecordHealing.ts";
-import { keepUnreadableFields, readThreadRow } from "./ThreadRow.ts";
+import { keepUnreadableFields, readThreadRow, THREAD_FIELD_COLUMNS } from "./ThreadRow.ts";
 import { STORED_RECORD_NAMES, storedRecordSqlName, storedRecordTable } from "./StoredRecords.ts";
 import { PULL_REQUEST_WATCH_CANDIDATE_CONDITION } from "./pullRequestWatch.ts";
 import {
@@ -3734,6 +3734,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     )
                 `);
               }
+              // The payload holds only a stand-in for a field that is still unreadable, so its
+              // column stays as it is.
+              const written = (
+                field: keyof typeof THREAD_FIELD_COLUMNS,
+                column: string = THREAD_FIELD_COLUMNS[field],
+              ) =>
+                sql.literal(
+                  `${event.payload.unreadableFields?.includes(field) ? "orchestration_v2_projection_threads" : "excluded"}.${column}`,
+                );
               writes.push(sql`
               INSERT INTO orchestration_v2_projection_threads (
                 thread_id,
@@ -3767,17 +3776,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               )
               ON CONFLICT(thread_id)
               DO UPDATE SET
-                project_id = excluded.project_id,
-                title = excluded.title,
-                default_provider = excluded.default_provider,
-                provider_instance_id = excluded.provider_instance_id,
-                runtime_mode = excluded.runtime_mode,
-                interaction_mode = excluded.interaction_mode,
-                active_provider_thread_id = excluded.active_provider_thread_id,
-                created_at = excluded.created_at,
-                updated_at = excluded.updated_at,
-                archived_at = excluded.archived_at,
-                deleted_at = excluded.deleted_at,
+                project_id = ${written("projectId")},
+                title = ${written("title")},
+                default_provider = ${written("providerInstanceId", "default_provider")},
+                provider_instance_id = ${written("providerInstanceId")},
+                runtime_mode = ${written("runtimeMode")},
+                interaction_mode = ${written("interactionMode")},
+                active_provider_thread_id = ${written("activeProviderThreadId")},
+                created_at = ${written("createdAt")},
+                updated_at = ${written("updatedAt")},
+                archived_at = ${written("archivedAt")},
+                deleted_at = ${written("deletedAt")},
                 payload_json = excluded.payload_json
             `);
               // EventSink applies committed events serially; retries retain the original membership.
@@ -4224,7 +4233,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   UPDATE orchestration_v2_projection_threads
                   SET
                     active_provider_thread_id = ${event.payload.id},
-                    updated_at = ${stringField(parseEncodedPayload(updatedThreadPayloadJson), "updatedAt")},
+                    updated_at = ${event.cleanup === true ? sql`updated_at` : DateTime.formatIso(event.payload.updatedAt)},
                     payload_json = ${updatedThreadPayloadJson}
                   WHERE thread_id = ${event.payload.appThreadId}
                 `);

@@ -22,7 +22,7 @@ export const THREAD_FIELDS = Object.keys(ORCHESTRATION_V2_THREAD_FIELD_CLASSES).
 );
 
 /** The one place whose rows a thread's fields are also written to, in the same statement. */
-const FIELD_COLUMNS: Partial<Record<ThreadField, string>> = {
+export const THREAD_FIELD_COLUMNS = {
   id: "thread_id",
   projectId: "project_id",
   title: "title",
@@ -34,7 +34,8 @@ const FIELD_COLUMNS: Partial<Record<ThreadField, string>> = {
   updatedAt: "updated_at",
   archivedAt: "archived_at",
   deletedAt: "deleted_at",
-};
+} as const satisfies Partial<Record<ThreadField, string>>;
+const FIELD_COLUMNS: Partial<Record<ThreadField, string>> = THREAD_FIELD_COLUMNS;
 
 /**
  * Stands in for a folder that could not be read, since an empty value would mean the project's own.
