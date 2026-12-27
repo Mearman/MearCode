@@ -48,6 +48,12 @@ active connections stay manageable without extending the credential's lifetime.
 - An open socket does not mean the environment is usable. The RPC session waits for initial server
   configuration, and shell and thread subscriptions maintain their own sync state. Never label a
   failed subscription "reconnecting" when the transport is healthy.
+- A slow link is a flag on a connected environment, not a phase of its own: code that gates sends
+  and uploads on `connected` must keep working, and slowness never reconnects.
+  [`linkQuality.ts`](../../packages/client-runtime/src/connection/linkQuality.ts) judges it from
+  round trips that happen anyway, so nothing may be sent to measure it. Pings stop while frames
+  arrive, so a link busy with one long stream is judged only by its few timed requests. Time only a
+  request whose handler does no work, or slow work on the host reads as a slow link.
 - Cached projections stay readable offline, but must never imply a live connection or overwrite
   newer live data on reconnect.
 - When a saved copy was last in step is stored beside it, not in it, so that a server with no

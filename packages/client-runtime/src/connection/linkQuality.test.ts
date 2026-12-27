@@ -56,6 +56,18 @@ describe("link quality", () => {
     expect(rounds([4_000])).toEqual([false]);
   });
 
+  it("still judges a streaming link, where only activity reports are timed", () => {
+    const { rounds, reply, wait } = link();
+    const reports = (delays: ReadonlyArray<number>) =>
+      delays.map((delay) => {
+        wait(75_000);
+        return reply(delay);
+      });
+    rounds(times(6, 80));
+    expect(reports(times(3, 1_500))).toEqual([false, false, true]);
+    expect(reports(times(6, 80)).at(-1)).toEqual(false);
+  });
+
   it("does not flap when the delay hovers around the limit", () => {
     const { rounds } = link();
     const hovering = Array.from({ length: 5 }, () => [...times(6, 1_010), ...times(6, 990)]).flat();

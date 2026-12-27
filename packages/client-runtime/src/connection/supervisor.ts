@@ -927,6 +927,16 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     return SubscriptionRef.update(state, (current) => ({ ...current, confirmedResumes }));
   });
 
+  // Only shown: a slow link never ends a session or starts an attempt.
+  const setLinkSlow = (lease: ConnectedLease, slow: boolean) =>
+    SubscriptionRef.updateSome(state, (current) => {
+      if (current.phase !== "connected" || current.generation !== lease.generation) {
+        return Option.none();
+      }
+      const { slow: _previous, ...rest } = current;
+      return Option.some(slow ? { ...rest, slow: true as const } : rest);
+    });
+
   const signal = (next: SupervisorSignal) => Queue.offer(signals, next).pipe(Effect.asVoid);
 
   const logManagedRelayAccountChange = Effect.logInfo(
@@ -1449,6 +1459,12 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       Stream.runForEach(() => requestBetterRouteCheck(lease)),
       Effect.forkScoped,
     );
+    if (lease.session.linkSlow !== undefined) {
+      yield* lease.session.linkSlow.pipe(
+        Stream.runForEach((slow) => setLinkSlow(lease, slow)),
+        Effect.forkScoped,
+      );
+    }
     const routeKind = yield* leaseRouteKind(lease);
     // Skip idle ticks. Keep the same sampling times so a request must still
     // span two checks without an inbound frame before we probe.

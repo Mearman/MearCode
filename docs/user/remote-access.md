@@ -55,6 +55,10 @@ A host can have multiple routes (LAN, Tailscale, VPN, public URL, SSH, T3 Connec
 
 Routes MearCode finds for a machine you added through T3 Connect still sign in through T3 Connect, so they stop working within an hour if T3 Connect is unreachable. To make one independent, choose **Pair directly** on that route while you are connected through T3 Connect. The button appears only when the machine runs a MearCode version that supports it; update the machine if you don't see it. The host then lists this device under **Sharing & access** like any paired device, and you can revoke it there. Signing out of T3 Connect, or switching accounts, removes these routes from the device.
 
+### Slow connections
+
+If replies from a machine keep taking a second or more, its row in **Settings → Environments** and its open threads say **Slow connection**. You stay connected and can keep working. The note goes away once the link has been quick for about a minute, or for several minutes while an agent is streaming. A machine that is overloaded can look the same, because its replies are late too.
+
 ### Tailscale HTTPS
 
 Join both devices to a tailnet with [MagicDNS and HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) enabled (on Linux, grant [operator permission](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission)).

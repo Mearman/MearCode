@@ -1,3 +1,4 @@
+import { slowConnectionLabel } from "@t3tools/client-runtime/connection";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
@@ -492,7 +493,12 @@ import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
-import { ThreadNow, ThreadSyncStatus, SavedCopyStatus } from "./chat/ThreadNow";
+import {
+  ThreadNow,
+  ThreadSyncStatus,
+  SavedCopyStatus,
+  SlowConnectionStatus,
+} from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import { useDelayedStatus } from "../hooks/useDelayedStatus";
@@ -1509,6 +1515,7 @@ export default function ChatView(props: ChatViewProps) {
   const activeEnvironmentUnavailable =
     activeEnvironment !== null && activeEnvironment.connection.phase !== "connected";
   const activeEnvironmentUnavailableLabel = activeEnvironment?.label ?? null;
+  const slowConnection = slowConnectionLabel(activeEnvironment?.connection.slow, messages);
   // A reconnect is often over before it can be read; an offline machine is named at once.
   const showsSavedCopy =
     useDelayedStatus(
@@ -4417,6 +4424,8 @@ export default function ChatView(props: ChatViewProps) {
                       <ThreadSyncStatus phase={shownThreadSyncPhase} loadError={threadLoadError} />
                     ) : showsSavedCopy ? (
                       <SavedCopyStatus lastConfirmedAt={threadLastConfirmedAt} />
+                    ) : slowConnection !== null ? (
+                      <SlowConnectionStatus label={slowConnection} />
                     ) : null
                   }
                   listRef={legendListRef}

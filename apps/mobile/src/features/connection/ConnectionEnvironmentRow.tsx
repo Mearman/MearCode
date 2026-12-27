@@ -46,6 +46,7 @@ function connectionStatusLabel(
         ? {}
         : { i18nError: environment.i18nConnectionError }),
       traceId: environment.connectionErrorTraceId,
+      ...(environment.slow ? { slow: true as const } : {}),
     },
     resolve,
   );

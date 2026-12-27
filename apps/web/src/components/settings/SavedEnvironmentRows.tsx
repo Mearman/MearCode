@@ -28,6 +28,7 @@ import {
   connectionStatusText,
   environmentMcpUrl,
   localEnvironmentMcpUrl,
+  slowConnectionLabel,
   type ConnectionCatalogEntry,
 } from "@t3tools/client-runtime/connection";
 import * as Option from "effect/Option";
@@ -112,7 +113,10 @@ export function savedBackendStatus(
   const error = connectionErrorText(connection, resolve);
   switch (connection.phase) {
     case "connected":
-      return { text: resolve(msg("Connected")), tone: "muted" };
+      return {
+        text: slowConnectionLabel(connection.slow, resolve) ?? resolve(msg("Connected")),
+        tone: "muted",
+      };
     case "connecting":
       return { text: resolve(msg("Connecting")), tone: "muted" };
     case "reconnecting":

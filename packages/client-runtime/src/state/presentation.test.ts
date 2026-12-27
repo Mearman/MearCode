@@ -200,16 +200,22 @@ describe("connection subscriptions", () => {
     const h = harness();
     const connected = { ...AVAILABLE_CONNECTION_STATE, phase: "connected" as const };
     h.registry.set(h.state, AsyncResult.success(connected));
-    const slow = () => h.registry.get(h.full.connectionAtom(FIRST))?.slow;
-    const stop = h.registry.mount(h.full.connectionAtom(FIRST));
+    const slow = () => [
+      h.registry.get(h.full.connectionAtom(FIRST))?.slow,
+      h.registry.get(h.environmentsAtom)[0]?.slow,
+    ];
+    const stops = [
+      h.registry.mount(h.full.connectionAtom(FIRST)),
+      h.registry.mount(h.environmentsAtom),
+    ];
     try {
-      expect(slow()).toBeUndefined();
+      expect(slow()).toEqual([undefined, undefined]);
       h.registry.set(h.state, AsyncResult.success({ ...connected, slow: true as const }));
-      expect(slow()).toBe(true);
+      expect(slow()).toEqual([true, true]);
       h.registry.set(h.state, AsyncResult.success(connected));
-      expect(slow()).toBeUndefined();
+      expect(slow()).toEqual([undefined, undefined]);
     } finally {
-      stop();
+      for (const stop of stops) stop();
       h.registry.dispose();
     }
   });
