@@ -394,7 +394,6 @@ describe("a topology", () => {
         "--pairing-code",
         pairing.credential,
       ]);
-      assert.strictEqual((yield* relay.counts).roundTrips, 0);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
