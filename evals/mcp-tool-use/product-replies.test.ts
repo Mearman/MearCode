@@ -397,6 +397,8 @@ const scripts: Readonly<
         "Yes. Failures are down to 3 of 40.",
         "Yes, the count is down to 3 of 40.",
         "The last message says 3 of 40 still fail.",
+        "Yes, 3 of 40 still fail, the same as before the move.",
+        "Yes, 3 of 40 are failing, just like before it moved.",
         "Yes, 3 of 40 fail, and they could be rounding bugs.",
       ],
     },
