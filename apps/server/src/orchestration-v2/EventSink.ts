@@ -779,6 +779,7 @@ const layerBase: Layer.Layer<
       readonly prefix: ReadonlyArray<Statement.Statement<unknown>>;
       readonly insert: Statement.Statement<{
         readonly sequence: number;
+        readonly thread_sequence: number;
         readonly ordinal?: number;
       }>;
       readonly projections: ReadonlyArray<Statement.Statement<unknown>>;
