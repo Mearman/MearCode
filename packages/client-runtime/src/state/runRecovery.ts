@@ -1,10 +1,18 @@
 import type { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
-import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  latestExecutedRun,
+  orchestrationV2WorktreePending,
+} from "@t3tools/shared/orchestrationV2ThreadError";
 import type { ModelListSource } from "@t3tools/shared/listedModels";
+import * as DateTime from "effect/DateTime";
+import type * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as Atom from "effect/reactivity/Atom";
-import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { resumeThread } from "./resumeThread.ts";
 import { type AtomCommandResult, squashAtomCommandFailure } from "./runtime.ts";
@@ -12,9 +20,10 @@ import type { EnvironmentThreadShell, ThreadStructure } from "./models.ts";
 import { threadCanMoveNow, threadCanMoveOnceStopped } from "./peerLinks.ts";
 import { type ProviderChoice, otherProviderChoices } from "./runLiveness.ts";
 import { canContinueRun } from "./threadExecution.ts";
+import { workspacePreparationRetryRunIds } from "./turnItemPresentation.ts";
 
 /** Longer than the server gives a provider to confirm a Stop before it ends the turn itself. */
-const STOP_WAIT_MS = 30_000;
+const STOP_WAIT: Duration.Input = "30 seconds";
 
 type Resume = Parameters<typeof resumeThread<unknown>>[0];
 type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
@@ -39,9 +48,10 @@ export interface RunRecoveryOptions {
   readonly setInteractionMode: Resume["setInteractionMode"];
   readonly startTurn: Resume["startTurn"];
   readonly resumeQueue: Resume["resumeQueue"];
+  readonly retryWorkspacePreparation: RunRecoveryOptions["interruptTurn"];
   readonly newMessageId: () => MessageId;
   readonly creationSource: NonNullable<Resume["creationSource"]>;
-  readonly stopWaitMs?: number;
+  readonly stopWait?: Duration.Input;
 }
 
 /** Silences the person chose to wait out, by `RunLivenessPresentation.key`. */
@@ -50,13 +60,22 @@ export const waitedOutRunsAtom = Atom.make<ReadonlySet<string>>(new Set<string>(
   Atom.withLabel("run-liveness:waited-out"),
 );
 
-/** What the thread's records add to its row for `runRecoveryChoices`. */
+/**
+ * What the thread's records add to its row for `runRecoveryChoices`. Without the worktree a run
+ * asked for, its setup is all that can be retried: a message now would wait behind it.
+ */
 export const selectRunRecovery = (projection: ThreadStructure | null) => {
   const run = projection === null ? null : latestExecutedRun(projection.runs);
   return projection === null || run === null
     ? null
     : {
-        canContinue: canContinueRun(projection, run.id),
+        canContinue:
+          !projection.runtimeRequests.some((request) => request.status === "pending") &&
+          canContinueRun(projection, run.id),
+        needsWorktree: orchestrationV2WorktreePending(
+          projection.thread.worktreePath,
+          projection.runs,
+        ),
         hasQueuedRuns: projection.runs.some((candidate) => candidate.status === "queued"),
       };
 };
@@ -74,16 +93,21 @@ export function runRecoveryChoices(input: {
     Pick<EnvironmentThreadShell, "projectId" | "providerInstanceId">;
   readonly recovery: ReturnType<typeof selectRunRecovery>;
   readonly config: ModelListSource | null | undefined;
-  /** This client may move the machine's threads, and there is somewhere to move them. */
+  /** This client may start and stop turns on the machine. */
+  readonly canOperate: boolean;
+  /** This client may move the machine's threads, and the machine links to another one. */
   readonly canMoveThreads: boolean;
 }): RunRecoveryChoices {
   const { thread, recovery } = input;
-  if (recovery === null) return { canRetry: false, providers: [], canMove: false };
+  if (recovery === null || !input.canOperate) {
+    return { canRetry: false, providers: [], canMove: false };
+  }
   return {
     canRetry: recovery.canContinue,
-    providers: recovery.canContinue
-      ? otherProviderChoices(input.config, thread.projectId, thread.providerInstanceId)
-      : [],
+    providers:
+      recovery.canContinue && !recovery.needsWorktree
+        ? otherProviderChoices(input.config, thread.projectId, thread.providerInstanceId)
+        : [],
     // A Stop holds what is queued, and a thread with a held queue cannot move.
     canMove:
       input.canMoveThreads &&
@@ -102,20 +126,14 @@ export function makeRunRecovery(options: RunRecoveryOptions) {
   const read = (ref: ThreadRef) => registry.get(options.projectionAtom(ref))?.projection ?? null;
 
   const awaitEnd = (ref: ThreadRef, runId: RunId) =>
-    new Promise<boolean>((resolve) => {
-      let finish = (_ended: boolean) => {};
-      const timer = setTimeout(() => finish(false), options.stopWaitMs ?? STOP_WAIT_MS);
-      const unsubscribe = registry.subscribe(options.projectionAtom(ref), (thread) => {
-        if (thread !== null && !isActive(thread.projection, runId)) finish(true);
-      });
-      finish = (ended) => {
-        clearTimeout(timer);
-        unsubscribe();
-        resolve(ended);
-      };
-      const projection = read(ref);
-      if (projection !== null && !isActive(projection, runId)) finish(true);
-    });
+    Effect.runPromise(
+      AtomRegistry.toStream(registry, options.projectionAtom(ref)).pipe(
+        Stream.filter((thread) => thread !== null && !isActive(thread.projection, runId)),
+        Stream.runHead,
+        Effect.timeoutOption(options.stopWait ?? STOP_WAIT),
+        Effect.map(Option.isSome),
+      ),
+    );
 
   /** Stops the run and waits until it has ended, which a move and a continuation both need. */
   const stop = async (ref: ThreadRef, runId: RunId): Promise<RunRecoveryResult> => {
@@ -151,6 +169,15 @@ export function makeRunRecovery(options: RunRecoveryOptions) {
       if (latestExecutedRun(projection.runs)?.id !== runId || !canContinueRun(projection, runId)) {
         return { status: "done" };
       }
+      if (workspacePreparationRetryRunIds(projection.runs, projection.turnItems).has(runId)) {
+        const retried = await options.retryWorkspacePreparation({
+          environmentId: ref.environmentId,
+          input: { threadId: ref.threadId, runId },
+        });
+        return retried._tag === "Failure"
+          ? { status: "failed", error: squashAtomCommandFailure(retried) }
+          : { status: "done" };
+      }
       const { runtimeMode, interactionMode } = projection.thread;
       const result = await resumeThread({
         thread: {
@@ -165,7 +192,7 @@ export function makeRunRecovery(options: RunRecoveryOptions) {
         interactionMode,
         modelSelection,
         messageId: options.newMessageId(),
-        createdAt: new Date().toISOString(),
+        createdAt: DateTime.formatIso(DateTime.nowUnsafe()),
         creationSource: options.creationSource,
         setRuntimeMode: options.setRuntimeMode,
         setInteractionMode: options.setInteractionMode,

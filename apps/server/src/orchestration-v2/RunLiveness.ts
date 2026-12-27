@@ -25,8 +25,9 @@ import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 /**
- * Covers preparing the folder, opening the session and the provider taking the prompt together.
- * Longer than any adapter's own start limit, so an adapter that gives up reports its failure first.
+ * Covers preparing the folder, opening the session and the provider reporting a turn together.
+ * Longer than any adapter's limit on starting, so an adapter that gives up reports its failure
+ * first. Waiting for the first reply counts as silence, since the provider's turn exists by then.
  */
 export const RUN_START_BOUND_MS = PROVIDER_RETRY_BUDGET_MS;
 /** Past the budget after which adapters end a turn whose request went unanswered. */
@@ -50,6 +51,7 @@ interface ActiveRun {
   readonly retrying: Set<TurnItemId>;
   /** What the stored run says. */
   recorded: OrchestrationV2RunLiveness | undefined;
+  startupPhase: string | undefined;
   readonly wake: Queue.Queue<void>;
 }
 
@@ -140,14 +142,20 @@ export const layerActivity = Layer.sync(RunActivity, () => {
     runs,
     // Runs for every provider event; a span would be per-event noise.
     note: Effect.fnUntraced(function* (event, sessionThreadIds) {
-      if (
-        runs.size === 0 ||
-        event.type === "provider_session.updated" ||
-        event.type === "prompt_suggestion.updated"
-      ) {
+      if (runs.size === 0 || event.type === "prompt_suggestion.updated") return;
+      const nowMs = yield* Clock.currentTimeMillis;
+      if (event.type === "provider_session.updated") {
+        // Adapters rewrite the session for many reasons; only its startup phase says where a turn is.
+        const { startupPhase, startupPhaseThreadId } = event.providerSession;
+        for (const threadId of sessionThreadIds) {
+          const run = runs.get(threadId);
+          if (run === undefined || (startupPhaseThreadId ?? threadId) !== threadId) continue;
+          if (run.startupPhase === startupPhase) continue;
+          run.startupPhase = startupPhase;
+          yield* progress(run, nowMs);
+        }
         return;
       }
-      const nowMs = yield* Clock.currentTimeMillis;
       const source = eventSource(event);
       const run = source.threadId === undefined ? undefined : runs.get(source.threadId);
       if (run === undefined) {
@@ -333,6 +341,11 @@ export const layerWatch = Layer.effectDiscard(
       const status = activeStatus(stored.status);
       if (status === null) {
         if (known?.runId !== stored.id) return;
+        if (stored.status === "waiting") {
+          // It can run again, and has still started then.
+          yield* FiberMap.remove(watches, stored.threadId);
+          return;
+        }
         runs.delete(stored.threadId);
         yield* FiberMap.remove(watches, stored.threadId);
         return;
@@ -340,7 +353,12 @@ export const layerWatch = Layer.effectDiscard(
       if (known?.runId === stored.id && known.attemptId === stored.activeAttemptId) {
         known.status = status;
         known.recorded = stored.liveness;
-        yield* Queue.offer(known.wake, undefined);
+        if (yield* FiberMap.has(watches, stored.threadId)) {
+          yield* Queue.offer(known.wake, undefined);
+        } else {
+          known.lastAtMs = yield* Clock.currentTimeMillis;
+          yield* FiberMap.run(watches, stored.threadId, watch(known));
+        }
         return;
       }
       const nowMs = yield* Clock.currentTimeMillis;
@@ -356,6 +374,7 @@ export const layerWatch = Layer.effectDiscard(
         open: new Map(),
         retrying: new Set(),
         recorded: stored.liveness,
+        startupPhase: undefined,
         wake: yield* Queue.sliding<void>(1),
       };
       runs.set(stored.threadId, run);

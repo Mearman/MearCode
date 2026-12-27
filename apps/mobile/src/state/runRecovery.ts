@@ -21,6 +21,7 @@ export const runRecovery = makeRunRecovery({
   setInteractionMode: command(threadEnvironment.setInteractionMode),
   startTurn: command(threadEnvironment.startTurn),
   resumeQueue: command(threadEnvironment.resumeThreadQueue),
+  retryWorkspacePreparation: command(threadEnvironment.retryWorkspacePreparation),
   newMessageId: () => MessageId.make(uuidv4()),
   creationSource: "mobile",
 });

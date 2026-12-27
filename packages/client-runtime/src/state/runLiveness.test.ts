@@ -6,9 +6,9 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it } from "vite-plus/test";
 
-import { v2Projection } from "./orchestrationV2TestFixtures.ts";
+import { v2Projection, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { presentRunLiveness } from "./runLiveness.ts";
-import { makeRunRecovery } from "./runRecovery.ts";
+import { makeRunRecovery, runRecoveryChoices, selectRunRecovery } from "./runRecovery.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
@@ -125,9 +125,10 @@ describe("run recovery", () => {
       setInteractionMode: accept("interaction-mode"),
       startTurn: accept("continue"),
       resumeQueue: accept("queue"),
+      retryWorkspacePreparation: accept("prepare"),
       newMessageId: () => MessageId.make("message-2"),
       creationSource: "web",
-      stopWaitMs: 1,
+      stopWait: "1 millis",
     });
     return { calls, recovery };
   };
@@ -146,5 +147,39 @@ describe("run recovery", () => {
     const { calls, recovery } = recover(false);
     expect(await recovery.continueRun(ref, runId, null)).toEqual({ status: "not_stopped" });
     expect(calls).toEqual(["stop"]);
+  });
+
+  it("offers only what the client may do, and no provider switch while the worktree is missing", () => {
+    const row = {
+      projectId: base.thread.projectId,
+      providerInstanceId: base.thread.providerInstanceId,
+      runtime: null,
+      archivedAt: null,
+      handoff: null,
+      pendingBackgroundTasks: [],
+      source: v2ThreadShell,
+    };
+    const choices = (projection: OrchestrationV2ThreadProjection, canOperate = true) =>
+      runRecoveryChoices({
+        thread: row,
+        recovery: selectRunRecovery(projection),
+        config: null,
+        canOperate,
+        canMoveThreads: true,
+      });
+    const running = withRun("running");
+    expect(choices(running)).toMatchObject({ canRetry: true, canMove: true });
+    expect(choices(running, false)).toEqual({ canRetry: false, providers: [], canMove: false });
+
+    const preparing: OrchestrationV2ThreadProjection = {
+      ...running,
+      thread: { ...base.thread, worktreePath: null },
+      runs: running.runs.map((run) => ({
+        ...run,
+        status: "preparing" as const,
+        workspacePreparation: { type: "worktree" as const, baseRef: "main" },
+      })),
+    };
+    expect(selectRunRecovery(preparing)).toMatchObject({ canContinue: true, needsWorktree: true });
   });
 });

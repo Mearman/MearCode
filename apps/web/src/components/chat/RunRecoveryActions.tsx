@@ -1,4 +1,5 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   presentRunLiveness,
@@ -11,15 +12,17 @@ import {
   waitedOutRunsAtom,
 } from "@t3tools/client-runtime/state/run-recovery";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
-import { scopeThreadRef } from "@t3tools/contracts/environment";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { msg, useMessages } from "gt-react";
 import { HourglassIcon } from "lucide-react";
 import { useState } from "react";
 
 import { environmentPresentations } from "../../state/presentation";
+import { useLinkedEnvironments } from "../../state/peerLinks";
 import { runRecovery } from "../../state/runRecovery";
+import { useEnvironmentScope } from "../../state/session";
 import { canMoveThreadsAtom, openThreadHandoffDialog } from "../../state/threadHandoff";
 import { environmentThreadDetails } from "../../state/threads";
 import { formatShortTimestamp } from "../../timestampFormat";
@@ -73,13 +76,18 @@ export function RunRecoveryActions({
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const [pending, setPending] = useState(false);
   const config = useAtomValue(environmentPresentations.serverConfigsAtom).get(thread.environmentId);
+  const providers = useAtomValue(environmentPresentations.providersByEnvironmentAtom).get(
+    thread.environmentId,
+  );
+  const linked = useLinkedEnvironments(thread.environmentId);
   const choices = runRecoveryChoices({
     thread,
     recovery: useAtomValue(
       environmentThreadDetails.structureValueAtom(threadRef, selectRunRecovery),
     ),
-    config,
-    canMoveThreads: useAtomValue(canMoveThreadsAtom(thread.environmentId)),
+    config: config === undefined || providers === undefined ? null : { ...config, providers },
+    canOperate: useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope),
+    canMoveThreads: useAtomValue(canMoveThreadsAtom(thread.environmentId)) && linked.size > 0,
   });
   const run = async (action: Promise<RunRecoveryResult>, onDone?: () => void) => {
     setPending(true);

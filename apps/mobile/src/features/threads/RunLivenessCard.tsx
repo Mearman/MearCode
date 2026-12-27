@@ -12,6 +12,7 @@ import {
   waitedOutRunsAtom,
 } from "@t3tools/client-runtime/state/run-recovery";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
 import { msg, useMessages } from "gt-react-native";
 import { useState } from "react";
@@ -19,7 +20,9 @@ import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { runRecovery } from "../../state/runRecovery";
+import { useLinkedEnvironments } from "../../state/peerLinks";
 import { environmentServerConfigsAtom } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { useCanMoveThreads } from "../../state/threadHandoff";
 import { environmentThreadDetails } from "../../state/threads";
 import { RecoveryAction } from "./RecoveryAction";
@@ -75,13 +78,15 @@ export function RunRecoveryActions({
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const config = useAtomValue(environmentServerConfigsAtom).get(thread.environmentId);
+  const linked = useLinkedEnvironments(thread.environmentId);
   const choices = runRecoveryChoices({
     thread,
     recovery: useAtomValue(
       environmentThreadDetails.structureValueAtom(threadRef, selectRunRecovery),
     ),
     config,
-    canMoveThreads: useCanMoveThreads(thread.environmentId),
+    canOperate: useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope),
+    canMoveThreads: useCanMoveThreads(thread.environmentId) && linked.size > 0,
   });
   const run = async (action: Promise<RunRecoveryResult>, onDone?: () => void) => {
     setPending(true);

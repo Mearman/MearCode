@@ -2522,7 +2522,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         kind: "run",
         label: statusEntry,
         timerStartedAt:
-          status === "preparing" || status === "working"
+          status === "preparing" ||
+          status === "working" ||
+          status === "quiet" ||
+          status === "not_started"
             ? resolveThreadWorkingStartedAt(thread)
             : status === "waiting"
               ? (thread.latestRun?.completedAt ?? null)

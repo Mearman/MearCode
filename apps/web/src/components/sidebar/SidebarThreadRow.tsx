@@ -865,7 +865,7 @@ export function ThreadTopStatusLabel(props: {
 }) {
   const { topStatus, status, thread } = props;
   const durationStart =
-    status === "preparing" || status === "working"
+    status === "preparing" || status === "working" || status === "quiet" || status === "not_started"
       ? resolveWorkingStartedAt(thread)
       : status === "waiting"
         ? (thread.latestRun?.completedAt ?? null)

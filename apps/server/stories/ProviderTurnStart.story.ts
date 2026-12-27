@@ -374,6 +374,36 @@ describe("Spec: Run liveness", () => {
     },
   );
 
+  it.effect("one bound covers preparing the folder and starting the provider", () => {
+    const thread = Thread.ref("prepares-then-hangs");
+    const hangs = Story.make({
+      name: "run-prepares-then-hangs",
+      providers: { codex: { scriptOpenSession: true } },
+    });
+    return hangs(
+      Story.when(Thread.create(thread)),
+      Story.when(Thread.prepare(thread, "Original request")),
+      Story.advance(startBound),
+      livenessOf(thread, { state: "not_started", since, phase: "workspace" }),
+      Story.runs(thread, ["preparing"]),
+      Story.when(Thread.interrupt(thread)),
+      Story.runs(thread, ["interrupted"]),
+
+      Story.when(Thread.preparedRun(thread, "retry")),
+      Story.runs(thread, ["preparing"]),
+      livenessOf(thread, undefined),
+      Story.advance(Duration.millis(RUN_START_BOUND_MS - 1_000)),
+      Story.when(Thread.preparedRun(thread, "release")),
+      Story.call(Provider.openSession, { threadId: thread }),
+      livenessOf(thread, undefined),
+      Story.advance("1 second"),
+      livenessOf(thread, { state: "not_started", since, phase: "session" }),
+      Story.succeed(Provider.openSession),
+      Story.turnStarts(thread, /Original request$/),
+      livenessOf(thread, undefined),
+    );
+  });
+
   it.effect("a hung start can go on with another provider", () => {
     const thread = Thread.ref("switch-after-hang");
     const switching = Story.make({

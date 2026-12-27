@@ -11,6 +11,7 @@ import {
   waitedOutRunsAtom,
 } from "@t3tools/client-runtime/state/run-recovery";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
@@ -19,7 +20,8 @@ import { useState } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { runRecovery } from "../../state/runRecovery.ts";
-import { useCanMoveThreads } from "../../state/peerLinks.ts";
+import { useCanMoveThreads, useLinkedEnvironmentCount } from "../../state/peerLinks.ts";
+import { useEnvironmentScope } from "../../state/server.ts";
 import { environmentServerConfigsAtom } from "../../state/threadList.ts";
 import { environmentThreadDetails } from "../../state/threads.ts";
 import { colorWithAlpha, useTheme } from "../../ui/theme.ts";
@@ -86,13 +88,15 @@ export function RunRecoveryActions({
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const config = useAtomValue(environmentServerConfigsAtom).get(thread.environmentId);
+  const linkCount = useLinkedEnvironmentCount(thread.environmentId);
   const choices = runRecoveryChoices({
     thread,
     recovery: useAtomValue(
       environmentThreadDetails.structureValueAtom(threadRef, selectRunRecovery),
     ),
     config,
-    canMoveThreads: useCanMoveThreads(thread.environmentId),
+    canOperate: useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope),
+    canMoveThreads: useCanMoveThreads(thread.environmentId) && linkCount > 0,
   });
   const run = async (action: Promise<RunRecoveryResult>, onDone?: () => void) => {
     setPending(true);

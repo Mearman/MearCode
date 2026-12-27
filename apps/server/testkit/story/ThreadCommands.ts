@@ -230,6 +230,40 @@ export const Thread = {
     }),
   }),
 
+  /** Sends a first message whose folder is still being prepared. */
+  prepare: (threadId: ThreadId, text: string): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `send ${quote(text)} while its worktree is prepared`,
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed(
+        dispatchMessage(
+          ctx,
+          tid,
+          "prepare",
+          text,
+          { type: "defer_start", workspaceStrategy: { type: "worktree", baseRef: "main" } },
+          {},
+        ),
+      ),
+  }),
+
+  preparedRun: (threadId: ThreadId, action: "retry" | "release"): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `prepared-run.${action}`,
+    threadId,
+    build: Effect.fn("Story.Thread.preparedRun")(function* (ctx, tid) {
+      const { runs } = yield* projectionOf(ctx.orchestrator, tid);
+      const run = yield* orFail(runs.at(-1), `Thread.preparedRun: ${tid} has no run`);
+      return {
+        type: `prepared-run.${action}` as const,
+        commandId: ctx.nextCommandId(action),
+        threadId: tid,
+        runId: run.id,
+      };
+    }),
+  }),
+
   queue: (threadId: ThreadId, text: string, options: SendOptions = {}): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `queue ${quote(text)}`,
