@@ -676,6 +676,13 @@ export interface OrchestratorV2Shape {
     taskId?: NodeId,
     onPendingContinuation?: (run: OrchestrationV2Run) => void,
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
+  /**
+   * Stops every turn that a restart cut and that is about to continue, as a Stop does, whether or not
+   * another run is active. Queued messages stop waiting for it and are not held.
+   */
+  readonly stopDueContinuations: (
+    command: Omit<RunInterruptCommand, "runId">,
+  ) => Effect.Effect<void, OrchestratorV2Error>;
   /** With `unstartedOnly`, ends a continuation still to start and leaves one that started alone. */
   readonly interruptRunFollowingRestart: (
     command: Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }>,
@@ -4353,50 +4360,67 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (delayMs !== undefined) return { run, delayMs };
   });
 
+  interface DueContinuation {
+    readonly sourceRunId: RunId;
+    readonly waitKey: string;
+    readonly over: Effect.Effect<unknown, EffectOutbox.EffectOutboxError>;
+  }
+
   /**
-   * The turn a restart cut that is about to continue, whose place nothing queued may take. A Stop
-   * ends that at once, though the effect stays until it runs and gives up. A start that failed is due
-   * again from its failure, a moment before its retry is stored. `over` completes once the
-   * continuation has started or was given up, or no retry can come any more.
+   * The turns a restart cut that are about to continue, oldest first, whose place nothing queued may
+   * take. A Stop ends that at once, though the effect stays until it runs and gives up. A start that
+   * failed is due again from its failure, a moment before its retry is stored. `over` completes once
+   * the continuation has started or was given up, or no retry can come any more.
    */
-  const dueContinuation = Effect.fnUntraced(function* (
+  const dueContinuations = Effect.fnUntraced(function* (
     threadId: ThreadId,
     runs: ReadonlyArray<OrchestrationV2Run>,
   ): Effect.fn.Return<
-    | {
-        readonly sourceRunId: RunId;
-        readonly waitKey: string;
-        readonly over: Effect.Effect<unknown, EffectOutbox.EffectOutboxError>;
-      }
-    | undefined,
+    ReadonlyArray<DueContinuation>,
     EffectOutbox.EffectOutboxError | ProjectionStoreV2Error
   > {
+    const due: Array<DueContinuation> = [];
     for (const { effectId, sourceRunId } of yield* effectOutbox.listPendingRestartContinuations(
       threadId,
     )) {
       if (yield* projectionStore.hasRunInterruptRequest(threadId, sourceRunId)) continue;
-      return { sourceRunId, waitKey: effectId, over: effectOutbox.awaitSettled(effectId) };
+      due.push({ sourceRunId, waitKey: effectId, over: effectOutbox.awaitSettled(effectId) });
     }
     const latest = latestExecutedRun(runs);
     if (
       latest === null ||
+      due.some(({ sourceRunId }) => sourceRunId === latest.id) ||
       latest.restartContinuationOfRunId === undefined ||
       latest.completedAt === null ||
       (yield* projectionStore.hasRunInterruptRequest(threadId, latest.id)) ||
       !(yield* restartBlocksAutoSettlement(latest))
     )
-      return undefined;
+      return due;
     const graceLeft =
       DateTime.toEpochMillis(latest.completedAt) +
       QUEUED_TURN_START_GRACE_MS -
       DateTime.toEpochMillis(yield* DateTime.now);
-    return {
+    due.push({
       sourceRunId: latest.id,
       waitKey: `retry-of:${latest.id}`,
       // A timer can fire a millisecond before the clock shows it.
       over: Effect.sleep(graceLeft + 1),
-    };
+    });
+    return due;
   });
+
+  const dueContinuation = (...args: Parameters<typeof dueContinuations>) =>
+    dueContinuations(...args).pipe(Effect.map((due) => due[0]));
+
+  /** For after a command that has committed, whose refusal a failure here must not be taken for. */
+  const startQueueAfterCommit = (threadId: ThreadId, after: string) =>
+    startNextQueuedRun(threadId, { latestRunEnded: true }).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning(`Failed to start the queue after ${after}`, { threadId, cause }),
+      ),
+    );
 
   /** Starts the queue once the continuation it waits for has started or was given up. */
   const continuationWaits = yield* FiberMap.make<string>();
@@ -21101,22 +21125,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
-    // One that waits behind a turn about to continue starts once that turn is given up. The message
-    // is in, so a failure here must not read as its refusal.
+    // One that waits behind a turn about to continue starts once that turn is given up.
     if (
       (command.type === "message.dispatch" || command.type === "runtime-request.respond") &&
       command.seen !== undefined
     ) {
-      yield* startNextQueuedRun(command.threadId, { latestRunEnded: true }).pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.interrupt
-            : Effect.logWarning("Failed to start the queue after a stored message", {
-                threadId: command.threadId,
-                cause,
-              }),
-        ),
-      );
+      yield* startQueueAfterCommit(command.threadId, "a stored message");
     }
 
     // A read after a push releases the wakes held for it, as does a stopped or unlinked watch. The
@@ -21312,6 +21326,43 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return yield* command.type === "runtime-request.respond"
       ? withSubagentParentLock(command.threadId, dispatch)
       : dispatch;
+  });
+
+  const stopDueContinuations: OrchestratorV2Shape["stopDueContinuations"] = Effect.fn(
+    "Orchestrator.stopDueContinuations",
+  )(function* (command) {
+    yield* threadDispatch.withLock(
+      command.threadId,
+      Effect.gen(function* () {
+        const { thread, runs } = yield* projectionStore
+          .getThreadRecords(command.threadId, ["runs"], { stopRunIds: [] })
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+            ),
+          );
+        const due = yield* dueContinuations(command.threadId, runs).pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+        if (due.length === 0) return;
+        for (const run of runs) {
+          if (!due.some(({ sourceRunId }) => sourceRunId === run.id)) continue;
+          yield* dispatchWithReceiptEffect(
+            {
+              ...command,
+              commandId: CommandId.make(`${command.commandId}:${run.id}`),
+              runId: run.id,
+            },
+            [],
+            undefined,
+            { thread, run },
+          );
+        }
+        yield* startQueueAfterCommit(command.threadId, "a stopped restart continuation");
+      }),
+    );
   });
 
   const interruptRunFollowingRestart: OrchestratorV2Shape["interruptRunFollowingRestart"] =
@@ -22168,6 +22219,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     recoverDelegatedTask,
     cancelDelegatedTask,
     delegatedTaskResultPending,
+    stopDueContinuations,
     interruptRunFollowingRestart,
     recoveredQuestionPending: Effect.fn("OrchestratorV2.recoveredQuestionPending")(
       function (threadId, run, pendingRuntimeRequests) {

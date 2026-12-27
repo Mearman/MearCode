@@ -540,6 +540,100 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     );
   });
 
+  const work = { taskId: "watcher", kind: "command", description: "Watch the build" } as const;
+  const openWork = (t: ThreadId, expected: ReadonlyArray<string>) =>
+    Story.projection(t, ({ providerThreads }) =>
+      assert.deepEqual(
+        providerThreads.flatMap((thread) =>
+          (thread.pendingBackgroundTasks ?? []).map((task) => task.taskId),
+        ),
+        expected,
+      ),
+    );
+  const isStopped = (t: ThreadId) =>
+    Story.shell(t, (shell) =>
+      assert.match(shell.sendState?.stopCommandId ?? "", /^server:force-stop:/),
+    );
+
+  // The story's provider outlives the restart, so its session is still there to be ended.
+  const processEnds = (t: ThreadId) => [
+    Story.call(Provider.interruptTurn, { threadId: t }),
+    Story.succeed(Provider.interruptTurn),
+  ];
+
+  it.effect("ends the cut turn at a Force stop, and refuses what was written before", () => {
+    const t = Thread.ref("stored-force-stop");
+    const device = deviceOn(t);
+    return story(
+      Story.runningTurn(t, "first"),
+      device.looks,
+      Story.reconcile("startup", {
+        beforeEffects: [Thread.forceStop(t), device.stored(Thread.send(t, "too late"))],
+      }),
+      refused("stopped-or-held"),
+      processEnds(t),
+      isStopped(t),
+      Story.advance("5 minutes"),
+      Story.runs(t, ["cancelled"]),
+
+      device.looks,
+      Story.when(device.stored(Thread.send(t, "stored"))),
+      Story.turnStarts(t, /stored$/),
+    );
+  });
+
+  for (const [kind, tasks] of [
+    ["with nothing left running", []],
+    ["with background work left running", [work]],
+  ] as const) {
+    it.effect(`ends the retries of a continuation at a Force stop, ${kind}`, () => {
+      const t = Thread.ref("stored-force-stop-retry");
+      const device = deviceOn(t);
+      return story(
+        Story.runningTurn(t, "first"),
+        Story.reconcile("startup"),
+        Story.turnStarts(t, /Continue where you left off/),
+        tasks.length === 0 ? [] : Story.emit(Provider.backgroundTasks(t, tasks)),
+        Story.emit(
+          Provider.turnFailed(t, {
+            message: "The provider timed out.",
+            class: "transport_error",
+            promptDropped: true,
+          }),
+        ),
+        openWork(
+          t,
+          tasks.map((task) => task.taskId),
+        ),
+        device.looks,
+        Story.when(Thread.forceStop(t)),
+        processEnds(t),
+        openWork(t, []),
+        isStopped(t),
+        Story.when(device.stored(Thread.send(t, "too late"))),
+        refused("stopped-or-held"),
+        Story.advance("5 minutes"),
+        Story.runs(t, ["cancelled", "failed"]),
+      );
+    });
+  }
+
+  it.effect("starts a message that waited for the cut turn once a Force stop ended that", () => {
+    const t = Thread.ref("stored-force-stop-waiting");
+    const device = deviceOn(t);
+    return story(
+      Story.runningTurn(t, "first"),
+      device.looks,
+      Story.reconcile("startup", {
+        beforeEffects: [device.stored(Thread.send(t, "stored")), Thread.forceStop(t)],
+      }),
+      processEnds(t),
+      Story.turnStarts(t, /stored$/),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["cancelled", "completed"]),
+    );
+  });
+
   it.effect("lets a message sent on a live link take the turn's place", () => {
     const t = Thread.ref("live-after-cut");
     return story(

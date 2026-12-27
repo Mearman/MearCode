@@ -69,6 +69,15 @@ export type CommandBuilder =
       readonly build: (ctx: CommandContext, threadId: ThreadId, peerId: ThreadId) => Built;
     });
 
+/** A Force stop, which clients ask for with a method of its own instead of a command. */
+export interface ForceStopBuilder {
+  readonly _tag: "ForceStopBuilder";
+  readonly label: string;
+  readonly threadId: ThreadId;
+}
+
+export type StoryCommand = CommandBuilder | ForceStopBuilder;
+
 export const projectionOf = (
   orchestrator: Orchestrator.OrchestratorV2["Service"],
   threadId: ThreadId,
@@ -372,6 +381,12 @@ export const Thread = {
     threadId,
     build: (ctx, tid) =>
       Effect.succeed({ type: "thread.stop", commandId: ctx.nextCommandId("stop"), threadId: tid }),
+  }),
+
+  forceStop: (threadId: ThreadId): ForceStopBuilder => ({
+    _tag: "ForceStopBuilder",
+    label: "force stop",
+    threadId,
   }),
 
   stopSubagent: (parentThreadId: ThreadId, child: ThreadId): CommandBuilder => ({

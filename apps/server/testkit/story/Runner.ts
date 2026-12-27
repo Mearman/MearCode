@@ -46,7 +46,7 @@ import type { ProviderEventBuilder } from "./ProviderEvents.ts";
 import type { Step, Steps } from "./Step.ts";
 import * as StubAdapter from "./StubAdapter.ts";
 import { awaitStall } from "./Watchdog.ts";
-import { type CommandBuilder, type CommandContext, projectionOf } from "./ThreadCommands.ts";
+import { type CommandContext, projectionOf, type StoryCommand } from "./ThreadCommands.ts";
 
 /**
  * Real time a step may go without recording an event or starting or finishing a VCS process before
@@ -153,27 +153,26 @@ const run = Effect.fn("Story.run")(function* (
   );
   const sql = Context.get(runtime, SqlClient.SqlClient);
   const previewActivity = Context.get(runtime, PreviewAgentActivity.PreviewAgentActivity);
-  // The diff panel's query, over the story's own database and the workspace's real Git.
-  const diffQuery = Context.get(
-    yield* Layer.build(
-      CheckpointDiffQuery.layer.pipe(
-        Layer.provide(
-          Layer.merge(
-            ThreadManagement.layer.pipe(
-              Layer.provide(Layer.merge(CommandReceiptStore.layer, ServerSettings.layerTest({}))),
-            ),
-            CheckpointStore.layer.pipe(
-              Layer.provide(VcsDriverRegistry.layer),
-              Layer.provide(VcsProcess.layer),
-            ),
-          ),
+  // Over the story's own database and, for the diff panel's query, the workspace's real Git.
+  const services = yield* Layer.build(
+    CheckpointDiffQuery.layer.pipe(
+      Layer.provide(
+        CheckpointStore.layer.pipe(
+          Layer.provide(VcsDriverRegistry.layer),
+          Layer.provide(VcsProcess.layer),
         ),
-        Layer.provide(Layer.succeedContext(runtime)),
-        Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
       ),
-    ).pipe(Effect.orDie),
-    CheckpointDiffQuery.CheckpointDiffQuery,
-  );
+      Layer.provideMerge(
+        ThreadManagement.layer.pipe(
+          Layer.provide(Layer.merge(CommandReceiptStore.layer, ServerSettings.layerTest({}))),
+        ),
+      ),
+      Layer.provide(Layer.succeedContext(runtime)),
+      Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
+    ),
+  ).pipe(Effect.orDie);
+  const diffQuery = Context.get(services, CheckpointDiffQuery.CheckpointDiffQuery);
+  const threads = Context.get(services, ThreadManagement.ThreadManagementService);
 
   const recorded: Array<OrchestrationV2StoredEvent> = [];
   let recordedSignal = Deferred.makeUnsafe<void>();
@@ -287,12 +286,19 @@ const run = Effect.fn("Story.run")(function* (
   });
 
   const dispatchAll = Effect.fn("Story.dispatchAll")(function* (
-    commands: ReadonlyArray<CommandBuilder>,
+    commands: ReadonlyArray<StoryCommand>,
     index: number,
   ) {
     for (const builder of commands) {
       const threadId = resolve(builder.threadId);
       touched.add(threadId);
+      if (builder._tag === "ForceStopBuilder") {
+        yield* threads
+          .forceStopThread({ threadId })
+          .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
+        lastOutcome = { _tag: "Accepted" };
+        continue;
+      }
       const command =
         builder.peerId === undefined
           ? yield* builder.build(commandContext, threadId)

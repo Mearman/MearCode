@@ -2283,6 +2283,14 @@ const make = Effect.gen(function* () {
                 reason: FORCE_STOP_REASON,
                 forceStop: true,
               });
+        // Neither reaches the continuation of a turn that a restart cut. This comes last, as it starts
+        // the queue, and the background work of the target is not settled while a newer run is active.
+        yield* orchestrator.stopDueContinuations({
+          type: "run.interrupt",
+          commandId,
+          threadId: input.threadId,
+          reason: FORCE_STOP_REASON,
+        });
       }
       const ownProviderThreadIds = providerThreads.flatMap((providerThread) =>
         providerThread.appThreadId === input.threadId ? [providerThread.id] : [],

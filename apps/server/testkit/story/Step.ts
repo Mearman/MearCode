@@ -26,7 +26,7 @@ import {
   type ProviderOpName,
   type ProviderOps,
 } from "./ProviderOps.ts";
-import { type CommandBuilder, Thread } from "./ThreadCommands.ts";
+import { type CommandBuilder, type StoryCommand, Thread } from "./ThreadCommands.ts";
 
 export type RunStatusSpec = OrchestrationV2Run["status"] | `${OrchestrationV2Run["status"]}:held`;
 
@@ -35,7 +35,7 @@ export type RejectionTag = Orchestrator.OrchestratorV2Error["_tag"];
 export type Step =
   | {
       readonly _tag: "When";
-      readonly commands: ReadonlyArray<CommandBuilder>;
+      readonly commands: ReadonlyArray<StoryCommand>;
       readonly beforeEffects?: ProviderEventBuilder;
     }
   | {
@@ -104,7 +104,7 @@ export type Step =
       readonly _tag: "Reconcile";
       readonly trigger: "startup" | "shutdown";
       readonly abortInFlightCalls: boolean;
-      readonly beforeEffects: ReadonlyArray<CommandBuilder>;
+      readonly beforeEffects: ReadonlyArray<StoryCommand>;
     };
 
 /** Story steps may be grouped; the runner flattens groups so reports point at the inner step. */
@@ -113,7 +113,7 @@ export type Steps = Step | ReadonlyArray<Step>;
 /** Operation tokens that match a call on any provider instance. */
 export const anyProvider = makeProviderOps();
 
-export const when = (...commands: readonly [CommandBuilder, ...Array<CommandBuilder>]): Step => ({
+export const when = (...commands: readonly [StoryCommand, ...Array<StoryCommand>]): Step => ({
   _tag: "When",
   commands,
 });
@@ -268,7 +268,7 @@ export const reconcile = (
   trigger: "startup" | "shutdown" = "startup",
   options: {
     readonly abortInFlightCalls?: boolean;
-    readonly beforeEffects?: ReadonlyArray<CommandBuilder>;
+    readonly beforeEffects?: ReadonlyArray<StoryCommand>;
   } = {},
 ): Step => ({
   _tag: "Reconcile",
