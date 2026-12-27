@@ -167,26 +167,29 @@ export const makeRequestLog = (options: {
     return true;
   };
 
-  /** The round that each HTTP request still in flight started in. */
-  const inFlight = new Map<string, number>();
+  /** The first attempts still in flight: the round each started in, and the one it was sent in. */
+  const inFlight = new Map<string, { readonly started: number; sent: number }>();
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
     const environment = environmentAt(url);
     const key = `${request.method} ${request.url}`;
-    const firstAttemptRound = inFlight.get(key);
-    const hedge = firstAttemptRound !== undefined;
-    const round = firstAttemptRound ?? nextRound(environment);
-    if (!hedge) inFlight.set(key, round);
+    const firstAttempt = inFlight.get(key);
+    const hedge = firstAttempt !== undefined;
+    // A second attempt shares the rounds of the first, so whichever is answered counts the same.
+    const started = nextRound(environment);
+    const attempt = firstAttempt ?? { started, sent: started };
+    if (!hedge) inFlight.set(key, attempt);
     try {
       const asked =
         options.browser &&
         (await preflight(request, () =>
-          send(environment, `OPTIONS ${url.pathname}`, { round, hedge }),
+          send(environment, `OPTIONS ${url.pathname}`, { round: attempt.started, hedge }),
         ));
+      if (asked) attempt.sent = attempt.started + 1;
       const { response, body } = await exchange(
         send(environment, `${request.method} ${url.pathname}`, {
-          round: asked ? round + 1 : round,
+          round: attempt.sent,
           hedge,
         }),
         async () => {
