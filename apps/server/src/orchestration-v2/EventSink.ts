@@ -18,6 +18,8 @@ import {
   OrchestrationV2ProviderGoal,
   OrchestrationV2ProviderThreadNativeMetadata,
   OrchestrationV2StoredEvent,
+  type OrchestrationV2CommandOutcome,
+  type OrchestrationV2ResolveCommandInput,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { ThreadTokenUsageSnapshot } from "@t3tools/contracts/providerRuntime";
@@ -44,6 +46,7 @@ import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventS
 import { projectStoredEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
+import { isProviderSignOutPrompt } from "./CommandPolicy.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
@@ -277,6 +280,15 @@ export interface EventSinkV2Shape {
   readonly readRefusalReason: (
     commandId: CommandId,
   ) => Effect.Effect<string | undefined, EventSinkV2Error>;
+  /**
+   * What became of a command or, with `withdraw`, a refusal stored in its place, in one transaction
+   * with the receipt that a commit of the same id would take. `managesProviders` is whether the
+   * caller may sign providers out: a sign-out it could not have sent is as unknown to it.
+   */
+  readonly resolveCommand: (
+    input: OrchestrationV2ResolveCommandInput,
+    caller: { readonly managesProviders: boolean },
+  ) => Effect.Effect<OrchestrationV2CommandOutcome, EventSinkV2Error>;
   readonly commitProjectCommand: (input: {
     readonly commandId: CommandId;
     readonly projectId: ProjectId;
@@ -1494,33 +1506,117 @@ const layerBase: Layer.Layer<
       };
     });
 
+    // The enclosing operation opens the transaction and owns the span.
+    const storeRejectedReceipt = Effect.fnUntraced(function* (
+      input: Parameters<EventSinkV2Shape["commitRejectedCommand"]>[0],
+    ) {
+      const sequence = yield* eventStore.latestSequence({ threadId: input.threadId });
+      const receipt: CommandReceiptStore.CommandReceiptV2 = {
+        commandId: input.commandId,
+        threadId: input.threadId,
+        commandType: input.commandType,
+        acceptedAt: input.rejectedAt,
+        resultSequence: sequence,
+        status: "rejected",
+        error: input.error,
+      };
+      const inserted = yield* commandReceipts.insertIfAbsent(receipt);
+      if (inserted) {
+        if (input.reason !== undefined) {
+          yield* sql`
+            INSERT OR REPLACE INTO fork_command_refusals (command_id, reason)
+            VALUES (${input.commandId}, ${input.reason})
+          `;
+        }
+        return receipt;
+      }
+      const existing = yield* commandReceipts.getByCommandId(input.commandId);
+      return Option.getOrElse(existing, () => receipt);
+    });
+
     const commitRejectedCommandEffect = Effect.fn(
       "orchestrationV2.EventSink.commitRejectedCommand",
-    )(function* (input: Parameters<EventSinkV2Shape["commitRejectedCommand"]>[0]) {
+    )(function (input: Parameters<EventSinkV2Shape["commitRejectedCommand"]>[0]) {
+      return sql.withTransaction(storeRejectedReceipt(input));
+    });
+
+    const refusalReasonOf = (commandId: CommandId) =>
+      sql<{ readonly reason: string }>`
+        SELECT reason FROM fork_command_refusals WHERE command_id = ${commandId}
+      `.pipe(Effect.map((rows) => rows[0]?.reason));
+
+    const resolveCommandEffect = Effect.fn("orchestrationV2.EventSink.resolveCommand")(function* (
+      input: OrchestrationV2ResolveCommandInput,
+      caller: { readonly managesProviders: boolean },
+    ) {
+      const { commandId, threadId, sent } = input;
+      // A shell's log id also names the policy its rows were read under.
+      const historyHeld =
+        input.cursors.length > 0 &&
+        input.cursors.every(({ eventLogId, sequence }) =>
+          eventStore.holdsCursor({ sequence, eventLogId: eventLogId.replace(/@.*$/, "") }),
+        );
+      // The command that carries the effect comes first. A launch into a thread that exists claims
+      // the thread before it sends its message, so an accepted claim alone has run nothing.
+      const steps: ReadonlyArray<{ readonly commandId: CommandId; readonly commandType: string }> =
+        sent.type === "command"
+          ? [{ commandId, commandType: sent.commandType }]
+          : sent.reuseExistingThread === true
+            ? [
+                {
+                  commandId: CommandReceiptStore.initialMessageCommandId(commandId),
+                  commandType: "message.dispatch",
+                },
+                { commandId, commandType: "thread.metadata.update" },
+              ]
+            : [{ commandId, commandType: "thread.create" }];
+      const signsProviderOut = (id: CommandId) =>
+        eventStore.readByCommandId({ commandId: id }).pipe(
+          Stream.runFold(
+            () => false,
+            (found, { event }) =>
+              found || (event.type === "message.updated" && isProviderSignOutPrompt(event.payload)),
+          ),
+        );
       return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          const sequence = yield* eventStore.latestSequence({ threadId: input.threadId });
-          const receipt: CommandReceiptStore.CommandReceiptV2 = {
-            commandId: input.commandId,
-            threadId: input.threadId,
-            commandType: input.commandType,
-            acceptedAt: input.rejectedAt,
-            resultSequence: sequence,
-            status: "rejected",
-            error: input.error,
-          };
-          const inserted = yield* commandReceipts.insertIfAbsent(receipt);
-          if (inserted) {
-            if (input.reason !== undefined) {
-              yield* sql`
-                INSERT OR REPLACE INTO fork_command_refusals (command_id, reason)
-                VALUES (${input.commandId}, ${input.reason})
-              `;
+        Effect.gen(function* (): Effect.fn.Return<OrchestrationV2CommandOutcome, unknown> {
+          for (const [index, step] of steps.entries()) {
+            const receipt = Option.getOrUndefined(
+              yield* commandReceipts.getByCommandId(step.commandId),
+            );
+            if (receipt?.threadId !== threadId || receipt.commandType !== step.commandType) {
+              continue;
             }
-            return receipt;
+            if (receipt.status === "accepted") {
+              if (index > 0) continue;
+              if (!caller.managesProviders && (yield* signsProviderOut(step.commandId))) continue;
+              return { outcome: "accepted", sequence: receipt.resultSequence };
+            }
+            const reason = yield* refusalReasonOf(step.commandId);
+            // Withdrawn here, but it may have run in the history that was lost.
+            if (reason === "withdrawn" && !historyHeld) return { outcome: "unknown-history" };
+            return {
+              outcome: "rejected",
+              ...(reason === undefined ? {} : { reason }),
+              ...(receipt.error === null ? {} : { detail: receipt.error }),
+            };
           }
-          const existing = yield* commandReceipts.getByCommandId(input.commandId);
-          return Option.getOrElse(existing, () => receipt);
+          if (input.withdraw === true) {
+            const rejectedAt = yield* DateTime.now;
+            for (const step of steps) {
+              yield* storeRejectedReceipt({
+                ...step,
+                threadId,
+                rejectedAt,
+                error: "Withdrawn before it arrived.",
+                reason: "withdrawn",
+              });
+            }
+          }
+          if (!historyHeld) return { outcome: "unknown-history" };
+          return input.withdraw === true
+            ? { outcome: "rejected", reason: "withdrawn", detail: "Withdrawn before it arrived." }
+            : { outcome: "not-seen" };
         }),
       );
     });
@@ -1953,11 +2049,15 @@ const layerBase: Layer.Layer<
           ),
         ),
       readRefusalReason: (commandId) =>
-        sql<{ readonly reason: string }>`
-          SELECT reason FROM fork_command_refusals WHERE command_id = ${commandId}
-        `.pipe(
-          Effect.map((rows) => rows[0]?.reason),
+        refusalReasonOf(commandId).pipe(
           Effect.mapError((cause) => new EventSinkStreamError({ cause })),
+        ),
+      resolveCommand: (input, caller) =>
+        resolveCommandEffect(input, caller).pipe(
+          Effect.mapError(
+            (cause) =>
+              new EventSinkWriteError({ commandId: input.commandId, eventCount: 0, cause }),
+          ),
         ),
       readByCommandId: (input) =>
         eventStore.readByCommandId(input).pipe(

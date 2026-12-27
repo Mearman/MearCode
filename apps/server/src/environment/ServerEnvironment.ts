@@ -300,6 +300,7 @@ export const make = Effect.gen(function* () {
       threadSnooze: true,
       threadForceStop: true,
       pendingRequestsRead: true,
+      storedCommands: true,
       hostPressure: true,
       environmentThemes: true,
       usageLimitSources: true,

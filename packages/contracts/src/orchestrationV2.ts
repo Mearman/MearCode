@@ -4640,6 +4640,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
   getThreadProjection: "orchestration.getThreadProjection",
   getPendingRequests: "orchestration.getPendingRequests",
+  resolveCommand: "orchestration.resolveCommand",
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
@@ -5161,7 +5162,8 @@ export type OrchestrationV2RefusalReason =
   | "run-stopped"
   | "run-not-known"
   | "moved"
-  | "not-allowed";
+  | "not-allowed"
+  | "withdrawn";
 
 export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<OrchestrationV2DispatchCommandError>()(
   "OrchestrationV2DispatchCommandError",
@@ -5403,6 +5405,57 @@ export class OrchestrationV2GetPendingRequestsError extends Schema.TaggedError<O
   },
 ) {}
 
+/**
+ * Asks what became of a command whose reply was lost or, with `withdraw`, makes sure it never runs
+ * from here on. Naming another thread or another kind of command answers as for an unknown id.
+ */
+export const OrchestrationV2ResolveCommandInput = Schema.Struct({
+  commandId: CommandId,
+  threadId: ThreadId,
+  sent: Schema.Union([
+    /** `commandType` is the type that was sent. */
+    Schema.Struct({ type: Schema.Literal("command"), commandType: TrimmedNonEmptyString }),
+    /** `launchThread` with a first message. */
+    Schema.Struct({
+      type: Schema.Literal("launch"),
+      reuseExistingThread: Schema.optional(Schema.Boolean),
+    }),
+  ]),
+  /** The newest point the client reached in each run of the server since it first sent the command. */
+  cursors: Schema.Array(
+    Schema.Struct({ eventLogId: TrimmedNonEmptyString, sequence: NonNegativeInt }),
+  ),
+  withdraw: Schema.optional(Schema.Literal(true)),
+});
+export type OrchestrationV2ResolveCommandInput = typeof OrchestrationV2ResolveCommandInput.Type;
+
+export const OrchestrationV2CommandOutcome = Schema.Union([
+  Schema.Struct({ outcome: Schema.Literal("accepted"), sequence: NonNegativeInt }),
+  /** Had no effect and never will. The reason is "withdrawn" once a withdrawal succeeded. */
+  Schema.Struct({
+    outcome: Schema.Literal("rejected"),
+    /** An `OrchestrationV2RefusalReason`, or a newer one. Absent when none applies. */
+    reason: Schema.optional(Schema.String),
+    detail: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({ outcome: Schema.Literal("not-seen") }),
+  /**
+   * The server does not know the command and does not hold all of the history the client saw, so it
+   * may have run before that history was lost. After a withdrawal it cannot run any more.
+   */
+  Schema.Struct({ outcome: Schema.Literal("unknown-history") }),
+]);
+export type OrchestrationV2CommandOutcome = typeof OrchestrationV2CommandOutcome.Type;
+
+export class OrchestrationV2ResolveCommandError extends Schema.TaggedError<OrchestrationV2ResolveCommandError>()(
+  "OrchestrationV2ResolveCommandError",
+  {
+    commandId: CommandId,
+    message: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
+
 export const OrchestrationV2GetTurnItemResult = Schema.Struct({
   item: Schema.NullOr(OrchestrationV2TurnItem),
 });
@@ -5582,6 +5635,10 @@ export const OrchestrationV2RpcSchemas = {
   getPendingRequests: {
     input: OrchestrationV2GetPendingRequestsInput,
     output: OrchestrationV2PendingRequests,
+  },
+  resolveCommand: {
+    input: OrchestrationV2ResolveCommandInput,
+    output: OrchestrationV2CommandOutcome,
   },
   getThreadProjection: {
     input: OrchestrationV2GetThreadProjectionInput,

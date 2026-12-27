@@ -478,9 +478,6 @@ const make = Effect.gen(function* () {
       .getByCommandId(commandId)
       .pipe(Effect.mapError(mapError(input, "read-receipt", input.threadId)));
 
-  const initialMessageCommandId = (commandId: CommandId) =>
-    CommandId.make(`${commandId}:initial-message`);
-
   const validateReusableThread = Effect.fn("ThreadLaunchService.validateReusableThread")(function* (
     input: ThreadLaunchInput,
     threadId: ThreadId,
@@ -1800,7 +1797,7 @@ const make = Effect.gen(function* () {
         // claim that carried none, takes it in a command of its own.
         let accepted = claimed;
         if (!claimIncludesMessage) {
-          const messageCommandId = initialMessageCommandId(input.commandId);
+          const messageCommandId = CommandReceiptStore.initialMessageCommandId(input.commandId);
           const messageReceipt = yield* readReceipt(input, messageCommandId);
           messageWasAlreadyAccepted = Option.isSome(messageReceipt);
           accepted = yield* threads
@@ -2088,7 +2085,9 @@ const make = Effect.gen(function* () {
       if (input.commandId !== undefined) {
         const receipt = yield* receipts
           .getByCommandId(
-            input.reuseExistingThread ? initialMessageCommandId(input.commandId) : input.commandId,
+            input.reuseExistingThread
+              ? CommandReceiptStore.initialMessageCommandId(input.commandId)
+              : input.commandId,
           )
           .pipe(Effect.orElseSucceed(() => Option.none()));
         if (

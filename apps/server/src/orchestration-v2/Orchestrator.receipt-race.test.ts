@@ -1,6 +1,7 @@
 import { vi } from "vite-plus/test";
 import { assert, it } from "@effect/vitest";
-import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ResolveCommandInput } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -9,6 +10,7 @@ import * as Exit from "effect/Exit";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -31,6 +33,7 @@ const adapter = {
 const layerDatabase = SqlitePersistence.layerMemory;
 const layerTest = Layer.mergeAll(
   layerDatabase,
+  OrchestrationEventStore.layer.pipe(Layer.provide(layerDatabase)),
   ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
   ProviderReplayHarness.layerWithRegistry(
     { name: "receipt-race" },
@@ -258,5 +261,218 @@ it.effect("refuses a known command id that arrives as another type of command", 
       .dispatch({ type: "thread.stop", commandId, threadId })
       .pipe(Effect.flip);
     assert.equal(refused._tag, "OrchestratorCommandIdConflictError");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+const cursorHere = Effect.gen(function* () {
+  const { eventLogId } = yield* OrchestrationEventStore.OrchestrationEventStore;
+  return { eventLogId, sequence: 0 };
+});
+const anyone = { managesProviders: true };
+const sendTo = (threadId: ThreadId, id: string, text = "Hello") =>
+  Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
+    orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(id),
+      threadId,
+      messageId: MessageId.make(`message:${id}`),
+      text,
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    }),
+  );
+const messageOutcome = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  id: string,
+  options: Partial<Pick<OrchestrationV2ResolveCommandInput, "withdraw" | "cursors">> = {},
+  caller = anyone,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  return yield* orchestrator.resolveCommand(
+    {
+      commandId: CommandId.make(id),
+      threadId,
+      sent: { type: "command", commandType: "message.dispatch" },
+      cursors: [yield* cursorHere],
+      ...options,
+    },
+    caller,
+  );
+});
+const withdrawn = {
+  outcome: "rejected",
+  reason: "withdrawn",
+  detail: "Withdrawn before it arrived.",
+} as const;
+
+it.effect("a withdrawal and the message it withdraws never both succeed", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:withdraw");
+    yield* createThread(threadId);
+    const won = new Set<string>();
+    for (let round = 0; round < 8; round += 1) {
+      const id = `withdraw-race:${round}`;
+      // Alternate which of the two starts first, and let the second start during the first.
+      const send = Effect.exit(sendTo(threadId, id));
+      const withdraw = messageOutcome(threadId, id, { withdraw: true });
+      const both =
+        round % 2 === 0
+          ? Effect.all([send, withdraw], { concurrency: 2 })
+          : Effect.all([withdraw, send], { concurrency: 2 }).pipe(
+              Effect.map(([outcome, sent]) => [sent, outcome] as const),
+            );
+      const [sent, outcome] = yield* both;
+      const stored = (yield* projections.getMessagesById(threadId, [
+        MessageId.make(`message:${id}`),
+      ])).size;
+      assert.equal(Exit.isSuccess(sent), outcome.outcome === "accepted");
+      assert.equal(stored, outcome.outcome === "accepted" ? 1 : 0);
+      if (Exit.isFailure(sent)) {
+        const error = Cause.findErrorOption(sent.cause);
+        assert.isTrue(
+          error._tag === "Some" &&
+            error.value._tag === "OrchestratorCommandPreviouslyRejectedError" &&
+            error.value.reason === "withdrawn",
+        );
+      }
+      won.add(outcome.outcome);
+      // Either answer stays: a repeat of both changes nothing.
+      assert.deepEqual(yield* messageOutcome(threadId, id, { withdraw: true }), outcome);
+    }
+    assert.isTrue(won.size > 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("tells accepted, refused, withdrawn, unseen and lost commands apart", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:outcome");
+    yield* createThread(threadId);
+
+    assert.deepEqual(yield* messageOutcome(threadId, "outcome"), { outcome: "not-seen" });
+    // Asking alone refuses nothing.
+    const sent = yield* sendTo(threadId, "outcome");
+    const accepted = { outcome: "accepted", sequence: sent.sequence } as const;
+    assert.deepEqual(yield* messageOutcome(threadId, "outcome"), accepted);
+    assert.deepEqual(yield* messageOutcome(threadId, "outcome", { withdraw: true }), accepted);
+    assert.isTrue((yield* sendTo(threadId, "outcome")).replayed);
+
+    const lost = { eventLogId: "a-run-this-database-does-not-hold", sequence: 1 };
+    const held = yield* cursorHere;
+    for (const cursors of [[], [lost], [held, lost]]) {
+      assert.deepEqual(yield* messageOutcome(threadId, "unseen", { cursors }), {
+        outcome: "unknown-history",
+      });
+      // A receipt answers whatever the history.
+      assert.deepEqual(yield* messageOutcome(threadId, "outcome", { cursors }), accepted);
+    }
+    // A shell's cursor also names the policy its rows were read under.
+    assert.deepEqual(
+      yield* messageOutcome(threadId, "unseen", {
+        cursors: [{ ...held, eventLogId: `${held.eventLogId}@approval-required` }],
+      }),
+      { outcome: "not-seen" },
+    );
+
+    // It may have run before the history was lost, so a withdrawal claims only the future.
+    for (const _ of [1, 2]) {
+      assert.deepEqual(
+        yield* messageOutcome(threadId, "lost", { cursors: [lost], withdraw: true }),
+        { outcome: "unknown-history" },
+      );
+    }
+    assert.equal(
+      (yield* Effect.flip(sendTo(threadId, "lost")))._tag,
+      "OrchestratorCommandPreviouslyRejectedError",
+    );
+
+    // An id alone reveals nothing: not of another thread, nor of another kind of command.
+    const elsewhere = ThreadId.make("thread:outcome-elsewhere");
+    assert.deepEqual(yield* messageOutcome(elsewhere, "outcome"), { outcome: "not-seen" });
+    assert.deepEqual(yield* messageOutcome(elsewhere, "outcome", { withdraw: true }), withdrawn);
+    assert.deepEqual(yield* messageOutcome(threadId, "outcome"), accepted);
+    yield* sendTo(threadId, "sign-out", "/logout");
+    const outsider = { managesProviders: false };
+    assert.deepEqual(yield* messageOutcome(threadId, "sign-out", {}, outsider), {
+      outcome: "not-seen",
+    });
+    assert.equal((yield* messageOutcome(threadId, "sign-out")).outcome, "accepted");
+
+    yield* Effect.flip(
+      orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("refused-stop"),
+        threadId,
+        runId: RunId.make("run:unknown"),
+        holdQueue: true,
+      }),
+    );
+    const refused = yield* orchestrator.resolveCommand(
+      {
+        commandId: CommandId.make("refused-stop"),
+        threadId,
+        sent: { type: "command", commandType: "run.interrupt" },
+        cursors: [held],
+        withdraw: true,
+      },
+      anyone,
+    );
+    assert.isTrue(refused.outcome === "rejected" && refused.reason === "run-not-known");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("reads a launch into a thread that exists from its message", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const resolve = Effect.fnUntraced(function* (threadId: ThreadId, withdraw?: true) {
+      return yield* orchestrator.resolveCommand(
+        {
+          commandId: CommandId.make(`launch:${threadId}`),
+          threadId,
+          sent: { type: "launch", reuseExistingThread: true },
+          cursors: [yield* cursorHere],
+          ...(withdraw === undefined ? {} : { withdraw }),
+        },
+        anyone,
+      );
+    });
+    const claim = (threadId: ThreadId) =>
+      orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(`launch:${threadId}`),
+        threadId,
+        expectedEmpty: true,
+      });
+
+    // Stopped between its claim and its message.
+    const claimed = ThreadId.make("thread:claimed");
+    yield* createThread(claimed);
+    yield* claim(claimed);
+    assert.deepEqual(yield* resolve(claimed), { outcome: "not-seen" });
+    assert.deepEqual(yield* resolve(claimed, true), withdrawn);
+    const late = yield* Effect.flip(sendTo(claimed, `launch:${claimed}:initial-message`));
+    assert.equal(late._tag, "OrchestratorCommandPreviouslyRejectedError");
+    assert.deepEqual(yield* resolve(claimed), withdrawn);
+
+    // Withdrawn before any of it arrived.
+    const early = ThreadId.make("thread:unclaimed");
+    yield* createThread(early);
+    assert.deepEqual(yield* resolve(early, true), withdrawn);
+    assert.equal(
+      (yield* Effect.flip(claim(early)))._tag,
+      "OrchestratorCommandPreviouslyRejectedError",
+    );
+
+    const sent = ThreadId.make("thread:launched");
+    yield* createThread(sent);
+    yield* claim(sent);
+    const message = yield* sendTo(sent, `launch:${sent}:initial-message`);
+    assert.deepEqual(yield* resolve(sent, true), {
+      outcome: "accepted",
+      sequence: message.sequence,
+    });
   }).pipe(Effect.provide(layerTest)),
 );

@@ -320,6 +320,7 @@ import {
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2CommandOutputError,
   OrchestrationV2GetPendingRequestsError,
+  OrchestrationV2ResolveCommandError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2RpcSchemas,
   OrchestrationV2ThreadHistoryPage,
@@ -2495,6 +2496,12 @@ const WsOrchestrationV2GetPendingRequestsRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2ResolveCommandRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.resolveCommand, {
+  payload: OrchestrationV2RpcSchemas.resolveCommand.input,
+  success: OrchestrationV2RpcSchemas.resolveCommand.output,
+  error: Schema.Union([OrchestrationV2ResolveCommandError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2GetThreadProjectionRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
   {
@@ -3106,6 +3113,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetOlderSettledThreadsRpc,
   WsOrchestrationV2GetThreadProjectionRpc,
   WsOrchestrationV2GetPendingRequestsRpc,
+  WsOrchestrationV2ResolveCommandRpc,
   WsOrchestrationV2LaunchThreadRpc,
   WsOrchestrationV2SubscribeShellRpc,
   WsOrchestrationV2SubscribeThreadRpc,
