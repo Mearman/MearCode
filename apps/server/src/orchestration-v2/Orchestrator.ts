@@ -16497,36 +16497,65 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       return;
     }
-    yield* emit(
-      events,
-      command,
-    )({
-      type: "turn-item.updated",
+    const emitItem = (payload: OrchestrationV2TurnItem) =>
+      emit(
+        events,
+        command,
+      )({
+        type: "turn-item.updated",
+        threadId: thread.id,
+        runId: run.id,
+        ...(payload.nodeId === null ? {} : { nodeId: payload.nodeId }),
+        providerInstanceId: run.providerInstanceId,
+        ...(input.cleanup === undefined ? {} : { cleanup: input.cleanup }),
+        occurredAt: now,
+        payload,
+      });
+    const request = {
+      id: idAllocator.derive.runSignalTurnItem({ runId: run.id, signal: "interrupt-request" }),
       threadId: thread.id,
       runId: run.id,
       nodeId: run.rootNodeId,
-      providerInstanceId: run.providerInstanceId,
-      ...(input.cleanup === undefined ? {} : { cleanup: input.cleanup }),
-      occurredAt: now,
-      payload: {
-        id: idAllocator.derive.runSignalTurnItem({ runId: run.id, signal: "interrupt-request" }),
-        threadId: thread.id,
-        runId: run.id,
-        nodeId: run.rootNodeId,
-        providerThreadId: run.providerThreadId,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: yield* nextTurnItemOrdinal({ thread, turnItems: pendingItems }),
-        status: "completed",
-        title: "Interrupt requested",
-        startedAt: now,
-        completedAt: now,
-        updatedAt: now,
-        type: "run_interrupt_request",
-        message: command.reason ?? RUN_STOPPED_BY_USER_REASON,
-        ...(command.stoppedBy === undefined ? {} : { stoppedBy: command.stoppedBy }),
-      },
+      providerThreadId: run.providerThreadId,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: yield* nextTurnItemOrdinal({ thread, turnItems: pendingItems }),
+      status: "completed",
+      title: "Interrupt requested",
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      type: "run_interrupt_request",
+      message: command.reason ?? RUN_STOPPED_BY_USER_REASON,
+      ...(command.stoppedBy === undefined ? {} : { stoppedBy: command.stoppedBy }),
+    } satisfies OrchestrationV2TurnItem;
+    yield* emitItem(request);
+    // Nothing is left running to report the outcome of a Stop on a cut turn, and clients show only
+    // the outcome. It is dated by the turn's own end, so the wait does not count as work.
+    const cut =
+      run.completedAt !== null &&
+      !cancelledBeforeStart(run) &&
+      (run.status === "cancelled" ||
+        (run.status === "failed" && run.restartContinuationOfRunId !== undefined));
+    if (!cut) return;
+    yield* emitItem({
+      id: idAllocator.derive.runSignalTurnItem({ runId: run.id, signal: "interrupt-result" }),
+      threadId: thread.id,
+      runId: run.id,
+      nodeId: run.rootNodeId,
+      providerThreadId: run.providerThreadId,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: request.id,
+      ordinal: request.ordinal + 1,
+      status: "interrupted",
+      title: "Interrupted",
+      startedAt: run.completedAt,
+      completedAt: run.completedAt,
+      updatedAt: now,
+      type: "run_interrupt_result",
+      message: request.message,
     });
   });
 

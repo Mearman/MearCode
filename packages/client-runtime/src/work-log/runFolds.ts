@@ -64,7 +64,7 @@ export function runFoldsAfterLatestRunChange(
 
 /**
  * The run a Stop row says was stopped, or null for any other row. A request counts without its
- * result: a Stop on a turn that was already cut has nothing to interrupt, so it records no result.
+ * result: one that lands after its turn ended can be the only record.
  */
 export function stoppedRunId(
   item: Pick<OrchestrationV2TurnItem, "type" | "runId" | "status">,
