@@ -842,6 +842,28 @@ export const make = Effect.gen(function* () {
           });
         }
       }
+      const continuationRun =
+        continueAfterRestart && trigger === "startup"
+          ? restartContinuationRun(
+              { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
+              now,
+            )
+          : undefined;
+      // A shutdown queues the continuation before it cuts the turn.
+      const continuationPending = (runId: RunId) =>
+        outbox.get(`effect:restart-continuation:${runId}`).pipe(
+          Effect.map(
+            Option.exists((effect) => effect.status === "pending" || effect.status === "running"),
+          ),
+          Effect.mapError(
+            (cause) =>
+              new ProviderRuntimeRecoveryError({
+                operation: "reconcile",
+                threadId: projection.thread.id,
+                cause,
+              }),
+          ),
+        );
       for (const run of runs) {
         // A cancelled run is skipped by the next send. Keep an unbound worktree setup
         // retryable like Stop does, or that send would start in the project checkout.
@@ -858,7 +880,16 @@ export const make = Effect.gen(function* () {
           runId: run.id,
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
-          payload: { ...run, status, queuePosition: null, completedAt: now },
+          payload: {
+            ...run,
+            status,
+            queuePosition: null,
+            completedAt: now,
+            ...(status === "cancelled" &&
+            (continuationRun?.id === run.id || (yield* continuationPending(run.id)))
+              ? { restartRetryPending: true as const }
+              : {}),
+          },
         });
         for (const attempt of projection.attempts.filter(
           (candidate) =>
@@ -1208,13 +1239,6 @@ export const make = Effect.gen(function* () {
           },
         });
       }
-      const continuationRun =
-        continueAfterRestart && trigger === "startup"
-          ? restartContinuationRun(
-              { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
-              now,
-            )
-          : undefined;
       let processLossCount = 1;
       // Normal upgrades must not exhaust an unfinished turn's crash allowance.
       if (

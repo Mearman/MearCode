@@ -57,6 +57,7 @@ import {
 } from "./models.ts";
 import { commandDisplayText } from "../work-log/commandLabel.ts";
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
+import { runStopRequested } from "./threadWorkflows.ts";
 import { mSource, msg, plural, part, type Msg } from "gt-i18n";
 import { markedTextEnglish } from "../errors/translatable.ts";
 import type { M } from "gt-i18n";
@@ -552,11 +553,7 @@ export function deriveThreadStructureRuntime(
   const activeRunId =
     latestMatchingRun(projection, (run) => INTERRUPTIBLE_RUN_STATUSES.has(run.status))?.id ?? null;
   const retrying = projection.runs.find(
-    (run) =>
-      run.restartRetryPending === true &&
-      !projection.turnItems.some(
-        (item) => item.type === "run_interrupt_request" && item.runId === run.id,
-      ),
+    (run) => run.restartRetryPending === true && !runStopRequested(projection, run.id),
   );
   const failureItem = latestRootProviderFailureItem(latestRunProjection, projection.turnItems);
   const activityStatus = (liveActivityRun ?? latestRunProjection)?.status ?? "idle";

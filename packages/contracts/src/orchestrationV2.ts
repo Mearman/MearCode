@@ -1019,7 +1019,7 @@ export const OrchestrationV2Run = Schema.Struct({
   checkpointId: Schema.NullOr(CheckpointId),
   contextHandoffId: Schema.NullOr(ContextHandoffId),
   restartContinuationOfRunId: Schema.optional(RunId),
-  /** This failed restart continuation is waiting to be started again, so a Stop still applies. */
+  /** This ended run, a cut turn or a failed continuation of one, is waiting to be continued, so a Stop still applies. */
   restartRetryPending: Schema.optional(Schema.Literal(true)),
   manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
