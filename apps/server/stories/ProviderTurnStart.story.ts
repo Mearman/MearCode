@@ -3,14 +3,16 @@ import * as NodeVM from "node:vm";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { OrchestrationV2RunLiveness } from "@t3tools/contracts/orchestrationV2";
 import { PROVIDER_RETRY_BUDGET_MS } from "@t3tools/provider-core/server/failure";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { Quiescence } from "@t3tools/shared/Quiescence";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import type { Project } from "@t3tools/contracts/project";
 import {
   makeAwakeClock,
   RUN_QUIET_BOUND_MS,
@@ -479,6 +481,45 @@ describe("Spec: Run liveness", () => {
       livenessOf(held, undefined),
       Story.succeed(Provider.startTurn),
       Story.emit(Provider.turnRunning(held)),
+    );
+  });
+
+  it.effect("a restored worktree's slow setup script is not blamed on the provider", () => {
+    const thread = Thread.ref("slow-setup");
+    const worktreePath = "/story/restored";
+    const project: Project = {
+      id: ProjectId.make("project:run-slow-setup"),
+      title: "Slow setup",
+      workspaceRoot: "/story",
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      deletedAt: null,
+    };
+    const slow = Story.make({
+      name: "run-slow-setup",
+      worktreeSetup: {
+        pending: () => Effect.succeed({ project, worktreePath }),
+        run: () =>
+          Effect.map(Quiescence, ({ waiting }) => ({
+            status: "started" as const,
+            scriptId: "setup",
+            scriptName: "Setup",
+            scriptCommand: "setup",
+            terminalId: "setup-terminal",
+            cwd: worktreePath,
+            async: false,
+            completion: waiting(Effect.never),
+          })),
+      },
+    });
+    return slow(
+      Story.when(Thread.create(thread)),
+      Story.when(Thread.send(thread, "Original request")),
+      Story.advance(startBound),
+      Story.runs(thread, ["starting"]),
+      livenessOf(thread, { state: "not_started", since, phase: "workspace" }),
     );
   });
 
