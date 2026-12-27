@@ -3293,8 +3293,44 @@ export const OrchestrationV2ShellStreamItem = withCompactShellStreamItemWire(
 );
 export type OrchestrationV2ShellStreamItem = typeof OrchestrationV2ShellStreamItem.Type;
 
+/**
+ * The event's place in its thread alone, where `sequence` is its place among everything on the
+ * server. It rises by one with each event of the thread and is never given out twice, but a reader
+ * meets gaps: old events are pruned, and a live stream merges some. Older servers omit it.
+ */
+const ThreadSequence = Schema.optionalKey(NonNegativeInt);
+
+/**
+ * A place in a thread's history that can be compared between servers. A server restored from a
+ * backup gives out the same numbers again, for the thread too, so only the run of the log together
+ * with `sequence` tells whether a server still has what was read there.
+ */
+export const OrchestrationV2ThreadPosition = Schema.Struct({
+  ownerEnvironmentId: EnvironmentId,
+  /** Rises with each move the target accepted, from 0. It does not decide by itself who owns the thread. */
+  ownershipNumber: NonNegativeInt,
+  /** The server run the position was read from, not the one that wrote the event. */
+  eventLogId: Schema.String,
+  threadSequence: NonNegativeInt,
+  sequence: NonNegativeInt,
+});
+export type OrchestrationV2ThreadPosition = typeof OrchestrationV2ThreadPosition.Type;
+
+/**
+ * What a server says of a position. `known`: its history holds it. `gone-back`: it was read from
+ * this server after the backup that the server was restored from. `too-old`: the server cannot
+ * tell, because it no longer keeps that run or the position came from another owner.
+ */
+export const OrchestrationV2ThreadPositionAnswer = Schema.Literals([
+  "known",
+  "gone-back",
+  "too-old",
+]);
+export type OrchestrationV2ThreadPositionAnswer = typeof OrchestrationV2ThreadPositionAnswer.Type;
+
 export const OrchestrationV2StoredEvent = Schema.Struct({
   sequence: NonNegativeInt,
+  threadSequence: ThreadSequence,
   commandId: Schema.NullOr(CommandId),
   event: OrchestrationV2DomainEvent,
 });
@@ -5175,6 +5211,7 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
     Schema.Struct({
       kind: Schema.Literal("event"),
       sequence: NonNegativeInt,
+      threadSequence: ThreadSequence,
       event: OrchestrationV2DomainEvent,
     }),
     ...OrchestrationV2ThreadTextDelta.members,

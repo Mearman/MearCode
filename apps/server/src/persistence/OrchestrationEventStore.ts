@@ -37,6 +37,7 @@ import * as Stream from "effect/Stream";
 import { replayAndBufferProjectedLiveEvents } from "../orchestration-v2/LiveStreamBudget.ts";
 import { makeShellChangeLog, type ShellChanges } from "../orchestration-v2/ShellChangeLog.ts";
 
+import { rememberEventLogRuns } from "./EventLogRuns.ts";
 import {
   toPersistenceDecodeError,
   toPersistenceSqlError,
@@ -73,6 +74,7 @@ export class OrchestrationEventStore extends Context.Service<
       {
         readonly statement: Statement.Statement<{
           readonly sequence: number;
+          readonly thread_sequence: number;
           readonly ordinal?: number;
         }>;
         readonly payloadJson: string;
@@ -140,6 +142,9 @@ export class OrchestrationEventStore extends Context.Service<
       readonly sequence: number;
       readonly eventLogId: string | undefined;
     }) => boolean;
+
+    /** False for a run that is too long ago for `holdsCursor`, and for one this log never had. */
+    readonly keepsEventLogRun: (eventLogId: string) => boolean;
 
     /** Unknown event types fail unless skipUnknownEventTypes logs and drops them; only client replay may opt in. */
     readonly readApplicationEvents: (input: {
@@ -212,6 +217,7 @@ const READ_PAGE_SIZE = 500;
 
 interface ApplicationEventRow {
   readonly sequence: number;
+  readonly stream_version: number;
   readonly event_id: string;
   readonly command_id: string | null;
   readonly aggregate_kind: "project" | "thread";
@@ -360,11 +366,12 @@ const rowToV2StoredEvent = Effect.fnUntraced(function* (row: ApplicationEventRow
     ...(values.rawEventId === undefined ? {} : { rawEventId: values.rawEventId }),
     ...(values.cleanup === undefined ? {} : { cleanup: values.cleanup }),
   });
-  const { sequence, commandId } = yield* decodeV2StoredEventHeader({
+  const header = yield* decodeV2StoredEventHeader({
     sequence: row.sequence,
+    threadSequence: row.stream_version,
     commandId: row.command_id,
   });
-  return { sequence, commandId, event };
+  return { ...header, event };
 });
 
 const rowToProjectEvent = Effect.fnUntraced(function* (row: ApplicationEventRow) {
@@ -446,6 +453,7 @@ const makeEventStore = Effect.gen(function* () {
         COALESCE((SELECT MAX(sequence) FROM orchestration_events), 0),
         ${DateTime.formatIso(yield* DateTime.now)}
     `;
+    yield* rememberEventLogRuns(sql, EVENT_LOG_RUN_PREFIX);
     return yield* sql<{ readonly id: string; readonly startedAfter: number }>`
       SELECT substr(projection_name, ${EVENT_LOG_RUN_PREFIX.length + 1}) AS id,
         last_sequence AS "startedAfter"
@@ -582,6 +590,7 @@ const makeEventStore = Effect.gen(function* () {
     sql<ApplicationEventRow>`
       SELECT
         sequence,
+        stream_version,
         event_id,
         command_id,
         aggregate_kind,
@@ -667,6 +676,7 @@ const makeEventStore = Effect.gen(function* () {
       skipUnchangedNode && event.type === "node.updated" ? event.payload.id : undefined;
     const statement = sql<{
       readonly sequence: number;
+      readonly thread_sequence: number;
       readonly stores_full_prompt?: number;
       readonly ordinal?: number;
     }>`
@@ -715,7 +725,7 @@ const makeEventStore = Effect.gen(function* () {
           WHERE node_id = ${compareNode} AND payload_json = incoming.payload)
       `
       }
-      RETURNING sequence${ordinal ? sql`, json_extract(payload_json, '$.ordinal') AS ordinal` : sql``}${
+      RETURNING sequence, stream_version AS thread_sequence${ordinal ? sql`, json_extract(payload_json, '$.ordinal') AS ordinal` : sql``}${
         hint === undefined
           ? sql``
           : sql`, json_type(payload_json, '$.promptSequence') IS NULL AS stores_full_prompt`
@@ -756,11 +766,12 @@ const makeEventStore = Effect.gen(function* () {
                 if (oldest !== undefined) promptHints.delete(oldest);
               }
             }
-            const { sequence, commandId } = yield* decodeV2StoredEventHeader({
+            const header = yield* decodeV2StoredEventHeader({
               sequence: row?.sequence,
+              threadSequence: row?.thread_sequence,
               commandId: input.commandId ?? null,
             });
-            stored.push({ sequence, commandId, event });
+            stored.push({ ...header, event });
           }
         }
         return stored;
@@ -1021,6 +1032,7 @@ const makeEventStore = Effect.gen(function* () {
     eventLogId,
     holdsCursor: (cursor) =>
       cursor.eventLogId === undefined || cursor.sequence <= (runEnds.get(cursor.eventLogId) ?? -1),
+    keepsEventLogRun: (id) => runEnds.has(id),
     readApplicationEvents: catchUpApplicationEvents,
     shellChangesAfter: (afterSequence) =>
       Effect.sync(() => shellChanges.changesAfter(afterSequence)),

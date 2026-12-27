@@ -72,10 +72,28 @@ const peerSendUploads: ForkMigration = [
   ),
 ];
 
+// Who owns a thread, where it is not this environment from the start, and every run of this server.
+// Both tell positions in a thread's history apart. An owner outlives its deleted thread.
+const threadPositions: ForkMigration = [
+  10,
+  "ThreadPositions",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE fork_thread_owners (
+        thread_id TEXT PRIMARY KEY,
+        environment_id TEXT NOT NULL,
+        ownership_number INTEGER NOT NULL
+      )
+    `;
+    yield* sql`CREATE TABLE fork_event_log_runs (event_log_id TEXT PRIMARY KEY)`;
+  }),
+];
+
 /** The fork's own migrations, in id order. A reference so that tests can supply their own. */
 export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
   "t3/persistence/ForkMigrations",
-  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads] },
+  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads, threadPositions] },
 );
 
 /**

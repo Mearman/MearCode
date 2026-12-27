@@ -14,7 +14,7 @@ A thread has one owner: the machine that may run it, and the only one that write
 - **A move that the target refused counts for nothing.** The target remembers the refusal, so the same statement can never take effect later, and shows it to nobody.
 - **A run's identity is never issued twice,** also by a server restored from a backup. A run named in a copy, a move or a stored action is that run or none.
 - **A position** in a thread's history names the owner, the ownership number, the run of the server's log it was read from, the place in the thread and the place in the machine's overall order. The last is needed because a restored machine can be recognised only on that scale.
-- A position answers one of three ways: it is known, the history has **gone back** before it, or it is **too old to say**. The last two are different. Only the first of them means that the machine was restored.
+- A position answers one of three ways: it is known, the history has **gone back** before it, or it is **too old to say**. The last two are different. Only the first of them means that the machine was restored. A position read from another owner's log is too old to say, because its runs were never known here.
 
 Adding order and ownership has no visible effect.
 

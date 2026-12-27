@@ -774,6 +774,45 @@ it.effect("a subagent that ended without an answer keeps its status", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect.each([false, true])(
+  "a thread's own sequence rises by one across pruning (offline=%s)",
+  (offline) =>
+    Effect.gen(function* () {
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:sequence");
+      const other = ThreadId.make("thread:sequence-other");
+      const revise = (id: ThreadId, revision: number) =>
+        ingest([itemEvent(id, now, itemSpecs[1], revision, `event:${id}:${revision}`)]);
+      const before = [
+        ...(yield* ingest([
+          threadCreatedEvent("event:sequence", makeFixtureThread(threadId, now)),
+          threadCreatedEvent("event:sequence-other", makeFixtureThread(other, now)),
+        ])),
+        ...(yield* revise(threadId, 0)),
+        ...(yield* revise(other, 0)),
+        ...(yield* revise(threadId, 1)),
+      ];
+      const own = (events: typeof before) =>
+        events
+          .filter(({ event }) => event.threadId === threadId)
+          .map(({ threadSequence }) => threadSequence);
+      assert.deepEqual(own(before), [0, 1, 2]);
+
+      yield* maintenance.pruneEventStore(Effect.void, { offline });
+      yield* TestClock.adjust("1 day");
+      assert.isAbove(
+        (yield* maintenance.pruneEventStore(Effect.void, { offline })).deletedEventCount,
+        0,
+      );
+      yield* revise(threadId, 2);
+
+      const store = yield* EventStore.EventStoreV2;
+      const kept = yield* store.read({ threadId }).pipe(Stream.runCollect);
+      assert.deepEqual(own(kept), [0, 2, 3]);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a deleted thread keeps only its tombstone", () =>
   Effect.gen(function* () {
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
@@ -786,7 +825,7 @@ it.effect("a deleted thread keeps only its tombstone", () =>
     const liveProjection = yield* projections.getThreadProjection(live.id);
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 1);
 
-    yield* deleteThread(deleted, now);
+    const [deletion] = yield* deleteThread(deleted, now);
     assert.isAbove(yield* maintenance.purgeDeletedThread(deleted.id), 0);
 
     assert.equal(yield* contentRowCount(deleted.id), 0);
@@ -818,6 +857,8 @@ it.effect("a deleted thread keeps only its tombstone", () =>
     assert.equal(leaked[0]?.count, 0);
     assert.deepEqual(yield* projections.getThreadProjection(live.id), liveProjection);
     assert.equal(yield* maintenance.purgeDeletedThread(deleted.id), 0);
+    const [late] = yield* ingest([itemEvent(deleted.id, now, itemSpecs[1], 0)]);
+    assert.equal(late?.threadSequence, deletion!.threadSequence! + 1);
   }).pipe(Effect.provide(layerTest)),
 );
 
