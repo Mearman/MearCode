@@ -136,6 +136,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 import type * as Statement from "effect/sql/Statement";
 
+import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import {
   homeWidgetIdFromToolItem,
@@ -150,7 +151,11 @@ import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
   JAVASCRIPT_TRIM_WHITESPACE,
 } from "./deferredCommandMessage.ts";
-import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
+import {
+  cjkSearchPairs,
+  nonPlaceholderMessageCondition,
+  readableSearchText,
+} from "./messageSearchIndex.ts";
 import { PULL_REQUEST_WATCH_CANDIDATE_CONDITION } from "./pullRequestWatch.ts";
 import {
   OPEN_REMOTE_DELEGATED_TASK,
@@ -2638,10 +2643,13 @@ function clipShellMessageText(trimmed: string): string {
   return `…${fromLine ? "\n\n" : ""}${shown}`;
 }
 
+/** Starts the message id of an answer to an agent's question; the question's request id follows. */
+const QUESTION_ANSWER_MESSAGE_PREFIX = "async-answer:";
+
 /**
- * The newest finished message of the thread's own timeline that the user wrote or the agent
- * replied. Streaming text is left out, or every delta would change the shell row of every client;
- * messages from agents, automations and other machines need attribution a shell row does not carry.
+ * The newest finished message the timeline shows as the user's or the agent's own. Streaming text
+ * would change every client's row with each delta, a message from anyone else needs attribution a
+ * row does not carry, and an answer given during its question's run is part of the question card.
  */
 function latestVisibleMessageForShell(
   projection: Pick<OrchestrationV2ThreadProjection, "visibleTurnItems">,
@@ -2655,8 +2663,20 @@ function latestVisibleMessageForShell(
       item.scheduledTaskId === undefined &&
       item.linkedSender === undefined &&
       item.workflowScript !== true &&
+      item.context?.guest === undefined &&
       item.text.trim() !== "" &&
-      idleCompactionOf({ ...item, role: "user" }) === undefined
+      !isAttachmentOnlyBootstrapPrompt(item.text) &&
+      idleCompactionOf({ ...item, role: "user" }) === undefined &&
+      !(
+        item.messageId.startsWith(QUESTION_ANSWER_MESSAGE_PREFIX) &&
+        projection.visibleTurnItems.some(
+          ({ item: card }) =>
+            card.type === "user_input_request" &&
+            card.runId === item.runId &&
+            card.questionAnswer !== undefined &&
+            item.messageId === `${QUESTION_ANSWER_MESSAGE_PREFIX}${card.questionAnswer.requestId}`,
+        )
+      )
     );
   })?.item;
   if (row?.type !== "assistant_message" && row?.type !== "user_message") return null;
@@ -14329,6 +14349,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND json_extract(shown.payload_json, '$.scheduledTaskId') IS NULL
             AND json_type(shown.payload_json, '$.linkedSender') IS NULL
             AND json_extract(shown.payload_json, '$.workflowScript') IS NOT 1
+            AND json_type(shown.payload_json, '$.context.guest') IS NULL
+            AND ${nonPlaceholderMessageCondition(sql, "shown")}
+            AND NOT (
+              json_extract(shown.payload_json, '$.messageId') GLOB ${`${QUESTION_ANSWER_MESSAGE_PREFIX}*`}
+              AND EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_turn_items card
+                  INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+                WHERE card.thread_id = shown.thread_id
+                  AND card.type = 'user_input_request'
+                  AND card.run_id IS shown.run_id
+                  AND json_extract(shown.payload_json, '$.messageId') =
+                    ${QUESTION_ANSWER_MESSAGE_PREFIX} || json_extract(card.payload_json, '$.questionAnswer.requestId')
+              )
+            )
             AND NOT (
               json_extract(shown.payload_json, '$.inputIntent') = 'queued_turn'
               AND COALESCE(

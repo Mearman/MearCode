@@ -4,6 +4,7 @@ import { assert, it, vi } from "@effect/vitest";
 import {
   EnvironmentId,
   EventId,
+  GuestMessageId,
   GuestShareId,
   CommandId,
   CheckpointId,
@@ -24,6 +25,8 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { type ChatAttachment, ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   type OrchestrationV2DelegatedFrom,
@@ -51,6 +54,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import { historicalMessage, limitCommandOutput } from "@t3tools/provider-core/server/handoffBudget";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
+import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -10333,6 +10337,139 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       yield* applyRun(newRunId, 2, "rolled_back");
       assert.equal((yield* latest)?.text, "Fix the build");
     }),
+  );
+
+  it.effect(
+    "a shell's newest message is one the thread shows as the user's or the agent's own",
+    () =>
+      Effect.gen(function* () {
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread:shell-own-message");
+        const runId = RunId.make("run:shell-own-message:1");
+        const laterRunId = RunId.make("run:shell-own-message:2");
+        let ordinal = 0;
+        const apply = (item: OrchestrationV2TurnItem) =>
+          projectionStore.apply(turnItemUpdatedEvent(`event:${item.id}`, item));
+        const applyMessage = (
+          messageId: string,
+          text: string,
+          fields: {
+            readonly runId?: RunId | null;
+            readonly context?: OrchestrationMessageContext;
+            readonly attachments?: ReadonlyArray<ChatAttachment>;
+          } = {},
+        ) =>
+          apply(
+            makeTurnItem(threadId, TurnItemId.make(`item:${messageId}`), now, {
+              type: "user_message",
+              runId,
+              ordinal: ++ordinal,
+              messageId: MessageId.make(messageId),
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "turn_start",
+              text,
+              attachments: [],
+              ...fields,
+            }),
+          );
+        const applyCard = (requestId: string, cardRunId: RunId | null, answered: boolean) =>
+          apply(
+            makeTurnItem(threadId, TurnItemId.make(`item:card:${requestId}`), now, {
+              type: "user_input_request",
+              runId: cardRunId,
+              ordinal: ++ordinal,
+              requestId: RuntimeRequestId.make(requestId),
+              questions: [],
+              ...(answered
+                ? { questionAnswer: { requestId, answers: {}, attachmentsByQuestionId: {} } }
+                : {}),
+            }),
+          );
+        /** The text both builders give, which have to agree. */
+        const latest = Effect.gen(function* () {
+          const shell = yield* projectionStore.getThreadShell(threadId);
+          const projection = yield* projectionStore.getThreadProjection(threadId);
+          assert.deepEqual(
+            ProjectionStore.threadShellFromProjection(projection).latestVisibleMessage,
+            shell?.latestVisibleMessage,
+          );
+          return shell?.latestVisibleMessage?.text;
+        });
+
+        yield* projectionStore.apply(
+          threadCreatedEvent("event:shell-own-message", makeThread(threadId, now, {})),
+        );
+        for (const [index, id] of [runId, laterRunId].entries()) {
+          yield* projectionStore.apply(
+            runEvent(
+              `event:${id}`,
+              "run.updated",
+              makeRun(threadId, id, now, {
+                ordinal: index + 1,
+                userMessageId: MessageId.make(`message:${id}`),
+                rootNodeId: NodeId.make(`node:${id}`),
+                status: "completed",
+                startedAt: now,
+                completedAt: now,
+              }),
+            ),
+          );
+        }
+
+        yield* applyMessage("own", "Fix the build");
+        assert.equal(yield* latest, "Fix the build");
+
+        yield* applyMessage("guest", "Sam (guest): Try the other branch", {
+          context: {
+            version: 1,
+            records: [],
+            guest: {
+              guestMessageId: GuestMessageId.make("guest-message"),
+              name: "Sam",
+              text: "Try the other branch",
+            },
+          },
+        });
+        assert.equal(yield* latest, "Fix the build", "a guest's message");
+
+        for (const [name, text] of [
+          ["files", ATTACHMENT_ONLY_BOOTSTRAP_PROMPT],
+          ["ultrathink", `Ultrathink:\n${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT}`],
+        ] as const) {
+          yield* applyMessage(name, text, {
+            attachments: [
+              {
+                type: "image",
+                id: ChatAttachmentId.make(name),
+                name: "screen.png",
+                mimeType: "image/png",
+                sizeBytes: 1,
+              },
+            ],
+          });
+          assert.equal(yield* latest, "Fix the build", "a message of files alone");
+        }
+
+        yield* applyCard("same-run", runId, true);
+        yield* applyMessage("async-answer:same-run", "Folded into its card");
+        assert.equal(yield* latest, "Fix the build", "an answer its card shows");
+
+        yield* applyCard("no-run", null, true);
+        yield* applyMessage("async-answer:no-run", "Folded without a run", { runId: null });
+        assert.equal(yield* latest, "Fix the build", "an answer its card shows outside a run");
+
+        yield* applyCard("later-run", runId, true);
+        yield* applyMessage("async-answer:later-run", "Started a run", { runId: laterRunId });
+        assert.equal(yield* latest, "Started a run");
+
+        yield* applyCard("unanswered", laterRunId, false);
+        yield* applyMessage("async-answer:unanswered", "Its card shows no answer", {
+          runId: laterRunId,
+        });
+        assert.equal(yield* latest, "Its card shows no answer");
+      }),
   );
 
   it.effect("a shell's message reads the same from both builders wherever it is cut", () =>

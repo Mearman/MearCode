@@ -29,7 +29,7 @@ A thread opens immediately with whatever the device has, and typing and sending 
 
 If the machine cannot be reached, the copy stays readable and says so.
 
-The list carries one message for each thread: the newest one the person wrote or the agent finished, cut to its last few lines, because a thread opens at its end and the rest then loads above them. A reply still being written is left out, because it would change the list on every device with each piece of text. A client shows this message under its own identity, so the loaded message takes its place, and offers no copying, quoting or reading aloud until then. A stock server lists no message, so against one only the title and state show.
+The list carries one message for each thread: the newest one the person wrote or the agent finished, cut to its last few lines, because a thread opens at its end and the rest then loads above them. A reply still being written is left out, because it would change the list on every device with each piece of text. So is anything the loaded thread would not show as the person's or the agent's own words, such as a guest's message or an answer that sits in its question's card, since it would change hands or vanish as the thread loads. A client waits until it has looked for a saved copy, then shows this message under its own identity, so the loaded message takes its place, and offers no copying, quoting or reading aloud until then. A stock server lists no message, so against one only the title and state show.
 
 ## Saving threads ahead of opening
 
