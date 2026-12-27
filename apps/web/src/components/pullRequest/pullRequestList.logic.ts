@@ -645,6 +645,25 @@ export interface PullRequestPartitionsSnapshot {
   readonly reviewing: ReadonlyArray<EnvironmentPullRequestEntry>;
 }
 
+/**
+ * Whether a list with no rows may still get some: another question is on its way, or a machine has
+ * yet to answer this one. An empty answer from one machine says nothing about the others.
+ */
+export function isEmptyPullRequestListProvisional(input: {
+  readonly searching: boolean;
+  readonly querySettled: boolean;
+  /** The rows belong to an earlier question. */
+  readonly showingCarried: boolean;
+  readonly isPending: boolean;
+  readonly awaitingFirstAnswer: boolean;
+}): boolean {
+  return (
+    !input.querySettled ||
+    input.awaitingFirstAnswer ||
+    (input.showingCarried && (input.searching || input.isPending))
+  );
+}
+
 /** Retain project scope during reconnect until projects arrive. */
 export function resolveProjectScope<Id extends string>(
   projectId: Id | undefined,

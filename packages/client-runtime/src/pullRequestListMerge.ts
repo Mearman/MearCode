@@ -317,34 +317,42 @@ export function assignProjectsToEnvironments(
 
 /**
  * `pullRequestProjectQueries` while some machines' projects are not here yet. Such a machine is
- * asked for all its projects at the start, when there is nothing else to show, and again once it is
- * overdue. In between it is not, because a repository it shares with a listed machine would be read
- * twice. One that cannot answer is not asked.
+ * asked for all its projects until they are, so its rows stay and the list is known to be
+ * incomplete meanwhile. A repository it shares with a listed machine is then read twice, and shown
+ * once. One that cannot be reached and was not asked before is `missing`, for the page to name.
  */
 export function pullRequestQueriesWhileListing(input: {
   readonly projects: ReadonlyArray<AssignableProject>;
   readonly environmentIds: ReadonlyArray<EnvironmentId>;
   readonly listedEnvironmentIds: ReadonlySet<EnvironmentId>;
-  readonly silentEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly unreachableEnvironmentIds: ReadonlySet<EnvironmentId>;
+  /** Asked for all their projects since the page opened. */
+  readonly askedEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly hostAvailability?: PullRequestHostAvailability | undefined;
-}): ReturnType<typeof pullRequestProjectQueries> {
+}): {
+  readonly queries: ReturnType<typeof pullRequestProjectQueries>;
+  /** Asked for all their projects by `queries`. */
+  readonly askedEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  readonly missingEnvironmentIds: ReadonlyArray<EnvironmentId>;
+} {
   const listed = input.environmentIds.filter((id) => input.listedEnvironmentIds.has(id));
-  const unlisted = input.environmentIds.filter(
-    (id) =>
-      !input.listedEnvironmentIds.has(id) &&
-      !input.unreachableEnvironmentIds.has(id) &&
-      (listed.length === 0 || input.silentEnvironmentIds.has(id)),
-  );
-  return [
-    ...pullRequestProjectQueries(
-      input.projects,
-      listed,
-      input.hostAvailability,
-      input.unreachableEnvironmentIds,
-    ),
-    ...unlisted.map((environmentId) => ({ environmentId })),
-  ];
+  const unlisted = input.environmentIds.filter((id) => !input.listedEnvironmentIds.has(id));
+  const isMissing = (id: EnvironmentId) =>
+    input.unreachableEnvironmentIds.has(id) && !input.askedEnvironmentIds.has(id);
+  const asked = unlisted.filter((id) => !isMissing(id));
+  return {
+    queries: [
+      ...pullRequestProjectQueries(
+        input.projects,
+        listed,
+        input.hostAvailability,
+        input.unreachableEnvironmentIds,
+      ),
+      ...asked.map((environmentId) => ({ environmentId })),
+    ],
+    askedEnvironmentIds: asked,
+    missingEnvironmentIds: unlisted.filter(isMissing),
+  };
 }
 
 /**

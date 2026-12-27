@@ -69,15 +69,14 @@ export const liveShellEnvironmentIdsAtom = Atom.make((get) => {
   return next;
 }).pipe(Atom.withLabel("web-live-shell-environment-ids"));
 
-export const {
-  silentEnvironmentIdsAtom,
-  /** A connected machine still has time to send its list. */
-  isWithinGraceAtom: awaitingShellWithinGraceAtom,
-} = createSilentEnvironmentAtoms({
+const { silentEnvironmentIdsAtom, isWithinGraceAtom } = createSilentEnvironmentAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   connectionStateAtom: environmentCatalog.stateAtom,
   shellStateValueAtom: environmentShell.stateValueAtom,
 });
+
+/** A connected machine still has time to send its list. */
+export const awaitingShellWithinGraceAtom = isWithinGraceAtom;
 
 /**
  * Enabled environments whose thread list may still come, or null while the catalog itself is

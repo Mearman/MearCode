@@ -45,6 +45,7 @@ import { useEffect, useEffectEvent, useRef, useState, type ComponentProps } from
 
 import {
   collectPullRequestListFacets,
+  isEmptyPullRequestListProvisional,
   narrowPullRequestsToFilters,
   mergePullRequestDiffStats,
   pullRequestDiffStatKey,
@@ -245,6 +246,7 @@ export function PullRequestsPage() {
     linkedSelection,
     expectedHosts,
     projectsKnown,
+    missingEnvironmentIds,
   } = usePullRequestScope(search, hostReads);
   const rightPanelRef = capableEnvironments.length === 0 ? null : PULL_REQUESTS_PANEL_REF;
   const readActiveCopyTarget = useActiveCopyReferenceReader({
@@ -1358,13 +1360,26 @@ export function PullRequestsPage() {
   const listError = listQuery.error
     ? `${environmentLabels.get(listQuery.error.environmentId) || gt`Environment`}: ${listQuery.error.message}`
     : null;
+  const missingEnvironments =
+    missingEnvironmentIds.length === 0
+      ? null
+      : missingEnvironmentIds
+          .map((id) => {
+            const environment = environmentLabels.get(id) || gt`Environment`;
+            return gt`${{ environment }} is not connected.`;
+          })
+          .join(" ");
   const settingsEnvironmentId = pullRequestAuthenticationSettingsProvider(listQuery.error?.failure)
     ? listQuery.error?.environmentId
     : undefined;
-  const carriedToNothing =
-    shownCount === 0 &&
-    typedQuery.length === 0 &&
-    (!querySettled || (showingCarried && listQuery.isPending));
+  const emptyIsProvisional = isEmptyPullRequestListProvisional({
+    searching: typedQuery.length > 0,
+    querySettled,
+    showingCarried,
+    isPending: listQuery.isPending,
+    awaitingFirstAnswer: listQuery.awaitingFirstAnswer,
+  });
+  const carriedToNothing = shownCount === 0 && typedQuery.length === 0 && emptyIsProvisional;
   const listBody = (
     <>
       {!capabilityKnown ? (
@@ -1387,7 +1402,7 @@ export function PullRequestsPage() {
         <PullRequestListGhost rows={7} />
       ) : shownCount === 0 ? (
         <PullRequestListEmptyState
-          hasProjects={!projectsKnown || projects.length > 0}
+          hasProjects={!projectsKnown || projects.length > 0 || missingEnvironments !== null}
           refreshing={refreshing}
           onRefresh={() => void refreshFromHost()}
           query={typedQuery}
@@ -1398,8 +1413,11 @@ export function PullRequestsPage() {
             scopedProjectId !== undefined ||
             search.host !== undefined
           }
-          searching={typedQuery.length > 0 && (!querySettled || showingCarried)}
-          listErrors={answered?.errors ?? []}
+          searching={typedQuery.length > 0 && emptyIsProvisional}
+          listErrors={[
+            ...(missingEnvironments === null ? [] : [{ message: missingEnvironments }]),
+            ...(answered?.errors ?? []),
+          ]}
           canLoadMore={answered?.truncated === true && (canContinue || pageSize < MAX_PAGE_SIZE)}
           loadingMore={loadingMore}
           onClearQuery={() => updateListScope({ q: undefined })}
@@ -1423,6 +1441,9 @@ export function PullRequestsPage() {
         />
       )}
 
+      {missingEnvironments !== null && shownCount > 0 ? (
+        <p className="py-2 text-center text-xs text-muted-foreground">{missingEnvironments}</p>
+      ) : null}
       {listError && shownCount > 0 ? (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-xs">
           <span>{gt`${{ error: listError }} Showing the last pull requests loaded.`}</span>

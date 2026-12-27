@@ -25,7 +25,6 @@ import {
   useAllEnvironmentShellsAnswered,
   useListedEnvironmentIds,
   useProjects,
-  useSilentEnvironmentIds,
 } from "~/state/entities";
 import { useEnvironments } from "~/state/environments";
 import {
@@ -72,6 +71,8 @@ const UNREACHABLE_PHASES: ReadonlySet<EnvironmentConnectionPhase> = new Set([
   "unsupported",
 ]);
 
+const NO_ENVIRONMENT_IDS: ReadonlySet<EnvironmentId> = new Set();
+
 /** Which servers and projects the page reads, from the URL and what this client knows. */
 export function usePullRequestScope(
   search: PullRequestsSearch,
@@ -81,7 +82,7 @@ export function usePullRequestScope(
   const allProjects = useProjects();
   const projectsKnown = useAllEnvironmentShellsAnswered();
   const listedEnvironmentIds = useListedEnvironmentIds();
-  const silentEnvironmentIds = useSilentEnvironmentIds();
+  const [askedEnvironmentIds, setAskedEnvironmentIds] = useState(NO_ENVIRONMENT_IDS);
   const capableEnvironments = environments
     .filter((environment) => environment.serverConfig !== null)
     .toSorted((left, right) => left.environmentId.localeCompare(right.environmentId));
@@ -146,25 +147,34 @@ export function usePullRequestScope(
   );
   const queriesFor = (
     availability?: PullRequestHostAvailability,
-  ): ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly projectIds?: ReadonlyArray<ProjectId>;
-  }> => {
+  ): ReturnType<typeof pullRequestQueriesWhileListing> => {
     if (scopedProjectId !== undefined) {
-      return queryEnvironmentIds.map((environmentId) => ({ environmentId }));
+      return {
+        queries: queryEnvironmentIds.map((environmentId) => ({ environmentId })),
+        askedEnvironmentIds: [],
+        missingEnvironmentIds: [],
+      };
     }
     return pullRequestQueriesWhileListing({
       projects,
       environmentIds: queryEnvironmentIds,
       listedEnvironmentIds,
-      silentEnvironmentIds,
       unreachableEnvironmentIds: unreachable,
+      askedEnvironmentIds,
       hostAvailability: availability,
     });
   };
-  const environmentQueries = queriesFor(hostAvailability);
+  const {
+    queries: environmentQueries,
+    askedEnvironmentIds: askedNow,
+    missingEnvironmentIds,
+  } = queriesFor(hostAvailability);
+  // A machine that drops out while it is asked keeps its rows, or says why it has none.
+  if (askedNow.some((id) => !askedEnvironmentIds.has(id))) {
+    setAskedEnvironmentIds(new Set([...askedEnvironmentIds, ...askedNow]));
+  }
   // What the page reads once a refresh forgets host reads; refresh must refetch these too.
-  const preferredEnvironmentQueries = queriesFor();
+  const { queries: preferredEnvironmentQueries } = queriesFor();
   const assignmentKey = environmentQueries
     .map(({ environmentId, projectIds }) => `${environmentId}#${projectIds?.join("+") ?? "*"}`)
     .join("|");
@@ -221,6 +231,7 @@ export function usePullRequestScope(
     linkedSelection,
     expectedHosts,
     projectsKnown,
+    missingEnvironmentIds,
   };
 }
 

@@ -36,6 +36,7 @@ function shellState(status: EnvironmentShellState["status"]): EnvironmentShellSt
   return {
     ...EMPTY_SHELL_STATE,
     status,
+    owesListSince: CONNECTED_AT,
     snapshot:
       status === "empty"
         ? Option.none()

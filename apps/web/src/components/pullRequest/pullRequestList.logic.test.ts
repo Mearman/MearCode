@@ -31,6 +31,7 @@ import {
   sortPullRequestGroups,
   applyPullRequestOverrides,
   settlePullRequestOverrides,
+  isEmptyPullRequestListProvisional,
   isPullRequestSearchShortcut,
 } from "./pullRequestList.logic";
 import { pullRequestSurfaceId } from "~/rightPanelStore";
@@ -67,22 +68,42 @@ function entry(
 }
 
 describe("pull request reads while machines are still listing", () => {
-  const [listed, slow, offline] = ["listed", "slow", "offline"].map((id) => EnvironmentId.make(id));
-  const queried = (known: ReadonlyArray<EnvironmentId>, silent: ReadonlyArray<EnvironmentId>) =>
-    pullRequestQueriesWhileListing({
+  const [first, slow, offline] = ["first", "slow", "offline"].map((id) => EnvironmentId.make(id));
+  const read = (listed: ReadonlyArray<EnvironmentId>, asked: ReadonlyArray<EnvironmentId> = []) => {
+    const { queries, missingEnvironmentIds } = pullRequestQueriesWhileListing({
       projects: [
-        { id: ProjectId.make("project"), environmentId: listed!, repositoryIdentity: null },
-      ].filter(({ environmentId }) => known.includes(environmentId)),
-      environmentIds: [listed!, slow!, offline!],
-      listedEnvironmentIds: new Set(known),
-      silentEnvironmentIds: new Set(silent),
+        { id: ProjectId.make("project"), environmentId: first!, repositoryIdentity: null },
+      ].filter(({ environmentId }) => listed.includes(environmentId)),
+      environmentIds: [first!, slow!, offline!],
+      listedEnvironmentIds: new Set(listed),
       unreachableEnvironmentIds: new Set([offline!]),
-    }).map(({ environmentId }) => environmentId);
+      askedEnvironmentIds: new Set(asked),
+    });
+    return [queries, missingEnvironmentIds];
+  };
 
-  it("asks a machine without a list at the start and once overdue, never an offline one", () => {
-    expect(queried([], [])).toEqual([listed, slow]);
-    expect(queried([listed!], [])).toEqual([listed]);
-    expect(queried([listed!], [slow!])).toEqual([listed, slow]);
+  it("asks a machine for everything until its list arrives, and names one it cannot ask", () => {
+    const everything = [{ environmentId: first }, { environmentId: slow }];
+    expect(read([])).toEqual([everything, [offline]]);
+    // The first list changes nothing about the machine that has yet to send its own.
+    expect(read([first!])).toEqual([everything, [offline]]);
+    // One that is lost while it is asked is still asked, which keeps its rows.
+    expect(read([first!], [offline!])).toEqual([[...everything, { environmentId: offline }], []]);
+  });
+
+  it("does not call the list empty while a machine has yet to answer", () => {
+    const answered = {
+      searching: false,
+      querySettled: true,
+      showingCarried: false,
+      isPending: true,
+      awaitingFirstAnswer: false,
+    };
+    // Every machine answered once, and one is only being asked again.
+    expect(isEmptyPullRequestListProvisional(answered)).toBe(false);
+    expect(isEmptyPullRequestListProvisional({ ...answered, awaitingFirstAnswer: true })).toBe(
+      true,
+    );
   });
 });
 
