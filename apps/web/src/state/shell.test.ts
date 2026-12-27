@@ -30,6 +30,7 @@ import {
 
 const LOCAL = EnvironmentId.make("local");
 const REMOTE = EnvironmentId.make("remote");
+const CONNECTED_AT = 1_800_000_000_000;
 
 function shellState(status: EnvironmentShellState["status"]): EnvironmentShellState {
   return {
@@ -191,7 +192,7 @@ describe("all environment shells bootstrapped", () => {
   function connectedRegistry(shells: Record<EnvironmentId, EnvironmentShellState["status"]>) {
     const connected: SupervisorConnectionState = {
       ...connectionState("connected"),
-      routeHealth: { failures: new Map(), lastConnected: { routeId: "route", at: Date.now() } },
+      routeHealth: { failures: new Map(), lastConnected: { routeId: "route", at: CONNECTED_AT } },
     };
     return AtomRegistry.make({
       initialValues: [
@@ -208,7 +209,7 @@ describe("all environment shells bootstrapped", () => {
   }
 
   it("goes on without a connected machine that never sends its list, and says so", () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ now: CONNECTED_AT });
     const registry = connectedRegistry({ [LOCAL]: "live", [REMOTE]: "empty" });
     try {
       const mounted = [
@@ -231,7 +232,7 @@ describe("all environment shells bootstrapped", () => {
   });
 
   it("counts the grace from the connection, and goes on with saved lists alone", () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ now: CONNECTED_AT });
     const saved = connectedRegistry({ [LOCAL]: "cached", [REMOTE]: "synchronizing" });
     const nothing = connectedRegistry({ [LOCAL]: "empty", [REMOTE]: "empty" });
     try {
