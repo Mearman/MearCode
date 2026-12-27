@@ -936,6 +936,42 @@ describe("pending requests without their thread", () => {
     }),
   );
 
+  it.effect("does not show an old page again when the connection drops while it is read anew", () =>
+    Effect.gen(function* () {
+      const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };
+      const supervisor = yield* makeSupervisor({ reads: [], commands: [], capability: false });
+      let slow = false;
+      const { atoms, registry, shell } = yield* mountAtoms(
+        supervisor,
+        waiting("question", 1),
+        Layer.succeed(ThreadSnapshotLoader.ThreadSnapshotLoader, {
+          load: () =>
+            Effect.suspend(() =>
+              slow ? Effect.never : pagesInTurn([read("rm -r build", false)]).load(),
+            ),
+        }),
+      );
+      yield* AtomRegistry.toStream(registry, atoms.pendingRequestsAtom(ref)).pipe(
+        Stream.filter((value) => value !== null),
+        Stream.runHead,
+      );
+
+      // Both are settled elsewhere, a card is asked for, and the new page never lands.
+      slow = true;
+      registry.set(shell, waiting("item-secret", 2));
+      yield* SubscriptionRef.update(supervisor.state, (state) => ({
+        ...state,
+        phase: "offline" as const,
+      }));
+      yield* TestClock.adjust("1 second");
+
+      expect(registry.get(atoms.pendingRequestsAtom(ref))).toBeNull();
+      expect(registry.get(atoms.waitingRequestsAtom(ref))).toBeNull();
+      // Being offline is not a failure to load.
+      expect(registry.get(atoms.loadFailedAtom(ref))).toBe(false);
+    }),
+  );
+
   it.effect("keeps a loaded question the server still lists when reading a second one fails", () =>
     Effect.gen(function* () {
       const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };

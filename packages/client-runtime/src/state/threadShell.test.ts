@@ -655,6 +655,25 @@ describe("v2 thread shell lists", () => {
     expect(key({}, 1)).not.toBe(key({}, 2));
   });
 
+  it("keys a request that does not hold up the run by the last user message on a stock server", () => {
+    const key = (extra: { blocking?: boolean; userOnly?: boolean }, at: number) =>
+      presentThreadShell(environmentId, {
+        ...v2ThreadShell,
+        latestUserMessageAt: DateTime.add(v2ThreadShell.updatedAt, { seconds: at }),
+        pendingRuntimeRequest: {
+          kind: "user_input",
+          id: RuntimeRequestId.make("named"),
+          blocking: true,
+          createdAt: v2ThreadShell.createdAt,
+          ...extra,
+        },
+      }).waitingRequestKey;
+
+    // Answering a question beside the named request records the answer as a user message.
+    expect(key({ userOnly: true }, 1)).not.toBe(key({ userOnly: true }, 2));
+    expect(key({ blocking: false }, 1)).not.toBe(key({ blocking: false }, 2));
+  });
+
   it("brings a parent back from Working while a hidden child waits on the user to act", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const child = {

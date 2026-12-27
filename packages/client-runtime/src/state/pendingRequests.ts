@@ -415,9 +415,7 @@ export function createPendingRequestAtoms<R, E>(input: {
         const shell = get(shellAtom);
         const next = shell?.waitingRequestKey ?? null;
         const held = Option.getOrNull(get.self<string | null>());
-        // Without `openIds` the key also carries the thread's time, which moves with every tool
-        // call. Re-reading on each would interrupt a slow read for ever, so for the same request
-        // the change waits for the read in flight and one more follows.
+        // Without `openIds` the key also carries a time, which for a blocking request moves with every tool call. Re-reading on each would interrupt a slow read for ever, so for the same request the change waits for the read in flight and one more follows.
         const id = shell?.waitingRequestId;
         const onlyTimeChanged =
           shell?.waitingRequestIds === undefined &&
@@ -454,10 +452,12 @@ export function createPendingRequestAtoms<R, E>(input: {
       const holdsNamed =
         read.runtimeRequests.some((request) => request.id === named) ||
         read.turnItems.some((item) => item.id === named);
-      // An answer without the request the shell names is out of date, unless loading has ended and what it holds is known to be open: the shell lists it, or the page is new and need not hold the named card.
+      const result = get(queryFor(ref));
+      // An answer without the request the shell names is out of date, unless loading has ended and what it holds is known to be open: the shell lists it, or the page is new and need not hold the named card. A query that failed, as when the connection drops, still carries the page from before it.
       if (
         !holdsNamed &&
-        (get(queryFor(ref)).waiting || (listed === undefined && (!read.paged || read.unread)))
+        (result.waiting ||
+          (listed === undefined && (!read.paged || read.unread || AsyncResult.isFailure(result))))
       )
         return null;
       // Settled here, or no longer listed by the shell: gone before the next read lands.
@@ -528,11 +528,13 @@ export function createPendingRequestAtoms<R, E>(input: {
     const ref = parseThreadKey(key);
     return Atom.make((get): ReadonlyArray<string> => {
       const answer = get(answerAtomFamily(key));
-      if (answer === null || get(queryFor(ref)).waiting) return [];
+      const result = get(queryFor(ref));
+      if (answer === null || result.waiting) return [];
       const named = get(input.threadShellAtom(ref))?.waitingRequestId;
       if (answer.unread) return named === undefined ? [] : [named];
       if (
         answer.paged &&
+        !AsyncResult.isFailure(result) &&
         named !== undefined &&
         !answer.runtimeRequests.some((request) => request.id === named) &&
         !answer.turnItems.some((item) => item.id === named) &&
