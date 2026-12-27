@@ -83,12 +83,14 @@ const makeRuntime = Effect.fn("DirectConnection.makeRuntime")(function* (input: 
   readonly screen: FirstScreen;
   readonly environments: ReadonlyArray<SavedEnvironment>;
   readonly slowAnswer?: Parameters<typeof makeRequestLog>[0]["slowAnswer"];
+  readonly withoutThreadPaging?: boolean;
 }) {
-  const { screen, environments, slowAnswer } = input;
+  const { screen, environments, slowAnswer, withoutThreadPaging = false } = input;
   const log = makeRequestLog({
     environmentsByOrigin: new Map(environments.map(({ name, link }) => [link.url, name])),
     browser: screen.browser,
     slowAnswer,
+    withoutThreadPaging,
   });
   const storage = makeInMemoryStorage();
   for (const { name: label, environmentId, link, token } of environments) {
@@ -230,13 +232,10 @@ export const startMeasuredClient = Effect.fn("DirectConnection.startMeasuredClie
     readonly screen: FirstScreen;
     readonly environments: ReadonlyArray<SavedEnvironment>;
     readonly openThread?: OpenThread;
-    /** Mounted before anything else, to show what one more request costs. */
-    readonly before?: (
-      atoms: EnvironmentAtoms,
-      thread: OpenThread,
-    ) => ReadonlyArray<Atom.Atom<unknown>>;
     /** Passed to `makeRequestLog`. */
     readonly slowAnswer?: Parameters<typeof makeRequestLog>[0]["slowAnswer"];
+    /** Turns the flag off in each description, which a client reads as a server without it. */
+    readonly withoutThreadPaging?: boolean;
   }) {
     const { screen, environments, openThread } = input;
     const { log, runtime } = yield* makeRuntime(input);
@@ -280,9 +279,6 @@ export const startMeasuredClient = Effect.fn("DirectConnection.startMeasuredClie
     );
 
     const release = [
-      ...(openThread === undefined ? [] : (input.before?.(atoms, openThread) ?? [])).map((atom) =>
-        registry.mount(atom),
-      ),
       startPendingRequestLoader({
         registry,
         threadsAtom: atoms.threadShells.threadShellsAtom,

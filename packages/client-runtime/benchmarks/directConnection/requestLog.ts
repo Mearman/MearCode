@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/global-fetch, effecttsgo/global-timers -- The client's `HttpClient` runs on the `fetch` made here.
+import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import * as Schema from "effect/Schema";
 
 import { WebSocket } from "../../../../apps/server/testkit/topology/node.ts";
@@ -32,6 +33,9 @@ const RpcAnswer = Schema.Struct({
   requestId: Schema.Union([Schema.String, Schema.Number]),
 });
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const DescriptorJson = Schema.toCodecJson(ExecutionEnvironmentDescriptor);
+const decodeDescriptor = Schema.decodeUnknownSync(Schema.fromJsonString(DescriptorJson));
+const encodeDescriptor = Schema.encodeSync(DescriptorJson);
 const isRpcRequest = Schema.is(RpcRequest);
 const isRpcAnswer = Schema.is(RpcAnswer);
 const isPing = Schema.is(Schema.TaggedStruct("Ping", {}));
@@ -64,13 +68,15 @@ const BODYLESS_STATUS = new Set([204, 205, 304]);
 
 /**
  * The network of one client: `fetch` and `WebSocket` that reach real servers and write down each
- * request. `browser` sends the preflights a page sends, which Node does not.
+ * request. `browser` sends the preflights a page sends, which Node does not. `withoutThreadPaging`
+ * turns that flag off in the descriptions that servers send.
  */
 export const makeRequestLog = (options: {
   readonly environmentsByOrigin: ReadonlyMap<string, string>;
   readonly browser: boolean;
   /** Keeps back each answer to an HTTP request of this name, second attempts aside. */
   readonly slowAnswer?: { readonly name: string; readonly millis: number } | undefined;
+  readonly withoutThreadPaging: boolean;
 }) => {
   const requests: Array<{ -readonly [Key in keyof LoggedRequest]: LoggedRequest[Key] }> = [];
   const answeredRounds = new Map<string, number>();
@@ -202,6 +208,11 @@ export const makeRequestLog = (options: {
           return answer;
         },
       );
+      if (options.withoutThreadPaging && url.pathname === "/.well-known/t3/environment") {
+        const description = decodeDescriptor(new TextDecoder().decode(body));
+        const capabilities = { ...description.capabilities, threadSnapshotPagination: false };
+        return Response.json(encodeDescriptor({ ...description, capabilities }));
+      }
       return new Response(BODYLESS_STATUS.has(response.status) ? null : body, response);
     } finally {
       if (!hedge) inFlight.delete(key);

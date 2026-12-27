@@ -72,15 +72,12 @@ const CLIENTS: ReadonlyArray<{
     conditions: POOR_LINK,
     budget: {
       connections: 1,
-      rounds: { list: 6, openThread: 7, waitingRequest: 7 },
+      rounds: { list: 5, openThread: 5, waitingRequest: 6 },
       aheadOfOpenThread: [
-        "OPTIONS /.well-known/t3/environment",
         "GET /.well-known/t3/environment",
         "OPTIONS /api/auth/websocket-ticket/rpc",
         "POST /api/auth/websocket-ticket/rpc",
         "WebSocket",
-        "orchestration.subscribeShell",
-        "subscribeServerConfig",
       ],
     },
   },
@@ -91,13 +88,11 @@ const CLIENTS: ReadonlyArray<{
     conditions: MOBILE_NETWORK,
     budget: {
       connections: 1,
-      rounds: { list: 4, openThread: 5, waitingRequest: 5 },
+      rounds: { list: 4, openThread: 4, waitingRequest: 5 },
       aheadOfOpenThread: [
         "GET /.well-known/t3/environment",
         "POST /api/auth/websocket-ticket/rpc",
         "WebSocket",
-        "orchestration.subscribeShell",
-        "subscribeServerConfig",
       ],
     },
   },
@@ -108,13 +103,8 @@ const CLIENTS: ReadonlyArray<{
     conditions: MOBILE_NETWORK,
     budget: {
       connections: 1,
-      rounds: { list: 3, openThread: 4, waitingRequest: 4 },
-      aheadOfOpenThread: [
-        "GET /.well-known/t3/environment",
-        "WebSocket",
-        "orchestration.subscribeShell",
-        "subscribeServerConfig",
-      ],
+      rounds: { list: 3, openThread: 3, waitingRequest: 4 },
+      aheadOfOpenThread: ["GET /.well-known/t3/environment", "WebSocket"],
     },
   },
 ];
@@ -161,7 +151,10 @@ const seededTopology = Effect.gen(function* () {
   /** Connects a fresh client, each machine over a new link. */
   const connect = Effect.fnUntraced(function* (
     conditions: LinkConditions,
-    options: Pick<Parameters<typeof startMeasuredClient>[0], "screen" | "before" | "slowAnswer">,
+    options: Pick<
+      Parameters<typeof startMeasuredClient>[0],
+      "screen" | "slowAnswer" | "withoutThreadPaging"
+    >,
   ) {
     const saved = yield* Effect.forEach(seeded, ({ environment, ...rest }) =>
       Effect.gen(function* () {
@@ -192,7 +185,10 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
       const { environments, connect } = yield* seededTopology;
       const measure = Effect.fnUntraced(function* (
         { name, screen, conditions }: (typeof CLIENTS)[number],
-        options: Pick<Parameters<typeof startMeasuredClient>[0], "before" | "slowAnswer"> = {},
+        options: Pick<
+          Parameters<typeof startMeasuredClient>[0],
+          "slowAnswer" | "withoutThreadPaging"
+        > = {},
       ) {
         const { shown } = yield* connect(conditions, {
           screen,
@@ -250,11 +246,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
         { ...desktop!, name: "Desktop, slow ticket" },
         { slowAnswer: SLOW_TICKET },
       );
-      const crowded = yield* measure(desktop!, {
-        before: (atoms, { environmentId }) => [
-          atoms.server.workflowsLive({ environmentId, input: {} }),
-        ],
-      });
+      const older = yield* measure(
+        { ...desktop!, name: "Desktop, older server" },
+        { withoutThreadPaging: true },
+      );
+      publish([formatConnect(older)]);
 
       for (const [index, { name, budget, reads }] of CLIENTS.entries()) {
         assert.deepStrictEqual(countsOf(measured[index]!), budget, name);
@@ -272,13 +268,19 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
       );
       assert.deepStrictEqual(countsOf(slow), desktop!.budget, slow.client);
 
-      // One more request ahead of the thread has to show, or the budget guards nothing.
-      assert.deepStrictEqual(
-        countsOf(crowded).aheadOfOpenThread.filter(
-          (name) => !desktop!.budget.aheadOfOpenThread.includes(name),
-        ),
-        ["workflows.subscribe"],
-      );
+      // A server that does not name thread paging on its description is asked after its config, and
+      // only the thread pays for that. The requests that go ahead of it then have to show here, or
+      // the budgets above guard nothing.
+      const { budget } = desktop!;
+      assert.deepStrictEqual(countsOf(older), {
+        ...budget,
+        rounds: { ...budget.rounds, openThread: budget.rounds.list + 1 },
+        aheadOfOpenThread: [
+          ...budget.aheadOfOpenThread,
+          "orchestration.subscribeShell",
+          "subscribeServerConfig",
+        ],
+      });
     }).pipe(Effect.scoped, Effect.provide([layerServices, FetchHttpClient.layer])),
   );
 });
