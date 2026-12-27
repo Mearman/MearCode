@@ -987,7 +987,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
   );
 
   it.effect(
-    "ignores in-flight wakeups during hung setup, times out at 15s, and cancels cleanly on offline",
+    "ignores in-flight wakeups during hung setup, times out at 10s, and cancels cleanly on offline",
     () => {
       const setupTimeoutBox = Story.Host.define("env-setup-timeout", {
         label: "Setup Timeout",
@@ -1000,7 +1000,8 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
         initialCloudAccount: { accountId: "account-1" },
         hosts: [setupTimeoutBox],
       })(
-        Story.Relay.linkHost(setupTimeoutBox),
+        // T3 Connect's listing refreshes as the attempt times out. An online host would retry then.
+        Story.Relay.linkHost(setupTimeoutBox, { status: "offline" }),
         Connection.setOAuthTokenBehavior(setupTimeoutBox, "hang"),
         Story.Client.registerRelay(setupTimeoutBox),
         Story.Client.awaitPhase(setupTimeoutBox, "connecting"),
@@ -1170,9 +1171,22 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       Story.settle(),
       Connection.expectState(box, { presented: { traceId: "trace-route-refused" } }),
       Connection.expectRouteHealth(box, {
-        failures: { "bearer:lan": "timeout", "bearer:tailnet": "authentication" },
+        failures: { "bearer:lan": "endpoint-unavailable", "bearer:tailnet": "authentication" },
         lastRouteId: null,
       }),
+    );
+  });
+
+  it.effect("connects to a LAN machine that takes 4s over every answer in one attempt", () => {
+    const lan = "http://192.168.1.77:3773";
+    const box = Story.Host.define("env-slow-lan", { label: "Busy Box", httpBaseUrl: lan });
+
+    return Story.make({ name: "a-busy-lan-machine", hosts: [box] })(
+      Connection.setEndpoint(box, { httpDelay: "4 seconds" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: lan, connectionId: "bearer:lan" }),
+      Connection.stepUntil(box, { step: "1 second", maxSteps: 10, connected: true }),
+      Connection.expectState(box, { phase: "connected", generation: 1 }),
+      Connection.expectRouteHealth(box, { failures: {}, lastRouteId: "bearer:lan" }),
     );
   });
 

@@ -267,6 +267,12 @@ function backOffSilentRoute(previous: SilentRoute | undefined, now: bigint): Sil
   return { failures, until: now + BigInt(delayMs) * 1_000_000n };
 }
 
+const MAX_PATIENCE = 4;
+const patienceAfter = (silentAttempts: number) => Math.min(MAX_PATIENCE, 2 ** silentAttempts);
+
+const isSilence = (error: ConnectionAttemptError) =>
+  error.reason === "timeout" || error.reason === "endpoint-unavailable";
+
 function annotateTarget(target: ConnectionTarget) {
   return Effect.annotateCurrentSpan({
     "environment.id": target.environmentId,
@@ -449,8 +455,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         usableRoutes(latest).some((route) => connectionRouteId(route.target) === routeId),
       ),
     );
-  // The route that worked last connects first, so a LAN the device has left does not hold up
-  // every reconnect. A better route that answers takes over beside the live session.
+  // The route that worked last leads every attempt until another one works, so a LAN the device has
+  // left does not hold up a reconnect. A better route that answers takes over beside the session.
   const lastRouteId = yield* Ref.make(options?.initialPreferredRouteId ?? Option.none<string>());
   const routeCooldowns = yield* Ref.make<ReadonlyMap<string, bigint>>(new Map());
   // Outlives sessions so a reconnect shows a refusal seen earlier; a route leaves once it connects.
@@ -978,6 +984,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     );
   });
 
+  // Attempts in a row in which the machine stayed silent. A busy one is only slow, so the next
+  // attempt waits longer. A retry or a wake starts the backoff again but not this: it says nothing
+  // about how busy the machine is, and waiting longer delays no route that answers.
+  let silentAttempts = 0;
   // Failures of the attempt under way, which explain it if it fails.
   const attemptFailures = new Map<string, Pick<RouteFailure, "error" | "answered">>();
   const onRouteFailure: ConnectionDriver.RouteFailureListener = ({ routeId, error, answered }) =>
@@ -989,8 +999,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     lastFailure: ConnectionAttemptError | null,
     synchronizedRoutes: Ref.Ref<number>,
   ) {
-    // Only the first attempt after a session leads with its route; retries use the saved order.
-    const plan = yield* planFrom(yield* Ref.getAndSet(lastRouteId, Option.none()));
+    const plan = yield* planFrom(yield* Ref.get(lastRouteId));
     return yield* driver.connect(
       plan.entry,
       (progress) =>
@@ -1000,7 +1009,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         ).pipe(Effect.andThen(reportProgress(attempt, nextGeneration, lastFailure, progress))),
       {
         ...plan.options,
-        silentRouteOffset: Math.max(0, attempt - 1),
+        patience: patienceAfter(silentAttempts),
         onRouteFailure: (failed) => {
           attemptFailures.set(failed.routeId, failed);
           return onRouteFailure(failed);
@@ -1698,12 +1707,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           resetRetry,
         })),
       ),
-      // Each route may use the full setup time before the next is tried, and
-      // each route that reaches synchronizing adds its own snapshot budget, so
-      // a route that fails late does not eat the next route's time.
+      // Each route adds its own setup time, and its own snapshot budget once it reaches
+      // synchronizing, so a route that fails late does not eat another route's time.
       Effect.gen(function* () {
         const routes = connectionRoutes(yield* Ref.get(currentEntry));
-        const setup = Duration.toNanosUnsafe(Duration.times(establishmentTimeout, routes.length));
+        const setup = Duration.toNanosUnsafe(
+          Duration.times(establishmentTimeout, routes.length * patienceAfter(silentAttempts)),
+        );
         // The desktop bounds SSH preparation, which may download a server
         // release, so for SSH-only entries the clock stops while preparing.
         const pausesWhilePreparing = routes.every((route) => connectionRouteKind(route) === "ssh");
@@ -2007,6 +2017,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         // a socket the OS killed while the app was suspended: its replacement
         // reports no failure until it fails itself.
         latestFailure = null;
+        silentAttempts = 0;
         if (outcome.stable) {
           resetRetryLadder();
         }
@@ -2022,6 +2033,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       const attemptSpan: Option.Option<Tracer.Span> = outcome.failure.attemptSpan;
       const error: ConnectionAttemptError = outcome.failure.error;
       if (!outcome.established) {
+        const failures = [...attemptFailures.values()];
+        const machineAnswered = failures.some(
+          (failure) => failure.answered || failure.error.hop === "server",
+        );
+        const endedInSilence =
+          isSilence(error) || (!machineAnswered && failures.some(({ error }) => isSilence(error)));
+        silentAttempts = endedInSilence ? silentAttempts + 1 : 0;
         latestFailure = error;
         explained = {
           failure: error,

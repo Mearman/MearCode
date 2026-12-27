@@ -13,7 +13,11 @@ import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { BearerConnectionProfile, type ConnectionCatalogEntry } from "./catalog.ts";
 import * as Connectivity from "./connectivity.ts";
 import * as ConnectionDriver from "./driver.ts";
-import { BearerConnectionTarget, RelayConnectionTarget } from "./model.ts";
+import {
+  BearerConnectionTarget,
+  ConnectionTransientError,
+  RelayConnectionTarget,
+} from "./model.ts";
 import { connectionRouteId } from "./routes.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
@@ -128,4 +132,73 @@ it.effect("a resume does not adopt a route withdrawn while its replacement conne
     const active = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared));
     expect(connectionRouteId(active.target)).toBe(connectionRouteId(RELAY));
   }),
+);
+
+it.effect(
+  "each attempt leads with the route that worked last and is more patient than the one before",
+  () =>
+    Effect.gen(function* () {
+      const attempts: Array<{ readonly first: string; readonly patience: number | undefined }> = [];
+      const attempted = yield* Queue.unbounded<void>();
+      const saved = "bearer:first";
+      const target = new BearerConnectionTarget({
+        environmentId,
+        label: "Host",
+        connectionId: saved,
+      });
+      const entry: ConnectionCatalogEntry = {
+        target,
+        profile: Option.some(
+          new BearerConnectionProfile({
+            connectionId: saved,
+            environmentId,
+            label: "Host",
+            httpBaseUrl: "http://192.168.1.10:3773/",
+            wsBaseUrl: "ws://192.168.1.10:3773/",
+          }),
+        ),
+        alternateRoutes: [{ target: RELAY, profile: Option.none() }],
+        enabled: true,
+      };
+      const dependencies = Layer.mergeAll(
+        Layer.succeed(
+          Connectivity.Connectivity,
+          Connectivity.Connectivity.of({ status: Effect.succeed("online"), changes: Stream.never }),
+        ),
+        Layer.succeed(
+          ConnectionWakeups.ConnectionWakeups,
+          ConnectionWakeups.ConnectionWakeups.of({ changes: Stream.never }),
+        ),
+        Layer.succeed(
+          ConnectionDriver.ConnectionDriver,
+          ConnectionDriver.ConnectionDriver.of({
+            connect: Effect.fnUntraced(function* (dialled, _report, options) {
+              attempts.push({
+                first: connectionRouteId(dialled.target),
+                patience: options?.patience,
+              });
+              yield* Queue.offer(attempted, undefined);
+              return yield* new ConnectionTransientError({ reason: "timeout", detail: "silent" });
+            }),
+            preflight: () => Effect.succeed("silent"),
+            checkHost: () => Effect.succeed("unchecked"),
+          }),
+        ),
+      );
+      const supervisor = yield* EnvironmentSupervisor.make(entry, {
+        initiallyDesired: true,
+        initialPreferredRouteId: Option.some(connectionRouteId(RELAY)),
+      }).pipe(Effect.provide(dependencies));
+
+      yield* Queue.take(attempted);
+      yield* TestClock.adjust("2 seconds");
+      yield* Queue.take(attempted);
+      // Asking for a retry skips the wait, and says nothing about how busy the machine is.
+      yield* supervisor.retryNow;
+      yield* Queue.take(attempted);
+      yield* TestClock.adjust("2 seconds");
+      yield* Queue.take(attempted);
+      const first = connectionRouteId(RELAY);
+      expect(attempts).toEqual([1, 2, 4, 4].map((patience) => ({ first, patience })));
+    }),
 );

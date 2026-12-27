@@ -1,0 +1,287 @@
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as TestClock from "effect/testing/TestClock";
+
+import { RemoteEnvironmentAuthorization } from "../authorization/service.ts";
+import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
+import * as RpcSession from "../rpc/session.ts";
+import {
+  BearerConnectionProfile,
+  type ConnectionCatalogEntry,
+  type ConnectionRoute,
+} from "./catalog.ts";
+import * as ConnectionDriver from "./driver.ts";
+import {
+  BearerConnectionTarget,
+  ConnectionBlockedError,
+  ConnectionTransientError,
+  type ConnectionAttemptError,
+} from "./model.ts";
+import * as ConnectionResolver from "./resolver.ts";
+import { connectionRouteId, entryWithRoutes } from "./routes.ts";
+
+const environmentId = EnvironmentId.make("environment-1");
+const MAX_DIALS = 3;
+
+interface FakeRoute {
+  readonly host: string;
+  /** Milliseconds until its description arrives; never when absent. */
+  readonly answersAfter?: number;
+  /** Milliseconds from the start of a dial until its session is usable; never when absent. */
+  readonly readyAfter?: number;
+  /** Fails sign-in once the route has answered. */
+  readonly refusal?: ConnectionAttemptError;
+  /** Another machine that answers at a saved address. */
+  readonly answersAs?: string;
+}
+
+const savedRoute = ({ host }: FakeRoute): ConnectionRoute => {
+  const target = new BearerConnectionTarget({ environmentId, label: "Host", connectionId: host });
+  return {
+    target,
+    profile: Option.some(
+      new BearerConnectionProfile({
+        connectionId: host,
+        environmentId,
+        label: "Host",
+        httpBaseUrl: `http://${host}:3773/`,
+        wsBaseUrl: `ws://${host}:3773/`,
+      }),
+    ),
+  };
+};
+
+const setup = Effect.fnUntraced(function* (fakes: ReadonlyArray<FakeRoute>) {
+  const byHost = new Map(fakes.map((fake) => [fake.host, fake]));
+  const fakeFor = (url: string) => byHost.get(new URL(url).hostname)!;
+  const open = new Set<string>();
+  const dialled: Array<string> = [];
+  let mostOpen = 0;
+
+  const http = HttpClient.make((request) =>
+    Effect.gen(function* () {
+      const { answersAfter, answersAs } = fakeFor(request.url);
+      if (answersAfter === undefined) return yield* Effect.never;
+      yield* Effect.sleep(answersAfter);
+      return HttpClientResponse.fromWeb(
+        request,
+        Response.json({
+          environmentId: answersAs ?? environmentId,
+          label: "Host",
+          platform: { os: "linux", arch: "x64" },
+          serverVersion: "0.0.0-test",
+          capabilities: { repositoryIdentity: true },
+        }),
+      );
+    }),
+  );
+  const driver = yield* ConnectionDriver.make.pipe(
+    Effect.provideService(HttpClient.HttpClient, http),
+    Effect.provideService(RemoteEnvironmentAuthorization, {
+      ...({} as RemoteEnvironmentAuthorization["Service"]),
+      rememberCheckedDescriptor: () => Effect.void,
+    }),
+    Effect.provideService(ConnectionResolver.ConnectionResolver, {
+      prepareForUpdate: () => Effect.die("not used"),
+      prepare: Effect.fnUntraced(function* (entry: ConnectionCatalogEntry) {
+        const host = connectionRouteId(entry.target);
+        const fake = byHost.get(host)!;
+        dialled.push(host);
+        if (fake.answersAfter === undefined) {
+          yield* Effect.sleep("10 seconds");
+          return yield* new ConnectionTransientError({ reason: "timeout", detail: "silent" });
+        }
+        if (fake.refusal !== undefined) return yield* fake.refusal;
+        return {
+          environmentId,
+          label: "Host",
+          httpBaseUrl: `http://${host}:3773/`,
+          socketUrl: `ws://${host}:3773/ws`,
+          httpAuthorization: null,
+          target: entry.target,
+          descriptor: {} as never,
+        };
+      }),
+    }),
+    Effect.provideService(RpcSession.RpcSessionFactory, {
+      connect: Effect.fnUntraced(function* (prepared) {
+        const { host, readyAfter } = fakeFor(prepared.httpBaseUrl);
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            open.add(host);
+            mostOpen = Math.max(mostOpen, open.size);
+          }),
+          () => Effect.sync(() => open.delete(host)),
+        );
+        return {
+          client: {} as WsRpcProtocolClient,
+          initialConfig: Effect.never,
+          subscribeServerConfig: () => Stream.never,
+          ready: readyAfter === undefined ? Effect.never : Effect.sleep(readyAfter),
+          probe: Effect.never,
+          inboundFrames: Effect.succeed(0),
+          awaitingReply: Effect.succeed(false),
+          closed: Effect.never,
+        };
+      }),
+    }),
+  );
+
+  const entry = entryWithRoutes({ ...savedRoute(fakes[0]!), enabled: true }, fakes.map(savedRoute));
+  const published: Array<string> = [];
+  const failures = new Map<string, ConnectionAttemptError>();
+  const attemptScope = yield* Scope.make();
+  yield* Effect.addFinalizer(() => Scope.close(attemptScope, Exit.void));
+  /** One attempt, given `durations` of simulated time: a response body is read between two. */
+  const attempt = Effect.fnUntraced(function* (
+    durations: ReadonlyArray<number>,
+    options?: ConnectionDriver.ConnectionConnectOptions,
+  ) {
+    const fiber = yield* driver
+      .connect(
+        entry,
+        (progress) =>
+          Effect.sync(() => {
+            if ("prepared" in progress)
+              published.push(new URL(progress.prepared.httpBaseUrl).hostname);
+          }),
+        {
+          ...options,
+          onRouteFailure: ({ routeId, error }) =>
+            Effect.sync(() => void failures.set(routeId, error)),
+        },
+      )
+      .pipe(
+        Scope.provide(attemptScope),
+        Effect.result,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+    yield* Effect.forEach(durations, (duration) => TestClock.adjust(duration));
+    const result = fiber.pollUnsafe();
+    if (result === undefined) return "still trying" as const;
+    const settled = yield* Fiber.join(fiber);
+    return settled._tag === "Success"
+      ? connectionRouteId(settled.success.prepared.target)
+      : settled.failure;
+  });
+  return { attempt, attemptScope, dialled, failures, open, published, mostOpen: () => mostOpen };
+});
+
+const silentHosts = Array.from({ length: 12 }, (_, index) => ({ host: `192.168.${index}.10` }));
+
+describe("ConnectionDriver", () => {
+  it.effect("reaches a slow machine on its last route past many silent ones in one attempt", () =>
+    Effect.gen(function* () {
+      const live = { host: "192.168.99.10", answersAfter: 4_000, readyAfter: 4_000 };
+      const { attempt, dialled } = yield* setup([...silentHosts, live]);
+      expect(yield* attempt([4_000, 4_000])).toBe(live.host);
+      // Only a route that answered is signed in to.
+      expect(dialled).toEqual([live.host]);
+    }),
+  );
+
+  it.effect("waits longer for a silent machine when it is given more patience", () =>
+    Effect.gen(function* () {
+      const live = { host: "192.168.99.10", answersAfter: 9_000, readyAfter: 0 };
+      const { attempt } = yield* setup([...silentHosts, live]);
+      expect(yield* attempt([6_000])).toMatchObject({ reason: "endpoint-unavailable" });
+      expect(yield* attempt([9_000, 100, 100], { patience: 2 })).toBe(live.host);
+    }),
+  );
+
+  it.effect("prefers an earlier route that answers in time over one that answers sooner", () =>
+    Effect.gen(function* () {
+      const tailnet = { host: "100.101.102.10", answersAfter: 300, readyAfter: 100 };
+      const publicRoute = { host: "203.0.113.10", answersAfter: 10, readyAfter: 0 };
+      const { attempt, dialled } = yield* setup([tailnet, publicRoute]);
+      expect(yield* attempt([1_000])).toBe(tailnet.host);
+      expect(dialled).toEqual([tailnet.host]);
+    }),
+  );
+
+  it.effect("gets past routes that answer and never connect, a few sockets at a time", () =>
+    Effect.gen(function* () {
+      const stuck = silentHosts.slice(0, MAX_DIALS - 1).map((route) => ({
+        ...route,
+        answersAfter: 0,
+      }));
+      const live = { host: "192.168.99.10", answersAfter: 0, readyAfter: 100 };
+      const never = { host: "192.168.100.10", answersAfter: 0 };
+      const { attempt, attemptScope, open, mostOpen, published } = yield* setup([
+        ...stuck,
+        live,
+        never,
+      ]);
+      expect(yield* attempt([10_000])).toBe(live.host);
+      expect(mostOpen()).toBe(MAX_DIALS);
+      expect([...open]).toEqual([live.host]);
+      // Clients read what is published, so a second dial never takes the first one's place.
+      expect(new Set(published)).toEqual(new Set([stuck[0]!.host]));
+      yield* Scope.close(attemptScope, Exit.void);
+      expect([...open]).toEqual([]);
+    }),
+  );
+
+  it.effect("closes a second route that connects at the same moment", () =>
+    Effect.gen(function* () {
+      const first = { host: "192.168.1.10", answersAfter: 0, readyAfter: 5_000 };
+      const second = { host: "192.168.2.10", answersAfter: 0, readyAfter: 2_500 };
+      const { attempt, open, mostOpen } = yield* setup([first, second]);
+      const connected = yield* attempt([6_000]);
+      expect(mostOpen()).toBe(2);
+      expect([...open]).toEqual([connected]);
+    }),
+  );
+
+  it.effect("still connects over a slow route after another one was refused", () =>
+    Effect.gen(function* () {
+      const refusal = new ConnectionBlockedError({
+        reason: "authentication",
+        detail: "refused",
+        hop: "server",
+      });
+      const live = { host: "192.168.2.10", answersAfter: 4_000, readyAfter: 100 };
+      const { attempt } = yield* setup([{ host: "192.168.1.10", answersAfter: 0, refusal }, live]);
+      expect(yield* attempt([4_000, 200])).toBe(live.host);
+    }),
+  );
+
+  it.effect("goes on retrying when another machine answers at one of the addresses", () =>
+    Effect.gen(function* () {
+      const { attempt, dialled } = yield* setup([
+        { host: "192.168.1.10", answersAfter: 0, answersAs: "environment-2" },
+        { host: "100.101.102.10" },
+      ]);
+      expect(yield* attempt([6_000])).toMatchObject({ _tag: "ConnectionTransientError" });
+      expect(dialled).toEqual([]);
+    }),
+  );
+
+  it.effect.each([
+    ["the refusing route first", false],
+    ["the silent route first", true],
+  ] as const)("ends in the host's refusal beside a silent route, %s", ([, silentFirst]) =>
+    Effect.gen(function* () {
+      const refusal = new ConnectionBlockedError({
+        reason: "authentication",
+        detail: "refused",
+        hop: "server",
+      });
+      const refusing = { host: "192.168.1.10", answersAfter: 0, refusal };
+      const silent = { host: "192.168.2.10" };
+      const { attempt, failures } = yield* setup(
+        silentFirst ? [silent, refusing] : [refusing, silent],
+      );
+      expect(yield* attempt([6_000])).toBe(refusal);
+      expect(failures.get(silent.host)?.reason).toBe("endpoint-unavailable");
+    }),
+  );
+});
