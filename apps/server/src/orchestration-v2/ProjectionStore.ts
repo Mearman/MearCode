@@ -2615,25 +2615,27 @@ export const SHELL_LATEST_MESSAGE_MAX_CHARS = 280;
 
 /**
  * The end of a message, since a thread opens at its end: the loaded message then fills in above
- * the text already on screen. `text` may be cut already, as long as it keeps one code point past
- * the limit to show it was.
+ * the text already on screen. `trimmed` is the message without the whitespace around it, or its
+ * last code points when they number at least one more than the limit. That extra one shows the
+ * message was cut and can itself be whitespace, so it must not be trimmed again.
  */
-function clipShellMessageText(text: string): string {
-  const trimmed = text.trim();
+function clipShellMessageText(trimmed: string): string {
   // A code point is at most two UTF-16 units, so a huge body is never spread whole.
   const points = Array.from(trimmed.slice(-2 * (SHELL_LATEST_MESSAGE_MAX_CHARS + 1)));
   if (points.length <= SHELL_LATEST_MESSAGE_MAX_CHARS) return trimmed;
   const tail = points.slice(-SHELL_LATEST_MESSAGE_MAX_CHARS).join("");
   // From a whole line, so Markdown keeps its shape, unless that drops most of the text.
   const line = tail.indexOf("\n");
-  if (line < 0 || line > tail.length / 2) {
-    const word = tail.indexOf(" ");
-    return `…${word < 0 || word > tail.length / 2 ? tail : tail.slice(word + 1)}`;
-  }
-  const lines = tail.slice(line + 1).trimStart();
+  const fromLine = line >= 0 && line <= tail.length / 2;
+  const word = tail.indexOf(" ");
+  const shown = fromLine
+    ? tail.slice(line + 1).trimStart()
+    : word < 0 || word > tail.length / 2
+      ? tail
+      : tail.slice(word + 1);
   // An odd fence closes a code block whose opening was cut.
-  const openedBefore = (lines.match(/^\s*```/gm)?.length ?? 0) % 2 === 1;
-  return `…\n\n${openedBefore ? "```\n" : ""}${lines}`;
+  if ((shown.match(/^\s*```/gm)?.length ?? 0) % 2 === 1) return `…\n\n\`\`\`\n${shown}`;
+  return `…${fromLine ? "\n\n" : ""}${shown}`;
 }
 
 /**
@@ -2661,7 +2663,7 @@ function latestVisibleMessageForShell(
   return {
     id: row.messageId,
     role: row.type === "user_message" ? "user" : "assistant",
-    text: clipShellMessageText(row.text),
+    text: clipShellMessageText(row.text.trim()),
     updatedAt: row.updatedAt,
   };
 }

@@ -10314,6 +10314,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           `\`\`\`ts\n${opening}\n${"y".repeat(200)}\n\`\`\`\nThat is it.`,
           `…\n\n\`\`\`\n${"y".repeat(200)}\n\`\`\`\nThat is it.`,
         ],
+        [
+          `\`\`\`ts\n${"call(x); ".repeat(limit)}\n\`\`\``,
+          `…\n\n\`\`\`\n${"call(x); ".repeat(30)}\n\`\`\``,
+        ],
       ] as const) {
         yield* applyItem("streaming", 5, newRunId, {
           type: "assistant_message",
@@ -10328,6 +10332,56 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
       yield* applyRun(newRunId, 2, "rolled_back");
       assert.equal((yield* latest)?.text, "Fix the build");
+    }),
+  );
+
+  it.effect("a shell's message reads the same from both builders wherever it is cut", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:shell-message-cut");
+      yield* projectionStore.apply(
+        threadCreatedEvent("event:shell-message-cut", makeThread(threadId, now, {})),
+      );
+      const limit = ProjectionStore.SHELL_LATEST_MESSAGE_MAX_CHARS;
+      // Every kind of character a cut can land on, with a code block around some of them.
+      const sample = Array.from(
+        "a  b\tc\u00a0d\u3000🙂\n\n```ts\nlet x;\n\n  y 🙂\n```\n \n- z\ufeff.",
+      );
+      const endings = {
+        "in one line": "word ".repeat(limit).slice(0, limit - 1) + ".",
+        "in short lines": "one line\n".repeat(limit).slice(0, limit - 1) + ".",
+      };
+      let ordinal = 0;
+      for (const [name, ending] of Object.entries(endings)) {
+        for (let kept = 0; kept <= sample.length; kept += 1) {
+          // The cut keeps `kept` of the sample's last characters.
+          const text = `Start. ${sample.join("")}${Array.from(ending).slice(kept).join("")}`;
+          const id = `${name}:${kept}`;
+          ordinal += 1;
+          yield* projectionStore.apply(
+            turnItemUpdatedEvent(
+              `event:shell-message-cut:${id}`,
+              makeTurnItem(threadId, TurnItemId.make("item:shell-message-cut"), now, {
+                type: "assistant_message",
+                ordinal,
+                messageId: MessageId.make("message:shell-message-cut"),
+                text,
+                streaming: false,
+              }),
+            ),
+          );
+          const listed = (yield* projectionStore.getThreadShell(threadId))?.latestVisibleMessage;
+          const projection = yield* projectionStore.getThreadProjection(threadId);
+          assert.deepEqual(
+            listed,
+            ProjectionStore.threadShellFromProjection(projection).latestVisibleMessage,
+            id,
+          );
+          assert.isTrue(listed?.text.startsWith("…"), `${id} shows that it was cut`);
+          assert.equal((listed?.text.match(/^```/gm)?.length ?? 0) % 2, 0, `${id} closes its code`);
+        }
+      }
     }),
   );
 
