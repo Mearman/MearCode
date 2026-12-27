@@ -2248,6 +2248,12 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
       })),
     });
     const hText = (text: string) => ({ type: "text", text, time: { start: 1, end: 2 } });
+    const PERMISSION_REFUSED = "The user rejected permission to use this specific tool call.";
+    const QUESTION_DISMISSED = "The user dismissed this question";
+    const hRefused = (error: string) => {
+      const tool = hTool("error");
+      return { ...tool, state: { ...tool.state, error } };
+    };
     const hTool = (status: "completed" | "running" | "error", interrupted = false) => ({
       type: "tool",
       callID: `call-${status}`,
@@ -2344,6 +2350,20 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         ends: "lost",
         texts: [],
         tools: ["completed"],
+      },
+      {
+        name: "ran a tool the person refused permission for",
+        history: (p) => [hUser(p), hReply("msg_a", p, [hRefused(PERMISSION_REFUSED)], calls)],
+        ends: "completed",
+        texts: [],
+        tools: ["failed"],
+      },
+      {
+        name: "asked a question the person dismissed",
+        history: (p) => [hUser(p), hReply("msg_a", p, [hRefused(QUESTION_DISMISSED)], calls)],
+        ends: "completed",
+        texts: [],
+        tools: ["failed"],
       },
       {
         name: "ended a reply for an unknown reason",
@@ -2650,6 +2670,7 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         child: "unfinished",
         ends: "failed",
       },
+      { parent: "cut", launched: "before", task: "blocking", child: "refused", ends: "completed" },
       {
         parent: "finished",
         launched: "before",
@@ -2729,12 +2750,14 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
               hReply(
                 "msg_child_reply",
                 "msg_child",
-                [hText("found")],
-                child === "finished"
-                  ? { finish: "stop" }
-                  : child === "errored"
-                    ? { error: { name: "APIError", data: { message: "boom" } } }
-                    : { time: { created: 2 } },
+                child === "refused" ? [hRefused(PERMISSION_REFUSED)] : [hText("found")],
+                child === "refused"
+                  ? calls
+                  : child === "finished"
+                    ? { finish: "stop" }
+                    : child === "errored"
+                      ? { error: { name: "APIError", data: { message: "boom" } } }
+                      : { time: { created: 2 } },
               ),
             ),
           ];

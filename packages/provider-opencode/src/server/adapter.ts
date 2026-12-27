@@ -1207,15 +1207,32 @@ function isMessageAbortedError(event: Extract<OpenCodeEvent, { type: "session.er
 // Tries to settle a turn before what history still does not show is taken as not there.
 const HISTORY_READ_ATTEMPTS = 6;
 
+// What OpenCode stores on a tool call whose permission or question the person refused. Its loop
+// ends there unless `experimental.continue_loop_on_deny`; a refusal with feedback reads differently
+// and carries on.
+const OPENCODE_REFUSED_TOOL_ERRORS = new Set([
+  "The user rejected permission to use this specific tool call.",
+  "The user dismissed this question",
+]);
+
 // The reply to the newest user message (a steer or a compaction's "continue" is one), and whether
-// OpenCode's own loop would have ended on it.
-function openCodeHistoryOutcome(history: ReadonlyArray<OpenCodeMessageWithParts>) {
+// OpenCode's own loop would have ended on it. `idle` is whether the server is running the session.
+function openCodeHistoryOutcome(history: ReadonlyArray<OpenCodeMessageWithParts>, idle: boolean) {
   const user = history.findLast(({ info }) => info.role === "user");
   const last = history.findLast(
     ({ info }) => info.role === "assistant" && info.parentID === user?.info.id,
   );
   const reply = last?.info.role === "assistant" ? last.info : undefined;
-  const finished =
+  // A server still running the session is carrying on past the refusal.
+  const refused =
+    idle &&
+    last?.parts.some(
+      (part) =>
+        part.type === "tool" &&
+        part.state.status === "error" &&
+        OPENCODE_REFUSED_TOOL_ERRORS.has(part.state.error),
+    ) === true;
+  const ended =
     reply !== undefined &&
     reply.error === undefined &&
     reply.time.completed !== undefined &&
@@ -1233,7 +1250,7 @@ function openCodeHistoryOutcome(history: ReadonlyArray<OpenCodeMessageWithParts>
     !(
       reply.summary === true && user!.parts.some((part) => part.type === "compaction" && part.auto)
     );
-  return { reply, finished };
+  return { reply, finished: ended || (refused && reply?.error === undefined) };
 }
 
 // Node's fetch reports these when the connection failed before the request was sent.
@@ -2436,7 +2453,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             const nested = yield* replayHistory(childState, childHistory, statuses);
             unfinished.push(...nested.unfinished);
             unread ||= nested.unread;
-            const { reply, finished } = openCodeHistoryOutcome(childHistory);
+            const { reply, finished } = openCodeHistoryOutcome(
+              childHistory,
+              (statuses[childState.nativeSessionId]?.type ?? "idle") === "idle",
+            );
             const status: TerminalTurnStatus | undefined = finished
               ? "completed"
               : reply?.error === undefined
@@ -2515,7 +2535,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               (subagent) => endSubagent(subagent, "failed"),
               { discard: true },
             );
-            const { reply, finished } = openCodeHistoryOutcome(history);
+            const { reply, finished } = openCodeHistoryOutcome(history, idle);
             if (finished) {
               // The server went on without them, so they alone are lost.
               if (unfinished.length > 0) {
