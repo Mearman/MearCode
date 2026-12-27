@@ -551,7 +551,7 @@ Serves #132, #121 and #55. M2 comes first because the order and budget are chose
 - **Blocked by:** M2
 - **Do:** One link-quality service in `client-runtime`, fed by existing pings and request round trips, with hysteresis. Expose it on connection state and show it on connection rows and the open thread.
 - **Accepted when:**
-  - A link with high delay or loss is shown as slow and stays connected. (#50.11)
+  - A link with high delay, or with loss heavy enough to hold replies up for a second, is shown as slow and stays connected. Milder loss is not shown, because the rules that catch it also label healthy links. (#50.11)
   - A brief spike does not change the state.
   - No extra traffic is sent to measure.
 - **Fails without it:** Fake clock and delays around the threshold: no flapping. Removing the margin fails it.

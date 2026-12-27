@@ -2168,6 +2168,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       Effect.flatMap((changed) =>
         changed
           ? (network === "offline" ? Effect.void : forgetSilentRoutes).pipe(
+              // The session can outlive the change, on a link that may be another one.
+              Effect.andThen(judgeLinkAnew),
               Effect.andThen(signal({ _tag: "NetworkChanged", network })),
             )
           : Effect.void,

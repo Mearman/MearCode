@@ -38,7 +38,7 @@ Each cause has a name, the place where it happened and the next step. Causes tha
 
 A likely cause is worded as likely.
 
-**Slow is a state of its own**, between connected and lost. It is judged from the round trips of traffic that is flowing anyway, and enters and leaves with a margin so that it does not flicker. A healthy link is never called slow, so loss shows only once it is heavy enough to hold replies up for a second. It never triggers a reconnect by itself.
+**Slow is a state of its own**, between connected and lost. It is judged from the round trips of traffic that is flowing anyway, and enters and leaves with a margin so that it does not flicker. A missing label is preferred to a wrong one on a healthy link, so loss shows only once it is heavy enough to hold replies up for a second. It never triggers a reconnect by itself.
 
 **What is on screen says what it is.** Content from a saved copy is marked as saved, with the time the device last knew it to be current. That time moves forward when the machine confirms that nothing changed, not only when something did.
 
