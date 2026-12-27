@@ -1,4 +1,4 @@
-import { readableThreadPlace } from "@t3tools/client-runtime/state/unreadable-thread";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/thread-place";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind, WorktreeSubmodules } from "@t3tools/contracts/environment";
 import type { VcsRef } from "@t3tools/contracts/git";

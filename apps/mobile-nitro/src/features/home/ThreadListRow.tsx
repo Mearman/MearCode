@@ -66,7 +66,7 @@ import { sameProjects } from "@t3tools/client-runtime/state/project-grouping";
 import {
   branchForNewThread,
   readableThreadPlace,
-} from "@t3tools/client-runtime/state/unreadable-thread";
+} from "@t3tools/client-runtime/state/thread-place";
 import { memo, type ReactNode, useRef } from "react";
 import { useNavigation } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";

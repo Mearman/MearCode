@@ -329,10 +329,8 @@ import { type TerminalContextDraft } from "../lib/terminalContext";
 import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/terminalSessions";
-import {
-  readableThreadPlace,
-  threadHasUnreadableSettings,
-} from "@t3tools/client-runtime/state/unreadable-thread";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/thread-place";
+import { threadHasUnreadableSettings } from "@t3tools/client-runtime/state/unreadable-thread";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { filesystemEnvironment } from "../state/filesystem";
 import { useEnvironmentScope } from "~/state/session";

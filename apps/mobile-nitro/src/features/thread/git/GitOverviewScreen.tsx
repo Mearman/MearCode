@@ -1,8 +1,5 @@
 import { resolveCheckoutBranch } from "@t3tools/client-runtime/checkout-branch";
-import {
-  readableThreadPlace,
-  shownThreadFolder,
-} from "@t3tools/client-runtime/state/unreadable-thread";
+import { readableThreadPlace, shownThreadFolder } from "@t3tools/client-runtime/state/thread-place";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   buildMenuItems,

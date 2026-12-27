@@ -5,7 +5,7 @@ import type { ThreadOutline } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { resolveMergeBackTargetThreadId } from "@t3tools/client-runtime/state/thread-relationships";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
-import { readableThreadPlace } from "@t3tools/client-runtime/state/unreadable-thread";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/thread-place";
 import { resolveQuickAction } from "@t3tools/client-runtime/state/vcs";
 import {
   linkedPullRequestMenuIcon,

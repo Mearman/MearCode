@@ -197,10 +197,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
-import {
-  branchForNewThread,
-  shownThreadFolder,
-} from "@t3tools/client-runtime/state/unreadable-thread";
+import { branchForNewThread, shownThreadFolder } from "@t3tools/client-runtime/state/thread-place";
 import { canMoveThreadWorkspace, openThreadWorkspaceDialog } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
 import {

@@ -10,7 +10,7 @@ import { fileDisplayName } from "@t3tools/shared/path";
 import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
 import { resolveModelShortName } from "../providerClients.ts";
 import { isTerminalSubagentStatus } from "./subagentRuntime.ts";
-import { readableThreadPlace, shownThreadFolder } from "./unreadableThread.ts";
+import { readableThreadPlace, shownThreadFolder } from "./threadPlace.ts";
 import { mSource, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
 

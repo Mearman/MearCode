@@ -6,7 +6,7 @@ import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { isMoveThreadTarget } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { shownThreadFolder } from "@t3tools/client-runtime/state/unreadable-thread";
+import { shownThreadFolder } from "@t3tools/client-runtime/state/thread-place";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";

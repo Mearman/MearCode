@@ -4,7 +4,7 @@ import { ComposerContextLabel } from "./ComposerContextLabel";
 import { useRightPanelStore } from "../rightPanelStore";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { resolveCheckoutBranch } from "@t3tools/client-runtime/checkout-branch";
-import { readableThreadPlace } from "@t3tools/client-runtime/state/unreadable-thread";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/thread-place";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,

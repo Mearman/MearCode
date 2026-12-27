@@ -22,11 +22,7 @@ import type {
 import type { EnvironmentThreadShell } from "./models.ts";
 import { threadCanChangeProject } from "./peerLinks.ts";
 import { type AtomCommand, runAtomCommand } from "./runtime.ts";
-
-type UnreadableThread = Pick<OrchestrationV2AppThread, "unreadableFields">;
-
-const isUnreadable = (thread: UnreadableThread, field: keyof OrchestrationV2AppThread) =>
-  thread.unreadableFields?.includes(field) === true;
+import { isUnreadable, type UnreadableThread } from "./threadPlace.ts";
 
 /**
  * Whether a chosen mode has to be sent to the thread. A mode that could not be read shows a
@@ -50,28 +46,6 @@ export const savesModelPickAtOnce = (
   thread.modelSelection.instanceId === pick.instanceId ||
   isUnreadable(thread, "modelSelection") ||
   isUnreadable(thread, "providerInstanceId");
-
-/** The thread's place, without the path and branch that stand in for ones that cannot be read. */
-export const readableThreadPlace = (
-  thread: UnreadableThread & Pick<OrchestrationV2AppThread, "branch" | "worktreePath">,
-) => ({
-  branch: isUnreadable(thread, "branch") ? null : thread.branch,
-  worktreePath: isUnreadable(thread, "worktreePath") ? null : thread.worktreePath,
-});
-
-/** The branch that a new thread can start on beside this one, or null when its place is not known. */
-export const branchForNewThread = (thread: Parameters<typeof readableThreadPlace>[0]) =>
-  isUnreadable(thread, "worktreePath") ? null : readableThreadPlace(thread).branch;
-
-/**
- * The folder to show or copy as the thread's, or null when it cannot be read. The project's folder
- * is no answer then, since the thread may run somewhere else.
- */
-export const shownThreadFolder = (
-  thread: UnreadableThread & Pick<OrchestrationV2AppThread, "worktreePath">,
-  projectFolder: string | null | undefined,
-): string | null =>
-  isUnreadable(thread, "worktreePath") ? null : (thread.worktreePath ?? projectFolder ?? null);
 
 const isDispatchCommandError = Schema.is(OrchestrationV2DispatchCommandError);
 const UNREADABLE_SETTINGS: OrchestrationV2RefusalReason = "unreadable-settings";

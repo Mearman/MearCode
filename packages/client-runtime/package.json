@@ -127,6 +127,7 @@
     "./errors": "./src/errors/index.ts",
     "./rpc": "./src/rpc/index.ts",
     "./state/resume-thread": "./src/state/resumeThread.ts",
+    "./state/thread-place": "./src/state/threadPlace.ts",
     "./state/unreadable-thread": "./src/state/unreadableThread.ts",
     "./operations": "./src/operations/index.ts",
     "./operations/projects": "./src/operations/projects.ts",

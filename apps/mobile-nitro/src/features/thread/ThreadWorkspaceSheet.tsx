@@ -11,7 +11,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { shownThreadFolder } from "@t3tools/client-runtime/state/unreadable-thread";
+import { shownThreadFolder } from "@t3tools/client-runtime/state/thread-place";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
 import { useState } from "react";

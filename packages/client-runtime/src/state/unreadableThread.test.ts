@@ -7,10 +7,9 @@ import {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "vite-plus/test";
 
+import { readableThreadPlace, shownThreadFolder } from "./threadPlace.ts";
 import {
-  readableThreadPlace,
   savesModelPickAtOnce,
-  shownThreadFolder,
   threadModeNeedsSaving,
   unreadableThreadNotice,
   unreadableThreadRefusal,

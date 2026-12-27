@@ -167,7 +167,7 @@ import {
 import {
   branchForNewThread,
   readableThreadPlace,
-} from "@t3tools/client-runtime/state/unreadable-thread";
+} from "@t3tools/client-runtime/state/thread-place";
 import {
   threadListRowAccessibilityLabel,
   threadListShowMoreAccessibilityLabel,

@@ -61,10 +61,7 @@ import {
 } from "@t3tools/client-runtime/state/project-grouping";
 import { buildPhysicalToLogicalProjectKeyMap } from "../sidebarProjectGrouping";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
-import {
-  branchForNewThread,
-  shownThreadFolder,
-} from "@t3tools/client-runtime/state/unreadable-thread";
+import { branchForNewThread, shownThreadFolder } from "@t3tools/client-runtime/state/thread-place";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
