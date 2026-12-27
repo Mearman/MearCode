@@ -2205,7 +2205,7 @@ const make = Effect.gen(function* () {
     function* (input) {
       // Under the thread lock no new run can be created between the check and the kill. The
       // settlement below dispatches, which takes that lock itself, so it runs after release.
-      const { providerThreads, providerTurn, target, killed } = yield* threadDispatch.withLock(
+      const locked = yield* threadDispatch.withLock(
         input.threadId,
         Effect.gen(function* () {
           const records = yield* orchestrator.getThreadRecords(
@@ -2254,9 +2254,29 @@ const make = Effect.gen(function* () {
                 );
           // Shared scopes are never tracked per thread, so this only kills the thread's own agent.
           const killed = yield* agentScope.kill(input.threadId);
-          return { providerThreads: records.providerThreads, providerTurn, target, killed };
+          const commandId = CommandId.make(
+            `server:force-stop:${input.threadId}:${yield* Clock.currentTimeMillis}`,
+          );
+          // The settlement does not reach a turn that a restart cut, whose continuation could start
+          // as soon as the lock is released.
+          const stoppedContinuation = yield* orchestrator.stopDueContinuations({
+            type: "run.interrupt",
+            commandId,
+            threadId: input.threadId,
+            reason: FORCE_STOP_REASON,
+          });
+          return {
+            providerThreads: records.providerThreads,
+            providerTurn,
+            target,
+            commandId,
+            stoppedContinuation,
+            killed,
+          };
         }),
       );
+      const { providerThreads, providerTurn, target, commandId, stoppedContinuation, killed } =
+        locked;
       const sessionIds = new Set(
         providerThreads.flatMap((providerThread) =>
           providerThread.appThreadId === input.threadId && providerThread.providerSessionId !== null
@@ -2268,9 +2288,6 @@ const make = Effect.gen(function* () {
       const run = target;
       if (run !== undefined) {
         const active = isActiveRun(run);
-        const commandId = CommandId.make(
-          `server:force-stop:${run.id}:${yield* Clock.currentTimeMillis}`,
-        );
         yield* providerTurn === undefined && !active
           ? Effect.void
           : providerTurn === undefined
@@ -2291,14 +2308,10 @@ const make = Effect.gen(function* () {
                 reason: FORCE_STOP_REASON,
                 forceStop: true,
               });
-        // Neither reaches the continuation of a turn that a restart cut. This comes last, as it starts
-        // the queue, and the background work of the target is not settled while a newer run is active.
-        yield* orchestrator.stopDueContinuations({
-          type: "run.interrupt",
-          commandId,
-          threadId: input.threadId,
-          reason: FORCE_STOP_REASON,
-        });
+      }
+      // Background work of the target would not be settled any more once a newer run is active.
+      if (stoppedContinuation) {
+        yield* orchestrator.startQueueAfterStoppedContinuation(input.threadId);
       }
       const ownProviderThreadIds = providerThreads.flatMap((providerThread) =>
         providerThread.appThreadId === input.threadId ? [providerThread.id] : [],

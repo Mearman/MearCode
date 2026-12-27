@@ -153,6 +153,17 @@ const run = Effect.fn("Story.run")(function* (
   );
   const sql = Context.get(runtime, SqlClient.SqlClient);
   const previewActivity = Context.get(runtime, PreviewAgentActivity.PreviewAgentActivity);
+  let beforeWorkSettles: Effect.Effect<void> = Effect.void;
+  const threadsOrchestrator = Orchestrator.OrchestratorV2.of({
+    ...orchestrator,
+    dispatch: (command) =>
+      command.type === "thread.background-work.settle"
+        ? Effect.andThen(
+            Effect.suspend(() => beforeWorkSettles),
+            orchestrator.dispatch(command),
+          )
+        : orchestrator.dispatch(command),
+  });
   // Over the story's own database and, for the diff panel's query, the workspace's real Git.
   const services = yield* Layer.build(
     CheckpointDiffQuery.layer.pipe(
@@ -167,7 +178,11 @@ const run = Effect.fn("Story.run")(function* (
           Layer.provide(Layer.merge(CommandReceiptStore.layer, ServerSettings.layerTest({}))),
         ),
       ),
-      Layer.provide(Layer.succeedContext(runtime)),
+      Layer.provide(
+        Layer.succeedContext(
+          Context.add(runtime, Orchestrator.OrchestratorV2, threadsOrchestrator),
+        ),
+      ),
       Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
     ),
   ).pipe(Effect.orDie);
@@ -293,9 +308,11 @@ const run = Effect.fn("Story.run")(function* (
       const threadId = resolve(builder.threadId);
       touched.add(threadId);
       if (builder._tag === "ForceStopBuilder") {
-        yield* threads
-          .forceStopThread({ threadId })
-          .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
+        if (builder.effectsRunMeanwhile === true) beforeWorkSettles = settle.pipe(Effect.orDie);
+        yield* threads.forceStopThread({ threadId }).pipe(
+          Effect.mapError((cause) => new StepFailed({ message: cause.message })),
+          Effect.ensuring(Effect.sync(() => (beforeWorkSettles = Effect.void))),
+        );
         lastOutcome = { _tag: "Accepted" };
         continue;
       }

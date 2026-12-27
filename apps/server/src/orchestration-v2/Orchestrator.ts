@@ -678,12 +678,17 @@ export interface OrchestratorV2Shape {
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
   /**
    * Stops every turn that a restart cut and that is about to continue, as a Stop does, whether or not
-   * another run is active. Queued messages stop waiting for it: they start, or are held for the
-   * failure if the start of a continuation had failed.
+   * another run is active. The caller holds the thread's lock, and calls
+   * `startQueueAfterStoppedContinuation` later if this returns true.
    */
   readonly stopDueContinuations: (
     command: Omit<RunInterruptCommand, "runId">,
-  ) => Effect.Effect<void, OrchestratorV2Error>;
+  ) => Effect.Effect<boolean, OrchestratorV2Error>;
+  /**
+   * Queued messages stop waiting for the stopped turn: they start, or are held for the failure if the
+   * start of a continuation had failed. Takes the thread's lock.
+   */
+  readonly startQueueAfterStoppedContinuation: (threadId: ThreadId) => Effect.Effect<void>;
   /** With `unstartedOnly`, ends a continuation still to start and leaves one that started alone. */
   readonly interruptRunFollowingRestart: (
     command: Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }>,
@@ -21337,38 +21342,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const stopDueContinuations: OrchestratorV2Shape["stopDueContinuations"] = Effect.fn(
     "Orchestrator.stopDueContinuations",
   )(function* (command) {
-    yield* threadDispatch.withLock(
-      command.threadId,
-      Effect.gen(function* () {
-        const { thread, runs } = yield* projectionStore
-          .getThreadRecords(command.threadId, ["runs"], { stopRunIds: [] })
-          .pipe(
-            Effect.mapError(
-              (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
-            ),
-          );
-        const due = yield* dueContinuations(command.threadId, runs).pipe(
-          Effect.mapError(
-            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
-          ),
-        );
-        if (due.length === 0) return;
-        for (const run of runs) {
-          if (!due.some(({ sourceRunId }) => sourceRunId === run.id)) continue;
-          yield* dispatchWithReceiptEffect(
-            {
-              ...command,
-              commandId: CommandId.make(`${command.commandId}:${run.id}`),
-              runId: run.id,
-            },
-            [],
-            undefined,
-            { thread, run },
-          );
-        }
-        yield* startQueueAfterCommit(command.threadId, "a stopped restart continuation");
-      }),
+    const projectionError = (cause: unknown) =>
+      new OrchestratorProjectionError({ threadId: command.threadId, cause });
+    const { thread, runs } = yield* projectionStore
+      .getThreadRecords(command.threadId, ["runs"], { stopRunIds: [] })
+      .pipe(Effect.mapError(projectionError));
+    const due = yield* dueContinuations(command.threadId, runs).pipe(
+      Effect.mapError(projectionError),
     );
+    for (const run of runs) {
+      if (!due.some(({ sourceRunId }) => sourceRunId === run.id)) continue;
+      yield* dispatchWithReceiptEffect(
+        { ...command, commandId: CommandId.make(`${command.commandId}:${run.id}`), runId: run.id },
+        [],
+        undefined,
+        { thread, run },
+      );
+    }
+    return due.length > 0;
   });
 
   const interruptRunFollowingRestart: OrchestratorV2Shape["interruptRunFollowingRestart"] =
@@ -22226,6 +22217,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     cancelDelegatedTask,
     delegatedTaskResultPending,
     stopDueContinuations,
+    startQueueAfterStoppedContinuation: Effect.fn(
+      "OrchestratorV2.startQueueAfterStoppedContinuation",
+    )((threadId) =>
+      threadDispatch.withLock(
+        threadId,
+        startQueueAfterCommit(threadId, "a stopped restart continuation"),
+      ),
+    ),
     interruptRunFollowingRestart,
     recoveredQuestionPending: Effect.fn("OrchestratorV2.recoveredQuestionPending")(
       function (threadId, run, pendingRuntimeRequests) {

@@ -618,6 +618,19 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     });
   }
 
+  it.effect("ends a cut turn that is due to go on while the Force stop is under way", () => {
+    const t = Thread.ref("stored-force-stop-meanwhile");
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.reconcile("startup", {
+        beforeEffects: [Thread.forceStop(t, { effectsRunMeanwhile: true })],
+      }),
+      Story.runs(t, ["cancelled"]),
+      processEnds(t),
+      isStopped(t),
+    );
+  });
+
   it.effect("holds a message that waited for a retry when a Force stop ended the retries", () => {
     const t = Thread.ref("stored-force-stop-held");
     const device = deviceOn(t);
