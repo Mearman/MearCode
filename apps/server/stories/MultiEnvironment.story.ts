@@ -7,6 +7,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import { assert, describe, it } from "@effect/vitest";
 import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  ORCHESTRATION_PROTOCOL_VERSION,
+} from "@t3tools/contracts/environment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -394,6 +398,65 @@ describe("a server that is still starting", () => {
 
       yield* starting.releaseStartup;
       assert.strictEqual((yield* Fiber.join(gated)).status, 200);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
+    ),
+  );
+
+  it.live.skipIf(isWindows)("refuses a token it never signed while its startup is held", () =>
+    Effect.gen(function* () {
+      const { environments } = yield* Topology.make({ starting: { holdStartup: true } });
+      const { starting } = environments;
+      const http = yield* HttpClient.HttpClient;
+      const { headers: signed } = yield* starting.client({});
+      const badlySigned = `${signed.authorization.split(".")[0]}.${"A".repeat(43)}`;
+      const projects = `${starting.origin}/api/projects`;
+      const session = `${starting.origin}/api/auth/session`;
+      const answered = <A, E, R>(what: string, request: Effect.Effect<A, E, R>) =>
+        request.pipe(
+          Effect.timeoutOrElse({
+            duration: "60 seconds",
+            orElse: () => Effect.die(`${what} waited for the held startup`),
+          }),
+        );
+
+      // Asked first, and left waiting: a token this server signed is judged from its row, and
+      // neither a request without a token nor a route that needs none is a refusal.
+      const accepted = yield* http.get(projects, { headers: signed }).pipe(Effect.forkScoped);
+      const anonymous = yield* http.get(session).pipe(Effect.forkScoped);
+      const open = yield* http
+        .get(`${starting.origin}/.well-known/oauth-protected-resource`, {
+          headers: { authorization: badlySigned },
+        })
+        .pipe(Effect.forkScoped);
+
+      for (const authorization of ["Bearer malformed", badlySigned]) {
+        const headers = { authorization };
+        const refused = yield* answered("a refusal", http.get(projects, { headers }));
+        assert.strictEqual(refused.status, 401);
+        const ticket = yield* answered(
+          "a ticket refusal",
+          http.post(`${starting.origin}/api/auth/websocket-ticket/rpc`, { headers }),
+        );
+        assert.strictEqual(ticket.status, 401);
+        const state = yield* answered("a session state", http.get(session, { headers }));
+        assert.propertyVal(yield* state.json, "authenticated", false);
+      }
+      const socket = yield* answered(
+        "a socket refusal",
+        http.get(
+          `${starting.origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}&wsTicket=malformed`,
+        ),
+      );
+      assert.strictEqual(socket.status, 401);
+      for (const waiting of [accepted, anonymous, open]) assert.isUndefined(waiting.pollUnsafe());
+
+      // Issued by the command line while the server ran, so this is the first it hears of it.
+      yield* starting.releaseStartup;
+      for (const waiting of [accepted, anonymous, open]) {
+        assert.strictEqual((yield* Fiber.join(waiting)).status, 200);
+      }
     }).pipe(
       Effect.scoped,
       Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
