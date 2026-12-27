@@ -8,16 +8,17 @@ import * as Effect from "effect/Effect";
 
 /** False when the browser has no such permission, or has not been asked. */
 async function isLocalNetworkDenied(): Promise<boolean> {
-  try {
-    const { state } = await navigator.permissions.query({
-      // Chromium's name for it, which TypeScript's list of permissions lacks.
-      name: "local-network-access" as PermissionName,
-    });
-    return state === "denied";
-  } catch {
-    // Other browsers reject a name they do not know.
-    return false;
+  // Chromium's current name and the one before it. A browser rejects a name it does not know.
+  for (const name of ["local-network", "local-network-access"]) {
+    try {
+      // TypeScript's list of permissions lacks both names.
+      const { state } = await navigator.permissions.query({ name: name as PermissionName });
+      return state === "denied";
+    } catch {
+      continue;
+    }
   }
+  return false;
 }
 
 /** The desktop app reads the cause from Chromium. A page in a browser can only name a possible one. */

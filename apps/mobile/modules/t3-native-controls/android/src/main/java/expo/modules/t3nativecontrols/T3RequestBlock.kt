@@ -14,7 +14,8 @@ internal object T3RequestBlock {
   /**
    * `certificate`, or null when it is something else or cannot be told. Blocks the calling thread.
    *
-   * Android refuses local network access only to apps that target Android 17, which this one does not.
+   * Android refuses local network access to apps that target API level 37 or higher.
+   * An app that does must read that permission here too.
    */
   fun read(address: String): String? {
     val connection = URL(address).openConnection() as? HttpsURLConnection ?: return null

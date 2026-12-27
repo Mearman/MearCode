@@ -194,7 +194,14 @@ const environmentConnectionsAtom = Atom.make((get) => {
       connection:
         entry.unsupportedReason === undefined
           ? presentConnectionState(state)
-          : { phase: "unsupported", error: entry.unsupportedReason, traceId: null },
+          : {
+              phase: "unsupported",
+              error: entry.unsupportedReason,
+              ...(entry.i18nUnsupportedReason === undefined
+                ? {}
+                : { i18nError: entry.i18nUnsupportedReason }),
+              traceId: null,
+            },
       serverConfig: get(serverEnvironment.configValueAtom(environmentId)),
     });
   }
