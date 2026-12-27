@@ -21,6 +21,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
+  AuthEnvironmentMaintainScope,
   AuthEnvironmentScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
@@ -160,6 +161,7 @@ import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as EventSink from "./orchestration-v2/EventSink.ts";
 import { projectIdentitiesDigest } from "./orchestration-v2/ShellStream.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
+import * as BlockedPaths from "./process/blockedPaths.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
@@ -2205,6 +2207,75 @@ it.effect(
 
       yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
     }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
+);
+
+it.effect.each([
+  { client: "may maintain it", maintains: true, asks: true },
+  { client: "may not maintain it", maintains: false, asks: true },
+  { client: "never asked for changes", maintains: true, asks: false },
+])("reports a blocked path until it recovers to a client that $client", ({ maintains, asks }) =>
+  Effect.gen(function* () {
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
+    const recovered = blockedPaths.report({
+      path: "/srv/share/project",
+      operation: "read-folder",
+      cause: "stalled",
+    });
+    const since = blockedPaths.current()[0]!.since;
+    const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
+    const server = yield* RpcServer.makeNoSerialization(
+      RpcGroup.make(WsSubscribeServerConfigRpc),
+      {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: (response) =>
+          response._tag === "Chunk"
+            ? Effect.forEach(response.values, (event) => Queue.offer(responses, event), {
+                discard: true,
+              })
+            : Effect.void,
+      },
+    ).pipe(
+      Effect.provide(
+        makeServerConfigRpcLayer("blocked-paths-test", [
+          maintains ? AuthEnvironmentMaintainScope : AuthOrchestrationReadScope,
+        ]).pipe(
+          Layer.provide(layerServerConfigRpcServices("blocked-paths-test")),
+          Layer.provide(Layer.succeed(BlockedPaths.BlockedPaths, blockedPaths)),
+        ),
+      ),
+    );
+    const requestId = RpcMessage.RequestId("blocked-paths");
+    yield* server.write(0, {
+      _tag: "Request",
+      id: requestId,
+      tag: WS_METHODS.subscribeServerConfig,
+      payload: { discoveryDeltas: true, ...(asks ? { blockedPaths: true } : {}) },
+      headers: Headers.empty,
+    });
+
+    const snapshot = yield* Queue.take(responses);
+    if (snapshot.type !== "snapshot") return yield* Effect.die("Missing initial snapshot");
+    assert.deepEqual(snapshot.config.blockedPaths, [
+      {
+        ...(maintains ? { path: "/srv/share/project" } : {}),
+        operation: "read-folder",
+        cause: "stalled",
+        since,
+      },
+    ]);
+    yield* server.write(0, { _tag: "Ack", requestId });
+
+    recovered();
+    if (!asks) {
+      // Sent after the recovery, so it comes first only if the recovery sent nothing.
+      const refusedUpdates = [{ targetVersion: "1.1.0", reason: "old launcher" }];
+      yield* SubscriptionRef.set(yield* ServerSelfUpdate.RefusedUpdates, refusedUpdates);
+    }
+    const change = yield* Queue.take(responses);
+    if (change.type !== "discoveryUpdated") return yield* Effect.die("Expected a discovery update");
+    assert.deepEqual(change.payload.blockedPaths, asks ? [] : undefined);
+    yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
+  }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );
 
 it.effect("access changes made while the snapshot loads reach the client after it", () =>

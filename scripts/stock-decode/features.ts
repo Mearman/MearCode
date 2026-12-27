@@ -167,6 +167,17 @@ export const FEATURES: Readonly<Record<string, Feature>> = {
   "config.shellOlderSettled": flag,
   "config.shellRevealInFileManager": flag,
   "config.refusedUpdates": advertised([{ targetVersion: "1.0.0", reason: "refused" }]),
+  "config.blockedPaths": advertised(
+    [
+      {
+        path: "/srv/share/project",
+        operation: "read-folder",
+        cause: "stalled",
+        since: "2026-01-01T00:00:00.000Z",
+      },
+    ],
+    [{ operation: "read-secret", cause: "permission", since: "2026-01-01T00:00:00.000Z" }],
+  ),
   "config.threadResumeCompletionMarker": flag,
   "config.threadSnapshotPagination": flag,
   "config.threadFind": flag,

@@ -10,6 +10,7 @@ import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { Project, ProjectTrackedFolder } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ServerSettingsError } from "@t3tools/contracts/settings";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -22,6 +23,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -34,6 +36,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as BlockedPaths from "../process/blockedPaths.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
@@ -113,6 +116,43 @@ const layerTestFor = (
   );
 
 const layerTest = layerTestFor(layerMetadata);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
+  "lists a project folder it may not read until it may",
+  () => {
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
+    const listed = (count: number) =>
+      BlockedPaths.changes(blockedPaths).pipe(
+        Stream.filter((blocked) => blocked.length === count),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const service = yield* ProjectService.ProjectService;
+      const workspaceRoot = yield* fileSystem.makeTempDirectoryScoped();
+      yield* fileSystem.chmod(workspaceRoot, 0o000);
+      yield* service.create({
+        commandId: CommandId.make("command:denied"),
+        projectId: ProjectId.make("project:denied"),
+        title: "Denied",
+        workspaceRoot,
+      });
+      const [denied] = yield* listed(1);
+      assert.include(denied, {
+        path: workspaceRoot,
+        operation: "read-folder",
+        cause: "permission",
+      });
+      yield* fileSystem.chmod(workspaceRoot, 0o700);
+      yield* TestClock.adjust("15 seconds");
+      yield* listed(0);
+    }).pipe(
+      Effect.provide(Layer.merge(layerTest, NodeServices.layer)),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+    );
+  },
+);
 
 it.effect("resolves only the requested active project page in creation order", () =>
   Effect.gen(function* () {

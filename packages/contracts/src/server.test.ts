@@ -982,11 +982,19 @@ describe("sparse ServerSettings wire encoding", () => {
       serverTime: "2026-06-01T12:00:00.000Z",
     };
 
+    const blockedAt = (path: string) => ({
+      path,
+      operation: "read-folder" as const,
+      cause: "stalled" as const,
+      since: "2026-06-01T12:04:00.000Z",
+    });
+
     const baseDigest = serverConfigSnapshotDigest(baseConfig);
     const clientCachedConfig: ServerConfig = {
       ...baseConfig,
       serverTime: "2026-06-01T12:05:00.000Z",
       lastEventLoopStall: { detectedAt: "2026-06-01T12:04:00.000Z", durationMs: 2500, cpuCount: 8 },
+      blockedPaths: [blockedAt("/srv/recovered")],
       settings: { ...baseConfig.settings, automaticGitFetchInterval: Duration.millis(30_000) },
       providers: [
         {
@@ -1013,6 +1021,7 @@ describe("sparse ServerSettings wire encoding", () => {
       serverConfigSnapshotUnchangedEvent({
         ...baseConfig,
         serverTime: "2026-06-01T12:10:00.000Z",
+        blockedPaths: [blockedAt("/srv/blocked")],
         providers: [
           {
             ...provider,
@@ -1025,6 +1034,7 @@ describe("sparse ServerSettings wire encoding", () => {
     );
     expect(rebuilt.serverTime).toBe("2026-06-01T12:10:00.000Z");
     expect(rebuilt.lastEventLoopStall).toBeUndefined();
+    expect(rebuilt.blockedPaths).toEqual([blockedAt("/srv/blocked")]);
     expect(rebuilt.providers[0]).toMatchObject({
       checkedAt: "2026-06-01T12:10:00.000Z",
       loadedCatalogDigest: "cat-digest-1",

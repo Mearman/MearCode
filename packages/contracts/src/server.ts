@@ -1217,6 +1217,28 @@ export const ServerUpdateRefusal = Schema.Struct({
 });
 export type ServerUpdateRefusal = typeof ServerUpdateRefusal.Type;
 
+/** A place on the host that the server cannot use now. */
+export const ServerBlockedPath = Schema.Struct({
+  /** Sent only to clients that may maintain the environment. */
+  path: Schema.optionalKey(TrimmedNonEmptyString),
+  /** What the server was doing there. */
+  operation: Schema.Literals([
+    "read-folder",
+    "start-process",
+    "check-disk",
+    "read-secret",
+    "find-sessions",
+  ]),
+  /**
+   * `stalled`: the file system has not answered. `permission`: the server's user may not read it.
+   * `privacy`: macOS privacy protection refused it, which file permissions cannot change.
+   */
+  cause: Schema.Literals(["stalled", "permission", "privacy"]),
+  /** When the server found it blocked. */
+  since: IsoDateTime,
+});
+export type ServerBlockedPath = typeof ServerBlockedPath.Type;
+
 export const ServerConfig = Schema.Struct({
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
@@ -1239,6 +1261,11 @@ export const ServerConfig = Schema.Struct({
   managedPolicy: Schema.optionalKey(ManagedPolicySummary),
   /** Releases this server refuses to install until it restarts, oldest first. */
   refusedUpdates: Schema.optionalKey(Schema.Array(ServerUpdateRefusal)),
+  /**
+   * Places this server cannot use now, oldest first; absent while there are none. Clients do not
+   * cache it, since it describes the host while connected.
+   */
+  blockedPaths: Schema.optionalKey(ForwardCompatibleArray(ServerBlockedPath)),
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /**
    * The shell can leave idle subagent children out of snapshots (`omitIdleSubagents`), and
@@ -1438,6 +1465,7 @@ export const ServerConfigStreamSnapshotUnchangedEvent = Schema.Struct({
   type: Schema.Literal("snapshotUnchanged"),
   serverTime: Schema.optionalKey(IsoDateTime),
   lastEventLoopStall: Schema.optionalKey(ServerEventLoopStall),
+  blockedPaths: Schema.optionalKey(ForwardCompatibleArray(ServerBlockedPath)),
   providerCheckStamps: Schema.optionalKey(ForwardCompatibleArray(ServerProviderCheckStamp)),
 });
 export type ServerConfigStreamSnapshotUnchangedEvent =
@@ -1474,6 +1502,7 @@ export function serverConfigSnapshotDigest(config: ServerConfig): string {
   const {
     serverTime: _serverTime,
     lastEventLoopStall: _lastEventLoopStall,
+    blockedPaths: _blockedPaths,
     environmentThemes: _environmentThemes,
     usageLimitSources: _usageLimitSources,
     hostPressure: _hostPressure,
@@ -1515,6 +1544,7 @@ export function serverConfigSnapshotUnchangedEvent(
     ...(config.lastEventLoopStall === undefined
       ? {}
       : { lastEventLoopStall: config.lastEventLoopStall }),
+    ...(config.blockedPaths === undefined ? {} : { blockedPaths: config.blockedPaths }),
     ...(providerCheckStamps.length > 0 ? { providerCheckStamps } : {}),
   };
 }
@@ -1529,6 +1559,7 @@ export function expandSnapshotUnchangedConfig(
     usageLimitSources: _sources,
     hostPressure: _pressure,
     lastEventLoopStall: _stall,
+    blockedPaths: _blockedPaths,
     serverTime: _serverTime,
     ...base
   } = cachedConfig;
@@ -1542,6 +1573,7 @@ export function expandSnapshotUnchangedConfig(
     ...(event.lastEventLoopStall === undefined
       ? {}
       : { lastEventLoopStall: event.lastEventLoopStall }),
+    ...(event.blockedPaths === undefined ? {} : { blockedPaths: event.blockedPaths }),
     ...(event.serverTime === undefined ? {} : { serverTime: event.serverTime }),
   };
 }
@@ -1629,6 +1661,8 @@ export const ServerConfigDiscoveryUpdatedPayload = Schema.Struct({
   remoteOpenTargets: Schema.optionalKey(ForwardCompatibleArray(RemoteOpenTarget)),
   directEndpoints: Schema.optionalKey(ForwardCompatibleArray(ServerDirectEndpoint)),
   refusedUpdates: Schema.optionalKey(Schema.Array(ServerUpdateRefusal)),
+  /** Every blocked place, so an empty list says that none is left. */
+  blockedPaths: Schema.optionalKey(ForwardCompatibleArray(ServerBlockedPath)),
 });
 export type ServerConfigDiscoveryUpdatedPayload = typeof ServerConfigDiscoveryUpdatedPayload.Type;
 

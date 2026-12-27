@@ -28,6 +28,7 @@ import * as ScannerFiles from "../project/ScannerFiles.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import * as BlockedPaths from "./blockedPaths.ts";
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 import { makeProbeSlots, ProbeDeadline, ProbeSlots, probeWithDeadline } from "./probeSlots.ts";
 
@@ -82,6 +83,40 @@ it.effect("gives up on a stuck kind while the other kind keeps releasing", () =>
   ),
 );
 
+it.effect("lists a stalled folder from its deadline until it answers", () => {
+  const blockedPaths = BlockedPaths.makeBlockedPaths();
+  const listed = () => blockedPaths.current().map(({ path, cause }) => `${cause} ${path}`);
+  return Effect.gen(function* () {
+    const answered = yield* Deferred.make<void>();
+    const probe = yield* probeWithDeadline(
+      "path",
+      Deferred.await(answered),
+      stalled,
+      "/srv/share/project",
+    ).pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust(0);
+    expect(listed()).toEqual([]);
+    yield* TestClock.adjust("1 second");
+    yield* Fiber.join(probe);
+    expect(listed()).toEqual(["stalled /srv/share/project"]);
+    // The same dead mount stops a wider read: one fix, so one entry.
+    const recovered = blockedPaths.report({
+      path: "/srv/share",
+      operation: "check-disk",
+      cause: "stalled",
+    });
+    expect(listed()).toEqual(["stalled /srv/share"]);
+    recovered();
+    yield* Deferred.succeed(answered, undefined);
+    yield* TestClock.adjust(0);
+    expect(listed()).toEqual([]);
+  }).pipe(
+    Effect.provideService(ProbeSlots, makeProbeSlots()),
+    Effect.provideService(ProbeDeadline, Effect.sleep("1 second")),
+    Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+  );
+});
+
 const Ping = Rpc.make("ping", { success: Schema.String });
 const PingGroup = RpcGroup.make(Ping);
 
@@ -91,6 +126,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     // Every deadline: completed by the test once the probes are under way.
     const expired = Deferred.makeUnsafe<void>();
     const deadline = Deferred.await(expired);
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
     return Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -207,6 +243,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
+        blockedPaths,
       });
       yield* Effect.addFinalizer(() => Effect.sync(helper.close));
       const scannerRead = yield* ScannerFiles.makeFileSystem(helper, fileSystem)
@@ -223,6 +260,10 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       yield* Fiber.join(deadLaunch);
       yield* Fiber.join(disks);
       yield* Fiber.join(scannerRead);
+      // The folder probes only waited for a slot, which says nothing about their folders.
+      expect(new Set(blockedPaths.current().map(({ operation }) => operation))).toEqual(
+        new Set(["start-process", "read-secret", "find-sessions"]),
+      );
       // Dead calls hold every slot, so this launch skips its check rather than queueing.
       expect(yield* launch(directory)).toBe(0);
 
@@ -240,6 +281,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     }).pipe(
       Effect.scoped,
       Effect.provideService(ProbeSlots, makeProbeSlots()),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
       Effect.provideService(ProbeDeadline, deadline),
       Effect.provideService(ServerSecretStore.ReadDeadline, deadline),
       Effect.provide(
