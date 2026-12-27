@@ -10100,7 +10100,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             Effect.flatMap((adapter) =>
               adapter.steeringNeverNegotiated === true
                 ? adapter.getCapabilities()
-                : Effect.succeed(undefined),
+                : Effect.undefined,
             ),
             Effect.map((capabilities) => capabilities?.turns),
             // The message queues either way, so an unavailable provider must not refuse it.
