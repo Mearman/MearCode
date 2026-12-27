@@ -1022,8 +1022,7 @@ export const RUN_LIVENESS_STATES = ["not_started", "quiet"] as const;
 export type RunLivenessState = (typeof RUN_LIVENESS_STATES)[number];
 
 /** Which step a run that has not started is on: its folder, its session, or its sent prompt. */
-export const RUN_START_PHASES = ["workspace", "session", "prompt"] as const;
-export type RunStartPhase = (typeof RUN_START_PHASES)[number];
+export type RunStartPhase = "workspace" | "session" | "prompt";
 
 /** An observation, never a verdict: nothing stops, retries or moves a run because of it. */
 export const OrchestrationV2RunLiveness = Schema.Struct({

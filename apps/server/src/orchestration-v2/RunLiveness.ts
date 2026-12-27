@@ -4,6 +4,7 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2RunLiveness,
   OrchestrationV2TurnItem,
+  RunStartPhase,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderAdapterEvent } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -205,6 +206,12 @@ function noteItem(run: ActiveRun, item: OrchestrationV2TurnItem) {
 
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
+const START_PHASE: Record<ActiveStatus, RunStartPhase> = {
+  preparing: "workspace",
+  starting: "session",
+  running: "prompt",
+};
+
 /** What the run should say about itself now; undefined while there is nothing to say. */
 function currentLiveness(run: ActiveRun, nowMs: number): OrchestrationV2RunLiveness | undefined {
   if (!run.started) {
@@ -212,8 +219,7 @@ function currentLiveness(run: ActiveRun, nowMs: number): OrchestrationV2RunLiven
     return {
       state: "not_started",
       since: iso(run.beganAtMs),
-      phase:
-        run.status === "preparing" ? "workspace" : run.status === "starting" ? "session" : "prompt",
+      phase: START_PHASE[run.status],
     };
   }
   if (run.retrying.size > 0 || nowMs - run.lastAtMs < RUN_QUIET_BOUND_MS) return undefined;
