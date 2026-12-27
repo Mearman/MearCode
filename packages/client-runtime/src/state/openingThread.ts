@@ -82,7 +82,7 @@ function provisionalRows(source: EnvironmentThreadShell["source"]): OpeningThrea
  * Null once the detail is there, and when there is nothing to wait for: the thread is empty, gone,
  * or its load failed, which the clients report in its place.
  */
-export function deriveOpeningThread(
+function deriveOpeningThread(
   shell: EnvironmentThreadShell | null,
   state: Pick<EnvironmentThreadState, "data" | "status" | "error">,
 ): OpeningThread | null {
