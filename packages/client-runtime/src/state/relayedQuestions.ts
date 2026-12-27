@@ -69,7 +69,7 @@ export function createRelayedQuestionsAtom(input: {
   // A closed question never opens again, so its thread's stream is not kept open for it.
   const closed = new Set<string>();
   const isClosedElsewhere = (
-    get: Atom.Context,
+    get: Atom.AtomContext,
     viaEnvironmentId: EnvironmentId,
     relay: ThreadRelayedQuestion,
   ): boolean => {
