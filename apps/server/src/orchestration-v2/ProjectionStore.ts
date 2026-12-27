@@ -12989,11 +12989,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         : readThreadHistoryPage(threadId, cursor, throughEntryId, conversationOnly, mode);
 
     /**
-     * The ids of the thread's own rows that `createOrchestrationV2TurnItemVisibility` hides: every
-     * row of a rolled-back run, the queued input of a run that never started, and the stop result of
-     * a replaced attempt nobody asked to stop. Each part spells the predicate of the index it uses.
+     * The ids of the thread's own rows that `createOrchestrationV2TurnItemVisibility` hides, as one
+     * JSON list to pass to the queries that skip them: every row of a rolled-back run, the
+     * queued input of a run that never started, and the stop result of a replaced attempt nobody
+     * asked to stop. No row is in two parts, and each part spells the predicate of its index.
      */
-    const hiddenTimelineItemIds = (threadId: ThreadId) => sql`
+    const hiddenTimelineItemIds = (threadId: ThreadId) =>
+      sql<{ readonly ids: string }>`
+      SELECT json_group_array(turn_item_id) AS ids FROM (
       SELECT item.turn_item_id
       FROM orchestration_v2_projection_runs AS run
         INDEXED BY orchestration_v2_projection_runs_hidden_items_idx
@@ -13002,7 +13005,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ON item.thread_id = run.thread_id AND item.run_id = run.run_id
       WHERE run.thread_id = ${threadId}
         AND run.status IN ('rolled_back', 'queued', 'cancelled') AND run.status = 'rolled_back'
-      UNION
+      UNION ALL
       SELECT item.turn_item_id
       FROM orchestration_v2_projection_runs AS run
         INDEXED BY orchestration_v2_projection_runs_hidden_items_idx
@@ -13016,8 +13019,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ))
         AND item.type = 'user_message' AND json_valid(item.payload_json)
         AND json_extract(item.payload_json, '$.inputIntent') = 'queued_turn'
-      UNION
-      SELECT item.turn_item_id
+      UNION ALL
+      SELECT DISTINCT item.turn_item_id
       FROM orchestration_v2_projection_run_attempts AS attempt
         INDEXED BY orchestration_v2_projection_run_attempts_superseded_idx
       CROSS JOIN orchestration_v2_projection_turn_items AS item
@@ -13026,47 +13029,49 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       WHERE attempt.thread_id = ${threadId} AND attempt.status = 'superseded'
         AND item.thread_id = attempt.thread_id AND item.run_id = attempt.run_id
         AND item.type = 'run_interrupt_result'
+        AND (SELECT status FROM orchestration_v2_projection_runs
+          WHERE run_id = attempt.run_id) IS NOT 'rolled_back'
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_turn_items AS request
             INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
           WHERE request.thread_id = attempt.thread_id AND request.run_id = attempt.run_id
             AND request.type = 'run_interrupt_request' AND request.status <> 'cancelled'
-        )`;
+        )
+      )`.pipe(Effect.map(([row]) => row?.ids ?? "[]"));
 
     /**
      * Page from the requested end. Positions count all visible items, even in the messages view.
-     * Hidden rows stay in SQLite, so a page costs the same however often the thread was rewound.
+     * Hidden rows are found once and stay in SQLite; only their ids are handed from query to query.
      */
     const readLocalTimelinePage = Effect.fn("ProjectionStore.readLocalTimelinePage")(function* (
       threadId: ThreadId,
       options: ProjectionTimelinePageOptions,
     ) {
+      const hiddenIds = yield* hiddenTimelineItemIds(threadId);
       // The shell's per-thread count excludes items written before their run. The timeline shows them.
-      const [stored] = yield* sql<{ count: number }>`
-        SELECT COALESCE(SUM(item_count), 0) AS count
+      const [total] = yield* sql<{ count: number }>`
+        SELECT COALESCE(SUM(item_count), 0) - json_array_length(${hiddenIds}) AS count
         FROM orchestration_v2_projection_turn_item_ordinal_buckets
         WHERE thread_id = ${threadId} AND level = 1`;
-      const [hiddenRows] = yield* sql<{ count: number }>`
-        SELECT COUNT(turn_item_id) AS count FROM (${hiddenTimelineItemIds(threadId)})`;
-      const hidden = hiddenRows?.count ?? 0;
-      const totalItems = (stored?.count ?? 0) - hidden;
+      const totalItems = total?.count ?? 0;
       const empty = { page: [], totalItems, hasMore: false, hasEarlier: false };
       if (totalItems === 0) return empty;
-      const visible =
-        hidden === 0 ? sql`` : sql`AND turn_item_id NOT IN (${hiddenTimelineItemIds(threadId)})`;
+      const noneHidden = hiddenIds === "[]";
+      const visible = noneHidden
+        ? sql``
+        : sql`AND turn_item_id NOT IN (SELECT value FROM json_each(${hiddenIds}))`;
       const after = options.afterPosition ?? -1;
       if (options.itemId !== undefined) {
         const [item] = yield* sql<typeof TimelineKey.Type>`
           SELECT ordinal, turn_item_id FROM orchestration_v2_projection_turn_items
           WHERE turn_item_id = ${options.itemId} AND +thread_id = ${threadId} ${visible}`;
         if (item === undefined) return empty;
-        const [hiddenBefore] =
-          hidden === 0
-            ? []
-            : yield* sql<{ count: number }>`
-                SELECT COUNT(*) AS count FROM orchestration_v2_projection_turn_items
-                WHERE turn_item_id IN (${hiddenTimelineItemIds(threadId)})
-                  AND (ordinal, turn_item_id) < (${item.ordinal}, ${item.turn_item_id})`;
+        const [hiddenBefore] = noneHidden
+          ? []
+          : yield* sql<{ count: number }>`
+              SELECT COUNT(*) AS count FROM orchestration_v2_projection_turn_items
+              WHERE turn_item_id IN (SELECT value FROM json_each(${hiddenIds}))
+                AND (ordinal, turn_item_id) < (${item.ordinal}, ${item.turn_item_id})`;
         const position =
           (yield* timelineRowsBefore(threadId, item.ordinal, item.turn_item_id)) -
           (hiddenBefore?.count ?? 0);
