@@ -21,7 +21,6 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import type * as EnvironmentRegistry from "../connection/registry.ts";
-import type * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { dispatchInSession } from "../operations/commands.ts";
 import {
   type CommandOutboxContents,

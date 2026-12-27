@@ -1,6 +1,5 @@
 import type { CommandId } from "@t3tools/contracts/baseSchemas";
 import { msg, type M, part, plural } from "gt-i18n";
-import * as Effect from "effect/Effect";
 import type * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
@@ -8,7 +7,7 @@ import type { Marked } from "../errors/translatable.ts";
 import type { CommandOutboxContents, OutboxKeeping } from "../platform/commandOutboxStore.ts";
 import type { CommandOutboxEntry, CommandOutboxFailure } from "../platform/storedAction.ts";
 import type { OutboxFailureReason } from "./commandOutbox.ts";
-import type { AtomCommand } from "./runtime.ts";
+import { type AtomCommand, runAtomCommand } from "./runtime.ts";
 
 /** Something stored on the device that will not be sent, shown until the person dismisses it. */
 export interface OutboxNotice {
@@ -132,7 +131,7 @@ export function presentOutboxNotices(input: {
     try {
       await input.show(notice);
       if (notice.commandId !== undefined) {
-        await Effect.runPromise(Effect.ignore(input.discard.run(registry, notice.commandId)));
+        await runAtomCommand(registry, input.discard, notice.commandId);
       }
     } finally {
       isShowing = false;

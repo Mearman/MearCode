@@ -1,7 +1,6 @@
 import { CommandId, type RunId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2Command,
-  OrchestrationV2ResolveCommandInput,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2ThreadLaunchInput,
   OrchestrationV2ThreadShell,

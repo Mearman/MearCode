@@ -13,12 +13,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 
 import type { CommandOutboxEntry, StoredAction } from "../platform/storedAction.ts";
-import {
-  afterLostHistory,
-  canStartWork,
-  storedCalls,
-  type StoredActionKinds,
-} from "./storedActionKinds.ts";
+import { afterLostHistory, storedCalls, type StoredActionKinds } from "./storedActionKinds.ts";
 
 const commandId = CommandId.make("command");
 const threadId = ThreadId.make("thread");
