@@ -203,6 +203,35 @@ const make = Effect.gen(function* () {
       .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [taskId] })
       .pipe(Effect.map(({ thread, subagents }) => ({ thread, task: subagents[0] })));
 
+  /** Refuses a launch whose task could not be recorded, since the run ended or was asked to stop. */
+  const assertTakesTasks = Effect.fn("RemoteDelegation.assertTakesTasks")(function* (
+    parentThreadId: ThreadId,
+    parentRunId: RunId,
+  ) {
+    const takesTasks = yield* Effect.all([
+      threads.getThreadRecords(parentThreadId, ["runs"], { runIds: [parentRunId] }),
+      projections.hasRunInterruptRequest(parentThreadId, parentRunId),
+    ]).pipe(
+      Effect.map(([{ runs }, stopped]) => !stopped && runs.some(ThreadManagement.isActiveRun)),
+      Effect.tapError((cause) =>
+        Effect.logWarning("remote-delegation.parent-read-failed", { parentThreadId, cause }),
+      ),
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Unable to read the calling thread, so the task was not sent.",
+          }),
+      ),
+    );
+    if (!takesTasks) {
+      return yield* new OrchestratorMcpFailure({
+        code: "parent_not_active",
+        message: "The calling run ended or was stopped before the task was sent.",
+      });
+    }
+  });
+
   /** The peer's project with this thread's repository, or the one the caller named. */
   const resolveRemoteProject = Effect.fn("RemoteDelegation.resolveRemoteProject")(function* (
     scope: ThreadScope,
@@ -411,6 +440,8 @@ const make = Effect.gen(function* () {
                     ),
                   );
           const title = input.title ?? parent.thread.title;
+          // The parent may have been stopped while this waited.
+          yield* assertTakesTasks(scope.thread.threadId, parentRun.id);
           const launched = yield* forwarding
             .call(
               scope,

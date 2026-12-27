@@ -1964,6 +1964,33 @@ it.effect("of two tasks sent there at once, the second is told of the first", ()
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("a task waiting behind another's launch is not sent once the parent is stopped", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, thread } = yield* setupDelegation();
+      yield* Ref.set(
+        thread.afterLaunch,
+        a.threads
+          .dispatch({
+            type: "thread.stop",
+            commandId: CommandId.make("command:stop:during-launch"),
+            threadId: parentThreadId,
+          })
+          .pipe(Effect.orDie, Effect.asVoid),
+      );
+      const results = yield* Effect.forEach(
+        ["API", "Page"],
+        (title) => a.call("delegate_task", { ...delegation(`Build it: ${title}.`, title), title }),
+        { concurrency: "unbounded" },
+      );
+      expect(results.map((result) => result.isError)).toEqual([true, true]);
+      expect(yield* Ref.get(thread.messages)).toHaveLength(1);
+      // The one that was already there when the parent stopped.
+      expect(yield* Ref.get(thread.stops)).toEqual(["thread.stop", "delegated-tasks"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("a delegation repeated after the laptop restarts is still one task", () =>
   Effect.gen(function* () {
     const wire = lossyFetch(yield* FetchHttpClient.Fetch);
