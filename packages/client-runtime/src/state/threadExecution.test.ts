@@ -379,6 +379,22 @@ describe("thread execution presentation", () => {
       unreadableFields: ["runtimeMode"],
       expected: false,
     },
+    {
+      name: "a run of a thread whose modes, which Resume saves first, cannot be read",
+      requests: [],
+      runId: "run-stopped",
+      held: true,
+      unreadableFields: ["runtimeMode", "interactionMode", "title"],
+      expected: true,
+    },
+    ...["worktreePath", "modelSelection", "linkOrigin", "field-of-a-newer-server"].map((field) => ({
+      name: `a run of a thread whose ${field} cannot be read`,
+      requests: [],
+      runId: "run-stopped",
+      held: true,
+      unreadableFields: ["runtimeMode", field],
+      expected: false,
+    })),
   ])("decides whether Resume can start with $name", (input) => {
     const { requests, runId, held, unreadableFields, expected } = input;
     expect(

@@ -284,12 +284,21 @@ describe("thread workflows", () => {
     },
   );
 
-  it("offers no send of a queued message while a setting of the thread cannot be read", () => {
+  it("starts no queued message while a setting of the thread cannot be read", () => {
     const state = (runs: ReadonlyArray<object>, unreadableFields: ReadonlyArray<string>) =>
       deriveThreadQueueWorkflowState({
         thread: { id: "thread", activeProviderThreadId: null, unreadableFields },
         turnItems: [],
-        runs: [...runs, { id: "queued", status: "queued", userMessageId: "message", ordinal: 2 }],
+        runs: [
+          ...runs,
+          {
+            id: "queued",
+            status: "queued",
+            queueHeld: true,
+            userMessageId: "message",
+            ordinal: 2,
+          },
+        ],
         messages: [],
         providerThreads: [],
         providerTurns: [],
@@ -300,6 +309,8 @@ describe("thread workflows", () => {
     expect(state([], ["title"]).canSendNow).toBe(true);
     expect(state(starting, ["title"]).canPromoteToSteer).toBe(true);
     expect(state([], ["runtimeMode"]).canSendNow).toBe(false);
+    expect(state([], ["title"]).canResumeQueue).toBe(true);
+    expect(state([], ["runtimeMode"])).toMatchObject({ isHeld: true, canResumeQueue: false });
     expect(state(starting, ["runtimeMode"]).canPromoteToSteer).toBe(false);
   });
 
