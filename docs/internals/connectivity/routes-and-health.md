@@ -77,7 +77,7 @@ A read behind a privacy prompt or a stalled network mount may never return, and 
 - Reads of the server's own secrets are shared by everyone who asks for the same one and fail after a limit. A place known to be stuck is not tried again while the first attempt is still stuck.
 - However many places are stuck, enough capacity stays free to answer unrelated requests.
 - **A secret that cannot be read is an error, never an absent secret.** Treating it as absent would create a new signing or identity key.
-- What is blocked is reported by path, operation and duration, to people allowed to manage the machine, and clears when it recovers. Others see that something is blocked and not what. A place inside another blocked one is not listed apart, since one fix clears both.
+- What is blocked is reported by path, operation and duration, to people allowed to manage the machine, and clears when it recovers. Others see that something is blocked and not what. A place inside another that is blocked for the same reason is not listed apart, since one fix clears both.
 - A refusal is reported only for a project's own folders and the server's secrets. Any other folder may be unreadable on purpose. macOS lets a folder it protects be inspected and refuses only its listing, so the check lists it.
 
 ## Keeping a link's addresses current

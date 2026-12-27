@@ -239,7 +239,8 @@ const check = (directory: string, path: string, mode: number, cwd?: string) =>
                   if (current.clearOverdue === undefined) {
                     const clearSlot = slots.overdue("spawn");
                     const clearPath = blockedPaths.report({
-                      path,
+                      // The check of whether a folder can be entered names it as `folder/.`.
+                      path: path.replace(/(?<=.)\/\.$/, ""),
                       operation: "start-process",
                       cause: "stalled",
                     });

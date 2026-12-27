@@ -17,25 +17,30 @@ export const checkFolderAccess = Effect.fn("folderAccess.checkFolderAccess")(fun
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
-  // By listing it: macOS privacy protection lets `stat` through.
-  const refusal = probeWithDeadline(
-    "path",
-    fileSystem.readDirectory(folder).pipe(
-      Effect.as("readable" as const),
-      Effect.catch((error) =>
-        Effect.succeed(denialCause(error, platform) ?? ("readable" as const)),
-      ),
-    ),
-    Effect.fail("stalled" as const),
-    folder,
-  ).pipe(Effect.catch((stalled) => Effect.succeed(stalled)));
-  const found = yield* refusal;
-  if (found === "readable" || found === "stalled") return;
-  yield* watchDenied(
-    { path: folder, operation: "read-folder", cause: found },
+  const stillDenied = (cause: "permission" | "privacy"): Effect.Effect<boolean> =>
     Effect.gen(function* () {
-      return (yield* inUse) && (yield* refusal) !== "readable";
-    }),
-    scope,
+      if (!(yield* inUse)) return false;
+      const found = yield* probe;
+      return found === cause || found === "stalled";
+    });
+  // By listing it: macOS privacy protection lets `stat` through.
+  const listing = fileSystem.readDirectory(folder).pipe(
+    Effect.as("readable" as const),
+    Effect.catch((error) => Effect.succeed(denialCause(error, platform) ?? ("readable" as const))),
+    // Part of the call, which outlives a caller that stops waiting: a macOS prompt holds it until
+    // someone answers, perhaps with a refusal.
+    Effect.tap((found) =>
+      found === "readable"
+        ? Effect.void
+        : watchDenied(
+            { path: folder, operation: "read-folder", cause: found },
+            stillDenied(found),
+            scope,
+          ),
+    ),
   );
+  const probe = probeWithDeadline("path", listing, Effect.fail("stalled" as const), folder).pipe(
+    Effect.catch((stalled) => Effect.succeed(stalled)),
+  );
+  yield* probe;
 });

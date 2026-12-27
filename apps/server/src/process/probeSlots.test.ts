@@ -16,6 +16,7 @@ import * as Layer from "effect/Layer";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcTest from "effect/rpc/RpcTest";
@@ -27,6 +28,7 @@ import * as ServerConfig from "../config.ts";
 import * as ScannerFiles from "../project/ScannerFiles.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
+import { checkFolderAccess } from "../workspace/folderAccess.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as BlockedPaths from "./blockedPaths.ts";
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
@@ -114,6 +116,53 @@ it.effect("lists a stalled folder from its deadline until it answers", () => {
     Effect.provideService(ProbeSlots, makeProbeSlots()),
     Effect.provideService(ProbeDeadline, Effect.sleep("1 second")),
     Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+  );
+});
+
+it.effect("lists a folder whose macOS prompt is refused, until access is given", () => {
+  const blockedPaths = BlockedPaths.makeBlockedPaths();
+  const listed = () => blockedPaths.current().map(({ path, cause }) => `${cause} ${path}`);
+  let access: "asking" | "refused" | "given" = "asking";
+  const answered = Deferred.makeUnsafe<void>();
+  // What Node reports for a privacy refusal, which Effect does not tag as a permission error.
+  const refused = PlatformError.systemError({
+    _tag: "Unknown",
+    module: "FileSystem",
+    method: "readDirectory",
+    pathOrDescriptor: "/Users/me/Documents/app",
+    cause: Object.assign(new Error("operation not permitted"), { code: "EPERM" }),
+  });
+  const readDirectory = () =>
+    (access === "asking" ? Deferred.await(answered) : Effect.void).pipe(
+      Effect.andThen(
+        Effect.suspend(() => (access === "given" ? Effect.succeed([]) : Effect.fail(refused))),
+      ),
+    );
+  return Effect.gen(function* () {
+    const check = yield* checkFolderAccess(
+      "/Users/me/Documents/app",
+      Effect.succeed(true),
+      yield* Effect.scope,
+    ).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust("1 second");
+    yield* Fiber.join(check);
+    expect(listed()).toEqual(["stalled /Users/me/Documents/app"]);
+    access = "refused";
+    yield* Deferred.succeed(answered, undefined);
+    yield* TestClock.adjust(0);
+    expect(listed()).toEqual(["privacy /Users/me/Documents/app"]);
+    yield* TestClock.adjust("15 seconds");
+    expect(listed()).toEqual(["privacy /Users/me/Documents/app"]);
+    access = "given";
+    yield* TestClock.adjust("15 seconds");
+    expect(listed()).toEqual([]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(ProbeSlots, makeProbeSlots()),
+    Effect.provideService(ProbeDeadline, Effect.sleep("1 second")),
+    Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+    Effect.provideService(HostProcess.Platform, "darwin"),
+    Effect.provide(FileSystem.layerNoop({ readDirectory })),
   );
 });
 

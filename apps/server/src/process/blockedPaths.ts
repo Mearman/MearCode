@@ -38,14 +38,16 @@ export const makeBlockedPaths = (): BlockedPaths => {
 
   const changed = () => {
     const all = [...reported.values()].map(({ blocked }) => blocked);
-    // A place inside another blocked one has the same fix, so only the outer one is listed.
+    // A place inside another that is blocked for the same reason has the same fix.
     listed = all
       .filter(
         (blocked, index) =>
-          !all.some((other, otherIndex) =>
-            other.path === blocked.path
-              ? otherIndex < index
-              : isAtOrBelow(blocked.path, other.path),
+          !all.some(
+            (other, otherIndex) =>
+              other.cause === blocked.cause &&
+              (other.path === blocked.path
+                ? otherIndex < index
+                : isAtOrBelow(blocked.path, other.path)),
           ),
       )
       .slice(0, MAX_LISTED);
