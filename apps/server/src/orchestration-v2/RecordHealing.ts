@@ -731,6 +731,7 @@ export const readUnreadableRecords = Effect.fn("RecordHealing.readUnreadableReco
 
 interface Outcome {
   readonly hidden: ReadonlyArray<string>;
+  readonly hiddenCount: number;
   readonly hiddenMessages: number;
   readonly rebuilt: ReadonlyArray<string>;
   readonly returned: ReadonlyArray<string>;
@@ -739,17 +740,22 @@ interface Outcome {
   readonly stopped: boolean;
 }
 
-/** One message for everything a heal did, without any of the records' content. */
+/**
+ * One message for everything a heal did, without any of the records' content. It stays in the
+ * thread, so it says what happened then and stays true when the thread is changed or rewound.
+ */
 const noteMessage = (outcome: Outcome) =>
   [
     ...(outcome.hidden.length === 0
       ? []
       : [
-          `This version cannot read ${listOf(outcome.hidden)} of this thread${
+          `This version could not read ${listOf(outcome.hidden)} of this thread${
             outcome.hiddenMessages === 0
               ? ""
               : ` with ${countOf("messages", outcome.hiddenMessages)}`
-          }. They are hidden here and kept in the database.`,
+          }. ${
+            outcome.hiddenCount + outcome.hiddenMessages === 1 ? "It is" : "They are"
+          } hidden here and kept in the database.`,
         ]),
     ...(outcome.rebuilt.length === 0
       ? []
@@ -759,7 +765,7 @@ const noteMessage = (outcome: Outcome) =>
       : [`Brought back ${listOf(outcome.returned)} that an earlier version could not read.`]),
     ...(outcome.lostSettings
       ? [
-          "This version cannot read the settings of this thread. Set the ones it asks for to go on, unless the thread was being moved to another environment.",
+          "This version could not read the settings of this thread. Set the ones it asks for to go on, unless the thread was being moved to another environment.",
         ]
       : []),
     ...(outcome.newConversation
@@ -1126,6 +1132,7 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
     );
   const outcome: Outcome = {
     hidden: describe(hidden),
+    hiddenCount: [...hidden.values()].reduce((sum, amount) => sum + amount, 0),
     hiddenMessages,
     rebuilt: [...rebuilt].map(([name, amount]) => rebuiltOf(name, amount)),
     returned: describe(returned),
