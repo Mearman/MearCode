@@ -533,6 +533,23 @@ jobs:
           T3CODE_CLIENT_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/client-wire-benchmark.json
         run: vp test run benchmarks/wireEfficiency.test.ts
 
+      # Not part of the cached suite: its servers read files the cache does not track.
+      - name: Measure a direct connection
+        if: >-
+          !cancelled() &&
+          (needs.changes.outputs.test_packages == '' ||
+          contains(needs.changes.outputs.test_packages, '@t3tools/client-runtime'))
+        working-directory: packages/client-runtime
+        env:
+          T3CODE_DIRECT_CONNECTION_REPORT_PATH: ${{ runner.temp }}/t3code-direct-connection.md
+        run: |
+          failed=0
+          vp test run --config vite.benchmark.config.ts || failed=$?
+          if test -f "$T3CODE_DIRECT_CONNECTION_REPORT_PATH"; then
+            cat "$T3CODE_DIRECT_CONNECTION_REPORT_PATH" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$failed"
+
       - name: Detect client wire benchmark report
         id: client_wire_benchmark
         if: always()
