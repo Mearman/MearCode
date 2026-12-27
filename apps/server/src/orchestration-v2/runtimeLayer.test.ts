@@ -6555,14 +6555,14 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         SET payload_json = json_set(payload_json, '$.projectId', 7), project_id = ''
         WHERE thread_id = ${threadId}
       `;
-      assert.include((yield* shellOf(threadId))?.unreadableFields, "projectId");
+      assert.deepEqual((yield* shellOf(threadId))?.unreadableFields, ["projectId"]);
       yield* workspace.moveWorkspace({ threadId, target });
       const { thread, runs } = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(thread.projectId, projectId);
       assert.isUndefined(thread.unreadableFields?.[0]);
       assert.deepEqual(
-        runs.map((run) => [run.id, run.status, run.queueHeld]),
-        waiting.map((run) => [run.id, "queued", true]),
+        runs.map(({ id, status, queueHeld }) => ({ id, status, queueHeld })),
+        waiting.map(({ id, status }) => ({ id, status, queueHeld: true })),
       );
     }).pipe(Effect.scoped),
   );
