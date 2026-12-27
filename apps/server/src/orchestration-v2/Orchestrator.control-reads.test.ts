@@ -54,7 +54,6 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { openCodeBoundaryAfterProviderTurn } from "@t3tools/provider-opencode/testing";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 
 declare module "node:sqlite" {
@@ -4708,7 +4707,7 @@ it.effect.each([
     forksFromTurn: false,
   },
   {
-    name: "starts from the history when that turn's place is lost",
+    name: "leaves it to the agent to leave out a later turn whose place is lost",
     place: "lost",
     forksFromTurn: true,
   },
@@ -4735,11 +4734,13 @@ it.effect.each([
               Effect.succeed({ ...existingProviderThread!, ...nativeThread("native:fresh") }),
             forkThread: (fork) =>
               Effect.sync(() => {
+                const source = fork.sourceProviderTurns?.find(
+                  (turn) => turn.id === fork.providerTurnId,
+                );
                 providerCalls.push({
-                  openCodeCutsAt: openCodeBoundaryAfterProviderTurn(
-                    fork.sourceProviderTurns ?? [],
-                    fork.providerTurnId!,
-                  ),
+                  laterTurns: fork.sourceProviderTurns
+                    ?.filter((turn) => turn.ordinal > source!.ordinal)
+                    .map((turn) => turn.nativeTurnRef),
                 });
                 return {
                   ...fork.sourceProviderThread,
@@ -4801,8 +4802,17 @@ it.effect.each([
     yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
     assert.deepEqual(
       providerCalls,
-      place === "known" && forksFromTurn
-        ? [{ openCodeCutsAt: "native:later-turn" }, "native:forked"]
+      forksFromTurn
+        ? [
+            {
+              laterTurns: [
+                place === "known"
+                  ? { driver: adapter.driver, nativeId: "native:later-turn", strength: "strong" }
+                  : { driver: adapter.driver, nativeId: null, strength: "none" },
+              ],
+            },
+            "native:forked",
+          ]
         : ["native:fresh"],
     );
   }).pipe(Effect.provide(layer));

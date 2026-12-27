@@ -279,7 +279,7 @@ import {
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
-import { hidesBoundary, withSetAsideTurns } from "./RecordHealing.ts";
+import { withSetAsideTurns } from "./RecordHealing.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
@@ -11293,16 +11293,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       sourceProjection === null || sourceRun === null
         ? undefined
         : providerThreadForRun(sourceProjection, sourceRun);
-    const sourceSetAsideTurns =
-      pendingForkTransfer === undefined
-        ? undefined
-        : yield* mapDispatchError(command)(
-            projectionStore.getSetAsideProviderTurns(pendingForkTransfer.sourceThreadId),
-          );
     const sourceProviderTurns =
-      sourceProjection === null || sourceSetAsideTurns === undefined
+      sourceProjection === null || pendingForkTransfer === undefined
         ? []
-        : withSetAsideTurns(sourceProjection.providerTurns, sourceSetAsideTurns);
+        : withSetAsideTurns(
+            sourceProjection.providerTurns,
+            yield* mapDispatchError(command)(
+              projectionStore.getSetAsideProviderTurns(pendingForkTransfer.sourceThreadId),
+            ),
+          );
     const sourceProviderTurnId =
       sourceProjection === null || sourceRun === null || sourceRun.activeAttemptId === null
         ? undefined
@@ -11424,12 +11423,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 pendingForkTransfer.sourceProviderInstanceId === modelSelection.instanceId,
               hasStrongNativeSource:
                 sourceProviderThread?.nativeThreadRef?.strength === "strong" &&
-                !sourceSessionLostForkHistory &&
-                !(
-                  sourceSetAsideTurns !== undefined &&
-                  hidesBoundary(sourceSetAsideTurns, sourceProviderThread.id, sourceProviderTurn)
-                ),
-              hasNativeTurnBoundary: sourceProviderTurn?.nativeTurnRef != null,
+                !sourceSessionLostForkHistory,
+              hasNativeTurnBoundary: sourceProviderTurn?.nativeTurnRef?.nativeId != null,
               sourceRunStatus: sourceRun.status,
               fromSpecificTurn: forkFromSpecificTurn,
               sourceBusy: sourceRunsAfterFork.some(isActiveRun),

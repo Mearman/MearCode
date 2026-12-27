@@ -646,6 +646,15 @@ describe("CodexAdapter fork boundary", () => {
       });
 
       assert.deepEqual(boundary, { lastTurnId: undefined, rollbackTurnCount: 1 });
+
+      const lostTurn = makeProviderTurn("provider-turn-lost", 3, null, now);
+      const uncounted = yield* CodexAdapter.resolveCodexForkBoundary({
+        sourceProviderThread: makeProviderThread(now),
+        sourceProviderTurns: [firstTurn, secondTurn, lostTurn],
+        providerTurnId: firstTurn.id,
+        targetThreadId: ThreadId.make("thread-codex-fork-target"),
+      }).pipe(Effect.flip);
+      assert.equal(uncounted._tag, "ProviderAdapterForkThreadError");
     }),
   );
 });
@@ -7290,7 +7299,28 @@ describe("CodexAdapter subagents, rollback, fork & unconfirmed Stop", () => {
       ],
       expected: ["kept"],
     },
-  ])("rewinding Codex twice $name", ({ initialNativeTurns, target, turns, expected }) =>
+    {
+      name: "past the only later turn reverts it though its id is lost",
+      initialNativeTurns: ["kept", "unknown"],
+      target: "kept" as const,
+      turns: [
+        { id: "kept", ordinal: 1, nativeId: "kept" },
+        { id: "lost", ordinal: 2, nativeId: null },
+      ],
+      expected: ["kept"],
+    },
+    {
+      name: "to thread start fails while the first turn's id is lost",
+      initialNativeTurns: ["unknown", "later"],
+      target: "thread_start" as const,
+      turns: [
+        { id: "lost", ordinal: 1, nativeId: null },
+        { id: "later", ordinal: 2, nativeId: "later" },
+      ],
+      expected: ["unknown", "later"],
+      refused: true,
+    },
+  ])("rewinding Codex twice $name", ({ initialNativeTurns, target, turns, expected, refused }) =>
     Effect.gen(function* () {
       const nativeTurns = [...initialNativeTurns];
       const { thread } = yield* openCodexHarness({
@@ -7330,10 +7360,11 @@ describe("CodexAdapter subagents, rollback, fork & unconfirmed Stop", () => {
               appRunOrdinal: targetTurn.ordinal,
               providerTurn: { ...targetTurn, ordinal: 4 },
             };
-      yield* thread.rollback(rollbackTarget, providerThreadTurns);
-      assert.deepEqual(nativeTurns, expected);
-      yield* thread.rollback(rollbackTarget, providerThreadTurns);
-      assert.deepEqual(nativeTurns, expected);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const result = yield* Effect.result(thread.rollback(rollbackTarget, providerThreadTurns));
+        assert.equal(result._tag, refused === true ? "Failure" : "Success");
+        assert.deepEqual(nativeTurns, expected);
+      }
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

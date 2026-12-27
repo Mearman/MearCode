@@ -1300,33 +1300,34 @@ const terminalTurnsAfterBoundary = (
   );
 };
 
-const resolveCodexForkRollbackTurnCount = Effect.fn("CodexAdapter.resolveForkRollbackTurnCount")(
-  function* (input: ProviderAdapter.ProviderAdapterForkThreadInput) {
-    if (input.providerTurnId === undefined || input.sourceProviderTurns === undefined) {
-      return 0;
-    }
+const resolveCodexForkRollbackTurns = Effect.fn("CodexAdapter.resolveForkRollbackTurns")(function* (
+  input: ProviderAdapter.ProviderAdapterForkThreadInput,
+) {
+  if (input.providerTurnId === undefined || input.sourceProviderTurns === undefined) {
+    return [];
+  }
 
-    const rollbackTurns = terminalTurnsAfterBoundary(
-      providerTurnsForThread(input.sourceProviderTurns, input.sourceProviderThread),
-      input.providerTurnId,
-    );
-    if (rollbackTurns === null) {
-      return yield* new ProviderAdapter.ProviderAdapterForkThreadError({
-        driver: CODEX_PROVIDER,
-        providerThreadId: input.sourceProviderThread.id,
-        cause: `Cannot fork Codex thread from provider turn ${input.providerTurnId}: source turn was not found in provider thread ${input.sourceProviderThread.id}.`,
-      });
-    }
+  const rollbackTurns = terminalTurnsAfterBoundary(
+    providerTurnsForThread(input.sourceProviderTurns, input.sourceProviderThread),
+    input.providerTurnId,
+  );
+  if (rollbackTurns === null) {
+    return yield* new ProviderAdapter.ProviderAdapterForkThreadError({
+      driver: CODEX_PROVIDER,
+      providerThreadId: input.sourceProviderThread.id,
+      cause: `Cannot fork Codex thread from provider turn ${input.providerTurnId}: source turn was not found in provider thread ${input.sourceProviderThread.id}.`,
+    });
+  }
 
-    return rollbackTurns.length;
-  },
-);
+  return rollbackTurns;
+});
 
 /** Codex lastTurnId is inclusive, atomically omitting later turns even in paginated threads. */
 export const resolveCodexForkBoundary = Effect.fn("CodexAdapter.resolveForkBoundary")(function* (
   input: ProviderAdapter.ProviderAdapterForkThreadInput,
 ) {
-  const rollbackTurnCount = yield* resolveCodexForkRollbackTurnCount(input);
+  const rollbackTurns = yield* resolveCodexForkRollbackTurns(input);
+  const rollbackTurnCount = rollbackTurns.length;
   if (input.providerTurnId === undefined || input.sourceProviderTurns === undefined) {
     return { lastTurnId: undefined, rollbackTurnCount };
   }
@@ -1337,6 +1338,14 @@ export const resolveCodexForkBoundary = Effect.fn("CodexAdapter.resolveForkBound
   ).find((turn) => turn.id === input.providerTurnId);
   const nativeTurnId = boundaryTurn?.nativeTurnRef?.nativeId;
   if (nativeTurnId === null || nativeTurnId === undefined) {
+    // A turn without its id can be a /goal control turn, so the count could drop a kept turn.
+    if (rollbackTurns.some((turn) => turn.nativeTurnRef?.nativeId === null)) {
+      return yield* new ProviderAdapter.ProviderAdapterForkThreadError({
+        driver: CODEX_PROVIDER,
+        providerThreadId: input.sourceProviderThread.id,
+        cause: `Cannot fork Codex thread from provider turn ${input.providerTurnId}: neither it nor a later turn has a recorded native turn ID.`,
+      });
+    }
     return { lastTurnId: undefined, rollbackTurnCount };
   }
 
@@ -11569,11 +11578,17 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const nativeTurnIds = rollbackTurns.flatMap(
                 (turn) => turn.nativeTurnRef?.nativeId ?? [],
               );
-              if (keptNativeTurnId === null && nativeTurnIds.length === 0) {
+              if (
+                keptNativeTurnId === null &&
+                ProviderAdapter.isNextNativeTurnLost(rollbackTurns, {
+                  providerThreadId: threadInput.providerThread.id,
+                  ordinal: 0,
+                })
+              ) {
                 return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
                   driver: CODEX_PROVIDER,
                   providerThreadId: threadInput.providerThread.id,
-                  cause: `Cannot roll back Codex thread ${threadId}: no recorded native turn IDs are available for the turns being removed.`,
+                  cause: `Cannot roll back Codex thread ${threadId}: the first turn being removed has no recorded native turn ID.`,
                 });
               }
               // Subagents can outlive the parent turn that spawned them; reverting only the

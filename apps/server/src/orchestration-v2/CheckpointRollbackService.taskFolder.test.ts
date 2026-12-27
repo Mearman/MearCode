@@ -46,7 +46,10 @@ import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import type { ProviderAdapterRollbackThreadInput } from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  ProviderAdapterRollbackThreadError,
+  type ProviderAdapterRollbackThreadInput,
+} from "@t3tools/provider-core/server/ProviderAdapter";
 import { openCodeBoundaryAfterProviderTurn } from "@t3tools/provider-opencode/testing";
 import { resolveCodexRollbackTurnCount } from "./Adapters/CodexAdapter.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -78,6 +81,8 @@ interface State extends TaskFoldersTestState {
   readonly restoreCommands?: Array<TaskFolders.ProjectCommandsNow>;
   /** What each rewind asked of the agent. */
   readonly rollbacks?: Array<ProviderAdapterRollbackThreadInput>;
+  /** The agent cannot tell where to cut its conversation. */
+  readonly agentRefuses?: boolean;
 }
 
 const layerFor = (state: State) => {
@@ -112,7 +117,20 @@ const layerFor = (state: State) => {
       makeRollbackAdapter({
         instanceId: providerInstanceId,
         driver,
-        onRollbackThread: (input) => Effect.sync(() => void state.rollbacks?.push(input)),
+        onRollbackThread: (input) =>
+          Effect.suspend(() => {
+            state.rollbacks?.push(input);
+            return state.agentRefuses === true
+              ? Effect.fail(
+                  new ProviderAdapterRollbackThreadError({
+                    driver,
+                    providerThreadId: input.providerThread.id,
+                    checkpointId: input.target.checkpointId,
+                    cause: "no place to cut",
+                  }),
+                )
+              : Effect.void;
+          }),
       }),
     ]),
     {
@@ -483,7 +501,10 @@ const withThread = <A, E>(
   test: (
     thread: Effect.Success<ReturnType<typeof taskFolderThread>>,
   ) => Effect.Effect<A, E, Layer.Success<ReturnType<typeof layerFor>>>,
-  link: Pick<State, "linkOrigin" | "managedPolicy" | "restoreCommands" | "rollbacks"> = {},
+  link: Pick<
+    State,
+    "agentRefuses" | "linkOrigin" | "managedPolicy" | "restoreCommands" | "rollbacks"
+  > = {},
 ) => {
   const state: State = {
     workspaceRoot: "/unset",
@@ -638,7 +659,23 @@ it.live.each([
     rewindTo: 2,
     cut: { codexTurnsDropped: 1, openCodeCutsAt: "native-turn:3" },
   },
-])("the agent forgets $name", ({ alone, whole, rewindTo, cut }) => {
+  {
+    name: "a later turn whose own record cannot be read at all",
+    alone: [],
+    whole: [],
+    broken: [3],
+    rewindTo: 2,
+    cut: { codexTurnsDropped: 1, openCodeCutsAt: undefined },
+  },
+  {
+    name: "every turn when one of their records cannot be read at all",
+    alone: [],
+    whole: [],
+    broken: [2],
+    rewindTo: 0,
+    cut: { codexTurnsDropped: 3, openCodeCutsAt: undefined },
+  },
+])("the agent forgets $name", ({ alone, whole, broken = [], rewindTo, cut }) => {
   const rollbacks: Array<ProviderAdapterRollbackThreadInput> = [];
   return withThread(
     { projectIsRepository: true },
@@ -652,20 +689,22 @@ it.live.each([
         yield* sql`UPDATE orchestration_v2_projection_provider_turns
           SET payload_json = json_set(payload_json, '$.model', 0)
           WHERE provider_turn_id IN ${sql.in(alone.map((ordinal) => `turn:rewind:${ordinal}`))}`;
+        yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json = '{}'
+          WHERE provider_turn_id IN ${sql.in(broken.map((ordinal) => `turn:rewind:${ordinal}`))}`;
         yield* sql`UPDATE orchestration_v2_projection_run_attempts SET payload_json = '{}'
           WHERE attempt_id IN ${sql.in(whole.map((ordinal) => `attempt:rewind:${ordinal}`))}`;
         yield* projections.healThread(threadId, yield* DateTime.now);
 
         yield* thread.rewind(rewindTo);
 
-        assert.equal(yield* read(file), String(rewindTo));
+        assert.equal(yield* read(file), rewindTo === 0 ? null : String(rewindTo));
         assert.deepEqual(yield* Effect.forEach(rollbacks, cutBy), [cut]);
       }),
     { rollbacks },
   );
 });
 
-it.live("changes nothing when a later turn's place in the agent's conversation is lost", () => {
+it.live("changes nothing when the agent cannot go back past a turn that it cannot place", () => {
   const rollbacks: Array<ProviderAdapterRollbackThreadInput> = [];
   return withThread(
     { projectIsRepository: true },
@@ -682,12 +721,23 @@ it.live("changes nothing when a later turn's place in the agent's conversation i
 
         const refused = yield* Effect.flip(thread.rewind(2));
 
-        assert.include(refused.message, "cannot read a later turn");
+        assert.equal(refused._tag, "CheckpointRollbackExecutionError");
         assert.equal(yield* read(file), "3");
         assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed", "completed"]);
-        assert.deepEqual(rollbacks, []);
+        assert.deepEqual(
+          rollbacks.map((rollback) =>
+            rollback.providerThreadTurns.map((turn) => [turn.ordinal, turn.nativeTurnRef]),
+          ),
+          [
+            [
+              [1, { driver, nativeId: "native-turn:1", strength: "strong" }],
+              [2, { driver, nativeId: "native-turn:2", strength: "strong" }],
+              [3, { driver, nativeId: null, strength: "none" }],
+            ],
+          ],
+        );
       }),
-    { rollbacks },
+    { rollbacks, agentRefuses: true },
   );
 });
 

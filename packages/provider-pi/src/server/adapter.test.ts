@@ -1277,6 +1277,36 @@ describe("PiAdapter", () => {
       }),
   );
 
+  piTest(
+    "neither rewinds nor forks to before a turn whose session entry is lost",
+    Effect.gen(function* () {
+      const forkFake = yield* makeFakePi();
+      const { fake, thread } = yield* openPi({ forkFake });
+      const { id } = thread.currentProviderThread();
+      const inFile = { nativeThreadRef: piRef(FAKE_SESSION_FILE) };
+      const kept = piTurn(id, 1, piRef("u1"), inFile);
+      const turns = [
+        kept,
+        piTurn(id, 2, { ...piRef("u2"), nativeId: null, strength: "none" }),
+        piTurn(id, 3, piRef("u3"), inFile),
+      ];
+      fake.queueEntries(UNCAPTURED_TREE);
+      assert.equal(
+        (yield* thread.rollback(turnCheckpoint(kept), turns).pipe(Effect.result))._tag,
+        "Failure",
+      );
+      const forked = yield* thread
+        .fork({
+          targetThreadId: ThreadId.make("fork-before-lost-turn"),
+          providerTurnId: kept.id,
+          sourceProviderTurns: turns,
+        })
+        .pipe(Effect.result);
+      assert.equal(forked._tag, "Failure");
+      assert.isEmpty([...fake.requestsOf("fork"), ...forkFake.requestsOf("fork")]);
+    }),
+  );
+
   piEach(
     [
       { historical: false, label: "the latest turn" },

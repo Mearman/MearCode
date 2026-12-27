@@ -632,7 +632,10 @@ export const layer: Layer.Layer<
           // A run whose turn is set aside alone still shows, and the agent can have kept that turn.
           providerTurns: withSetAsideTurns(
             projection.providerTurns,
-            yield* projections.getSetAsideProviderTurns(rewind.threadId),
+            // One without an id would hide another turn of its run that has one.
+            (yield* projections.getSetAsideProviderTurns(rewind.threadId)).filter(
+              (turn) => turn.nativeTurnRef?.nativeId !== null,
+            ),
           ),
         },
         providerThreadId: rewind.providerThreadId,

@@ -8880,6 +8880,55 @@ describe("ClaudeAdapter rollback", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("goes back past a later turn whose own place is lost", () =>
+    Effect.gen(function* () {
+      const uuid = "00000000-0000-4000-8000-000000000267";
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Run.");
+      yield* h.claude.emitAll([F.assistantText("Done.", { uuid }), F.result({ result: "Done." })]);
+      yield* h.awaitTerminal(1);
+      const turn = h.lastProviderTurn();
+      const rollbackTo = (target: ProviderAdapter.ProviderAdapterRollbackTarget) =>
+        h.runtime.rollbackThread({
+          providerThread: h.lastProviderThread(),
+          target,
+          providerThreadTurns: [
+            turn,
+            {
+              id: ProviderTurnId.make("lost"),
+              providerThreadId: turn.providerThreadId,
+              nodeId: turn.nodeId,
+              runAttemptId: null,
+              nativeTurnRef: {
+                driver: ClaudeAdapter.CLAUDE_PROVIDER,
+                nativeId: null,
+                strength: "none",
+              },
+              ordinal: 2,
+              status: "completed",
+              startedAt: null,
+              completedAt: null,
+            },
+          ],
+        });
+
+      const toTurn = yield* rollbackTo({
+        type: "provider_turn",
+        checkpointId: CheckpointId.make("cp-lost-turn"),
+        appRunOrdinal: 1,
+        providerTurn: turn,
+      });
+      assert.equal(toTurn.providerThread.nativeConversationHeadRef?.nativeId, uuid);
+
+      const toStart = yield* rollbackTo({
+        type: "thread_start",
+        checkpointId: CheckpointId.make("cp-lost-start"),
+        appRunOrdinal: 0,
+      });
+      assert.isNull(toStart.providerThread.nativeConversationHeadRef);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("forks from a turn that replied before a worktree handoff detached its session", () =>
     Effect.gen(function* () {
       const uuid = "00000000-0000-4000-8000-0000000009aa";

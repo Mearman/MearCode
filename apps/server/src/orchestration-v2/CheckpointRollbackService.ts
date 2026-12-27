@@ -41,7 +41,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
 import * as ProjectStore from "./ProjectStore.ts";
-import { hidesBoundary, withSetAsideTurns } from "./RecordHealing.ts";
+import { withSetAsideTurns } from "./RecordHealing.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { RuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
@@ -50,9 +50,6 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 export const ROLLBACK_FAILED_MESSAGE =
   "The provider could not roll back this conversation. Try again; if it keeps failing, check the provider and server logs.";
 
-const UNREADABLE_TURN_MESSAGE =
-  "This version cannot read a later turn of this conversation, so the agent cannot go back past it. Fork the thread before that turn instead.";
-
 export class CheckpointRollbackExecutionError extends Schema.TaggedError<CheckpointRollbackExecutionError>()(
   "CheckpointRollbackExecutionError",
   {
@@ -60,7 +57,6 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
       "rollback-target-invalid",
       "active-provider-changed",
       "provider-turn-unavailable",
-      "provider-turn-unreadable",
       "unexpected-failure",
       "shared-workspace",
     ]),
@@ -78,8 +74,6 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
         return `Active provider changed before rollback target ${this.checkpointId} could execute on thread ${this.threadId}.`;
       case "provider-turn-unavailable":
         return `Provider turn for rollback target ${this.checkpointId} is unavailable on provider thread ${this.providerThreadId}.`;
-      case "provider-turn-unreadable":
-        return UNREADABLE_TURN_MESSAGE;
       case "shared-workspace":
         return SHARED_WORKSPACE_RESTORE_MESSAGE;
       case "unexpected-failure":
@@ -100,7 +94,6 @@ const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingErro
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
-  if (error.reason === "provider-turn-unreadable") return UNREADABLE_TURN_MESSAGE;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
     ? GIT_INDEX_LOCKED_DETAIL
@@ -309,7 +302,7 @@ export const layer: Layer.Layer<
 
       const targetTurn =
         rollbackTarget.type === "provider_turn" ? rollbackTarget.providerTurn : undefined;
-      const laterSetAsideTurns = [...setAsideTurns.turns, ...setAsideTurns.unreadable].filter(
+      const laterSetAsideTurns = setAsideTurns.filter(
         (turn) =>
           turn.providerThreadId === providerThread.id && turn.ordinal > (targetTurn?.ordinal ?? 0),
       );
@@ -325,20 +318,6 @@ export const layer: Layer.Layer<
       const nonTruncatingProvider =
         existingSession?.capabilities.threads.canRollbackThread === true &&
         existingSession.capabilities.checkpointing.providerCanRollbackConversation === false;
-      // Refused before any file changes: the agent could keep the turn that the thread drops.
-      if (
-        !nothingToDiscard &&
-        !nonTruncatingProvider &&
-        providerThread.nativeThreadRef?.nativeId != null &&
-        hidesBoundary(setAsideTurns, providerThread.id, targetTurn)
-      ) {
-        return yield* new CheckpointRollbackExecutionError({
-          reason: "provider-turn-unreadable",
-          threadId: input.threadId,
-          providerThreadId: input.providerThreadId,
-          checkpointId: input.checkpointId,
-        });
-      }
 
       const isolated = isCheckpointRestoreIsolated(context.thread, scope, taskFolder, {
         fileSystem,

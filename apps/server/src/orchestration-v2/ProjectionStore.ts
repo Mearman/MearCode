@@ -1517,7 +1517,7 @@ export interface ProjectionStoreV2Shape {
   /** The provider turns that the thread no longer shows but its agent still remembers. */
   readonly getSetAsideProviderTurns: (
     threadId: ThreadId,
-  ) => Effect.Effect<RecordHealing.SetAsideProviderTurns, ProjectionStoreV2Error>;
+  ) => Effect.Effect<ReadonlyArray<OrchestrationV2ProviderTurn>, ProjectionStoreV2Error>;
   /**
    * Keeps what was set aside from the runs, and the named provider turns, out of the thread for
    * good. Runs in the write transaction of the rewind that discards them.

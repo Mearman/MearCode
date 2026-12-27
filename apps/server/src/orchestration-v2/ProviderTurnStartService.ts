@@ -115,7 +115,7 @@ import {
   knownProviderFailureMessage,
   makeProviderFailure,
 } from "@t3tools/provider-core/server/failure";
-import { hidesBoundary, withSetAsideTurns } from "./RecordHealing.ts";
+import { withSetAsideTurns } from "./RecordHealing.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -2684,12 +2684,9 @@ export const layer: Layer.Layer<
           const sourceAttempt = sourceProjection.attempts.find(
             (candidate) => candidate.id === sourceRun?.activeAttemptId,
           );
-          const setAsideTurns = yield* projectionStore.getSetAsideProviderTurns(
-            nativeForkTransfer.sourceThreadId,
-          );
           const sourceProviderTurns = withSetAsideTurns(
             sourceProjection.providerTurns,
-            setAsideTurns,
+            yield* projectionStore.getSetAsideProviderTurns(nativeForkTransfer.sourceThreadId),
           );
           const sourceProviderTurn =
             latestProviderTurnForAttempt(sourceProviderTurns, sourceAttempt?.id) ??
@@ -2707,12 +2704,10 @@ export const layer: Layer.Layer<
           let nativeForkFailure: string | undefined;
           if (
             (sourceRun.status === "completed" || sourceRun.status === "waiting") &&
-            // The fork would copy a turn that it cannot leave out, so it starts from the history.
-            !hidesBoundary(setAsideTurns, sourceProviderThread.id, sourceProviderTurn) &&
             (!sourceBusy ||
               canForkBusySourceNatively(
                 session.providerSession.capabilities,
-                sourceProviderTurn?.nativeTurnRef != null,
+                sourceProviderTurn?.nativeTurnRef?.nativeId != null,
               ))
           ) {
             const sourceMessage = (yield* projectionStore.getThreadRecords(

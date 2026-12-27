@@ -187,7 +187,7 @@ export function makeRollbackAdapter(options: {
   readonly capabilities?: OrchestrationV2ProviderCapabilities;
   readonly onRollbackThread?: (
     input: ProviderAdapter.ProviderAdapterRollbackThreadInput,
-  ) => Effect.Effect<void>;
+  ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterRollbackThreadError>;
 }): ProviderAdapter.ProviderAdapter["Service"] {
   const driver = options.driver ?? ProviderDriverKind.make("codex");
   const capabilities = options.capabilities ?? CodexProviderCapabilities;

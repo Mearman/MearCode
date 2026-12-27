@@ -14,6 +14,7 @@ import {
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ServerUnreadableRecords } from "@t3tools/contracts/server";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { holdQueuedRun } from "@t3tools/shared/queueWait";
@@ -22,6 +23,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
@@ -1191,15 +1193,6 @@ export const readSetAsideRuns = (sql: SqlClient.SqlClient, threadId: ThreadId) =
     ORDER BY ordinal
   `;
 
-/** The agent's own turns that are set aside, but that its conversation still holds. */
-export interface SetAsideProviderTurns {
-  readonly turns: ReadonlyArray<OrchestrationV2ProviderTurn>;
-  /** Those whose place in the agent's conversation cannot be told from what is left of them. */
-  readonly unreadable: ReadonlyArray<
-    Pick<OrchestrationV2ProviderTurn, "id" | "providerThreadId" | "runAttemptId" | "ordinal">
-  >;
-}
-
 // Every payload field by which an adapter finds where a turn starts in its conversation.
 const decodeTurnPlace = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -1217,6 +1210,10 @@ const decodeTurnPlace = Schema.decodeUnknownOption(
 
 const ENDED_TURN = ["completed", "interrupted", "failed", "cancelled"] as const;
 
+/**
+ * The agent's own turns that are set aside, but that its conversation still holds. One whose place
+ * there cannot be told from what is left of it has a `nativeTurnRef` without an id.
+ */
 export const readSetAsideProviderTurns = Effect.fn("RecordHealing.readSetAsideProviderTurns")(
   function* (sql: SqlClient.SqlClient, threadId: ThreadId) {
     const rows = yield* sql<{
@@ -1226,6 +1223,7 @@ export const readSetAsideProviderTurns = Effect.fn("RecordHealing.readSetAsidePr
       readonly run_attempt_id: string | null;
       readonly ordinal: number;
       readonly status: string;
+      readonly driver: string;
       readonly payload_json: string;
     }>`
       WITH rolled_back(attempt_id) AS (
@@ -1244,9 +1242,12 @@ export const readSetAsideProviderTurns = Effect.fn("RecordHealing.readSetAsidePr
         json_extract(columns_json, '$.node_id') AS node_id,
         json_extract(columns_json, '$.run_attempt_id') AS run_attempt_id,
         json_extract(columns_json, '$.ordinal') AS ordinal,
-        json_extract(columns_json, '$.status') AS status, payload_json
+        json_extract(columns_json, '$.status') AS status, conversation.driver,
+        fork_healed_records.payload_json
       FROM fork_healed_records
-      WHERE thread_id = ${threadId} AND record_kind = 'provider_turns'
+      JOIN orchestration_v2_projection_provider_threads AS conversation
+        ON conversation.provider_thread_id = json_extract(columns_json, '$.provider_thread_id')
+      WHERE fork_healed_records.thread_id = ${threadId} AND record_kind = 'provider_turns'
         AND replacement_json IS NULL AND discarded = 0
         AND COALESCE(json_extract(columns_json, '$.run_attempt_id'), '') NOT IN rolled_back
         -- An agent that reports the turn again stores it anew.
@@ -1256,50 +1257,35 @@ export const readSetAsideProviderTurns = Effect.fn("RecordHealing.readSetAsidePr
         )
       ORDER BY ordinal
     `;
-    const turns: Array<OrchestrationV2ProviderTurn> = [];
-    const unreadable: Array<SetAsideProviderTurns["unreadable"][number]> = [];
-    for (const row of rows) {
-      const known = {
-        id: ProviderTurnId.make(row.id),
-        providerThreadId: ProviderThreadId.make(row.provider_thread_id),
-        runAttemptId: row.run_attempt_id === null ? null : RunAttemptId.make(row.run_attempt_id),
-        ordinal: row.ordinal,
-      };
-      const place = decodeTurnPlace(row.payload_json);
-      if (place._tag === "None") {
-        unreadable.push(known);
-        continue;
-      }
-      turns.push({
-        ...place.value,
-        ...known,
-        nodeId: NodeId.make(row.node_id),
-        // Setting a turn aside ends it, and adapters pass over a turn that has not ended.
-        status: ENDED_TURN.find((status) => status === row.status) ?? "interrupted",
-      });
-    }
-    return { turns, unreadable } satisfies SetAsideProviderTurns;
+    return rows.map((row): OrchestrationV2ProviderTurn => ({
+      ...Option.getOrElse(decodeTurnPlace(row.payload_json), () => ({
+        nativeTurnRef: {
+          driver: ProviderDriverKind.make(row.driver),
+          nativeId: null,
+          strength: "none" as const,
+        },
+        startedAt: null,
+        completedAt: null,
+      })),
+      id: ProviderTurnId.make(row.id),
+      providerThreadId: ProviderThreadId.make(row.provider_thread_id),
+      nodeId: NodeId.make(row.node_id),
+      runAttemptId: row.run_attempt_id === null ? null : RunAttemptId.make(row.run_attempt_id),
+      ordinal: row.ordinal,
+      // Setting a turn aside ends it, and adapters pass over a turn that has not ended.
+      status: ENDED_TURN.find((status) => status === row.status) ?? "interrupted",
+    }));
   },
 );
 
 /** The turns an agent's conversation holds, in order, whether or not the thread still shows them. */
 export const withSetAsideTurns = (
   shown: ReadonlyArray<OrchestrationV2ProviderTurn>,
-  setAside: SetAsideProviderTurns,
+  setAside: ReadonlyArray<OrchestrationV2ProviderTurn>,
 ): ReadonlyArray<OrchestrationV2ProviderTurn> =>
-  setAside.turns.length === 0
+  setAside.length === 0
     ? shown
-    : [...shown, ...setAside.turns].toSorted((left, right) => left.ordinal - right.ordinal);
-
-/** Whether a turn whose place cannot be told comes after the one that an agent should end at. */
-export const hidesBoundary = (
-  setAside: SetAsideProviderTurns,
-  providerThreadId: ProviderThreadId,
-  target: Pick<OrchestrationV2ProviderTurn, "ordinal"> | undefined,
-) =>
-  setAside.unreadable.some(
-    (turn) => turn.providerThreadId === providerThreadId && turn.ordinal > (target?.ordinal ?? 0),
-  );
+    : [...shown, ...setAside].toSorted((left, right) => left.ordinal - right.ordinal);
 
 /**
  * Keeps every record that was set aside from the runs, whole or alone, from coming back, and from

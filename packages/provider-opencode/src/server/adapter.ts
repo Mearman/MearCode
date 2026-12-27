@@ -4276,6 +4276,14 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           return undefined;
         });
 
+        const boundaryAfter = (
+          turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
+          kept: OrchestrationV2ProviderTurn,
+        ) =>
+          ProviderAdapter.isNextNativeTurnLost(turns, kept)
+            ? Effect.fail(protocolError(`The prompt after OpenCode turn ${kept.ordinal} is lost.`))
+            : Effect.succeed(openCodeBoundaryAfterProviderTurn(turns, kept.id));
+
         const forkAtBoundary = Effect.fnUntraced(function* (
           sessionId: string,
           messageID: string | undefined,
@@ -5588,9 +5596,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               const messages = yield* readMessages(sessionId);
               let boundaryMessageId: string | undefined;
               if (rollbackInput.target.type === "provider_turn") {
-                boundaryMessageId = openCodeBoundaryAfterProviderTurn(
+                boundaryMessageId = yield* boundaryAfter(
                   rollbackInput.providerThreadTurns,
-                  rollbackInput.target.providerTurn.id,
+                  rollbackInput.target.providerTurn,
                 );
               } else if (rollbackInput.providerThread.forkedFrom !== null) {
                 // A native fork starts with inherited messages, before its first local turn.
@@ -5673,7 +5681,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                     `OpenCode fork boundary turn ${forkInput.providerTurnId} was not found`,
                   );
                 }
-                boundaryMessageId = openCodeBoundaryAfterProviderTurn(sourceTurns, selected.id);
+                boundaryMessageId = yield* boundaryAfter(sourceTurns, selected);
               }
               const nativeSession = yield* forkAtBoundary(sourceSessionId, boundaryMessageId);
               const forkedAt = yield* DateTime.now;
