@@ -197,10 +197,14 @@ export function FirstRunGate({
         threadCount,
       });
 
-  // The timeout counts from hydration and a machine's grace from its connection, so a machine that
-  // connected late still gets its grace before the recovery screen replaces the wait.
-  if (timedOut && !awaitingShellWithinGrace) {
-    const transitioned = transitionFirstRunGateState(gateState, { type: "timeout" });
+  // The timeout counts from hydration and a machine's grace from its connection. One that connected
+  // before the timeout keeps the rest of its grace; one that connects later finds the recovery
+  // screen already shown.
+  if (timedOut) {
+    const transitioned = transitionFirstRunGateState(gateState, {
+      type: "timeout",
+      listDue: awaitingShellWithinGrace,
+    });
     if (transitioned !== gateState) setGateState(transitioned);
   }
 

@@ -106,6 +106,15 @@ describe("transitionFirstRunGateState", () => {
     },
   );
 
+  it("stalls at the timeout only once no connected machine still has time for its list", () => {
+    const waiting = { decision: "pending", stalled: false } as const;
+    expect(transitionFirstRunGateState(waiting, { type: "timeout", listDue: true })).toBe(waiting);
+    expect(transitionFirstRunGateState(waiting, { type: "timeout", listDue: false })).toEqual({
+      decision: "pending",
+      stalled: true,
+    });
+  });
+
   // regression: #19680 unchanged gate evidence must not produce a new state
   it.each(["app"] as const)("preserves state identity for unchanged %s evidence", (decision) => {
     const state = { decision, stalled: false };

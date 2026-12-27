@@ -9,7 +9,8 @@ export interface FirstRunGateState {
 
 type FirstRunGateEvent =
   | { readonly type: "evidence"; readonly decision: FirstRunDecision }
-  | { readonly type: "timeout" };
+  /** `listDue` while a connected machine still has time to send its list. */
+  | { readonly type: "timeout"; readonly listDue: boolean };
 
 interface FirstRunWorkspaceInput {
   readonly primaryEnvironmentId: string | null;
@@ -63,7 +64,9 @@ export function transitionFirstRunGateState(
   event: FirstRunGateEvent,
 ): FirstRunGateState {
   if (event.type === "timeout") {
-    return state.decision === "pending" && !state.stalled ? { ...state, stalled: true } : state;
+    return state.decision === "pending" && !state.stalled && !event.listDue
+      ? { ...state, stalled: true }
+      : state;
   }
 
   if (event.decision === "pending" || state.decision === event.decision) {
