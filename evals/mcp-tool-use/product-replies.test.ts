@@ -253,6 +253,7 @@ it("scripts every list, queue and moved thread case", () => {
 
 it.effect("mocks only replies the tools can give, those no script reaches included", () =>
   Effect.gen(function* () {
+    const decoded = new Set<string>();
     for (const { setup } of cases) {
       for (const [tool, mock] of Object.entries(setup.mocks ?? {})) {
         const replies: ReadonlyArray<unknown> =
@@ -264,9 +265,15 @@ it.effect("mocks only replies the tools can give, those no script reaches includ
         for (const reply of replies) {
           if (Predicate.hasProperty(reply, "$peerFailure")) continue;
           yield* replyDecoders.get(tool)!(JSON.stringify(Object.assign({}, paged, reply)));
+          decoded.add(tool);
         }
       }
     }
+    // `$byArgs` and plain mocks both, so a loop that skips either cannot pass.
+    assert.includeMembers(
+      [...decoded],
+      ["list_scheduled_tasks", "t3_queue", "t3_thread_read", "t3_thread_send", "link_issue"],
+    );
   }),
 );
 

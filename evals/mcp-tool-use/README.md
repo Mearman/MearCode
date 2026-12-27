@@ -206,7 +206,7 @@ Three files cover results an agent can misread. No model has run on them yet, so
 pnpm mcp-tool-use --cases mcp-tool-use/cases/lists.ndjson --cases mcp-tool-use/cases/queue.ndjson --cases mcp-tool-use/cases/moved-threads.ndjson --samples 3 --out runs/list-queue-moved
 ```
 
-A runner from before `pagedLists` ignores it and returns the mock's whole list, `prompt` included, which is how T3 answered before it had pages. Lists left `prompt` out even then, so `list-field-left-out-of-row` has no baseline on that text.
+To compare with the text from before lists had pages, copy `lists.ndjson` into a checkout of it. That runner ignores `pagedLists` and returns the mock's whole list. Two cases have no fair result there. `list-field-left-out-of-row` passes too easily, because the mock shows a `prompt` that the real list left out. `list-absent-row-reads-to-the-end` always fails, because it asks for a `cursor` or `limit` that the tool did not take.
 
 Not covered: `t3_thread_read` with a `runId` on a moved thread, attachments sent to one, and the writes T3 still allows on the copy left behind.
 
