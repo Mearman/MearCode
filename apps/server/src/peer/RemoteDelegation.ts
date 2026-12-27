@@ -52,6 +52,7 @@ import {
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { siblingTaskFilter, withSiblingTasks } from "../orchestration-v2/siblingTasks.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -384,6 +385,21 @@ const make = Effect.gen(function* () {
       // Both belong to the parent thread, so they outlive its provider session.
       const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
+      // Named here because the machine there cannot see this parent's other tasks. A repeat finds
+      // the thread by its key, whatever tasks have come or gone since.
+      const message = yield* threads
+        .getThreadRecords(scope.thread.threadId, ["subagents"], siblingTaskFilter)
+        .pipe(
+          Effect.map(({ subagents }) =>
+            withSiblingTasks(task, subagents, { parentEnvironmentId: hereId }),
+          ),
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not name a delegated task's siblings", {
+              parentThreadId: scope.thread.threadId,
+              cause,
+            }).pipe(Effect.as(task)),
+          ),
+        );
       const title = input.title ?? parent.thread.title;
       const launched = yield* forwarding
         .call(
@@ -402,7 +418,7 @@ const make = Effect.gen(function* () {
               input.isolation === "worktree"
                 ? { type: "worktree" as const, startFromOrigin: true }
                 : { type: "root" as const },
-            message: task,
+            message,
             clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
             // The thread there shows it is this thread's subagent, with a way back.
             delegatedFrom: {

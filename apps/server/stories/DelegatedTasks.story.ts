@@ -311,6 +311,48 @@ describe("Spec: Delegated Completion Delivery", () => {
     );
   });
 
+  it.effect("names a delegated task's siblings so that the two can message each other", () => {
+    const parent = Thread.ref("sibling-parent");
+    const first = Thread.ref("sibling-first");
+    const second = Thread.ref("sibling-second");
+    const from = (sender: typeof first) =>
+      ({
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: sender,
+        deliveryIntent: "auto",
+      }) as const;
+    return story(
+      Story.runningTurn(parent, "split the work"),
+      Story.when(Thread.delegate(parent, "Build the API", { as: first })),
+      // Alone, it is told of no one.
+      Story.turnStarts(first, /Build the API$/),
+      Story.when(Thread.delegate(parent, "Run the suite", { remoteChild })),
+      Story.when(Thread.delegate(parent, "Build the page", { as: second })),
+      Story.turnStarts(
+        second,
+        /Build the page\n\n\[T3 Code: .*\]\n- \{"title":"Build the API","threadId":"[^"]*delegated-task[^"]*"\}\n- \{"title":"Run the suite","threadId":"thread:remote","environmentId":"box"\}$/,
+      ),
+      // The brief a person reads is the parent's own.
+      Story.projection(second, (p) => {
+        assert.equal(p.messages[0]?.text, "Build the page");
+      }),
+
+      Story.when(Thread.send(first, "What does it return?", from(second))),
+      Story.call(Provider.steerTurn, {
+        threadId: first,
+        text: /^\[T3 Code: the agent in T3 thread ".*" sent this message, not the user\.\]\n\nWhat does it return\?$/,
+      }),
+      Story.succeed(Provider.steerTurn),
+      Story.when(Thread.send(second, "A list of orders.", from(first))),
+      Story.call(Provider.steerTurn, {
+        threadId: second,
+        text: /^\[T3 Code: the agent in T3 thread ".*" sent this message, not the user\.\]\n\nA list of orders\.$/,
+      }),
+      Story.succeed(Provider.steerTurn),
+    );
+  });
+
   it.effect("waits for a child's self-queued run before settling and waking the parent", () => {
     const parent = Thread.ref("self-queued-parent");
     const child = Thread.ref("self-queued-child");

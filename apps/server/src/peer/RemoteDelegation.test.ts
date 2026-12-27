@@ -1885,6 +1885,48 @@ it.effect("a delegation repeated after the parent was renamed records one task",
   }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("a task there is told of its siblings, and a repeat of it ignores later ones", () =>
+  Effect.gen(function* () {
+    const wire = lossyFetch(yield* FetchHttpClient.Fetch);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { a, thread } = yield* setupDelegation();
+        const localSibling = (task: string) =>
+          a.threads.dispatch({
+            type: "delegated_task.request",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId: CommandId.make(`command:delegate:${task}`),
+            parentThreadId,
+            parentRunId,
+            parentNodeId: parentRootNode,
+            task,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          });
+        yield* localSibling("Build the API");
+        wire.loseReplies("t3_thread_launch", 2);
+        failureMessage(yield* a.call("delegate_task", delegation("Run it.", "suite-on-box")));
+        const message = yield* Ref.get(thread.message);
+        expect(message).toMatch(/^Run it\.\n\n\[T3 Code: /);
+        const siblings = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
+        expect(message?.split("\n").at(-1)).toBe(
+          `- ${JSON.stringify({ title: "Build the API", threadId: siblings[0]?.childThreadId, environmentId: laptop.environmentId })}`,
+        );
+
+        yield* localSibling("Build the page");
+        const repeated = yield* a.call("delegate_task", delegation("Run it.", "suite-on-box"));
+        expect(repeated.isError, JSON.stringify(repeated.content)).toBe(false);
+        const remote = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents.filter(
+          (task) => task.remoteChild !== undefined,
+        );
+        expect(remote.map((task) => task.prompt)).toEqual(["Run it."]);
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("a delegation repeated after the laptop restarts is still one task", () =>
   Effect.gen(function* () {
     const wire = lossyFetch(yield* FetchHttpClient.Fetch);

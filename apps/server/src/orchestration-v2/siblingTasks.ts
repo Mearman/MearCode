@@ -1,0 +1,66 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
+
+import { firstLineTitle } from "../mcp/firstLineTitle.ts";
+import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
+import type { ProjectionRecordFilter } from "./ProjectionStore.ts";
+
+/** A parent can hold thousands of tasks, and each child pays for this list in its context. */
+const MAX_LISTED_SIBLINGS = 10;
+const MAX_TITLE_CHARS = 80;
+
+/** The parent's tasks that a child can still work with. */
+export const siblingTaskFilter = {
+  omitSettledSubagents: true,
+  subagentStatuses: ["pending", "running", "waiting"],
+} as const satisfies ProjectionRecordFilter;
+
+/**
+ * Names the parent's other open tasks after a delegated task's first prompt, if there are any and
+ * they fit. `reader` is the child, or for one in a linked environment the parent's environment,
+ * which that child has to name to reach the tasks there.
+ */
+export const withSiblingTasks = (
+  prompt: string,
+  tasks: ReadonlyArray<
+    Pick<OrchestrationV2Subagent, "origin" | "childThreadId" | "remoteChild" | "title" | "prompt">
+  >,
+  reader: { readonly threadId: ThreadId } | { readonly parentEnvironmentId: EnvironmentId },
+): string => {
+  if (isSlashCommandMessage({ role: "user", text: prompt })) return prompt;
+  // A follow-up to a task's thread is another task with the same thread.
+  const siblings = new Map<ThreadId, string>();
+  for (const task of tasks) {
+    const threadId = task.childThreadId ?? task.remoteChild?.threadId;
+    // A provider's internal subagents take no messages.
+    if (
+      task.origin !== "app_owned" ||
+      threadId === undefined ||
+      ("threadId" in reader && threadId === reader.threadId)
+    )
+      continue;
+    const environmentId =
+      task.remoteChild?.environmentId ??
+      ("parentEnvironmentId" in reader ? reader.parentEnvironmentId : undefined);
+    const title = graphemePrefix(
+      firstLineTitle(task.title ?? undefined) ?? firstLineTitle(task.prompt) ?? "",
+      MAX_TITLE_CHARS,
+    );
+    siblings.set(
+      threadId,
+      `- ${JSON.stringify({ title, threadId, ...(environmentId === undefined ? {} : { environmentId }) })}`,
+    );
+  }
+  if (siblings.size === 0) return prompt;
+  const listed = [...siblings.values()].slice(-MAX_LISTED_SIBLINGS);
+  const more = siblings.size - listed.length;
+  const text = [
+    `${prompt}\n`,
+    "[T3 Code: the thread that delegated this task is also running the tasks below. Message one with t3_thread_send only when your work or its work needs it. Your message tells it your thread id, so it can answer. If a send is refused, put what you wanted to say in your result.]",
+    ...listed,
+    ...(more === 0 ? [] : [`- and ${more} more`]),
+  ].join("\n");
+  return text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS ? prompt : text;
+};

@@ -18,5 +18,6 @@ MearCode supports running parallel agents—either spawned natively by a provide
 - **Stopping & archiving**: Pressing **Stop** on a parent thread also stops its delegated subagents. Wait for or cancel active delegated tasks before archiving the parent thread.
 - **Deleting**: On web and desktop, open the subagent in the main view and choose **Delete** from its title menu. On mobile, touch and hold a finished subagent in **Agents** and choose **Delete**.
 - **Permissions**: A delegated subagent can never exceed its parent thread's [permission mode](./permission-modes.md).
+- **Working together**: A delegated subagent is told which other tasks its parent has running when it starts, and they can message each other. Each message shows which subagent sent it. They cannot message one that runs with broader permissions than their own, and one on another machine needs a [link](./remote-access.md#link-another-environment) with enough access from there to message a task here.
 - **PR watching**: Subagents cannot watch pull requests—the parent thread watches PRs instead.
 - **Linked machines**: Delegating to a linked machine runs a regular thread on that host and wakes the parent when done; you can watch it live (read-only) without pairing directly ([Read a linked machine's threads](./remote-access.md#read-a-linked-machines-threads)).
