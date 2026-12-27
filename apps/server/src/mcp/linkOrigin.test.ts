@@ -394,7 +394,10 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         call(laptop, "t3_thread_read", { threadId }).pipe(
           Effect.map((result) => failureOf(result)?.message),
         );
-      assert.equal(yield* missing(id), `Thread ${id} was not found.`);
+      assert.equal(
+        yield* missing(id),
+        `Thread ${id} was not found. Thread ids belong to one environment: for a thread on your own machine, leave \`environmentId\` out.`,
+      );
       // Handoff sources of every version match this exact text to release a move that never landed.
       const imported = "thread:import:0123456789abcdef0123456789abcdef";
       assert.equal(yield* missing(imported), `Thread ${imported} is no longer available.`);
@@ -851,6 +854,64 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         const changed = yield* call(trusted, name, args);
         assert.equal(changed.isError, false, `${name}: ${JSON.stringify(changed.content)}`);
       }
+    }),
+  );
+
+  it.effect("tasks that one link delegated can message each other", () =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const parent = {
+        environmentId: "environment-laptop",
+        threadId: "thread:laptop-parent",
+        title: "Laptop parent",
+      };
+      const first = yield* launch(laptop, "First task", { delegatedFrom: parent });
+      const second = yield* launch(laptop, "Second task", { delegatedFrom: parent });
+
+      // A sibling that runs on the laptop reaches both over the link, and starts their turns.
+      const onLaptop = {
+        environmentId: EnvironmentId.make("environment-laptop"),
+        threadId: ThreadId.make("thread:laptop-sibling"),
+        title: "Laptop sibling",
+      };
+      const sibling = { ...laptop, client: { ...laptop.client!, senderThread: onLaptop } };
+      for (const threadId of [first, second]) {
+        const sent = yield* call(sibling, "t3_thread_send", { threadId, message: "Begin." });
+        assert.equal(sent.isError, false, JSON.stringify(sent.content));
+        const { messages } = yield* threads.getThreadProjection(threadId);
+        assert.deepEqual(messages.at(-1)?.linkedSender, onLaptop);
+      }
+
+      const from = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+        environmentId: boxEnvironmentId,
+        requestNamespace: `session:${threadId}`,
+        thread: {
+          threadId,
+          providerSessionId: `session:${threadId}`,
+          providerInstanceId: instanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+      });
+      for (const [sender, target] of [
+        [first, second],
+        [second, first],
+      ] as const) {
+        const sent = yield* call(from(sender), "t3_thread_send", {
+          threadId: target,
+          message: "Which path?",
+        });
+        assert.equal(sent.isError, false, JSON.stringify(sent.content));
+        const { messages } = yield* threads.getThreadProjection(target);
+        assert.equal(messages.at(-1)?.senderThreadId, sender);
+      }
+      // The link's fence still keeps them from the person's own threads.
+      const refused = yield* call(from(first), "t3_thread_send", {
+        threadId: yield* usersOwnThread,
+        message: "Which path?",
+      });
+      assert.equal(failureCode(refused), "capability_denied");
     }),
   );
 

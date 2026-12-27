@@ -1019,8 +1019,11 @@ describe("Pi skill references", () => {
   it("leaves unknown references and native skill commands for Pi", async () => {
     const hook = await loadInputHook([
       { name: "skill:alpha", source: "skill", sourceInfo: { path: "/unused" } },
+      { name: "skill:审查", source: "skill", sourceInfo: { path: "/unused" } },
     ]);
     for (const text of [
+      // The server puts a word joiner into a sibling task's title, so that it runs nothing.
+      "Use $\u2060审查 now",
       "Explain $HOME",
       "/skill:alpha use $alpha",
       "Hello",

@@ -157,6 +157,13 @@ const isLinkedThreadUnreachable = (error: unknown): boolean =>
   hasStringField(error, "reason") &&
   error.reason === "unreachable";
 
+/** Whether the linked environment said it no longer has the thread. */
+export const isLinkedThreadGone = (error: unknown): boolean =>
+  hasStringField(error, "_tag") &&
+  error._tag === "PeerLinkThreadReadError" &&
+  hasStringField(error, "reason") &&
+  error.reason === "thread_not_found";
+
 export interface LinkedThreadFailure {
   readonly title: string;
   readonly detail: string;
