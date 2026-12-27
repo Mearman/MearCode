@@ -230,7 +230,9 @@ it.effect("asks and withdraws only with the permission that the command is said 
   Effect.gen(function* () {
     const method = ORCHESTRATION_V2_WS_METHODS.resolveCommand;
     const group = WsRpcGroup.omit(
-      ...[...WsRpcGroup.requests.keys()].filter((tag) => tag !== method),
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof method> => tag !== method,
+      ),
     );
     let handled = 0;
     const client = yield* RpcTest.makeClient(group).pipe(

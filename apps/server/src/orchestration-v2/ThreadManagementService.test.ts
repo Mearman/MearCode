@@ -2160,6 +2160,37 @@ it.effect("forceStopThread is recorded as a Stop, and the settle after another S
     const { run, now } = yield* startRunningTurn(threadId);
     const { providerTurns } = yield* orchestrator.getThreadProjection(threadId);
     const { id: providerTurnId, providerThreadId } = providerTurns[0]!;
+    yield* eventSink.write({
+      events: [
+        runEvent(
+          `${threadId}:run-done`,
+          "run.updated",
+          { ...run, status: "completed", completedAt: now },
+          now,
+        ),
+      ],
+    });
+    // The run has ended, and a command that it started still works.
+    const startCommand = (id: string) => {
+      const item = makeTurnItem(threadId, TurnItemId.make(id), now, {
+        type: "command_execution",
+        runId: run.id,
+        providerThreadId,
+        providerTurnId,
+        status: "running",
+        input: "sleep 100",
+      });
+      return eventSink.write({ events: [turnItemUpdatedEvent(`${id}:running`, item, now)] });
+    };
+    const commandStatuses = orchestrator
+      .getThreadProjection(threadId)
+      .pipe(
+        Effect.map(({ turnItems }) =>
+          turnItems.flatMap((item) => (item.type === "command_execution" ? [item.status] : [])),
+        ),
+      );
+
+    yield* startCommand("first-command");
     yield* threads.dispatch({
       type: "thread.background-work.settle",
       commandId: CommandId.make("settle-after-stop"),
@@ -2167,20 +2198,12 @@ it.effect("forceStopThread is recorded as a Stop, and the settle after another S
       providerThreadId,
       providerTurnId,
     });
-    expect((yield* orchestrator.getThreadProjection(threadId)).runs[0]?.status).toBe("interrupted");
+    expect(yield* commandStatuses).toEqual(["interrupted"]);
     expect((yield* orchestrator.getThreadShell(threadId))?.sendState).toBeUndefined();
 
-    // The run has ended, and a command that it started still works.
-    const item = makeTurnItem(threadId, TurnItemId.make(`${threadId}:command`), now, {
-      type: "command_execution",
-      runId: run.id,
-      providerThreadId,
-      providerTurnId,
-      status: "running",
-      input: "sleep 100",
-    });
-    yield* eventSink.write({ events: [turnItemUpdatedEvent("force-stop:command", item, now)] });
+    yield* startCommand("second-command");
     yield* threads.forceStopThread({ threadId });
+    expect(yield* commandStatuses).toEqual(["interrupted", "interrupted"]);
     const stopCommandId = (yield* orchestrator.getThreadShell(threadId))?.sendState?.stopCommandId;
     expect(stopCommandId).toMatch(/^server:force-stop:/);
     // A subagent's row has to show it as well, although only the command changed.

@@ -22206,11 +22206,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
     dispatch: dispatchWithReceipt,
-    wasWithdrawn: (commandId) =>
+    wasWithdrawn: Effect.fn("OrchestratorV2.wasWithdrawn")((commandId) =>
       eventSink.readRefusalReason(commandId).pipe(
         Effect.map((reason) => reason === "withdrawn"),
         Effect.orElseSucceed(() => false),
       ),
+    ),
     resolveCommand: Effect.fn("OrchestratorV2.resolveCommand")((input, caller) =>
       eventSink
         .resolveCommand(input, caller)

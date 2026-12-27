@@ -109,6 +109,9 @@ type EffectCancellation = Omit<
   "threadId"
 >;
 
+const encodeScopes = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Array(OrchestrationV2CommandExtraScope)),
+);
 const WITHDRAWN_DETAIL = "Withdrawn before it arrived.";
 
 export interface EventSinkV2Shape {
@@ -1697,7 +1700,7 @@ const layerBase: Layer.Layer<
               INSERT OR IGNORE INTO fork_command_withdrawals
                 (command_id, thread_id, command_type, extra_scope, held_scopes)
               VALUES (${step.commandId}, ${threadId}, ${step.commandType}, ${extraScope ?? ""},
-                ${JSON.stringify(heldScopes)})
+                ${encodeScopes(heldScopes)})
             `;
             if (yield* isHidden(step.commandId)) continue;
             yield* storeRejectedReceipt({

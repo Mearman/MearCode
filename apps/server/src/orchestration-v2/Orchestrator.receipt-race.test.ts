@@ -594,13 +594,16 @@ it.effect("tells of an approval the project remembers only who may change settin
     const threadId = ThreadId.make("thread:lasting-approval");
     yield* createThread(threadId);
     const now = yield* DateTime.now;
-    for (const scope of ["project", "session"] as const) {
-      const requestId = RuntimeRequestId.make(scope);
-      const nodeId = NodeId.make(`node:${scope}`);
+    for (const [id, option] of [
+      ["project", { scope: "project" }],
+      ["session", {}],
+    ] as const) {
+      const requestId = RuntimeRequestId.make(id);
+      const nodeId = NodeId.make(`node:${id}`);
       yield* eventSink.write({
         events: [
           {
-            id: EventId.make(`request:${scope}`),
+            id: EventId.make(`request:${id}`),
             type: "runtime-request.updated",
             threadId,
             nodeId,
@@ -621,19 +624,19 @@ it.effect("tells of an approval the project remembers only who may change settin
             },
           },
           {
-            id: EventId.make(`item:${scope}`),
+            id: EventId.make(`item:${id}`),
             type: "turn-item.updated",
             threadId,
             nodeId,
             occurredAt: now,
-            payload: makeTurnItem(threadId, TurnItemId.make(`item:${scope}`), now, {
+            payload: makeTurnItem(threadId, TurnItemId.make(`item:${id}`), now, {
               type: "approval_request",
               nodeId,
               status: "waiting",
               completedAt: null,
               requestId,
               requestKind: "command",
-              options: [{ decision: "acceptAlways", scope, label: "Always" }],
+              options: [{ decision: "acceptAlways", label: "Always", ...option }],
             }),
           },
         ],
@@ -642,7 +645,7 @@ it.effect("tells of an approval the project remembers only who may change settin
       yield* Effect.flip(
         orchestrator.dispatch({
           type: "runtime-request.respond",
-          commandId: CommandId.make(`answer:${scope}`),
+          commandId: CommandId.make(`answer:${id}`),
           threadId,
           requestId,
           decision: "acceptAlways",
