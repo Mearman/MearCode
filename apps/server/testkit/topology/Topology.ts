@@ -70,6 +70,8 @@ export interface EnvironmentOptions {
    * take commands until `releaseStartup`. POSIX only.
    */
   readonly holdStartup?: boolean;
+  /** Builds T3 Connect in, with its relay at this `https:` URL. Without it there is no T3 Connect. */
+  readonly relayUrl?: string;
 }
 
 /** A copy of an environment's database at one moment. */
@@ -125,7 +127,7 @@ const requireTemporaryTree = Effect.fn("Topology.requireTemporaryTree")(function
 const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
   name: string,
   baseDir: string,
-  { holdStartup = false }: EnvironmentOptions,
+  { holdStartup = false, relayUrl }: EnvironmentOptions,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -183,6 +185,13 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
         T3CODE_TELEMETRY_ENABLED: "false",
         T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "0",
         T3CODE_ENVIRONMENT_LABEL: name,
+        ...(relayUrl === undefined
+          ? {}
+          : {
+              T3CODE_RELAY_URL: relayUrl,
+              T3CODE_CLERK_PUBLISHABLE_KEY: "pk_test_example",
+              T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: "example",
+            }),
       },
       stdin: "ignore",
       stdout: "pipe",
