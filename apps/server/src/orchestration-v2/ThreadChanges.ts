@@ -97,11 +97,15 @@ export const recordStop = (
   input: {
     readonly commandId: CommandId;
     readonly commandType: string;
+    /** The command ends work in a person's name although its type does not say so. */
+    readonly forceStop?: true;
     readonly threadId: ThreadId;
     readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
   },
 ) =>
-  (input.commandType === "thread.stop" || input.commandType === "run.interrupt") &&
+  (input.commandType === "thread.stop" ||
+    input.commandType === "run.interrupt" ||
+    input.forceStop === true) &&
   input.storedEvents.some(({ event }) => event.threadId === input.threadId)
     ? sql`
         INSERT INTO fork_thread_changes (thread_id, stop_command_id)

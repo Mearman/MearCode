@@ -2280,6 +2280,7 @@ const make = Effect.gen(function* () {
                 providerThreadId: providerTurn.providerThreadId,
                 providerTurnId: providerTurn.id,
                 reason: FORCE_STOP_REASON,
+                forceStop: true,
               });
       }
       const ownProviderThreadIds = providerThreads.flatMap((providerThread) =>

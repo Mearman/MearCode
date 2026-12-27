@@ -20951,6 +20951,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(plan.updateDelegatedCompletionOnlyRunId === undefined
           ? {}
           : { updateDelegatedCompletionOnlyRunId: plan.updateDelegatedCompletionOnlyRunId }),
+        ...(command.type === "thread.background-work.settle" && command.forceStop === true
+          ? { forceStop: true }
+          : {}),
       })
       .pipe(
         Effect.mapError(

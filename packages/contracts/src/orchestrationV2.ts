@@ -4569,6 +4569,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     providerTurnId: ProviderTurnId,
     /** Replaces the Stop's own reason on the result, as Force stop does. */
     reason: Schema.optional(Schema.String),
+    /** A Force stop is a Stop of its own. Otherwise this ends what an earlier Stop left running. */
+    forceStop: Schema.optional(Schema.Literal(true)),
     /** Set when only the turn was interrupted: its delegated tasks still work, unlike after Stop. */
     keepDelegatedTasks: Schema.optional(Schema.Literal(true)),
     subagent: Schema.optional(
