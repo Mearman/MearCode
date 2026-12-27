@@ -3337,9 +3337,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             },
           ]);
         }
-        if (continuation.effectId !== undefined) {
-          yield* startQueueAfterContinuation(threadId, continuation.effectId);
-        }
+        yield* startQueueAfterContinuation(threadId, continuation);
         return { _tag: "waiting" as const, reason: "continuing_turn" as const };
       }
       const queuedMessage = projection.messages.find(
@@ -4336,30 +4334,60 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   /**
-   * The turn a restart cut that is about to continue, whose place nothing queued may take. A start
-   * that failed is due again from its failure, a moment before its retry is stored; `effectId` is
-   * absent then, and the reaction that stores the retry starts the queue afterwards.
+   * The turn a restart cut that is about to continue, whose place nothing queued may take. A Stop
+   * ends that at once, though the effect stays until it runs and gives up. A start that failed is due
+   * again from its failure, a moment before its retry is stored. `over` completes once the
+   * continuation has started or was given up, or no retry can come any more.
    */
   const dueContinuation = Effect.fnUntraced(function* (
     threadId: ThreadId,
     runs: ReadonlyArray<OrchestrationV2Run>,
   ): Effect.fn.Return<
-    { readonly sourceRunId: RunId; readonly effectId?: string } | undefined,
+    | {
+        readonly sourceRunId: RunId;
+        readonly waitKey: string;
+        readonly over: Effect.Effect<unknown, EffectOutbox.EffectOutboxError>;
+      }
+    | undefined,
     EffectOutbox.EffectOutboxError | ProjectionStoreV2Error
   > {
-    const [pending] = yield* effectOutbox.listPendingRestartContinuations(threadId);
-    if (pending !== undefined) return pending;
+    for (const { effectId, sourceRunId } of yield* effectOutbox.listPendingRestartContinuations(
+      threadId,
+    )) {
+      if (yield* projectionStore.hasRunInterruptRequest(threadId, sourceRunId)) continue;
+      return { sourceRunId, waitKey: effectId, over: effectOutbox.awaitSettled(effectId) };
+    }
     const latest = latestExecutedRun(runs);
-    return latest?.restartContinuationOfRunId !== undefined &&
-      (yield* restartBlocksAutoSettlement(latest))
-      ? { sourceRunId: latest.id }
-      : undefined;
+    if (
+      latest === null ||
+      latest.restartContinuationOfRunId === undefined ||
+      latest.completedAt === null ||
+      (yield* projectionStore.hasRunInterruptRequest(threadId, latest.id)) ||
+      !(yield* restartBlocksAutoSettlement(latest))
+    )
+      return undefined;
+    const graceLeft =
+      DateTime.toEpochMillis(latest.completedAt) +
+      QUEUED_TURN_START_GRACE_MS -
+      DateTime.toEpochMillis(yield* DateTime.now);
+    return {
+      sourceRunId: latest.id,
+      waitKey: `retry-of:${latest.id}`,
+      // A timer can fire a millisecond before the clock shows it.
+      over: Effect.sleep(graceLeft + 1),
+    };
   });
 
   /** Starts the queue once the continuation it waits for has started or was given up. */
   const continuationWaits = yield* FiberMap.make<string>();
-  const startQueueAfterContinuation = (threadId: ThreadId, effectId: string) =>
-    effectOutbox.awaitSettled(effectId).pipe(
+  const startQueueAfterContinuation = (
+    threadId: ThreadId,
+    continuation: {
+      readonly waitKey: string;
+      readonly over: Effect.Effect<unknown, EffectOutbox.EffectOutboxError>;
+    },
+  ) =>
+    continuation.over.pipe(
       // Outside the thread's lock, which the continuation needs to start its run.
       Effect.andThen((): Effect.Effect<void, unknown> =>
         threadDispatch.withLock(threadId, startNextQueuedRun(threadId, { latestRunEnded: true })),
@@ -4370,7 +4398,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause,
         }),
       ),
-      FiberMap.run(continuationWaits, effectId, { onlyIfMissing: true }),
+      FiberMap.run(continuationWaits, continuation.waitKey, { onlyIfMissing: true }),
       Effect.asVoid,
     );
 
