@@ -34,6 +34,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import type * as Orchestrator from "./Orchestrator.ts";
@@ -117,6 +118,7 @@ export const layerExecutor: Layer.Layer<
   | RuntimeRequestService.RuntimeRequestServiceV2
   | ThreadTitleRegenerationService.ThreadTitleRegenerationService
   | ThreadManagementService.ThreadManagementService
+  | ProviderAdapterRegistry.ProviderAdapterRegistryV2
   | ProjectionStore.ProjectionStoreV2
   | ProjectionMaintenance.ProjectionMaintenanceV2
   | ServerSettings.ServerSettingsService
@@ -127,6 +129,7 @@ export const layerExecutor: Layer.Layer<
     const resourceCleanup = yield* ResourceCleanupService.ResourceCleanupService;
     const checkpointRollback = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
     const providerTurnControl = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
     const providerTurnStart = yield* ProviderTurnStartService.ProviderTurnStartServiceV2;
     const runtimeRequests = yield* RuntimeRequestService.RuntimeRequestServiceV2;
@@ -215,6 +218,7 @@ export const layerExecutor: Layer.Layer<
             return continueRestartedRun({
               threadId: effect.threadId,
               sourceRunId,
+              willRetry,
               ...(effect.request.processLossCount === undefined
                 ? {}
                 : { processLossCount: effect.request.processLossCount }),
@@ -222,6 +226,10 @@ export const layerExecutor: Layer.Layer<
             }).pipe(
               Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
               Effect.provideService(ServerSettings.ServerSettingsService, settings),
+              Effect.provideService(
+                ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+                providerAdapters,
+              ),
               Effect.tapError(() =>
                 willRetry
                   ? Effect.void

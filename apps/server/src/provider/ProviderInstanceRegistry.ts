@@ -44,6 +44,11 @@ export class ProviderInstanceRegistry extends Context.Service<
     ) => Effect.Effect<ProviderInstance | undefined>;
     readonly listInstances: Effect.Effect<ReadonlyArray<ProviderInstance>>;
     readonly listUnavailable: Effect.Effect<ReadonlyArray<ServerProvider>>;
+    /**
+     * Waits for a configuration change in progress to end. An instance it replaces is missing from
+     * the moment it retires until then. Absent on a registry whose instances never change.
+     */
+    readonly awaitReconciled?: Effect.Effect<void>;
     /** streamChanges subscribes on consumption; use subscribeChanges before forking to avoid missing the next publish. */
     readonly streamChanges: Stream.Stream<void>;
     readonly subscribeChanges: Effect.Effect<PubSub.Subscription<void>, never, Scope.Scope>;
@@ -889,6 +894,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
     listUnavailable: Ref.get(unavailable).pipe(
       Effect.map((map) => Array.from(map.values()) as ReadonlyArray<ServerProvider>),
     ),
+    awaitReconciled: semaphore.withPermits(1)(Effect.void),
     get streamChanges() {
       return Stream.fromPubSub(changes);
     },

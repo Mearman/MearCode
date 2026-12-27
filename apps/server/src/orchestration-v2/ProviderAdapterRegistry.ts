@@ -47,6 +47,8 @@ export interface ProviderAdapterRegistryV2Shape {
     instanceId: ProviderInstanceId,
   ) => Effect.Effect<ProviderAdapter.ProviderAdapter["Service"], ProviderAdapterRegistryV2Error>;
   readonly list: () => Effect.Effect<ReadonlyArray<ProviderInstanceId>>;
+  /** Waits for a configuration change in progress, during which a replaced instance has no adapter. */
+  readonly awaitReconciled: Effect.Effect<void>;
   readonly getMetadata?: (instanceId: ProviderInstanceId) => Effect.Effect<
     {
       readonly driver: ProviderAdapter.ProviderAdapter["Service"]["driver"];
@@ -73,6 +75,7 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const manifest = yield* ModelManifest.ModelManifest;
     return ProviderAdapterRegistryV2.of({
+      awaitReconciled: instances.awaitReconciled ?? Effect.void,
       get: Effect.fn("ProviderAdapterRegistryV2.get")(function (instanceId) {
         return instances.getInstance(instanceId).pipe(
           Effect.flatMap((instance) => {
@@ -191,6 +194,7 @@ function makeRegistry(
     return adapter;
   });
   return {
+    awaitReconciled: Effect.void,
     get,
     list: () => Effect.succeed(adapters.map((adapter) => adapter.instanceId)),
     ...(continuationKeys === undefined

@@ -795,6 +795,8 @@ const CONTINUATION_REFUSALS: Readonly<Record<string, string>> = {
   "stop-requested": "it was stopped",
   "provider-changed": "the thread now uses another provider",
   "instance-disabled": "its provider is turned off or gone",
+  "provider-unavailable": "its provider is not available with its current settings",
+  "start-failed": "it could not be started again",
   "above-ceiling": "its permission mode is above what is allowed now",
   "restart-limit": `it was already continued ${MAX_CONTINUATION_CHAIN} times and was cut again`,
 };

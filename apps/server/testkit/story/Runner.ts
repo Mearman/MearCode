@@ -122,9 +122,35 @@ const run = Effect.fn("Story.run")(function* (
       layerDatabase,
       ProviderReplayHarness.layerWithRegistry(
         { name: storyName },
-        ProviderAdapterRegistry.layerFromAdapters(
-          adapters,
-          continuationKeys === undefined ? undefined : { continuationKeys },
+        Layer.effect(
+          ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+          Effect.map(ProviderAdapterRegistry.ProviderAdapterRegistryV2, (registry) =>
+            ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
+              ...registry,
+              awaitReconciled: quiescence.tracker.waiting(
+                Effect.forEach(providers, ([, config]) => config.reconciled?.() ?? Effect.void, {
+                  discard: true,
+                }),
+              ),
+              get: (instanceId) =>
+                providers.some(
+                  ([key, config]) => key === instanceId && config.registered?.() === false,
+                )
+                  ? Effect.fail(
+                      new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({
+                        instanceId,
+                      }),
+                    )
+                  : registry.get(instanceId),
+            }),
+          ),
+        ).pipe(
+          Layer.provide(
+            ProviderAdapterRegistry.layerFromAdapters(
+              adapters,
+              continuationKeys === undefined ? undefined : { continuationKeys },
+            ),
+          ),
         ),
         // Stories drive the effect worker one claim at a time instead of running its daemon.
         {

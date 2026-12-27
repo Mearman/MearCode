@@ -840,6 +840,99 @@ describe("Spec: Turns cut by a lost provider", () => {
     );
   });
 
+  // A real settings change retires the instance first and publishes its replacement later, so the
+  // continuation is claimed while the instance is missing.
+  const replacedProvider = (name: string) => {
+    const retired = Deferred.makeUnsafe<void>();
+    const reconciled = Deferred.makeUnsafe<void>();
+    let rebuilding = false;
+    let registered = true;
+    const replaced = Story.make({
+      name,
+      continueThreadsAfterServerUpdate: true,
+      providers: {
+        codex: {
+          driver: "codex",
+          retired: () => (rebuilding ? Effect.never : Deferred.await(retired)),
+          registered: () => registered,
+          reconciled: () => (rebuilding ? Deferred.await(reconciled) : Effect.void),
+        },
+      },
+    });
+    const retire = Story.run(
+      "retire the provider instance and start its replacement",
+      Effect.suspend(() => {
+        rebuilding = true;
+        registered = false;
+        return Deferred.succeed(retired, undefined);
+      }),
+    );
+    const finish = (outcome: "available" | "unavailable") =>
+      Story.run(
+        `finish the settings change with the provider ${outcome}`,
+        Effect.suspend(() => {
+          registered = outcome === "available";
+          return Deferred.succeed(reconciled, undefined);
+        }),
+      );
+    return { replaced, retire, finish };
+  };
+
+  // Each attempt is scheduled from the one before, so one long advance would run only one of them.
+  const everyAttempt = Array.from({ length: 5 }, () => Story.advance("1 second"));
+
+  it.effect("continues a cut turn once its provider's slow replacement is ready", () => {
+    const { replaced, retire, finish } = replacedProvider("cut-slow-replacement");
+    const t1 = Thread.ref("cut-slow-replacement");
+    return replaced(
+      Story.runningTurn(t1, "work"),
+      retire,
+      released(t1),
+      everyAttempt,
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => assert.deepEqual(notices(p), [])),
+      finish("available"),
+      Story.turnStarts(t1),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["cancelled", "completed"]),
+      Story.projection(t1, (p) => assert.deepEqual(notices(p), [])),
+    );
+  });
+
+  it.effect("says why when the new settings leave a cut turn's provider unavailable", () => {
+    const { replaced, retire, finish } = replacedProvider("cut-replacement-unavailable");
+    const t1 = Thread.ref("cut-replacement-unavailable");
+    return replaced(
+      Story.runningTurn(t1, "work"),
+      retire,
+      released(t1),
+      finish("unavailable"),
+      everyAttempt,
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => {
+        assert.lengthOf(notices(p), 1);
+        assert.include(notices(p)[0], "not available with its current settings");
+      }),
+    );
+  });
+
+  it.effect("names a Stop over an unavailable provider", () => {
+    const { replaced, retire, finish } = replacedProvider("cut-stopped-while-replaced");
+    const t1 = Thread.ref("cut-stopped-while-replaced");
+    return replaced(
+      Story.runningTurn(t1, "work"),
+      retire,
+      released(t1),
+      Story.when(Thread.interrupt(t1, { run: 0, followRestart: true })),
+      finish("unavailable"),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => {
+        assert.lengthOf(notices(p), 1);
+        assert.include(notices(p)[0], "it was stopped");
+      }),
+    );
+  });
+
   // Turning a provider off while a continuation starts. Each thread has a session of its own, so
   // losing one thread's process leaves the others be.
   const startingProvider = (name: string) => {

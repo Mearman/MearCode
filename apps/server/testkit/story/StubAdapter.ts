@@ -46,6 +46,10 @@ export interface StoryProviderConfig {
   readonly idleTimeoutMs?: number;
   /** Read as each session opens; completing it retires the instance under that session. */
   readonly retired?: () => Effect.Effect<void>;
+  /** Read at each lookup: false while a settings change rebuilds the instance, or left it without one. */
+  readonly registered?: () => boolean;
+  /** Read at each wait for a settings change in progress to end. */
+  readonly reconciled?: () => Effect.Effect<void>;
   readonly continuationKey?: string;
   readonly planSelectionTransition?: ProviderAdapter.ProviderAdapter["Service"]["planSelectionTransition"];
   readonly needsOwnTurn?: ProviderAdapter.ProviderAdapter["Service"]["needsOwnTurn"];

@@ -465,6 +465,54 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("lets work cut by a settings change wait for the replacement instance", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("account-a");
+      const building = yield* Deferred.make<void>();
+      const build = yield* Deferred.make<void>();
+      let replacing = false;
+      const driver: typeof CodexDriver = {
+        ...CodexDriver,
+        create: Effect.fn("ProviderInstanceRegistry.test.create")(function* (
+          input: Parameters<typeof CodexDriver.create>[0],
+        ) {
+          if (replacing) {
+            yield* Deferred.succeed(building, undefined);
+            yield* Deferred.await(build);
+          }
+          return yield* CodexDriver.create(input);
+        }),
+      };
+      const entry = { driver: CodexDriver.driverKind, enabled: false, config: makeCodexConfig({}) };
+      const { registry, mutator } = yield* makeProviderInstanceRegistry({
+        drivers: [driver],
+        configMap: { [instanceId]: entry },
+      });
+      const previous = (yield* registry.getInstance(instanceId))!;
+      const replacement = yield* previous.orchestrationAdapter.retired!.pipe(
+        Effect.andThen(registry.awaitReconciled!),
+        Effect.andThen(registry.getInstance(instanceId)),
+        Effect.forkChild({ startImmediately: true }),
+      );
+
+      replacing = true;
+      const reconciling = yield* mutator
+        .reconcile({
+          [instanceId]: { ...entry, config: makeCodexConfig({ binaryPath: "next-codex" }) },
+        })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(building);
+      expect(yield* registry.getInstance(instanceId)).toBeUndefined();
+      expect(replacement.pollUnsafe()).toBeUndefined();
+
+      yield* Deferred.succeed(build, undefined);
+      yield* Fiber.join(reconciling);
+      const replaced = yield* Fiber.join(replacement);
+      expect(replaced).toBeDefined();
+      expect(replaced).not.toBe(previous);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("lists a blocked driver's instances as unavailable without running them", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("codex");
