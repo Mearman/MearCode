@@ -832,9 +832,10 @@ describe("importHome", () => {
 
       const report = yield* run;
 
-      expect(report.invalidSettings).toEqual(
-        expect.arrayContaining(["providerInstances.work", "projectSettingsOverrides.project"]),
-      );
+      expect(report.invalidSettings.toSorted()).toEqual([
+        "projectSettingsOverrides.project",
+        "providerInstances.work",
+      ]);
       expect(report.skippedFiles).toEqual([]);
       const copied = JSON.parse(
         yield* fs.readFileString(path.join(destinationState, "settings.json")),

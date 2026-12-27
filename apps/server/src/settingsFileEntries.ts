@@ -95,6 +95,8 @@ export const PersistedServerSettings = Schema.Struct({
 const PROJECTS = "projectSettingsOverrides";
 /** Only in the file: by project, the old settings that wait for its overrides to be corrected. */
 export const WAITING_PROJECT_SETTINGS = "projectSettingsWaiting";
+/** Only in the file: by instance id, what the `providers` migration still has to do for a skipped instance. */
+const WAITING_PROVIDERS = "providerSettingsWaiting";
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   Predicate.isObject(value) && !Array.isArray(value);
@@ -474,51 +476,65 @@ type LegacyBlock = Readonly<Record<string, unknown>> | undefined;
 
 /**
  * Splits the legacy blocks into what the migrations at load may move now and what has to wait,
- * because the entry it belongs in was skipped: writing there would replace the user's value. What
- * waits stays in the file and moves at the first load after that entry is corrected. A `providers`
- * block, even an empty one, also has the `restored` drivers turned on if they were in use.
+ * because the entry it belongs in was skipped: writing there would replace the user's value.
+ * `resumed` is what waited for provider instances that are corrected now, by instance id.
  */
-export function holdBlockedMigrations<
-  Legacy extends {
+export function holdBlockedMigrations(
+  legacy: {
     readonly providers?: LegacyBlock;
     readonly bitbucket?: LegacyBlock;
     readonly github?: LegacyBlock;
   },
->(
-  legacy: Legacy,
+  file: unknown,
   skipped: ReadonlyArray<SkippedEntry>,
-  restored: ReadonlySet<string>,
 ): {
   readonly legacy: {
     readonly providers: LegacyBlock;
+    readonly resumed: LegacyBlock;
     readonly bitbucket: LegacyBlock;
     readonly github: LegacyBlock;
   };
   readonly waiting: ReadonlyArray<WaitingEntry>;
 } {
   const waiting: Array<WaitingEntry> = [];
-  const isHeld = (path: EntryPath, raw: unknown, target: EntryPath) => {
-    if (raw === undefined || !isBlocked(skipped, target)) return false;
-    waiting.push({ path, raw, target });
-    return true;
+  const host = (kind: "bitbucket" | "github") => {
+    const target = ["sourceControlHosts", kind];
+    if (legacy[kind] === undefined || !isBlocked(skipped, target)) return legacy[kind];
+    waiting.push({ path: [kind], raw: legacy[kind], target });
+    return undefined;
   };
-  const host = (kind: "bitbucket" | "github") =>
-    isHeld([kind], legacy[kind], ["sourceControlHosts", kind]) ? undefined : legacy[kind];
-  const { providers } = legacy;
-  // A driver's kind is the id of its default instance.
-  const isProviderHeld = (kind: string, raw: unknown) =>
-    isHeld(["providers", kind], raw, ["providerInstances", kind]);
-  const ready = Object.entries(providers ?? {}).filter(([kind, raw]) => !isProviderHeld(kind, raw));
-  // Any entry that waits keeps the block, and one is enough.
-  if (providers !== undefined) {
-    for (const driver of restored) if (waiting.length === 0) isProviderHeld(driver, {});
+  const waitFor = (block: string, id: string, raw: unknown) => {
+    waiting.push({ path: [block, id], raw, target: ["providerInstances", id] });
+  };
+
+  const stored = getPath(file, [WAITING_PROVIDERS]);
+  const resumed = Object.entries(isPlainRecord(stored) ? stored : {}).filter(([id, raw]) => {
+    if (!isBlocked(skipped, ["providerInstances", id])) return true;
+    waitFor(WAITING_PROVIDERS, id, raw);
+    return false;
+  });
+  let { providers } = legacy;
+  if (providers !== undefined && isBlocked(skipped, ["providerInstances"])) {
+    // Which instances there are is unknown, so the block stays, and an empty one still has a use.
+    const entries = Object.entries(providers);
+    for (const [kind, raw] of entries.length > 0 ? entries : [["cursor", {}] as const]) {
+      waitFor("providers", kind, raw);
+    }
+    providers = undefined;
+  } else if (providers !== undefined) {
+    const blocked = new Set(
+      skipped.flatMap(({ path: [setting, id] }) =>
+        setting === "providerInstances" && typeof id === "string" ? [id] : [],
+      ),
+    );
+    // Without old settings of its own, an instance may still have to be turned on again.
+    for (const id of blocked) waitFor(WAITING_PROVIDERS, id, getPath(providers, [id]) ?? {});
+    providers = Object.fromEntries(Object.entries(providers).filter(([id]) => !blocked.has(id)));
   }
   return {
     legacy: {
-      providers:
-        providers === undefined || (waiting.length > 0 && ready.length === 0)
-          ? undefined
-          : Object.fromEntries(ready),
+      providers,
+      resumed: resumed.length === 0 ? undefined : Object.fromEntries(resumed),
       bitbucket: host("bitbucket"),
       github: host("github"),
     },
@@ -537,8 +553,9 @@ export function withUnreadProvidersOff(
   skipped: ReadonlyArray<SkippedEntry>,
   waiting: ReadonlyArray<WaitingEntry>,
 ): { readonly settings: ServerSettings; readonly kept: ReadonlyArray<SkippedEntry> } {
-  const waits = waiting.flatMap(({ path: [block, driver] }) =>
-    block === "providers" && isProviderDriverKind(driver) ? [driver] : [],
+  // The kind of a driver is the id of its default instance.
+  const waits = waiting.flatMap(({ target: [setting, driver] }) =>
+    setting === "providerInstances" && isProviderDriverKind(driver) ? [driver] : [],
   );
   const kept: Array<SkippedEntry> = [];
   const projectSettingsOverrides = Object.fromEntries(
@@ -572,21 +589,29 @@ export function withUnreadProvidersOff(
   };
 }
 
-/**
- * The server keeps `idleCompaction` and the older `compactIdleThreads` the same. While one of them
- * is skipped, what it derives for the other must not reach the file and outrank the correction.
- */
-export function derivedFromSkipped(
+/** Settings that say the same thing for clients of different ages, so the server derives each from the others. */
+const MIRRORED_SETTINGS = [
+  ["idleCompaction", "compactIdleThreads"],
+  [
+    "backgroundActivity",
+    "backgroundActivityProfile",
+    "automaticGitFetchInterval",
+    "providerHealthRefreshInterval",
+  ],
+];
+
+/** What the server derives from a skipped setting must not reach the file and outrank the correction. */
+export const derivedFromSkipped = (
   file: unknown,
   skipped: ReadonlyArray<SkippedEntry>,
-): ReadonlyArray<SkippedEntry> {
-  const pair = ["idleCompaction", "compactIdleThreads"];
-  return pair.some((setting) => isBlocked(skipped, [setting]))
-    ? pair
-        .filter((setting) => !isBlocked(skipped, [setting]))
-        .map((setting) => ({ path: [setting], raw: getPath(file, [setting]) }))
-    : [];
-}
+): ReadonlyArray<SkippedEntry> =>
+  MIRRORED_SETTINGS.filter((group) =>
+    group.some((setting) => isBlocked(skipped, [setting])),
+  ).flatMap((group) =>
+    group
+      .filter((setting) => !isBlocked(skipped, [setting]))
+      .map((setting) => ({ path: [setting], raw: getPath(file, [setting]) })),
+  );
 
 /**
  * Puts skipped entries back into `written`, the settings about to be saved. An entry the user changed

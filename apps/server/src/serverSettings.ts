@@ -741,6 +741,8 @@ const RESTRICTIVE_SETTINGS = {
   keepAwakeWhileAgentsWork: false,
   idleCompaction: "off",
   compactIdleThreads: "off",
+  backgroundActivity: { schemaVersion: 1, profile: "battery-saver", overrides: {} },
+  backgroundActivityProfile: "battery-saver",
   continueThreadsAfterServerUpdate: false,
   usageHistoryRetentionDays: "unlimited",
   deleteOldToolCalls: false,
@@ -820,13 +822,14 @@ function decodeParsedSettingsFile(
       ...issuePathsOf(decode(candidate)),
       ...issuePathsOf(decodeLegacyProviderSettingsExit(candidate)),
     ],
-    RESTRICTIVE_SETTINGS,
+    // As the file has it, in milliseconds: zero turns automatic fetches off.
+    { ...RESTRICTIVE_SETTINGS, automaticGitFetchInterval: 0 },
   );
   const decoded = decode(file);
   const legacy = decodeLegacyProviderSettingsExit(file);
   if (Exit.isFailure(decoded)) return unreadableFile(decoded.cause, managed);
   if (Exit.isFailure(legacy)) return unreadableFile(legacy.cause, managed);
-  const blocked = holdBlockedMigrations(legacy.value, skipped, HISTORY_RESTORED_DRIVERS);
+  const blocked = holdBlockedMigrations(legacy.value, file, skipped);
   const providers = withUnreadProvidersOff(decoded.value, file, skipped, blocked.waiting);
   return {
     settings: providers.settings,
@@ -895,9 +898,11 @@ const HISTORY_RESTORED_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set(
   ["cursor", "opencode"].map((driver) => ProviderDriverKind.make(driver)),
 );
 
+/** With `resumed`, `legacyProviders` is by instance id, and only those instances change. */
 function migrateLegacyProviderSettings(
   settings: ServerSettings,
   legacyProviders: Readonly<Record<string, unknown>>,
+  resumed: boolean,
   providerHistory: ReadonlyArray<{
     readonly providerName: string;
     readonly providerInstanceId: string | null;
@@ -917,14 +922,15 @@ function migrateLegacyProviderSettings(
     providerInstances[instanceId] =
       instance.enabled === undefined &&
       HISTORY_RESTORED_DRIVERS.has(instance.driver) &&
-      usedProviderInstances.has(instanceId)
+      usedProviderInstances.has(instanceId) &&
+      (!resumed || Object.hasOwn(legacyProviders, instanceId))
         ? { ...instance, enabled: true }
         : instance;
   }
 
   const legacyEntries = new Map(Object.entries(legacyProviders));
   for (const driver of HISTORY_RESTORED_DRIVERS) {
-    if (!legacyEntries.has(driver)) legacyEntries.set(driver, {});
+    if (!resumed && !legacyEntries.has(driver)) legacyEntries.set(driver, {});
   }
   for (const [kind, blob] of legacyEntries) {
     if (!isProviderDriverKind(kind) || blob === null || typeof blob !== "object") continue;
@@ -1304,6 +1310,7 @@ const make = Effect.gen(function* () {
   const loadSettingsFromDisk = Effect.gen(function* () {
     let settings = managed.defaults;
     let legacyProviders: Readonly<Record<string, unknown>> | undefined;
+    let resumedProviders: Readonly<Record<string, unknown>> | undefined;
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
     let parseFailure = Option.none<unknown>();
     let skipped: ReadonlyArray<SkippedEntry | WaitingEntry> = [];
@@ -1313,6 +1320,7 @@ const make = Effect.gen(function* () {
       const file = decodeSettingsFile(yield* readRawConfig, managed);
       if (file.legacy !== undefined) {
         legacyProviders = file.legacy.providers;
+        resumedProviders = file.legacy.resumed;
         legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
       }
       settings = file.settings;
@@ -1394,14 +1402,17 @@ const make = Effect.gen(function* () {
             ),
           );
 
-    const loaded = migrateProviderDisplayNames(
-      normalizeProviderInstances(
-        legacyProviders === undefined
-          ? settings
-          : migrateLegacyProviderSettings(settings, legacyProviders, yield* readProviderHistory),
-      ),
-      skipped,
-    );
+    const hasLegacyProviders = legacyProviders !== undefined || resumedProviders !== undefined;
+    if (hasLegacyProviders) {
+      const history = yield* readProviderHistory;
+      if (legacyProviders !== undefined) {
+        settings = migrateLegacyProviderSettings(settings, legacyProviders, false, history);
+      }
+      if (resumedProviders !== undefined) {
+        settings = migrateLegacyProviderSettings(settings, resumedProviders, true, history);
+      }
+    }
+    const loaded = migrateProviderDisplayNames(normalizeProviderInstances(settings), skipped);
     const { settings: folded, waiting } = settingsFileTrusted
       ? foldLegacyProjectSettings(loaded, legacyProjectRows, hasMovedEntries, skipped)
       : { settings: loaded, waiting: [] };
@@ -1437,7 +1448,7 @@ const make = Effect.gen(function* () {
       : folded;
     if (
       migrated !== loaded ||
-      (settingsFileTrusted && legacyProviders !== undefined) ||
+      (settingsFileTrusted && hasLegacyProviders) ||
       hasLegacySourceControl ||
       hasMovedEntries
     ) {

@@ -20,9 +20,11 @@ import {
 import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
+import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import { createModelSelection } from "@t3tools/shared/model";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -3089,7 +3091,9 @@ it.effect(
       const migrated = JSON.parse(yield* fs.readFileString(settingsPath));
       // The old blocks wait for the entries they belong in, and neither value replaces the other.
       assert.deepEqual(migrated.providerInstances.codex, badCodex);
-      assert.deepEqual(migrated.providers, { codex: { binaryPath: "/legacy/codex" } });
+      assert.deepEqual(migrated.providerSettingsWaiting, {
+        codex: { binaryPath: "/legacy/codex" },
+      });
       assert.equal(migrated.sourceControlHosts.github, 5);
       assert.deepEqual(migrated.github, { enterpriseHosts: ["legacy.example.com"] });
       // Restoring this flag would migrate, and write the watched file, on every load.
@@ -3107,7 +3111,7 @@ it.effect(
       assert.equal(edited.projectSettingsOverrides.project.defaultRuntimeMode, "auto-accept-edits");
       assert.equal(edited.projectSettingsOverrides.project.enableAgentDeviceAccess, "no");
       assert.isUndefined(edited.providerInstances.codex);
-      assert.isUndefined(edited.providers);
+      assert.isUndefined(edited.providerSettingsWaiting);
       assert.deepEqual(edited.providerInstances.claudeAgent, claudeInstance);
       assert.deepEqual(edited.mcpServers.wrong, { httpAddress: "https://example.com/mcp" });
     }).pipe(Effect.provide(layerSettingsFile)),
@@ -3422,16 +3426,61 @@ it.effect("clearing an unreadable project also clears the old settings that wait
   }).pipe(Effect.provide(layerSettingsFile)),
 );
 
+const insertProviderUse = Effect.fn(function* (driver: string, instanceId: string) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    INSERT INTO provider_session_runtime (
+      thread_id, provider_name, provider_instance_id, adapter_key, runtime_mode, status, last_seen_at
+    )
+    VALUES (
+      ${`thread-${instanceId}`}, ${driver}, ${instanceId}, ${driver}, ${"full-access"},
+      ${"stopped"}, ${"2026-08-25T00:00:00.000Z"}
+    )
+  `;
+});
+
+it.effect.each([
+  { id: "cursor", providers: {} },
+  { id: "cursor", providers: { cursor: { binaryPath: "/old/cursor" } } },
+  { id: "cursor_work", providers: {} },
+  { id: "cursor_work", providers: { codex: { binaryPath: "/old/codex" } } },
+])("only the unreadable $id waits to be turned on again, with $providers", ({ id, providers }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const skipped = ProviderInstanceId.make(id);
+    const opencode = ProviderInstanceId.make("opencode");
+    yield* insertProviderUse("cursor", id);
+    yield* insertProviderUse("opencode", "opencode");
+    const invalid = { driver: "cursor", accentColor: 5 };
+    yield* file.write({ providers, providerInstances: { [id]: invalid } });
+
+    const loaded = yield* file.service.getSettings;
+    assert.isTrue(loaded.providerInstances[opencode]?.enabled);
+    assert.isFalse(loaded.providerInstances[skipped]?.enabled);
+    yield* file.service.updateProviderInstance({ operation: "remove", instanceId: opencode });
+    const saved = yield* file.text;
+    yield* file.service.updateSettings({}, () => false);
+    assert.equal(yield* file.text, saved);
+
+    const { providerInstances, ...rest } = JSON.parse(saved);
+    assert.deepEqual(providerInstances[id], invalid);
+    yield* file.write({
+      ...rest,
+      providerInstances: { ...providerInstances, [id]: { driver: "cursor" } },
+    });
+    const corrected = yield* file.save("corrected");
+    assert.isTrue(corrected.providerInstances[skipped]?.enabled);
+    assert.isUndefined(corrected.providerInstances[opencode]);
+    const { cursor } = { cursor: undefined, ...providers };
+    assert.deepEqual<unknown>(corrected.providerInstances[skipped]?.config, cursor);
+    assert.isUndefined((yield* file.read).providerSettingsWaiting);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
 it.effect("migrations of one setting wait for the entry they write", () =>
   Effect.gen(function* () {
     const file = yield* settingsFile;
-    const sql = yield* SqlClient.SqlClient;
-    yield* sql`
-      INSERT INTO provider_session_runtime (
-        thread_id, provider_name, adapter_key, runtime_mode, status, last_seen_at
-      )
-      VALUES ('thread', 'cursor', 'cursor', 'full-access', 'stopped', '2026-08-25T00:00:00.000Z')
-    `;
+    yield* insertProviderUse("cursor", "cursor");
     const cursor = { driver: "cursor", displayName: "Cursor" };
     yield* file.write({
       providers: {},
@@ -3548,6 +3597,33 @@ it.effect("every setting that is on by default reads as off when it is invalid",
       ),
       // Which commit a new worktree starts from grants nothing.
       ["newWorktreesStartFromOrigin"],
+    );
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect.each([
+  { setting: "backgroundActivity", invalid: { profile: "battery" }, strict: "battery-saver" },
+  { setting: "backgroundActivityProfile", invalid: "battery", strict: "battery-saver" },
+  { setting: "automaticGitFetchInterval", invalid: "off", strict: 0 },
+])("an invalid $setting is strict until it is corrected", ({ setting, invalid, strict }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const activity = (settings: ServerSettings) => {
+      const resolved = resolveServerBackgroundActivitySettings(settings);
+      return strict === 0
+        ? Duration.toMillis(resolved.automaticGitFetchInterval)
+        : resolved.profile;
+    };
+    yield* file.write({ [setting]: invalid });
+    assert.equal(activity(yield* file.service.getSettings), strict);
+    assert.equal(activity(yield* file.save("changed")), strict);
+    const { [setting]: kept, ...rest } = yield* file.read;
+    assert.deepEqual(kept, invalid);
+    yield* file.write(rest);
+    assert.equal(
+      activity(yield* file.save("corrected")),
+      activity(DEFAULT_SERVER_SETTINGS),
+      "nothing strict is left in the file",
     );
   }).pipe(Effect.provide(layerSettingsFile)),
 );
