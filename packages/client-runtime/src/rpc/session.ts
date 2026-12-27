@@ -321,8 +321,8 @@ export interface RpcSession {
   readonly awaitRequest?: Effect.Effect<void>;
   /** Whether the link has become slow, or no longer is, on each change. Has one reader. */
   readonly linkSlow?: Stream.Stream<boolean>;
-  /** Tells the judgement of the link that the app was suspended until now. */
-  readonly linkResumed?: Effect.Effect<void>;
+  /** Forgets how the link was judged so far. */
+  readonly judgeLinkAnew?: Effect.Effect<void>;
   readonly closed: Effect.Effect<never, ConnectionAttemptError>;
 }
 
@@ -1173,9 +1173,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       awaitingReply: Effect.sync(() => awaitingReply.isOpen()),
       awaitRequest: awaitingReply.await,
       linkSlow: Stream.fromQueue(linkSlowChanges),
-      linkResumed: Effect.sync(() =>
-        publishLinkSlow(linkQuality.resumed(linkClock.monotonicTimeNanosUnsafe())),
-      ),
+      judgeLinkAnew: Effect.sync(() => publishLinkSlow(linkQuality.startOver())),
       // The config stream also fails on disconnect, and only it can report a decode failure.
       closed: Deferred.await(configSubscriptionClosed),
     } satisfies RpcSession;

@@ -937,8 +937,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       return Option.some(slow ? { ...rest, slow: true as const } : rest);
     });
 
-  const linkResumed = Ref.get(activeLease).pipe(
-    Effect.flatMap((lease) => Option.getOrUndefined(lease)?.session.linkResumed ?? Effect.void),
+  const judgeLinkAnew = Ref.get(activeLease).pipe(
+    Effect.flatMap((lease) => Option.getOrUndefined(lease)?.session.judgeLinkAnew ?? Effect.void),
   );
 
   const signal = (next: SupervisorSignal) => Queue.offer(signals, next).pipe(Effect.asVoid);
@@ -2188,12 +2188,15 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         // make a previously refused route ready again.
         (reason === "network-changed" ||
         reason === "credentials-changed" ||
-        ConnectionWakeups.followsSuspension(reason)
+        reason === "application-active-probe" ||
+        reason === "application-active-long"
           ? forgetSilentRoutes
           : Effect.void
         ).pipe(
-          // Ahead of the signal, whose probe is the first round trip after the suspension.
-          Effect.andThen(ConnectionWakeups.followsSuspension(reason) ? linkResumed : Effect.void),
+          // On any return to the app, since a page cannot tell whether it was suspended.
+          Effect.andThen(
+            ConnectionWakeups.resetsRetryBackoff(reason) ? judgeLinkAnew : Effect.void,
+          ),
           Effect.andThen(signal({ _tag: "Wakeup", reason })),
         ),
       ),

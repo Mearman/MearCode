@@ -18,11 +18,6 @@ function isApplicationActiveWakeup(reason: ConnectionWakeup): boolean {
   );
 }
 
-/** Whether the app was suspended. A web tab that is only shown again was not. */
-export function followsSuspension(reason: ConnectionWakeup): boolean {
-  return reason === "application-active-probe" || reason === "application-active-long";
-}
-
 export function resetsRetryBackoff(reason: ConnectionWakeup): boolean {
   return isApplicationActiveWakeup(reason) || reason === "network-changed";
 }

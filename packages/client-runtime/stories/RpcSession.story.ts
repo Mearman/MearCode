@@ -416,11 +416,8 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
     );
   });
 
-  const wakeWithLateProbe = (
-    host: ReturnType<typeof Rpc.box>,
-    reason: "application-active-probe" | "application-active",
-  ) => [
-    Story.Network.wakeup(reason),
+  const resumeWithLateProbe = (host: ReturnType<typeof Rpc.box>) => [
+    Story.Network.wakeup("application-active-probe"),
     Story.advance("2 seconds"),
     Story.settle(),
     Story.advance("10 seconds"),
@@ -439,22 +436,28 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
       // The probe has to beat the replacement that a resume dials beside the socket.
       Story.Connection.setEndpoint(host, { httpDelay: "8 seconds" }),
       Story.Host.setProbeBehavior(host, { mode: "ok", delay: "2 seconds" }),
-      ...repeat(6, wakeWithLateProbe(host, "application-active-probe")),
+      ...repeat(6, resumeWithLateProbe(host)),
       Story.Connection.expectState(host, { minConfirmedResumes: 6, slow: false }),
     );
   });
 
-  it.effect("still shows a slow link when its tab is switched to every few seconds", () => {
+  it.effect("starts judging a link over whenever its tab is shown again", () => {
     const host = Rpc.box("rpc-slow-tab");
     return Story.make({
       name: "rpc-slow-tab",
       hosts: [host],
       connection: { pingInterval: "10 seconds" },
     })(
-      ...connectWithoutPongs(host),
-      Story.Host.setProbeBehavior(host, { mode: "ok", delay: "2 seconds" }),
-      ...repeat(5, wakeWithLateProbe(host, "application-active")),
-      Story.Connection.expectState(host, { slow: true }),
+      Story.Client.registerBearer(host, { bearerToken: "wire-token" }),
+      Story.Client.awaitConnected(host, { minGeneration: 1 }),
+      Story.Connection.setEndpoint(host, { suppressPong: true }),
+      ...repeat(4, pong(host, "1500 millis")),
+      Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: true }),
+      Story.Network.wakeup("application-active"),
+      Story.settle(),
+      Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: false }),
+      ...repeat(4, pong(host, "1500 millis")),
+      Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: true }),
     );
   });
 

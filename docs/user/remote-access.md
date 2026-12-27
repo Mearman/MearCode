@@ -57,9 +57,9 @@ Routes MearCode finds for a machine you added through T3 Connect still sign in t
 
 ### Slow connections
 
-If most replies from a machine take a second or more, or the link keeps losing packets, its row in **Settings → Environments** and its open threads say **Slow connection**. You stay connected and can keep working. A short stall or an unsteady Wi-Fi link does not show it.
+If replies from a machine keep taking a second or more, its row in **Settings → Environments** and its open threads say **Slow connection**. You stay connected and can keep working. Short stalls, unsteady Wi-Fi and moderate packet loss do not show it.
 
-The note goes away about two minutes after the replies are quick again, or about four after packets stop getting lost. While an agent streams without a pause there is less to measure, so it can take 15 to 30 minutes.
+The note appears after four slow replies within about two minutes, and goes away after about two minutes without one. While an agent streams without a pause there is less to measure, so it takes at least 4 minutes to appear and 15 minutes to go away. Leaving the app and coming back, or changing networks, starts the measurement over.
 
 A machine that is overloaded can look the same, because its replies are late too. The note never appears for a machine this app reaches at `localhost`.
 

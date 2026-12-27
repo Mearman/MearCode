@@ -18,7 +18,7 @@ function link() {
     wait,
     reply,
     giveUp: (waited: number) => quality.gaveUp(nanos(now - waited), nanos(now)),
-    resume: () => quality.resumed(nanos(now)),
+    startOver: () => quality.startOver(),
     /** One round trip per round, as an idle link's pings make. */
     rounds: (delays: ReadonlyArray<number>) =>
       delays.map((delay) => {
@@ -45,107 +45,83 @@ const between =
   (random) =>
     low + (high - low) * random();
 
-/** A link that is quick but for a share of its replies, as Wi-Fi and a busy LAN are. */
-const jittery =
+/** A link with a share of its replies later than the rest. */
+const unsteady =
   (base: Delay, share: number, extra: Delay): Delay =>
   (random) =>
     base(random) + (random() < share ? extra(random) : 0);
 
-/** A link that loses this share of packets each way, whose sender resends them as TCP does. */
+/** A 50 to 70 ms link that loses this share of packets each way, resent as TCP does. */
 const lossy =
-  (low: number, high: number, loss: number): Delay =>
+  (loss: number): Delay =>
   (random) => {
-    let delay = between(low, high)(random);
+    let delay = between(50, 70)(random);
     for (let direction = 0; direction < 2; direction += 1) {
-      for (let resend = low + 200; random() < loss; resend *= 2) delay += resend;
+      for (let resend = 250; random() < loss; resend *= 2) delay += resend;
     }
     return delay;
   };
 
-function shown(delay: Delay) {
+function shareSlow(delay: Delay) {
   const random = seededRandom();
   const seen = link().rounds(Array.from({ length: 8_000 }, () => delay(random)));
-  return {
-    share: seen.filter(Boolean).length / seen.length,
-    changes: seen.filter((slow, index) => slow !== (seen[index - 1] ?? false)).length,
-  };
+  return seen.filter(Boolean).length / seen.length;
 }
 
 describe("link quality", () => {
+  // A wrong label on a healthy link is worse than a missing one, so none of these may ever show.
   it.each([
-    ["a 2 ms LAN with a tenth of its replies at 160 ms", jittery(between(1, 2), 0.1, () => 158)],
-    ["20 ms Wi-Fi with a tenth 170 to 300 ms later", jittery(() => 20, 0.1, between(170, 300))],
-    ["replies anywhere from 40 to 300 ms", between(40, 300)],
-    ["replies anywhere from 40 to 550 ms", between(40, 550)],
-    ["a steady 700 to 800 ms", between(700, 800)],
-    ["50 ms and 1% loss", lossy(50, 70, 0.01)],
-    ["50 ms and 5% loss", lossy(50, 70, 0.05)],
-  ])("does not show %s as slow", (_name, delay) => {
-    expect(shown(delay).share).toBeLessThan(0.02);
+    [
+      "LTE whose radio wakes up for most replies",
+      unsteady(between(60, 100), 0.7, between(200, 260)),
+    ],
+    ["Wi-Fi with a quarter 170 to 300 ms later", unsteady(() => 20, 0.25, between(170, 300))],
+    ["a 2 ms LAN with a fifth at 160 ms", unsteady(between(1, 2), 0.2, () => 158)],
+    ["replies anywhere from 20 to 600 ms", between(20, 600)],
+    ["a steady 900 ms", between(850, 950)],
+    ["5% loss", lossy(0.05)],
+    ["10% loss", lossy(0.1)],
+  ])("never shows %s as slow", (_name, delay) => {
+    expect(shareSlow(delay)).toEqual(0);
   });
 
   it.each([
-    ["20 ms and 20% loss", lossy(20, 25, 0.2)],
-    ["50 ms and 20% loss", lossy(50, 70, 0.2)],
-    ["200 ms and 20% loss", lossy(200, 260, 0.2)],
-    ["50 ms and 30% loss", lossy(50, 70, 0.3)],
     ["a steady 1.2 s", between(1_100, 1_300)],
     ["0.9 to 1.5 s", between(900, 1_500)],
-    ["stalls of seconds in two replies of five", jittery(() => 60, 0.4, between(1_500, 3_000))],
     ["a delay that wavers around one second", between(950, 1_050)],
-  ])("shows %s as slow, without flicker", (_name, delay) => {
-    const { share, changes } = shown(delay);
-    expect(share).toBeGreaterThan(0.9);
-    expect(changes).toBeLessThan(25);
+    ["stalls in two replies of five", unsteady(() => 60, 0.4, between(1_500, 3_000))],
+    ["50% loss", lossy(0.5)],
+  ])("shows %s as slow", (_name, delay) => {
+    expect(shareSlow(delay)).toBeGreaterThan(0.9);
   });
 
-  it.each([
-    ["four 160 ms replies in three minutes on a 2 ms LAN", 2, 160],
-    ["four 290 ms replies in three minutes on 20 ms Wi-Fi", 20, 290],
-  ])("does not show %s as slow", (_name, base, late) => {
-    const quarter = [late, base, base, base];
-    const seen = link().rounds([...times(18, base), ...times(4, 0).flatMap(() => quarter)]);
-    expect(seen).not.toContain(true);
-  });
-
-  it("does not show a longer route as slow, even with one stall on it", () => {
-    const seen = link().rounds([...times(36, 20), ...times(10, 185), 900, ...times(40, 185)]);
-    expect(seen).not.toContain(true);
-  });
-
-  it("shows lasting delay soon, and clears whatever the steady delay is afterwards", () => {
-    for (const steady of [80, 650, 950]) {
-      const { rounds } = link();
-      rounds(times(36, steady));
-      expect(rounds(times(4, 1_500))).toEqual([false, false, false, true]);
-      const after = rounds(times(40, steady));
-      expect(after.indexOf(false)).toEqual(11);
-      expect(after.slice(11)).not.toContain(true);
-    }
-  });
-
-  it("clears once loss has ended", () => {
+  it("shows four late rounds of twelve, and clears after twelve in time", () => {
     const { rounds } = link();
-    const random = seededRandom();
-    const during = Array.from({ length: 200 }, () => lossy(50, 70, 0.3)(random));
-    expect(rounds(during).at(-1)).toEqual(true);
-    const after = rounds(times(40, 60));
-    expect(after.indexOf(false)).toBeLessThan(25);
-    expect(after.at(-1)).toEqual(false);
+    const spread = [1_000, ...times(4, 999), 1_000, ...times(4, 999), 1_000, 1_000];
+    expect(rounds(spread)).toEqual([...times(11, 0).map(() => false), true]);
+    expect(rounds(times(12, 999))).toEqual([...times(11, 0).map(() => true), false]);
+
+    const wider = [1_000, ...times(4, 999), 1_000, ...times(5, 999), 1_000, 1_000];
+    expect(link().rounds(wider)).not.toContain(true);
   });
 
-  it("ignores a brief spike, however many replies it held up", () => {
-    const { rounds, reply, wait } = link();
-    rounds(times(6, 80));
-    wait(ROUND_MS);
-    const spike = times(20, 4_000).map((delay) => {
-      wait(100);
-      return reply(delay);
-    });
-    expect([...spike, ...rounds(times(6, 80))]).not.toContain(true);
+  it("does not flap when the delay moves to and fro across the limit", () => {
+    const seen = link().rounds(times(10, 0).flatMap(() => [...times(6, 1_010), ...times(6, 990)]));
+    const changes = seen.filter((slow, index) => slow !== (seen[index - 1] ?? false));
+    expect(changes).toEqual([true]);
   });
 
-  it("judges a round by its slowest reply", () => {
+  it("counts replies within ten seconds as one round, by its slowest", () => {
+    const burst = (every: number, count: number) => {
+      const { reply, wait } = link();
+      return times(count, every).map((millis) => {
+        wait(millis);
+        return reply(4_000);
+      });
+    };
+    expect(burst(1_000, 30)).not.toContain(true);
+    expect(burst(1_000, 31).at(-1)).toEqual(true);
+
     const { reply, wait } = link();
     const seen = times(4, 0).map(() => {
       wait(ROUND_MS);
@@ -156,29 +132,6 @@ describe("link quality", () => {
     expect(seen.at(-1)).toEqual(true);
   });
 
-  it("does not flap when the delay moves to and fro across the limit", () => {
-    const seen = link().rounds(times(10, 0).flatMap(() => [...times(6, 1_010), ...times(6, 990)]));
-    const changes = seen.filter((slow, index) => slow !== (seen[index - 1] ?? false));
-    expect(changes).toEqual([true]);
-  });
-
-  it("starts over after a pause, but does not clear on its first replies", () => {
-    const spikes = link();
-    spikes.rounds(times(3, 4_000));
-    spikes.wait(300_000);
-    expect(spikes.rounds([4_000])).toEqual([false]);
-
-    const slow = link();
-    slow.rounds(times(4, 4_000));
-    slow.wait(300_000);
-    expect(slow.rounds(times(12, 80))).toEqual([...times(11, 0).map(() => true), false]);
-
-    const losing = link();
-    losing.rounds(times(12, 0).flatMap(() => [60, 400]));
-    losing.wait(300_000);
-    expect(losing.rounds(times(24, 60))).toEqual([...times(23, 0).map(() => true), false]);
-  });
-
   it("judges a link that only streams by its activity reports", () => {
     const reports = (delays: ReadonlyArray<number>) => {
       const { reply, wait } = link();
@@ -187,47 +140,60 @@ describe("link quality", () => {
         return reply(delay);
       });
     };
-    expect(reports(times(4, 1_500)).at(-1)).toEqual(true);
+    // A report that is given up on ends 15 seconds after it was due.
+    expect(reports(times(4, 15_000)).at(-1)).toEqual(true);
     // Four stalls in twenty minutes, each alone.
     expect(reports(times(4, 0).flatMap(() => [80, 80, 80, 1_200]))).not.toContain(true);
   });
 
-  it("counts a request given up on once it is late, and learns nothing from an earlier one", () => {
-    const giveUps = (waited: number) => {
-      const { giveUp, rounds, wait } = link();
-      return {
-        rounds,
-        giveUp: (count: number) =>
-          times(count, waited).map((delay) => {
-            wait(75_000);
-            return giveUp(delay);
-          }),
-      };
-    };
-    expect(giveUps(15_000).giveUp(4).at(-1)).toEqual(true);
+  it("forgets everything after a long gap or when started over, the label too", () => {
+    for (const interrupt of [
+      ({ wait }: ReturnType<typeof link>) => wait(141_000),
+      ({ startOver }: ReturnType<typeof link>) => startOver(),
+    ]) {
+      const slow = link();
+      expect(slow.rounds(times(4, 4_000)).at(-1)).toEqual(true);
+      interrupt(slow);
+      expect(slow.rounds([80])).toEqual([false]);
 
-    const early = giveUps(900);
-    early.rounds(times(4, 1_500));
-    expect(early.giveUp(12).at(-1)).toEqual(true);
+      const almost = link();
+      almost.rounds(times(3, 4_000));
+      interrupt(almost);
+      expect(almost.rounds(times(4, 4_000))).toEqual([false, false, false, true]);
+    }
+    const { startOver, rounds, wait } = link();
+    rounds(times(4, 4_000));
+    wait(139_000);
+    expect(rounds([80])).toEqual([true]);
+    expect(startOver()).toEqual(false);
   });
 
-  it("ignores what a suspension held up and the first round trip after it", () => {
-    const { rounds, reply, resume, wait } = link();
-    const openings = times(8, 0).flatMap(() => {
-      wait(30_000);
-      // This reply reached the app just before the news that it had resumed.
-      const early = reply(30_000);
-      wait(10);
-      resume();
-      const spanning = reply(30_000);
-      wait(2_000);
-      const first = reply(2_000);
-      // Sent beside the first one, and held up by the same slow start.
-      wait(1_000);
-      return [early, spanning, first, reply(2_500)];
-    });
-    expect(openings).not.toContain(true);
-    expect(rounds(times(4, 1_500)).at(-1)).toEqual(true);
+  it("never shows a healthy link on a phone that is opened briefly, again and again", () => {
+    for (const away of [30_000, 200_000]) {
+      const { reply, rounds, startOver, wait } = link();
+      const seen = times(20, 0).flatMap(() => {
+        wait(away);
+        // A reply that the suspension held up can reach the app before the news of the resume.
+        const early = reply(away);
+        startOver();
+        const spanning = reply(away);
+        wait(2_000);
+        return [early, spanning, reply(2_000), ...rounds([80])];
+      });
+      expect(seen).not.toContain(true);
+    }
+  });
+
+  it("counts a request given up on once it is late, and learns nothing from an earlier one", () => {
+    const { giveUp, rounds, wait } = link();
+    const giveUps = (count: number, waited: number) =>
+      times(count, waited).map((delay) => {
+        wait(75_000);
+        return giveUp(delay);
+      });
+    expect(giveUps(4, 1_000)).toEqual([false, false, false, true]);
+    expect(giveUps(12, 999)).not.toContain(false);
+    expect(rounds(times(12, 80)).at(-1)).toEqual(false);
   });
 
   it("judges an SSH forward, but not a server on this device", () => {
