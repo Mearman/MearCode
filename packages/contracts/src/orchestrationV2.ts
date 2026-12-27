@@ -782,6 +782,7 @@ export const ORCHESTRATION_V2_THREAD_FIELD_CLASSES = {
   pullRequests: "display",
   branchPullRequest: "display",
   issues: "display",
+  relayedQuestions: "display",
   activeProviderThreadId: "display",
   movedSubagentBranches: "display",
   createdAt: "display",

@@ -2110,19 +2110,40 @@ const encodeTimelineIntervals = Schema.encodeEffect(
     Schema.Array(Schema.Struct({ from: Schema.optional(TimelineKey), to: TimelineKey })),
   ),
 );
+// The shell indexes read fields out of stored JSON without decoding the thread, so each of them can
+// hold any kind of value. One that does not fit reads as absent, as it does in the thread's shell.
+const isIndexedId = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "";
+const indexedTime = (value: unknown) =>
+  typeof value === "string" ? Option.getOrNull(DateTime.make(value)) : null;
+const shellIndexDelegatedFrom = (row: {
+  readonly delegated_from_environment_id: unknown;
+  readonly delegated_from_thread_id: unknown;
+  readonly delegated_from_title: unknown;
+}): Pick<OrchestrationV2ThreadShell, "delegatedFrom"> =>
+  isIndexedId(row.delegated_from_environment_id) && isIndexedId(row.delegated_from_thread_id)
+    ? {
+        delegatedFrom: {
+          environmentId: EnvironmentId.make(row.delegated_from_environment_id),
+          threadId: ThreadId.make(row.delegated_from_thread_id),
+          title: typeof row.delegated_from_title === "string" ? row.delegated_from_title : "",
+        },
+      }
+    : {};
 const shellIndexLineage = (row: {
-  readonly relationship_to_parent: string | null;
-  readonly parent_thread_id: string | null;
-  readonly root_thread_id: string;
-  readonly side_chat: number | null;
-  readonly workflow_step: number | null;
+  readonly thread_id: string;
+  readonly relationship_to_parent: unknown;
+  readonly parent_thread_id: unknown;
+  readonly root_thread_id: unknown;
+  readonly side_chat: unknown;
+  readonly workflow_step: unknown;
 }): OrchestrationV2ThreadShell["lineage"] => ({
-  parentThreadId: row.parent_thread_id === null ? null : ThreadId.make(row.parent_thread_id),
+  parentThreadId: isIndexedId(row.parent_thread_id) ? ThreadId.make(row.parent_thread_id) : null,
   relationshipToParent:
     row.relationship_to_parent === "fork" || row.relationship_to_parent === "subagent"
       ? row.relationship_to_parent
       : null,
-  rootThreadId: ThreadId.make(row.root_thread_id),
+  rootThreadId: ThreadId.make(isIndexedId(row.root_thread_id) ? row.root_thread_id : row.thread_id),
   ...(row.side_chat === null ? {} : { sideChat: row.side_chat === 1 }),
   ...(row.workflow_step === null ? {} : { workflowStep: row.workflow_step === 1 }),
 });
@@ -15990,19 +16011,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const rows = yield* sql<{
         readonly thread_id: string;
         readonly project_id: string;
-        readonly relationship_to_parent: string | null;
-        readonly parent_thread_id: string | null;
-        readonly root_thread_id: string;
-        readonly side_chat: number | null;
-        readonly workflow_step: number | null;
-        readonly delegated_from_environment_id: string | null;
-        readonly delegated_from_thread_id: string | null;
-        readonly delegated_from_title: string | null;
-        readonly settled_override: string | null;
-        readonly settled_at: string | null;
-        readonly pinned_at: string | null;
-        readonly pin_order_key: string | null;
-        readonly snoozed_until: string | null;
+        readonly relationship_to_parent: unknown;
+        readonly parent_thread_id: unknown;
+        readonly root_thread_id: unknown;
+        readonly side_chat: unknown;
+        readonly workflow_step: unknown;
+        readonly delegated_from_environment_id: unknown;
+        readonly delegated_from_thread_id: unknown;
+        readonly delegated_from_title: unknown;
+        readonly settled_override: unknown;
+        readonly settled_at: unknown;
+        readonly pinned_at: unknown;
+        readonly pin_order_key: unknown;
+        readonly snoozed_until: unknown;
         readonly may_be_live: number;
         readonly has_remote_tasks: number;
       }>`
@@ -16054,23 +16075,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         id: ThreadId.make(row.thread_id),
         projectId: ProjectId.make(row.project_id),
         lineage: shellIndexLineage(row),
-        ...(row.delegated_from_environment_id === null || row.delegated_from_thread_id === null
-          ? {}
-          : {
-              delegatedFrom: {
-                environmentId: EnvironmentId.make(row.delegated_from_environment_id),
-                threadId: ThreadId.make(row.delegated_from_thread_id),
-                title: row.delegated_from_title ?? "",
-              },
-            }),
+        ...shellIndexDelegatedFrom(row),
         settledOverride:
           row.settled_override === "settled" || row.settled_override === "active"
             ? row.settled_override
             : null,
-        settledAt: row.settled_at === null ? null : DateTime.makeUnsafe(row.settled_at),
-        pinnedAt: row.pinned_at === null ? null : DateTime.makeUnsafe(row.pinned_at),
-        pinOrderKey: row.pin_order_key,
-        snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
+        settledAt: indexedTime(row.settled_at),
+        pinnedAt: indexedTime(row.pinned_at),
+        pinOrderKey: isIndexedId(row.pin_order_key) ? row.pin_order_key : null,
+        snoozedUntil: indexedTime(row.snoozed_until),
         mayBeLive: row.may_be_live === 1,
         hasRemoteTasks: row.has_remote_tasks === 1,
       }));
@@ -16158,17 +16171,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly project_id: string;
         readonly title: string;
         readonly updated_at: string;
-        readonly relationship_to_parent: string | null;
-        readonly parent_thread_id: string | null;
-        readonly root_thread_id: string;
-        readonly side_chat: number | null;
-        readonly workflow_step: number | null;
-        readonly delegated_from_environment_id: string | null;
-        readonly delegated_from_thread_id: string | null;
-        readonly delegated_from_title: string | null;
-        readonly settled_override: string | null;
-        readonly settled_at: string | null;
-        readonly snoozed_until: string | null;
+        readonly relationship_to_parent: unknown;
+        readonly parent_thread_id: unknown;
+        readonly root_thread_id: unknown;
+        readonly side_chat: unknown;
+        readonly workflow_step: unknown;
+        readonly delegated_from_environment_id: unknown;
+        readonly delegated_from_thread_id: unknown;
+        readonly delegated_from_title: unknown;
+        readonly settled_override: unknown;
+        readonly settled_at: unknown;
+        readonly snoozed_until: unknown;
         readonly may_be_live?: number;
         readonly presented_status?: string | null;
         readonly last_executed_status?: string | null;
@@ -16211,21 +16224,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         projectId: ProjectId.make(row.project_id),
         title: row.title,
         lineage: shellIndexLineage(row),
-        ...(row.delegated_from_environment_id === null || row.delegated_from_thread_id === null
-          ? {}
-          : {
-              delegatedFrom: {
-                environmentId: EnvironmentId.make(row.delegated_from_environment_id),
-                threadId: ThreadId.make(row.delegated_from_thread_id),
-                title: row.delegated_from_title ?? "",
-              },
-            }),
+        ...shellIndexDelegatedFrom(row),
         settledOverride:
           row.settled_override === "settled" || row.settled_override === "active"
             ? row.settled_override
             : null,
-        settledAt: row.settled_at === null ? null : DateTime.makeUnsafe(row.settled_at),
-        snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
+        settledAt: indexedTime(row.settled_at),
+        snoozedUntil: indexedTime(row.snoozed_until),
         updatedAt: DateTime.makeUnsafe(row.updated_at),
         // A usage-limited run can present as failed over a newer one, which only the shell decides.
         ...(row.may_be_live !== 0 ||

@@ -1062,13 +1062,17 @@ it("heals only for a stored value", () => {
 });
 
 /** Stores a value that the field's contract refuses, or JSON that will not parse for no field. */
-const damageThread = Effect.fnUntraced(function* (threadId: ThreadId, field?: string) {
+const damageThread = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  field?: string,
+  value: number | string = 7,
+) {
   const sql = yield* SqlClient.SqlClient;
   yield* field === undefined
     ? sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${BROKEN}
         WHERE thread_id = ${threadId}`
     : sql`UPDATE orchestration_v2_projection_threads
-        SET payload_json = json_set(payload_json, ${`$.${field}`}, 7)
+        SET payload_json = json_set(payload_json, ${`$.${field}`}, ${value})
         WHERE thread_id = ${threadId}`;
 });
 
@@ -1095,7 +1099,7 @@ const refusalOf = (threadId: ThreadId) =>
 
 type ProjectionReads = ProjectionStore.ProjectionStoreV2["Service"];
 type ReadOfEveryThread = {
-  [Name in keyof ProjectionReads]: ProjectionReads[Name] extends (
+  [Name in keyof ProjectionReads]-?: ProjectionReads[Name] extends (
     ...args: infer Args
   ) => Effect.Effect<unknown, unknown>
     ? [] extends Args
@@ -1110,7 +1114,6 @@ type AnyRead = Effect.Effect<unknown, ProjectionStore.ProjectionStoreV2Error>;
 /** A read that takes no thread is over all of them, and has to be named here to compile. */
 const readsOfEveryThread = (projections: ProjectionReads, healthy: ThreadId, now: DateTime.Utc) =>
   ({
-    getPullRequestSnapshot: projections.getPullRequestSnapshot(),
     getAgentAwarenessSnapshot: projections.getAgentAwarenessSnapshot(),
     getShellSnapshot: projections.getShellSnapshot(),
     getPendingHandoffSnapshot: projections.getPendingHandoffSnapshot(),
@@ -1130,6 +1133,7 @@ const readsOfEveryThread = (projections: ProjectionReads, healthy: ThreadId, now
     getUnreadableThreadIds: projections.getUnreadableThreadIds(),
     getThreadsToRetry: projections.getThreadsToRetry(),
     // These take a value, but still read every thread.
+    getPullRequestSnapshot: projections.getPullRequestSnapshot({}),
     getRestoreIsolationThreads: projections.getRestoreIsolationThreads(healthy, "/healthy"),
     getLimitRecoveryWakeAt: projections.getLimitRecoveryWakeAt(now),
   }) satisfies Record<ReadOfEveryThread, AnyRead> & Record<string, AnyRead>;
@@ -1137,16 +1141,18 @@ const readsOfEveryThread = (projections: ProjectionReads, healthy: ThreadId, now
 const DAMAGE_OF_OTHERS: ReadonlyArray<{
   readonly kind: string;
   readonly fields: ReadonlyArray<string | undefined>;
-  readonly payload: string | undefined;
+  readonly value?: string;
+  readonly payload?: string;
 }> = [
-  { kind: "a refused value in each thread field", fields: THREAD_FIELDS, payload: undefined },
+  { kind: "a number in each thread field", fields: THREAD_FIELDS },
+  { kind: "a word in each thread field", fields: THREAD_FIELDS, value: "nonsense" },
   { kind: "a refused value in each table", fields: [], payload: REFUSED },
   { kind: "broken JSON in each table and thread row", fields: [undefined], payload: BROKEN },
 ];
 
 it.effect.each(DAMAGE_OF_OTHERS)(
   "no read of every thread fails for the others on $kind",
-  ({ fields, payload }) =>
+  ({ fields, value, payload }) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -1157,9 +1163,10 @@ it.effect.each(DAMAGE_OF_OTHERS)(
         if (field === "id") continue;
         const threadId = ThreadId.make(`thread:field-${index}`);
         yield* createThread(threadId);
-        yield* damageThread(threadId, field);
+        yield* damageThread(threadId, field, value);
       }
-      for (const name of payload === undefined ? [] : HEALED_NAMES) {
+      for (const name of HEALED_NAMES) {
+        if (payload === undefined) break;
         const threadId = ThreadId.make(`thread:table-${name}`);
         yield* createThread(threadId);
         yield* storeTurn(threadId);
