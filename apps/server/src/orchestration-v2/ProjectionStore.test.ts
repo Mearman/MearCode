@@ -3,6 +3,7 @@ import * as NodeSqlite from "node:sqlite";
 import { assert, it, vi } from "@effect/vitest";
 import {
   EnvironmentId,
+  ScheduledTaskId,
   EventId,
   GuestMessageId,
   GuestShareId,
@@ -31,6 +32,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2LinkedSender,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadShellSnapshot,
@@ -10334,6 +10336,42 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         else assert.match(clipped, /^…(Opening )?line\. (.|\n)*- one\n- two$/);
       }
 
+      const rest = "It is done. ".repeat(18).trim();
+      for (const [name, text, shown] of [
+        [
+          "a label",
+          `${opening}[${"the parser notes ".repeat(4)}](https://example.com/a_(b)) ${rest}`,
+          new RegExp(`^…[a-z ]+ ${rest}$`),
+        ],
+        [
+          "a context link's label",
+          `${opening}[${"a dropped file ".repeat(4)}](t3-context://v1/file/abc) ${rest}`,
+          new RegExp(`^…[a-z ]+ ${rest}$`),
+        ],
+        [
+          "a destination",
+          `[notes](https://example.com/${"path/".repeat(60)}) Read them.`,
+          /^…Read them\.$/,
+        ],
+        [
+          "a whole link after the cut",
+          `${opening}Read the notes in [the docs](https://example.com/a) first. ${rest}`,
+          /\[the docs\]\(https:\/\/example\.com\/a\) first\./,
+        ],
+        [
+          "brackets that are no link",
+          `${opening}items] stay (as they are) here. ${rest}`,
+          /items\] stay \(as they are\) here\./,
+        ],
+      ] as const) {
+        yield* applyItem("streaming", 5, newRunId, {
+          type: "assistant_message",
+          text,
+          streaming: false,
+        });
+        assert.match((yield* latest)?.text ?? "", shown, `a cut in ${name}`);
+      }
+
       yield* applyRun(newRunId, 2, "rolled_back");
       assert.equal((yield* latest)?.text, "Fix the build");
     }),
@@ -10356,6 +10394,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           text: string,
           fields: {
             readonly runId?: RunId | null;
+            readonly scheduledTaskId?: ScheduledTaskId;
+            readonly linkedSender?: OrchestrationV2LinkedSender;
+            readonly workflowScript?: boolean;
             readonly context?: OrchestrationMessageContext;
             readonly attachments?: ReadonlyArray<ChatAttachment>;
           } = {},
@@ -10421,6 +10462,24 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         yield* applyMessage("own", "Fix the build");
         assert.equal(yield* latest, "Fix the build");
 
+        for (const [name, fields] of [
+          ["an automation's prompt", { scheduledTaskId: ScheduledTaskId.make("nightly") }],
+          [
+            "a message from another machine",
+            {
+              linkedSender: {
+                environmentId: EnvironmentId.make("other-machine"),
+                threadId: ThreadId.make("other-thread"),
+                title: "Other thread",
+              },
+            },
+          ],
+          ["a workflow's script", { workflowScript: true }],
+        ] as const) {
+          yield* applyMessage(`not-own-${name}`, "Written by something else", fields);
+          assert.equal(yield* latest, "Fix the build", name);
+        }
+
         yield* applyMessage("guest", "Sam (guest): Try the other branch", {
           context: {
             version: 1,
@@ -10452,13 +10511,40 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           assert.equal(yield* latest, "Fix the build", "a message of files alone");
         }
 
+        const chart: ChatAttachment = {
+          type: "image",
+          id: ChatAttachmentId.make("chart"),
+          name: "chart.png",
+          mimeType: "image/png",
+          sizeBytes: 1,
+        };
+        const applyReply = (attachments: ReadonlyArray<ChatAttachment>) =>
+          apply(
+            makeTurnItem(threadId, TurnItemId.make("item:reply"), now, {
+              type: "assistant_message",
+              runId,
+              ordinal: ordinal + 1,
+              messageId: MessageId.make("reply"),
+              text: "Here is the chart",
+              streaming: false,
+              attachments,
+            }),
+          );
+        for (const attachments of [[chart], []]) {
+          yield* applyReply(attachments);
+          assert.equal(yield* latest, "Here is the chart");
+          const shell = yield* projectionStore.getThreadShell(threadId);
+          assert.deepEqual(shell?.latestVisibleMessage?.attachments ?? [], attachments);
+        }
+        ordinal += 1;
+
         yield* applyCard("same-run", runId, true);
         yield* applyMessage("async-answer:same-run", "Folded into its card");
-        assert.equal(yield* latest, "Fix the build", "an answer its card shows");
+        assert.equal(yield* latest, "Here is the chart", "an answer its card shows");
 
         yield* applyCard("no-run", null, true);
         yield* applyMessage("async-answer:no-run", "Folded without a run", { runId: null });
-        assert.equal(yield* latest, "Fix the build", "an answer its card shows outside a run");
+        assert.equal(yield* latest, "Here is the chart", "an answer its card shows outside a run");
 
         yield* applyCard("later-run", runId, true);
         yield* applyMessage("async-answer:later-run", "Started a run", { runId: laterRunId });

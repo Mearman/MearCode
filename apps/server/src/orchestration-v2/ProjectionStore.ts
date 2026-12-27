@@ -1,3 +1,4 @@
+import { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
   isSilentRunForShell,
   latestCompletedRunRequestedAt,
@@ -2640,7 +2641,31 @@ function clipShellMessageText(trimmed: string): string {
       : tail.slice(word + 1);
   // An odd fence closes a code block whose opening was cut.
   if ((shown.match(/^\s*```/gm)?.length ?? 0) % 2 === 1) return `…\n\n\`\`\`\n${shown}`;
-  return `…${fromLine ? "\n\n" : ""}${shown}`;
+  return `…${fromLine ? "\n\n" : ""}${withoutCutLink(shown)}`;
+}
+
+/**
+ * `text` with the rest of a Markdown link that started before it made readable: the rest of a
+ * label stays as plain text, and the rest of a destination goes.
+ */
+function withoutCutLink(text: string): string {
+  // Only a destination has an unmatched `)` before any space and looks like an address.
+  const destination = /^(?:[^\s()\\]|\\.|\([^\s()]*\))*\)/.exec(text)?.[0];
+  if (destination !== undefined && /[/:]/.test(destination) && !destination.includes("](")) {
+    return text.slice(destination.length).trimStart();
+  }
+  let depth = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "\\") index += 1;
+    else if (char === "[") depth += 1;
+    else if (char === "]" && depth > 0) depth -= 1;
+    else if (char === "]") {
+      const target = /^\]\((?:[^()\\]|\\.|\([^()]*\))*\)/.exec(text.slice(index))?.[0];
+      if (target !== undefined) return text.slice(0, index) + text.slice(index + target.length);
+    }
+  }
+  return text;
 }
 
 /** Starts the message id of an answer to an agent's question; the question's request id follows. */
@@ -2684,6 +2709,9 @@ function latestVisibleMessageForShell(
     id: row.messageId,
     role: row.type === "user_message" ? "user" : "assistant",
     text: clipShellMessageText(row.text.trim()),
+    ...(row.type === "assistant_message" && row.attachments && row.attachments.length > 0
+      ? { attachments: row.attachments }
+      : {}),
     updatedAt: row.updatedAt,
   };
 }
@@ -2694,6 +2722,7 @@ const decodeShellLatestMessage = Schema.decodeEffect(
       id: MessageId,
       role: Schema.Literals(["user", "assistant"]),
       text: Schema.String,
+      attachments: Schema.NullOr(Schema.Array(ChatAttachment)),
       updatedAt: Schema.String,
     }),
   ),
@@ -14340,6 +14369,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         'text', substr(
           ${trimmedMessageText("shown")}, ${-(SHELL_LATEST_MESSAGE_MAX_CHARS + 1)}
         ),
+        'attachments', CASE WHEN shown.type = 'assistant_message'
+          THEN json(shown.payload_json -> '$.attachments') END,
         'updatedAt', shown.updated_at
       )
       FROM orchestration_v2_projection_turn_items shown
@@ -15510,8 +15541,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             latestMessage === null
               ? null
               : {
-                  ...latestMessage,
+                  id: latestMessage.id,
+                  role: latestMessage.role,
                   text: clipShellMessageText(latestMessage.text),
+                  ...(latestMessage.attachments !== null && latestMessage.attachments.length > 0
+                    ? { attachments: latestMessage.attachments }
+                    : {}),
                   updatedAt: DateTime.makeUnsafe(latestMessage.updatedAt),
                 },
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
