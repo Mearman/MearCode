@@ -22012,11 +22012,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   return OrchestratorV2.of({
     resumeQueuedRuns,
-    startWaitingRun: (threadId) =>
-      threadDispatch.withLock(threadId, startNextQueuedRun(threadId)).pipe(
-        Effect.asVoid,
-        Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
-      ),
+    startWaitingRun: Effect.fn("Orchestrator.startWaitingRun")(
+      function* (threadId: ThreadId) {
+        yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
+      },
+      (effect, threadId) =>
+        effect.pipe(
+          Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+        ),
+    ),
     recoverDelegatedTasks,
     recoverDelegatedTask,
     cancelDelegatedTask,
