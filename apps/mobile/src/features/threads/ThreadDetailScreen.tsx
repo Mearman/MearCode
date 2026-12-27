@@ -2123,7 +2123,10 @@ function ThreadDetailBody(
                     >
                       <ThreadHandoffCard thread={props.selectedThread} />
                     </View>
-                    <RunLivenessCard thread={props.selectedThread} />
+                    <RunLivenessCard
+                      key={`${props.selectedThread.id}:${props.selectedThread.runtime?.activeRunId}`}
+                      thread={props.selectedThread}
+                    />
                     <UsageLimitRecoveryCard
                       key={props.selectedThread.latestRun?.runId}
                       thread={props.selectedThread}

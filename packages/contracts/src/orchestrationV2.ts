@@ -1017,8 +1017,11 @@ export const QUEUE_HOLD_CAUSES = [
 ] as const;
 export type QueueHoldCause = (typeof QUEUE_HOLD_CAUSES)[number];
 
-/** What an active run is short of. A closed list here, an open string on the wire. */
-export const RUN_LIVENESS_STATES = ["not_started", "quiet"] as const;
+/**
+ * What an active run is short of. A closed list here, an open string on the wire. `usage_limit` and
+ * `waiting_slot` hold a start back on purpose, and it goes on by itself.
+ */
+export const RUN_LIVENESS_STATES = ["not_started", "quiet", "usage_limit", "waiting_slot"] as const;
 export type RunLivenessState = (typeof RUN_LIVENESS_STATES)[number];
 
 /** Which step a run that has not started is on: its folder, its session, or its sent prompt. */
@@ -1028,8 +1031,10 @@ export type RunStartPhase = "workspace" | "session" | "prompt";
 export const OrchestrationV2RunLiveness = Schema.Struct({
   /** A `RunLivenessState`. */
   state: Schema.String,
-  /** The last progress of a quiet run; when the start began for one that has not started. */
+  /** The last progress of a quiet run; when the start or the wait began for any other. */
   since: IsoDateTime,
+  /** When the limit that holds a `usage_limit` run back ends, if that is known. */
+  resetAt: Schema.optional(IsoDateTime),
   /** A `RunStartPhase`, on a run that has not started. */
   phase: Schema.optional(Schema.String),
   lastSeen: Schema.optional(

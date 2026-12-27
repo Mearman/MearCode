@@ -1,12 +1,12 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   presentRunLiveness,
   type RunLivenessPresentation,
 } from "@t3tools/client-runtime/state/run-liveness";
 import {
   runRecoveryChoices,
+  runRecoveryFailure,
   type RunRecoveryResult,
   selectRunRecovery,
   waitedOutRunsAtom,
@@ -25,7 +25,7 @@ import { runRecovery } from "../../state/runRecovery";
 import { useEnvironmentScope } from "../../state/session";
 import { canMoveThreadsAtom, openThreadHandoffDialog } from "../../state/threadHandoff";
 import { environmentThreadDetails } from "../../state/threads";
-import { formatShortTimestamp } from "../../timestampFormat";
+import { formatShortTimestamp, formatUpcomingTimestamp } from "../../timestampFormat";
 import { InlineButton } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { toastManager } from "../ui/toast";
@@ -40,11 +40,18 @@ export function useRunLivenessBannerItem(
   const waitedOut = useAtomValue(waitedOutRunsAtom);
   const setWaitedOut = useAtomSet(waitedOutRunsAtom);
   if (thread === null) return null;
-  const notice = presentRunLiveness(thread, (iso) => formatShortTimestamp(iso, timestampFormat), m);
+  const notice = presentRunLiveness(
+    thread,
+    {
+      time: (iso) => formatShortTimestamp(iso, timestampFormat),
+      upcoming: (iso) => formatUpcomingTimestamp(iso, timestampFormat, undefined, undefined, m),
+    },
+    m,
+  );
   if (notice === null || waitedOut.has(notice.key)) return null;
   return {
     id: `run-liveness:${notice.runId}`,
-    variant: notice.kind === "running_work" ? "info" : "warning",
+    variant: notice.kind === "quiet" || notice.kind === "not_started" ? "warning" : "info",
     icon: <HourglassIcon />,
     title: notice.title,
     description: notice.description,
@@ -81,6 +88,7 @@ export function RunRecoveryActions({
   );
   const linked = useLinkedEnvironments(thread.environmentId);
   const choices = runRecoveryChoices({
+    kind,
     thread,
     recovery: useAtomValue(
       environmentThreadDetails.structureValueAtom(threadRef, selectRunRecovery),
@@ -89,18 +97,15 @@ export function RunRecoveryActions({
     canOperate: useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope),
     canMoveThreads: useAtomValue(canMoveThreadsAtom(thread.environmentId)) && linked.size > 0,
   });
-  const run = async (action: Promise<RunRecoveryResult>, onDone?: () => void) => {
+  const run = async (action: Promise<RunRecoveryResult>) => {
     setPending(true);
     const result = await action;
     setPending(false);
-    if (result.status === "done") return onDone?.();
+    if (result.status === "done") return;
     toastManager.add({
       type: "error",
       title: m(msg("Could not continue the thread")),
-      description:
-        result.status === "not_stopped"
-          ? m(msg("The provider has not ended the turn yet. Try again once it has stopped."))
-          : (thrownErrorMessage(result.error, m) ?? m(msg("An error occurred."))),
+      description: runRecoveryFailure(result, m),
     });
   };
   return (
@@ -110,7 +115,7 @@ export function RunRecoveryActions({
           {m(msg("Keep waiting"))}
         </InlineButton>
       ) : null}
-      {kind !== "limited" && choices.canRetry ? (
+      {choices.canRetry ? (
         <InlineButton
           touchTarget="padded"
           disabled={pending}
@@ -142,9 +147,7 @@ export function RunRecoveryActions({
         <InlineButton
           touchTarget="padded"
           disabled={pending}
-          onClick={() =>
-            void run(runRecovery.stop(threadRef, runId), () => openThreadHandoffDialog(threadRef))
-          }
+          onClick={() => openThreadHandoffDialog(threadRef, kind === "limited" ? undefined : runId)}
         >
           {kind === "limited" ? m(msg("Move thread")) : m(msg("Stop and move"))}
         </InlineButton>

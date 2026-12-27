@@ -1,11 +1,11 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   presentRunLiveness,
   type RunLivenessPresentation,
 } from "@t3tools/client-runtime/state/run-liveness";
 import {
   runRecoveryChoices,
+  runRecoveryFailure,
   type RunRecoveryResult,
   selectRunRecovery,
   waitedOutRunsAtom,
@@ -25,11 +25,20 @@ import { useEnvironmentScope } from "../../state/server.ts";
 import { environmentServerConfigsAtom } from "../../state/threadList.ts";
 import { environmentThreadDetails } from "../../state/threads.ts";
 import { colorWithAlpha, useTheme } from "../../ui/theme.ts";
+import { showAlert } from "../../ui/uikit.ts";
 import { RecoveryAction } from "./RecoveryAction.tsx";
 import type { DetailRoutes } from "../../routes.ts";
 
 const formatTime = (iso: string) =>
   new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+const formatUpcoming = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 
 /** Above the composer: an active run that is quiet or has not started, and the ways out of it. */
 export function RunLivenessCard({ thread }: { readonly thread: EnvironmentThreadShell }) {
@@ -37,7 +46,7 @@ export function RunLivenessCard({ thread }: { readonly thread: EnvironmentThread
   const m = useMessages();
   const waitedOut = useAtomValue(waitedOutRunsAtom);
   const setWaitedOut = useAtomSet(waitedOutRunsAtom);
-  const notice = presentRunLiveness(thread, formatTime, m);
+  const notice = presentRunLiveness(thread, { time: formatTime, upcoming: formatUpcoming }, m);
   if (notice === null || waitedOut.has(notice.key)) return null;
   return (
     <View
@@ -51,7 +60,11 @@ export function RunLivenessCard({ thread }: { readonly thread: EnvironmentThread
       <Text
         fontSize={14}
         fontWeight="medium"
-        color={notice.kind === "running_work" ? theme.foreground : theme.warningForeground}
+        color={
+          notice.kind !== "quiet" && notice.kind !== "not_started"
+            ? theme.foreground
+            : theme.warningForeground
+        }
       >
         {notice.title}
       </Text>
@@ -80,16 +93,15 @@ export function RunRecoveryActions({
   readonly kind: RunLivenessPresentation["kind"] | "limited";
   readonly onKeepWaiting?: () => void;
 }) {
-  const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const threadRef = { environmentId: thread.environmentId, threadId: thread.id };
   const [pending, setPending] = useState(false);
   const [switching, setSwitching] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const config = useAtomValue(environmentServerConfigsAtom).get(thread.environmentId);
   const linkCount = useLinkedEnvironmentCount(thread.environmentId);
   const choices = runRecoveryChoices({
+    kind,
     thread,
     recovery: useAtomValue(
       environmentThreadDetails.structureValueAtom(threadRef, selectRunRecovery),
@@ -98,17 +110,14 @@ export function RunRecoveryActions({
     canOperate: useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope),
     canMoveThreads: useCanMoveThreads(thread.environmentId) && linkCount > 0,
   });
-  const run = async (action: Promise<RunRecoveryResult>, onDone?: () => void) => {
+  const run = async (action: Promise<RunRecoveryResult>) => {
     setPending(true);
-    setError(null);
     const result = await action;
     setPending(false);
-    if (result.status === "done") return onDone?.();
-    setError(
-      result.status === "not_stopped"
-        ? m(msg("The provider has not ended the turn yet. Try again once it has stopped."))
-        : (errorDisplayMessage(result.error, m) ?? m(msg("Could not continue the thread."))),
-    );
+    // The card is gone once the turn has stopped, so a failure after that is told outside it.
+    if (result.status !== "done") {
+      void showAlert(m(msg("Could not continue the thread")), runRecoveryFailure(result, m));
+    }
   };
   if (!choices.canRetry && choices.providers.length === 0 && !choices.canMove && !onKeepWaiting) {
     return null;
@@ -131,7 +140,7 @@ export function RunRecoveryActions({
             onPress={onKeepWaiting}
           />
         ) : null}
-        {kind !== "limited" && choices.canRetry ? (
+        {choices.canRetry ? (
           <RecoveryAction
             label={kind === "not_started" ? m(msg("Retry")) : m(msg("Stop and continue"))}
             disabled={pending}
@@ -150,9 +159,10 @@ export function RunRecoveryActions({
             label={kind === "limited" ? m(msg("Move thread")) : m(msg("Stop and move"))}
             disabled={pending}
             onPress={() =>
-              void run(runRecovery.stop(threadRef, runId), () =>
-                navigation.push("ThreadHandoff", threadRef),
-              )
+              navigation.push("ThreadHandoff", {
+                ...threadRef,
+                ...(kind === "limited" ? {} : { stopRunId: runId }),
+              })
             }
           />
         ) : null}
@@ -170,11 +180,6 @@ export function RunRecoveryActions({
             />
           ))}
         </View>
-      ) : null}
-      {error ? (
-        <Text fontSize={14} color={theme.danger}>
-          {error}
-        </Text>
       ) : null}
     </>
   );

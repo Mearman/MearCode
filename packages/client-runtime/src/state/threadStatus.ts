@@ -99,6 +99,7 @@ export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadLi
   // A long command is still work, so only the notice above the composer names it.
   const liveness = runLivenessKind(thread);
   if (liveness === "quiet" || liveness === "not_started") return liveness;
+  if (liveness === "usage_limit" || liveness === "waiting_slot") return "waiting";
   if (thread.runtime?.status === "preparing") {
     return "preparing";
   }

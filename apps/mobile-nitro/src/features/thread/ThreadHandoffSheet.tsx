@@ -5,6 +5,7 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { runRecoveryFailure } from "@t3tools/client-runtime/state/run-recovery";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -18,6 +19,7 @@ import { useIsFocused } from "../../lib/screenState.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { threadHandoffEnvironment } from "../../state/peerLinks.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { runRecovery } from "../../state/runRecovery.ts";
 import { threadOutboxAtom } from "../../state/threadOutbox.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
@@ -38,7 +40,7 @@ export function ThreadHandoffSheet() {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const focused = useIsFocused();
   const params = useRoute().params as DetailRoutes["ThreadHandoff"];
-  const { environmentId, threadId } = params;
+  const { environmentId, threadId, stopRunId } = params;
   const targets = useAtomValue(
     threadHandoffEnvironment.options({ environmentId, input: { threadId } }),
   );
@@ -59,6 +61,14 @@ export function ThreadHandoffSheet() {
     impactHaptic();
     setStarting(target);
     setError(null);
+    if (stopRunId !== undefined) {
+      const stopped = await runRecovery.stop({ environmentId, threadId }, stopRunId);
+      if (stopped.status !== "done") {
+        setStarting(null);
+        setError(runRecoveryFailure(stopped, mNow));
+        return;
+      }
+    }
     const result = await runAtomCommand(
       appAtomRegistry,
       threadHandoffEnvironment.start,
@@ -108,6 +118,11 @@ export function ThreadHandoffSheet() {
           ),
         )}
       </Text>
+      {stopRunId === undefined ? null : (
+        <Text fontSize={14} lineHeight={20} color={theme.secondary}>
+          {m(msg("The running turn is stopped once you choose where to move."))}
+        </Text>
+      )}
       {outboxWaiting ? (
         <Text fontSize={14} color={theme.danger}>
           {m(msg("A message is still waiting to send from this device. Send or discard it first."))}

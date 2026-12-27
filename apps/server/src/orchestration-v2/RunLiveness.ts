@@ -6,6 +6,7 @@ import type {
   OrchestrationV2TurnItem,
   RunStartPhase,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderAdapterEvent } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { PROVIDER_RETRY_BUDGET_MS } from "@t3tools/provider-core/server/failure";
@@ -21,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
+import { DelegateLaunches, type LaunchHold } from "./DelegateLaunches.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -34,6 +36,33 @@ export const RUN_START_BOUND_MS = PROVIDER_RETRY_BUDGET_MS;
 /** Past the budget after which adapters end a turn whose request went unanswered. */
 export const RUN_QUIET_BOUND_MS = PROVIDER_RETRY_BUDGET_MS + 60_000;
 const LABEL_MAX_CHARS = 120;
+/** How often a watched run is looked at again. A longer gap means the machine was asleep. */
+const TICK_MS = 60_000;
+
+/** Time that leaves out what the machine slept through, for readings of the wall clock. */
+export function makeAwakeClock() {
+  let last: number | undefined;
+  let asleepMs = 0;
+  return (nowMs: number): number => {
+    // A busy machine can run a tick late, so only a missed one counts as sleep.
+    if (last !== undefined && nowMs - last > 2 * TICK_MS) asleepMs += nowMs - last - TICK_MS;
+    last = nowMs;
+    return nowMs - asleepMs;
+  };
+}
+
+/** A timer reads `atMs`, which leaves sleep out. People are shown `wallMs`. */
+interface Moment {
+  readonly atMs: number;
+  readonly wallMs: number;
+}
+
+/** What the turn start says of a run while it prepares and starts it. */
+interface StartProgress {
+  readonly hold: (LaunchHold & { readonly since: Moment }) | null;
+  /** It is past the folder, at the provider's session. */
+  readonly opening: boolean;
+}
 
 type LastSeen = NonNullable<OrchestrationV2RunLiveness["lastSeen"]>;
 type ActiveStatus = "preparing" | "starting" | "running";
@@ -42,11 +71,13 @@ interface ActiveRun {
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly attemptId: RunAttemptId | null;
+  /** Set on a delegated run: what its start can be held back by. */
+  readonly delegateOf: readonly [ProviderInstanceId, string] | undefined;
   status: ActiveStatus;
-  readonly beganAtMs: number;
+  began: Moment;
   started: boolean;
-  lastAtMs: number;
-  last: LastSeen | undefined;
+  last: Moment;
+  lastSeen: LastSeen | undefined;
   readonly open: Map<TurnItemId, LastSeen>;
   /** The provider announced a retry; ProviderSessionManager ends that turn if it stays silent. */
   readonly retrying: Set<TurnItemId>;
@@ -130,21 +161,54 @@ export class RunActivity extends Context.Service<
     ) => Effect.Effect<void>;
     /** The run being watched on each thread. */
     readonly runs: Map<ThreadId, ActiveRun>;
+    /**
+     * What the turn start is doing for a run: `hold` while it waits for a launch slot, null once it
+     * has one, `opening` when it turns to the provider's session. A null patch ends it.
+     */
+    readonly noteStart: (
+      runId: RunId,
+      patch: { readonly hold?: LaunchHold | null; readonly opening?: true } | null,
+    ) => Effect.Effect<void>;
+    readonly starts: ReadonlyMap<RunId, StartProgress>;
+    readonly now: Effect.Effect<Moment>;
   }
 >()("t3/orchestration-v2/RunLiveness/RunActivity") {}
 
 export const layerActivity = Layer.sync(RunActivity, () => {
   const runs = new Map<ThreadId, ActiveRun>();
-  const progress = (run: ActiveRun, nowMs: number) => {
-    run.lastAtMs = nowMs;
+  const starts = new Map<RunId, StartProgress>();
+  const awake = makeAwakeClock();
+  const now = Effect.map(Clock.currentTimeMillis, (wallMs) => ({ atMs: awake(wallMs), wallMs }));
+  const progress = (run: ActiveRun, now: Moment) => {
+    run.last = now;
     return run.recorded === undefined ? Effect.void : Queue.offer(run.wake, undefined);
   };
   return RunActivity.of({
     runs,
+    starts,
+    now,
+    noteStart: Effect.fnUntraced(function* (runId, patch) {
+      const run = [...runs.values()].find((candidate) => candidate.runId === runId);
+      if (patch === null) {
+        starts.delete(runId);
+        return;
+      }
+      const at = yield* now;
+      const known = starts.get(runId);
+      const hold = patch.hold === undefined ? (known?.hold ?? null) : patch.hold;
+      starts.set(runId, {
+        opening: patch.opening ?? known?.opening ?? false,
+        hold: hold === null ? null : { ...hold, since: known?.hold?.since ?? at },
+      });
+      if (run === undefined) return;
+      // The wait for a launch slot is not part of the start.
+      if (patch.hold === null) run.began = at;
+      yield* Queue.offer(run.wake, undefined);
+    }),
     // Runs for every provider event; a span would be per-event noise.
     note: Effect.fnUntraced(function* (event, sessionThreadIds) {
       if (runs.size === 0 || event.type === "prompt_suggestion.updated") return;
-      const nowMs = yield* Clock.currentTimeMillis;
+      const at = yield* now;
       if (event.type === "provider_session.updated") {
         // Adapters rewrite the session for many reasons; only its startup phase says where a turn is.
         const { startupPhase, startupPhaseThreadId } = event.providerSession;
@@ -153,7 +217,7 @@ export const layerActivity = Layer.sync(RunActivity, () => {
           if (run === undefined || (startupPhaseThreadId ?? threadId) !== threadId) continue;
           if (run.startupPhase === startupPhase) continue;
           run.startupPhase = startupPhase;
-          yield* progress(run, nowMs);
+          yield* progress(run, at);
         }
         return;
       }
@@ -162,7 +226,7 @@ export const layerActivity = Layer.sync(RunActivity, () => {
       if (run === undefined) {
         for (const threadId of sessionThreadIds) {
           const shared = runs.get(threadId);
-          if (shared !== undefined) yield* progress(shared, nowMs);
+          if (shared !== undefined) yield* progress(shared, at);
         }
         return;
       }
@@ -175,7 +239,7 @@ export const layerActivity = Layer.sync(RunActivity, () => {
       if (event.type === "turn_item.updated" && event.turnItem.runId === run.runId) {
         noteItem(run, event.turnItem);
       }
-      yield* progress(run, nowMs);
+      yield* progress(run, at);
     }),
   });
 });
@@ -184,7 +248,7 @@ function noteItem(run: ActiveRun, item: OrchestrationV2TurnItem) {
   if (item.type === "user_message") return;
   const label = itemLabel(item);
   const seen: LastSeen = { type: item.type, ...(label === undefined ? {} : { label }) };
-  run.last = seen;
+  run.lastSeen = seen;
   if (item.status === "running" && isWork(item.type)) {
     run.open.set(item.id, { ...seen, running: true });
   } else {
@@ -204,29 +268,38 @@ function noteItem(run: ActiveRun, item: OrchestrationV2TurnItem) {
   }
 }
 
-const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+const isoMs = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+const iso = ({ wallMs }: Moment) => isoMs(wallMs);
 
-const START_PHASE: Record<ActiveStatus, RunStartPhase> = {
-  preparing: "workspace",
-  starting: "session",
-  running: "prompt",
-};
-
-/** What the run should say about itself now; undefined while there is nothing to say. */
-function currentLiveness(run: ActiveRun, nowMs: number): OrchestrationV2RunLiveness | undefined {
-  if (!run.started) {
-    if (nowMs - run.beganAtMs < RUN_START_BOUND_MS) return undefined;
-    return {
-      state: "not_started",
-      since: iso(run.beganAtMs),
-      phase: START_PHASE[run.status],
-    };
+/** Why a run without a provider turn has none; undefined while its start is within its bound. */
+function startLiveness(
+  run: ActiveRun,
+  start: StartProgress | undefined,
+  limited: boolean,
+  now: Moment,
+): OrchestrationV2RunLiveness | undefined {
+  const hold = start?.hold;
+  if (hold?.kind === "usage_limit") {
+    return { state: "usage_limit", since: iso(hold.since), resetAt: isoMs(hold.resetAtMs) };
   }
-  if (run.retrying.size > 0 || nowMs - run.lastAtMs < RUN_QUIET_BOUND_MS) return undefined;
-  const lastSeen = [...run.open.values()].at(-1) ?? run.last;
+  const began = hold?.since ?? run.began;
+  if (now.atMs - began.atMs < RUN_START_BOUND_MS) return undefined;
+  const since = iso(began);
+  // A start that nothing has taken up yet waits for the machine and not for its provider.
+  if (hold || (run.status === "starting" && start === undefined)) {
+    return { state: limited ? "usage_limit" : "waiting_slot", since };
+  }
+  const phase: RunStartPhase =
+    run.status === "running" ? "prompt" : start?.opening ? "session" : "workspace";
+  return { state: "not_started", since, phase };
+}
+
+function quietLiveness(run: ActiveRun, now: Moment): OrchestrationV2RunLiveness | undefined {
+  if (run.retrying.size > 0 || now.atMs - run.last.atMs < RUN_QUIET_BOUND_MS) return undefined;
+  const lastSeen = [...run.open.values()].at(-1) ?? run.lastSeen;
   return {
     state: "quiet",
-    since: iso(run.lastAtMs),
+    since: iso(run.last),
     ...(lastSeen === undefined ? {} : { lastSeen }),
   };
 }
@@ -238,6 +311,7 @@ const sameLiveness = (
   left?.state === right?.state &&
   left?.since === right?.since &&
   left?.phase === right?.phase &&
+  left?.resetAt === right?.resetAt &&
   left?.lastSeen?.type === right?.lastSeen?.type &&
   left?.lastSeen?.label === right?.lastSeen?.label &&
   left?.lastSeen?.running === right?.lastSeen?.running;
@@ -248,7 +322,9 @@ const sameLiveness = (
  */
 export const layerWatch = Layer.effectDiscard(
   Effect.gen(function* () {
-    const { runs } = yield* RunActivity;
+    const activity = yield* RunActivity;
+    const { runs, starts } = activity;
+    const launches = yield* DelegateLaunches;
     const eventSink = yield* EventSink.EventSinkV2;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -306,24 +382,36 @@ export const layerWatch = Layer.effectDiscard(
       if (written.committed) run.recorded = liveness;
     });
 
-    /** Brings the stored run in line; the time until it can need that again. */
+    /** Brings the stored run in line; the time until it is due again, null until something changes. */
     const reconcile = Effect.fn("RunLiveness.reconcile")(function* (run: ActiveRun) {
-      let liveness = currentLiveness(run, yield* Clock.currentTimeMillis);
+      const now = yield* activity.now;
+      const start = starts.get(run.runId);
+      // Only asked of a delegate that no worker has taken up; the start reports its own hold.
+      const limited =
+        !run.started &&
+        run.status === "starting" &&
+        start === undefined &&
+        run.delegateOf !== undefined &&
+        now.atMs - run.began.atMs >= RUN_START_BOUND_MS &&
+        (yield* launches.quotaBlocks).some(
+          ([instanceId, model]) =>
+            instanceId === run.delegateOf?.[0] && (model === null || model === run.delegateOf[1]),
+        );
+      let liveness = run.started
+        ? quietLiveness(run, now)
+        : startLiveness(run, start, limited, now);
       const waits = liveness !== undefined && (yield* waitsForOthers(run));
       if (waits) {
-        run.lastAtMs = yield* Clock.currentTimeMillis;
+        run.last = now;
         liveness = undefined;
       }
       if (!sameLiveness(liveness, run.recorded)) yield* record(run, liveness);
-      if (waits) return RUN_QUIET_BOUND_MS;
-      if (liveness !== undefined) return null;
-      const nowMs = yield* Clock.currentTimeMillis;
-      return Math.max(
-        1,
-        run.started
-          ? (run.retrying.size > 0 ? nowMs : run.lastAtMs) + RUN_QUIET_BOUND_MS - nowMs
-          : run.beganAtMs + RUN_START_BOUND_MS - nowMs,
-      );
+      // An unclaimed start tells nobody when it is taken up or its limit changes.
+      if (liveness !== undefined && (run.started || start !== undefined)) return null;
+      const dueAtMs = run.started
+        ? run.last.atMs + RUN_QUIET_BOUND_MS
+        : (start?.hold?.since ?? run.began).atMs + RUN_START_BOUND_MS;
+      return dueAtMs > now.atMs ? Math.min(TICK_MS, dueAtMs - now.atMs) : TICK_MS;
     });
 
     const watch = (run: ActiveRun) =>
@@ -332,7 +420,7 @@ export const layerWatch = Layer.effectDiscard(
           Effect.logWarning("orchestration-v2.run-liveness.failed", {
             runId: run.runId,
             cause,
-          }).pipe(Effect.as(RUN_QUIET_BOUND_MS)),
+          }).pipe(Effect.as(TICK_MS)),
         ),
         Effect.flatMap((waitMs) =>
           waitMs === null
@@ -362,21 +450,25 @@ export const layerWatch = Layer.effectDiscard(
         if (yield* FiberMap.has(watches, stored.threadId)) {
           yield* Queue.offer(known.wake, undefined);
         } else {
-          known.lastAtMs = yield* Clock.currentTimeMillis;
+          known.last = yield* activity.now;
           yield* FiberMap.run(watches, stored.threadId, watch(known));
         }
         return;
       }
-      const nowMs = yield* Clock.currentTimeMillis;
+      const now = yield* activity.now;
       const run: ActiveRun = {
         threadId: stored.threadId,
         runId: stored.id,
         attemptId: stored.activeAttemptId,
         status,
-        beganAtMs: nowMs,
+        delegateOf:
+          stored.delegatedTaskId === undefined
+            ? undefined
+            : [stored.providerInstanceId, stored.modelSelection.model],
+        began: now,
         started: false,
-        lastAtMs: nowMs,
-        last: undefined,
+        last: now,
+        lastSeen: undefined,
         open: new Map(),
         retrying: new Set(),
         recorded: stored.liveness,

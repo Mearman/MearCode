@@ -1,12 +1,12 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   presentRunLiveness,
   type RunLivenessPresentation,
 } from "@t3tools/client-runtime/state/run-liveness";
 import {
   runRecoveryChoices,
+  runRecoveryFailure,
   type RunRecoveryResult,
   selectRunRecovery,
   waitedOutRunsAtom,
@@ -19,6 +19,7 @@ import { useState } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import * as Dialog from "../../components/ui/Dialog";
 import { runRecovery } from "../../state/runRecovery";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { environmentServerConfigsAtom } from "../../state/server";
@@ -30,18 +31,26 @@ import { RecoveryAction } from "./RecoveryAction";
 const formatTime = (iso: string) =>
   new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
+const formatUpcoming = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
 /** Above the composer: an active run that is quiet or has not started, and the ways out of it. */
 export function RunLivenessCard({ thread }: { readonly thread: EnvironmentThreadShell }) {
   const m = useMessages();
   const waitedOut = useAtomValue(waitedOutRunsAtom);
   const setWaitedOut = useAtomSet(waitedOutRunsAtom);
-  const notice = presentRunLiveness(thread, formatTime, m);
+  const notice = presentRunLiveness(thread, { time: formatTime, upcoming: formatUpcoming }, m);
   if (notice === null || waitedOut.has(notice.key)) return null;
   return (
     <View className="mx-3 mb-2 gap-1 rounded-xl border border-warning-foreground/25 bg-screen p-3">
       <Text
         className={
-          notice.kind === "running_work"
+          notice.kind !== "quiet" && notice.kind !== "not_started"
             ? "text-sm font-t3-medium text-foreground"
             : "text-sm font-t3-medium text-warning-foreground"
         }
@@ -76,10 +85,10 @@ export function RunRecoveryActions({
   const threadRef = { environmentId: thread.environmentId, threadId: thread.id };
   const [pending, setPending] = useState(false);
   const [switching, setSwitching] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const config = useAtomValue(environmentServerConfigsAtom).get(thread.environmentId);
   const linked = useLinkedEnvironments(thread.environmentId);
   const choices = runRecoveryChoices({
+    kind,
     thread,
     recovery: useAtomValue(
       environmentThreadDetails.structureValueAtom(threadRef, selectRunRecovery),
@@ -88,17 +97,14 @@ export function RunRecoveryActions({
     canOperate: useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope),
     canMoveThreads: useCanMoveThreads(thread.environmentId) && linked.size > 0,
   });
-  const run = async (action: Promise<RunRecoveryResult>, onDone?: () => void) => {
+  const run = async (action: Promise<RunRecoveryResult>) => {
     setPending(true);
-    setError(null);
     const result = await action;
     setPending(false);
-    if (result.status === "done") return onDone?.();
-    setError(
-      result.status === "not_stopped"
-        ? m(msg("The provider has not ended the turn yet. Try again once it has stopped."))
-        : (errorDisplayMessage(result.error, m) ?? m(msg("Could not continue the thread."))),
-    );
+    // The card is gone once the turn has stopped, so a failure after that is told outside it.
+    if (result.status !== "done") {
+      Dialog.alert(m(msg("Could not continue the thread")), runRecoveryFailure(result, m));
+    }
   };
   if (!choices.canRetry && choices.providers.length === 0 && !choices.canMove && !onKeepWaiting) {
     return null;
@@ -113,7 +119,7 @@ export function RunRecoveryActions({
             onPress={onKeepWaiting}
           />
         ) : null}
-        {kind !== "limited" && choices.canRetry ? (
+        {choices.canRetry ? (
           <RecoveryAction
             label={kind === "not_started" ? m(msg("Retry")) : m(msg("Stop and continue"))}
             disabled={pending}
@@ -132,9 +138,10 @@ export function RunRecoveryActions({
             label={kind === "limited" ? m(msg("Move thread")) : m(msg("Stop and move"))}
             disabled={pending}
             onPress={() =>
-              void run(runRecovery.stop(threadRef, runId), () =>
-                navigation.navigate("ThreadHandoff", threadRef),
-              )
+              navigation.navigate("ThreadHandoff", {
+                ...threadRef,
+                ...(kind === "limited" ? {} : { stopRunId: runId }),
+              })
             }
           />
         ) : null}
@@ -152,11 +159,6 @@ export function RunRecoveryActions({
             />
           ))}
         </View>
-      ) : null}
-      {error ? (
-        <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
-          {error}
-        </Text>
       ) : null}
     </>
   );

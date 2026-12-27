@@ -13,12 +13,19 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { msg } from "gt-i18n";
+import type { M } from "gt-i18n";
 
+import { errorDisplayMessage } from "../errors/index.ts";
 import { resumeThread } from "./resumeThread.ts";
 import { type AtomCommandResult, squashAtomCommandFailure } from "./runtime.ts";
 import type { EnvironmentThreadShell, ThreadStructure } from "./models.ts";
 import { threadCanMoveNow, threadCanMoveOnceStopped } from "./peerLinks.ts";
-import { type ProviderChoice, otherProviderChoices } from "./runLiveness.ts";
+import {
+  type ProviderChoice,
+  otherProviderChoices,
+  type RunLivenessPresentation,
+} from "./runLiveness.ts";
 import { canContinueRun } from "./threadExecution.ts";
 import { workspacePreparationRetryRunIds } from "./turnItemPresentation.ts";
 
@@ -89,6 +96,8 @@ export interface RunRecoveryChoices {
 
 /** The ways out that would work now, so a card offers no other. */
 export function runRecoveryChoices(input: {
+  /** What the card is about: a silent run, or one that stopped on its usage limit. */
+  readonly kind: RunLivenessPresentation["kind"] | "limited";
   readonly thread: Parameters<typeof threadCanMoveNow>[0] &
     Pick<EnvironmentThreadShell, "projectId" | "providerInstanceId">;
   readonly recovery: ReturnType<typeof selectRunRecovery>;
@@ -103,7 +112,12 @@ export function runRecoveryChoices(input: {
     return { canRetry: false, providers: [], canMove: false };
   }
   return {
-    canRetry: recovery.canContinue,
+    // What holds these back would hold back a retry too, or be spent against by one.
+    canRetry:
+      recovery.canContinue &&
+      input.kind !== "limited" &&
+      input.kind !== "usage_limit" &&
+      input.kind !== "waiting_slot",
     providers:
       recovery.canContinue && !recovery.needsWorktree
         ? otherProviderChoices(input.config, thread.projectId, thread.providerInstanceId)
@@ -114,6 +128,15 @@ export function runRecoveryChoices(input: {
       (threadCanMoveNow(thread) || (threadCanMoveOnceStopped(thread) && !recovery.hasQueuedRuns)),
   };
 }
+
+/** Why a stop or a continuation came to nothing. */
+export const runRecoveryFailure = (
+  result: Exclude<RunRecoveryResult, { readonly status: "done" }>,
+  resolve: M,
+): string =>
+  result.status === "not_stopped"
+    ? resolve(msg("The provider has not ended the turn yet. Try again once it has stopped."))
+    : (errorDisplayMessage(result.error, resolve) ?? resolve(msg("An error occurred.")));
 
 const isActive = (projection: OrchestrationV2ThreadProjection, runId: RunId) => {
   const status = projection.runs.find((run) => run.id === runId)?.status;
@@ -166,7 +189,13 @@ export function makeRunRecovery(options: RunRecoveryOptions) {
       const projection = read(ref);
       if (projection === null) return { status: "not_stopped" };
       // The turn finished, or another one ran, between the press and the Stop.
-      if (latestExecutedRun(projection.runs)?.id !== runId || !canContinueRun(projection, runId)) {
+      const ended = latestExecutedRun(projection.runs);
+      if (
+        ended?.id !== runId ||
+        ended.status === "completed" ||
+        ended.status === "waiting" ||
+        !canContinueRun(projection, runId)
+      ) {
         return { status: "done" };
       }
       if (workspacePreparationRetryRunIds(projection.runs, projection.turnItems).has(runId)) {

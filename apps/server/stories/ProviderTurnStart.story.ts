@@ -11,7 +11,11 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import { RUN_QUIET_BOUND_MS, RUN_START_BOUND_MS } from "../src/orchestration-v2/RunLiveness.ts";
+import {
+  makeAwakeClock,
+  RUN_QUIET_BOUND_MS,
+  RUN_START_BOUND_MS,
+} from "../src/orchestration-v2/RunLiveness.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Provider turn startup", () => {
@@ -315,6 +319,16 @@ const stateOf = ({ since: _since, ...state }: OrchestrationV2RunLiveness) => sta
 const since = "ignored";
 
 describe("Spec: Run liveness", () => {
+  it("leaves out the time a machine slept", () => {
+    const awake = makeAwakeClock();
+    const minute = 60_000;
+    assert.equal(awake(0), 0);
+    assert.equal(awake(minute), minute);
+    // Asleep for a day, noticed by the tick that was due a minute later.
+    assert.equal(awake(24 * 60 * minute), 2 * minute);
+    assert.equal(awake(24 * 60 * minute + minute), 3 * minute);
+  });
+
   const model = (instance: string) => ({
     instanceId: ProviderInstanceId.make(instance),
     model: `${instance}-model`,
@@ -396,6 +410,75 @@ describe("Spec: Run liveness", () => {
       Story.succeed(Provider.resumeThread),
       Story.turnStarts(thread, /Next request$/),
       Story.runs(thread, ["completed", "interrupted", "running"]),
+    );
+  });
+
+  it.effect(
+    "a delegate held by a usage limit shows the limit, and its start is timed from the slot",
+    () => {
+      const parent = Thread.ref("limited-parent");
+      const first = Thread.ref("limited-first");
+      const held = Thread.ref("limited-held");
+      const limited = Story.make({ name: "run-held-by-limit", launchSlots: 4 });
+      const resetsIn = Duration.toMillis("1 hour");
+      return limited(
+        Story.runningTurn(parent, "Delegate twice"),
+        Story.when(
+          Thread.delegate(parent, "First task", { as: first, completionWake: "settled_only" }),
+        ),
+        Story.turnStarts(first, /First task/),
+        Story.emit(
+          Provider.turnFailed(first, {
+            class: "usage_limit",
+            message: "Usage limit reached",
+            resetInMs: resetsIn,
+          }),
+        ),
+        Story.when(
+          Thread.delegate(parent, "Second task", { as: held, completionWake: "settled_only" }),
+        ),
+        Story.shell(held, ({ runLiveness }) => {
+          assert.equal(runLiveness?.state, "usage_limit");
+          assert.isAbove(Date.parse(runLiveness?.resetAt ?? ""), 0);
+        }),
+        Story.advance(startBound),
+        Story.shell(held, ({ runLiveness }) => assert.equal(runLiveness?.state, "usage_limit")),
+        Story.runs(held, ["starting"]),
+
+        Story.advance(Duration.millis(resetsIn - RUN_START_BOUND_MS + 60_000)),
+        Story.call(Provider.startTurn, { threadId: held, text: /Second task/ }),
+        livenessOf(held, undefined),
+        Story.advance(startBound),
+        livenessOf(held, { state: "not_started", since, phase: "prompt" }),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(held)),
+        livenessOf(held, undefined),
+      );
+    },
+  );
+
+  it.effect("a delegate waiting for a launch slot is not blamed on its provider", () => {
+    const parent = Thread.ref("slots-parent");
+    const first = Thread.ref("slots-first");
+    const held = Thread.ref("slots-held");
+    const oneSlot = Story.make({ name: "run-waits-for-slot", launchSlots: 1 });
+    return oneSlot(
+      Story.runningTurn(parent, "Delegate twice"),
+      Story.when(
+        Thread.delegate(parent, "First task", { as: first, completionWake: "settled_only" }),
+      ),
+      Story.call(Provider.startTurn, { threadId: first }),
+      Story.when(
+        Thread.delegate(parent, "Second task", { as: held, completionWake: "settled_only" }),
+      ),
+      Story.advance(startBound),
+      livenessOf(held, { state: "waiting_slot", since }),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(first)),
+      Story.call(Provider.startTurn, { threadId: held }),
+      livenessOf(held, undefined),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(held)),
     );
   });
 

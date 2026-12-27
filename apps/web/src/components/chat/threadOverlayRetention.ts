@@ -1,5 +1,6 @@
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -50,11 +51,20 @@ export function retainThreadOverlaysForThread(threadKey: string | null): void {
 
 /** Even the same thread can open the dialog again from another window. */
 export function createThreadDialog(label: string) {
-  type Request = { readonly id: number; readonly threadRef: ScopedThreadRef };
+  type Request = {
+    readonly id: number;
+    readonly threadRef: ScopedThreadRef;
+    /** The turn to stop once the person confirms. */
+    readonly stopRunId?: RunId;
+  };
   const atom = Atom.make<Request | null>(null).pipe(Atom.keepAlive, Atom.withLabel(label));
   let id = 0;
-  function open(threadRef: ScopedThreadRef) {
-    appAtomRegistry.set(atom, { id: ++id, threadRef });
+  function open(threadRef: ScopedThreadRef, stopRunId?: RunId) {
+    appAtomRegistry.set(atom, {
+      id: ++id,
+      threadRef,
+      ...(stopRunId === undefined ? {} : { stopRunId }),
+    });
   }
   function close(request: Request) {
     if (appAtomRegistry.get(atom) === request) appAtomRegistry.set(atom, null);

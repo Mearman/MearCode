@@ -1337,7 +1337,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
         ) : null}
         {shell ? <ThreadHandoffCard thread={shell} /> : null}
-        {shell ? <RunLivenessCard thread={shell} /> : null}
+        {shell ? (
+          <RunLivenessCard key={`${shell.id}:${shell.runtime?.activeRunId}`} thread={shell} />
+        ) : null}
         {shell ? (
           <UsageLimitRecoveryCard
             key={shell.latestRun?.runId}

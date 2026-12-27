@@ -6,14 +6,15 @@ A run that is not progressing, a message that is not starting and a restart that
 
 The server records when each active run last showed progress and derives one state from it, which every surface and tool shows in the same words.
 
-| State                   | Meaning                                                                                             | Offered                                               |
-| ----------------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| Not started             | Accepted, but the provider has not begun within a bound that covers preparing and starting together | Retry, switch provider, stop                          |
-| Working                 | Progress has been seen                                                                              | Stop                                                  |
-| Quiet                   | No progress for a while. Says what was last seen, such as a command still running                   | Keep waiting, stop, continue in a fresh session, move |
-| Waiting for a person    | A question or approval                                                                              | The request                                           |
-| Limited by the provider | Usage limit, with the reset time if known                                                           | Resume then, switch provider                          |
-| Failed                  | With a class: provider, connection, permission, limit, context too large, compaction failed         | Whatever fits the class                               |
+| State                   | Meaning                                                                                                | Offered                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| Not started             | Accepted, but the provider has not begun within a bound that covers preparing and starting together    | Retry, switch provider, stop                          |
+| Waiting to start        | A delegated run held back until a usage limit ends or a launch slot is free. The bound starts after it | Keep waiting, switch provider, move, stop             |
+| Working                 | Progress has been seen                                                                                 | Stop                                                  |
+| Quiet                   | No progress for a while. Says what was last seen, such as a command still running                      | Keep waiting, stop, continue in a fresh session, move |
+| Waiting for a person    | A question or approval                                                                                 | The request                                           |
+| Limited by the provider | Usage limit, with the reset time if known                                                              | Resume then, switch provider                          |
+| Failed                  | With a class: provider, connection, permission, limit, context too large, compaction failed            | Whatever fits the class                               |
 
 - **Quiet is an observation and not a verdict.** A long build is quiet. Nothing is stopped, retried or moved automatically because of it, since a wrong guess destroys work. This is different from a provider adapter that knows its own request went unanswered: it may end the turn as a connection failure after its limit, as some already do.
 - A context that is too large and a compaction that failed are their own classes, offering to compact, to continue in a fresh session, or to start a new thread.

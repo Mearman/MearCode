@@ -9,6 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { v2Projection, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { presentRunLiveness } from "./runLiveness.ts";
 import { makeRunRecovery, runRecoveryChoices, selectRunRecovery } from "./runRecovery.ts";
+import { isThreadWorking } from "./threadInbox.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
@@ -30,7 +31,8 @@ const thread = (
   },
   ...(runLiveness === undefined ? {} : { runLiveness }),
 });
-const present = (input: ReturnType<typeof thread>) => presentRunLiveness(input, () => "10:00");
+const present = (input: ReturnType<typeof thread>) =>
+  presentRunLiveness(input, { time: () => "10:00", upcoming: () => "tomorrow at 08:00" });
 
 describe("run liveness", () => {
   it("shows a silent run as quiet with what was last seen", () => {
@@ -62,6 +64,31 @@ describe("run liveness", () => {
     expect(present(hung("prompt"))?.description).toContain("repeat work");
   });
 
+  it("shows a start held by a limit as waiting, with the reset time", () => {
+    const held = thread({ state: "usage_limit", since, resetAt: since }, "starting");
+    expect(resolveThreadListStatus(held)).toBe("waiting");
+    expect(present(held)?.title).toBe("Usage limit reached. Resets tomorrow at 08:00");
+    expect(present(thread({ state: "waiting_slot", since }, "starting"))).toMatchObject({
+      kind: "waiting_slot",
+    });
+  });
+
+  it("takes only a run that somebody has to look at out of the working threads", () => {
+    const working = (state: string) =>
+      isThreadWorking({
+        ...thread({ state, since }),
+        latestRun: null,
+        interactionMode: "default",
+        hasActionableProposedPlan: false,
+      });
+    expect(["quiet", "not_started", "usage_limit", "waiting_slot"].map(working)).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+  });
+
   it("says nothing for a server that reports none, an unknown state, or an ended run", () => {
     expect(present(thread(undefined))).toBeNull();
     expect(present(thread({ state: "from-a-newer-server", since }))).toBeNull();
@@ -75,7 +102,9 @@ describe("run recovery", () => {
   const threadId = v2Projection.thread.id;
   const ref = { environmentId, threadId };
   const base = v2Projection;
-  const withRun = (status: "running" | "interrupted"): OrchestrationV2ThreadProjection => ({
+  const withRun = (
+    status: "running" | "interrupted" | "completed",
+  ): OrchestrationV2ThreadProjection => ({
     ...base,
     runs: [
       {
@@ -98,7 +127,7 @@ describe("run recovery", () => {
     ],
   });
 
-  const recover = (endsOnStop: boolean) => {
+  const recover = (endsAs: "interrupted" | "completed" | null) => {
     const registry = AtomRegistry.make();
     const projection = Atom.make<{ readonly projection: OrchestrationV2ThreadProjection } | null>({
       projection: withRun("running"),
@@ -118,7 +147,7 @@ describe("run recovery", () => {
       queueAtom: () => Atom.make({ isHeld: true }),
       interruptTurn: async (request) => {
         const result = await accept("stop")(request);
-        if (endsOnStop) registry.set(projection, { projection: withRun("interrupted") });
+        if (endsAs !== null) registry.set(projection, { projection: withRun(endsAs) });
         return result;
       },
       setRuntimeMode: accept("runtime-mode"),
@@ -134,7 +163,7 @@ describe("run recovery", () => {
   };
 
   it("stops the run, continues it on the chosen provider, then lets the queue go on", async () => {
-    const { calls, recovery } = recover(true);
+    const { calls, recovery } = recover("interrupted");
     const result = await recovery.continueRun(ref, runId, {
       instanceId: ProviderInstanceId.make("claude"),
       model: "claude-model",
@@ -144,8 +173,14 @@ describe("run recovery", () => {
   });
 
   it("starts nothing while the provider has not ended the turn", async () => {
-    const { calls, recovery } = recover(false);
+    const { calls, recovery } = recover(null);
     expect(await recovery.continueRun(ref, runId, null)).toEqual({ status: "not_stopped" });
+    expect(calls).toEqual(["stop"]);
+  });
+
+  it("continues nothing when the turn finished before the Stop reached it", async () => {
+    const { calls, recovery } = recover("completed");
+    expect(await recovery.continueRun(ref, runId, null)).toEqual({ status: "done" });
     expect(calls).toEqual(["stop"]);
   });
 
@@ -159,8 +194,13 @@ describe("run recovery", () => {
       pendingBackgroundTasks: [],
       source: v2ThreadShell,
     };
-    const choices = (projection: OrchestrationV2ThreadProjection, canOperate = true) =>
+    const choices = (
+      projection: OrchestrationV2ThreadProjection,
+      canOperate = true,
+      kind: "not_started" | "usage_limit" | "waiting_slot" = "not_started",
+    ) =>
       runRecoveryChoices({
+        kind,
         thread: row,
         recovery: selectRunRecovery(projection),
         config: null,
@@ -170,6 +210,11 @@ describe("run recovery", () => {
     const running = withRun("running");
     expect(choices(running)).toMatchObject({ canRetry: true, canMove: true });
     expect(choices(running, false)).toEqual({ canRetry: false, providers: [], canMove: false });
+
+    // A retry would be a person's own turn, which skips what holds the task back.
+    for (const kind of ["usage_limit", "waiting_slot"] as const) {
+      expect(choices(running, true, kind)).toMatchObject({ canRetry: false, canMove: true });
+    }
 
     const preparing: OrchestrationV2ThreadProjection = {
       ...running,

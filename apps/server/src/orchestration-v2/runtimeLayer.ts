@@ -199,6 +199,7 @@ const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pip
       layerProviderSessionManagerProvided,
       layerProviderAuthServiceProvided,
       layerRunExecutionServiceProvided,
+      RunLiveness.layerActivity,
       TurnItemPositionStore.layer,
     ),
   ),
@@ -410,7 +411,14 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
 );
 
 const layerRunLivenessProvided = RunLiveness.layerWatch.pipe(
-  Layer.provide(Layer.mergeAll(RunLiveness.layerActivity, layerEventSink, IdAllocator.layer)),
+  Layer.provide(
+    Layer.mergeAll(
+      DelegateLaunches.layer,
+      RunLiveness.layerActivity,
+      layerEventSink,
+      IdAllocator.layer,
+    ),
+  ),
 );
 
 /**

@@ -3,7 +3,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { runRecoveryFailure } from "@t3tools/client-runtime/state/run-recovery";
 import * as Haptics from "expo-haptics";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
@@ -19,20 +20,26 @@ import { SheetHeader } from "../../components/ui/SheetHeader";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useEnvironmentQuery } from "../../state/query";
+import { runRecovery } from "../../state/runRecovery";
 import { threadHandoffEnvironment } from "../../state/threadHandoff";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 
 const TITLE = msg("Continue on another machine");
 
-type HandoffTarget = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
+type HandoffTarget = {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  /** The turn to stop once a machine is picked. */
+  readonly stopRunId?: RunId;
+};
 
 /**
  * The linked machines a thread can move to. Picking one starts the move and closes the sheet;
  * the thread's own notice shows how it goes.
  */
 export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) {
-  const { environmentId, threadId } = route.params;
+  const { environmentId, threadId, stopRunId } = route.params;
   const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation();
@@ -52,6 +59,14 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
     void Haptics.selectionAsync();
     setStarting(target);
     setError(null);
+    if (stopRunId !== undefined) {
+      const stopped = await runRecovery.stop({ environmentId, threadId }, stopRunId);
+      if (stopped.status !== "done") {
+        setStarting(null);
+        setError(runRecoveryFailure(stopped, m));
+        return;
+      }
+    }
     const result = await start({
       environmentId,
       input: { threadId, environmentId: target, ...(projectId === undefined ? {} : { projectId }) },
@@ -90,6 +105,11 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
           and uncommitted changes. This copy becomes read-only.
         </T>
       </Text>
+      {stopRunId === undefined ? null : (
+        <Text className="pb-2 text-sm leading-normal text-foreground-secondary">
+          {m(msg("The running turn is stopped once you choose where to move."))}
+        </Text>
+      )}
       {outboxWaiting ? (
         <Text accessibilityRole="alert" className="pt-2 text-sm text-danger-foreground">
           <T>A message is still waiting to send from this device. Send or discard it first.</T>

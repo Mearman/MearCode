@@ -55,12 +55,14 @@ Slash commands (such as `/compact` or `/context`) wait for the current turn to f
 
 MearCode marks a thread **Quiet** when its agent has reported nothing for about 11 minutes, and **Not started** when a turn has not begun after 10. The notice above the composer says what was last seen. A long command keeps the thread at work, and the notice names it.
 
+A delegated task that waits for a usage limit or for other agents to start is neither. It shows as **Waiting**, with the reset time if it is known, and starts by itself.
+
 Nothing is stopped, retried or moved for you, because a long build is quiet too. From the notice you can:
 
 - **Keep waiting**: hides the notice until the next silence.
 - **Retry** or **Stop and continue**: stops the turn and goes on where it was. If the message had already been sent, a retry can repeat work, and the notice says so.
 - **Switch provider**: continues the thread with another agent you have set up. Also offered at a usage limit.
-- **Stop and move**: continues the thread on a linked machine. Offered when nothing is queued.
+- **Stop and move**: continues the thread on a linked machine. The turn stops once you pick one. Offered when nothing is queued.
 
 Only the actions that can work are shown.
 

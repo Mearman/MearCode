@@ -2,6 +2,7 @@ import type { ProjectId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   RUN_LIVENESS_STATES,
+  type RunLivenessState,
   type OrchestrationV2RunLiveness,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -21,13 +22,11 @@ type LivenessThread = Pick<EnvironmentThreadShell, "runtime"> & {
 };
 
 /**
- * What the server says the active run is short of: it has not started, it is quiet, or it is quiet
- * while a command or tool still runs. Null while it makes progress, for a server that says nothing
+ * What the server says the active run is short of: it has not started, it is held back until a limit
+ * ends or a slot is free, it is quiet, or it is quiet while a command or tool still runs. Null while it makes progress, for a server that says nothing
  * about it, and for a state this build does not know.
  */
-export function runLivenessKind(
-  thread: LivenessThread,
-): "not_started" | "quiet" | "running_work" | null {
+export function runLivenessKind(thread: LivenessThread): RunLivenessState | "running_work" | null {
   const { runLiveness } = thread;
   if (runLiveness === undefined || !threadRuntimeIsActive(thread.runtime)) return null;
   const state = RUN_LIVENESS_STATES.find((known) => known === runLiveness.state);
@@ -68,15 +67,38 @@ function lastSeenText(lastSeen: OrchestrationV2RunLiveness["lastSeen"], resolve:
 /** The notice for an active run that is quiet or has not started. */
 export function presentRunLiveness(
   thread: LivenessThread,
-  formatTime: (iso: string) => string,
+  format: {
+    readonly time: (iso: string) => string;
+    /** For a time to come, which can be on another day. */
+    readonly upcoming: (iso: string) => string;
+  },
   resolve: M = mSource,
 ): RunLivenessPresentation | null {
   const kind = runLivenessKind(thread);
   const { runLiveness } = thread;
   const runId = thread.runtime?.activeRunId;
   if (kind === null || runLiveness === undefined || runId == null) return null;
-  const time = formatTime(runLiveness.since);
+  const time = format.time(runLiveness.since);
   const base = { kind, runId, key: `${runId}:${runLiveness.state}:${runLiveness.since}` };
+  if (kind === "usage_limit") {
+    return {
+      ...base,
+      title:
+        runLiveness.resetAt === undefined
+          ? resolve(msg("Waiting for the provider's usage limit"))
+          : resolve(
+              msg`Usage limit reached. Resets ${{ time: format.upcoming(runLiveness.resetAt) }}`,
+            ),
+      description: resolve(msg("The task has not started. It starts by itself after the limit.")),
+    };
+  }
+  if (kind === "waiting_slot") {
+    return {
+      ...base,
+      title: resolve(msg`Waiting to start since ${{ time }}`),
+      description: resolve(msg("Other agents are starting first. This one starts by itself.")),
+    };
+  }
   if (kind === "not_started") {
     return {
       ...base,
