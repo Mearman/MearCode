@@ -275,7 +275,7 @@ import {
 } from "./ProjectionStore.ts";
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import { makeProviderFailure, withoutRetryAdvice } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
@@ -4326,7 +4326,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const run = projection.runs.find((candidate) => candidate.id === runId);
     if (run === undefined) return;
     const delayMs = continuationStartRetryDelayMs(run, projection);
-    if (delayMs !== undefined) return { run, delayMs };
+    if (delayMs !== undefined) return { run, delayMs, turnItems: projection.turnItems };
   });
 
   // Under load a resumed provider can time out before taking the prompt; the restart still owes the turn.
@@ -4340,8 +4340,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (Option.isSome(yield* effectOutbox.get(`effect:restart-continuation:${runId}`))) return true;
     const retry = yield* readContinuationStartRetry(threadId, runId);
     if (retry === undefined) return false;
-    const { run, delayMs } = retry;
+    const { run, delayMs, turnItems } = retry;
     const commandId = CommandId.make(`command:restart-continuation-retry:${run.id}`);
+    const now = yield* DateTime.now;
+    // T3 tries this start again, or a Stop ends it, so its error must not ask the person to.
+    const errorsWithoutAdvice = turnItems.flatMap((item) => {
+      if (item.type !== "error") return [];
+      const failure = withoutRetryAdvice(item.failure);
+      return failure === item.failure
+        ? []
+        : [
+            {
+              type: "turn-item.updated" as const,
+              threadId,
+              runId: run.id,
+              ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+              providerInstanceId: run.providerInstanceId,
+              occurredAt: now,
+              payload: { ...item, failure, updatedAt: now },
+            },
+          ];
+    });
     // A start retry is not a crash: carry the crash budget and what was lost forward unchanged.
     const previous =
       run.restartContinuationOfRunId === undefined
@@ -4353,7 +4372,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           )?.request;
     const carried = previous?.type === "provider-runtime.continue" ? previous : undefined;
     yield* writeSystemEvents(
-      [yield* restartRetryPendingEvent(run, true)],
+      [...errorsWithoutAdvice, yield* restartRetryPendingEvent(run, true)],
       [
         {
           id: `effect:restart-continuation:${run.id}`,
@@ -4367,7 +4386,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : { processLossCount: carried.processLossCount }),
             ...(carried?.cause === undefined ? {} : { cause: carried.cause }),
           },
-          availableAt: DateTime.add(yield* DateTime.now, { milliseconds: delayMs }),
+          availableAt: DateTime.add(now, { milliseconds: delayMs }),
         },
       ],
     );

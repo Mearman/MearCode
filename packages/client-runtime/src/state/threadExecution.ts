@@ -3,6 +3,8 @@ import {
   latestRootProviderFailure,
   latestRootProviderFailureItem,
   latestUnheldRun,
+  runErrorSummary,
+  sessionErrorIsFailure,
   threadErrorSummary,
   usageLimitRunPresentedAsLatest,
   usageLimitNoticeResetAt,
@@ -571,7 +573,10 @@ export function deriveThreadStructureRuntime(
         : DateTime.formatIso(orchestrationV2RunWorkStartedAt(liveActivityRun)),
     providerInstanceId: projection.thread.providerInstanceId,
     providerName: providerSession?.driver ?? null,
-    ...threadErrorSummary(failureItem?.failure ?? null, sessionError),
+    ...runErrorSummary(
+      latestRunProjection?.status,
+      threadErrorSummary(failureItem?.failure ?? null, sessionError),
+    ),
     lastErrorSource: threadErrorSource(failureItem, sessionError, projection),
   };
 }
@@ -591,7 +596,7 @@ function threadErrorSource(
     `${item.id}@${isoOrEmpty(item.completedAt)}`;
   if (
     failureItem !== null &&
-    (sessionError === null || sessionError === failureItem.failure.message)
+    (sessionError === null || sessionErrorIsFailure(sessionError, failureItem.failure.message))
   ) {
     return itemSource(failureItem);
   }
@@ -606,7 +611,7 @@ function threadErrorSource(
     failureItem?.runId === ended.id
       ? failureItem
       : latestRootProviderFailureItem(ended, projection.turnItems);
-  return endedFailure?.failure.message === sessionError
+  return endedFailure !== null && sessionErrorIsFailure(sessionError, endedFailure.failure.message)
     ? itemSource(endedFailure)
     : `${ended.id}@${isoOrEmpty(ended.completedAt)}`;
 }

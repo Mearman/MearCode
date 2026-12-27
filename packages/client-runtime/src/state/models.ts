@@ -2,6 +2,7 @@ import {
   backgroundWorkHoldsCompletion,
   backgroundWorkNeedsUserAction,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { runErrorSummary } from "@t3tools/shared/orchestrationV2ThreadError";
 import { isThreadPullRequestDismissed, threadPullRequestsOf } from "../threadPullRequests.ts";
 import type {
   EnvironmentId,
@@ -338,10 +339,12 @@ export function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeS
         : nullableIso(thread.activityRunStartedAt),
     providerInstanceId: thread.providerInstanceId,
     providerName: null,
-    lastError: thread.lastError ?? null,
-    lastErrorClass: thread.lastErrorClass ?? null,
-    lastErrorCode: thread.lastErrorCode ?? null,
-    usageLimitResetAt: thread.usageLimitResetAt ?? null,
+    ...runErrorSummary(thread.status, {
+      lastError: thread.lastError ?? null,
+      lastErrorClass: thread.lastErrorClass ?? null,
+      lastErrorCode: thread.lastErrorCode ?? null,
+      usageLimitResetAt: thread.usageLimitResetAt ?? null,
+    }),
     updatedAt: iso(thread.updatedAt),
   };
 }

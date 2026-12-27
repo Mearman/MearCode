@@ -1,4 +1,5 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
+import { withoutRetryAdviceText } from "@t3tools/shared/orchestrationV2ThreadError";
 
 import type {
   NodeId,
@@ -428,9 +429,7 @@ export function makeProviderFailure(input: {
 export function withoutRetryAdvice(
   failure: OrchestrationV2ProviderFailure,
 ): OrchestrationV2ProviderFailure {
-  const message = failure.message
-    .replace(/,? then retry the turn\./gu, ".")
-    .replace(/Retry the turn; if/gu, "If");
+  const message = withoutRetryAdviceText(failure.message);
   return message === failure.message ? failure : { ...failure, message };
 }
 
