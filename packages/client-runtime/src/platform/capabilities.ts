@@ -15,6 +15,12 @@ export interface PreparedSshEnvironment {
   readonly bearerToken: string;
 }
 
+export interface ReachedSshEnvironment {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly target: DesktopSshEnvironmentTarget;
+}
+
 export interface ProvisionedSshEnvironment extends PreparedSshEnvironment {
   /** Settles the tunnel opened for this add after the save succeeds or fails. */
   readonly finishTunnelClaim?: (retain: boolean) => Effect.Effect<void>;
@@ -85,11 +91,15 @@ export class SshEnvironmentGateway extends Context.Service<
   {
     /**
      * With `expectedEnvironmentId`, a server that is a different machine fails
-     * before its one-time pairing credential is spent.
+     * before its one-time pairing credential is spent. `beforePairing` hears which
+     * machine was reached at that point too, and its failure ends the setup.
      */
     readonly provision: (
       target: DesktopSshEnvironmentTarget,
       expectedEnvironmentId?: EnvironmentId,
+      beforePairing?: (
+        reached: ReachedSshEnvironment,
+      ) => Effect.Effect<void, ConnectionAttemptError>,
     ) => Effect.Effect<ProvisionedSshEnvironment, ConnectionAttemptError>;
     /**
      * Starts or reuses the remote server for a saved connection. Returns

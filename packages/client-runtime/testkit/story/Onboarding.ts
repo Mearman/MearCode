@@ -1,10 +1,13 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
 import { expect } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as TokenStore from "../../src/authorization/tokenStore.ts";
@@ -282,21 +285,28 @@ export const Onboarding = {
         const prov = options.provision;
         const environmentId =
           prov.environmentId === undefined ? ref.environmentId : toEnvId(prov.environmentId);
-        state.platform.ssh.setProvisionHandler((target) =>
-          Effect.succeed({
-            environmentId,
-            label: prov.label,
-            bearerToken: prov.bearerToken,
-            bootstrap: {
-              httpBaseUrl: host.httpBaseUrl,
-              wsBaseUrl: prov.wsBaseUrl ?? host.wsBaseUrl,
-              pairingToken: prov.pairingToken ?? null,
-              target,
-              ...(prov.tunnelClaim === undefined ? {} : { tunnelClaim: prov.tunnelClaim }),
-            },
-            finishTunnelClaim: (retain) =>
-              Effect.sync(() => void state.platform.ssh.tunnelClaims.push(retain)),
-          }),
+        const { ssh } = state.platform;
+        ssh.setProvisionHandler((target, _expectedEnvironmentId, beforePairing) =>
+          (beforePairing?.({ environmentId, label: prov.label, target }) ?? Effect.void).pipe(
+            Effect.tapError(() => Effect.sync(() => void ssh.tunnelClaims.push(false))),
+            Effect.map(() => {
+              ssh.issuedTokens.push(prov.bearerToken);
+              return {
+                environmentId,
+                label: prov.label,
+                bearerToken: prov.bearerToken,
+                bootstrap: {
+                  httpBaseUrl: host.httpBaseUrl,
+                  wsBaseUrl: prov.wsBaseUrl ?? host.wsBaseUrl,
+                  pairingToken: prov.pairingToken ?? null,
+                  target,
+                  ...(prov.tunnelClaim === undefined ? {} : { tunnelClaim: prov.tunnelClaim }),
+                },
+                finishTunnelClaim: (retain: boolean) =>
+                  Effect.sync(() => void ssh.tunnelClaims.push(retain)),
+              };
+            }),
+          ),
         );
       }
       if (options.prepare !== undefined) {
@@ -334,10 +344,14 @@ export const Onboarding = {
   registerSsh(options?: {
     readonly alias?: string;
     readonly expectedEnvironmentId?: EnvironmentId;
+    readonly replaceRefusedRoutes?: boolean;
     readonly expectFailure?: boolean;
+    readonly expectSavedEnvironment?: ConnectionBlockedError["savedEnvironment"];
   }): StoryStep {
     return doStep(
-      options?.expectFailure ? "registerSsh fails" : "register SSH environment",
+      options?.expectFailure || options?.expectSavedEnvironment
+        ? "registerSsh fails"
+        : "register SSH environment",
       (state) =>
         Effect.gen(function* () {
           const target =
@@ -347,8 +361,15 @@ export const Onboarding = {
             ...(options?.expectedEnvironmentId === undefined
               ? {}
               : { expectedEnvironmentId: options.expectedEnvironmentId }),
+            ...(options?.replaceRefusedRoutes === undefined
+              ? {}
+              : { replaceRefusedRoutes: options.replaceRefusedRoutes }),
           });
-          if (options?.expectFailure === true)
+          if (options?.expectSavedEnvironment !== undefined)
+            expect(yield* Effect.flip(call)).toMatchObject({
+              savedEnvironment: options.expectSavedEnvironment,
+            });
+          else if (options?.expectFailure === true)
             expect(Exit.isFailure(yield* Effect.exit(call))).toBe(true);
           else yield* call;
         }),
@@ -438,6 +459,33 @@ export const Onboarding = {
     });
   },
 
+  /** Pairs at `host` while `saving`, a step that saves the same machine, runs inside the exchange. */
+  expectPairOvertaken(
+    ref: HostRef,
+    options: { readonly host: string; readonly pairingCode: string; readonly saving: StoryStep },
+  ): StoryStep {
+    return expectStep(`pairing ${ref.environmentId} overtaken by another save`, (state) =>
+      Effect.gen(function* () {
+        const host = state.host(ref);
+        const gate = yield* Deferred.make<void>();
+        const requests = yield* Queue.unbounded<number>();
+        host.setTokenExchangeBehavior({ gate, requests });
+        const pairing = yield* state
+          .onboarding()
+          .registerPairing({ host: options.host, pairingCode: options.pairingCode })
+          .pipe(Effect.flip, Effect.forkScoped);
+        yield* Queue.take(requests);
+        yield* options.saving.run(state);
+        yield* Deferred.succeed(gate, undefined);
+        const refusal = yield* Fiber.join(pairing);
+        host.setTokenExchangeBehavior(null);
+        expect(refusal).toMatchObject({ _tag: "ConnectionBlockedError", reason: "configuration" });
+        // The code is spent, so an answer could not use it.
+        expect(refusal).not.toHaveProperty("savedEnvironment");
+      }),
+    );
+  },
+
   /** The saved bearer routes, by the origin and with the token each one signs in with. */
   expectRouteTokens(ref: HostRef, expected: Readonly<Record<string, string>>): StoryStep {
     return expectStep(`${ref.environmentId} route tokens`, (state) => {
@@ -479,14 +527,15 @@ export const Onboarding = {
           new URLSearchParams(request.body ?? "").get("subject_token") === options.code,
       );
       expect(redeemed.map((request) => new URL(request.url).origin)).toEqual([options.origin]);
+      const sockets = host.sockets.filter(
+        (socket) => new URL(socket.url).host === new URL(options.origin).host,
+      );
+      // The connection itself reached the address, so the check below had something to read.
+      expect(sockets).not.toHaveLength(0);
       const seen = JSON.stringify([
         host.httpRequests.filter((request) => new URL(request.url).origin === options.origin),
-        host.sockets
-          .filter((socket) => new URL(socket.url).host === new URL(options.origin).host)
-          .map(({ url, headers, sent }) => ({ url, headers, sent })),
+        sockets.map(({ url, headers, sent }) => ({ url, headers, sent })),
       ]);
-      // The connection itself reached the address, so the check below had something to read.
-      expect(seen).toContain("/api/auth/websocket-ticket");
       for (const token of options.savedTokens) expect(seen).not.toContain(token);
     });
   },
@@ -554,11 +603,17 @@ export const Onboarding = {
 
   expectSsh(expected: {
     readonly tunnelClaims?: ReadonlyArray<boolean>;
+    readonly issuedTokens?: ReadonlyArray<string>;
+    readonly disconnects?: number;
     readonly prepareOffer?: readonly [attemptIndex: number, expectedBearerToken: string];
   }): StoryStep {
     return expectStep("verify SSH platform calls", (state) => {
       if (expected.tunnelClaims !== undefined)
         expect(state.platform.ssh.tunnelClaims).toEqual(expected.tunnelClaims);
+      if (expected.issuedTokens !== undefined)
+        expect(state.platform.ssh.issuedTokens).toEqual(expected.issuedTokens);
+      if (expected.disconnects !== undefined)
+        expect(state.platform.ssh.disconnectCalls).toHaveLength(expected.disconnects);
       if (expected.prepareOffer !== undefined) {
         const [attemptIndex, expectedToken] = expected.prepareOffer;
         expect(state.platform.ssh.prepareCalls[attemptIndex]?.bearerToken).toBe(expectedToken);

@@ -500,23 +500,35 @@ const provisionSshRegistration = Effect.fn(
   "clientRuntime.connection.onboarding.prepareSshRegistration",
 )(function* (input: SshConnectionInput) {
   const gateway = yield* ClientCapabilities.SshEnvironmentGateway;
-  const provisioned = yield* gateway.provision(input.target, input.expectedEnvironmentId);
-  const connectionId = `ssh:${provisioned.environmentId}:${sshTargetKey(provisioned.bootstrap.target)}`;
-  const label = input.label?.trim() || provisioned.label || provisioned.bootstrap.target.alias;
+  const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  const routeTo = (reached: ClientCapabilities.ReachedSshEnvironment) => {
+    const { environmentId, target } = reached;
+    const connectionId = `ssh:${environmentId}:${sshTargetKey(target)}`;
+    const label = input.label?.trim() || reached.label || target.alias;
+    return {
+      target: new SshConnectionTarget({ environmentId, label, connectionId }),
+      profile: new SshConnectionProfile({
+        connectionId,
+        environmentId,
+        label,
+        target,
+        source: "typed",
+      }),
+    };
+  };
+  const provisioned = yield* gateway.provision(
+    input.target,
+    input.expectedEnvironmentId,
+    input.expectedEnvironmentId === undefined
+      ? (reached) => {
+          const route = routeTo(reached);
+          return registry.assertKnownAddress({ ...route, profile: Option.some(route.profile) });
+        }
+      : undefined,
+  );
 
   const registration = new SshConnectionRegistration({
-    target: new SshConnectionTarget({
-      environmentId: provisioned.environmentId,
-      label,
-      connectionId,
-    }),
-    profile: new SshConnectionProfile({
-      connectionId,
-      environmentId: provisioned.environmentId,
-      label,
-      target: provisioned.bootstrap.target,
-      source: "typed",
-    }),
+    ...routeTo({ ...provisioned, target: provisioned.bootstrap.target }),
     credential: new BearerConnectionCredential({ token: provisioned.bearerToken }),
   });
   return {

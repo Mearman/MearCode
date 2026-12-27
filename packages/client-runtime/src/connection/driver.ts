@@ -381,6 +381,12 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
   );
 });
 
+/** The token of a direct-header connection, which preparing it did not show to the host. */
+const unaskedBearerToken = (prepared: PreparedConnection) =>
+  prepared.socketHeaders !== undefined && prepared.httpAuthorization?._tag === "Bearer"
+    ? prepared.httpAuthorization.token
+    : undefined;
+
 const preflightRoute = (
   check: Effect.Effect<RouteCheck>,
   prepare: Effect.Effect<unknown, ConnectionAttemptError>,
@@ -457,13 +463,8 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  const probeDirectBearerHandshakeFailure = (
-    prepared: PreparedConnection,
-    bearerToken: string,
-    transportError: ConnectionAttemptError,
-  ) =>
-    // Direct-header WebSockets skip /api/auth/websocket-ticket on the happy path, so
-    // an HTTP 401/403 upgrade rejection surfaces as a generic transport error until probed.
+  /** Asks for a ticket only to learn whether the host still accepts the token. */
+  const askWhetherTokenIsAccepted = (prepared: PreparedConnection, bearerToken: string) =>
     issueRemoteWebSocketTicket({
       httpBaseUrl: prepared.httpBaseUrl,
       bearerToken,
@@ -477,6 +478,16 @@ export const make = Effect.gen(function* () {
         ),
       ),
       Effect.provideService(HttpClient.HttpClient, httpClient),
+    );
+
+  const probeDirectBearerHandshakeFailure = (
+    prepared: PreparedConnection,
+    bearerToken: string,
+    transportError: ConnectionAttemptError,
+  ) =>
+    // Direct-header WebSockets skip /api/auth/websocket-ticket on the happy path, so
+    // an HTTP 401/403 upgrade rejection surfaces as a generic transport error until probed.
+    askWhetherTokenIsAccepted(prepared, bearerToken).pipe(
       Effect.matchEffect({
         onSuccess: () => Effect.fail(transportError),
         onFailure: (mapped) =>
@@ -507,10 +518,7 @@ export const make = Effect.gen(function* () {
       Effect.fnUntraced(function* (route) {
         yield* reportProgress({ stage: "preparing" });
         const prepared = yield* resolver.prepare(routeEntry(entry, route));
-        const directBearerToken =
-          prepared.socketHeaders !== undefined && prepared.httpAuthorization?._tag === "Bearer"
-            ? prepared.httpAuthorization.token
-            : undefined;
+        const directBearerToken = unaskedBearerToken(prepared);
         const session = yield* Effect.gen(function* () {
           yield* reportProgress({ stage: "opening", prepared });
           const opened = yield* sessions.connect(prepared);
@@ -561,7 +569,12 @@ export const make = Effect.gen(function* () {
     const unusable = isUnusableRoute(connectionRoutes(entry), route);
     return preflightRoute(
       unusable ? Effect.succeed("silent" as const) : checkRoute(entry, route),
-      resolver.prepare(routeEntry(entry, route)),
+      resolver.prepare(routeEntry(entry, route)).pipe(
+        Effect.flatMap((prepared) => {
+          const token = unaskedBearerToken(prepared);
+          return token === undefined ? Effect.void : askWhetherTokenIsAccepted(prepared, token);
+        }),
+      ),
       (error, answered) =>
         // A route no connect may use was never tried, so it has no failure.
         unusable

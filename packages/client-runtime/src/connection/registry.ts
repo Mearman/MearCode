@@ -37,7 +37,7 @@ import type {
   PersistedConnectionTarget,
   SupervisorConnectionState,
 } from "./model.ts";
-import { ConnectionBlockedError } from "./model.ts";
+import { AVAILABLE_CONNECTION_STATE, ConnectionBlockedError } from "./model.ts";
 import * as Persistence from "../platform/persistence.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
 import * as ConnectionDriver from "./driver.ts";
@@ -105,8 +105,8 @@ export class PlatformEnvironmentRemovalError extends Schema.TaggedError<Platform
 interface RegistrationOptions {
   readonly knownAddressOnly?: boolean;
   /**
-   * Drops the routes whose host refused this device, in the write that adds this one. A T3 Connect
-   * sign-in stays: pairing does not replace it.
+   * Drops the routes whose host refuses this device, in the write that adds this one, asking each
+   * route not tried since the app started. A T3 Connect sign-in stays: pairing does not replace it.
    */
   readonly replaceRefusedRoutes?: boolean;
   readonly sshTunnelClaim?: string;
@@ -665,8 +665,9 @@ export const make = Effect.gen(function* () {
     return { entry: rest, addressesChanged: true };
   };
 
-  const assertKnownAddress = Effect.fn("EnvironmentRegistry.assertKnownAddress")(function* (
+  const requireKnownAddress = Effect.fnUntraced(function* (
     route: ConnectionRoute,
+    codeUnspent: boolean,
   ) {
     const environmentId = route.target.environmentId;
     if ((yield* Ref.get(platformEnvironmentIds)).has(environmentId)) return;
@@ -681,7 +682,8 @@ export const make = Effect.gen(function* () {
         ...translatableDetail(
           msg`That address claims to be ${{ host: saved.target.label }}, which is already saved. Add it as a route from that environment's settings instead.`,
         ),
-        ...(address === null
+        // An answer repeats the pairing, so it is offered only while the code can still be sent.
+        ...(address === null || !codeUnspent
           ? {}
           : {
               savedEnvironment: {
@@ -695,20 +697,55 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  const assertKnownAddress = Effect.fn("EnvironmentRegistry.assertKnownAddress")(
+    (route: ConnectionRoute) => requireKnownAddress(route, true),
+  );
+
   // A sign-out cleanup waits for an adoption save in flight, then ends that listing's generation.
   const relayGeneration = yield* Ref.make(0);
   const relayAdoptionLock = yield* Semaphore.make(1);
 
-  /** `routes` without those the host refused, as the supervisor about to be replaced knows them. */
-  const withoutRefusedRoutes = Effect.fnUntraced(function* (
-    environmentId: EnvironmentId,
-    routes: ReadonlyArray<ConnectionRoute>,
-    keptId: string,
-  ) {
+  /**
+   * The saved routes whose host refuses this device. Outcomes are kept only while the app runs, so
+   * a route without one is asked now, at its own address. That can wait on a silent host, so it
+   * runs outside the lease lock. The address of `incoming` is left out.
+   */
+  const findRefusedRouteIds = Effect.fnUntraced(function* (incoming: ConnectionRoute) {
+    const environmentId = incoming.target.environmentId;
+    const entry = (yield* SubscriptionRef.get(entries)).get(environmentId);
+    if (entry === undefined) return new Set<string>();
     const lease = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);
-    if (lease === undefined) return routes;
-    const refused = hostRefusedRouteIds(yield* SubscriptionRef.get(lease.supervisor.state));
-    return routes
+    const state =
+      lease === undefined
+        ? AVAILABLE_CONNECTION_STATE
+        : yield* SubscriptionRef.get(lease.supervisor.state);
+    const refused = new Set(hostRefusedRouteIds(state));
+    const routes = connectionRoutes(entry);
+    const sameAddress = findRouteToSameAddress(routes, incoming);
+    yield* Effect.forEach(
+      routes.filter((route) => {
+        const id = connectionRouteId(route.target);
+        return (
+          route !== sameAddress && !refused.has(id) && state.routeHealth?.failures.has(id) !== true
+        );
+      }),
+      (route) =>
+        driver.preflight(entry, route).pipe(
+          Effect.map((outcome) => {
+            if (outcome === "refused") refused.add(connectionRouteId(route.target));
+          }),
+        ),
+      { concurrency: "unbounded", discard: true },
+    );
+    return refused;
+  });
+
+  const withoutRefusedRoutes = (
+    routes: ReadonlyArray<ConnectionRoute>,
+    refused: ReadonlySet<string>,
+    keptId: string,
+  ) =>
+    routes
       .filter((route) => {
         const id = connectionRouteId(route.target);
         return id !== keptId && refused.has(id) && !signsInThroughConnect(route);
@@ -717,7 +754,6 @@ export const make = Effect.gen(function* () {
         (remaining, route) => routesAfterRemoving(remaining, connectionRouteId(route.target)),
         routes,
       );
-  });
 
   const register = Effect.fn("EnvironmentRegistry.register")(function* (
     registration: ConnectionRegistration,
@@ -728,6 +764,8 @@ export const make = Effect.gen(function* () {
     const incoming: ConnectionRoute = { target: registered.target, profile: registered.profile };
     // A registration's label is the name the server reported.
     const reported = registered.target.label;
+    const refusedRouteIds =
+      options?.replaceRefusedRoutes === true ? yield* findRefusedRouteIds(incoming) : undefined;
     const save = withLeaseLock(
       environmentId,
       Effect.gen(function* () {
@@ -735,7 +773,7 @@ export const make = Effect.gen(function* () {
           return false;
         }
         if (options?.knownAddressOnly === true) {
-          yield* assertKnownAddress(incoming);
+          yield* requireKnownAddress(incoming, false);
         }
         const previous = (yield* SubscriptionRef.get(entries)).get(environmentId);
         if (
@@ -772,13 +810,9 @@ export const make = Effect.gen(function* () {
               connectionRouteId(existing.target) === connectionRouteId(incoming.target),
           );
           const kept =
-            options?.replaceRefusedRoutes === true
-              ? yield* withoutRefusedRoutes(
-                  environmentId,
-                  routes,
-                  connectionRouteId(incoming.target),
-                )
-              : routes;
+            refusedRouteIds === undefined
+              ? routes
+              : withoutRefusedRoutes(routes, refusedRouteIds, connectionRouteId(incoming.target));
           refused = routes.filter((route) => !kept.includes(route));
           const next = withRoutes(previous, upsertRoute(kept, incoming));
           if (next.addressesChanged) {

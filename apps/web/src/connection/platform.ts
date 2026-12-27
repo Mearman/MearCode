@@ -276,13 +276,14 @@ export const provisionDesktopSshEnvironment = Effect.fn(
   target: DesktopSshEnvironmentTarget,
   expectedEnvironmentId?: EnvironmentId,
   claimTunnel = false,
+  beforePairing?: Parameters<ClientCapabilities.SshEnvironmentGateway["Service"]["provision"]>[2],
 ) {
   return yield* Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       const bootstrap = yield* restore(ensureDesktopSshEnvironment(bridge, target, claimTunnel));
       const claim = bootstrap.tunnelClaim;
       const provisioned = yield* restore(
-        authenticateDesktopSshEnvironment(bridge, bootstrap, expectedEnvironmentId),
+        authenticateDesktopSshEnvironment(bridge, bootstrap, expectedEnvironmentId, beforePairing),
       ).pipe(
         Effect.onExit((exit) =>
           Exit.isFailure(exit) && claim !== undefined
@@ -306,6 +307,7 @@ const authenticateDesktopSshEnvironment = Effect.fn(
   bridge: DesktopBridge,
   bootstrap: DesktopSshEnvironmentBootstrap,
   expectedEnvironmentId: EnvironmentId | undefined,
+  beforePairing: Parameters<ClientCapabilities.SshEnvironmentGateway["Service"]["provision"]>[2],
 ) {
   const m = yield* Effect.promise(() => getMessages());
   const pairingToken = bootstrap.pairingToken;
@@ -326,6 +328,10 @@ const authenticateDesktopSshEnvironment = Effect.fn(
         msg`That host reaches ${{ label: descriptor.label }}, a different machine. Add it as its own environment instead.`,
       ),
     });
+  }
+  if (beforePairing !== undefined) {
+    const { environmentId, label } = descriptor;
+    yield* beforePairing({ environmentId, label, target: bootstrap.target });
   }
   const access = yield* Effect.tryPromise({
     try: () => bridge.bootstrapSshBearerSession(bootstrap.httpBaseUrl, pairingToken),
@@ -500,7 +506,7 @@ const layerCapabilities = Layer.effectContext(
     });
     const ssh = ClientCapabilities.SshEnvironmentGateway.of({
       provision: Effect.fn("web.connectionPlatform.ssh.provision")(
-        function* (target, expectedEnvironmentId) {
+        function* (target, expectedEnvironmentId, beforePairing) {
           const m = yield* Effect.promise(() => getMessages());
           const bridge = window.desktopBridge;
           if (bridge === undefined) {
@@ -509,7 +515,13 @@ const layerCapabilities = Layer.effectContext(
               detail: m(msg("SSH environments are only available in the desktop app.")),
             });
           }
-          return yield* provisionDesktopSshEnvironment(bridge, target, expectedEnvironmentId, true);
+          return yield* provisionDesktopSshEnvironment(
+            bridge,
+            target,
+            expectedEnvironmentId,
+            true,
+            beforePairing,
+          );
         },
       ),
       prepare: Effect.fn("web.connectionPlatform.ssh.prepare")(function* (input) {

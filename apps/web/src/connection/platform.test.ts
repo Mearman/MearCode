@@ -147,6 +147,34 @@ describe("desktop SSH pairing", () => {
       }),
   );
 
+  it.effect("asks about the machine it reached before exchanging the credential", () =>
+    Effect.gen(function* () {
+      const calls: string[] = [];
+      const refusal = new ConnectionBlockedError({
+        reason: "configuration",
+        detail: "Already saved",
+      });
+      const reached: Array<unknown> = [];
+
+      const error = yield* provisionDesktopSshEnvironment(
+        makeBridge(calls),
+        TARGET,
+        undefined,
+        true,
+        (found) => {
+          reached.push(found);
+          return Effect.fail(refusal);
+        },
+      ).pipe(Effect.flip);
+
+      expect(error).toBe(refusal);
+      expect(reached).toEqual([
+        { environmentId: "environment-ssh", label: "SSH environment", target: TARGET },
+      ]);
+      expect(calls).toEqual(["ensure", "descriptor", "release:claim"]);
+    }),
+  );
+
   it.effect.each(["fetchSshEnvironmentDescriptor"] as const)(
     "releases the tunnel when interrupted during %s",
     (operation) =>
