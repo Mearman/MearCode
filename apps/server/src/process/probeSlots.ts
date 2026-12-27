@@ -31,6 +31,8 @@ export interface ProbeSlots {
   readonly releases: (kind: ProbeKind) => number;
   /** Marks a call that holds a slot past its deadline, until the returned function is called. */
   readonly overdue: (kind: ProbeKind, path?: string) => () => void;
+  /** Whether a call of `kind` holds a slot past its deadline. */
+  readonly anyOverdue: (kind: ProbeKind) => boolean;
   /** Whether waiting is pointless: overdue calls hold every slot `kind` could get, or `path`. */
   readonly blocked: (kind: ProbeKind, path?: string) => boolean;
 }
@@ -88,6 +90,7 @@ export const makeProbeSlots = (): ProbeSlots => {
         if (entry !== undefined) latePaths.delete(entry);
       };
     },
+    anyOverdue: (kind) => late[kind] > 0,
     blocked: (kind, path) =>
       late[kind] >= SLOTS_PER_KIND ||
       total(late) >= TOTAL_SLOTS ||

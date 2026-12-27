@@ -159,6 +159,39 @@ describe.skipIf(!deniesAccess)("a folder with other permissions", () => {
   });
 });
 
+it.effect.skipIf(!deniesAccess)(
+  "lists a folder that broke after it was added once projects are listed",
+  () => {
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const service = yield* ProjectService.ProjectService;
+      const workspaceRoot = yield* fileSystem.makeTempDirectoryScoped();
+      yield* service.create({
+        commandId: CommandId.make("command:broke-later"),
+        projectId: ProjectId.make("project:broke-later"),
+        title: "Broke later",
+        workspaceRoot,
+      });
+      yield* fileSystem.chmod(workspaceRoot, 0o000);
+      yield* TestClock.adjust("30 seconds");
+      // What a connecting client asks for.
+      yield* service.listShells();
+      const listed = yield* BlockedPaths.changes(blockedPaths).pipe(
+        Stream.filter((blocked) => blocked.length === 1),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+      assert.equal(listed[0]!.path, workspaceRoot);
+      yield* fileSystem.chmod(workspaceRoot, 0o700);
+    }).pipe(
+      Effect.provide(Layer.merge(layerTest, NodeServices.layer)),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+      Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
+    );
+  },
+);
+
 it.effect.skipIf(!deniesAccess)("lists a refused folder while any project works in it", () => {
   const blockedPaths = BlockedPaths.makeBlockedPaths();
   return Effect.gen(function* () {

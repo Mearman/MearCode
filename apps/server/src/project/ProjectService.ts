@@ -46,6 +46,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
 import { BlockedPaths, isAtOrBelow } from "../process/blockedPaths.ts";
+import { ProbeSlots } from "../process/probeSlots.ts";
 import { checkFolderAccess } from "../workspace/folderAccess.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import {
@@ -264,20 +265,42 @@ export const make = Effect.gen(function* () {
     ...row.trackedFolders.map((folder) => folder.path),
   ];
   const workedIn = Effect.map(projects.list(), (rows) => new Set(rows.flatMap(worksIn)));
+  const checkFolder = (folder: string) =>
+    checkFolderAccess(
+      folder,
+      workedIn.pipe(
+        Effect.map((folders) => folders.has(folder)),
+        Effect.orElseSucceed(() => true),
+      ),
+    ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
   /** Lists a folder of the project that the server may not read, and returns what is in its root. */
   const checkFolders = Effect.fn("ProjectService.checkFolders")(function* (
     row: ProjectStore.ProjectRow,
   ) {
-    const [rootEntries] = yield* Effect.forEach(worksIn(row), (folder) =>
-      checkFolderAccess(
-        folder,
-        workedIn.pipe(
-          Effect.map((folders) => folders.has(folder)),
-          Effect.orElseSucceed(() => true),
+    const [rootEntries] = yield* Effect.forEach(worksIn(row), checkFolder);
+    return rootEntries;
+  });
+  let allFoldersDue = 0;
+  /** Finds folders that broke since they were added, for a client that lists the projects. */
+  const checkAllFolders = Effect.fn("ProjectService.checkAllFolders")(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    if (allFoldersDue > now) return;
+    allFoldersDue = Number.POSITIVE_INFINITY;
+    const slots = yield* ProbeSlots;
+    yield* workedIn.pipe(
+      Effect.flatMap(
+        Effect.forEach(
+          // A dead mount keeps its slot. Asking a second one too would leave none for a turn that starts.
+          (folder) => (slots.anyOverdue("path") ? Effect.void : checkFolder(folder)),
+          { discard: true },
         ),
       ),
-    ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
-    return rootEntries;
+      Effect.ensuring(
+        Effect.map(Clock.currentTimeMillis, (ended) => {
+          allFoldersDue = ended + FOLDER_SYNC_INTERVAL_MS;
+        }),
+      ),
+    );
   });
   /** Drops from the blocked paths what `row` named and no project works in now. */
   const forgetFolders = Effect.fn("ProjectService.forgetFolders")(
@@ -1104,6 +1127,9 @@ export const make = Effect.gen(function* () {
   const listShells: ProjectService["Service"]["listShells"] = Effect.fn(
     "ProjectService.listShells",
   )(function* (options) {
+    if (options?.projectIds === undefined) {
+      yield* checkAllFolders().pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
+    }
     const shells = yield* projects
       .listShells(options)
       .pipe(
