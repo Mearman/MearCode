@@ -1974,6 +1974,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
   it.effect.each([
     { label: "malformed JSON", broken: '{"defaultAutoPull": tru' },
     { label: "unreadable project overrides", broken: '{"projectSettingsOverrides": [1]}' },
+    {
+      label: "unreadable browser access restrictions",
+      broken: '{"projectAgentBrowserAccessOverrides": [1]}',
+    },
+    {
+      label: "unreadable project provider restrictions",
+      broken: '{"projectSettingsOverrides": {"project": {"providerInstances": [1]}}}',
+    },
   ])("leaves settings.json with $label untouched and disables destructive defaults", ({ broken }) =>
     Effect.gen(function* () {
       const serverConfig = yield* ServerConfig.ServerConfig;
@@ -2908,7 +2916,17 @@ it.effect(
           fileWith: (setting: unknown) => unknown,
         ): ReadonlyArray<readonly [string, Wrong]> =>
           Object.keys(fields)
-            // Unreadable as a whole, the overrides hide every project's restrictions, so that is rejected.
+            // Unreadable as a whole, these hide a restriction, so the file is rejected.
+            .filter(
+              (key) =>
+                suffix === ".member" ||
+                (key !== "projectAgentBrowserAccessOverrides" &&
+                  (prefix === "" || key !== "providerInstances")),
+            )
+            // The server owns these flags and writes them again.
+            .filter(
+              (key) => key !== "projectSettingsFolded" && key !== "providerDisplayNamesMigrated",
+            )
             .filter((key) => key !== kept && key !== "projectSettingsOverrides")
             .flatMap((key) =>
               wrongAt((value) => fileWith({ [key]: wrap(value) })).map(
@@ -3009,6 +3027,10 @@ it.effect(
           worktreeCleanup: { mode: "of" },
           // Migrations at load would otherwise fill these in over the skipped values.
           providers: { codex: { binaryPath: "/legacy/codex" } },
+          github: { enterpriseHosts: ["legacy.example.com"] },
+          sourceControlHosts: { github: 5 },
+          projectSettingsFolded: "no",
+          sidebarAutoSettleKeepPullRequests: "yes",
           projectAutoPullOverrides: { [project]: true },
           providerInstances: { [codex]: badCodex, [claude]: claudeInstance },
           secretProviders: { vault: { kind: 5, label: "Vault" } },
@@ -3038,11 +3060,22 @@ it.effect(
       const overrides = loaded.projectSettingsOverrides[project];
       assert.equal(overrides?.defaultRuntimeMode, "approval-required");
       assert.isFalse(overrides?.enableAgentDeviceAccess);
+      assert.isFalse(overrides?.defaultAutoPull);
+      assert.isTrue(loaded.sidebarAutoSettleKeepPullRequests);
       assert.isFalse(overrides?.providerInstances?.[claude]?.enabled);
       assert.equal(overrides?.branchNamePrefix, "kept");
 
       const migrated = JSON.parse(yield* fs.readFileString(settingsPath));
-      assert.deepEqual(migrated.providerInstances.codex, badCodex);
+      // The migration removes the old blocks, so what only they held has to survive it.
+      assert.deepEqual(migrated.providerInstances.codex, {
+        ...badCodex,
+        config: { binaryPath: "/legacy/codex" },
+      });
+      assert.deepEqual(migrated.sourceControlHosts.github, {
+        enterpriseHosts: ["legacy.example.com"],
+      });
+      // Restoring this flag would migrate, and write the watched file, on every load.
+      assert.isTrue(migrated.projectSettingsFolded);
       assert.equal(migrated.projectSettingsOverrides.project.defaultAutoPull, "no");
       assert.deepEqual(migrated.snoozePresets, presets);
 

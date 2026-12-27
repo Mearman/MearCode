@@ -66,6 +66,11 @@ function entryAt(file: unknown, path: EntryPath): EntryPath | undefined {
       ? path.slice(0, 3)
       : path.slice(0, inProject ? 2 : 1);
   const value = getPath(file, setting);
+  // These maps hold only restrictions, so without the whole map there is nothing safe to assume.
+  const isRestrictionMap = inProject
+    ? setting.length === 3 && setting[2] === "providerInstances"
+    : setting[0] === "projectAgentBrowserAccessOverrides";
+  if (isRestrictionMap && !isPlainRecord(value)) return undefined;
   if (setting.length === 0 || value === undefined) return undefined;
   const hasMembers =
     Array.isArray(value) ||
@@ -185,6 +190,37 @@ export function skipUndecodableEntries(
   };
 }
 
+/** The server writes these itself; restoring a bad one would run its migration on every load. */
+const SERVER_OWNED_SETTINGS: ReadonlySet<unknown> = new Set([
+  "projectSettingsFolded",
+  "providerDisplayNamesMigrated",
+]);
+
+/**
+ * The skipped entries to keep after the migrations at load, which remove the legacy blocks they
+ * read. What a migration moved from there into a skipped entry joins it, or replaces a value that
+ * cannot hold it.
+ */
+export function keepMigratedValues(
+  skipped: ReadonlyArray<SkippedEntry>,
+  before: unknown,
+  migrated: unknown,
+): ReadonlyArray<SkippedEntry> {
+  return skipped.flatMap((entry) => {
+    const { path, raw } = entry;
+    if (path[0] !== "providerInstances" && path[0] !== "sourceControlHosts") return [entry];
+    const value = getPath(migrated, path);
+    if (value === undefined || Equal.equals(getPath(before, path), value)) return [entry];
+    if (!isPlainRecord(raw)) return [];
+    const config = getPath(value, ["config"]);
+    return [
+      config === undefined || raw.config !== undefined || raw.binaryPath !== undefined
+        ? entry
+        : { path, raw: { ...raw, config } },
+    ];
+  });
+}
+
 /**
  * Puts skipped entries back into `written`, the settings about to be saved, so a save cannot erase
  * what the server could not read. An entry the user changed in this save (`before` to `after`)
@@ -204,18 +240,22 @@ export function restoreSkippedEntries(
     readonly complete: unknown;
   },
 ): unknown {
-  return skipped
-    .toSorted((a, b) => Number(a.path.at(-1)) - Number(b.path.at(-1)) || 0)
+  const kept = skipped.filter(({ path }) => !SERVER_OWNED_SETTINGS.has(path[0]));
+  const withEntries = kept
+    .filter(({ path }) => !isListItem(path))
+    .reduce<unknown>(
+      (tree, { path, raw }) =>
+        Equal.equals(getPath(before, path), getPath(after, path)) ? setPath(tree, path, raw) : tree,
+      written,
+    );
+  return kept
+    .filter(({ path }) => isListItem(path))
+    .toSorted((a, b) => Number(a.path.at(-1)) - Number(b.path.at(-1)))
     .reduce<unknown>((tree, { path, raw }) => {
-      if (!isListItem(path)) {
-        return Equal.equals(getPath(before, path), getPath(after, path))
-          ? setPath(tree, path, raw)
-          : tree;
-      }
       const list = path.slice(0, -1);
       const items = getPath(tree, list) ?? getPath(complete, list);
       return Array.isArray(items)
         ? setPath(tree, list, items.toSpliced(Number(path.at(-1)), 0, raw))
         : tree;
-    }, written);
+    }, withEntries);
 }

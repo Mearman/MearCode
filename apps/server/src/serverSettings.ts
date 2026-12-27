@@ -90,6 +90,7 @@ import {
 
 import {
   entryName,
+  keepMigratedValues,
   restoreSkippedEntries,
   skipUndecodableEntries,
   type SkippedEntry,
@@ -752,6 +753,8 @@ const RESTRICTIVE_SETTINGS = {
   defaultRuntimeMode: "approval-required",
   sidebarAutoSettleAfterDays: null,
   sidebarAutoSettleOnMerge: false,
+  sidebarAutoSettleKeepPullRequests: true,
+  defaultAutoPull: false,
   promptSuggestionsEnabled: false,
   telemetryTier: "off",
 } satisfies Partial<ServerSettings>;
@@ -1381,6 +1384,7 @@ const make = Effect.gen(function* () {
       hasLegacySourceControl
     ) {
       // A migration is not the user's edit, so it never replaces a skipped entry.
+      skipped = keepMigratedValues(skipped, settings, migrated);
       yield* writeSettingsAtomically(migrated, skipped, migrated);
       for (const move of sourceControlMigration.secretMoves) {
         yield* secretStore.remove(move.from).pipe(Effect.ignore);
