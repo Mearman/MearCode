@@ -1092,9 +1092,7 @@ export const layer = Layer.effect(
     );
 
     const timedAmong = (messageIds: ReadonlyArray<MessageId>) =>
-      TimedOccurrences.timedAmong(messageIds).pipe(
-        Effect.provideService(SqlClient.SqlClient, sql),
-      );
+      TimedOccurrences.timedAmong(messageIds).pipe(Effect.provideService(SqlClient.SqlClient, sql));
 
     // Reads only queued runs (and, for fresh-session tasks, any runs awaiting background work)
     // plus their messages, so the cost per due interval stays bounded regardless of run history.
