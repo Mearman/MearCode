@@ -903,6 +903,32 @@ describe("Spec: Environment Shell Synchronization", () => {
     );
   });
 
+  it.effect("says since when a list that is asked for again has been owed", () => {
+    const box = Shell.familyBox("env-owed-since");
+    const expectOwedSince = (at: number) =>
+      Shell.expectState(box, `owed since ${at}`, (state) => {
+        expect(state.status).toBe("synchronizing");
+        expect(state.owesListSince).toBe(at);
+      });
+    return Story.make({ name: "shell-owed-since", hosts: [box] })(
+      Shell.setClock(NOW),
+      Shell.open(box),
+      Shell.acceptSub(box),
+      expectOwedSince(NOW),
+      Shell.push(box, Shell.snapshot(7), Shell.synced()),
+      Shell.expectLive(box, { sequence: 7 }),
+      Story.advance("60 seconds"),
+      Story.Network.wakeup("application-active"),
+      Shell.acceptSub(box),
+      expectOwedSince(NOW + 60_000),
+      // Asking once more for a list that is still owed gives no more time.
+      Story.advance("1 second"),
+      Story.Network.wakeup("application-active"),
+      Shell.acceptSub(box),
+      expectOwedSince(NOW + 60_000),
+    );
+  });
+
   it.effect(
     "drops stale buffered throughSequence when application-active wakeup replaces an opening attempt",
     () => {

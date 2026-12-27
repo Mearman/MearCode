@@ -14,7 +14,9 @@ const NONE_SILENT: ReadonlySet<EnvironmentId> = new Set();
 
 /**
  * Tells machines that are slow to send their thread list from ones that views stop waiting for.
- * The grace time counts from the moment a machine connected, not from the first read.
+ * The grace time counts from when a machine connected or its list stopped being live, whichever is
+ * later, and not from the first read here. A live list is asked for again on the same connection,
+ * as when a window is shown again.
  */
 export function createSilentEnvironmentAtoms(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
@@ -23,15 +25,17 @@ export function createSilentEnvironmentAtoms(input: {
   ) => Atom.Atom<AsyncResult.AsyncResult<SupervisorConnectionState, unknown>>;
   readonly shellStateValueAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellState>;
 }) {
-  /** When a machine that owes a live list connected; null for any other. */
+  /** Since when a connected machine has owed a live list; null for any other. */
   const owesSinceAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get): number | null => {
-      if (get(input.shellStateValueAtom(environmentId)).status === "live") return null;
+      const shell = get(input.shellStateValueAtom(environmentId));
+      if (shell.status === "live" || shell.owesListSince === undefined) return null;
       const connection = Option.getOrNull(
         AsyncResult.value(get(input.connectionStateAtom(environmentId))),
       );
       if (connection?.phase !== "connected") return null;
-      return connection.routeHealth?.lastConnected?.at ?? null;
+      const connectedAt = connection.routeHealth?.lastConnected?.at;
+      return connectedAt == null ? null : Math.max(connectedAt, shell.owesListSince);
     }),
   );
   const overdueAtom = Atom.family((environmentId: EnvironmentId) =>
