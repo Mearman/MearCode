@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { ScheduledTaskId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -839,27 +840,124 @@ describe("Spec: Turns cut by a lost provider", () => {
     );
   });
 
-  it.effect("does not start a continuation whose provider was turned off while it started", () => {
+  // Turning a provider off while a continuation starts. Each thread has a session of its own, so
+  // losing one thread's process leaves the others be.
+  const startingProvider = (name: string) => {
+    let current = Deferred.makeUnsafe<void>();
     const scripted = Story.make({
-      name: "cut-off-while-starting",
+      name,
       continueThreadsAfterServerUpdate: true,
-      providers: { codex: { driver: "codex", scriptOpenSession: true } },
+      providers: {
+        codex: {
+          driver: "codex",
+          scriptOpenSession: true,
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+          retired: () => Deferred.await(current),
+        },
+      },
     });
+    const retire = Story.run(
+      "retire the provider instance",
+      Effect.suspend(() => Deferred.succeed(current, undefined)),
+    );
+    return { scripted, retire };
+  };
+
+  const opened = (thread: ThreadId) => [
+    Story.call(Provider.openSession, { threadId: thread }),
+    Story.succeed(Provider.openSession),
+  ];
+
+  const runningScripted = (thread: ThreadId) => [
+    Story.when(Thread.create(thread)),
+    Story.when(Thread.send(thread, "work")),
+    ...opened(thread),
+    ...Story.turnStarts(thread),
+  ];
+
+  // The process is gone, so the continuation opens a session of its own and waits there.
+  const lostWhileRunning = (thread: ThreadId) => [
+    Story.emit(Provider.streamFailed(thread, { cause: "provider process exited" })),
+    ...released(thread),
+    Story.call(Provider.openSession, { threadId: thread }),
+  ];
+
+  const refused = (thread: ThreadId) =>
+    Story.projection(thread, (p) =>
+      assert.include(notices(p)[0], "Not continued: its provider is turned off"),
+    );
+
+  it.effect("does not start a continuation whose provider was turned off while it started", () => {
+    const { scripted } = startingProvider("cut-off-while-starting");
     const t1 = Thread.ref("cut-off-while-starting");
     return scripted(
-      Story.when(Thread.create(t1)),
-      Story.when(Thread.send(t1, "work")),
-      Story.call(Provider.openSession),
-      Story.succeed(Provider.openSession),
-      Story.turnStarts(t1),
-      // The process is gone, so the continuation opens a session of its own.
-      Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
-      released(t1),
-      Story.call(Provider.openSession),
+      runningScripted(t1),
+      lostWhileRunning(t1),
       turnOff,
       Story.succeed(Provider.openSession),
-      Story.runs(t1, ["cancelled", "cancelled"]),
-      Story.projection(t1, (p) => assert.include(notices(p)[0], "turned off")),
+      Story.runs(t1, ["cancelled", "failed"]),
+      refused(t1),
+    );
+  });
+
+  it.effect("says why when the retired provider fails a continuation's session open", () => {
+    const { scripted, retire } = startingProvider("cut-off-open-fails");
+    const t1 = Thread.ref("cut-off-open-fails");
+    return scripted(
+      runningScripted(t1),
+      lostWhileRunning(t1),
+      turnOff,
+      retire,
+      // Sign-in refusals are not retried, so this settles the start as failed at once.
+      Story.fail(
+        Provider.openSession,
+        (call) =>
+          new ProviderAdapter.ProviderAdapterOpenSessionError({
+            driver: call.driver,
+            providerSessionId: call.providerSessionId,
+            cause: "Provider configuration changed before session start.",
+            requiresSignIn: true,
+          }),
+      ),
+      Story.runs(t1, ["cancelled", "failed"]),
+      refused(t1),
+      Story.projection(t1, (p) =>
+        assert.deepEqual(
+          p.turnItems.filter((item) => item.runId === p.runs[1]?.id && item.type === "error"),
+          [],
+        ),
+      ),
+    );
+  });
+
+  it.effect("keeps a queued agent message held when a starting continuation is refused", () => {
+    const { scripted } = startingProvider("cut-off-queued");
+    const t1 = Thread.ref("cut-off-queued");
+    return scripted(
+      runningScripted(t1),
+      Story.when(Thread.queue(t1, "report back", { createdBy: "agent", creationSource: "mcp" })),
+      lostWhileRunning(t1),
+      turnOff,
+      Story.succeed(Provider.openSession),
+      Story.runs(t1, ["cancelled", "queued:held", "failed"]),
+      refused(t1),
+    );
+  });
+
+  it.effect("settles a delegated task whose starting continuation is refused", () => {
+    const { scripted } = startingProvider("cut-off-delegated");
+    const parent = Thread.ref("cut-off-delegating-parent");
+    const child = Thread.ref("cut-off-delegating-child");
+    return scripted(
+      runningScripted(parent),
+      Story.when(Thread.delegate(parent, "child job", { as: child, completionWake: "always" })),
+      opened(child),
+      Story.turnStarts(child, /child job/),
+      lostWhileRunning(child),
+      turnOff,
+      Story.succeed(Provider.openSession),
+      refused(child),
+      Story.projection(parent, (p) => assert.equal(p.subagents[0]?.status, "failed")),
     );
   });
 

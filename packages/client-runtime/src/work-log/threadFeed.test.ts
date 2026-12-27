@@ -865,8 +865,34 @@ describe("buildThreadFeed", () => {
     expect(fold).toMatchObject({ label: "Worked for 2s" });
   });
 
+  it("says a cancelled run was stopped when a Stop is on record", () => {
+    const feed = buildThreadFeed([
+      projected(userMessage(), 0),
+      projected(command(), 1),
+      projected(
+        {
+          ...base("item-stopped", "2026-06-20T00:00:03.000Z", 2),
+          type: "run_interrupt_result",
+          message: "",
+        },
+        2,
+      ),
+    ]);
+    const fold = deriveThreadFeedPresentation(
+      feed,
+      {
+        runId,
+        status: "cancelled",
+        startedAt: "2026-06-20T00:00:01.000Z",
+        completedAt: "2026-06-20T00:00:03.000Z",
+      },
+      new Set(),
+    ).find((entry) => entry.type === "run-fold");
+    expect(fold).toMatchObject({ label: "You stopped after 2s" });
+  });
+
   it("shows why a turn was not continued on the notice itself", () => {
-    const message = "This turn was cut short and was not continued, because it was stopped.";
+    const message = "Not continued: it was stopped. The turn was cut short.";
     const [group] = buildThreadFeed([
       projected(
         {
