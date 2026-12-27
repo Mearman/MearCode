@@ -36,6 +36,17 @@ export function credentialMissingError(connectionId: string): ConnectionBlockedE
   });
 }
 
+/**
+ * The host itself sent this failure. `hop` alone only says where the attempt stopped: a refused
+ * connection, a timeout and an answer from another web server there name the server too.
+ */
+export function isHostReply(error: ConnectionAttemptError): boolean {
+  return (
+    error.hop === "server" &&
+    (error._tag === "ConnectionBlockedError" || error.traceId !== undefined)
+  );
+}
+
 /** The host itself answered and refused this device's credential, which pairing again fixes. */
 export function isHostCredentialRefusal(error: ConnectionAttemptError): boolean {
   return (

@@ -12,6 +12,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { RemoteEnvironmentAuthorization } from "../authorization/service.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
+import { RemoteEnvironmentAuthTimeoutError } from "../rpc/http.ts";
 import * as RpcSession from "../rpc/session.ts";
 import {
   BearerConnectionProfile,
@@ -23,8 +24,10 @@ import {
   BearerConnectionTarget,
   ConnectionBlockedError,
   ConnectionTransientError,
+  SshConnectionTarget,
   type ConnectionAttemptError,
 } from "./model.ts";
+import { mapRemoteEnvironmentError } from "./errors.ts";
 import * as ConnectionResolver from "./resolver.ts";
 import { connectionRouteId, entryWithRoutes } from "./routes.ts";
 
@@ -39,11 +42,19 @@ interface FakeRoute {
   readonly readyAfter?: number;
   /** Fails sign-in once the route has answered. */
   readonly refusal?: ConnectionAttemptError;
+  /** Has no address to check, so it is dialled unasked. */
+  readonly ssh?: boolean;
   /** Another machine that answers at a saved address. */
   readonly answersAs?: string;
 }
 
-const savedRoute = ({ host }: FakeRoute): ConnectionRoute => {
+const savedRoute = ({ host, ssh }: FakeRoute): ConnectionRoute => {
+  if (ssh === true) {
+    return {
+      target: new SshConnectionTarget({ environmentId, label: "Host", connectionId: host }),
+      profile: Option.none(),
+    };
+  }
   const target = new BearerConnectionTarget({ environmentId, label: "Host", connectionId: host });
   return {
     target,
@@ -251,6 +262,34 @@ describe("ConnectionDriver", () => {
       const live = { host: "192.168.2.10", answersAfter: 4_000, readyAfter: 100 };
       const { attempt } = yield* setup([{ host: "192.168.1.10", answersAfter: 0, refusal }, live]);
       expect(yield* attempt([4_000, 200])).toBe(live.host);
+    }),
+  );
+
+  it.effect("waits for a slow route after a dial that nothing answered", () =>
+    Effect.gen(function* () {
+      const refusal = mapRemoteEnvironmentError(
+        new RemoteEnvironmentAuthTimeoutError({ requestUrl: "http://127.0.0.1", timeoutMs: 1 }),
+        "ssh",
+      );
+      const live = { host: "192.168.2.10", answersAfter: 4_000, readyAfter: 100 };
+      const { attempt } = yield* setup([
+        { host: "devbox", ssh: true, answersAfter: 0, refusal },
+        live,
+      ]);
+      expect(yield* attempt([4_000, 200])).toBe(live.host);
+    }),
+  );
+
+  it.effect("says so for each route that opens a socket, not only the published one", () =>
+    Effect.gen(function* () {
+      let opening = 0;
+      const { attempt } = yield* setup([
+        { host: "192.168.1.10", answersAfter: 0 },
+        { host: "192.168.2.10", answersAfter: 0 },
+      ]);
+      const onSynchronizing = Effect.sync(() => void (opening += 1));
+      expect(yield* attempt([2_600], { onSynchronizing })).toBe("still trying");
+      expect(opening).toBe(2);
     }),
   );
 

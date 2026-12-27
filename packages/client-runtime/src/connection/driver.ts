@@ -23,6 +23,7 @@ import { ConnectionTransientError } from "./model.ts";
 import {
   environmentMismatchError,
   isHostCredentialRefusal,
+  isHostReply,
   mapRemoteEnvironmentError,
 } from "./errors.ts";
 import * as ConnectionResolver from "./resolver.ts";
@@ -109,6 +110,8 @@ export interface ConnectionConnectOptions {
   readonly prioritizedRouteId?: string;
   /** Dials this route alone; the others stay in the entry for a credential it borrows. */
   readonly onlyRouteId?: string;
+  /** Runs as each route's socket starts to synchronize, also one whose progress is not reported. */
+  readonly onSynchronizing?: Effect.Effect<void>;
   /** Hears each route that failed, whether or not another one then connects. */
   readonly onRouteFailure?: RouteFailureListener;
 }
@@ -316,7 +319,11 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
         started.progress = progress;
         const nudge =
           candidate.kind === "ssh" ? Queue.offer(events, { _tag: "Prepared" }) : Effect.void;
-        return Effect.andThen(nudge, publish(started));
+        const synchronizing =
+          progress.stage === "synchronizing"
+            ? (options.onSynchronizing ?? Effect.void)
+            : Effect.void;
+        return nudge.pipe(Effect.andThen(synchronizing), Effect.andThen(publish(started)));
       }),
     ).pipe(
       Scope.provide(scope),
@@ -438,7 +445,7 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
         if (error === undefined) return yield* Effect.failCause(exit.cause);
         // A refusal ends the retries, so the routes still silent get their full time first.
         if (isHostRefusal(error)) refused = true;
-        if (error.hop === "server") hostAnsweredAt = Math.min(hostAnsweredAt, at);
+        if (isHostReply(error)) hostAnsweredAt = Math.min(hostAnsweredAt, at);
         dials.splice(dials.indexOf(ended), 1);
         nextDialAt = at;
         yield* fail(ended.candidate, error, false);
@@ -551,6 +558,8 @@ export const make = Effect.gen(function* () {
     return fetchRemoteEnvironmentDescriptor({
       httpBaseUrl,
       timeoutMs: SILENT_MACHINE_LIMIT_MS,
+      // Hedged, unlike a check: nothing dials a silent route, so this read is its only try, and
+      // Tailscale can lose the first connection after a wake.
     }).pipe(
       Effect.tapError(() =>
         remote.rememberCheckedDescriptor(httpBaseUrl, Option.none(), routeKeepsItsHost(route)),

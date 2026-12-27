@@ -35,7 +35,7 @@ export class RemoteEnvironmentAuthFetchError extends Schema.TaggedError<RemoteEn
   },
 ) {}
 
-class RemoteEnvironmentAuthInvalidJsonError extends Schema.TaggedError<RemoteEnvironmentAuthInvalidJsonError>()(
+export class RemoteEnvironmentAuthInvalidJsonError extends Schema.TaggedError<RemoteEnvironmentAuthInvalidJsonError>()(
   "RemoteEnvironmentAuthInvalidJsonError",
   {
     message: Schema.String,

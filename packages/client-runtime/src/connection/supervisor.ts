@@ -41,6 +41,7 @@ import type { ConnectionPersistenceError } from "../platform/persistence.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import { NETWORK_BLOCKING_HINT } from "../errors/network.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
+import { isHostReply } from "./errors.ts";
 import { explainingFailure } from "./routeHealth.ts";
 import {
   connectionRouteId,
@@ -1002,14 +1003,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     const plan = yield* planFrom(yield* Ref.get(lastRouteId));
     return yield* driver.connect(
       plan.entry,
-      (progress) =>
-        (progress.stage === "synchronizing"
-          ? Ref.update(synchronizedRoutes, (count) => count + 1)
-          : Effect.void
-        ).pipe(Effect.andThen(reportProgress(attempt, nextGeneration, lastFailure, progress))),
+      (progress) => reportProgress(attempt, nextGeneration, lastFailure, progress),
       {
         ...plan.options,
         patience: patienceAfter(silentAttempts),
+        onSynchronizing: Ref.update(synchronizedRoutes, (count) => count + 1),
         onRouteFailure: (failed) => {
           attemptFailures.set(failed.routeId, failed);
           return onRouteFailure(failed);
@@ -1145,11 +1143,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     lease: ConnectedLease,
     target: ConnectionCatalogEntry,
     connectOptions: ConnectionDriver.ConnectionConnectOptions,
-    onProgress: (progress: ConnectionDriver.ConnectionDriverProgress) => Effect.Effect<void>,
   ) {
     const scope = yield* Scope.make();
     return yield* traceEstablishment(
-      driver.connect(target, onProgress, { ...connectOptions, onRouteFailure }),
+      driver.connect(target, () => Effect.void, { ...connectOptions, onRouteFailure }),
       1,
       lease.generation + 1,
       Option.none(),
@@ -1169,11 +1166,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       ),
     ).pipe(Effect.ignore, Effect.timeoutOption(RESUME_HOST_CHECK_LIMIT));
     const plan = yield* planFrom(Option.some(connectionRouteId(lease.prepared.target)));
-    return yield* connectBeside(lease, plan.entry, plan.options, (progress) =>
-      progress.stage === "synchronizing"
-        ? Ref.update(replacementSynchronizedRoutes, (count) => count + 1)
-        : Effect.void,
-    );
+    return yield* connectBeside(lease, plan.entry, {
+      ...plan.options,
+      onSynchronizing: Ref.update(replacementSynchronizedRoutes, (count) => count + 1),
+    });
   });
   // Uninterruptible: an interrupt between taking the fiber and closing its
   // scope would leave a connected session that nothing owns.
@@ -1211,12 +1207,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const upgradeTo = (lease: ConnectedLease, routeId: string) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        const dial = yield* connectBeside(
-          lease,
-          yield* Ref.get(currentEntry),
-          { onlyRouteId: routeId },
-          () => Effect.void,
-        ).pipe(
+        const dial = yield* connectBeside(lease, yield* Ref.get(currentEntry), {
+          onlyRouteId: routeId,
+        }).pipe(
           Effect.map((established) => ({ ...established, upgraded: true })),
           Effect.interruptible,
           Effect.forkIn(supervisorScope),
@@ -2035,7 +2028,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       if (!outcome.established) {
         const failures = [...attemptFailures.values()];
         const machineAnswered = failures.some(
-          (failure) => failure.answered || failure.error.hop === "server",
+          (failure) => failure.answered || isHostReply(failure.error),
         );
         const endedInSilence =
           isSilence(error) || (!machineAnswered && failures.some(({ error }) => isSilence(error)));

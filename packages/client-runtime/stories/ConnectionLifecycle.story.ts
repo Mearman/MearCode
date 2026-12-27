@@ -1190,6 +1190,33 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
     );
   });
 
+  it.effect.each([
+    ["refuses connections", { httpNetworkError: true }],
+    ["answers 502", { descriptorStatus: 502 }],
+  ] as const)(
+    "reaches a machine that takes 7s to answer behind an address that %s",
+    ([, atDeadAddress]) => {
+      const lan = "http://192.168.1.78:3773";
+      const tailnet = "http://100.101.102.78:3773";
+      const box = Story.Host.define("env-slow-behind-refused", {
+        label: "Busy Box",
+        httpBaseUrl: lan,
+        aliasOrigins: [tailnet],
+      });
+
+      return Story.make({ name: "a-busy-machine-behind-a-dead-address", hosts: [box] })(
+        Story.Host.configure(box, "no T3 Code at the first address", (host) => {
+          Object.assign(host.endpointBehavior(lan), atDeadAddress);
+        }),
+        Connection.setEndpoint(box, { origin: tailnet, httpDelay: "7 seconds" }),
+        Story.Client.registerBearer(box, { httpBaseUrl: lan, connectionId: "bearer:lan" }),
+        Story.Client.registerBearer(box, { httpBaseUrl: tailnet, connectionId: "bearer:tailnet" }),
+        Connection.stepUntil(box, { step: "1 second", maxSteps: 60, connected: true }),
+        Connection.expectState(box, { phase: "connected", prepared: { httpBaseUrl: tailnet } }),
+      );
+    },
+  );
+
   it.effect("still knows the last route that worked after a restart while offline", () => {
     const box = Story.Host.define("env-last-route-restart", {
       label: "Restarted Box",
