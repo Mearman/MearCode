@@ -133,6 +133,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import type * as Statement from "effect/sql/Statement";
 
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
@@ -1968,18 +1969,13 @@ type ShellThreadRow = {
 
 type ShellForkRow = {
   readonly thread_id: string;
-  readonly created_at: string;
-  readonly fork_run_ids_json: string | null;
   readonly source_thread_id: string;
   readonly source_ordinal: number | null;
   readonly runless_item_count: number;
 };
 
-type ShellForkRunRow = {
+type ShellForkCountRow = {
   readonly thread_id: string;
-  readonly run_id: string;
-  readonly ordinal: number;
-  readonly rolled_back_at: string | null;
   readonly item_count: number;
 };
 
@@ -10896,9 +10892,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       (effect, threadId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
     );
 
-    const getForkSourceRunIds = Effect.fn("ProjectionStore.getForkSourceRunIds")(
-      function* (threadId: ThreadId) {
-        const rows = yield* sql<{ readonly run_ids: string }>`
+    /** The runs of its source that a fork inherits, as one JSON list. */
+    const forkSourceRunIds = (threadId: ThreadId) => sql`
           SELECT COALESCE(fork.fork_run_ids_json, (
             SELECT json_group_array(run.run_id)
             FROM orchestration_v2_projection_runs AS run
@@ -10911,8 +10906,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 run.status = 'rolled_back' AND julianday(run.completed_at) < julianday(fork.created_at), 0
               )
           )) AS run_ids
-          FROM orchestration_v2_projection_threads AS fork WHERE fork.thread_id = ${threadId}
-        `;
+          FROM orchestration_v2_projection_threads AS fork WHERE fork.thread_id = ${threadId}`;
+
+    const getForkSourceRunIds = Effect.fn("ProjectionStore.getForkSourceRunIds")(
+      function* (threadId: ThreadId) {
+        const rows = yield* sql<{ readonly run_ids: string }>`${forkSourceRunIds(threadId)}`;
         return yield* decodeForkRunIds(rows[0]?.run_ids ?? "[]");
       },
       (effect, threadId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
@@ -13040,12 +13038,68 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       )`.pipe(Effect.map(([row]) => row?.ids ?? "[]"));
 
     /**
-     * Page from the requested end. Positions count all visible items, even in the messages view.
-     * Hidden rows are found once and stay in SQLite; only their ids are handed from query to query.
+     * `hiddenTimelineItemIds` for the rows a fork inherits: of the runs in `runIds`, the queued input
+     * of a run that never started and the stop result of a replaced attempt nobody asked to stop.
+     * Mirrors `createInheritedTurnItemVisibility`: a run rolled back after the fork stays shown.
      */
-    const readLocalTimelinePage = Effect.fn("ProjectionStore.readLocalTimelinePage")(function* (
+    const hiddenInheritedItemIds = (threadId: ThreadId, runIds: string) =>
+      sql<{ readonly ids: string }>`
+      SELECT json_group_array(turn_item_id) AS ids FROM (
+      SELECT item.turn_item_id
+      FROM orchestration_v2_projection_runs AS run
+        INDEXED BY orchestration_v2_projection_runs_hidden_items_idx
+      CROSS JOIN orchestration_v2_projection_turn_items AS item
+        INDEXED BY orchestration_v2_projection_turn_items_queued_input_idx
+        ON item.run_id = run.run_id AND item.thread_id = run.thread_id
+      WHERE run.thread_id = ${threadId}
+        AND run.status IN ('rolled_back', 'queued', 'cancelled')
+        AND run.run_id IN (SELECT value FROM json_each(${runIds}))
+        AND (run.status = 'queued' OR (
+          json_extract(run.payload_json, '$.startedAt') IS NULL
+          AND (run.status = 'cancelled' OR EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_run_attempts AS attempt
+            WHERE attempt.run_id = run.run_id AND attempt.status = 'cancelled'
+          ))
+        ))
+        AND item.type = 'user_message' AND json_valid(item.payload_json)
+        AND json_extract(item.payload_json, '$.inputIntent') = 'queued_turn'
+      UNION ALL
+      SELECT DISTINCT item.turn_item_id
+      FROM orchestration_v2_projection_run_attempts AS attempt
+        INDEXED BY orchestration_v2_projection_run_attempts_superseded_idx
+      CROSS JOIN orchestration_v2_projection_turn_items AS item
+        INDEXED BY orchestration_v2_projection_turn_items_node_ordinal_idx
+        ON item.node_id = attempt.root_node_id
+      WHERE attempt.thread_id = ${threadId} AND attempt.status = 'superseded'
+        AND attempt.run_id IN (SELECT value FROM json_each(${runIds}))
+        AND item.thread_id = attempt.thread_id AND item.run_id = attempt.run_id
+        AND item.type = 'run_interrupt_result'
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_turn_items AS request
+            INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
+          WHERE request.thread_id = attempt.thread_id AND request.run_id = attempt.run_id
+            AND request.type = 'run_interrupt_request' AND request.status <> 'cancelled'
+        )
+      )`.pipe(Effect.map(([row]) => row?.ids ?? "[]"));
+
+    type TimelinePageRow = Omit<TimelineIndexRow, "item"> & { readonly position: number };
+    /** Rows of one thread that a timeline shows together. `where` selects them among its turn items. */
+    type TimelineRowsSegment = {
+      readonly threadId: ThreadId;
+      readonly visibility: "local" | "inherited";
+      readonly count: number;
+      readonly where: Statement.Fragment;
+      /** Holds for every row of `where`. It stops a search at the last of them, but beside a nearer upper bound SQLite may seek to it instead. */
+      readonly end: Statement.Fragment;
+      readonly before: (key: typeof TimelineKey.Type) => Effect.Effect<number, SqlError.SqlError>;
+    };
+    /** A timeline is a chain of segments: each ancestor's inherited rows and its fork's marker, then the thread's own rows. */
+    type TimelineSegment =
+      | TimelineRowsSegment
+      | { readonly marker: Omit<TimelineIndexRow, "item">; readonly count: 1 };
+
+    const ownTimelineSegment = Effect.fn("ProjectionStore.ownTimelineSegment")(function* (
       threadId: ThreadId,
-      options: ProjectionTimelinePageOptions,
     ) {
       const hiddenIds = yield* hiddenTimelineItemIds(threadId);
       // The shell's per-thread count excludes items written before their run. The timeline shows them.
@@ -13053,70 +13107,156 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         SELECT COALESCE(SUM(item_count), 0) - json_array_length(${hiddenIds}) AS count
         FROM orchestration_v2_projection_turn_item_ordinal_buckets
         WHERE thread_id = ${threadId} AND level = 1`;
-      const totalItems = total?.count ?? 0;
-      const empty = { page: [], totalItems, hasMore: false, hasEarlier: false };
-      if (totalItems === 0) return empty;
       const noneHidden = hiddenIds === "[]";
-      const visible = noneHidden
-        ? sql``
-        : sql`AND turn_item_id NOT IN (SELECT value FROM json_each(${hiddenIds}))`;
-      const after = options.afterPosition ?? -1;
-      if (options.itemId !== undefined) {
-        const [item] = yield* sql<typeof TimelineKey.Type>`
-          SELECT ordinal, turn_item_id FROM orchestration_v2_projection_turn_items
-          WHERE turn_item_id = ${options.itemId} AND +thread_id = ${threadId} ${visible}`;
-        if (item === undefined) return empty;
-        const [hiddenBefore] = noneHidden
-          ? []
-          : yield* sql<{ count: number }>`
-              SELECT COUNT(*) AS count FROM orchestration_v2_projection_turn_items
-              WHERE turn_item_id IN (SELECT value FROM json_each(${hiddenIds}))
-                AND (ordinal, turn_item_id) < (${item.ordinal}, ${item.turn_item_id})`;
-        const position =
-          (yield* timelineRowsBefore(threadId, item.ordinal, item.turn_item_id)) -
-          (hiddenBefore?.count ?? 0);
-        const row: Omit<TimelineIndexRow, "item"> = {
-          sourceThreadId: threadId,
-          sourceItemId: options.itemId,
-          visibility: "local",
-        };
-        // As in the full index, bounds affect the flags but never exclude the requested item.
+      return {
+        threadId,
+        visibility: "local",
+        count: total?.count ?? 0,
+        where: noneHidden
+          ? sql`thread_id = ${threadId}`
+          : sql`thread_id = ${threadId} AND turn_item_id NOT IN (SELECT value FROM json_each(${hiddenIds}))`,
+        end: sql``,
+        before: Effect.fnUntraced(function* (key) {
+          const [hiddenBefore] = noneHidden
+            ? []
+            : yield* sql<{ count: number }>`
+                SELECT COUNT(*) AS count FROM orchestration_v2_projection_turn_items
+                WHERE turn_item_id IN (SELECT value FROM json_each(${hiddenIds}))
+                  AND (ordinal, turn_item_id) < (${key.ordinal}, ${key.turn_item_id})`;
+          return (
+            (yield* timelineRowsBefore(threadId, key.ordinal, key.turn_item_id)) -
+            (hiddenBefore?.count ?? 0)
+          );
+        }),
+      } satisfies TimelineRowsSegment;
+    });
+
+    /** What `forkId` inherits from the turn items of `source`, or null when the forked run is gone. */
+    const inheritedTimelineSegment = Effect.fn("ProjectionStore.inheritedTimelineSegment")(
+      function* (forkId: ThreadId, source: OrchestrationV2AppThread, runId: RunId) {
+        // Run ids stay in SQLite as one list: a fork of a long thread inherits many runs.
+        const [cut] = yield* sql<{ readonly found: number; readonly run_ids: string }>`
+          WITH cut AS MATERIALIZED (
+            SELECT ordinal FROM orchestration_v2_projection_runs
+            WHERE run_id = ${runId} AND +thread_id = ${source.id}
+          )
+          SELECT EXISTS (SELECT 1 FROM cut) AS found, (
+            SELECT json_group_array(run_id) FROM orchestration_v2_projection_runs
+            WHERE thread_id = ${source.id} AND ordinal <= (SELECT ordinal FROM cut)
+              AND run_id IN (SELECT value FROM json_each((${forkSourceRunIds(forkId)})))
+          ) AS run_ids`;
+        if (cut === undefined || cut.found === 0) return null;
+        const hiddenIds = yield* hiddenInheritedItemIds(source.id, cut.run_ids);
+        const inRuns = sql`run_id IN (SELECT value FROM json_each(${cut.run_ids}))`;
+        // `inline_work_output >= 0` holds for every row and selects the index that covers these columns.
+        const rows = sql`thread_id = ${source.id} AND inline_work_output >= 0 AND ${
+          source.historyOrigin === "v1_import" ? sql`(run_id IS NULL OR ${inRuns})` : inRuns
+        }`;
+        const [extent] = yield* sql<{ count: number; last_ordinal: number | null }>`
+          SELECT COUNT(*) - json_array_length(${hiddenIds}) AS count, MAX(ordinal) AS last_ordinal
+          FROM orchestration_v2_projection_turn_items WHERE ${rows}`;
+        const where = sql`${rows} ${
+          hiddenIds === "[]"
+            ? sql``
+            : sql`AND turn_item_id NOT IN (SELECT value FROM json_each(${hiddenIds}))`
+        }`;
         return {
-          page: options.limit === 0 ? [] : [{ ...row, position }],
-          totalItems,
-          hasMore:
-            options.beforePosition === undefined
-              ? options.limit === 0
-              : position >= options.beforePosition,
-          hasEarlier: options.limit === 0 && position <= after,
-        };
+          threadId: source.id,
+          visibility: "inherited",
+          count: extent?.count ?? 0,
+          where,
+          // The source can have gone on after the fork.
+          end: sql`AND ordinal <= ${extent?.last_ordinal ?? -1}`,
+          before: (key) =>
+            sql<{ count: number }>`
+              SELECT COUNT(*) AS count FROM orchestration_v2_projection_turn_items
+              WHERE ${where} AND (ordinal, turn_item_id) < (${key.ordinal}, ${key.turn_item_id})`.pipe(
+              Effect.map(([row]) => row?.count ?? 0),
+            ),
+        } satisfies TimelineRowsSegment;
+      },
+    );
+
+    /** The segments of the timeline `readTimelineIndex` builds, in order, found without reading its rows. */
+    const readTimelineSegments = Effect.fn("ProjectionStore.readTimelineSegments")(function* (
+      thread: OrchestrationV2AppThread,
+    ) {
+      const segments: Array<TimelineSegment> = [yield* ownTimelineSegment(thread.id)];
+      const seen = new Set([thread.id]);
+      let current = thread;
+      for (;;) {
+        const fork = inheritedRunFork(current);
+        if (fork === null || seen.has(fork.threadId)) return segments;
+        seen.add(fork.threadId);
+        const marker = makeForkMarkerTurnItem({
+          targetProjection: { thread: current },
+          sourceThreadId: fork.threadId,
+          sourceRunId: fork.runId,
+        });
+        segments.unshift({
+          marker: {
+            sourceThreadId: fork.threadId,
+            sourceItemId: marker.id,
+            visibility: current === thread ? "synthetic" : "inherited",
+            synthetic: marker,
+          },
+          count: 1,
+        });
+        const { thread: source } = yield* getThreadRecords(fork.threadId, []);
+        const inherited = yield* inheritedTimelineSegment(current.id, source, fork.runId);
+        if (inherited === null) return segments;
+        segments.unshift(inherited);
+        current = source;
       }
-      const allItems = sql`FROM orchestration_v2_projection_turn_items
-        WHERE thread_id = ${threadId} ${visible}`;
-      const activity = options.view === "activity";
+    });
+
+    /**
+     * Up to `limit` rows of one segment past `edge`, a position among the segment's own rows, nearest
+     * first. `more` says that further rows match, `opposite` that rows at or behind the edge do.
+     */
+    const readTimelineSegment = Effect.fn("ProjectionStore.readTimelineSegment")(function* (
+      segment: TimelineRowsSegment,
+      {
+        edge,
+        descending,
+        activity,
+        limit,
+      }: {
+        readonly edge: number;
+        readonly descending: boolean;
+        readonly activity: boolean;
+        readonly limit: number;
+      },
+    ) {
+      const allItems = sql`FROM orchestration_v2_projection_turn_items WHERE ${segment.where}`;
       const matches = activity
         ? allItems
         : sql`FROM orchestration_v2_projection_turn_items
             INDEXED BY orchestration_v2_projection_turn_items_conversation_idx
-            WHERE thread_id = ${threadId} ${visible}
+            WHERE ${segment.where}
               AND type NOT IN ${CONVERSATION_INDEX_EXCLUDED_TYPES}
               AND type IN ('user_message', 'assistant_message', 'proposed_plan')`;
+      if (descending ? edge <= 0 : edge >= segment.count - 1) {
+        return {
+          rows: [],
+          more: false,
+          opposite:
+            segment.count > 0 &&
+            (activity || (yield* sql`SELECT 1 ${matches} ${segment.end} LIMIT 1`).length > 0),
+        };
+      }
 
       // The cursor is a visible position. Find its key from the nearer end, skipping the
       // lookup entirely for the first page in either direction.
-      const descending = options.beforePosition !== undefined;
-      const edge = descending
-        ? Math.min(options.beforePosition, totalItems)
-        : Math.min(after, totalItems - 1);
-      const nearerEnd = edge >= totalItems / 2;
+      const nearerEnd = edge >= segment.count / 2;
       const order = sql.literal(nearerEnd ? "DESC" : "ASC");
       const boundary =
-        edge < 0 || edge >= totalItems
+        edge < 0 || edge >= segment.count
           ? undefined
           : (yield* sql<typeof TimelineKey.Type>`
-              SELECT ordinal, turn_item_id ${allItems}
+              SELECT ordinal, turn_item_id ${allItems} ${segment.end}
               ORDER BY ordinal ${order}, turn_item_id ${order}
-              LIMIT 1 OFFSET ${nearerEnd ? totalItems - 1 - edge : edge}`)[0];
+              LIMIT 1 OFFSET ${nearerEnd ? segment.count - 1 - edge : edge}`)[0];
 
       const direction = sql.literal(descending ? "DESC" : "ASC");
       const past = sql.literal(descending ? "<" : ">");
@@ -13125,53 +13265,140 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const keys = yield* sql<typeof TimelineKey.Type>`
         SELECT ordinal, turn_item_id ${matches}
         ${cursor ? sql`AND (ordinal, turn_item_id) ${past} ${cursor}` : sql``}
+        ${cursor && descending ? sql`` : segment.end}
         ORDER BY ordinal ${direction}, turn_item_id ${direction}
-        LIMIT ${Math.min(totalItems, options.limit) + 1}`;
-      const hasOppositePage =
+        LIMIT ${Math.min(segment.count, limit) + 1}`;
+      const opposite =
         cursor !== undefined &&
         (activity ||
           (yield* sql`
             SELECT 1 ${matches}
-            AND (ordinal, turn_item_id) ${through} ${cursor} LIMIT 1`).length > 0);
+            AND (ordinal, turn_item_id) ${through} ${cursor} ${descending ? segment.end : sql``} LIMIT 1`)
+            .length > 0);
 
       // Count disjoint intervals on the covering index, excluding the previous message
       // and including the current one. The item id breaks ordinal ties in both directions.
-      const selected = keys.slice(0, options.limit);
+      const selected = keys.slice(0, limit);
       const intervals = activity
         ? []
         : selected.map((to, i) => ({ from: selected[i - 1] ?? boundary, to }));
       const distances =
         intervals.length === 0
           ? []
-          : yield* sql<{ distance: number }>`
-              SELECT (
-                SELECT COUNT(*) ${allItems}
-                  AND (ordinal, turn_item_id) ${past} (
-                    COALESCE(json_extract(gap.value, '$.from.ordinal'), ${descending ? Number.POSITIVE_INFINITY : -1}),
-                    json_extract(gap.value, '$.from.turn_item_id'))
-                  AND (ordinal, turn_item_id) ${through} (
-                    json_extract(gap.value, '$.to.ordinal'), json_extract(gap.value, '$.to.turn_item_id'))
-              ) AS distance
+          : // One join, so that the lists of ids in `where` are read once and not for every interval.
+            yield* sql<{ distance: number }>`
+              SELECT COUNT(*) AS distance
               FROM json_each(${yield* encodeTimelineIntervals(intervals)}) AS gap
-              ORDER BY gap.key`;
-      let position = edge;
-      const page: Array<Omit<TimelineIndexRow, "item"> & { position: number }> = [];
-      for (const [i, key] of selected.entries()) {
+              CROSS JOIN (SELECT ordinal, turn_item_id ${allItems}) AS item
+                ON (item.ordinal, item.turn_item_id) ${past} (
+                  COALESCE(json_extract(gap.value, '$.from.ordinal'), ${descending ? Number.POSITIVE_INFINITY : -1}),
+                  json_extract(gap.value, '$.from.turn_item_id'))
+                AND (item.ordinal, item.turn_item_id) ${through} (
+                  json_extract(gap.value, '$.to.ordinal'), json_extract(gap.value, '$.to.turn_item_id'))
+              GROUP BY gap.key ORDER BY gap.key`;
+      let position = descending ? Math.min(edge, segment.count) : edge;
+      const rows = selected.map((key, i): TimelinePageRow => {
         position += (descending ? -1 : 1) * (distances[i]?.distance ?? 1);
-        if (position <= after) break;
-        page.push({
-          sourceThreadId: threadId,
+        return {
+          sourceThreadId: segment.threadId,
           sourceItemId: TurnItemId.make(key.turn_item_id),
           position,
-          visibility: "local",
-        });
+          visibility: segment.visibility,
+        };
+      });
+      return { rows, more: keys.length > selected.length, opposite };
+    });
+
+    /**
+     * Page from the requested end. Positions count all visible items, even in the messages view.
+     * Hidden rows are found once and stay in SQLite; only their ids are handed from query to query.
+     */
+    const readLocalTimelinePage = Effect.fn("ProjectionStore.readLocalTimelinePage")(function* (
+      thread: OrchestrationV2AppThread,
+      options: ProjectionTimelinePageOptions,
+    ) {
+      let totalItems = 0;
+      const segments = (yield* readTimelineSegments(thread)).map((segment) => {
+        const start = totalItems;
+        totalItems += segment.count;
+        return { segment, start };
+      });
+      const empty = { page: [], totalItems, hasMore: false, hasEarlier: false };
+      if (totalItems === 0) return empty;
+      const after = options.afterPosition ?? -1;
+      if (options.itemId !== undefined) {
+        for (const { segment, start } of segments) {
+          let row: TimelinePageRow | undefined;
+          if ("marker" in segment) {
+            if (segment.marker.sourceItemId === options.itemId)
+              row = { ...segment.marker, position: start };
+          } else {
+            // `where` starts with its thread. The unary plus keeps this a lookup by the item's id.
+            const [key] = yield* sql<typeof TimelineKey.Type>`
+              SELECT ordinal, turn_item_id FROM orchestration_v2_projection_turn_items
+              WHERE turn_item_id = ${options.itemId} AND +${segment.where}`;
+            if (key !== undefined)
+              row = {
+                sourceThreadId: segment.threadId,
+                sourceItemId: options.itemId,
+                position: start + (yield* segment.before(key)),
+                visibility: segment.visibility,
+              };
+          }
+          if (row === undefined) continue;
+          // As in the full index, bounds affect the flags but never exclude the requested item.
+          return {
+            page: options.limit === 0 ? [] : [row],
+            totalItems,
+            hasMore:
+              options.beforePosition === undefined
+                ? options.limit === 0
+                : row.position >= options.beforePosition,
+            hasEarlier: options.limit === 0 && row.position <= after,
+          };
+        }
+        return empty;
+      }
+      const activity = options.view === "activity";
+      const descending = options.beforePosition !== undefined;
+      const edge = options.beforePosition ?? after;
+      const page: Array<TimelinePageRow> = [];
+      let more = false;
+      let opposite = false;
+      // Walks from the cursor's segment outwards. The segments behind the cursor come first, so
+      // once the page is full and has its next row, no other segment matters.
+      for (const { segment, start } of descending ? segments.toReversed() : segments) {
+        if (more) break;
+        const limit = options.limit - page.length;
+        const local = Math.max(-1, edge - start);
+        const read =
+          "marker" in segment
+            ? {
+                rows:
+                  activity && limit > 0 && (descending ? local > 0 : local < 0)
+                    ? [{ ...segment.marker, position: 0 }]
+                    : [],
+                more: activity && limit === 0 && (descending ? local > 0 : local < 0),
+                opposite: activity && (descending ? local <= 0 : local >= 0),
+              }
+            : yield* readTimelineSegment(segment, { edge: local, descending, activity, limit });
+        opposite ||= read.opposite;
+        more = read.more;
+        for (const row of read.rows) {
+          const position = start + row.position;
+          if (position <= after) {
+            more = true;
+            break;
+          }
+          page.push({ ...row, position });
+        }
       }
       if (descending) page.reverse();
       return {
         page,
         totalItems,
-        hasEarlier: descending ? keys.length > page.length : hasOppositePage,
-        hasMore: descending ? hasOppositePage : keys.length > page.length,
+        hasEarlier: descending ? more : opposite,
+        hasMore: descending ? opposite : more,
       };
     });
 
@@ -13192,7 +13419,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   beforePosition > afterPosition &&
                   (beforePosition === Number.POSITIVE_INFINITY ||
                     Number.isSafeInteger(beforePosition))))
-                ? yield* localTimelineThread(threadId)
+                ? yield* localTimelineThread(threadId, false, true)
                 : null;
             const whole = Effect.gen(function* () {
               const index = yield* readSnapshotTimelineIndex(threadId, false);
@@ -13246,7 +13473,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               };
             });
             const { page, totalItems, hasMore, hasEarlier } =
-              local === null ? yield* whole : yield* readLocalTimelinePage(threadId, options);
+              local === null
+                ? yield* whole
+                : yield* readLocalTimelinePage(local.records.thread, options);
             const sources = yield* encodeTimelineSources(
               page
                 .filter((row) => row.synthetic === undefined)
@@ -14090,9 +14319,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = ancestry.thread_id
           WHERE ${inheritsShellHistory}
         )
-        SELECT t.thread_id, t.fork_run_ids_json,
-          json_extract(t.payload_json, '$.createdAt') AS created_at,
-          source.thread_id AS source_thread_id, cut.ordinal AS source_ordinal,
+        SELECT t.thread_id, source.thread_id AS source_thread_id, cut.ordinal AS source_ordinal,
           CASE WHEN json_extract(source.payload_json, '$.historyOrigin') = 'v1_import'
             THEN COALESCE((
               SELECT item_count FROM orchestration_v2_projection_turn_item_counts
@@ -14125,31 +14352,59 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
     )`;
 
-    // Siblings share one range read, through the last run any of them inherits.
-    const selectShellForkRuns = (forks: ReadonlyArray<ShellForkRow>) => {
+    /**
+     * The items each fork inherits from its source's runs, one row per fork. Siblings share one
+     * range read, through the last run any of them inherits.
+     */
+    const selectShellForkCounts = (forks: ReadonlyArray<ShellForkRow>) => {
       const limits = new Map<string, number>();
       for (const { source_thread_id: id, source_ordinal: ordinal } of forks) {
         if (ordinal !== null) {
           limits.set(id, Math.max(limits.get(id) ?? 0, ordinal));
         }
       }
-      return sql<ShellForkRunRow>`
-        SELECT r.thread_id, r.run_id, r.ordinal,
-          CASE WHEN r.status = 'rolled_back' THEN r.completed_at END AS rolled_back_at,
-          counts.item_count - CASE
-            -- A cancelled run can still hold queued input after rollback.
-            WHEN r.status IN ('queued', 'cancelled') OR (
-              r.status = 'rolled_back' AND EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_run_attempts attempt
-                WHERE attempt.run_id = r.run_id AND attempt.status = 'cancelled'
-              )
-            ) THEN ${undeliveredInputCount} ELSE 0 END AS item_count
-        FROM json_each(${JSON.stringify(Object.fromEntries(limits))}) AS limits
-        CROSS JOIN orchestration_v2_projection_runs r
-          INDEXED BY orchestration_v2_projection_runs_thread_ordinal_idx
-          ON r.thread_id = limits.key AND r.ordinal <= limits.value
-        CROSS JOIN orchestration_v2_projection_turn_item_counts counts
-          ON counts.thread_id = r.thread_id AND counts.run_key = r.run_id AND counts.run_key <> ''
+      return sql<ShellForkCountRow>`
+        WITH source_run AS MATERIALIZED (
+          SELECT r.thread_id, r.run_id, r.ordinal,
+            CASE WHEN r.status = 'rolled_back' THEN r.completed_at END AS rolled_back_at,
+            counts.item_count - CASE
+              -- A cancelled run can still hold queued input after rollback.
+              WHEN r.status IN ('queued', 'cancelled') OR (
+                r.status = 'rolled_back' AND EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_run_attempts attempt
+                  WHERE attempt.run_id = r.run_id AND attempt.status = 'cancelled'
+                )
+              ) THEN ${undeliveredInputCount} ELSE 0 END AS item_count
+          FROM json_each(${JSON.stringify(Object.fromEntries(limits))}) AS limits
+          CROSS JOIN orchestration_v2_projection_runs r
+            INDEXED BY orchestration_v2_projection_runs_thread_ordinal_idx
+            ON r.thread_id = limits.key AND r.ordinal <= limits.value
+          CROSS JOIN orchestration_v2_projection_turn_item_counts counts
+            ON counts.thread_id = r.thread_id AND counts.run_key = r.run_id AND counts.run_key <> ''
+        ), fork AS MATERIALIZED (
+          SELECT t.thread_id, t.fork_run_ids_json, t.created_at,
+            cut.thread_id AS source_thread_id, cut.ordinal AS source_ordinal
+          FROM json_each(${encodeIdList(forks.map((fork) => fork.thread_id))}) AS wanted
+          CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = wanted.value
+          CROSS JOIN orchestration_v2_projection_runs cut
+            ON cut.run_id = json_extract(t.payload_json, '$.forkedFrom.runId')
+            AND +cut.thread_id = json_extract(t.payload_json, '$.forkedFrom.threadId')
+        )
+        SELECT thread_id, SUM(item_count) AS item_count FROM (
+          SELECT thread_id, 0 AS item_count FROM fork
+          UNION ALL
+          SELECT fork.thread_id, r.item_count FROM fork
+          CROSS JOIN source_run AS r
+            ON r.thread_id = fork.source_thread_id AND r.ordinal <= fork.source_ordinal
+          WHERE fork.fork_run_ids_json IS NULL
+            -- A fork made after the rewind never received that run.
+            AND NOT COALESCE(julianday(r.rolled_back_at) < julianday(fork.created_at), 0)
+          UNION ALL
+          SELECT fork.thread_id, r.item_count FROM fork
+          CROSS JOIN json_each(fork.fork_run_ids_json) AS member
+          CROSS JOIN source_run AS r ON r.run_id = member.value
+          WHERE r.thread_id = fork.source_thread_id AND r.ordinal <= fork.source_ordinal
+        ) GROUP BY thread_id
       `;
     };
 
@@ -14244,39 +14499,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       `
       }
     `;
-
-    const shellForkCounts = Effect.fn("ProjectionStore.shellForkCounts")(function* (
-      forks: ReadonlyArray<ShellForkRow>,
-      runs: ReadonlyArray<ShellForkRunRow>,
-    ) {
-      const bySource = Map.groupBy(runs, (run) => run.thread_id);
-      for (const source of bySource.values()) {
-        source.sort((a, b) => a.ordinal - b.ordinal);
-      }
-      const counts = new Map<string, { readonly sourceId: string; readonly count: number }>();
-      for (const fork of forks) {
-        // A fork still has a marker if its source exists but the chosen run is empty or missing.
-        let count = 1;
-        if (fork.source_ordinal !== null) {
-          count += fork.runless_item_count;
-          const createdAt = DateTime.makeUnsafe(fork.created_at);
-          const membership =
-            fork.fork_run_ids_json === null
-              ? null
-              : new Set<string>(yield* decodeForkRunIds(fork.fork_run_ids_json));
-          for (const run of bySource.get(fork.source_thread_id) ?? []) {
-            if (run.ordinal > fork.source_ordinal) break;
-            const inherited =
-              membership?.has(run.run_id) ??
-              (run.rolled_back_at === null ||
-                !isRolledBackBeforeFork(DateTime.makeUnsafe(run.rolled_back_at), createdAt));
-            if (inherited) count += run.item_count;
-          }
-        }
-        counts.set(fork.thread_id, { sourceId: fork.source_thread_id, count });
-      }
-      return counts;
-    });
 
     const pendingBackgroundDataByThreadId = Effect.fn(
       "ProjectionStore.pendingBackgroundDataByThreadId",
@@ -14899,7 +15121,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return {
         threadRows,
         forkRows,
-        runRows: forkRows.length === 0 ? [] : yield* selectShellForkRuns(forkRows),
+        forkCountRows: forkRows.length === 0 ? [] : yield* selectShellForkCounts(forkRows),
         shellItemCountRows: yield* selectShellItemCounts(threadIds),
         providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
         pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
@@ -14910,7 +15132,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       rows: Effect.Success<ReturnType<typeof readShellRows>>,
     ) {
       if (rows === null) return [];
-      const forkCounts = yield* shellForkCounts(rows.forkRows, rows.runRows);
+      const inheritedCounts = new Map(
+        rows.forkCountRows.map((row) => [row.thread_id, row.item_count]),
+      );
+      const forkCounts = new Map(
+        rows.forkRows.map((fork) => {
+          const inherited = inheritedCounts.get(fork.thread_id);
+          return [
+            fork.thread_id,
+            {
+              sourceId: fork.source_thread_id,
+              // A fork still has a marker if its source exists but the chosen run is empty or missing.
+              count: 1 + (inherited === undefined ? 0 : inherited + fork.runless_item_count),
+            },
+          ];
+        }),
+      );
       const itemCounts = new Map(
         rows.shellItemCountRows.map((row) => [row.thread_id, row.item_count]),
       );
