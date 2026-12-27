@@ -33,8 +33,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import { ProviderSessionMoveError } from "@t3tools/provider-core/server/ProviderAdapter";
 import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
 
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
@@ -702,18 +704,20 @@ const make = Effect.gen(function* () {
       if (!complete) return { left: "It does not hold the latest messages of this thread." };
       const headId = native.nativeConversationHeadRef?.nativeId ?? undefined;
       const lastNativeTurnId = lastTurn?.nativeTurnRef?.nativeId ?? undefined;
+      // A folder of its own, as one move can send the session more than once.
+      const folder = yield* fileSystem.makeTempDirectory({ directory, prefix: "session-" });
       const file = yield* sessionMove.exportSession({
         nativeThreadId,
         ...(headId === undefined ? {} : { headId }),
         ...(lastNativeTurnId === undefined ? {} : { lastNativeTurnId }),
-        directory,
+        directory: folder,
         maxBytes: HandoffGit.MAX_HANDOFF_BUNDLE_BYTES,
       });
       const attachmentId = yield* upload(scope, environmentId, {
         bundlePath: file.path,
         bundleBytes: file.sizeBytes,
         file: { name: "session.jsonl", mimeType: "application/x-ndjson" },
-      });
+      }).pipe(Effect.retry({ times: 2, schedule: Schedule.spaced("1 second") }));
       return {
         attachmentId,
         driver,
@@ -723,6 +727,10 @@ const make = Effect.gen(function* () {
         ...(headId === undefined ? {} : { headId }),
       };
     }).pipe(
+      // What breaks on a session keeps the session here, not the thread.
+      Effect.catchDefect((cause) =>
+        Effect.fail(new ProviderSessionMoveError({ reason: "It could not be read.", cause })),
+      ),
       Effect.catch((cause) =>
         Effect.logWarning("Could not move the agent's own session.", { threadId, cause }).pipe(
           Effect.as({ left: cause.message.trim().slice(0, 500).trim() || "It could not be read." }),
@@ -740,8 +748,8 @@ const make = Effect.gen(function* () {
       readonly extras: ReadonlyArray<HandoffGit.HandoffExtra>;
       readonly lfs: boolean;
     };
-    /** Kept so a retried import does not send it again. */
-    session?: Effect.Success<ReturnType<typeof sendSession>>;
+    /** The session that is there already. One that could not be sent is tried again. */
+    session?: Extract<OrchestratorMcpNativeSession, { readonly attachmentId: string }>;
   }
   const recovering = new Map<ThreadId, Recovery>();
   /** The move itself, from `departing`: package, send, import, then mark departed. */
@@ -945,8 +953,13 @@ const make = Effect.gen(function* () {
           : extras.some((extra) => extra.commit !== null && extra.lfs)
             ? ` Some moved subagent branches contain Git LFS pointers. ${LFS_DOWNLOAD_GUIDANCE}`
             : "";
-      recovery.session ??= yield* sendSession(scope, handoff.environmentId, threadId, tempDir);
-      const nativeSession = recovery.session;
+      const sessionToImport = Effect.gen(function* () {
+        const session =
+          recovery.session ?? (yield* sendSession(scope, handoff.environmentId, threadId, tempDir));
+        if (session !== undefined && "attachmentId" in session) recovery.session = session;
+        return session;
+      });
+      let nativeSession = yield* sessionToImport;
       const reports = subagentReports(subagents, extras);
       // An agent that goes on from its own session does not read the imported messages.
       const carried =
@@ -967,7 +980,6 @@ const make = Effect.gen(function* () {
         interactionMode: thread.interactionMode,
         messages: yield* conversation(threadId, reports),
         continuationPrompt: continuation.slice(0, 120_000 - notes.length) + notes,
-        ...(nativeSession === undefined ? {} : { nativeSession }),
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
         ...(bundle === undefined ? {} : { bundle }),
       };
@@ -994,12 +1006,11 @@ const make = Effect.gen(function* () {
       };
       const importWith = (args: typeof importArgs & Placement) =>
         Effect.suspend(() =>
-          forwarding.call(
-            scope,
-            ProjectToolkit.tools.t3_thread_import,
-            handoff.environmentId,
-            scratch === undefined ? args : { ...args, scratch },
-          ),
+          forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, {
+            ...args,
+            ...(scratch === undefined ? {} : { scratch }),
+            ...(nativeSession === undefined ? {} : { nativeSession }),
+          }),
         );
       // Some older peers name only the first argument they do not know, so each refusal drops what
       // it names and asks again.
@@ -1118,6 +1129,9 @@ const make = Effect.gen(function* () {
           return yield* replacement.failure;
         }
         scratch = replacement.success;
+        // The session was uploaded beside the folder, and is forgotten with it.
+        delete recovery.session;
+        nativeSession = yield* sessionToImport;
         reply = yield* Effect.result(importThere);
       }
       if (reply._tag === "Success") return reply.success;

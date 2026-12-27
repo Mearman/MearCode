@@ -18,16 +18,15 @@ const MESSAGE_RECORD_FIELDS = [
   "isVisibleInTranscriptOnly",
   "isApiErrorMessage",
 ];
-const MESSAGE_FIELDS = [
-  "id",
-  "type",
-  "role",
-  "model",
-  "content",
-  "stop_reason",
-  "stop_sequence",
-  "usage",
-];
+const MESSAGE_FIELDS = ["id", "type", "role", "model", "stop_reason", "stop_sequence"];
+// The machine a session comes from counts its tokens. Claude also sizes a resumed session by them,
+// and its next response records the real size.
+const NO_USAGE = {
+  input_tokens: 0,
+  cache_creation_input_tokens: 0,
+  cache_read_input_tokens: 0,
+  output_tokens: 0,
+};
 
 const decodeLine = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const encodeLine = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -37,15 +36,24 @@ const parseRecord = (line: string): Json | undefined => {
   return isObject(value) ? value : undefined;
 };
 
+const isMessageRecord = (record: Json): record is Json & { readonly message: Json } =>
+  typeof record.uuid === "string" &&
+  (record.type === "user" || record.type === "assistant") &&
+  isObject(record.message) &&
+  record.message.role === record.type;
+
 const contentBlocks = (record: Json): ReadonlyArray<Json> =>
   isObject(record.message) && Array.isArray(record.message.content)
     ? record.message.content.filter(isObject)
     : [];
 
+/** A subagent's own chain. As the newest entry it could be taken for the end of the conversation. */
+const isSubagentRecord = (record: Json) => record.isSidechain === true;
+
 /** Adds the ids of the tool calls whose result `line` holds. */
 export const collectFinishedToolCalls = (line: string, finished: Set<string>) => {
   const record = parseRecord(line);
-  if (record === undefined) return;
+  if (record === undefined || isSubagentRecord(record) || !isMessageRecord(record)) return;
   for (const { tool_use_id: id } of contentBlocks(record)) {
     if (typeof id === "string") finished.add(id);
   }
@@ -70,10 +78,8 @@ const portableBlock = (block: Json, finished: ReadonlySet<string>): ReadonlyArra
 };
 
 const portableMessage = (record: Json, finished: ReadonlySet<string>) => {
-  if (record.type !== "user" && record.type !== "assistant") return undefined;
-  if (!isObject(record.message)) return undefined;
+  if (!isMessageRecord(record)) return undefined;
   const { message } = record;
-  if (message.role !== record.type) return undefined;
   const content = Array.isArray(message.content)
     ? contentBlocks(record).flatMap((block) => portableBlock(block, finished))
     : message.content;
@@ -83,7 +89,11 @@ const portableMessage = (record: Json, finished: ReadonlySet<string>) => {
   return {
     type: record.type,
     ...pick(record, MESSAGE_RECORD_FIELDS),
-    message: { ...pick(message, MESSAGE_FIELDS), content },
+    message: {
+      ...pick(message, MESSAGE_FIELDS),
+      content,
+      ...(isObject(message.usage) ? { usage: NO_USAGE } : {}),
+    },
   };
 };
 
@@ -133,8 +143,7 @@ export const portableClaudeLine = (
 ): PortableClaudeLine | undefined => {
   const record = parseRecord(line);
   if (record === undefined || typeof record.uuid !== "string") return undefined;
-  // A subagent's own chain. As the newest entry it could be taken for the end of the conversation.
-  if (record.isSidechain === true) return undefined;
+  if (isSubagentRecord(record)) return undefined;
   const entry = portableEntry(record, finished);
   return {
     line: withoutWebhookUrlToken(

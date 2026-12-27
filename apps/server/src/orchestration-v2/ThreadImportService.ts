@@ -23,6 +23,7 @@ import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/pr
 import { derive as deriveId } from "@t3tools/provider-core/server/IdAllocator";
 import { ProviderSessionMoveError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -130,6 +131,11 @@ export class ThreadImportService extends Context.Service<
   }
 >()("t3/orchestration-v2/ThreadImportService") {}
 
+/** A session is another machine's data: what breaks on it refuses the session, not the thread. */
+const refuseDefects = Effect.catchDefect((cause) =>
+  Effect.fail(new ProviderSessionMoveError({ reason: "It could not be read.", cause })),
+);
+
 /** The thread an import of `source` creates here, the same on every retry. */
 export const importedThreadId = (
   crypto: Digest.Digest["Service"],
@@ -190,6 +196,7 @@ const make = Effect.gen(function* () {
         threadId,
         path: file.path,
         sha256: session.sha256,
+        ...(session.headId === undefined ? {} : { headId: session.headId }),
         cwd: input.cwd,
         maxBytes: input.sessions.maxBytes,
       });
@@ -219,6 +226,7 @@ const make = Effect.gen(function* () {
       };
       return { type: "adopted", providerThread, undo, commit: file.discard } as const;
     }).pipe(
+      refuseDefects,
       Effect.catch((cause) =>
         Effect.logWarning("thread-import.session-refused", { threadId, cause }).pipe(
           Effect.as({ type: "left", reason: cause.message, commit: file.discard } as const),
@@ -244,6 +252,7 @@ const make = Effect.gen(function* () {
       sessions,
       cwd: cwd ?? sessions.cwd,
     }).pipe(
+      refuseDefects,
       Effect.catch((cause) =>
         Effect.logWarning("thread-import.session-refused", { threadId, cause }).pipe(
           Effect.as({ type: "left", reason: cause.message } as const),
@@ -305,7 +314,7 @@ const make = Effect.gen(function* () {
             threadId,
             input,
             workspace?.worktreePath ?? input.worktreePath,
-          ).pipe(Effect.onInterrupt(() => workspace?.undo ?? Effect.void));
+          ).pipe(Effect.onError(() => workspace?.undo ?? Effect.void));
           const adopted = session?.type === "adopted" ? session : undefined;
           const undo = Effect.andThen(adopted?.undo ?? Effect.void, workspace?.undo ?? Effect.void);
           const now = yield* DateTime.now;
@@ -350,8 +359,9 @@ const make = Effect.gen(function* () {
             lastVisitedAt: null,
             deletedAt: null,
           };
-          landed = yield* sink
-            .write({
+          // Suspended, so that events which cannot be made undo the checkout too.
+          landed = yield* Effect.suspend(() =>
+            sink.write({
               events: [
                 {
                   id: EventId.make(`${IMPORT_EVENT_PREFIX}:thread:${threadId}:created`),
@@ -379,38 +389,38 @@ const make = Effect.gen(function* () {
                   ? [sessionLeftEvent(threadId, input.messages.length + 1, session.reason, now)]
                   : []),
               ],
-            })
-            .pipe(
-              Effect.as(null),
-              // A concurrent retry may have written the same events first.
-              Effect.catchCause((cause) =>
-                threads.getThreadShell(threadId).pipe(
-                  Effect.orElseSucceed(() => null),
-                  Effect.filterOrElse(
-                    (raced): raced is NonNullable<typeof raced> => raced !== null,
-                    () => Effect.failCause(cause),
-                  ),
+            }),
+          ).pipe(
+            Effect.as(null),
+            // A concurrent retry may have written the same events first.
+            Effect.catchCause((cause) =>
+              threads.getThreadShell(threadId).pipe(
+                Effect.orElseSucceed(() => null),
+                Effect.filterOrElse(
+                  (raced): raced is NonNullable<typeof raced> => raced !== null,
+                  () => Effect.failCause(cause),
                 ),
               ),
-              // The checkout was made for a thread that now does not exist.
-              Effect.tapError(() => undo),
-              // An interrupt can land after the write committed; the thread then owns the checkout.
-              Effect.onInterrupt(() =>
-                threads.getThreadShell(threadId).pipe(
-                  Effect.flatMap((written) =>
-                    written === null
-                      ? undo
-                      : Effect.andThen(
-                          workspace?.commit ?? Effect.void,
-                          session?.commit ?? Effect.void,
-                        ),
-                  ),
-                  // A lookup that fails says nothing about the write: keep the checkout.
-                  Effect.ignore,
+            ),
+            // The checkout was made for a thread that now does not exist.
+            Effect.tapCause((cause) => (Cause.hasInterrupts(cause) ? Effect.void : undo)),
+            // An interrupt can land after the write committed; the thread then owns the checkout.
+            Effect.onInterrupt(() =>
+              threads.getThreadShell(threadId).pipe(
+                Effect.flatMap((written) =>
+                  written === null
+                    ? undo
+                    : Effect.andThen(
+                        workspace?.commit ?? Effect.void,
+                        session?.commit ?? Effect.void,
+                      ),
                 ),
+                // A lookup that fails says nothing about the write: keep the checkout.
+                Effect.ignore,
               ),
-              Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })),
-            );
+            ),
+            Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })),
+          );
         }
         // A retry, or the loser of a race, continues the thread only as the import that made it.
         if (landed !== null) {

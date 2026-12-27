@@ -65,9 +65,7 @@ const layerFor = (
   dispatched: Ref.Ref<ReadonlyArray<CommandId>>,
   rejectContinuation = false,
   adapter = codexAdapter,
-  layerSink:
-    | Layer.Layer<EventSink.EventSinkV2, never, EventSink.EventSinkV2>
-    | undefined = undefined,
+  layerSink?: Layer.Layer<EventSink.EventSinkV2, never, EventSink.EventSinkV2>,
 ) => {
   const baseRuntime = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-import-service" },

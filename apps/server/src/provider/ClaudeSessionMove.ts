@@ -94,11 +94,15 @@ export const makeClaudeSessionMove = ({
     readonly size: number;
     readonly target: string;
     readonly as?: { readonly sessionId: string; readonly cwd: string };
-    readonly required?: ReadonlyArray<string>;
-    readonly maxBytes?: number;
+    /** The entry the conversation goes on from, which has to be a message under this very id. */
+    readonly headId?: string | undefined;
+    /** The last message, which compaction can have copied under a new id. */
+    readonly lastId?: string | undefined;
+    readonly maxBytes: number;
   }) {
     const finished = yield* finishedToolCalls(input.source, input.size);
-    const missing = new Set(input.required);
+    let hasHead = input.headId === undefined;
+    let hasLast = input.lastId === undefined;
     const hash = NodeCrypto.createHash("sha256");
     let sizeBytes = 0;
     let conversation = false;
@@ -114,13 +118,13 @@ export const makeClaudeSessionMove = ({
                 const portable = portableClaudeLine(line, finished, input.as);
                 if (portable === undefined) continue;
                 conversation ||= portable.conversation;
-                missing.delete(portable.uuid);
-                if (typeof portable.copyOf === "string") missing.delete(portable.copyOf);
+                hasHead ||= portable.conversation && portable.uuid === input.headId;
+                hasLast ||= [portable.uuid, portable.copyOf].includes(input.lastId);
                 text += `${portable.line}\n`;
               }
               const bytes = Buffer.from(text);
               sizeBytes += bytes.byteLength;
-              if (input.maxBytes !== undefined && sizeBytes > input.maxBytes) {
+              if (sizeBytes > input.maxBytes) {
                 return yield* new ProviderSessionMoveError({
                   reason: `Its session is over the ${Math.floor(input.maxBytes / 1024 / 1024)} MB a move carries.`,
                 });
@@ -132,7 +136,7 @@ export const makeClaudeSessionMove = ({
         );
       }),
     );
-    if (!conversation || missing.size > 0) {
+    if (!conversation || !hasHead || !hasLast) {
       return yield* new ProviderSessionMoveError({
         reason: "Its session file does not hold the whole conversation.",
       });
@@ -145,9 +149,11 @@ export const makeClaudeSessionMove = ({
   )(
     function* ({ nativeThreadId, lastNativeTurnId, headId, directory, maxBytes }) {
       // A turn without a reply of its own is recorded under an id that Claude does not know.
-      const last =
-        lastNativeTurnId !== undefined && UUID.test(lastNativeTurnId) ? [lastNativeTurnId] : [];
-      const required = headId === undefined ? last : [headId];
+      const lastId =
+        headId === undefined && lastNativeTurnId !== undefined && UUID.test(lastNativeTurnId)
+          ? lastNativeTurnId
+          : undefined;
+      const awaited = headId ?? lastId;
       const target = path.join(directory, "session.jsonl");
       for (let check = 1; ; check += 1) {
         const source = yield* locate(nativeThreadId);
@@ -156,20 +162,18 @@ export const makeClaudeSessionMove = ({
             reason: "Its session file is not on the machine it came from.",
           });
         }
-        const text = yield* Stream.runFold(
+        const saved = yield* Stream.runFold(
           lines(source.file, source.size),
-          () => new Set(required),
-          (missing, line) => {
-            for (const id of missing) if (line.includes(id)) missing.delete(id);
-            return missing;
-          },
+          () => awaited === undefined,
+          (found, line) => found || (awaited !== undefined && line.includes(awaited)),
         );
-        if (text.size === 0 || check === SAVE_CHECKS) {
+        if (saved || check === SAVE_CHECKS) {
           const written = yield* rewrite({
             source: source.file,
             size: source.size,
             target,
-            required,
+            headId,
+            lastId,
             maxBytes,
           });
           return { path: target, ...written };
@@ -183,7 +187,7 @@ export const makeClaudeSessionMove = ({
   const importSession: ProviderAdapterSessionMove["importSession"] = Effect.fn(
     "ClaudeSessionMove.importSession",
   )(
-    function* ({ threadId, path: source, sha256, cwd }) {
+    function* ({ threadId, path: source, sha256, headId, cwd, maxBytes }) {
       const hash = yield* fileSystem.stream(source).pipe(
         Stream.runFold(
           () => NodeCrypto.createHash("sha256"),
@@ -209,6 +213,8 @@ export const makeClaudeSessionMove = ({
         size: Number(size),
         target: partial,
         as: { sessionId: nativeThreadId, cwd: folder },
+        headId,
+        maxBytes,
       }).pipe(
         Effect.andThen(fileSystem.rename(partial, target)),
         Effect.onError(() => fileSystem.remove(partial, { force: true }).pipe(Effect.ignore)),

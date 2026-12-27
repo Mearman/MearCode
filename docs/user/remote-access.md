@@ -128,7 +128,7 @@ A **No project** thread continues in its own new folder under **No project** on 
 
 A Git checkout continues in a new worktree of the project with the same repository. After either kind of move, the copy here becomes read-only with a way to open it there.
 
-A Claude thread goes on in the same Claude session, so the agent keeps what it read and did. Update MearCode on both machines first. Claude's thinking, its subagents' transcripts and long tool output that Claude saved to separate files stay behind, and scheduled jobs and goals set inside Claude do not start again there. Addresses of MearCode webhooks are removed from the session. Threads of other agents, and a session that cannot be moved, continue from the conversation text instead, and a note in the thread says so.
+A Claude thread goes on in the same Claude session, so the agent keeps what it read and did. Update MearCode on both machines first. Messages that you removed by rewinding travel in the session file too, although the agent does not see them. Claude's thinking, its subagents' transcripts and long tool output that Claude saved to separate files stay behind, and scheduled jobs and goals set inside Claude do not start again there. Addresses of MearCode webhooks are removed from the session. Threads of other agents, and a session that cannot be moved, continue from the conversation text instead, and a note in the thread says so.
 
 [Questions from other threads](./subagents.md#questions-from-other-threads) that the thread shows and that are still open go with it. Update MearCode on both machines first: an older one leaves them out. They stay open in the threads that asked.
 
