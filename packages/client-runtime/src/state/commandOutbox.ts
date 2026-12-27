@@ -209,7 +209,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
           Effect.ignore,
           Effect.andThen(Effect.sync(() => commandIds.forEach((id) => attempts.delete(id)))),
         );
-  /** Replaces the entry if it is still stored, and tells whether it is. */
+  /** Changes the entry if it is still stored, and returns what is stored of it then. */
   const revise = (
     commandId: CommandId,
     change: (entry: CommandOutboxEntry) => CommandOutboxEntry,
@@ -218,7 +218,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
       stored.some((entry) => entry.commandId === commandId)
         ? stored.map((entry) => (entry.commandId === commandId ? change(entry) : entry))
         : stored,
-    ).pipe(Effect.map((stored) => stored.some((entry) => entry.commandId === commandId)));
+    ).pipe(Effect.map((stored) => stored.find((entry) => entry.commandId === commandId)));
   const fail = (commandId: CommandId, failure: CommandOutboxFailure) =>
     revise(commandId, (entry) => ({ ...entry, state: "failed", failure })).pipe(
       Effect.ignore,
@@ -384,21 +384,19 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     if (call?.type !== "command") return "done" as const;
 
     let isFirstAttempt = false;
-    let attempt: CommandOutboxEntry | undefined;
-    yield* revise(commandId, (current) => {
+    const attempt = yield* revise(commandId, (current) => {
       // Another tab can have given up on it since it was read.
       if (current.state === "failed") return current;
       isFirstAttempt = current.state === "waiting";
-      attempt = {
+      return {
         ...current,
         state: "attempted",
         inFlightUntil: DateTime.toEpochMillis(now) + Duration.toMillis(IN_FLIGHT),
         // What is reached after the first attempt is added as it is synced.
         ...(isFirstAttempt ? { cursors: reached === undefined ? [] : [reached] } : {}),
       };
-      return attempt;
     });
-    if (attempt === undefined) return "done" as const;
+    if (attempt?.state !== "attempted") return "done" as const;
     attempts.set(commandId, session);
     const sent = yield* Effect.exit(
       input.show(
