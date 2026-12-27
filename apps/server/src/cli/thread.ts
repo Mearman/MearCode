@@ -1367,7 +1367,7 @@ const threadSendCommand = Command.make("send", {
   ),
   mode: Flag.Literals("mode", ["queue", "auto", "steer", "restart"]).pipe(
     Flag.withDescription(
-      "What a busy thread does with it. queue: wait for the whole turn to end. auto: join the running turn if it can, else queue and say why. steer: join the running turn. restart: interrupt the turn and restart with it. An idle thread starts a turn, except that restart needs a running one. With --fresh or --output-schema the message needs a turn of its own, so every mode queues it and restart interrupts nothing.",
+      "What a busy thread does with it. queue: wait for the whole turn to end. auto: join the running turn if it can, else queue and say why. steer: join the running turn. restart: interrupt the turn and restart with it. An idle thread starts a turn, except that restart needs a running one. With --fresh or --output-schema the message needs a turn of its own, so on a busy thread every mode queues it and restart interrupts nothing.",
     ),
     Flag.withDefault("queue" as const),
   ),
