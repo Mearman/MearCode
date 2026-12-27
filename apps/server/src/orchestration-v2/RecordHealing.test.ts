@@ -24,6 +24,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1080,11 +1081,99 @@ const threadPayload = Effect.fnUntraced(function* (threadId: ThreadId) {
 });
 
 const refusalOf = (threadId: ThreadId) =>
-  Effect.map(Effect.result(send(threadId)), (sent) =>
-    sent._tag === "Failure" && sent.failure._tag === "OrchestratorThreadFieldsUnreadableError"
-      ? sent.failure.fields
-      : sent._tag,
-  );
+  Effect.map(Effect.result(send(threadId)), (sent) => {
+    if (
+      sent._tag !== "Failure" ||
+      sent.failure._tag !== "OrchestratorThreadFieldsUnreadableError"
+    ) {
+      return sent._tag;
+    }
+    // A person reads the message, so it holds no field name such as `toolOverrides`.
+    assert.notMatch(sent.failure.message, /[a-z][A-Z]|: \./);
+    return sent.failure.fields;
+  });
+
+type ProjectionReads = ProjectionStore.ProjectionStoreV2["Service"];
+type ReadOfEveryThread = {
+  [Name in keyof ProjectionReads]: ProjectionReads[Name] extends (
+    ...args: infer Args
+  ) => Effect.Effect<unknown, unknown>
+    ? [] extends Args
+      ? Name
+      : never
+    : ProjectionReads[Name] extends Effect.Effect<unknown, unknown>
+      ? Name
+      : never;
+}[keyof ProjectionReads];
+type AnyRead = Effect.Effect<unknown, ProjectionStore.ProjectionStoreV2Error>;
+
+/** A read that takes no thread is over all of them, and has to be named here to compile. */
+const readsOfEveryThread = (projections: ProjectionReads, healthy: ThreadId, now: DateTime.Utc) =>
+  ({
+    getPullRequestSnapshot: projections.getPullRequestSnapshot(),
+    getAgentAwarenessSnapshot: projections.getAgentAwarenessSnapshot(),
+    getShellSnapshot: projections.getShellSnapshot(),
+    getPendingHandoffSnapshot: projections.getPendingHandoffSnapshot(),
+    listActiveSubagentThreadIds: projections.listActiveSubagentThreadIds(),
+    countThreads: projections.countThreads(),
+    listActiveShellIndex: projections.listActiveShellIndex(),
+    listActiveThreads: projections.listActiveThreads(),
+    readShellSnapshot: Effect.flatten(projections.readShellSnapshot()),
+    getSettlementCandidates: projections.getSettlementCandidates(),
+    getThreadsWithPullRequests: projections.getThreadsWithPullRequests(),
+    getThreadWorktreePaths: projections.getThreadWorktreePaths(),
+    getOpenRemoteDelegatedTasks: projections.getOpenRemoteDelegatedTasks,
+    listOpenProviderSessions: projections.listOpenProviderSessions(),
+    getLiveSessionCwds: projections.getLiveSessionCwds(),
+    getCheckpointScopeCwds: projections.getCheckpointScopeCwds(),
+    endDeletedThreadProviderWork: projections.endDeletedThreadProviderWork,
+    getUnreadableThreadIds: projections.getUnreadableThreadIds(),
+    getThreadsToRetry: projections.getThreadsToRetry(),
+    // These take a value, but still read every thread.
+    getRestoreIsolationThreads: projections.getRestoreIsolationThreads(healthy, "/healthy"),
+    getLimitRecoveryWakeAt: projections.getLimitRecoveryWakeAt(now),
+  }) satisfies Record<ReadOfEveryThread, AnyRead> & Record<string, AnyRead>;
+
+const DAMAGE_OF_OTHERS: ReadonlyArray<{
+  readonly kind: string;
+  readonly fields: ReadonlyArray<string | undefined>;
+  readonly payload: string | undefined;
+}> = [
+  { kind: "a refused value in each thread field", fields: THREAD_FIELDS, payload: undefined },
+  { kind: "a refused value in each table", fields: [], payload: REFUSED },
+  { kind: "broken JSON in each table and thread row", fields: [undefined], payload: BROKEN },
+];
+
+it.effect.each(DAMAGE_OF_OTHERS)(
+  "no read of every thread fails for the others on $kind",
+  ({ fields, payload }) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const healthy = ThreadId.make("thread:healthy");
+      yield* createThread(healthy);
+      for (const [index, field] of fields.entries()) {
+        // A row without its id is no thread.
+        if (field === "id") continue;
+        const threadId = ThreadId.make(`thread:field-${index}`);
+        yield* createThread(threadId);
+        yield* damageThread(threadId, field);
+      }
+      for (const name of payload === undefined ? [] : HEALED_NAMES) {
+        const threadId = ThreadId.make(`thread:table-${name}`);
+        yield* createThread(threadId);
+        yield* storeTurn(threadId);
+        yield* Effect.exit(damage(name, threadId, payload));
+      }
+      const reads = readsOfEveryThread(projections, healthy, yield* DateTime.now);
+      const failures: Array<string> = [];
+      for (const [name, read] of Object.entries<AnyRead>(reads)) {
+        const exit = yield* Effect.exit(orchestrator.withHealing(healthy, read));
+        if (Exit.isFailure(exit)) failures.push(`${name}: ${Cause.pretty(exit.cause)}`);
+      }
+      assert.deepEqual(failures, []);
+    }).pipe(Effect.provide(layerTest)),
+);
 
 const settings = (threadId: ThreadId, worktreePath: string | null) => {
   const base = (name: string) => ({ threadId, commandId: CommandId.make(`${name}:${threadId}`) });

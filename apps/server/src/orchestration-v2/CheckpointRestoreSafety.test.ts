@@ -25,6 +25,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -35,7 +36,10 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
-import { isCheckpointRestoreIsolated } from "./CheckpointRestoreSafety.ts";
+import {
+  checkpointRestoreRefusal,
+  SHARED_WORKSPACE_RESTORE_MESSAGE,
+} from "./CheckpointRestoreSafety.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
@@ -83,7 +87,7 @@ const makeIsolationStoreLayer = () => {
   );
 };
 
-const checkIsolated = (
+const restoreRefusal = (
   thread: { readonly id: ThreadId; readonly worktreePath: string | null },
   scope: { readonly cwd: string },
   taskFolder: {
@@ -95,13 +99,16 @@ const checkIsolated = (
   } | null = null,
 ) =>
   Effect.gen(function* () {
-    return yield* isCheckpointRestoreIsolated(thread, scope, taskFolder, {
+    return yield* checkpointRestoreRefusal(thread, scope, taskFolder, {
       fileSystem: yield* FileSystem.FileSystem,
       path: yield* Path.Path,
       projections: yield* ProjectionStore.ProjectionStoreV2,
       projects: yield* ProjectStore.ProjectStoreV2,
     });
   });
+
+const checkIsolated = (...args: Parameters<typeof restoreRefusal>) =>
+  Effect.map(restoreRefusal(...args), (refusal) => refusal === null);
 
 const makeSubagentRecord = (
   parentThreadId: ThreadId,
@@ -710,6 +717,52 @@ it.effect("counts another thread's checkpoint scope folders as shared", () =>
   }).pipe(Effect.scoped, Effect.provide(makeIsolationStoreLayer())),
 );
 
+it.effect("refuses a restore while another thread's folder cannot be read, and says which", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const parent = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-v2-restore-bad-" });
+    const worktreePath = path.join(parent, "restored");
+    const add = Effect.fnUntraced(function* (name: string, folder: string) {
+      const id = ThreadId.make(`restore-bad-${name}`);
+      yield* projections.apply(
+        threadCreatedEvent(
+          `seed:bad:${name}`,
+          makeThread(id, NOW, {
+            title: `The ${name} one`,
+            projectId: ProjectId.make("restore-project"),
+            worktreePath: path.join(parent, folder),
+          }),
+        ),
+      );
+      return id;
+    });
+    const store = (id: ThreadId, field: string, value: string | number) => sql`
+      UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(payload_json, ${field}, ${value}) WHERE thread_id = ${id}
+    `;
+    const refusal = restoreRefusal(
+      { id: ThreadId.make("restore-bad-self"), worktreePath },
+      { cwd: worktreePath },
+    );
+    const other = yield* add("other", "elsewhere");
+
+    // Only the folder decides whether the thread is in the way.
+    yield* store(other, "$.lineage.parentThreadId", 7);
+    assert.isNull(yield* refusal);
+    for (const folder of [7, " "]) {
+      yield* store(other, "$.worktreePath", folder);
+      assert.include(yield* refusal, 'the folder of the thread "The other one" cannot be read');
+    }
+    yield* store(other, "$.title", 7);
+    assert.include(yield* refusal, "the folder of another thread cannot be read");
+    yield* add("neighbour", "restored");
+    assert.equal(yield* refusal, SHARED_WORKSPACE_RESTORE_MESSAGE);
+  }).pipe(Effect.scoped, Effect.provide(makeIsolationStoreLayer())),
+);
+
 it.effect("builds full thread shells only for threads in the restored worktree", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -749,7 +802,7 @@ it.effect("builds full thread shells only for threads in the restored worktree",
       );
     }
     let shellsBuilt = 0;
-    const isolated = yield* isCheckpointRestoreIsolated(
+    const refusal = yield* checkpointRestoreRefusal(
       { id: parentId, worktreePath },
       { cwd: worktreePath },
       null,
@@ -778,7 +831,7 @@ it.effect("builds full thread shells only for threads in the restored worktree",
         },
       },
     );
-    assert.isTrue(isolated);
+    assert.isNull(refusal);
     assert.equal(shellsBuilt, 1, "full shells built for threads outside the restored worktree");
   }).pipe(Effect.scoped, Effect.provide(makeIsolationStoreLayer())),
 );

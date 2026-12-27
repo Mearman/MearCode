@@ -21,8 +21,14 @@ const STOPPED_SUBAGENT_STATUSES = new Set(["completed", "interrupted", "cancelle
 export const SHARED_WORKSPACE_RESTORE_MESSAGE =
   "File restore requires an isolated worktree. This workspace may contain changes from another thread or a side chat. Rewind the conversation without restoring files instead, or delete side chats you no longer need.";
 
-// Check isolation at admission and rollback; checkpoints restore whole checkouts, which may become shared.
-export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpointRestoreIsolated")(
+const unreadableFolderRestoreMessage = (title: string | null) =>
+  `File restore needs to know that no other thread uses this folder, and ${title === null ? "the folder of another thread" : `the folder of the thread "${title}"`} cannot be read. Set that thread's folder again or delete the thread, or rewind the conversation without restoring files instead.`;
+
+/**
+ * Why the files of a checkpoint cannot be restored, or null when no other thread uses the folder.
+ * Checked at admission and at rollback: checkpoints restore whole checkouts, which may become shared.
+ */
+export const checkpointRestoreRefusal = Effect.fn("orchestrationV2.checkpointRestoreRefusal")(
   function* (
     thread: Pick<OrchestrationV2AppThread, "id" | "worktreePath">,
     scope: Pick<OrchestrationV2CheckpointScope, "cwd">,
@@ -45,6 +51,7 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
     };
     const worktreePath = thread.worktreePath;
     let shared = worktreePath == null;
+    let unreadable: RestoreIsolationThread | undefined;
     if (!shared && worktreePath !== null) {
       // Storage cleanup may have removed the worktree; rollback recreates it.
       const resolve = Effect.fnUntraced(function* (target: string) {
@@ -207,8 +214,10 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
           if (peer !== undefined && (yield* isStoppedPeer(peer, subagentAncestors(otherThread)))) {
             continue;
           }
+          // It might be this folder. A thread that surely uses it still gives the better reason.
+          if (otherThread.folder === "unreadable") unreadable ??= otherThread;
           const paths = [
-            otherThread.worktreePath,
+            otherThread.folder === "unreadable" ? null : otherThread.worktreePath,
             ...(scopeCwds.get(otherThread.id) ?? []).map((scope) => scope.cwd),
             // Errored sessions can still stream. Shared sessions retain another thread's opening cwd;
             // turn worktrees and project roots are already covered here.
@@ -221,7 +230,7 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
               root = Option.isSome(project) ? project.value.workspaceRoot : null;
               projectRoots.set(otherThread.projectId, root);
             }
-            if (root === null) return false;
+            if (root === null) return SHARED_WORKSPACE_RESTORE_MESSAGE;
             paths.push(root);
           }
           for (const candidate of paths) {
@@ -239,6 +248,7 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
         }
       }
     }
-    return !shared;
+    if (shared) return SHARED_WORKSPACE_RESTORE_MESSAGE;
+    return unreadable === undefined ? null : unreadableFolderRestoreMessage(unreadable.title);
   },
 );

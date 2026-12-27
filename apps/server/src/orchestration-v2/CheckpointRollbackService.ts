@@ -32,7 +32,7 @@ import {
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
 import {
-  isCheckpointRestoreIsolated,
+  checkpointRestoreRefusal,
   SHARED_WORKSPACE_RESTORE_MESSAGE,
 } from "./CheckpointRestoreSafety.ts";
 import { CheckpointRestoreError, CheckpointServiceV2 } from "./CheckpointService.ts";
@@ -319,7 +319,7 @@ export const layer: Layer.Layer<
         existingSession?.capabilities.threads.canRollbackThread === true &&
         existingSession.capabilities.checkpointing.providerCanRollbackConversation === false;
 
-      const isolated = isCheckpointRestoreIsolated(context.thread, scope, taskFolder, {
+      const restoreRefusal = checkpointRestoreRefusal(context.thread, scope, taskFolder, {
         fileSystem,
         projections,
         projects,
@@ -394,7 +394,7 @@ export const layer: Layer.Layer<
                 ),
               );
             if (leftover) {
-              if (!(yield* isolated)) return yield* sharedWorkspace();
+              if ((yield* restoreRefusal) !== null) return yield* sharedWorkspace();
               yield* Effect.uninterruptible(
                 Effect.gen(function* () {
                   const aside = yield* fileSystem.makeTempDirectory({
@@ -413,7 +413,7 @@ export const layer: Layer.Layer<
         }
       }
 
-      if (restoreFiles && !(yield* isolated)) return yield* sharedWorkspace();
+      if (restoreFiles && (yield* restoreRefusal) !== null) return yield* sharedWorkspace();
 
       // Before the provider conversation changes: a rewind with nothing to restore is refused.
       const readable =

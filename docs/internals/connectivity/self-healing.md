@@ -79,6 +79,8 @@ The row stays as it is in its table. MearCode reads each field by itself, takes 
 
 Only a person's own change, archiving or deleting writes such a row while a deciding field cannot be read. The first write of any kind keeps a copy of the original, and each value that still cannot be read is stored as it was, never as its stand-in. Clean-up of deleted threads, old steps, Git refs and worktrees holds back while the source or the folder of any live thread, or the source of a deleted one that a fork still shows, cannot be read. It could be any thread or folder, so all of them wait. A partial index of such rows keeps the question cheap.
 
+A restore of files asks the same of every live thread, since another one may work in the folder. While one names a folder that cannot be read, the restore is refused with the title of that thread, and a rewind that leaves the files alone still works. A new read over all threads must not fail for one bad row: a test names each such read of the projection store and does not compile without a new one.
+
 ### Back up
 
 The original goes into a fork table (#155) in the same transaction as the change: the whole row with its table and key, the reason, the build, and for SR2 the old number of every projection row, position and event that changes. If the copy cannot be written, nothing changes. A thread row that already has a copy gets another one when it holds an unreadable value that no copy has.
