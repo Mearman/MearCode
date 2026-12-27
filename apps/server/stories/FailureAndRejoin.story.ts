@@ -1,0 +1,334 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestrationV2ShellSnapshot,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Order from "effect/Order";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+
+import {
+  interruptThreadTurn,
+  startThreadTurn,
+  updateThreadMetadata,
+} from "../../../packages/client-runtime/src/operations/commands.ts";
+import { makeSyncingClient, type SyncingClient } from "../testkit/topology/SyncingClient.ts";
+import * as Topology from "../testkit/topology/Topology.ts";
+
+const REPLAY = ProviderInstanceId.make("devReplay");
+/** One short reply for each turn. */
+const SHORT_TURNS = "multi-turn";
+/** Commands and text that go on for minutes, so a turn ends only when it is stopped. */
+const LONG_TURN = "bench-stream";
+
+const projectId = ProjectId.make("project");
+const threadId = ThreadId.make("thread");
+const Descriptor = Schema.Struct({ environmentId: EnvironmentId });
+
+const setUp = Effect.fnUntraced(function* (model: string) {
+  const { environments, link } = yield* Topology.make({ desktop: {} });
+  const { desktop } = environments;
+  const { environmentId } = yield* HttpClient.get(
+    `${desktop.origin}/.well-known/t3/environment`,
+  ).pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(Descriptor)));
+  // One session for every client, made first, so that a backup has it too.
+  const { api, headers } = yield* desktop.client({});
+  const token = headers.authorization.replace("Bearer ", "");
+  yield* api.projects.mutate({
+    headers,
+    payload: {
+      type: "project.create",
+      commandId: CommandId.make("create-project"),
+      projectId,
+      title: "Project",
+      workspaceRoot: desktop.workspace,
+    },
+  });
+
+  /** A client on an empty device, with a link of its own. */
+  const connect = Effect.gen(function* () {
+    const own = yield* link(desktop);
+    const client = yield* makeSyncingClient({ environmentId, link: own, token, threadId });
+    return { ...client, link: own };
+  });
+
+  const settings = {
+    modelSelection: { instanceId: REPLAY, model },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+  } as const;
+  const send = (client: SyncingClient, text: string) =>
+    client.run(
+      startThreadTurn({
+        threadId,
+        commandId: CommandId.make(`send-${text}`),
+        message: { messageId: MessageId.make(text), role: "user", text, attachments: [] },
+        waitForSession: true,
+        ...settings,
+      }),
+    );
+  /** Creates the thread with its first message. */
+  const start = Effect.fnUntraced(function* (client: SyncingClient, text: string) {
+    // Until its first probe finishes, the replay agent offers only a placeholder model.
+    yield* client.untilConfig(({ providers }) =>
+      providers.some(
+        ({ instanceId, models }) =>
+          instanceId === REPLAY && models.some(({ slug }) => slug === model),
+      ),
+    );
+    yield* client.run(
+      startThreadTurn({
+        threadId,
+        commandId: CommandId.make(`send-${text}`),
+        message: { messageId: MessageId.make(text), role: "user", text, attachments: [] },
+        ...settings,
+        bootstrap: {
+          createThread: {
+            projectId,
+            title: "Thread",
+            ...settings,
+            branch: null,
+            worktreePath: null,
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+        },
+      }),
+    );
+  });
+  /** Sends a message and returns once its turn has completed. */
+  const takeTurn = Effect.fnUntraced(function* (client: SyncingClient, text: string) {
+    yield* send(client, text);
+    yield* client.untilThread(({ messages, runs }) =>
+      runs.some(
+        ({ id, status }) =>
+          status === "completed" &&
+          messages.some((said) => said.runId === id && said.text === text),
+      ),
+    );
+  });
+  return { desktop, connect, start, takeTurn };
+});
+
+const statuses = ({ runs }: OrchestrationV2ThreadProjection) => runs.map(({ status }) => status);
+const itemIds = ({ turnItems }: OrchestrationV2ThreadProjection) => turnItems.map(({ id }) => id);
+const userTexts = ({ messages }: OrchestrationV2ThreadProjection) =>
+  messages.filter(({ role }) => role === "user").map(({ text }) => text);
+const shownThread = (client: SyncingClient) =>
+  Effect.map(SubscriptionRef.get(client.thread), ({ data }) => Option.getOrThrow(data));
+
+/** A client keeps `turnItems` as they arrived and a snapshot has them by ordinal. The order on screen is that of `visibleTurnItems`. */
+const byOrdinal = Order.mapInput(
+  Order.Tuple([Order.Number, Order.String]),
+  ({ ordinal, id }: { readonly ordinal: number; readonly id: string }) => [ordinal, id] as const,
+);
+const encodeProjection = Schema.encodeSync(OrchestrationV2ThreadProjection);
+const encodeThread = (projection: OrchestrationV2ThreadProjection) => {
+  const encoded = encodeProjection(projection);
+  return { ...encoded, turnItems: encoded.turnItems.toSorted(byOrdinal) };
+};
+const encodeShell = Schema.encodeSync(OrchestrationV2ShellSnapshot);
+const encodeList = (snapshot: OrchestrationV2ShellSnapshot) => {
+  // This says when the server cut the list a client started from, not what is in it.
+  const { olderSettled: _, ...encoded } = encodeShell(snapshot);
+  return encoded;
+};
+
+/** The first states of two clients that are both live at one place in the log and that `matches`. */
+const atOneSequence = <A>(
+  left: SubscriptionRef.SubscriptionRef<A>,
+  right: SubscriptionRef.SubscriptionRef<A>,
+  read: (state: A) => { readonly live: boolean; readonly sequence: number | undefined },
+  matches: (state: A) => boolean,
+) =>
+  Stream.zipLatest(SubscriptionRef.changes(left), SubscriptionRef.changes(right)).pipe(
+    Stream.filter((pair) => {
+      const [one, other] = pair.map(read);
+      return one!.live && other!.live && one!.sequence === other!.sequence && pair.every(matches);
+    }),
+    Stream.runHead,
+    Effect.map(Option.getOrThrow),
+  );
+
+/**
+ * Fails unless each of `clients` shows exactly what a client that starts from nothing is sent, in the thread and in the list, with each entry once.
+ */
+const assertInStep = Effect.fnUntraced(function* (
+  clients: ReadonlyArray<SyncingClient>,
+  fresh: SyncingClient,
+  driver: SyncingClient,
+) {
+  yield* fresh.untilThread(() => true);
+  // Every client is sent this, so all of them come to the same place in the log. Work that ends after its turn may still be written later.
+  const title = "Compared";
+  yield* driver.run(updateThreadMetadata({ threadId, title }));
+  for (const client of clients) {
+    const [shown, sent] = yield* atOneSequence(
+      client.thread,
+      fresh.thread,
+      ({ status, sequence }) => ({ live: status === "live", sequence }),
+      ({ data }) => Option.exists(data, ({ thread }) => thread.title === title),
+    );
+    const thread = encodeThread(Option.getOrThrow(shown.data));
+    assert.deepStrictEqual(thread, encodeThread(Option.getOrThrow(sent.data)));
+    for (const rows of [thread.messages, thread.turnItems, thread.runs]) {
+      const ids = rows.map(({ id }) => id);
+      assert.strictEqual(new Set(ids).size, ids.length);
+    }
+    const [shownList, sentList] = yield* atOneSequence(
+      client.list,
+      fresh.list,
+      ({ status, snapshot }) => ({
+        live: status === "live",
+        sequence: Option.getOrUndefined(snapshot)?.snapshotSequence,
+      }),
+      ({ snapshot }) =>
+        Option.exists(snapshot, ({ threads }) => threads.some((listed) => listed.title === title)),
+    );
+    assert.deepStrictEqual(
+      encodeList(Option.getOrThrow(shownList.snapshot)),
+      encodeList(Option.getOrThrow(sentList.snapshot)),
+    );
+  }
+});
+
+// A topology's servers need signals that Windows does not have.
+const isWindows = HostProcess.Platform.defaultValue() === "win32";
+const layer = Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer);
+
+describe("a client that comes back", () => {
+  it.live.skipIf(isWindows)("rejoins a turn that went on while its link was cut", () =>
+    Effect.gen(function* () {
+      const { connect, start } = yield* setUp(LONG_TURN);
+      const driver = yield* connect;
+      const client = yield* connect;
+      yield* start(driver, "first");
+      const before = yield* client.untilThread(({ turnItems }) => turnItems.length >= 3);
+      yield* client.link.cut;
+      yield* client.untilDisconnected;
+      yield* driver.untilThread(({ turnItems }) => turnItems.length >= before.turnItems.length + 3);
+      const cursor = (yield* SubscriptionRef.get(client.thread)).sequence;
+
+      yield* client.link.heal;
+      yield* client.networkReturned;
+      const rejoined = yield* client.untilThread(
+        ({ turnItems }) => turnItems.length >= before.turnItems.length + 3,
+      );
+      assert.deepStrictEqual(statuses(rejoined), ["running"]);
+      const resumed = client.subscriptions.at(-1)!;
+      assert.isAtLeast(resumed.afterSequence!, cursor);
+      assert.isDefined(resumed.eventLogId);
+      assert.notInclude(resumed.received, "snapshot");
+
+      yield* driver.run(interruptThreadTurn({ threadId }));
+      yield* client.untilThread((shown) => !statuses(shown).includes("running"));
+      yield* assertInStep([client], yield* connect, driver);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.live.skipIf(isWindows)("keeps what a server had written when it lost power in a turn", () =>
+    Effect.gen(function* () {
+      const { desktop, connect, start } = yield* setUp(LONG_TURN);
+      const driver = yield* connect;
+      const client = yield* connect;
+      yield* start(driver, "first");
+      yield* client.untilThread(({ turnItems }) => turnItems.length >= 3);
+      const answers = yield* client.link.hold("toClient");
+      const requests = yield* client.link.hold("toServer");
+      const heard = yield* shownThread(client);
+      const written = yield* driver.untilThread(
+        ({ turnItems }) => turnItems.length >= heard.turnItems.length + 2,
+      );
+      yield* desktop.kill;
+      // Nothing closed its connection, so only the missing answers tell the client.
+      yield* client.untilDisconnected;
+      assert.deepStrictEqual(itemIds(yield* shownThread(client)), itemIds(heard));
+
+      yield* desktop.start;
+      // What was under way when the power went never arrives.
+      yield* client.link.cut;
+      yield* answers.release;
+      yield* requests.release;
+      yield* client.link.heal;
+      yield* client.networkReturned;
+
+      const after = yield* connect;
+      const continued = yield* client.untilThread((shown) => statuses(shown).at(-1) === "running");
+      assert.deepStrictEqual(statuses(continued), ["cancelled", "running"]);
+      assert.includeMembers(itemIds(continued), itemIds(written));
+      yield* after.untilThread(({ turnItems }) => turnItems.length > written.turnItems.length);
+      yield* after.run(interruptThreadTurn({ threadId }));
+      yield* client.untilThread((shown) => !statuses(shown).includes("running"));
+      yield* assertInStep([client], yield* connect, after);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.live.skipIf(isWindows)("drops what a restored database never had", () =>
+    Effect.gen(function* () {
+      const { desktop, connect, start, takeTurn } = yield* setUp(SHORT_TURNS);
+      const early = yield* connect;
+      const client = yield* connect;
+      yield* start(client, "kept");
+      for (const each of [early, client]) {
+        yield* each.untilThread((shown) => statuses(shown).join() === "completed");
+      }
+      yield* early.link.cut;
+      yield* early.untilDisconnected;
+
+      yield* desktop.stop;
+      const backup = yield* desktop.backUpDatabase;
+      yield* desktop.start;
+      yield* client.networkReturned;
+      yield* takeTurn(client, "lost");
+      const lostSubscription = client.subscriptions.at(-1)!;
+      yield* client.link.cut;
+      yield* client.untilDisconnected;
+
+      yield* desktop.stop;
+      yield* desktop.restoreDatabase(backup);
+      yield* desktop.start;
+      const after = yield* connect;
+      yield* takeTurn(after, "new one");
+      yield* takeTurn(after, "new two");
+      // Only the log's id now shows that the client's cursor is from another history.
+      const cursor = (yield* SubscriptionRef.get(client.thread)).sequence;
+      assert.isAbove((yield* SubscriptionRef.get(after.thread)).sequence, cursor);
+
+      for (const each of [client, early]) {
+        yield* each.link.heal;
+        yield* each.networkReturned;
+        yield* each.untilThread((shown) => userTexts(shown).includes("new two"));
+      }
+      yield* assertInStep([client, early], yield* connect, after);
+      assert.deepStrictEqual(userTexts(yield* shownThread(client)), ["kept", "new one", "new two"]);
+
+      const refused = client.subscriptions.at(-1)!;
+      assert.isAtLeast(refused.afterSequence!, cursor);
+      assert.isDefined(refused.eventLogId);
+      assert.notStrictEqual(refused.eventLogId, lostSubscription.eventLogId);
+      assert.strictEqual(refused.received[0], "snapshot");
+
+      // A limit: this cursor is from before the backup, so the server cannot tell this client that its history went back. The client's outbox has to work around that.
+      const accepted = early.subscriptions.at(-1)!;
+      assert.isDefined(accepted.afterSequence);
+      assert.isDefined(accepted.eventLogId);
+      assert.notInclude(accepted.received, "snapshot");
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+});
