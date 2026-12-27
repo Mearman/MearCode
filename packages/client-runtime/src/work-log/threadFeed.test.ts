@@ -893,6 +893,33 @@ describe("buildThreadFeed", () => {
     expect(fold).toMatchObject({ label: "You stopped after 2s" });
   });
 
+  it("shows a cut run's Stop in the thread while it is the latest run", () => {
+    const feed = buildThreadFeed([
+      projected(userMessage(), 0),
+      projected(command(), 1),
+      projected(
+        {
+          ...base("item-stopped", "2026-06-20T00:00:03.000Z", 2),
+          type: "run_interrupt_result",
+          message: "Stopped by the user.",
+        },
+        2,
+      ),
+    ]);
+    const rows = deriveThreadFeedPresentation(
+      feed,
+      {
+        runId,
+        status: "cancelled",
+        startedAt: "2026-06-20T00:00:01.000Z",
+        completedAt: "2026-06-20T00:00:03.000Z",
+      },
+      new Set(),
+    );
+    expect(rows.some((entry) => entry.type === "run-fold")).toBe(false);
+    expect(JSON.stringify(rows)).toContain("Run interrupted");
+  });
+
   // A Stop that lands after a lost provider cut the turn has nothing to interrupt.
   describe("a Stop recorded only as its request", () => {
     const rows = [

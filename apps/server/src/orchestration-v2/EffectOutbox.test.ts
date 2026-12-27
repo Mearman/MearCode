@@ -1215,6 +1215,11 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
           sourceRunId: runId,
           processLossCount: 0,
         });
+        // The shutdown then cuts the turn, which clients can stop until it is continued.
+        yield* recovery.reconcile("shutdown");
+        const cut = yield* projections.getRun(threadId, runId);
+        assert.equal(cut?.status, "cancelled");
+        assert.isTrue(cut?.restartRetryPending);
         yield* outbox.cancelUnsettled({
           threadId,
           effectTypes: ["provider-runtime.continue"],

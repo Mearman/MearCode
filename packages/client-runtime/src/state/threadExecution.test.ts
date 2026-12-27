@@ -381,16 +381,40 @@ describe("thread execution presentation", () => {
     ).toBe(expected);
   });
 
-  it("offers Stop while a failed restart continuation waits to start again", () => {
+  it("does not ask to retry a cut turn that is waiting or was stopped", () => {
+    const cut = { ...run("run-cut", 1, "cancelled"), completedAt: now };
+    const session = {
+      id: ProviderSessionId.make("lost-session"),
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: v2Projection.thread.providerInstanceId,
+      status: "error" as const,
+      cwd: "/repo",
+      model: null,
+      capabilities: {} as never,
+      createdAt: now,
+      updatedAt: now,
+      lastError: "The provider stopped. Check the server logs, then retry the turn.",
+    };
+    const projection = { ...v2Projection, runs: [cut], providerSessions: [session] };
+    expect(deriveThreadRuntime(projection)?.lastError).toBe(
+      "The provider stopped. Check the server logs.",
+    );
+    const failed = { ...cut, status: "failed" as const };
+    expect(deriveThreadRuntime({ ...projection, runs: [failed] })?.lastError).toBe(
+      session.lastError,
+    );
+  });
+
+  it.each(["failed", "cancelled"] as const)("offers Stop while a %s run waits", (status) => {
     const failed = {
-      ...run("run-retrying", 2, "failed"),
+      ...run("run-retrying", 2, status),
       completedAt: now,
       restartRetryPending: true as const,
     };
     const projection = { ...v2Projection, runs: [failed], turnItems: [], updatedAt: now };
 
     const runtime = deriveThreadRuntime(projection);
-    expect(runtime?.status).toBe("failed");
+    expect(runtime?.status).toBe(status);
     expect(interruptibleRunId(runtime)).toBe(failed.id);
 
     // The person has already pressed it.

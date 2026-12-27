@@ -640,6 +640,7 @@ describe("Spec: Turns cut by a lost provider", () => {
       Story.projection(t1, (p) => {
         assert.equal(notices(p).length, 1);
         assert.include(notices(p)[0], name);
+        assert.isUndefined(p.runs[0]?.continuationGivenUpAt);
       }),
     );
   });
@@ -750,6 +751,8 @@ describe("Spec: Turns cut by a lost provider", () => {
       ...(restart ? [Story.reconcile("startup")] : []),
       Story.runs(t1, ["cancelled"]),
       Story.projection(t1, (p) => assert.include(notices(p)[0], "gone")),
+      // Nobody chose this, so thread lists show it as failed.
+      Story.shell(t1, (shell) => assert.isDefined(shell.latestRunGivenUpAt)),
     );
   });
 
@@ -890,7 +893,11 @@ describe("Spec: Turns cut by a lost provider", () => {
       released(t1),
       everyAttempt,
       Story.runs(t1, ["cancelled"]),
-      Story.projection(t1, (p) => assert.deepEqual(notices(p), [])),
+      Story.projection(t1, (p) => {
+        assert.deepEqual(notices(p), []);
+        // The clients offer Stop for as long as this holds.
+        assert.deepEqual(retryPending(p), [1]);
+      }),
       // Past the first attempt's wait, so a later attempt picks the provider up.
       Story.advance("2 minutes"),
       Story.advance("1 second"),
@@ -898,7 +905,57 @@ describe("Spec: Turns cut by a lost provider", () => {
       Story.turnStarts(t1),
       Story.emit(Provider.turnCompleted(t1)),
       Story.runs(t1, ["cancelled", "completed"]),
-      Story.projection(t1, (p) => assert.deepEqual(notices(p), [])),
+      Story.projection(t1, (p) => {
+        assert.deepEqual(notices(p), []);
+        assert.deepEqual(retryPending(p), []);
+      }),
+    );
+  });
+
+  it.effect("offers Stop for a turn a restart cut until it is continued", () => {
+    const waiting = Story.make({
+      name: "restart-cut-waits",
+      continueThreadsAfterServerUpdate: true,
+      providers: { codex: { driver: "codex", reconciled: () => Effect.never } },
+    });
+    const t1 = Thread.ref("restart-cut-waits");
+    return waiting(
+      Story.runningTurn(t1, "work"),
+      Story.reconcile("startup"),
+      Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [1])),
+      Story.when(Thread.interrupt(t1, { run: 0, holdQueue: true })),
+      Story.advance("2 minutes"),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => {
+        assert.deepEqual(retryPending(p), []);
+        assert.include(notices(p)[0], "it was stopped");
+      }),
+    );
+  });
+
+  it.effect("shows a turn stopped after it was given up as stopped", () => {
+    const { replaced, retire, finish } = replacedProvider("cut-given-up-stopped");
+    const t1 = Thread.ref("cut-given-up-stopped");
+    return replaced(
+      Story.runningTurn(t1, "work"),
+      retire,
+      released(t1),
+      finish("unavailable"),
+      everyAttempt,
+      Story.projection(t1, (p) => {
+        assert.include(notices(p)[0], "not available with its current settings");
+        assert.deepEqual(retryPending(p), []);
+      }),
+      Story.shell(t1, (shell) => assert.isDefined(shell.latestRunGivenUpAt)),
+      // A client that has not yet seen the notice sends this.
+      Story.when(Thread.interrupt(t1, { run: 0, holdQueue: true })),
+      Story.projection(t1, (p) => {
+        const outcome = p.turnItems.find((item) => item.type === "run_interrupt_result");
+        assert.equal(outcome?.runId, p.runs[0]?.id);
+        // The wait for the provider is not time the turn worked.
+        assert.deepEqual(outcome?.startedAt, p.runs[0]?.completedAt);
+      }),
+      Story.shell(t1, (shell) => assert.isUndefined(shell.latestRunGivenUpAt)),
     );
   });
 
@@ -1561,8 +1618,17 @@ describe("Spec: Turns cut by a lost provider", () => {
       Story.when(Thread.interrupt(t1, { run: 1, holdQueue: true })),
       Story.advance("1 minute"),
       Story.runs(t1, ["cancelled", "failed"]),
+      Story.shell(t1, (shell) => {
+        assert.include(shell.lastError ?? "", "could not start");
+        assert.notMatch(shell.lastError ?? "", /retry the turn/iu);
+      }),
       Story.projection(t1, (p) => {
         assert.deepEqual(retryPending(p), []);
+        assert.isTrue(
+          p.turnItems.some(
+            (item) => item.type === "run_interrupt_result" && item.runId === p.runs[1]?.id,
+          ),
+        );
         assert.include(notices(p)[0], "stopped");
       }),
     );
