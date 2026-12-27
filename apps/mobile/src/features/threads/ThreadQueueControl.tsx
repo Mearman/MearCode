@@ -286,39 +286,41 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           <Text className="text-sm text-foreground-muted">
             <T>Queue paused</T>
           </Text>
-          <Button
-            label={gt`Resume queue`}
-            disabled={workspaceMissing || resuming || busyRunId !== null}
-            onPress={async () => {
-              if (workspaceMissing || busyRef.current) return;
-              busyRef.current = true;
-              setResuming(true);
-              const result = await resumeHeldQueue({
-                ...target,
-                input: { threadId: target.threadId },
-              });
-              busyRef.current = false;
-              setResuming(false);
-              // A usage limit holds the queue until the composer's Resume thread continues the run.
-              if (result._tag === "Failure") {
-                if (!isAtomCommandInterrupted(result)) {
-                  const error = squashAtomCommandFailure(result);
-                  Dialog.alert(
-                    gt`Could not resume queue`,
-                    errorDisplayMessage(error, m) ?? gt`Try again.`,
-                  );
+          {workflow.canResumeQueue ? (
+            <Button
+              label={gt`Resume queue`}
+              disabled={workspaceMissing || resuming || busyRunId !== null}
+              onPress={async () => {
+                if (workspaceMissing || busyRef.current) return;
+                busyRef.current = true;
+                setResuming(true);
+                const result = await resumeHeldQueue({
+                  ...target,
+                  input: { threadId: target.threadId },
+                });
+                busyRef.current = false;
+                setResuming(false);
+                // A usage limit holds the queue until the composer's Resume thread continues the run.
+                if (result._tag === "Failure") {
+                  if (!isAtomCommandInterrupted(result)) {
+                    const error = squashAtomCommandFailure(result);
+                    Dialog.alert(
+                      gt`Could not resume queue`,
+                      errorDisplayMessage(error, m) ?? gt`Try again.`,
+                    );
+                  }
+                  return;
                 }
-                return;
-              }
-              armAgentAwarenessLiveActivityForLocalWork({
-                environmentId: target.environmentId,
-                threadTitle: threadShell?.title ?? "",
-                projectTitle:
-                  appAtomRegistry.get(environmentServerConfigsAtom).get(target.environmentId)
-                    ?.environment.label ?? "T3 Code",
-              });
-            }}
-          />
+                armAgentAwarenessLiveActivityForLocalWork({
+                  environmentId: target.environmentId,
+                  threadTitle: threadShell?.title ?? "",
+                  projectTitle:
+                    appAtomRegistry.get(environmentServerConfigsAtom).get(target.environmentId)
+                      ?.environment.label ?? "T3 Code",
+                });
+              }}
+            />
+          ) : null}
         </View>
       ) : null}
       {editBlockedReason !== null && queuedRuns.length > 0 ? (
