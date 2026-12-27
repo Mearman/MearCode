@@ -53,11 +53,13 @@ export class RequestBlockProbe extends Context.Reference<{
 /** Longer than each platform's own limit, for one that never settles. */
 const PROBE_LIMIT_MS = 1_500;
 
+function isThisDevice(hostname: string): boolean {
+  return isLocalLoopbackHost(hostname) || normalizeHostname(hostname).endsWith(".localhost");
+}
+
 function isLocalNetworkHost(hostname: string): boolean {
   return (
     (isPrivateNetworkHost(hostname) || normalizeHostname(hostname).endsWith(".lan")) &&
-    !isLocalLoopbackHost(hostname) &&
-    !normalizeHostname(hostname).endsWith(".localhost") &&
     // VPN addresses, which the systems' local network permissions do not cover.
     !isTailnetHost(hostname) &&
     !isSharedAddressSpaceHost(hostname) &&
@@ -69,6 +71,7 @@ function isLocalNetworkHost(hostname: string): boolean {
 export function requestBlockTarget(requestUrl: string): RequestBlockTarget | null {
   const url = parseUrl(requestUrl);
   if (url === null || (url.protocol !== "http:" && url.protocol !== "https:")) return null;
+  if (isThisDevice(url.hostname)) return null;
   const secure = url.protocol === "https:";
   const localNetwork = isLocalNetworkHost(url.hostname);
   return secure || localNetwork
@@ -119,13 +122,17 @@ export function browserRequestBlock(
     readonly localNetworkDenied: boolean;
     /** The system asks before this browser may use the local network. */
     readonly needsSystemPermission: boolean;
-    /** The page came over HTTPS, so the browser itself refuses most plain HTTP requests. */
-    readonly pageIsSecure: boolean;
+    readonly pageOrigin: string;
   },
 ): RequestBlockCause | null {
+  // The page came from there, so the browser may reach it and trusts its certificate.
+  if (target.address === browser.pageOrigin) return null;
   if (target.localNetwork && browser.localNetworkDenied) return "local_network_browser";
   if (target.secure) return "certificate_possible";
-  return target.localNetwork && browser.needsSystemPermission && !browser.pageIsSecure
+  // A page that came over HTTPS may not ask most plain HTTP addresses, whatever the permission.
+  return target.localNetwork &&
+    browser.needsSystemPermission &&
+    !browser.pageOrigin.startsWith("https:")
     ? "local_network_browser"
     : null;
 }

@@ -13,9 +13,10 @@ import {
   type RelayProtectedError,
 } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
+import * as Option from "effect/Option";
 
 import { orchestrationProtocolCompatibilityError } from "./compatibility.ts";
-import { presentConnectionDiagnosis } from "./diagnosis.ts";
+import { diagnosableState, presentConnectionDiagnosis } from "./diagnosis.ts";
 import {
   mapManagedRelayError,
   mapRemoteDpopEnvironmentError,
@@ -24,7 +25,9 @@ import {
 import {
   AVAILABLE_CONNECTION_STATE,
   type ConnectionAttemptError,
+  ConnectionBlockedError,
   ConnectionTransientError,
+  RelayConnectionTarget,
   type SupervisorConnectionState,
 } from "./model.ts";
 import { ManagedRelayRequestFailedError } from "../relay/managedRelay.ts";
@@ -308,9 +311,9 @@ describe("presentConnectionDiagnosis", () => {
   it.each([
     [
       "local_network_macos",
-      "macOS may be blocking T3 Code from reaching Mac mini on your local network",
+      "Mac mini did not answer, or macOS may be blocking T3 Code from your local network",
       "System Settings > Privacy & Security > Local Network",
-      "device",
+      "server",
     ],
     [
       "local_network_ios",
@@ -320,9 +323,9 @@ describe("presentConnectionDiagnosis", () => {
     ],
     [
       "local_network_browser",
-      "This browser may not be allowed to reach Mac mini on your local network",
+      "Mac mini did not answer, or this browser is not allowed to use your local network",
       "allow this browser to use the local network",
-      "device",
+      "server",
     ],
     [
       "certificate_untrusted",
@@ -345,6 +348,17 @@ describe("presentConnectionDiagnosis", () => {
     expect(diagnosis?.steps).not.toEqual(unanswered(null)?.steps);
   });
 
+  it.each(["local_network_macos", "local_network_browser", "certificate_possible"] as const)(
+    "starts with the host and clears nothing when %s is only possible",
+    (cause) => {
+      const diagnosis = unanswered(cause);
+      expect(diagnosis?.steps[0]).toBe("Make sure T3 Code is running on Mac mini.");
+      expect(diagnosis?.hops.map(({ result }) => result)).toEqual(["unchecked", "failed"]);
+      const error = diagnosis?.facts.find(([label]) => label === "Error")?.[1];
+      expect(error).toMatch(/^https:\/\/192\.168\.1\.20:3773 did not answer, or /);
+    },
+  );
+
   it("blames the network, not the host, for an untrusted certificate on a tunnel", () => {
     const diagnosis = unanswered("certificate_untrusted", "relay");
     expect(diagnosis?.headline).toBe(
@@ -356,7 +370,7 @@ describe("presentConnectionDiagnosis", () => {
   });
 
   it("says which side to update when the versions cannot work together", () => {
-    const versions = (offset: number) => {
+    const refusal = (offset: number) => {
       const descriptor: ExecutionEnvironmentDescriptor = {
         environmentId: EnvironmentId.make("environment-1"),
         label: "Mac mini",
@@ -365,13 +379,38 @@ describe("presentConnectionDiagnosis", () => {
         orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION + offset,
         capabilities: { repositoryIdentity: true },
       };
-      const lastFailure = orchestrationProtocolCompatibilityError(descriptor);
-      return diagnose({ ...AVAILABLE_CONNECTION_STATE, phase: "blocked", lastFailure }, "direct");
+      return orchestrationProtocolCompatibilityError(descriptor)!;
     };
+    // The refusal ends the supervisor's work, so only the saved entry still has it.
+    const saved = (unsupportedFailure: ConnectionBlockedError) =>
+      diagnosableState(
+        {
+          entry: {
+            target: new RelayConnectionTarget({
+              environmentId: EnvironmentId.make("environment-1"),
+              label: "Mac mini",
+            }),
+            profile: Option.none(),
+            enabled: true,
+            unsupportedReason: unsupportedFailure.message,
+            unsupportedFailure,
+          },
+          connection: { phase: "unsupported", error: unsupportedFailure.message, traceId: null },
+        },
+        AVAILABLE_CONNECTION_STATE,
+      );
+    const versions = (offset: number) => diagnose(saved(refusal(offset))!, "relay");
     expect(versions(1)?.headline).toBe("This device runs an older T3 Code than Mac mini");
     expect(versions(1)?.steps).toEqual(["Update T3 Code on this device."]);
     expect(versions(-1)?.headline).toBe("Mac mini runs an older T3 Code");
     expect(versions(-1)?.steps).toEqual(["Update T3 Code on Mac mini."]);
+    // The guide has a section for an older host only.
+    expect(versions(1)?.moreInfoUrl).toBeNull();
+    expect(versions(-1)?.moreInfoUrl).toContain("#the-host-runs-an-older-t3-code");
+    // A refusal that names no side keeps its own text.
+    expect(
+      saved(new ConnectionBlockedError({ reason: "unsupported", detail: "incompatible" })),
+    ).toBeNull();
   });
 
   it("says a link is still being prepared, and that it retries on its own", () => {

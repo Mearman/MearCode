@@ -1,6 +1,14 @@
 import Foundation
 import Network
 
+/// Keeps a request at the address that was asked. Another one's certificate says nothing about it.
+private final class OneAddress: NSObject, URLSessionTaskDelegate {
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest
+  ) async -> URLRequest? { nil }
+}
+
 /// Reads what on this device stopped a request that got no answer. JavaScript only learns that it failed.
 enum T3RequestBlock {
   private static let limit: TimeInterval = 1
@@ -20,7 +28,7 @@ enum T3RequestBlock {
     let session = URLSession(configuration: .ephemeral)
     defer { session.finishTasksAndInvalidate() }
     do {
-      _ = try await session.data(for: request)
+      _ = try await session.data(for: request, delegate: OneAddress())
       return false
     } catch let error as URLError {
       switch error.code {

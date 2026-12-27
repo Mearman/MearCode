@@ -3,12 +3,12 @@ import { DesktopSshEnvironmentTargetSchema } from "@t3tools/contracts/ipc";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import type { MarkedText } from "../errors/translatable.ts";
 import {
   BearerConnectionTarget,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
+  type ConnectionBlockedError,
   type ConnectionTarget,
 } from "./model.ts";
 
@@ -77,8 +77,8 @@ export interface ConnectionCatalogEntry {
   readonly enabled: boolean;
   readonly pinned?: boolean;
   readonly unsupportedReason?: string;
-  /** `unsupportedReason` as marked text, when the refusal carried it. */
-  readonly i18nUnsupportedReason?: MarkedText;
+  /** The refusal that `unsupportedReason` is the text of. */
+  readonly unsupportedFailure?: ConnectionBlockedError;
   readonly serverUpdateRequired?: boolean;
 }
 

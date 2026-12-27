@@ -6,6 +6,7 @@ import { BearerConnectionProfile, type ConnectionRoute } from "./catalog.ts";
 import {
   BearerConnectionTarget,
   ConnectionBlockedError,
+  type ConnectionFailureCause,
   ConnectionTransientError,
 } from "./model.ts";
 import { explainingFailure, routeHealthText, routeOrigin } from "./routeHealth.ts";
@@ -52,6 +53,24 @@ describe("explainingFailure", () => {
     expect(explainingFailure([{ error: denied, answered: false }, ...recorded], silence)).toBe(
       refusal,
     );
+  });
+
+  it("ranks a possible cause over silence and under one that T3 Connect reported", () => {
+    const failed = (hop: "tunnel" | "server", failureCause: ConnectionFailureCause) => ({
+      error: new ConnectionTransientError({ reason: "network", hop, failureCause, detail: hop }),
+      answered: false,
+    });
+    const tunnel = failed("tunnel", "tunnel_down");
+    for (const cause of [
+      "local_network_macos",
+      "local_network_browser",
+      "certificate_possible",
+    ] as const) {
+      const guess = failed("server", cause);
+      expect(explainingFailure([guess], silence)).toBe(guess.error);
+      expect(explainingFailure([guess, tunnel], guess.error)).toBe(tunnel.error);
+      expect(explainingFailure([guess, tunnel], silence)).toBe(tunnel.error);
+    }
   });
 
   it("keeps a wait for approval, which says what happens next", () => {

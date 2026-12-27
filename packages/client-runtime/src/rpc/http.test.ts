@@ -8,7 +8,12 @@ import {
   makeEnvironmentHttpApiGroupClient,
   makeEnvironmentHttpApiUrlBuilder,
 } from "./http.ts";
-import { browserRequestBlock, RequestBlockProbe, requestBlockTarget } from "./requestBlock.ts";
+import {
+  browserRequestBlock,
+  nativeRequestBlock,
+  RequestBlockProbe,
+  requestBlockTarget,
+} from "./requestBlock.ts";
 
 const recordingClient = (requested: Array<string>) =>
   HttpClient.make((request, url) => {
@@ -67,8 +72,13 @@ describe("a request that got no answer", () => {
       expect(yield* blockOf(lan)).toEqual({ cause: "local_network_macos", address: lan });
       const secure = "https://desk.example.test";
       expect(yield* blockOf(secure)).toEqual({ cause: "certificate_untrusted", address: secure });
-      // Neither permission covers this device itself or a VPN.
-      for (const origin of ["http://127.0.0.1:3773", "http://100.101.102.3:3773"]) {
+      // This device itself is never the cause, and the permission does not cover a VPN.
+      for (const origin of [
+        "http://127.0.0.1:3773",
+        "https://localhost:3773",
+        "https://desk.localhost:3773",
+        "http://100.101.102.3:3773",
+      ]) {
         expect(yield* blockOf(origin)).toBeUndefined();
       }
       expect(asked).toEqual([lan, secure]);
@@ -95,7 +105,7 @@ describe("a request that got no answer", () => {
       browserRequestBlock(requestBlockTarget(origin)!, {
         localNetworkDenied: false,
         needsSystemPermission: false,
-        pageIsSecure: false,
+        pageOrigin: "http://192.168.1.30:3773",
         ...browser,
       });
     expect(guess("https://192.168.1.20:3773", {})).toBe("certificate_possible");
@@ -106,5 +116,31 @@ describe("a request that got no answer", () => {
       "local_network_browser",
     );
     expect(guess("http://192.168.1.20:3773", {})).toBeNull();
+    // A page that came over HTTPS may not ask plain HTTP at all.
+    expect(
+      guess("http://192.168.1.20:3773", {
+        needsSystemPermission: true,
+        pageOrigin: "https://app.example.test",
+      }),
+    ).toBeNull();
+  });
+
+  it("blames nothing for the address that served the page", () => {
+    for (const pageOrigin of ["http://192.168.1.20:3773", "https://desk.example.test"]) {
+      expect(
+        browserRequestBlock(requestBlockTarget(`${pageOrigin}/api`)!, {
+          localNetworkDenied: true,
+          needsSystemPermission: true,
+          pageOrigin,
+        }),
+      ).toBeNull();
+    }
+  });
+
+  it("reads what a mobile app's system answered", () => {
+    expect(nativeRequestBlock("certificate")).toBe("certificate_untrusted");
+    expect(nativeRequestBlock("local-network")).toBe("local_network_ios");
+    // Expo answers null and Nitro undefined, and a newer app may name more.
+    for (const other of [null, undefined, "other"]) expect(nativeRequestBlock(other)).toBeNull();
   });
 });

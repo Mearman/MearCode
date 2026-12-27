@@ -4,15 +4,26 @@ import {
   type RequestBlockTarget,
 } from "@t3tools/client-runtime/rpc";
 import type { AuthClientPresentationMetadata } from "@t3tools/contracts/auth";
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
 import * as Effect from "effect/Effect";
 
+interface Page {
+  readonly desktopBridge?: Pick<DesktopBridge, "readRequestBlock"> | undefined;
+  readonly location: { readonly origin: string };
+  readonly navigator: {
+    readonly permissions: {
+      readonly query: (descriptor: PermissionDescriptor) => Promise<{ readonly state: string }>;
+    };
+  };
+}
+
 /** False when the browser has no such permission, or has not been asked. */
-async function isLocalNetworkDenied(): Promise<boolean> {
+async function isLocalNetworkDenied({ permissions }: Page["navigator"]): Promise<boolean> {
   // Chromium's current name and the one before it. A browser rejects a name it does not know.
   for (const name of ["local-network", "local-network-access"]) {
     try {
       // TypeScript's list of permissions lacks both names.
-      const { state } = await navigator.permissions.query({ name: name as PermissionName });
+      const { state } = await permissions.query({ name: name as PermissionName });
       return state === "denied";
     } catch {
       continue;
@@ -25,8 +36,9 @@ async function isLocalNetworkDenied(): Promise<boolean> {
 export const readBlockedRequest = Effect.fn("web.connectionPlatform.readBlockedRequest")(function* (
   target: RequestBlockTarget,
   client: Pick<AuthClientPresentationMetadata, "os" | "browser">,
+  page: Page = window,
 ): Effect.fn.Return<RequestBlockCause | null> {
-  const bridge = window.desktopBridge;
+  const bridge = page.desktopBridge;
   if (bridge !== undefined) {
     const block = yield* Effect.promise(
       async () =>
@@ -39,9 +51,10 @@ export const readBlockedRequest = Effect.fn("web.connectionPlatform.readBlockedR
     return block === "certificate" ? "certificate_untrusted" : "local_network_macos";
   }
   return browserRequestBlock(target, {
-    localNetworkDenied: target.localNetwork && (yield* Effect.promise(isLocalNetworkDenied)),
+    localNetworkDenied:
+      target.localNetwork && (yield* Effect.promise(() => isLocalNetworkDenied(page.navigator))),
     // macOS never asks for Safari.
     needsSystemPermission: client.os === "macOS" && client.browser !== "Safari",
-    pageIsSecure: window.location.protocol === "https:",
+    pageOrigin: page.location.origin,
   });
 });

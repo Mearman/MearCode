@@ -36,13 +36,13 @@ export function requestBlockHeadline(
       );
     case "local_network_macos":
       return resolve(
-        msg`macOS may be blocking T3 Code from reaching ${{ host }} on your local network`,
+        msg`${{ host }} did not answer, or macOS may be blocking T3 Code from your local network`,
       );
     case "local_network_ios":
       return resolve(msg`T3 Code may not be allowed to reach ${{ host }} on your local network`);
     case "local_network_browser":
       return resolve(
-        msg`This browser may not be allowed to reach ${{ host }} on your local network`,
+        msg`${{ host }} did not answer, or this browser is not allowed to use your local network`,
       );
   }
 }
@@ -77,11 +77,11 @@ export function requestBlockSteps(
         resolve(CHECK_CERTIFICATE_IN_BROWSER),
       ];
     case "local_network_macos":
-      return [resolve(ALLOW_ON_MAC)];
+      return [resolve(msg`Make sure T3 Code is running on ${{ host }}.`), resolve(ALLOW_ON_MAC)];
     case "local_network_ios":
       return [resolve(ALLOW_ON_IOS)];
     case "local_network_browser":
-      return [resolve(ALLOW_BROWSER)];
+      return [resolve(msg`Make sure T3 Code is running on ${{ host }}.`), resolve(ALLOW_BROWSER)];
   }
 }
 
@@ -100,7 +100,7 @@ export function requestBlockDetail({ cause, address }: RequestBlock): MarkedText
       ];
     case "local_network_macos":
       return [
-        msg`T3 Code may not be allowed to reach ${{ address }} on your local network.`,
+        msg`${{ address }} did not answer, or macOS may be blocking T3 Code from your local network.`,
         ALLOW_ON_MAC,
       ];
     case "local_network_ios":
@@ -110,7 +110,7 @@ export function requestBlockDetail({ cause, address }: RequestBlock): MarkedText
       ];
     case "local_network_browser":
       return [
-        msg`This browser may not be allowed to reach ${{ address }} on your local network.`,
+        msg`${{ address }} did not answer, or this browser is not allowed to use your local network.`,
         ALLOW_BROWSER,
       ];
   }

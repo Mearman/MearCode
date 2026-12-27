@@ -291,14 +291,12 @@ function mapEnvironmentAuthInvalidError(
   });
 }
 
-/** A request this device stopped: a certificate fails at the other end, the local network here. */
+/** A request this device stopped, or may have. Only iOS says for certain that it never left. */
 function requestBlockError(block: RequestBlock, via: "relay" | "direct"): ConnectionTransientError {
-  const isCertificate =
-    block.cause === "certificate_untrusted" || block.cause === "certificate_possible";
   return new ConnectionTransientError({
     reason: "network",
     ...translatableDetail(...requestBlockDetail(block)),
-    hop: !isCertificate ? "device" : via === "relay" ? "tunnel" : "server",
+    hop: block.cause === "local_network_ios" ? "device" : via === "relay" ? "tunnel" : "server",
     via,
     failureCause: block.cause,
   });

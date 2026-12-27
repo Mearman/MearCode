@@ -1180,6 +1180,44 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
     );
   });
 
+  it.effect("says what this device blocked when a check beside a connection finds it", () => {
+    const lan = "http://192.168.1.77:3773";
+    const tunnel = "https://beside-a-checked-lan.example.test";
+    const box = Story.Host.define("env-checked-lan", {
+      label: "Checked LAN Box",
+      httpBaseUrl: lan,
+      aliasOrigins: [tunnel],
+    });
+
+    return Story.make({
+      name: "a-blocked-lan-found-by-a-check",
+      initialNetworkStatus: "offline",
+      hosts: [box],
+      extraLayer: Layer.succeed(RequestBlockProbe, {
+        read: Effect.fn("RequestBlockProbe.read")(() =>
+          Effect.succeed("local_network_ios" as const),
+        ),
+      }),
+    })(
+      Connection.setEndpoint(box, { origin: lan, httpSilent: true }),
+      Story.Client.registerBearer(box, { httpBaseUrl: lan, connectionId: "bearer:lan" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: tunnel, connectionId: "bearer:tunnel" }),
+      Story.settle(),
+      Story.Network.setStatus("online"),
+      Story.settle(),
+      Story.advance("1 second"),
+      Story.Client.awaitConnected(box, { minGeneration: 1 }),
+      // The connect saw only silence there, so the cause can come from nothing but the check.
+      Connection.setEndpoint(box, { origin: lan, httpSilent: false, httpNetworkError: true }),
+      Story.advance("61 seconds"),
+      Story.settle(),
+      Connection.expectRouteHealth(box, {
+        failures: { "bearer:lan": "network" },
+        lastRouteId: "bearer:tunnel",
+      }),
+    );
+  });
+
   it.effect("lists a silent route and a refusing one listed after it", () => {
     const lan = "http://192.168.1.72:3773";
     const tailnet = "http://100.101.102.72:3773";

@@ -70,15 +70,15 @@ function unsupportedState(
   entry: ConnectionCatalogEntry,
 ): Pick<
   ConnectionCatalogEntry,
-  "unsupportedReason" | "i18nUnsupportedReason" | "serverUpdateRequired"
+  "unsupportedReason" | "unsupportedFailure" | "serverUpdateRequired"
 > {
   return {
     ...(entry.unsupportedReason === undefined
       ? {}
       : { unsupportedReason: entry.unsupportedReason }),
-    ...(entry.i18nUnsupportedReason === undefined
+    ...(entry.unsupportedFailure === undefined
       ? {}
-      : { i18nUnsupportedReason: entry.i18nUnsupportedReason }),
+      : { unsupportedFailure: entry.unsupportedFailure }),
     ...(entry.serverUpdateRequired === true ? { serverUpdateRequired: true } : {}),
   };
 }
@@ -661,7 +661,7 @@ export const make = Effect.gen(function* () {
     }
     const {
       unsupportedReason: _reason,
-      i18nUnsupportedReason: _text,
+      unsupportedFailure: _failure,
       serverUpdateRequired: _update,
       ...rest
     } = next;
@@ -1312,9 +1312,9 @@ export const make = Effect.gen(function* () {
           return yield* new ConnectionBlockedError({
             reason: "unsupported",
             detail: entry.unsupportedReason,
-            ...(entry.i18nUnsupportedReason === undefined
+            ...(entry.unsupportedFailure?.i18nMessage === undefined
               ? {}
-              : { i18nMessage: entry.i18nUnsupportedReason }),
+              : { i18nMessage: entry.unsupportedFailure.i18nMessage }),
           });
         }
         if (entry.enabled === enabled && !retryUnsupported) {
@@ -1326,7 +1326,7 @@ export const make = Effect.gen(function* () {
         // A cached rejection can outlive a server update.
         const {
           unsupportedReason: _reason,
-          i18nUnsupportedReason: _text,
+          unsupportedFailure: _failure,
           serverUpdateRequired: _update,
           ...rest
         } = entry;
@@ -1452,7 +1452,7 @@ export const make = Effect.gen(function* () {
           return;
         const {
           unsupportedReason: _previousReason,
-          i18nUnsupportedReason: _previousText,
+          unsupportedFailure: _previousFailure,
           serverUpdateRequired: _previousUpdateRequired,
           ...rest
         } = entry;
@@ -1463,9 +1463,7 @@ export const make = Effect.gen(function* () {
             : {
                 ...rest,
                 unsupportedReason: error.message,
-                ...(error.i18nMessage === undefined
-                  ? {}
-                  : { i18nUnsupportedReason: error.i18nMessage }),
+                unsupportedFailure: error,
                 ...(error.serverUpdateRequired === true ? { serverUpdateRequired: true } : {}),
               };
         const lease = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);

@@ -642,7 +642,7 @@ export const Connection = {
         }
         if (expected.unsupported !== undefined) {
           expect(entry.unsupportedReason !== undefined).toBe(expected.unsupported);
-          expect(entry.i18nUnsupportedReason !== undefined).toBe(expected.unsupported);
+          expect(entry.unsupportedFailure?.i18nMessage !== undefined).toBe(expected.unsupported);
         }
         if (expected.alternateRouteCount !== undefined) {
           expect(entry.alternateRoutes ?? []).toHaveLength(expected.alternateRouteCount);

@@ -5,6 +5,7 @@ import {
   type ConnectionDiagnosis,
   connectionDiagnosisText,
   connectionRoutes,
+  diagnosableState,
   hasRelayRoute,
   presentConnectionDiagnosis,
 } from "@t3tools/client-runtime/connection";
@@ -39,13 +40,13 @@ export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
   const relayStatus = useRelayEnvironmentDiscovery().environments.get(environmentId)?.status;
   const routes = connectionRoutes(environment.entry);
   const relayOnly = routes.length === 1 && hasRelayRoute(environment.entry);
-  const phase = environment.connection.phase;
+  const diagnosable = diagnosableState(environment, state);
   const diagnosis =
-    environment.entry.enabled && phase !== "connected" && phase !== "unsupported"
+    diagnosable !== null
       ? presentConnectionDiagnosis(
           {
             hostLabel: environment.label,
-            state,
+            state: diagnosable,
             via: relayOnly ? "relay" : "direct",
             // With a direct route as well, the relay's health says nothing about the route in use.
             relayStatus: relayOnly ? Option.getOrNull(relayStatus ?? Option.none()) : null,
@@ -144,7 +145,8 @@ export function ConnectionDiagnosisPanel({
 }: {
   readonly hostLabel: string;
   readonly diagnosis: ConnectionDiagnosis;
-  readonly onRetry: () => void;
+  /** Null when only an update can help. */
+  readonly onRetry: (() => void) | null;
   readonly reloadsToRetry: boolean;
   readonly onAddRoute: (() => void) | null;
 }) {
@@ -213,14 +215,16 @@ export function ConnectionDiagnosisPanel({
         ))}
       </dl>
       <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          onClick={reloadsToRetry ? retryClerkLoad : onRetry}
-        >
-          {reloadsToRetry ? <T>Reload</T> : <T>Retry now</T>}
-        </Button>
+        {reloadsToRetry || onRetry ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={reloadsToRetry ? retryClerkLoad : (onRetry ?? undefined)}
+          >
+            {reloadsToRetry ? <T>Reload</T> : <T>Retry now</T>}
+          </Button>
+        ) : null}
         <Button
           type="button"
           size="xs"

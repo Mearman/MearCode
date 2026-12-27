@@ -4,6 +4,7 @@ import {
   type ConnectionDiagnosis,
   connectionRoutes,
   connectionStatusText,
+  diagnosableState,
   type EnvironmentConnectionPresentation,
   type EnvironmentPresentation,
   hasRelayRoute,
@@ -59,15 +60,14 @@ export function connectionDiagnosis(
   state: SupervisorConnectionState,
   resolve: MessageResolver,
 ): ConnectionDiagnosis | null {
-  if (presentation === null || !presentation.entry.enabled) return null;
-  const phase = presentation.connection.phase;
-  if (phase === "connected" || phase === "unsupported") return null;
+  const diagnosable = presentation === null ? null : diagnosableState(presentation, state);
+  if (presentation === null || diagnosable === null) return null;
   const relayOnly =
     connectionRoutes(presentation.entry).length === 1 && hasRelayRoute(presentation.entry);
   return presentConnectionDiagnosis(
     {
       hostLabel: presentation.entry.target.label,
-      state,
+      state: diagnosable,
       via: relayOnly ? "relay" : "direct",
       clientVersion: t3Platform().appVersion(),
       serverVersion: presentation.serverConfig?.environment.serverVersion,

@@ -118,7 +118,7 @@ describe("a host whose version cannot work with this client", () => {
           {
             ...entry(FIRST),
             unsupportedReason: refusal.message,
-            i18nUnsupportedReason: refusal.i18nMessage!,
+            unsupportedFailure: refusal,
           },
         ],
       ]),
