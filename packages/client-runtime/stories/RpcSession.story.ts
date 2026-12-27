@@ -395,24 +395,37 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
     );
   });
 
-  it.effect("shows a link as slow when timed requests are given up on while frames arrive", () => {
+  // A supervisor replaces a socket whose own probe stays silent, so the session is opened alone.
+  it.effect("judges a link by timed requests given up on while frames arrive", () => {
     const host = Rpc.box("rpc-slow-unanswered");
-    return Story.make({
-      name: "rpc-slow-unanswered",
-      hosts: [host],
-      connection: { pingInterval: "10 seconds" },
-    })(
-      ...connectWithoutPongs(host),
+    const unanswered = [
+      Rpc.probe(host, { background: true, giveUpAfter: "15 seconds" }),
+      Rpc.sendPong(host, { count: 3, interval: "5 seconds" }),
+      Story.settle(),
+    ];
+    return Story.make({ name: "rpc-slow-unanswered", hosts: [host] })(
+      Rpc.openDirect(host, { sessionOptions: { pingInterval: "10 seconds" } }),
       Story.Host.setProbeBehavior(host, { mode: "silent" }),
-      ...repeat(4, [
-        Rpc.probe(host, { background: true, giveUpAfter: "15 seconds" }),
-        Rpc.sendPong(host, { count: 4, interval: "5 seconds" }),
-        Story.settle(),
-      ]),
+      ...repeat(3, unanswered),
+      Rpc.expectDirectLinkSlow(host, false),
+      ...unanswered,
+      Rpc.expectDirectLinkSlow(host, true),
       Rpc.expectPings(host, 0),
-      Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: true }),
+      Rpc.expectDirectOpen(host),
+      Rpc.closeDirect(host),
     );
   });
+
+  const wakeWithLateProbe = (
+    host: ReturnType<typeof Rpc.box>,
+    reason: "application-active-probe" | "application-active",
+  ) => [
+    Story.Network.wakeup(reason),
+    Story.advance("2 seconds"),
+    Story.settle(),
+    Story.advance("10 seconds"),
+    Story.Connection.expectState(host, { phase: "connected", generation: 1 }),
+  ];
 
   it.effect("does not show a link as slow for a late first reply after each resume", () => {
     const host = Rpc.box("rpc-slow-resume");
@@ -423,14 +436,25 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
     })(
       Story.Client.registerBearer(host, { bearerToken: "wire-token" }),
       Story.Client.awaitConnected(host, { minGeneration: 1 }),
+      // The probe has to beat the replacement that a resume dials beside the socket.
+      Story.Connection.setEndpoint(host, { httpDelay: "8 seconds" }),
       Story.Host.setProbeBehavior(host, { mode: "ok", delay: "2 seconds" }),
-      ...repeat(6, [
-        Story.Network.wakeup("application-active-probe"),
-        Story.advance("3 seconds"),
-        Story.settle(),
-        Story.advance("9 seconds"),
-      ]),
-      Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: false }),
+      ...repeat(6, wakeWithLateProbe(host, "application-active-probe")),
+      Story.Connection.expectState(host, { minConfirmedResumes: 6, slow: false }),
+    );
+  });
+
+  it.effect("still shows a slow link when its tab is switched to every few seconds", () => {
+    const host = Rpc.box("rpc-slow-tab");
+    return Story.make({
+      name: "rpc-slow-tab",
+      hosts: [host],
+      connection: { pingInterval: "10 seconds" },
+    })(
+      ...connectWithoutPongs(host),
+      Story.Host.setProbeBehavior(host, { mode: "ok", delay: "2 seconds" }),
+      ...repeat(5, wakeWithLateProbe(host, "application-active")),
+      Story.Connection.expectState(host, { slow: true }),
     );
   });
 
