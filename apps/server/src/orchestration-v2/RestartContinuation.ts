@@ -5,6 +5,7 @@ import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import { SECRET_READ_LIMIT } from "@t3tools/secret-provider-core/server/driver";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -313,6 +314,9 @@ const readContinuation = Effect.fn("RestartContinuation.readContinuation")(funct
   })).messages.find((message) => message.id === source.userMessageId);
   if (sourceMessage !== undefined && isNativeMaintenanceCommand(sourceMessage))
     return yield* skip("maintenance-command");
+  const { instanceId } = source.modelSelection;
+  if (!resolveProjectProviderInstanceEnabled(enabled, projection.thread.projectId, instanceId))
+    return yield* refuse("instance-disabled");
   return { source, projection, messageId, refuse, skip };
 });
 
@@ -345,26 +349,17 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
   function* (input: RestartContinuationInput) {
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
-    const awaited = (yield* threads.getThreadRecords(input.threadId, ["runs"], {
-      runIds: [input.sourceRunId],
-    })).runs.find((run) => run.id === input.sourceRunId);
-    // Before the reads below, so that a Stop or a change made meanwhile still counts.
-    if (awaited !== undefined) {
-      yield* providerAdapters
-        .awaitInstance(awaited.modelSelection.instanceId)
-        .pipe(Effect.timeoutOption(PROVIDER_WAIT_LIMIT));
-    }
+    // A turn that will not be continued must not hold the thread's other effects for the wait.
+    const eligible = yield* readContinuation(input);
+    if (eligible === undefined) return;
+    const { instanceId } = eligible.source.modelSelection;
+    yield* providerAdapters
+      .awaitInstance(instanceId)
+      .pipe(Effect.timeoutOption(PROVIDER_WAIT_LIMIT));
+    // Read again, so that a Stop or a change made during the wait still counts.
     const continuation = yield* readContinuation(input);
     if (continuation === undefined) return;
     const { source, projection, messageId, refuse, skip } = continuation;
-    const { instanceId } = source.modelSelection;
-    if (
-      !(yield* threads.isProviderInstanceEnabledForProject({
-        projectId: projection.thread.projectId,
-        instanceId,
-      }))
-    )
-      return yield* refuse("instance-disabled");
     // Dispatching without an adapter stores a rejected receipt, which every later attempt replays.
     yield* providerAdapters.get(instanceId);
     const note = restartContinuationNote(

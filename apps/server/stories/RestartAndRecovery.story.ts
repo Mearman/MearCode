@@ -1004,6 +1004,31 @@ describe("Spec: Turns cut by a lost provider", () => {
     );
   });
 
+  it.effect.each([
+    { name: "that was stopped", stopped: true, reason: "it was stopped" },
+    { name: "whose provider is turned off", stopped: false, reason: "turned off" },
+  ])("refuses a cut turn $name without waiting for its provider", ({ stopped, reason }) => {
+    const waiting = Story.make({
+      name: `cut-refused-at-once-${String(stopped)}`,
+      continueThreadsAfterServerUpdate: true,
+      providers: { codex: { driver: "codex", reconciled: () => Effect.never } },
+    });
+    const t1 = Thread.ref(`cut-refused-at-once-${String(stopped)}`);
+    return waiting(
+      Story.runningTurn(t1, "work"),
+      ...(stopped ? [] : [turnOff]),
+      Story.emitBeforeEffects(
+        lost(t1),
+        ...(stopped ? [Thread.interrupt(t1, { run: 0, followRestart: true })] : []),
+      ),
+      // The wait never ends and no time passes, so a refusal that waited would not be here.
+      Story.projection(t1, (p) => {
+        assert.lengthOf(notices(p), 1);
+        assert.include(notices(p)[0], reason);
+      }),
+    );
+  });
+
   it.effect("names a Stop over an unavailable provider", () => {
     const { replaced, retire, finish } = replacedProvider("cut-stopped-while-replaced");
     const t1 = Thread.ref("cut-stopped-while-replaced");
