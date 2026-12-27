@@ -434,7 +434,7 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
       device.looks,
       other.looks,
       Story.when(other.stored(Thread.send(t, "go on"), { own: ["own-stop"] })),
-      Story.turnStarts(t, "waiting"),
+      Story.turnStarts(t, /go on$/),
       Story.reconcile("startup", {
         beforeEffects: [device.stored(Thread.send(t, "too early"), { own: ["own-stop"] })],
       }),
@@ -494,15 +494,16 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
       }),
     ),
   ];
-  for (const [kind, command] of [
-    ["Resume", (t: ThreadId) => Thread.resumeQueue(t)],
-    ["Send now", (t: ThreadId) => Thread.startQueued(t)],
+  for (const [kind, command, starts] of [
+    ["Resume", (t: ThreadId) => Thread.resumeQueue(t), /waiting$/],
+    ["Send now", (t: ThreadId) => Thread.startQueued(t), /waiting$/],
     [
       "a stored message",
       (t: ThreadId, device: ReturnType<typeof deviceOn>) => device.stored(Thread.send(t, "stored")),
+      /stored$/,
     ],
   ] as const) {
-    it.effect(`starts the queue at once for ${kind} after a Stop ended the retries`, () => {
+    it.effect(`starts a turn at once for ${kind} after a Stop ended the retries`, () => {
       const t = Thread.ref("stored-stopped-retry");
       const device = deviceOn(t);
       return story(
@@ -514,12 +515,12 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
         Story.runs(t, ["cancelled", "queued:held", "failed"]),
         device.looks,
         Story.when(command(t, device)),
-        Story.turnStarts(t, "waiting"),
+        Story.turnStarts(t, starts),
       );
     });
   }
 
-  it.effect("starts the queue when the retry of a continuation could not be stored", () => {
+  it.effect("holds the queue for the failure when no retry of a continuation was stored", () => {
     const t = Thread.ref("stored-retry-lost");
     const device = deviceOn(t);
     return story(
@@ -530,8 +531,12 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
       ...continuationRetries(t),
       Story.failWrites(false, "provider-runtime.continue"),
       Story.runs(t, ["cancelled", "queued", "failed"]),
-      Story.advance("2 minutes"),
-      Story.turnStarts(t, "stored"),
+      Story.advance("121 seconds"),
+      // As when the last retry failed: it says why it waits, and Resume starts it.
+      Story.runs(t, ["cancelled", "queued:held", "failed"]),
+      Story.shell(t, (shell) => assert.deepEqual(shell.sendState?.holdCauses, ["provider_failed"])),
+      Story.when(Thread.resumeQueue(t)),
+      Story.turnStarts(t, /stored$/),
     );
   });
 

@@ -574,6 +574,19 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               candidate.effect_type = 'provider-turn.interrupt'
               AND active.effect_type = 'provider-turn.steer'
             )
+            -- A continuation of a turn that was stopped starts nothing once it is due.
+            AND NOT (
+              active.effect_type = 'provider-runtime.continue'
+              AND active.status = 'pending'
+              AND EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_turn_items AS stop_request
+                  INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
+                WHERE stop_request.thread_id = active.thread_id
+                  AND stop_request.run_id = json_extract(active.payload_json, '$.sourceRunId')
+                  AND stop_request.type = 'run_interrupt_request'
+                  AND stop_request.status <> 'cancelled'
+              )
+            )
         )
       `;
 
