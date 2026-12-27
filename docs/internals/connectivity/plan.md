@@ -1323,7 +1323,7 @@ Serves #118, #111, #140, #110, #109 and #115.
   - MearCode and upstream's app on one computer appear as two environments, with the host slots used recorded. (#109.6)
   - Neither a passkey nor a provider sign-in is offered. (#109.7)
   - With T3 Connect unavailable, everything that does not name it works. (#71.5, #109.9)
-- **Fails without it:** Test over every sign-in surface of a MearCode build. It fails where Clerk's dialog still offers a passkey, which the hidden provider buttons do not cover, and it guards the merge from upstream: removing the fork check in `signInMethods.ts` or `clerkAppearance.ts` fails it.
+- **Fails without it:** Test over every sign-in surface of a MearCode build. It fails where Clerk's dialog still offers a passkey, which the hidden provider buttons do not cover, and it guards the merge from upstream: removing the fork check in `signInMethods.ts`, `clerkAppearance.ts` or mobile's `AccountView.tsx` fails it.
 - **Surfaces:** Desktop, CLI, mobile and mobile-nitro.
 - **Upstream has the gap:** No: upstream's builds have it on.
 - **Only the user:** Sign in on a release build and on a second device that is on another network.

@@ -22,6 +22,48 @@ const PASSKEYS = {
   isPlatformAuthenticatorSupported: async () => true,
 };
 
+// What the clients take from Clerk that shows or starts no sign-in of its own.
+const HARMLESS_EXPORTS = new Set([
+  "clerkJSScriptUrl",
+  "clerkUIScriptUrl",
+  "getClerkInstance",
+  "passkeys",
+  "resourceCache",
+  "tokenCache",
+  "useAuth",
+  "useClerk",
+  "UserButton",
+  "UserProfileView",
+  "useUser",
+]);
+
+/** Everything in `source` that could show or start a sign-in without going through Clerk's dialog. */
+function signInStarts(source: string): string[] {
+  const taken = [
+    ...source.matchAll(
+      /\b(?:import|export)\s+(?!type\b)([^;"']*?)\s+from\s+["']@clerk\/[^"']+["']/g,
+    ),
+  ].flatMap(([, clause = ""]) =>
+    clause
+      .split(/[{},]/)
+      .map((name) => name.trim())
+      .filter((name) => name !== "" && !name.startsWith("type "))
+      .map((name) => (name.startsWith("*") ? name : name.replace(/\s+as\s.*$/, ""))),
+  );
+  return [
+    ...taken.filter((name) => !HARMLESS_EXPORTS.has(name)),
+    ...[...source.matchAll(/\bimport\(\s*["']@clerk\//g)].map(() => "import()"),
+    // `useClerk` reaches the sign-in resources only through its client.
+    ...[...source.matchAll(/\bclient\??\.(signIn|signUp)\b/g)].map(([, name]) => `client.${name}`),
+    ...[...source.matchAll(/\{[^{}]*\b(signIn|signUp)\b[^{}]*\}\s*=\s*\w+\??\.client\b/g)].map(
+      ([, name]) => `client.${name}`,
+    ),
+    ...[...source.matchAll(/\.(redirectToSign\w+|mountSign\w+|openGoogleOneTap)\b/g)].map(
+      ([, name]) => name ?? "",
+    ),
+  ];
+}
+
 /** What each sign-in surface of a build offers. A build's product name is read as modules load. */
 async function surfacesOf(productName: string | undefined) {
   vi.resetModules();
@@ -45,6 +87,8 @@ async function surfacesOf(productName: string | undefined) {
       hidden: ["socialButtonsRoot", "dividerRow", "alternativeMethods"].filter(
         (element) => elements[element] === "hidden",
       ),
+      // The email code card alone: the second factor's link leads to the backup codes.
+      linksToOtherMethods: elements.footerAction__alternativeMethods ?? "everywhere",
       passkeys: [
         passkeys.isSupported(),
         await passkeys.isAutoFillSupported(),
@@ -69,6 +113,9 @@ describe("sign-in surfaces", () => {
       firstRunLoading: ["email"],
       dialog: {
         hidden: ["socialButtonsRoot", "dividerRow", "alternativeMethods"],
+        linksToOtherMethods: {
+          ".cl-signIn-emailCode &, .cl-userVerification-emailCode &": { display: "none" },
+        },
         passkeys: [false, false, false],
       },
       desktop: true,
@@ -80,41 +127,60 @@ describe("sign-in surfaces", () => {
     expect(await surfacesOf(undefined)).toEqual({
       firstRun: ["github", "google", "email", "passkey"],
       firstRunLoading: ["github", "google", "email", "passkey"],
-      dialog: { hidden: [], passkeys: [true, true, true] },
+      dialog: { hidden: [], linksToOtherMethods: "everywhere", passkeys: [true, true, true] },
       desktop: true,
       browser: true,
     });
   });
 
   // The cases above cover every surface only while nothing else starts a sign-in.
-  it("are the first-run page and Clerk's dialog", () => {
-    const root = NodePath.resolve(import.meta.dirname, "../..");
-    const sources = NodeFS.readdirSync(root, { recursive: true })
-      .map((file) => String(file).replaceAll("\\", "/"))
-      .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file))
-      .map((file) => ({ file, text: NodeFS.readFileSync(NodePath.join(root, file), "utf8") }));
-    const matching = (pattern: RegExp) =>
-      sources
-        .filter(({ text }) => pattern.test(text))
-        .map(({ file }) => file)
-        .toSorted();
-    const shells = [
-      "components/clerk/BrowserManagedAuthShell.tsx",
-      "components/clerk/ElectronManagedAuthShell.tsx",
-    ];
-
-    expect(matching(/<ClerkProvider\b/)).toEqual(shells);
-    expect(matching(/<ClerkProvider\b[^>]*\sappearance=\{clerkAppearance\}/)).toEqual(shells);
-    expect(matching(/<ClerkProvider\b[^>]*\spasskeys=\{offeredPasskeys\(passkeys\)\}/)).toEqual([
-      "components/clerk/ElectronManagedAuthShell.tsx",
-    ]);
-    expect(matching(/\bauthenticateWith(?:Redirect|Popup|Passkey)\b|\bopenGoogleOneTap\b/)).toEqual(
-      ["components/onboarding/DesktopSignInStep.tsx"],
+  it("are the only places in the clients that start one", () => {
+    const apps = NodePath.resolve(import.meta.dirname, "../../../..");
+    const starts = ["web/src", "mobile/src"].flatMap((root) =>
+      NodeFS.readdirSync(NodePath.join(apps, root), { recursive: true })
+        .map((file) => `${root}/${String(file).replaceAll("\\", "/")}`)
+        .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file))
+        .flatMap((file) => {
+          const found = signInStarts(NodeFS.readFileSync(NodePath.join(apps, file), "utf8"));
+          return found.length > 0 ? [[file, found] as const] : [];
+        }),
     );
-    expect(
-      matching(
-        /import \{[^}]*\b(?:SignIn|SignUp|useSignIn|useSignUp|GoogleOneTap)\w*\b[^}]*\} from "@clerk\//,
-      ),
-    ).toEqual([]);
+    expect(Object.fromEntries(starts)).toEqual({
+      "web/src/components/clerk/BrowserManagedAuthShell.tsx": ["ClerkProvider"],
+      "web/src/components/clerk/ElectronManagedAuthShell.tsx": ["ClerkProvider"],
+      "web/src/components/onboarding/DesktopSignInStep.tsx": ["client.signIn", "client.signIn"],
+      "mobile/src/features/cloud/AccountView.tsx": ["AuthView"],
+      "mobile/src/features/cloud/CloudAuthProvider.tsx": ["ClerkProvider"],
+      "mobile/src/features/cloud/EmailSignInForm.tsx": ["useSignIn", "useSignUp"],
+    });
+
+    const source = (file: string) => NodeFS.readFileSync(NodePath.join(apps, file), "utf8");
+    for (const shell of ["Browser", "Electron"]) {
+      expect(source(`web/src/components/clerk/${shell}ManagedAuthShell.tsx`)).toMatch(
+        /<ClerkProvider\b[^>]*\sappearance=\{clerkAppearance\}/,
+      );
+    }
+    expect(source("web/src/components/clerk/ElectronManagedAuthShell.tsx")).toMatch(
+      /<ClerkProvider\b[^>]*\spasskeys=\{offeredPasskeys\(passkeys\)\}/,
+    );
+    // Clerk's native screen offers every method, so a fork shows its own form in its place.
+    expect(source("mobile/src/features/cloud/AccountView.tsx")).toMatch(
+      /FORK_PRODUCT_NAME !== undefined \? \(\s*<EmailSignInForm\b[^>]*\/>\s*\) : \(\s*<AuthView\b/,
+    );
+  });
+
+  it.each([
+    ['import * as Clerk from "@clerk/react";', ["* as Clerk"]],
+    ['import Clerk, { useAuth } from "@clerk/clerk-js";', ["Clerk"]],
+    ['const { SignIn } = await import("@clerk/react");', ["import()"]],
+    ['export { SignInButton } from "@clerk/react";', ["SignInButton"]],
+    ['import { useSSO as useLogin } from "@clerk/expo";', ["useSSO"]],
+    ['await clerk.client?.signIn.sso({ strategy: "oauth_github" });', ["client.signIn"]],
+    ["const { signUp } = clerk.client;", ["client.signUp"]],
+    ["clerk.redirectToSignIn();", ["redirectToSignIn"]],
+    ['import { useAuth, type SignInResource } from "@clerk/react";', []],
+    ["clerk.openSignIn(props);", []],
+  ])("are found in %s", (source, found) => {
+    expect(signInStarts(source)).toEqual(found);
   });
 });
