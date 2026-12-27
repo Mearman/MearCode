@@ -570,10 +570,20 @@ export function continuationStartRetryDelayMs(
     readonly providerTurns: ReadonlyArray<
       Pick<ProviderTurnState, "runAttemptId" | "promptDropped">
     >;
-    readonly turnItems: Parameters<typeof latestRootProviderFailure>[1];
+    readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
   },
 ): number | undefined {
   if (!continuationFailedBeforePrompt(run, projection.providerTurns)) return;
+  // A refused start is final: it has already said why.
+  if (
+    projection.turnItems.some(
+      (item) =>
+        item.runId === run.id &&
+        item.type === "system_notice" &&
+        item.title === CONTINUATION_REFUSED_TITLE,
+    )
+  )
+    return;
   // These fail the same way however often they start.
   const failureClass = latestRootProviderFailure(run, projection.turnItems)?.class;
   if (
@@ -774,6 +784,8 @@ export function restartContinuationBlockReason(
   if (waitingSecret) return "secret-request";
 }
 
+export const CONTINUATION_REFUSED_TITLE = "Not continued";
+
 const CONTINUATION_REFUSALS: Readonly<Record<string, string>> = {
   archived: "the thread is archived",
   settled: "the thread is settled",
@@ -816,7 +828,7 @@ export function continuationRefusedItem(input: {
     // EventSink allocates the real position, after the run's existing items.
     ordinal: 0,
     status: "completed",
-    title: "Not continued",
+    title: CONTINUATION_REFUSED_TITLE,
     startedAt: now,
     completedAt: now,
     updatedAt: now,

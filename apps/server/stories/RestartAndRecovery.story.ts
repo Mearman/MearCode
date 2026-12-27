@@ -897,6 +897,10 @@ describe("Spec: Turns cut by a lost provider", () => {
       Story.succeed(Provider.openSession),
       Story.runs(t1, ["cancelled", "failed"]),
       refused(t1),
+      // A failed continuation is usually started again; a refused one is final and says so once.
+      Story.advance("5 minutes"),
+      Story.runs(t1, ["cancelled", "failed"]),
+      Story.projection(t1, (p) => assert.lengthOf(notices(p), 1)),
     );
   });
 

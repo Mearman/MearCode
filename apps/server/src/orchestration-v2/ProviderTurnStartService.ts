@@ -120,6 +120,7 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
+  CONTINUATION_REFUSED_TITLE,
   continuationRefusedNotice,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
@@ -1370,7 +1371,12 @@ export const layer: Layer.Layer<
           now: yield* DateTime.now,
           providerInstanceId: run.providerInstanceId,
           itemProviderThreadId: providerThread.id,
-          item: { type: "system_notice", title: "Not continued", level: "warning", message },
+          item: {
+            type: "system_notice",
+            title: CONTINUATION_REFUSED_TITLE,
+            level: "warning",
+            message,
+          },
         });
         return true;
       });
