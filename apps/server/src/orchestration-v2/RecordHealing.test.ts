@@ -72,6 +72,7 @@ import {
   STORED_RECORD_NAMES,
   storedRecordSqlName,
   storedRecordTable,
+  threadsNamedBy,
   type StoredRecordName,
 } from "./StoredRecords.ts";
 
@@ -539,6 +540,33 @@ it.effect.each(DAMAGED)("starts and reads usage limits past $kind", ({ payload }
     // The start of a server reads the limits before it recovers any thread.
     yield* recovery.recover;
     for (const found of yield* read) assert.include(found, healthy);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(DAMAGED)("reads every thread past a session with $kind", ({ payload }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const bad = ThreadId.make("thread:bad");
+    const healthy = ThreadId.make("thread:healthy");
+    for (const threadId of [bad, healthy]) {
+      yield* createThread(threadId);
+      yield* storeTurn(threadId);
+    }
+    yield* damage("provider_sessions", bad, payload);
+
+    // The storage sweep reads this list without the orchestrator, so nothing heals for it.
+    const listed = yield* projections.getShellSnapshot();
+    assert.sameMembers(
+      listed.threads.map((thread) => thread.id),
+      [bad, healthy],
+    );
+    // The folder of the session is unknown, so a restore of files has to wait for the heal.
+    const failure = yield* Effect.flip(projections.getLiveSessionCwds());
+    assert.isTrue(isUndecodableRecord(failure));
+    assert.deepEqual(threadsNamedBy(failure), [bad]);
+    const healed = yield* orchestrator.withHealing(healthy, projections.getLiveSessionCwds());
+    assert.isFalse(healed.has(bad));
   }).pipe(Effect.provide(layerTest)),
 );
 

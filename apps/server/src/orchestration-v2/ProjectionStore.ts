@@ -1375,7 +1375,10 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<{ readonly id: ProviderSessionId; readonly instanceId: ProviderInstanceId }>,
     ProjectionStoreV2Error
   >;
-  /** Folders of each thread's unstopped sessions that serve one provider thread. */
+  /**
+   * Folders of each thread's unstopped sessions that serve one provider thread. Fails naming the
+   * thread when one cannot be read, since a restore must not touch a folder that is in use.
+   */
   readonly getLiveSessionCwds: () => Effect.Effect<
     ReadonlyMap<ThreadId, ReadonlyArray<{ readonly cwd: string }>>,
     ProjectionStoreV2Error
@@ -14447,7 +14450,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ${runlessWorkShellColumn("status")} AS runless_work_status,
               ${runlessWorkShellColumn("started_at")} AS runless_work_started_at,
               (
-                SELECT json_extract(session.payload_json, '$.lastError')
+                SELECT ${json("session", "lastError")}
                 -- Keep bindings outermost: one provider instance can hold every session.
                 FROM orchestration_v2_projection_provider_session_bindings binding
                 CROSS JOIN orchestration_v2_projection_provider_sessions session
@@ -15446,22 +15449,47 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ORDER BY rowid
       `.pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
 
-    const getLiveSessionCwds: ProjectionStoreV2Shape["getLiveSessionCwds"] = () =>
-      sql<{ readonly thread_id: ThreadId; readonly cwd: string }>`
-        SELECT binding.thread_id, json_extract(session.payload_json, '$.cwd') AS cwd
+    const getLiveSessionCwds: ProjectionStoreV2Shape["getLiveSessionCwds"] = () => {
+      const supportsMany = json(
+        "session",
+        "capabilities.sessions.supportsMultipleProviderThreadsPerSession",
+      );
+      return sql<{
+        readonly thread_id: ThreadId;
+        readonly cwd: unknown;
+        readonly supports_many: unknown;
+        readonly unread_payload: string | null;
+      }>`
+        SELECT binding.thread_id, ${json("session", "cwd")} AS cwd, ${supportsMany} AS supports_many,
+          CASE WHEN ${supportsMany} IS NULL OR ${json("session", "cwd")} IS NULL
+            THEN session.payload_json END AS unread_payload
         FROM orchestration_v2_projection_provider_sessions AS session
         JOIN orchestration_v2_projection_provider_session_bindings AS binding
           ON binding.provider_session_id = session.provider_session_id
+        JOIN orchestration_v2_projection_threads AS thread
+          ON thread.thread_id = binding.thread_id AND thread.deleted_at IS NULL
         WHERE session.rowid IN (
           SELECT rowid FROM orchestration_v2_projection_provider_sessions
             INDEXED BY orchestration_v2_projection_provider_sessions_instance_status_idx
           WHERE status <> 'stopped'
-        ) AND json_extract(session.payload_json,
-          '$.capabilities.sessions.supportsMultipleProviderThreadsPerSession') = 0
+        ) AND ${supportsMany} IS NOT 1
       `.pipe(
-        Effect.map((rows) => Map.groupBy(rows, (row) => row.thread_id)),
         Effect.mapError(shellSnapshotReadError),
+        Effect.flatMap(
+          Effect.forEach((row) =>
+            typeof row.cwd === "string" && row.supports_many === 0
+              ? Effect.succeed({ thread_id: row.thread_id, cwd: row.cwd })
+              : decodeProviderSessionPayload(row.unread_payload).pipe(
+                  Effect.map(({ cwd }) => ({ thread_id: row.thread_id, cwd })),
+                  Effect.mapError(
+                    (cause) => new ProjectionStoreReadError({ threadId: row.thread_id, cause }),
+                  ),
+                ),
+          ),
+        ),
+        Effect.map((rows) => Map.groupBy(rows, (row) => row.thread_id)),
       );
+    };
 
     const readShellRows = Effect.fn("ProjectionStore.readShellRows")(function* (
       threadRows: ReadonlyArray<ShellThreadRow>,
