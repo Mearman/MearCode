@@ -18,7 +18,7 @@ git clone https://github.com/Mearman/MearCode
 # Windows, so that `.repos/` checks out cleanly: git clone -c core.longpaths=true https://github.com/Mearman/MearCode
 ```
 
-In a terminal that T3 Code opened, run `unset T3CODE_HOME` (PowerShell: `Remove-Item Env:T3CODE_HOME`) before going on: it overrides MearCode's data folder. <!-- product-name: keep -->
+If `T3CODE_HOME` is set (for example in a shell that an agent in T3 Code runs), run `unset T3CODE_HOME` (PowerShell: `Remove-Item Env:T3CODE_HOME`) before going on: it overrides MearCode's data folder. <!-- product-name: keep -->
 
 From the repository root:
 
