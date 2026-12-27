@@ -18,6 +18,13 @@ export interface FeatureRun {
   readonly reported: ReadonlyArray<FeatureValue>;
 }
 
+interface Switched {
+  readonly name: string;
+  readonly feature: Feature;
+  /** Its name in `T3CODE_FEATURE_FLAGS`, if it is a server flag. */
+  readonly flag: string | undefined;
+}
+
 /** The name in `T3CODE_FEATURE_FLAGS` of each flag that the server reports. */
 const FLAG_NAMES: Readonly<Record<string, string>> = {
   secretProviders: "secret_providers",
@@ -35,7 +42,7 @@ export function featureRuns(
   state: "on" | "off",
   features: Readonly<Record<string, Feature>> = FEATURES,
 ): ReadonlyArray<FeatureRun> {
-  const switched = Object.entries(features).flatMap(([name, feature]) => {
+  const switched = Object.entries(features).flatMap(([name, feature]): ReadonlyArray<Switched> => {
     const [source, key] = name.split(".");
     if (source === "settings") {
       return name === SET_BY_SERVER ? [] : [{ name, feature, flag: undefined }];
