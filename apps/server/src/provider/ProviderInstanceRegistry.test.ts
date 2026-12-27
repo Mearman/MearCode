@@ -2,6 +2,9 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
+import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRuntime";
+import * as OpenCodeServerLedger from "@t3tools/provider-opencode/server/OpenCodeServerLedger";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -37,6 +40,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import { BUILT_IN_DRIVERS } from "./builtInDrivers.ts";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
@@ -375,7 +379,15 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
           expect(answer, driverKind).toBe("unsupported");
         }
       }
-    }).pipe(Effect.provide(layerTest)),
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          AcpRegistrySupport.layerFromHost,
+          AntigravityInstallation.AntigravityInstallation.layer,
+          OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerTest)),
+        ).pipe(Layer.provideMerge(layerTest)),
+      ),
+    ),
   );
 
   const drainCases = ["last session", "removal", "failed swap", "access change", "rotated secret"];

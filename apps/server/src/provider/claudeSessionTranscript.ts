@@ -119,13 +119,10 @@ export interface PortableClaudeLine {
 }
 
 /**
- * A line of a Claude session as it may stand in another machine's copy, or undefined for one that
- * stays out. Only the conversation is let through: Claude restores the mode, folder, worktree,
- * agent, goal and queued prompts of a session from other records and fields, and keeps copies of
- * edited files in them. Used on both sides, since the receiver cannot rely on the sender.
- *
- * @param finished ids of the tool calls that have a result in the session
- * @param target the session and folder the line is for, left out while it is between machines
+ * A line of a Claude session for another machine's copy, or undefined when it stays out. Only the
+ * conversation passes: from the rest Claude takes up a worktree folder, an agent and scheduled jobs
+ * again. Used on both sides, since the receiver cannot rely on the sender. `finished` holds the ids
+ * of the tool calls with a result, and `target` is left out while the copy is between machines.
  */
 export const portableClaudeLine = (
   line: string,

@@ -132,7 +132,10 @@ it.live("a session arrives as its conversation only, for the folder it goes on i
         assert.notInclude(text, dropped);
       }
     }
-    const records = imported.trim().split("\n").map(decode);
+    const records = imported
+      .trim()
+      .split("\n")
+      .map((line) => decode(line));
     const folderThere = yield* fileSystem.realPath(cwd);
     for (const [index, record] of records.entries()) {
       assert.equal(record.uuid, entryId(index));

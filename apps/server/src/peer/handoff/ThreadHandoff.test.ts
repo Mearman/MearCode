@@ -24,6 +24,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ClaudeSettings } from "@t3tools/contracts/settings";
 import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -872,6 +873,7 @@ it.live.each([
 );
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const claudeSettings = Schema.decodeSync(ClaudeSettings)({});
 const LAPTOP_SESSION = "22222222-2222-4222-8222-222222222222";
 const HOOK_TOKEN = "hook-token-do-not-carry";
 
@@ -953,7 +955,7 @@ const makeClaudeAgent = (home: string, saves: boolean) =>
     });
     const adapter = yield* ClaudeAdapter.makeClaudeAdapter({
       instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
-      settings: Schema.decodeSync(ClaudeSettings)({}),
+      settings: claudeSettings,
       environment: { CLAUDE_CONFIG_DIR: home },
       attachmentsDir: path.join(home, "attachments"),
       fileSystem,
@@ -967,7 +969,7 @@ const makeClaudeAgent = (home: string, saves: boolean) =>
       sessionMove: makeClaudeSessionMove({ configDir: home, fileSystem, path }),
     };
     return { agent, claude: fake.controller };
-  }).pipe(Effect.provide(IdAllocator.layer));
+  }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer)));
 
 it.live.each([{ readable: true }, { readable: false }])(
   "a moved Claude thread goes on in its own session, or says that it does not (readable there: $readable)",
