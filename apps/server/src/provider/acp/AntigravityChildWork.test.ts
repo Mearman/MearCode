@@ -236,6 +236,69 @@ const AT_WORK = [["call_child"], ["call_child"]];
 const STOPPED = [[], []];
 
 it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
+  it.effect("reads stop notices and finishes wherever agy leaves them", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-stops-" });
+      const write = (segments: ReadonlyArray<string>, body: string) => {
+        const file = path.join(profile, "antigravity-acp", "brain", ROOT, ...segments);
+        return fs
+          .makeDirectory(path.dirname(file), { recursive: true })
+          .pipe(Effect.andThen(fs.writeFileString(file, body)));
+      };
+      const task = (n: number) => `${ROOT}/task-${n}`;
+      const started = (step_index: number, n: number, created_at: string) => ({
+        step_index,
+        type: "RUN_COMMAND",
+        status: "RUNNING",
+        created_at,
+        content: `Tool is running as a background task with task id: ${task(n)}`,
+      });
+      // agy words the notice with or without subagents, and gives any reason.
+      const stopped = "[Notice] All your background tasks have been stopped due to an update.";
+      yield* write(
+        [".system_generated", "logs", "transcript.jsonl"],
+        [
+          started(1, 1, "2026-12-06T23:10:00Z"),
+          {
+            step_index: 2,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            created_at: "2026-12-06T23:11:00Z",
+            content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] sender=system priority=MESSAGE_PRIORITY_LOW content=${stopped}`,
+          },
+          started(3, 2, "2026-12-06T23:12:00Z"),
+          started(4, 3, "2026-12-06T23:14:00Z"),
+          started(5, 4, "2026-12-06T23:14:00Z"),
+        ]
+          .map((step) => `${JSON.stringify(step)}\n`)
+          .join(""),
+      );
+      // Low-priority messages wait here without waking the agent.
+      const undelivered = (name: string, message: Readonly<Record<string, unknown>>) =>
+        write(
+          [".system_generated", "messages", "undelivered", `${name}.json`],
+          JSON.stringify({ id: name, ...message }),
+        );
+      yield* undelivered("stop", {
+        sender: "system",
+        timestamp: "2026-12-06T23:13:00Z",
+        content: stopped,
+      });
+      yield* undelivered("end", { sender: task(3), content: `Task id "${task(3)}" was canceled.` });
+
+      const result = yield* readAntigravityBackgroundTasks({
+        profileDirectory: profile,
+        rootSessionId: ROOT,
+        agentStartedAt: 0,
+        taskIds: [1, 2, 3, 4].map(task),
+      });
+      expect(result.ended).toEqual([1, 2, 3].map(task));
+      expect(result.running).toEqual([task(4)]);
+    }),
+  );
+
   it.effect("counts every way agy ends a background task as an end", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
