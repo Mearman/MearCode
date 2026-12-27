@@ -1319,8 +1319,16 @@ async function forEachInboxMessage(
   profileRoot: string,
   conversationId: string,
   onMessage: (message: ChildMessage) => void,
+  ...subdirectory: ReadonlyArray<"undelivered">
 ): Promise<void> {
-  const directory = ["antigravity-acp", "brain", conversationId, ".system_generated", "messages"];
+  const directory = [
+    "antigravity-acp",
+    "brain",
+    conversationId,
+    ".system_generated",
+    "messages",
+    ...subdirectory,
+  ];
   const inbox = await antigravityManagedPath(profileRoot, directory, "directory");
   if (inbox === undefined) return;
   // `read.json` is the runtime's read receipts, not a message.
@@ -1540,12 +1548,17 @@ function endedTaskId(content: string, sender: string | undefined) {
   return sender.endsWith(`/${taskId}`) ? sender : undefined;
 }
 
+// agy's own match for its notice that a server restart, the user's Stop or anything else ended
+// every background task.
+const TASKS_STOPPED = /^\[Notice\] All your (?:subagents and )?background tasks have been stopped/u;
+const stopsAllTasks = (sender: string | undefined, content: string) =>
+  sender === "system" && TASKS_STOPPED.test(content);
+
 /**
- * The task a system finish notice is from. The notice's header is its first `[Message] ` line,
- * and the task sends it itself, so the sender is the task id. The result text after it can quote
- * anything.
+ * The sender and body of the message a system step delivers. Its header is the first `[Message] `
+ * line; the text after it can quote anything.
  */
-function finishedBackgroundTask(content: string) {
+function systemStepMessage(content: string) {
   const start = content.startsWith("[Message] ") ? 0 : content.indexOf("\n[Message] ") + 1;
   if (start === 0 && !content.startsWith("[Message] ")) return undefined;
   const end = content.indexOf("\n", start);
@@ -1557,17 +1570,19 @@ function finishedBackgroundTask(content: string) {
     .split(" ")
     .find((field) => field.startsWith("sender="))
     ?.slice("sender=".length);
-  return endedTaskId(header.slice(contentAt + " content=".length), sender);
+  return { sender, content: header.slice(contentAt + " content=".length) };
 }
 
 /**
  * agy returns a backgrounded command to the model as a `RUNNING` step that names a task id,
  * and never rewrites that step. The end arrives later as a system finish notice or as the result
- * of a `manage_task` cancel call. Steps must be fed in transcript order.
+ * of a `manage_task` cancel call, or with agy's notice that it stopped every task. Steps must be
+ * fed in transcript order.
  */
 function backgroundTaskReader(
   onStarted: (taskId: string, step: TranscriptStep) => void,
   onEnded: (taskId: string) => void,
+  onAllStopped: (step: TranscriptStep) => void,
 ) {
   let calls: ReadonlyArray<string | undefined> = [];
   let resultIndex = 0;
@@ -1578,10 +1593,13 @@ function backgroundTaskReader(
       calls =
         step.type === "PLANNER_RESPONSE" ? (step.tool_calls ?? []).map((call) => call.name) : [];
       resultIndex = 0;
-      const finished =
+      const message =
         step.type === "SYSTEM_MESSAGE" && step.content !== undefined
-          ? finishedBackgroundTask(step.content)
+          ? systemStepMessage(step.content)
           : undefined;
+      if (message === undefined) return;
+      if (stopsAllTasks(message.sender, message.content)) onAllStopped(step);
+      const finished = endedTaskId(message.content, message.sender);
       if (finished !== undefined) onEnded(finished);
       return;
     }
@@ -1609,6 +1627,7 @@ function hasLiveBackgroundTask(steps: ReadonlyArray<TranscriptStep>, agentStarte
       if (recordedSince(step, agentStartedAt)) live.add(bare(taskId));
     },
     (taskId) => live.delete(bare(taskId)),
+    () => live.clear(),
   );
   for (const step of steps) read(step);
   return live.size > 0;
@@ -1671,18 +1690,34 @@ export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgrou
               });
             },
             (taskId) => ended.add(fullTaskId(conversationId, taskId)),
+            () => {
+              // Only the tasks announced before the notice: agy goes on to start new ones.
+              for (const [taskId, task] of announced) {
+                if (task.conversationId === conversationId) ended.add(taskId);
+              }
+            },
           );
           // A finish message reaches the inbox before the transcript records its delivery. It only
           // adds ends, so an inbox that cannot be read leaves the transcript's answer standing.
-          await forEachInboxMessage(profileRoot, conversationId, (message) => {
-            if (isStopNotice(message)) {
+          const readMessage = (message: ChildMessage) => {
+            const content = message.content ?? "";
+            if (
+              message.sourceMetadata?.conversationId === undefined &&
+              stopsAllTasks(message.sender, content)
+            ) {
               const time = messageTime(message, Number.NEGATIVE_INFINITY);
               stoppedAt.set(conversationId, Math.max(stoppedAt.get(conversationId) ?? time, time));
               return;
             }
-            const taskId = endedTaskId(message.content ?? "", message.sender);
+            const taskId = endedTaskId(content, message.sender);
             if (taskId !== undefined) ended.add(fullTaskId(conversationId, taskId));
-          }).catch(() => undefined);
+          };
+          await forEachInboxMessage(profileRoot, conversationId, readMessage).catch(
+            () => undefined,
+          );
+          await forEachInboxMessage(profileRoot, conversationId, readMessage, "undelivered").catch(
+            () => undefined,
+          );
           // The whole file: a task announced long ago is still a finished one, not an unknown one.
           for (const line of (await NodeFSP.readFile(transcript.path, "utf8")).split("\n")) {
             const step = decodeTranscriptLine(line);
