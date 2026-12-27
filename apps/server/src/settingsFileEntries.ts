@@ -25,6 +25,8 @@ import * as Schema from "effect/Schema";
 import type * as SchemaAST from "effect/SchemaAST";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
+import { mixesSecretAndAddress } from "./settingsSecrets.ts";
+
 type EntryPath = ReadonlyArray<string | number>;
 
 /** A setting, or one member of a map or list, that does not decode, with its value as the file has it. */
@@ -472,6 +474,9 @@ const SERVER_OWNED_SETTINGS: ReadonlySet<unknown> = new Set([
   "providerDisplayNamesMigrated",
 ]);
 
+const isWaitingProvider = ({ path: [block], target: [setting] }: WaitingEntry) =>
+  setting === "providerInstances" && (block === "providers" || block === WAITING_PROVIDERS);
+
 type LegacyBlock = Readonly<Record<string, unknown>> | undefined;
 
 /**
@@ -710,8 +715,63 @@ function isCorrection(raw: unknown, before: unknown, after: unknown): boolean {
 }
 
 /**
- * The names of the invalid and waiting entries that `restoreSkippedEntries` would not put back
- * though the edit from `before` to `after`, both encoded settings, does not correct them.
+ * Puts the old settings that wait for a provider instance under what an edit gives it, since the
+ * migration that would do so leaves an instance with a config alone. `lost` names those that do not
+ * fit the edited instance. A config the invalid entry had itself outranks its old settings, as in a
+ * valid file.
+ */
+export function mergeWaitingProviderSettings(
+  entries: ReadonlyArray<SkippedEntry | WaitingEntry>,
+  before: ServerSettings["providerInstances"],
+  after: ServerSettings["providerInstances"],
+): {
+  readonly providerInstances: ServerSettings["providerInstances"];
+  readonly lost: ReadonlyArray<string>;
+} {
+  const merged = new Map(Object.entries(after));
+  const lost: Array<string> = [];
+  for (const entry of entries) {
+    if (!("target" in entry) || !isWaitingProvider(entry)) continue;
+    const { path, raw, target } = entry;
+    const id = String(target[1]);
+    const instance = merged.get(id);
+    if (instance === undefined || Equal.equals(getPath(before, [id]), instance)) continue;
+    const invalid = entries.find(
+      (other) => !("target" in other) && isAtOrWithin(target, other.path),
+    );
+    const own = getPath(invalid?.raw, target.slice(invalid?.path.length));
+    const ownDriver = Option.getOrElse(readDriver(getPath(own, ["driver"])), () => id);
+    if (
+      !isPlainRecord(raw) ||
+      ownDriver !== id ||
+      !holdsNothing(getPath(own, ["config"]) ?? null)
+    ) {
+      continue;
+    }
+    const { enabled, ...old } = raw;
+    const config = instance.config ?? {};
+    if (
+      instance.driver !== id ||
+      !isPlainRecord(config) ||
+      mixesSecretAndAddress(id, old, config)
+    ) {
+      if (!holdsNothing(raw)) lost.push(entryName(path));
+      continue;
+    }
+    merged.set(id, {
+      ...instance,
+      ...(instance.enabled === undefined && typeof enabled === "boolean" ? { enabled } : {}),
+      ...(Object.keys(old).length > 0 ? { config: { ...old, ...config } } : {}),
+    });
+  }
+  return { providerInstances: Object.fromEntries(merged), lost };
+}
+
+/**
+ * The names of the invalid and waiting entries that `restoreSkippedEntries` would not put back, or
+ * whose migration would find its place taken, though the edit from `before` to `after`, both encoded
+ * settings, does not correct them. What waits for an edited provider instance is left to
+ * `mergeWaitingProviderSettings`.
  */
 export const entriesLostByEdit = (
   entries: ReadonlyArray<SkippedEntry | WaitingEntry>,
@@ -723,7 +783,12 @@ export const entriesLostByEdit = (
       const { path, raw } = entry;
       if (SERVER_OWNED_SETTINGS.has(path[0])) return false;
       if ("target" in entry) {
-        return !holdsNothing(raw) && isIn(before, entry.target) && !isIn(after, entry.target);
+        const [was, is] = [getPath(before, entry.target), getPath(after, entry.target)];
+        if (is === undefined) return was !== undefined && !holdsNothing(raw);
+        // The other spelling of a key stays in the file beside the edited one.
+        const isOtherSpelling = path[0] === entry.target[0];
+        if (isOtherSpelling || isWaitingProvider(entry)) return false;
+        return !Equal.equals(was, is) && !isCorrection(raw, was, is);
       }
       if (isListItem(path)) {
         return !holdsNothing(raw) && !Array.isArray(getPath(after, path.slice(0, -1)));

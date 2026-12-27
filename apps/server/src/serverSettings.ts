@@ -93,6 +93,7 @@ import {
   entryName,
   holdBlockedMigrations,
   isBlocked,
+  mergeWaitingProviderSettings,
   PersistedServerSettings,
   restoreSkippedEntries,
   skipUndecodableEntries,
@@ -1848,10 +1849,21 @@ const make = Effect.gen(function* () {
         managedBy: managedPolicy?.organization,
       });
     }
+    // Compared with a save that changes nothing, settings derived from others are no edit.
+    const unedited = yield* normalizeServerSettings(applyServerSettingsPatch(current, {}));
+    // After vetting, since the old settings that wait are not part of the edit.
+    const { providerInstances, lost } = mergeWaitingProviderSettings(
+      guarded,
+      unedited.providerInstances,
+      vettedProviders.settings.providerInstances,
+    );
     // After vetting, which can keep stored variables a policy hides from clients.
     const persisted = yield* persistSettingsSecrets(
       current,
-      withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
+      withoutRemovedSecretProviderReferences(current, {
+        ...vettedProviders.settings,
+        providerInstances,
+      }),
     );
     const next = yield* normalizeServerSettings(persisted.settings);
     const keep = (entries: ReadonlyArray<SkippedEntry | WaitingEntry>) =>
@@ -1859,8 +1871,6 @@ const make = Effect.gen(function* () {
         ? withoutDeletedProjects(entries, patch.projectSettingsOverrides ?? {})
         : entries;
     const kept = keep(skipped);
-    // Compared with a save that changes nothing, settings derived from others are no edit.
-    const unedited = yield* normalizeServerSettings(applyServerSettingsPatch(current, {}));
     if (guarded.length > 0) {
       const [before, after] = yield* Effect.all([
         encodeServerSettings(unedited),
@@ -1870,7 +1880,7 @@ const make = Effect.gen(function* () {
           (cause) => new ServerSettingsError({ settingsPath, operation: "normalize", cause }),
         ),
       );
-      const invalidEntries = entriesLostByEdit(keep(guarded), before, after);
+      const invalidEntries = [...lost, ...entriesLostByEdit(keep(guarded), before, after)];
       if (invalidEntries.length > 0) {
         return yield* new ServerSettingsError({
           settingsPath,

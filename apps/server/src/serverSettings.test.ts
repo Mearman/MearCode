@@ -3703,6 +3703,14 @@ it.effect.each([
   }).pipe(Effect.provide(layerSettingsFile)),
 );
 
+const projectScript = (id: string): ProjectScript => ({
+  id,
+  name: id,
+  command: "make",
+  icon: "build",
+  runOnWorktreeCreate: false,
+});
+
 it.effect.each<{
   readonly label: string;
   readonly file: unknown;
@@ -3806,6 +3814,38 @@ it.effect.each<{
       projectSettingsOverrides: { [ProjectId.make("project")]: { branchNamePrefix: "new" } },
     },
   },
+  {
+    label: "putting another driver where old provider settings wait",
+    file: { providerInstances: { codex: null }, providers: { codex: { homePath: "/old" } } },
+    name: "providerSettingsWaiting.codex",
+    mutation: {
+      operation: "upsert",
+      instanceId: ProviderInstanceId.make("codex"),
+      instance: { driver: ProviderDriverKind.make("claudeAgent"), config: {} },
+    },
+  },
+  {
+    label: "setting a source control host where its old settings wait",
+    file: {
+      sourceControlHosts: { github: null },
+      github: { enterpriseHosts: ["old.example.com"] },
+    },
+    name: "github",
+    patch: { sourceControlHosts: { github: { tokens: {} } } },
+  },
+  {
+    label: "adding scripts to a project whose old ones wait",
+    file: {
+      projectSettingsOverrides: { project: null },
+      projectScriptOverrides: { project: [projectScript("old")] },
+    },
+    name: "projectSettingsWaiting.project.defaultProjectScripts",
+    patch: {
+      projectSettingsOverrides: {
+        [ProjectId.make("project")]: { defaultProjectScripts: [projectScript("new")] },
+      },
+    },
+  },
 ])("$label is refused while the entry is invalid", ({ file: invalid, name, mutation, patch }) =>
   Effect.gen(function* () {
     const file = yield* settingsFile;
@@ -3893,6 +3933,96 @@ it.effect("old provider settings survive an edit over an empty list of instances
     assert.property(providerInstances, "work");
     assert.deepEqual<unknown>(providerInstances[codex]?.config, config);
   }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+const upsertProvider = (id: string, instance: object): ProviderInstanceMutation => ({
+  operation: "upsert",
+  instanceId: ProviderInstanceId.make(id),
+  instance: { driver: ProviderDriverKind.make(id), ...instance },
+});
+
+it.effect.each([
+  { providerInstances: null },
+  { providerInstances: { codex: null } },
+  { providerInstances: { codex: {} } },
+  { providerInstances: { codex: { config: {} } } },
+  { providerInstances: { codex: { driver: "codex", accentColor: 5 } } },
+])("an edit with a config keeps the old settings that wait, $providerInstances", (invalid) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const old = { enabled: false, homePath: "/work/codex", setupMode: "managed" };
+    for (const [edit, enabled] of [
+      [{ enabled: true }, true],
+      // Left out of the edit, the old switch still counts.
+      [{}, false],
+    ] as const) {
+      yield* file.write({ ...invalid, providers: { codex: old } });
+      yield* file.service.updateProviderInstance(
+        upsertProvider("codex", {
+          ...edit,
+          accentColor: "#112233",
+          config: { setupMode: "existing" },
+        }),
+      );
+      const saved = yield* file.save("changed");
+      assert.deepEqual<unknown>(saved.providerInstances[codexInstance], {
+        driver: "codex",
+        enabled,
+        accentColor: "#112233",
+        config: { homePath: "/work/codex", setupMode: "existing" },
+      });
+      const text = yield* file.read;
+      assert.notProperty(text, "providers");
+      assert.notProperty(text, "providerSettingsWaiting");
+    }
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("old settings that an invalid entry's own config outranks stay out of an edit", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const config = { homePath: "/new" };
+    yield* file.write({
+      providerInstances: { codex: { driver: "codex", accentColor: 5, config } },
+      providers: { codex: { binaryPath: "/old/codex" } },
+    });
+    const edited = yield* file.service.updateProviderInstance(
+      upsertProvider("codex", { accentColor: "#112233", config: { homePath: "/newer" } }),
+    );
+    assert.deepEqual<unknown>(edited.providerInstances[codexInstance]?.config, {
+      homePath: "/newer",
+    });
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("an old password that waits is kept, but never for another address", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const store = yield* ServerSecretStore.ServerSecretStore;
+    const opencode = ProviderInstanceId.make("opencode");
+    const old = { serverUrl: "https://old.example.com", serverPassword: "saved" };
+    yield* file.write({ providerInstances: null, providers: { opencode: old } });
+    yield* file.service.getSettings;
+    const before = yield* file.text;
+    const refused = yield* Effect.flip(
+      file.service.updateProviderInstance(
+        upsertProvider("opencode", { config: { serverUrl: "https://new.example.com" } }),
+      ),
+    );
+    assert.deepEqual(refused.invalidEntries, ["providers.opencode"]);
+    assert.equal(yield* file.text, before);
+
+    const saved = yield* file.service.updateProviderInstance(
+      upsertProvider("opencode", { config: { binaryPath: "/bin/opencode" } }),
+    );
+    assert.deepEqual<unknown>(saved.providerInstances[opencode]?.config, {
+      ...old,
+      binaryPath: "/bin/opencode",
+    });
+    assert.notInclude(yield* file.text, "saved");
+    const name = `provider-config-${encodeName("opencode")}-${encodeName("opencode")}-${encodeName("serverPassword")}`;
+    assert.isTrue(Option.isSome(yield* store.get(name)));
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
 );
 
 it.effect("a provider can be removed beside an empty entry with another spelling of its key", () =>

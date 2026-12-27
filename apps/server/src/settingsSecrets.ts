@@ -304,6 +304,23 @@ const providerSecretDestinations = new Map<string, readonly [secret: string, url
 ]);
 
 /**
+ * Whether filling in a provider's `config` from the `saved` one would send the secret of either to
+ * the address of the other.
+ */
+export function mixesSecretAndAddress(
+  driver: string,
+  saved: Readonly<Record<string, unknown>>,
+  config: Readonly<Record<string, unknown>>,
+): boolean {
+  const fields = providerSecretDestinations.get(driver);
+  if (fields === undefined) return false;
+  const [secret, url] = fields;
+  const owner = secret in config ? config : saved;
+  const { [secret]: value, [url]: address } = { ...saved, ...config };
+  return Boolean(value) && destination(owner[url]) !== destination(address);
+}
+
+/**
  * `next` with a kept secret cleared when the address it is sent to changed: a saved secret goes
  * only to the address it was saved for. A newly entered secret stays.
  */
