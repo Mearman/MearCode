@@ -2,6 +2,7 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -292,6 +293,62 @@ it.effect("links to a peer that takes longer than a call's limit to describe its
       yield* Deferred.succeed(answer, undefined);
       // Signing in is what fails here: the description was still waited for.
       expect((yield* Fiber.join(linking)).message).not.toContain("did not answer");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+/** This test's clock, which also reports each sleep that begins. */
+const reportingClock = Effect.fnUntraced(function* (sleeps: Queue.Queue<number>) {
+  const clock = yield* Clock.clockWith(Effect.succeed);
+  return new Proxy(clock, {
+    get: (target, key) => {
+      if (key === "sleep") {
+        return (duration: Duration.Duration) =>
+          Queue.offer(sleeps, Duration.toMillis(duration)).pipe(
+            Effect.andThen(target.sleep(duration)),
+          );
+      }
+      const value: unknown = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+});
+
+it.effect.each([
+  ["keeps an address that answers 9s after the first one", 9, true],
+  ["does without an address still silent 10s after the first one", 10, false],
+] as const)("linking a picked machine %s", ([, seconds, isKept]) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const answer = yield* Deferred.make<void>();
+      const slow = yield* serveRaw((request) =>
+        Deferred.await(answer).pipe(
+          Effect.andThen(HttpClient.get(`${b.url}${request.url}`)),
+          Effect.flatMap((described) => described.text),
+          Effect.map((body) => HttpServerResponse.text(body, { contentType: "application/json" })),
+          Effect.provide(FetchHttpClient.layer),
+          Effect.orDie,
+        ),
+      );
+      yield* Effect.addFinalizer(() => Deferred.succeed(answer, undefined));
+      const a = yield* makeA(laptop);
+      const pairing = yield* b.auth.issuePairingCredential();
+      const sleeps = yield* Queue.unbounded<number>();
+      const linking = yield* a.links
+        .link({
+          url: b.url,
+          alternateUrls: [slow],
+          pairingCode: pairing.credential,
+          access: "auto",
+          expectedEnvironmentId: box.environmentId,
+        })
+        .pipe(Effect.provideService(Clock.Clock, yield* reportingClock(sleeps)), Effect.forkScoped);
+      // Both probes start a limit of their own; the third sleep follows the first answer.
+      yield* Queue.takeN(sleeps, 3);
+      yield* TestClock.adjust(Duration.seconds(seconds));
+      if (isKept) yield* Deferred.succeed(answer, undefined);
+      expect((yield* Fiber.join(linking)).urls).toEqual(isKept ? [b.url, slow] : [b.url]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
