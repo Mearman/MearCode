@@ -536,7 +536,7 @@ Serves #132, #121 and #55. M2 comes first because the order and budget are chose
 
 - **Closes:** #132.8
 - **Blocked by:** L1
-- **Do:** Show title, state and `latestVisibleMessage` from the shell as a provisional row, then replace it.
+- **Do:** Have the server fill the shell's `latestVisibleMessage`, which a stock server always sends as null, with the newest finished message, cut short. Show title, state and that message as a provisional row, then replace it.
 - **Accepted when:**
   - The title, state and newest message text are on screen before any thread frame. (#132.8)
   - The provisional row is replaced without a jump or a duplicate.
