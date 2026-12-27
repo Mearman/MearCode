@@ -2094,7 +2094,14 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       assert.equal(completed.turnItem.id, original!.id);
       assert.include(encodeJson(completed.turnItem), "Command exited with code 0.");
       assert.lengthOf(agy.offers, 1);
-      // With no command left, an announced task has finished, notice written or not.
+      // Nothing left running is no proof: a daemon, for one, is never held. agy's notice is.
+      assert.deepEqual(yield* wait(taskIds, true), { matched: [] });
+      yield* profile.writeTranscript(SESSION_ID, [
+        tBackgrounded(1, done),
+        tBackgrounded(2, `${SESSION_ID}/task-2`),
+        tTaskFinished(3, done),
+        tTaskFinished(4, `${SESSION_ID}/task-2`),
+      ]);
       assert.deepEqual(yield* wait([done, ...taskIds, unknown], true), {
         matched: [],
         finished: [done, ...taskIds],
