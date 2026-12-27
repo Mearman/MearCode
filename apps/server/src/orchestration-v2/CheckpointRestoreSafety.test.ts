@@ -757,6 +757,8 @@ it.effect("refuses a restore while another thread's folder cannot be read, and s
       assert.include(yield* refusal, 'the folder of the thread "The other one" cannot be read');
     }
     yield* store(other, "$.title", 7);
+    assert.include(yield* refusal, 'the thread "The other one"');
+    yield* sql`UPDATE orchestration_v2_projection_threads SET title = '' WHERE thread_id = ${other}`;
     assert.include(yield* refusal, "the folder of another thread cannot be read");
     yield* add("neighbour", "restored");
     assert.equal(yield* refusal, SHARED_WORKSPACE_RESTORE_MESSAGE);
