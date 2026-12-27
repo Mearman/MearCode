@@ -8,7 +8,7 @@ One benchmark per surface, a CI gate on wire size, and a startup profiler:
 | Web client             | `vp run report:client`            | [`scripts/metrics/web`](../../scripts/metrics/web)                                         |
 | Mobile client          | `vp run mobile:metrics`           | [`scripts/metrics/mobile`](../../scripts/metrics/mobile)                                   |
 | Wire transfer (RX+TX)  | `vp run report:wire`              | [`scripts/metrics/wire`](../../scripts/metrics/wire)                                       |
-| Direct connection      | CI (`ci.yml` Test job)            | [`directConnection.test.ts`](../../packages/client-runtime/benchmarks)                     |
+| Direct connection      | CI (`ci.yml` Test job)            | [`packages/client-runtime/benchmarks`](../../packages/client-runtime/benchmarks)           |
 | Thread payload budgets | CI (`thread-transfer-report.yml`) | [`apps/server/benchmarks`](../../apps/server/benchmarks) `TransferBudget*`                 |
 | Web startup chunks     | CI (`ci.yml` Build job)           | [`apps/web/scripts/verify-eager-chunks.ts`](../../apps/web/scripts/verify-eager-chunks.ts) |
 | Cold start             | `vp run profile:startup`          | [`scripts/profile-startup.mjs`](../../scripts/profile-startup.mjs)                         |
@@ -40,7 +40,7 @@ query/subscription wiring; CI publishes all three measurements in the single PR 
 
 A whole connect, from an empty device to the thread list, the open thread and the first waiting
 request on several machines, is measured in
-[`directConnection.test.ts`](../../packages/client-runtime/benchmarks/directConnection.test.ts),
+[`directConnection.benchmark.ts`](../../packages/client-runtime/benchmarks/directConnection.benchmark.ts),
 which runs the client runtime against real servers over shaped links and adds its report to the CI
 job summary. Its budgets are exact, for a saving as much as for a cost, and hold what does not
 depend on timing: connections, what the open thread's machine is asked before the thread, and the

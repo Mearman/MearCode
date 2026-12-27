@@ -169,82 +169,78 @@ const seededTopology = Effect.gen(function* () {
 
 // Moving a server's time on needs signals that Windows does not have.
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct connection", () => {
-  // oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- Starts three servers, plays nine agent turns and connects seven clients over links with real delays.
-  it.live(
-    "asks for the list, the open thread and the waiting request in the recorded rounds",
-    () =>
-      Effect.gen(function* () {
-        const { environments, connect } = yield* seededTopology;
-        const measure = Effect.fnUntraced(function* (
-          { name, screen, conditions }: (typeof CLIENTS)[number],
-          before?: Parameters<typeof startMeasuredClient>[0]["before"],
-        ) {
-          const { shown } = yield* connect(conditions, {
-            screen,
-            ...(before === undefined ? {} : { before }),
+  it.live("asks for the list, the open thread and the waiting request in the recorded rounds", () =>
+    Effect.gen(function* () {
+      const { environments, connect } = yield* seededTopology;
+      const measure = Effect.fnUntraced(function* (
+        { name, screen, conditions }: (typeof CLIENTS)[number],
+        before?: Parameters<typeof startMeasuredClient>[0]["before"],
+      ) {
+        const { shown } = yield* connect(conditions, {
+          screen,
+          ...(before === undefined ? {} : { before }),
+        });
+        return {
+          client: name,
+          openEnvironment: "desktop",
+          waitingEnvironment: "server",
+          shown,
+        } satisfies MeasuredConnect;
+      }, Effect.scoped);
+
+      const measured = yield* Effect.forEach(CLIENTS, (client) => measure(client));
+      publish(measured.map(formatConnect));
+
+      yield* Effect.gen(function* () {
+        const time = makeSkippableTime();
+        const idle = yield* Effect.forEach(CLIENTS, ({ name, screen }) =>
+          connect({}, { screen }).pipe(
+            Effect.provideService(Clock.Clock, clockOf(time)),
+            Effect.map(({ client }) => ({ name, client })),
+          ),
+        );
+        const skipTime = Effect.gen(function* () {
+          yield* Effect.forEach(Object.values(environments), (server) => server.skipTime, {
+            concurrency: "unbounded",
+            discard: true,
           });
-          return {
-            client: name,
-            openEnvironment: "desktop",
-            waitingEnvironment: "server",
-            shown,
-          } satisfies MeasuredConnect;
-        }, Effect.scoped);
-
-        const measured = yield* Effect.forEach(CLIENTS, (client) => measure(client));
-        publish(measured.map(formatConnect));
-
-        yield* Effect.gen(function* () {
-          const time = makeSkippableTime();
-          const idle = yield* Effect.forEach(CLIENTS, ({ name, screen }) =>
-            connect({}, { screen }).pipe(
-              Effect.provideService(Clock.Clock, clockOf(time)),
-              Effect.map(({ client }) => ({ name, client })),
-            ),
-          );
-          const skipTime = Effect.gen(function* () {
-            yield* Effect.forEach(Object.values(environments), (server) => server.skipTime, {
-              concurrency: "unbounded",
+          for (let skipped = 0; skipped < Duration.toMillis(TIME_SKIP); skipped += CLIENT_STEP) {
+            yield* Effect.promise(() => time.skip(CLIENT_STEP));
+            yield* Effect.forEach(idle, ({ client }) => Effect.promise(client.log.answered), {
               discard: true,
             });
-            for (let skipped = 0; skipped < Duration.toMillis(TIME_SKIP); skipped += CLIENT_STEP) {
-              yield* Effect.promise(() => time.skip(CLIENT_STEP));
-              yield* Effect.forEach(idle, ({ client }) => Effect.promise(client.log.answered), {
-                discard: true,
-              });
-            }
-          });
-          yield* skipTime;
-          const before = idle.map(({ client }) => client.wire());
-          for (let skipped = 0; skipped < IDLE_SKIPS; skipped += 1) yield* skipTime;
-          publish(
-            idle.map(({ name, client }, index) =>
-              formatIdle({
-                client: name,
-                minutes: Duration.toMinutes(Duration.times(TIME_SKIP, IDLE_SKIPS)),
-                before: before[index]!,
-                after: client.wire(),
-              }),
-            ),
-          );
-        }).pipe(Effect.scoped);
-
-        for (const [index, { name, budget }] of CLIENTS.entries()) {
-          assert.deepStrictEqual(countsOf(measured[index]!), budget, name);
-        }
-
-        // One more request ahead of the thread has to show, or the budget guards nothing.
-        const [desktop] = CLIENTS;
-        const crowded = yield* measure(desktop!, (atoms, { environmentId }) => [
-          atoms.preview.discoveredServers({ environmentId, input: {} }),
-        ]);
-        assert.deepStrictEqual(
-          countsOf(crowded).aheadOfOpenThread.filter(
-            (name) => !desktop!.budget.aheadOfOpenThread.includes(name),
+          }
+        });
+        yield* skipTime;
+        const before = idle.map(({ client }) => client.wire());
+        for (let skipped = 0; skipped < IDLE_SKIPS; skipped += 1) yield* skipTime;
+        publish(
+          idle.map(({ name, client }, index) =>
+            formatIdle({
+              client: name,
+              minutes: Duration.toMinutes(Duration.times(TIME_SKIP, IDLE_SKIPS)),
+              before: before[index]!,
+              after: client.wire(),
+            }),
           ),
-          ["subscribeDiscoveredLocalServers"],
         );
-      }).pipe(Effect.scoped, Effect.provide([layerServices, FetchHttpClient.layer])),
-    400_000,
+      }).pipe(Effect.scoped);
+
+      for (const [index, { name, budget }] of CLIENTS.entries()) {
+        assert.deepStrictEqual(countsOf(measured[index]!), budget, name);
+      }
+
+      // One more request ahead of the thread has to show, or the budget guards nothing.
+      const [desktop] = CLIENTS;
+      const crowded = yield* measure(desktop!, (atoms, { environmentId }) => [
+        atoms.preview.discoveredServers({ environmentId, input: {} }),
+      ]);
+      assert.deepStrictEqual(
+        countsOf(crowded).aheadOfOpenThread.filter(
+          (name) => !desktop!.budget.aheadOfOpenThread.includes(name),
+        ),
+        ["subscribeDiscoveredLocalServers"],
+      );
+    }).pipe(Effect.scoped, Effect.provide([layerServices, FetchHttpClient.layer])),
   );
 });
