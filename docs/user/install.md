@@ -31,9 +31,15 @@ On macOS (Apple silicon) and Linux you can instead run the install script:
 curl -fsSL https://github.com/Mearman/MearCode/releases/latest/download/install.sh | sh
 ```
 
-In a terminal that T3 Code opened, run `unset T3CODE_HOME` first, or the script installs into the folder that variable names. <!-- product-name: keep -->
+If `T3CODE_HOME` is set (for example in a shell that an agent in T3 Code runs), run `unset T3CODE_HOME` first, or the script installs into the folder that variable names. <!-- product-name: keep -->
 
-Set `T3CODE_VERSION=<ver>` to pin a version.
+To pin a version, set `T3CODE_VERSION` on the `sh` side of the pipe:
+
+```bash
+curl -fsSL https://github.com/Mearman/MearCode/releases/latest/download/install.sh | T3CODE_VERSION=<ver> sh
+```
+
+If the desktop app already set up a newer `mearcode`, the script keeps it unless you set this.
 
 The command-line archives on the Releases page are named `t3-<version>-<platform>`, and the executable inside is `t3`. The script and the packages install it as `mearcode`, though `mearcode --version` and some messages still call it `t3`. <!-- product-name: keep -->
 
@@ -45,7 +51,7 @@ Update a Homebrew or Scoop install with `brew upgrade` or `scoop update`, and a 
 | Start server without browser  | `mearcode serve`                                                              |
 | Set up remote access          | `mearcode up` ([Remote access](./remote-access.md))                           |
 | Run in the background         | `mearcode service install` ([Background service](./background-service.md))    |
-| Update                        | `mearcode update`                                                             |
+| Update                        | `mearcode update` (script), `brew upgrade` (Homebrew), `scoop update` (Scoop) |
 | Reclaim database space        | `mearcode doctor` ([Details](./background-service.md#reclaim-database-space)) |
 | Uninstall                     | `mearcode uninstall`                                                          |
 

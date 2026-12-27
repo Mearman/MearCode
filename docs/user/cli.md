@@ -2,7 +2,7 @@
 
 The `mearcode` command runs and manages MearCode servers, background services, remote access, threads, workflows, and diagnostics. Run `mearcode --help` or `mearcode <command> --help` for full flags.
 
-See [Install MearCode](./install.md#command-line) for installation (Homebrew, Scoop, or `curl -fsSL https://github.com/Mearman/MearCode/releases/latest/download/install.sh | sh`). In a terminal that T3 Code opened, run `unset T3CODE_HOME` before that script. <!-- product-name: keep -->
+See [Install MearCode](./install.md#command-line) for installation (Homebrew, Scoop, or `curl -fsSL https://github.com/Mearman/MearCode/releases/latest/download/install.sh | sh`). If `T3CODE_HOME` is set (for example in a shell that an agent in T3 Code runs), unset it before running that script. <!-- product-name: keep -->
 
 ## Running and connecting
 
@@ -21,7 +21,7 @@ See [Install MearCode](./install.md#command-line) for installation (Homebrew, Sc
 | Command                     | Description                                                                                                                                         |
 | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `mearcode service`          | Manage the background service (`install`, `status`, `restart`, `uninstall`, `protect [--undo]`). See [Background service](./background-service.md). |
-| `mearcode update [version]` | Update `mearcode` and the service (`--channel nightly`, `--allow-downgrade`, `--yes`).                                                              |
+| `mearcode update [version]` | Update `mearcode` and the service (`--allow-downgrade`, `--yes`).                                                                                   |
 | `mearcode install`          | Install this version as the `mearcode` command. To install the background service, run `mearcode service install`.                                  |
 | `mearcode uninstall`        | Remove the launcher, background service, and downloaded versions (keeps `~/.mearcode/userdata` and `service.env`).                                  |
 

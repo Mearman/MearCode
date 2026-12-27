@@ -163,7 +163,7 @@ MearCode claims none of the names T3 Code does: its data is in `~/.mearcode`, it
 
 Installs made while MearCode shared T3 Code's names kept their data in `~/.t3`. Nothing moves it, but [`mearcode import`](docs/user/import.md) copies its threads. <!-- product-name: keep -->
 
-MearCode refuses to open T3 Code's data folder. It applies database migrations that T3 Code's releases do not have yet, and T3 Code then refuses to start on that database. `T3CODE_HOME` overrides the data folder for both products, so unset it in a shell that T3 Code opened. <!-- product-name: keep -->
+MearCode refuses to open T3 Code's data folder. It applies database migrations that T3 Code's releases do not have yet, and T3 Code then refuses to start on that database. `T3CODE_HOME` overrides the data folder for both products, so unset it first if it is set, for example in a shell that an agent in T3 Code runs. <!-- product-name: keep -->
 
 ## MearCode and upstream
 
