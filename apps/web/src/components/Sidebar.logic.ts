@@ -47,6 +47,7 @@ import { isLatestRunSettled } from "../session-logic";
 import { THREAD_STATUS_TEXT } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import { observeIntersection } from "../lib/observeIntersection";
 import { deadlineAfter, deadlineStore, type ClockStore } from "@t3tools/client-runtime/clock";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/unreadable-thread";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { legacyProjectCwdPreferenceKey } from "../uiStateStore";
 import { isElectron } from "../env";
@@ -174,13 +175,15 @@ export function useSnoozeWakeClock(
 
 // Live status that says the cwd is not a repository means the checkout was removed. A worktree
 // thread of a project with tracked folders may sit in a plain task folder, which never is one.
-export function withoutRemovedCheckout<
-  T extends { readonly branch: string | null; readonly worktreePath: string | null },
->(
+export function withoutRemovedCheckout<T extends Parameters<typeof readableThreadPlace>[0]>(
   thread: T,
   gitStatus: { readonly isRepo?: boolean | undefined } | null,
   project: { readonly trackedFolders?: ReadonlyArray<unknown> | undefined } | null,
 ): T {
+  const place = readableThreadPlace(thread);
+  if (place.branch !== thread.branch || place.worktreePath !== thread.worktreePath) {
+    return { ...thread, ...place };
+  }
   if (gitStatus?.isRepo !== false) return thread;
   if (thread.worktreePath !== null && (project?.trackedFolders?.length ?? 0) > 0) return thread;
   return { ...thread, branch: null, worktreePath: null };

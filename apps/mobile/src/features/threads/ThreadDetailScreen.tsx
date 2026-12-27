@@ -209,6 +209,7 @@ import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScopeDenied } from "../../state/session";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
 import type { RunStopPresentation } from "@t3tools/client-runtime/state/thread-execution";
+import { threadHasUnreadableSettings } from "@t3tools/client-runtime/state/unreadable-thread";
 import {
   buildThreadFeed,
   createThreadFeedCache,
@@ -679,8 +680,12 @@ function ThreadDetailBody(
     environmentId: props.environmentId,
     threadId: props.selectedThread.id,
   });
+  const storedComposerError = useAtomValue(threadComposerErrorsAtom)[selectedThreadKey];
   const composerError = messages(
-    useAtomValue(threadComposerErrorsAtom)[selectedThreadKey]?.message ?? null,
+    storedComposerError?.cause === "unreadable-settings" &&
+      !threadHasUnreadableSettings(props.selectedThread)
+      ? null
+      : (storedComposerError?.message ?? null),
   );
   const preferences = useAtomValue(mobilePreferencesAtom);
   const toolCallVisibility = AsyncResult.isSuccess(preferences)

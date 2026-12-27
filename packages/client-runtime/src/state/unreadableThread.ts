@@ -3,10 +3,13 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   blockingUnreadableFields,
   canSetUnreadableFields,
+  OrchestrationV2DispatchCommandError,
+  type OrchestrationV2RefusalReason,
   type OrchestrationV2AppThread,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { formatModelSlugName } from "@t3tools/shared/model";
+import * as Schema from "effect/Schema";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { type M, mSource, msg } from "gt-i18n";
 
@@ -55,6 +58,44 @@ export const readableThreadPlace = (
   branch: isUnreadable(thread, "branch") ? null : thread.branch,
   worktreePath: isUnreadable(thread, "worktreePath") ? null : thread.worktreePath,
 });
+
+/** The branch that a new thread can start on beside this one, or null when its place is not known. */
+export const branchForNewThread = (thread: Parameters<typeof readableThreadPlace>[0]) =>
+  isUnreadable(thread, "worktreePath") ? null : readableThreadPlace(thread).branch;
+
+/**
+ * The folder to show or copy as the thread's, or null when it cannot be read. The project's folder
+ * is no answer then, since the thread may run somewhere else.
+ */
+export const shownThreadFolder = (
+  thread: UnreadableThread & Pick<OrchestrationV2AppThread, "worktreePath">,
+  projectFolder: string | null | undefined,
+): string | null =>
+  isUnreadable(thread, "worktreePath") ? null : (thread.worktreePath ?? projectFolder ?? null);
+
+const isDispatchCommandError = Schema.is(OrchestrationV2DispatchCommandError);
+const UNREADABLE_SETTINGS: OrchestrationV2RefusalReason = "unreadable-settings";
+
+/** Whether a refusal of `unreadableThreadRefusal` still holds. */
+export const threadHasUnreadableSettings = (thread: UnreadableThread): boolean =>
+  blockingUnreadableFields(thread).length > 0;
+
+/**
+ * What to say when the server refused a message because settings of the thread cannot be read, or
+ * null for any other failure. The caller shows it only while `threadHasUnreadableSettings`. It is
+ * also null while this client knows of no such setting, so that the failure is not hidden at once.
+ */
+export function unreadableThreadRefusal(
+  error: unknown,
+  thread: UnreadableThread | null | undefined,
+  resolve: M = mSource,
+): string | null {
+  if (!isDispatchCommandError(error) || error.reason !== UNREADABLE_SETTINGS) return null;
+  if (!thread || !threadHasUnreadableSettings(thread)) return null;
+  return canSetUnreadableFields(thread)
+    ? resolve(msg("The message was not sent. Set the thread's settings again first."))
+    : resolve(msg("This thread can only be read here"));
+}
 
 /** One press that sets what could not be read. `project` opens the client's project picker. */
 export type UnreadableSettingChoice = { readonly label: string } & (

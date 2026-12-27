@@ -40,9 +40,14 @@ export function SubagentTooltipContent(props: {
   providers?: ReadonlyArray<ServerProvider> | undefined;
   driver?: ProviderDriverKind | undefined;
   elapsed?: ReactNode;
-  parentThread?: Pick<OrchestrationV2ThreadShell, "projectId" | "worktreePath"> | undefined;
+  parentThread?:
+    | Pick<OrchestrationV2ThreadShell, "projectId" | "worktreePath" | "unreadableFields">
+    | undefined;
   childThread?:
-    | Pick<OrchestrationV2ThreadShell, "branch" | "worktreePath" | "modelSelection">
+    | Pick<
+        OrchestrationV2ThreadShell,
+        "branch" | "worktreePath" | "unreadableFields" | "modelSelection"
+      >
     | undefined;
   parentProject?: Pick<OrchestrationProjectShell, "workspaceRoot"> | undefined;
   childProject?: Pick<OrchestrationProjectShell, "id" | "title" | "workspaceRoot"> | undefined;

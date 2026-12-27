@@ -46,6 +46,7 @@ import { useTheme } from "../../ui/theme.ts";
 import { rem, useTextRoles } from "../../ui/typography.ts";
 import { chooseOption, confirmAlert, showAlert } from "../../ui/uikit.ts";
 import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/unreadable-thread";
 import { useNowMinuteMs } from "../usage/UsageLimits.tsx";
 import { Note, SETTINGS_SECTION_GAP, SettingsPage } from "./controls.tsx";
 
@@ -235,8 +236,8 @@ function ArchivedThreadRow(props: {
   const theme = useTheme();
   const m = useMessages();
   const { thread } = props;
-  const subtitle = [props.environmentLabel, thread.branch].filter((part): part is string =>
-    Boolean(part),
+  const subtitle = [props.environmentLabel, readableThreadPlace(thread).branch].filter(
+    (part): part is string => Boolean(part),
   );
   const key = `${thread.environmentId}:${thread.id}`;
   const row = (

@@ -165,6 +165,10 @@ import {
   threadCanStartHandoff,
 } from "@t3tools/client-runtime/state/peerLinks";
 import {
+  branchForNewThread,
+  readableThreadPlace,
+} from "@t3tools/client-runtime/state/unreadable-thread";
+import {
   threadListRowAccessibilityLabel,
   threadListShowMoreAccessibilityLabel,
 } from "./threadList";
@@ -1868,6 +1872,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   // The window is inclusive, so wake just past it.
   const snoozeGateNowMs = useNowAfter(snoozeGateExpiryMs === null ? null : snoozeGateExpiryMs + 1);
   const snoozeGateNow = new Date(snoozeGateNowMs).toISOString();
+  const newThreadBranch = branchForNewThread(thread);
   const swipeActions = resolveThreadListSwipeActions({
     variant,
     settlementSupported: props.settlementSupported,
@@ -2080,11 +2085,11 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             } satisfies MenuAction,
           ]
         : []),
-      ...(thread.branch
+      ...(newThreadBranch
         ? [
             {
               id: "new-thread-on-branch",
-              title: getThreadListNewBranchMenuTitle(thread.branch, m),
+              title: getThreadListNewBranchMenuTitle(newThreadBranch, m),
               image: "square.and.pencil",
             },
           ]
@@ -2200,7 +2205,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     gt,
     m,
     swipeActions.secondary,
-    thread.branch,
+    newThreadBranch,
   ]);
   const handleMenuAction = useCallback(
     (
@@ -2452,7 +2457,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     project: props.project,
     projectDisplayName: props.projectDisplayName,
     projectIconFallbacks,
-    branch: thread.branch,
+    branch: readableThreadPlace(thread).branch,
     isWorktree: !props.project?.isScratch && Boolean(thread.worktreePath?.trim()),
     issues: thread.issues,
     issueAction:

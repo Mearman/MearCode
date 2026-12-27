@@ -5,6 +5,7 @@ import type { ThreadOutline } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { resolveMergeBackTargetThreadId } from "@t3tools/client-runtime/state/thread-relationships";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/unreadable-thread";
 import { resolveQuickAction } from "@t3tools/client-runtime/state/vcs";
 import {
   linkedPullRequestMenuIcon,
@@ -233,8 +234,8 @@ export function useThreadGitMenu(input: {
     });
   };
 
-  const branchLabel =
-    resolveCheckoutBranch(status, shell?.branch ?? null) ?? m(msg("Detached HEAD"));
+  const threadBranch = shell && readableThreadPlace(shell).branch;
+  const branchLabel = resolveCheckoutBranch(status, threadBranch) ?? m(msg("Detached HEAD"));
   const statusPrUrl = status?.pr?.state === "open" ? status.pr.url : null;
   const linkedPrPlan = selectInlineLinkedPullRequests(
     supportsPullRequestLinks ? reconciledPullRequests : [],
@@ -301,12 +302,12 @@ export function useThreadGitMenu(input: {
   const items: MenuItem[] = [
     ...(repositoriesOnly
       ? // A worktree thread of such a folder still has a branch: its repositories are on it.
-        shell?.branch == null
+        threadBranch === null
         ? []
         : [
             {
               id: "git-status",
-              title: compactBranchLabel(shell.branch),
+              title: compactBranchLabel(threadBranch),
               icon: "point.topleft.down.curvedto.point.bottomright.up",
               disabled: true,
               subtitle: m(msg("Repository worktrees")),

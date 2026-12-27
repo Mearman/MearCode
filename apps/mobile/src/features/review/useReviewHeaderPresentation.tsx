@@ -1,3 +1,4 @@
+import { readableThreadPlace } from "@t3tools/client-runtime/state/unreadable-thread";
 import { useEnvironmentQuery } from "../../state/query";
 import { useSelectedThreadGitActions } from "../../state/use-selected-thread-git-actions";
 import { useSelectedThreadGitState } from "../../state/use-selected-thread-git-state";
@@ -44,7 +45,7 @@ export function useReviewHeaderPresentation(props: {
   const gitMenu = useThreadGitMenuDefinition({
     environmentId: props.environmentId,
     threadId: props.threadId,
-    currentBranch: selectedThread?.branch ?? null,
+    currentBranch: selectedThread && readableThreadPlace(selectedThread).branch,
     tracksRepositories: (selectedThreadProject?.trackedFolders?.length ?? 0) > 0,
     gitStatus: gitStatusQuery.data,
     gitOperationLabel: gitState.gitOperationLabel,

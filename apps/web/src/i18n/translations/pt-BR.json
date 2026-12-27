@@ -1265,6 +1265,7 @@
   "435de8cfdaf4f8f6": [["total", "plural", { "one": [["live"], " de ", ["total"], " agente trabalhando"], "other": [["live"], " de ", ["total"], " agentes trabalhando"] }]],
   "fdef871fce25764a": [["count", "plural", { "one": [["count"], " agente concluído"], "other": [["count"], " agentes concluídos"] }]],
   "7ac271fd763812bc": "Mensagem na fila",
+  "ea784ae29c76f94c": "A mensagem não foi enviada. Primeiro, defina novamente as configurações da conversa.",
   "cd3bfbcfbdf23bac": "Esta conversa só pode ser lida aqui",
   "45fefda8ed839d5d": "Não foi possível sincronizar a thread.",
   "da591440b6b0d949": "Não foi possível carregar a atividade anterior.",

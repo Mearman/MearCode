@@ -328,7 +328,10 @@ import { type TerminalContextDraft } from "../lib/terminalContext";
 import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/terminalSessions";
-import { readableThreadPlace } from "@t3tools/client-runtime/state/unreadable-thread";
+import {
+  readableThreadPlace,
+  threadHasUnreadableSettings,
+} from "@t3tools/client-runtime/state/unreadable-thread";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { filesystemEnvironment } from "../state/filesystem";
 import { useEnvironmentScope } from "~/state/session";
@@ -1045,7 +1048,12 @@ export default function ChatView(props: ChatViewProps) {
   const localDraftError = serverThread
     ? null
     : ((draftId ? localDraftErrorsByDraftId[draftId]?.message : null) ?? null);
-  const localServerError = localServerErrorsByThreadKey[routeThreadKey]?.message ?? null;
+  const localServerErrorEntry = localServerErrorsByThreadKey[routeThreadKey];
+  const localServerError =
+    localServerErrorEntry?.whileUnreadable &&
+    !(serverThread && threadHasUnreadableSettings(serverThread))
+      ? null
+      : (localServerErrorEntry?.message ?? null);
   const promotedDraftError =
     serverThread && draftId ? localDraftErrorsByDraftId[draftId] : undefined;
   if (promotedDraftError !== undefined && draftId) {
@@ -2181,6 +2189,8 @@ export default function ChatView(props: ChatViewProps) {
   }, [environmentId, gitStatusCwd, liveIsGitRepo]);
   const knownIsGitRepo = liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd);
   const isGitRepo = knownIsGitRepo ?? true;
+  const isBranchReadable =
+    !activeThread || readableThreadPlace(activeThread).branch === activeThread.branch;
   // The branch picker lists the project's branches while the thread's own folder cannot be read.
   const isFolderReadable =
     !activeThread || readableThreadPlace(activeThread).worktreePath === activeThread.worktreePath;
@@ -2803,7 +2813,7 @@ export default function ChatView(props: ChatViewProps) {
     ? resolveLocalCheckoutBranchMismatch({
         effectiveEnvMode: envMode,
         activeWorktreePath,
-        activeThreadBranch,
+        activeThreadBranch: isBranchReadable ? activeThreadBranch : null,
         currentGitBranch: gitStatusQuery.data?.refName ?? null,
       })
     : null;

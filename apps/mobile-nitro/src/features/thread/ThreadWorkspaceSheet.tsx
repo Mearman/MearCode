@@ -11,6 +11,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { shownThreadFolder } from "@t3tools/client-runtime/state/unreadable-thread";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
 import { useState } from "react";
@@ -128,7 +129,7 @@ export function ThreadWorkspaceSheet() {
   const [selection, setSelection] = useState<ProjectId | "scratch" | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const source = thread?.worktreePath ?? current?.workspaceRoot;
+  const source = thread && shownThreadFolder(thread, current?.workspaceRoot);
 
   const submit = async () => {
     const target =

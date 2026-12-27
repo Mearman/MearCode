@@ -45,6 +45,7 @@ import { type ReactNode } from "react";
 import { mSource, msg } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/unreadable-thread";
 import type { Project, SidebarThreadSummary, Thread } from "../types";
 
 export const RECENT_THREAD_LIMIT = 12;
@@ -513,8 +514,9 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
     if (projectTitle) {
       descriptionParts.push(projectTitle);
     }
-    if (thread.branch) {
-      descriptionParts.push(`#${thread.branch}`);
+    const { branch } = readableThreadPlace(thread);
+    if (branch) {
+      descriptionParts.push(`#${branch}`);
     }
     const isCurrent =
       thread.id === input.activeThread?.id &&

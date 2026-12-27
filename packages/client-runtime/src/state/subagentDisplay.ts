@@ -10,6 +10,7 @@ import { fileDisplayName } from "@t3tools/shared/path";
 import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
 import { resolveModelShortName } from "../providerClients.ts";
 import { isTerminalSubagentStatus } from "./subagentRuntime.ts";
+import { readableThreadPlace, shownThreadFolder } from "./unreadableThread.ts";
 import { mSource, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -86,11 +87,11 @@ export function resolveSubagentMetadata(
     readonly modelSelection?: Pick<ModelSelection, "model"> | undefined;
     readonly provider?: Pick<ServerProvider, "driver" | "models"> | null | undefined;
     readonly parentThread?:
-      | Pick<OrchestrationV2ThreadShell, "projectId" | "worktreePath">
+      | Pick<OrchestrationV2ThreadShell, "projectId" | "worktreePath" | "unreadableFields">
       | null
       | undefined;
     readonly childThread?:
-      | Pick<OrchestrationV2ThreadShell, "branch" | "worktreePath">
+      | Pick<OrchestrationV2ThreadShell, "branch" | "worktreePath" | "unreadableFields">
       | null
       | undefined;
     readonly parentProject?: Pick<OrchestrationProjectShell, "workspaceRoot"> | null | undefined;
@@ -129,8 +130,13 @@ export function resolveSubagentMetadata(
         )
         .trim() || reportedLabel
     : reportedLabel;
-  const parentWorkspace = input.parentThread?.worktreePath ?? input.parentProject?.workspaceRoot;
-  const childWorkspace = input.childThread?.worktreePath ?? input.childProject?.workspaceRoot;
+  const parentWorkspace = input.parentThread
+    ? shownThreadFolder(input.parentThread, input.parentProject?.workspaceRoot)
+    : input.parentProject?.workspaceRoot;
+  const childWorkspace = input.childThread
+    ? shownThreadFolder(input.childThread, input.childProject?.workspaceRoot)
+    : input.childProject?.workspaceRoot;
+  const childBranch = input.childThread && readableThreadPlace(input.childThread).branch;
   const workspace = [
     ...(input.parentThread &&
     input.childProject &&
@@ -145,12 +151,12 @@ export function resolveSubagentMetadata(
     ...(parentWorkspace && childWorkspace && parentWorkspace !== childWorkspace
       ? [
           {
-            label: input.childThread?.branch
+            label: childBranch
               ? resolve(msg({ context: "field label" })`Branch`)
               : input.childThread?.worktreePath
                 ? resolve(msg({ context: "field label" })`Worktree`)
                 : resolve(msg({ context: "field label" })`Workspace`),
-            value: input.childThread?.branch ?? fileDisplayName(childWorkspace),
+            value: childBranch ?? fileDisplayName(childWorkspace),
           },
         ]
       : []),

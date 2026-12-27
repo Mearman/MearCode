@@ -4320,6 +4320,7 @@
   ],
   "435de8cfdaf4f8f6": [["total", "plural", { "one": [["live"], " av ", ["total"], " agent arbetar"], "other": [["live"], " av ", ["total"], " agenter arbetar"] }]],
   "fdef871fce25764a": [["count", "plural", { "one": [["count"], " agent klar"], "other": [["count"], " agenter klara"] }]],
+  "ea784ae29c76f94c": "Meddelandet skickades inte. Ange trådens inställningar igen först.",
   "cd3bfbcfbdf23bac": "Den här tråden kan bara läsas här",
   "17722751dfd401dc": "Använd projektmappen",
   "3432cab7c6831c23": "Fortsätt utan gren",

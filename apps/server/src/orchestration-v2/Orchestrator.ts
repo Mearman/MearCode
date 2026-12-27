@@ -183,6 +183,7 @@ import { remoteQuestionMessagePrefix } from "../peer/remoteQuestion.ts";
 import { checkpointRestoreRefusal } from "./CheckpointRestoreSafety.ts";
 import { CheckpointServiceV2 } from "./CheckpointService.ts";
 import { CUT_DURING_SETUP_SUFFIX, isCommandDecision, refusalReason } from "./CommandRefusal.ts";
+import { describeBlockingFields } from "./ThreadRow.ts";
 import {
   CanRememberProjectApproval,
   CommandPolicyV2,
@@ -468,7 +469,7 @@ export class OrchestratorThreadFieldsUnreadableError extends Schema.TaggedError<
   },
 ) {
   override get message(): string {
-    const fields = this.fields.join(", ");
+    const fields = describeBlockingFields(this.fields);
     return this.canSet
       ? `This version cannot read some settings of this thread. Set them again to go on: ${fields}.`
       : `This version cannot read some details of this thread, so it can only be read: ${fields}.`;

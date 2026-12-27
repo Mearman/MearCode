@@ -5,6 +5,7 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/unreadable-thread";
 import { LegendList } from "@legendapp/list/react-native";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -195,8 +196,8 @@ function ArchivedThreadRow(props: {
     props.thread.environmentId,
     AuthOrchestrationOperateScope,
   );
-  const subtitle = [props.environmentLabel, props.thread.branch].filter((part): part is string =>
-    Boolean(part),
+  const subtitle = [props.environmentLabel, readableThreadPlace(props.thread).branch].filter(
+    (part): part is string => Boolean(part),
   );
   const rowContent = (swipeAccessibility?: ThreadSwipeAccessibility) => (
     <View

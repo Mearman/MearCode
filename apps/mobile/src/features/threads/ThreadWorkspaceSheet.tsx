@@ -6,6 +6,7 @@ import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { isMoveThreadTarget } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { shownThreadFolder } from "@t3tools/client-runtime/state/unreadable-thread";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
@@ -109,7 +110,7 @@ export function ThreadWorkspaceSheet({ route }: StaticScreenProps<WorkspaceTarge
   const [selection, setSelection] = useState<ProjectId | "scratch" | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const source = thread?.worktreePath ?? current?.workspaceRoot;
+  const source = thread && shownThreadFolder(thread, current?.workspaceRoot);
   const close = () => navigation.goBack();
   const title = mode === "scratch" ? gt`Continue without project` : gt`Move thread to project`;
   const submit = async () => {

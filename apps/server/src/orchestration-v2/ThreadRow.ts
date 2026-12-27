@@ -37,6 +37,45 @@ export const THREAD_FIELD_COLUMNS = {
 } as const satisfies Partial<Record<ThreadField, string>>;
 const FIELD_COLUMNS: Partial<Record<ThreadField, string>> = THREAD_FIELD_COLUMNS;
 
+type ThreadFieldClasses = typeof ORCHESTRATION_V2_THREAD_FIELD_CLASSES;
+type BlockingField = {
+  [Field in ThreadField]: ThreadFieldClasses[Field] extends "display" ? never : Field;
+}[ThreadField];
+
+const ORIGIN_NAME = "where the thread came from";
+const FIELD_NAMES: Record<BlockingField, string> = {
+  id: ORIGIN_NAME,
+  createdBy: ORIGIN_NAME,
+  creationSource: ORIGIN_NAME,
+  historyOrigin: ORIGIN_NAME,
+  linkOrigin: ORIGIN_NAME,
+  delegatedFrom: ORIGIN_NAME,
+  launchedFrom: ORIGIN_NAME,
+  workflowRun: ORIGIN_NAME,
+  lineage: ORIGIN_NAME,
+  forkedFrom: ORIGIN_NAME,
+  importedCopy: "whether the thread is an imported copy",
+  handoff: "whether the thread is moving to another machine",
+  projectId: "project",
+  providerInstanceId: "provider",
+  modelSelection: "model",
+  runtimeMode: "permission mode",
+  interactionMode: "plan mode",
+  branch: "branch",
+  worktreePath: "folder",
+  toolOverrides: "tools",
+};
+
+/** Names the blocking fields for a person, since a refusal is shown as it is. */
+export const describeBlockingFields = (fields: ReadonlyArray<string>): string =>
+  [
+    ...new Set(
+      Object.entries(FIELD_NAMES).flatMap(([field, name]) =>
+        fields.includes(field) ? [name] : [],
+      ),
+    ),
+  ].join(", ");
+
 /**
  * Stands in for a folder that could not be read, since an empty value would mean the project's own.
  * It cannot exist, because its parent is a file.

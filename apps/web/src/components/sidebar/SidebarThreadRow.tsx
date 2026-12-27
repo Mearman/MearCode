@@ -1139,7 +1139,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
     activeWorktreePath: thread.worktreePath,
-    activeThreadBranch: thread.branch,
+    activeThreadBranch: checkoutThread.branch,
     currentGitBranch: visibleGitStatus?.refName ?? null,
   });
   const prStatus = prStatusIndicator(pr, linkedPullRequestStatus?.sourceControlProvider, messages);
@@ -2452,7 +2452,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
     activeWorktreePath: thread.worktreePath,
-    activeThreadBranch: thread.branch,
+    activeThreadBranch: checkoutThread.branch,
     currentGitBranch: visibleGitStatus?.refName ?? null,
   });
   const modelInstanceId = thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;

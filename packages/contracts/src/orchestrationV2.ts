@@ -5251,6 +5251,7 @@ export type OrchestrationV2RefusalReason =
   | "run-stopped"
   | "run-not-known"
   | "moved"
+  | "unreadable-settings"
   | "not-allowed";
 
 export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<OrchestrationV2DispatchCommandError>()(

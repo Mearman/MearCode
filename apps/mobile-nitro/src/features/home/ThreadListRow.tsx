@@ -63,6 +63,10 @@ import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import { findSearchTokenRanges, splitSearchText } from "@t3tools/shared/paletteSearch";
 import { msg, type Msg } from "gt-i18n";
 import { sameProjects } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  branchForNewThread,
+  readableThreadPlace,
+} from "@t3tools/client-runtime/state/unreadable-thread";
 import { memo, type ReactNode, useRef } from "react";
 import { useNavigation } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
@@ -868,7 +872,7 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
               },
         projectDisplayName: context.projectDisplayName,
         projectIconFallbacks: context.projectIconFallbacks,
-        branch: thread.branch,
+        branch: readableThreadPlace(thread).branch,
         isWorktree: !project?.isScratch && Boolean(thread.worktreePath?.trim()),
         issues: thread.issues,
         issueAction: live?.onOpenIssues,
@@ -2157,7 +2161,7 @@ function threadRowMenu(input: {
           },
         ]
       : []),
-    ...(thread.branch
+    ...(branchForNewThread(thread)
       ? [
           {
             id: "new-thread-on-branch",

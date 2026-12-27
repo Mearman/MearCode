@@ -4321,6 +4321,7 @@
   ],
   "435de8cfdaf4f8f6": [["total", "plural", { "one": [["live"], " de ", ["total"], " agente trabalhando"], "other": [["live"], " de ", ["total"], " agentes trabalhando"] }]],
   "fdef871fce25764a": [["count", "plural", { "one": [["count"], " agente concluído"], "other": [["count"], " agentes concluídos"] }]],
+  "ea784ae29c76f94c": "A mensagem não foi enviada. Primeiro, defina novamente as configurações da conversa.",
   "cd3bfbcfbdf23bac": "Esta conversa só pode ser lida aqui",
   "17722751dfd401dc": "Usar a pasta do projeto",
   "3432cab7c6831c23": "Continuar sem branch",

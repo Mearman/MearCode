@@ -1275,9 +1275,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     savedCopy ??
     (syncingMessages
       ? m(msg("Syncing messages…"))
-      : environmentLabel !== undefined
-        ? `${projectTitle} · ${environmentLabel}`
-        : projectTitle);
+      : [projectTitle, environmentLabel].filter(Boolean).join(" · "));
   const header =
     titleMenu && Platform.OS === "ios" && !posture.startsWith("duo")
       ? iosThreadMenuTitle(

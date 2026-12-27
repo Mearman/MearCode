@@ -19,6 +19,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import { describeBlockingFields } from "./ThreadRow.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
   "RuntimePolicyResolveError",
@@ -119,7 +120,7 @@ const refuseUnreadable = (thread: OrchestrationV2AppThread) => {
         new RuntimePolicyResolveError({
           projectId: thread.projectId,
           providerInstanceId: thread.providerInstanceId,
-          cause: `This version cannot read some settings of this thread: ${fields.join(", ")}.`,
+          cause: `This version cannot read some settings of this thread: ${describeBlockingFields(fields)}.`,
         }),
       );
 };

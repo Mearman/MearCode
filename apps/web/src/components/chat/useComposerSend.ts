@@ -171,6 +171,7 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import { unreadableThreadRefusal } from "@t3tools/client-runtime/state/unreadable-thread";
 import type { Dispatch } from "react";
 import type { ComposerThreadTarget } from "../../composerDraftStore";
 import type { ProviderInstanceEntry } from "../../providerInstances";
@@ -1990,9 +1991,11 @@ export function useComposerSend(input: ComposerSendInput) {
       }
       if (!isAtomCommandInterrupted(failure)) {
         const error = squashAtomCommandFailure(failure);
+        const refusal = unreadableThreadRefusal(error, activeThread, m);
         setThreadError(
           threadIdForSend,
-          thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
+          refusal ?? thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
+          refusal === null ? undefined : { whileUnreadable: true },
         );
         if (
           draftId &&

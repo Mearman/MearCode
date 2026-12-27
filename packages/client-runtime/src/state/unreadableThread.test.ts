@@ -1,6 +1,7 @@
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_THREAD_FIELD_CLASSES,
+  OrchestrationV2DispatchCommandError,
   type OrchestrationV2AppThread,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -9,8 +10,10 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   readableThreadPlace,
   savesModelPickAtOnce,
+  shownThreadFolder,
   threadModeNeedsSaving,
   unreadableThreadNotice,
+  unreadableThreadRefusal,
   type UnreadableSettingChoice,
 } from "./unreadableThread.ts";
 
@@ -117,5 +120,29 @@ describe("a setting that could not be read", () => {
       worktreePath: null,
     });
     expect(readableThreadPlace(place)).toEqual(place);
+  });
+
+  it("shows no folder rather than the stand-in or the project's own", () => {
+    const thread = { worktreePath: "/dev/null/unreadable-folder" };
+    expect(
+      shownThreadFolder({ ...thread, unreadableFields: ["worktreePath"] }, "/project"),
+    ).toBeNull();
+    expect(shownThreadFolder({ worktreePath: null }, "/project")).toBe("/project");
+  });
+
+  it("words only a refusal whose settings this client can see", () => {
+    const refusal = (reason: string) =>
+      new OrchestrationV2DispatchCommandError({
+        commandId: CommandId.make("send"),
+        commandType: "message.dispatch",
+        message: "Refused",
+        reason,
+      });
+    const thread = { unreadableFields: ["toolOverrides"] };
+    expect(unreadableThreadRefusal(refusal("unreadable-settings"), thread)).toBe(
+      "The message was not sent. Set the thread's settings again first.",
+    );
+    expect(unreadableThreadRefusal(refusal("not-allowed"), thread)).toBeNull();
+    expect(unreadableThreadRefusal(refusal("unreadable-settings"), {})).toBeNull();
   });
 });

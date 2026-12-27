@@ -4307,6 +4307,7 @@
   ],
   "435de8cfdaf4f8f6": [["total", "plural", { "one": [["live"], " de ", ["total"], " agente trabajando"], "other": [["live"], " de ", ["total"], " agentes trabajando"] }]],
   "fdef871fce25764a": [["count", "plural", { "one": [["count"], " agente terminado"], "other": [["count"], " agentes terminados"] }]],
+  "ea784ae29c76f94c": "El mensaje no se envió. Primero vuelve a establecer los ajustes del hilo.",
   "cd3bfbcfbdf23bac": "Este hilo solo se puede leer aquí",
   "17722751dfd401dc": "Usar la carpeta del proyecto",
   "3432cab7c6831c23": "Continuar sin rama",

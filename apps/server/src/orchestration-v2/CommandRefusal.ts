@@ -47,9 +47,10 @@ export function refusalReason(error: unknown): string | undefined {
   switch (error._tag) {
     case "OrchestratorThreadMovedError":
       return "moved";
+    case "OrchestratorThreadFieldsUnreadableError":
+      return "unreadable-settings";
     case "OrchestratorSubagentThreadReadOnlyError":
     case "OrchestratorImportedThreadReadOnlyError":
-    case "OrchestratorThreadFieldsUnreadableError":
     case "OrchestratorThreadAboveModeLimitError":
     case "OrchestratorRuntimeModeAboveCeilingError":
       return "not-allowed";

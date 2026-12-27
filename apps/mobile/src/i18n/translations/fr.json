@@ -4310,6 +4310,7 @@
   ],
   "435de8cfdaf4f8f6": [["total", "plural", { "one": [["live"], " agent sur ", ["total"], " en cours"], "other": [["live"], " agents sur ", ["total"], " en cours"] }]],
   "fdef871fce25764a": [["count", "plural", { "one": [["count"], " agent terminé"], "other": [["count"], " agents terminés"] }]],
+  "ea784ae29c76f94c": "Le message n’a pas été envoyé. Redéfinissez d’abord les paramètres de la conversation.",
   "cd3bfbcfbdf23bac": "Cette conversation peut seulement être lue ici",
   "17722751dfd401dc": "Utiliser le dossier du projet",
   "3432cab7c6831c23": "Continuer sans branche",

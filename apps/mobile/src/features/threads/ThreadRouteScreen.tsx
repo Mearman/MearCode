@@ -169,6 +169,7 @@ import {
 } from "./thread-route-hydration";
 import { ThreadHeader } from "./ThreadHeader";
 import { resumeThread } from "@t3tools/client-runtime/state/resume-thread";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/unreadable-thread";
 import {
   useAndroidWorkspaceBack,
   useWorkspaceBackNavigation,
@@ -1280,7 +1281,7 @@ function ThreadRouteContent(
       mergeBackTargetThreadId !== null && mergeBackRun !== null
         ? () => void handleMergeBack()
         : undefined,
-    currentBranch: selectedThread?.branch ?? null,
+    currentBranch: selectedThread && readableThreadPlace(selectedThread).branch,
     tracksRepositories: (selectedThreadProject?.trackedFolders?.length ?? 0) > 0,
     gitStatus: gitStatus.data,
     gitOperationLabel: gitState.gitOperationLabel,
@@ -1599,7 +1600,7 @@ function ThreadRouteContent(
   const composerError = useAtomValue(threadComposerErrorsAtom)[routeThreadIdentity ?? ""];
   const refusal = !canShowBackground
     ? null
-    : composerError?.blockedByBackgroundWork
+    : composerError?.cause === "background-work"
       ? composerError.messageId
       : backgroundWorkRefusedRunId(selectedThread);
   const [seenRefusal, setSeenRefusal] = useState<string | null>(null);

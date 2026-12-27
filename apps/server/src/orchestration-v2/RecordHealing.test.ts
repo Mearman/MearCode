@@ -914,7 +914,6 @@ it.effect("a client at the newest event before a heal gets a snapshot, connected
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
-it.effect("ends the work of a delegated task whose record was set aside", () =>
 it.effect("a client that resumes at another build gets how that build reads the thread", () =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:other-build");
@@ -956,6 +955,7 @@ it.effect("a client that resumes at another build gets how that build reads the 
   }).pipe(Effect.provide(layerDatabase)),
 );
 
+it.effect("ends the work of a delegated task whose record was set aside", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const sql = yield* SqlClient.SqlClient;

@@ -1254,6 +1254,7 @@
   "435de8cfdaf4f8f6": [["total", "plural", { "one": [["live"], " agent sur ", ["total"], " en cours"], "other": [["live"], " agents sur ", ["total"], " en cours"] }]],
   "fdef871fce25764a": [["count", "plural", { "one": [["count"], " agent terminé"], "other": [["count"], " agents terminés"] }]],
   "7ac271fd763812bc": "Message en file d’attente",
+  "ea784ae29c76f94c": "Le message n’a pas été envoyé. Redéfinissez d’abord les paramètres de la conversation.",
   "cd3bfbcfbdf23bac": "Cette conversation peut seulement être lue ici",
   "45fefda8ed839d5d": "Impossible de synchroniser le fil.",
   "da591440b6b0d949": "Impossible de charger l’activité antérieure.",

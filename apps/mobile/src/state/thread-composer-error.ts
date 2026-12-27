@@ -2,10 +2,13 @@ import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry } from "./atom-registry";
 
+/** What has to end before the message can be sent, when the refusal says so. */
+export type ThreadComposerErrorCause = "background-work" | "unreadable-settings";
+
 interface ThreadComposerError {
   readonly message: string;
   readonly messageId: string | null;
-  readonly blockedByBackgroundWork: boolean;
+  readonly cause: ThreadComposerErrorCause | null;
 }
 
 /** Draining can fail after navigation away; retain errors per thread until dismissed, retried, or delivered. */
@@ -17,11 +20,11 @@ export function setThreadComposerError(
   threadKey: string,
   message: string,
   messageId: string | null = null,
-  blockedByBackgroundWork = false,
+  cause: ThreadComposerErrorCause | null = null,
 ): void {
   appAtomRegistry.set(threadComposerErrorsAtom, {
     ...appAtomRegistry.get(threadComposerErrorsAtom),
-    [threadKey]: { message, messageId, blockedByBackgroundWork },
+    [threadKey]: { message, messageId, cause },
   });
 }
 

@@ -61,6 +61,10 @@ import {
 } from "@t3tools/client-runtime/state/project-grouping";
 import { buildPhysicalToLogicalProjectKeyMap } from "../sidebarProjectGrouping";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
+import {
+  branchForNewThread,
+  shownThreadFolder,
+} from "@t3tools/client-runtime/state/unreadable-thread";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
@@ -158,7 +162,7 @@ export function useThreadActionMenu(input: {
         isPoppedOut: wasPoppedOut,
         canRename: onStartRename !== undefined,
         ...(groups ? { grouped: !!thread.group, groups } : {}),
-        branch: thread.branch ?? null,
+        branch: branchForNewThread(thread),
         isPinned: thread.pinnedAt != null,
         isSettled: supports.settlement && thread.settledOverride === "settled",
         autoSettleEnabled: thread.autoSettleDisabledAt == null,
@@ -359,14 +363,15 @@ export function useThreadActionMenu(input: {
           return;
         }
         case "copy-path": {
-          const workspacePath =
-            thread.worktreePath ??
+          const workspacePath = shownThreadFolder(
+            thread,
             projectCwd ??
-            readProjects().find(
-              (candidate) =>
-                candidate.environmentId === thread.environmentId &&
-                candidate.id === thread.projectId,
-            )?.workspaceRoot;
+              readProjects().find(
+                (candidate) =>
+                  candidate.environmentId === thread.environmentId &&
+                  candidate.id === thread.projectId,
+              )?.workspaceRoot,
+          );
           if (!workspacePath) {
             toastManager.add(
               stackedThreadToast({

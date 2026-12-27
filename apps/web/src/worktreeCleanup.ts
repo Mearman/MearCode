@@ -3,10 +3,13 @@ import { isSameOrInsideProjectPath } from "@t3tools/shared/path";
 import type { Project, ThreadShell } from "./types";
 
 export function getOrphanedWorktreePathForThread(
-  threads: ReadonlyArray<Pick<ThreadShell, "id" | "worktreePath">>,
+  threads: ReadonlyArray<Pick<ThreadShell, "id" | "worktreePath" | "unreadableFields">>,
   threadId: ThreadShell["id"],
   projects: ReadonlyArray<Pick<Project, "workspaceRoot">> = [],
 ): string | null {
+  // Any thread whose folder cannot be read might use the one to delete.
+  if (threads.some((thread) => thread.unreadableFields?.includes("worktreePath"))) return null;
+
   const targetThread = threads.find((thread) => thread.id === threadId);
   if (!targetThread) {
     return null;

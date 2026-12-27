@@ -25,6 +25,7 @@ import {
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import { subagentRequest, threadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/unreadable-thread";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -108,7 +109,7 @@ interface PanelCtxValue {
   readonly threadRef: ScopedThreadRef;
   readonly currentThread: Pick<
     OrchestrationV2ThreadShell,
-    "projectId" | "worktreePath" | "branch"
+    "projectId" | "worktreePath" | "branch" | "unreadableFields"
   > | null;
   readonly currentProject: ReturnType<typeof useProjects>[number] | undefined;
   readonly projectsById: ReadonlyMap<string, ReturnType<typeof useProjects>[number]>;
@@ -500,10 +501,8 @@ function SubagentRowItem(props: {
     m,
   );
   const modelLabel = metadata.modelSlug !== null ? metadata.modelLabel : null;
-  const branchLabel =
-    childShell?.branch && childShell.branch !== ctx.currentThread?.branch
-      ? childShell.branch
-      : null;
+  const childBranch = childShell && readableThreadPlace(childShell).branch;
+  const branchLabel = childBranch !== ctx.currentThread?.branch ? childBranch : null;
   const failed = status === "failed";
   const attentionKind = childShell === null ? null : subagentRequest(childShell);
   const attention =

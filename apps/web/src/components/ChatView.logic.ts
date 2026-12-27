@@ -1343,6 +1343,8 @@ export function isCompactCommandMessage(message: ChatMessage): boolean {
 export type LocalThreadErrorEntry = {
   readonly message: string | null;
   readonly at: number;
+  /** The message holds only while the thread has settings that cannot be read. */
+  readonly whileUnreadable?: true;
 };
 
 export function chatActionErrorMessage(error: unknown, resolve: MessageResolver = mSource): string {
@@ -1422,10 +1424,14 @@ export function makeThreadErrorSetter(input: {
     update: SetStateAction<Record<string, LocalThreadErrorEntry>>,
   ) => void;
 }) {
-  return (targetThreadId: ThreadId | null, error: string | null) => {
+  return (
+    targetThreadId: ThreadId | null,
+    error: string | null,
+    options?: Pick<LocalThreadErrorEntry, "whileUnreadable">,
+  ) => {
     if (!targetThreadId) return;
     const nextError = sanitizeThreadErrorMessage(error);
-    const nextEntry: LocalThreadErrorEntry = { message: nextError, at: Date.now() };
+    const nextEntry: LocalThreadErrorEntry = { message: nextError, at: Date.now(), ...options };
     const { routeThreadRef, serverThreadRef } = input;
     if (
       serverThreadRef &&
