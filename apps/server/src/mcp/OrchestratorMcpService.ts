@@ -815,6 +815,21 @@ function isTerminalTaskStatus(
   );
 }
 
+/** The status of a task whose result is stored; its row names it, or else its first run does. */
+function settledTaskStatus(
+  task: OrchestrationV2Subagent,
+  childRun: OrchestrationV2Run | undefined,
+) {
+  return taskStatusForRun(
+    task.status === "completed" ||
+      task.status === "failed" ||
+      task.status === "cancelled" ||
+      task.status === "interrupted"
+      ? { status: task.status }
+      : childRun,
+  );
+}
+
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
   return (
     result.hasPendingQuestion ||
@@ -936,36 +951,41 @@ function taskResultTransfer(
   );
 }
 
-function pageIncludesTerminalTaskResult(input: {
-  readonly parentThreadId: ThreadId;
-  readonly items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>;
-  readonly task: OrchestrationV2Subagent;
-  readonly target: Pick<
-    OrchestrationV2ThreadProjection,
-    "thread" | "runs" | "contextTransfers" | "messages" | "turnItems" | "providerTurns"
-  >;
-}): boolean {
-  const transfer = taskResultTransfer(input.parentThreadId, input.target, input.task);
-  if (transfer === undefined) return false;
-  const run =
-    transfer.sourcePoint.runId === undefined
-      ? delegatedTaskRun(input.target, input.task)
-      : input.target.runs.find((run) => run.id === transfer.sourcePoint.runId);
-  if (run === undefined || !isTerminalTaskStatus(taskStatusForRun(run))) return false;
+/** The run that answered this task, once its result was handed to the parent. */
+function deliveredResultRun(
+  parentThreadId: ThreadId,
+  child: Pick<OrchestrationV2ThreadProjection, "runs" | "contextTransfers">,
+  task: OrchestrationV2Subagent,
+) {
+  const transfer = taskResultTransfer(parentThreadId, child, task);
+  if (transfer === undefined) return undefined;
+  return transfer.sourcePoint.runId === undefined
+    ? delegatedTaskRun(child, task)
+    : child.runs.find((run) => run.id === transfer.sourcePoint.runId);
+}
 
-  const result = subagentResultForRun(input.target, run);
+/** `child` needs only the records of `run`'s own result, see `resultOfRunId`. */
+function pageShowsRunResult(
+  child: Pick<OrchestrationV2ThreadProjection, "thread" | "messages" | "turnItems">,
+  run: OrchestrationV2Run,
+  items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>,
+): boolean {
+  if (!isTerminalTaskStatus(taskStatusForRun(run))) return false;
+
+  // Provider turns only name the model in the result's text, which is not compared.
+  const result = subagentResultForRun({ ...child, providerTurns: [] }, run);
   if (result.messageId === null && result.turnItemId === null) return false;
 
   const onPage = (matches: (item: OrchestratorMcpThreadTimelineItem) => boolean) =>
-    input.items.some(
+    items.some(
       (item) =>
-        item.sourceThreadId === input.target.thread.id &&
+        item.sourceThreadId === child.thread.id &&
         matches(item) &&
         item.text !== null &&
         !item.textTruncated,
     );
   // The result ends with the stop reason, so the page shows it only when it has both.
-  const notice = subagentStopNotice(input.target, run);
+  const notice = subagentStopNotice(child, run);
   return (
     onPage(
       (item) =>
@@ -2001,22 +2021,6 @@ const make = Effect.gen(function* () {
       );
     }
     const input = { projectId: shell.projectId, threadId: shell.id };
-    // Acknowledging a caller's child-task result matches it against every run and transfer.
-    if (
-      parent !== undefined &&
-      shell.lineage.parentThreadId === parent.thread.id &&
-      shell.lineage.relationshipToParent === "subagent"
-    ) {
-      const target = yield* threadManagement
-        .getProjectThreadRecords(input, [
-          "runs",
-          "providerTurns",
-          "runtimeRequests",
-          "contextTransfers",
-        ])
-        .pipe(Effect.mapError(threadManagementFailure));
-      return { parent, target, shell, runCount: target.runs.length } as const;
-    }
     // Long threads hold thousands of runs; the read shows only the recent and active ones.
     const [records, runCount] = yield* Effect.all([
       threadManagement.getProjectThreadRecords(input, ["runs", "runtimeRequests"], {
@@ -2026,15 +2030,28 @@ const make = Effect.gen(function* () {
       }),
       threadManagement.getRunCount(shell.id),
     ]).pipe(Effect.mapError(threadManagementFailure));
-    const { providerTurns } =
-      records.runs.length === 0
-        ? { providerTurns: [] }
-        : yield* threadManagement
-            .getProjectThreadRecords(input, ["providerTurns"], {
-              providerTurnAttemptIds: records.runs.flatMap((run) => run.activeAttemptId ?? []),
-            })
-            .pipe(Effect.mapError(threadManagementFailure));
-    const target = { ...records, providerTurns, contextTransfers: [] };
+    const loadProviderTurns = (filter: ProjectionRecordFilter) =>
+      threadManagement.getProjectThreadRecords(input, ["providerTurns"], filter).pipe(
+        Effect.map(({ providerTurns }) => providerTurns),
+        Effect.mapError(threadManagementFailure),
+      );
+    const attemptIds = records.runs.flatMap((run) => run.activeAttemptId ?? []);
+    // A steered run's question can wait in a turn of the attempt that was replaced.
+    const askingTurnIds = records.runtimeRequests.flatMap((request) =>
+      request.kind === "user_input" ? (request.providerTurnId ?? []) : [],
+    );
+    const providerTurns = [
+      ...(attemptIds.length === 0
+        ? []
+        : yield* loadProviderTurns({
+            providerTurnAttemptIds: attemptIds,
+            latestProviderTurnPerAttempt: true,
+          })),
+      ...(askingTurnIds.length === 0
+        ? []
+        : yield* loadProviderTurns({ providerTurnIds: askingTurnIds })),
+    ];
+    const target = { ...records, providerTurns };
     return { parent, target, shell, runCount } as const;
   });
 
@@ -2358,12 +2375,86 @@ const make = Effect.gen(function* () {
     );
   });
 
+  /** Records that the caller has read this task's result, so no wake repeats it. */
+  const acknowledgeTask = Effect.fn("OrchestratorMcpService.acknowledgeTask")(function* (
+    scope: McpThreadInvocationScope,
+    taskId: NodeId,
+    operation: string,
+  ) {
+    const { runs } = yield* loadCallerRecords(scope.thread.threadId, ["runs"]);
+    const observingRun = ThreadManagementService.latestActiveRun({
+      runs: runs.filter((run) => run.providerInstanceId === scope.thread.providerInstanceId),
+    });
+    yield* threadManagement
+      .dispatch({
+        type: "delegated_task.completion-delivery.acknowledge",
+        commandId: stableCommandId({ scope, requestKey: yield* requestKey(undefined), operation }),
+        parentThreadId: scope.thread.threadId,
+        taskId,
+        observedByRunId: observingRun?.id ?? null,
+      })
+      .pipe(
+        Effect.mapError((error) =>
+          failure(
+            "orchestration_error",
+            `Unable to acknowledge delegated task ${taskId}: ${errorMessage(error)}`,
+          ),
+        ),
+      );
+  });
+
+  /** Acknowledges each result of the caller's own child that this page shows whole. */
+  const acknowledgeShownResults = Effect.fn("OrchestratorMcpService.acknowledgeShownResults")(
+    function* (
+      scope: McpThreadInvocationScope,
+      parent: OrchestrationV2ThreadProjection["thread"],
+      child: OrchestrationV2ThreadProjection["thread"],
+      items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>,
+      returnedRunIds: ReadonlySet<RunId | null>,
+    ) {
+      if (
+        child.lineage.parentThreadId !== parent.id ||
+        child.lineage.relationshipToParent !== "subagent"
+      ) {
+        return;
+      }
+      const shown = yield* loadThreadRecords(child.id, ["runs"], {
+        runIds: [...returnedRunIds].filter((runId) => runId !== null),
+      });
+      const subagents = yield* loadTasks(parent.id, directChildTaskIds(shown, returnedRunIds));
+      for (const task of directAppOwnedChildTasks(
+        { thread: parent, subagents },
+        shown,
+        returnedRunIds,
+      )) {
+        const delivery = task.completionDelivery?.state;
+        // A task's result is stored with the transfer that carries it, so one without has none to show.
+        if (task.result === null || delivery === "acknowledged" || delivery === "disposed") {
+          continue;
+        }
+        const settled = yield* loadThreadRecords(child.id, ["runs", "contextTransfers"], {
+          delegatedTaskResult: { parentThreadId: parent.id, taskId: task.id },
+        });
+        if (!isTerminalTaskStatus(settledTaskStatus(task, delegatedTaskRun(settled, task)))) {
+          continue;
+        }
+        const run = deliveredResultRun(parent.id, settled, task);
+        if (run === undefined) continue;
+        const result = yield* loadThreadRecords(child.id, ["messages", "turnItems"], {
+          resultOfRunId: run.id,
+        });
+        if (pageShowsRunResult(result, run, items)) {
+          yield* acknowledgeTask(scope, task.id, "thread-read-acknowledge");
+        }
+      }
+    },
+  );
+
   const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
     waitTimedOut = false,
     acknowledgeTerminal = false,
-    acknowledgementOperation = "task-status-acknowledge",
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
     yield* requireCapability(scope);
     const task = (yield* loadTasks(scope.thread.threadId, [taskId])).find(
@@ -2428,14 +2519,7 @@ const make = Effect.gen(function* () {
     const runStatus = taskStatusForRun(taskResultRun ?? childRun);
     const status =
       task.result !== null
-        ? taskStatusForRun(
-            task.status === "completed" ||
-              task.status === "failed" ||
-              task.status === "cancelled" ||
-              task.status === "interrupted"
-              ? { status: task.status }
-              : childRun,
-          )
+        ? settledTaskStatus(task, childRun)
         : workState === "result_available"
           ? // A cancelled task's finished turn settles it as interrupted.
             task.cancelledRunId !== undefined && runStatus === "completed"
@@ -2565,33 +2649,7 @@ const make = Effect.gen(function* () {
       task.completionDelivery?.state !== "acknowledged" &&
       task.completionDelivery?.state !== "disposed"
     ) {
-      const parentProjection = yield* loadCallerRecords(scope.thread.threadId, ["runs"]);
-      const observingRun = ThreadManagementService.latestActiveRun({
-        runs: parentProjection.runs.filter(
-          (run) => run.providerInstanceId === scope.thread.providerInstanceId,
-        ),
-      });
-      const acknowledgementRequestKey = yield* requestKey(undefined);
-      yield* threadManagement
-        .dispatch({
-          type: "delegated_task.completion-delivery.acknowledge",
-          commandId: stableCommandId({
-            scope,
-            requestKey: acknowledgementRequestKey,
-            operation: acknowledgementOperation,
-          }),
-          parentThreadId: scope.thread.threadId,
-          taskId,
-          observedByRunId: observingRun?.id ?? null,
-        })
-        .pipe(
-          Effect.mapError((error) =>
-            failure(
-              "orchestration_error",
-              `Unable to acknowledge delegated task ${taskId}: ${errorMessage(error)}`,
-            ),
-          ),
-        );
+      yield* acknowledgeTask(scope, taskId, "task-status-acknowledge");
     }
     if (resultRunIds.length > 0) observe?.("taskResultLookup", resultRecords.turnItems);
     return response;
@@ -2687,32 +2745,7 @@ const make = Effect.gen(function* () {
       task.completionDelivery?.state !== "acknowledged" &&
       (task.completionDelivery?.state !== "disposed" || task.completionDelivery.sharedRemoteResult)
     ) {
-      const parentProjection = yield* loadCallerRecords(scope.thread.threadId, ["runs"]);
-      const observingRun = ThreadManagementService.latestActiveRun({
-        runs: parentProjection.runs.filter(
-          (run) => run.providerInstanceId === scope.thread.providerInstanceId,
-        ),
-      });
-      yield* threadManagement
-        .dispatch({
-          type: "delegated_task.completion-delivery.acknowledge",
-          commandId: stableCommandId({
-            scope,
-            requestKey: yield* requestKey(undefined),
-            operation: "task-status-acknowledge",
-          }),
-          parentThreadId: scope.thread.threadId,
-          taskId: task.id,
-          observedByRunId: observingRun?.id ?? null,
-        })
-        .pipe(
-          Effect.mapError((error) =>
-            failure(
-              "orchestration_error",
-              `Unable to acknowledge delegated task ${task.id}: ${errorMessage(error)}`,
-            ),
-          ),
-        );
+      yield* acknowledgeTask(scope, task.id, "task-status-acknowledge");
     }
     return {
       taskId: task.id,
@@ -4529,52 +4562,16 @@ const make = Effect.gen(function* () {
       const returnedRunIds = new Set(
         page.filter((row) => row.sourceThreadId === target.thread.id).map((row) => row.item.runId),
       );
-      const tasks =
-        parent === undefined
-          ? []
-          : directAppOwnedChildTasks(
-              {
-                thread: parent.thread,
-                subagents: yield* loadTasks(
-                  parent.thread.id,
-                  directChildTaskIds(target, returnedRunIds),
-                ),
-              },
-              target,
-              returnedRunIds,
-            );
       // A read past the end of an item's text shows the agent nothing to acknowledge.
       const readPastEnd = (input.textOffset ?? 0) > 0 && items.every((item) => !item.text);
-      if (parent !== undefined && scope.thread !== undefined && tasks.length > 0 && !readPastEnd) {
-        for (const task of tasks) {
-          const transfer = taskResultTransfer(parent.thread.id, target, task);
-          const resultRunId = transfer?.sourcePoint.runId ?? delegatedTaskRun(target, task)?.id;
-          const resultRunIds = resultRunId === undefined ? [] : [resultRunId];
-          const resultRecords = yield* threadManagement
-            .getThreadRecords(target.thread.id, ["messages", "turnItems"], {
-              messageRoles: ["assistant"],
-              messageRunIds: resultRunIds,
-              turnItemRunIds: resultRunIds,
-              turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
-            })
-            .pipe(Effect.mapError(threadManagementFailure));
-          if (
-            pageIncludesTerminalTaskResult({
-              parentThreadId: parent.thread.id,
-              items,
-              task,
-              target: { ...target, ...resultRecords },
-            })
-          ) {
-            yield* readTask(
-              scope as McpThreadInvocationScope,
-              task.id,
-              false,
-              true,
-              "thread-read-acknowledge",
-            );
-          }
-        }
+      if (parent !== undefined && scope.thread !== undefined && !readPastEnd) {
+        yield* acknowledgeShownResults(
+          scope as McpThreadInvocationScope,
+          parent.thread,
+          target.thread,
+          items,
+          returnedRunIds,
+        );
       }
       const earlierPosition =
         timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null;
