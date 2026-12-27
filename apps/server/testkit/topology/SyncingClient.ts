@@ -12,37 +12,18 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Socket from "effect/socket/Socket";
 
-import {
-  BearerConnectionCredential,
-  BearerConnectionProfile,
-} from "../../../../packages/client-runtime/src/connection/catalog.ts";
-import * as ConnectionLayer from "../../../../packages/client-runtime/src/connection/layer.ts";
-import { BearerConnectionTarget } from "../../../../packages/client-runtime/src/connection/model.ts";
 import * as EnvironmentRegistry from "../../../../packages/client-runtime/src/connection/registry.ts";
 import type * as EnvironmentSupervisor from "../../../../packages/client-runtime/src/connection/supervisor.ts";
-import * as RpcHttp from "../../../../packages/client-runtime/src/rpc/http.ts";
-import * as BoundedThreadSnapshotHttp from "../../../../packages/client-runtime/src/state/boundedThreadSnapshotHttp.ts";
-import * as ClientState from "../../../../packages/client-runtime/src/state/clientState.ts";
 import * as EnvironmentServers from "../../../../packages/client-runtime/src/state/environmentServers.ts";
 import * as EnvironmentShells from "../../../../packages/client-runtime/src/state/environmentShells.ts";
 import * as EnvironmentThreads from "../../../../packages/client-runtime/src/state/environmentThreads.ts";
-import * as PullRequestDiffLoader from "../../../../packages/client-runtime/src/state/pullRequestDiffHttp.ts";
-import * as ShellSnapshotLoader from "../../../../packages/client-runtime/src/state/shellSnapshotHttp.ts";
-import * as ThreadHistoryController from "../../../../packages/client-runtime/src/state/threadHistoryController.ts";
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "../../../../packages/client-runtime/src/state/threadState.ts";
 import {
-  makeFakePlatform,
-  makeInMemoryStorage,
-} from "../../../../packages/client-runtime/testkit/FakePlatform.ts";
-import {
-  makeFakeDpopSigner,
-  makeFakeRelay,
-  TEST_RELAY_URL,
-} from "../../../../packages/client-runtime/testkit/FakeRelay.ts";
+  layerClientRuntime,
+  makeLinkedPlatform,
+} from "../../../../packages/client-runtime/testkit/LinkedClient.ts";
 import type { Link } from "./Link.ts";
 
 /** One time a client asked for the thread, and what came back on that subscription. */
@@ -119,26 +100,6 @@ const makeLayer = Effect.fnUntraced(function* (input: {
   readonly subscriptions: Array<ThreadSubscription>;
 }) {
   const { environmentId, link, token, subscriptions } = input;
-  const connectionId = `bearer:${environmentId}`;
-  const label = "topology";
-  const storage = makeInMemoryStorage();
-  storage.targetsByEnv.set(environmentId, [
-    new BearerConnectionTarget({ environmentId, label, connectionId }),
-  ]);
-  storage.profiles.set(
-    connectionId,
-    new BearerConnectionProfile({
-      connectionId,
-      environmentId,
-      label,
-      httpBaseUrl: link.url,
-      wsBaseUrl: link.url.replace("http:", "ws:"),
-    }),
-  );
-  storage.credentials.set(connectionId, new BearerConnectionCredential({ token }));
-  const platform = yield* makeFakePlatform({ storage });
-  const relay = yield* makeFakeRelay(TEST_RELAY_URL);
-
   // The server reports its own address, and a client that used it would pass the link by.
   const requireLink = (url: string) => {
     if (new URL(url).host !== new URL(link.url).host) {
@@ -162,30 +123,12 @@ const makeLayer = Effect.fnUntraced(function* (input: {
       },
     ),
   ).pipe(Layer.provide(NodeWS.layerWebSocketConstructor));
-  const layerHttp = RpcHttp.layerRemoteHttpClient(fetch);
-  const layerPlatform = Layer.mergeAll(
-    platform.makeLayer(),
-    layerHttp,
-    Layer.succeed(FetchHttpClient.Fetch, fetch),
+  const { platform, layer: layerPlatform } = yield* makeLinkedPlatform({
+    servers: [{ name: "topology", environmentId, url: link.url, token }],
+    fetch,
     layerSocket,
-    relay.layerClient.pipe(
-      Layer.provideMerge(makeFakeDpopSigner().layer),
-      Layer.provide(layerHttp),
-    ),
-  );
-  const layer = ClientState.layer().pipe(
-    Layer.provideMerge(
-      Layer.mergeAll(
-        ShellSnapshotLoader.layer,
-        BoundedThreadSnapshotHttp.layer,
-        ThreadHistoryController.layer,
-        PullRequestDiffLoader.layer,
-        SecureRandom.layerWebCrypto,
-      ),
-    ),
-    Layer.provideMerge(ConnectionLayer.layerWithOptions({})),
-    Layer.provideMerge(layerPlatform),
-  );
+  });
+  const layer = layerClientRuntime({}).pipe(Layer.provideMerge(layerPlatform));
   return { layer, platform };
 });
 
