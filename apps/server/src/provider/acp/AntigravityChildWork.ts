@@ -1580,18 +1580,17 @@ function systemStepMessage(content: string) {
  * fed in transcript order.
  */
 function backgroundTaskReader(
-  onStarted: (taskId: string, step: TranscriptStep) => void,
+  onStarted: (taskId: string, step: TranscriptStep, daemon: boolean) => void,
   onEnded: (taskId: string) => void,
   onAllStopped: (step: TranscriptStep) => void,
 ) {
-  let calls: ReadonlyArray<string | undefined> = [];
+  let calls: NonNullable<TranscriptStep["tool_calls"]> = [];
   let resultIndex = 0;
   return (step: TranscriptStep) => {
     if (step.type === "CHECKPOINT") return;
     // Results pair 1-to-1 with the planner's calls in order, as in the transcript projection.
     if (NON_TOOL_RESULT_STEP_TYPES.has(step.type)) {
-      calls =
-        step.type === "PLANNER_RESPONSE" ? (step.tool_calls ?? []).map((call) => call.name) : [];
+      calls = step.type === "PLANNER_RESPONSE" ? (step.tool_calls ?? []) : [];
       resultIndex = 0;
       const message =
         step.type === "SYSTEM_MESSAGE" && step.content !== undefined
@@ -1607,14 +1606,17 @@ function backgroundTaskReader(
     resultIndex += 1;
     const content = step.content;
     if (content === undefined) return;
-    if (call === "manage_task") {
+    if (call?.name === "manage_task") {
       const cancelled = BACKGROUND_TASK_CANCELLED.exec(content)?.[1];
       if (cancelled !== undefined) onEnded(cancelled);
       return;
     }
     if (!isRunningStep(step)) return;
     const taskId = BACKGROUND_TASK_STARTED.exec(content)?.[1];
-    if (taskId !== undefined) onStarted(taskId, step);
+    if (taskId === undefined) return;
+    const args = call === undefined ? undefined : toolArguments(call.args);
+    const daemon = Predicate.isObject(args) && (args.IsDaemon === true || args.IsDaemon === "true");
+    onStarted(taskId, step, daemon);
   };
 }
 
@@ -1639,8 +1641,9 @@ const fullTaskId = (conversationId: string, taskId: string) =>
 
 /**
  * Sorts the task ids an agent names into those its transcripts still show running and those that
- * ended; the rest were never announced. `anyRunning` covers every task, named or not. A bare
- * `task-N` names the root conversation's task. Reads the root's transcript and inbox and its
+ * ended; the rest were never announced. `holdableRunning` says whether any task, named or not,
+ * still runs that could hold a turn: the root conversation's, and not a daemon. A bare `task-N`
+ * names the root conversation's task. Reads the root's transcript and inbox and its
  * subagents', and fails if a transcript cannot be read.
  */
 export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgroundTasks")(
@@ -1653,7 +1656,11 @@ export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgrou
     const read = async () => {
       const announced = new Map<
         string,
-        { readonly conversationId: string; readonly createdAt: number | undefined }
+        {
+          readonly conversationId: string;
+          readonly createdAt: number | undefined;
+          readonly daemon: boolean;
+        }
       >();
       const ended = new Set<string>();
       // When agy last told a conversation that it stopped all of its subagents and tasks.
@@ -1682,11 +1689,12 @@ export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgrou
           );
           if (transcript === undefined) continue;
           const readStep = backgroundTaskReader(
-            (taskId, step) => {
+            (taskId, step, daemon) => {
               const createdAt = parseTranscriptTimestamp(step.created_at);
               announced.set(fullTaskId(conversationId, taskId), {
                 conversationId,
                 createdAt: createdAt === undefined ? undefined : DateTime.toEpochMillis(createdAt),
+                daemon,
               });
             },
             (taskId) => ended.add(fullTaskId(conversationId, taskId)),
@@ -1739,7 +1747,11 @@ export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgrou
       }
       const named = (tasks: ReadonlySet<string>) =>
         input.taskIds.filter((taskId) => tasks.has(fullTaskId(input.rootSessionId, taskId)));
-      return { running: named(running), ended: named(ended), anyRunning: running.size > 0 };
+      const holdableRunning = [...running].some((taskId) => {
+        const task = announced.get(taskId);
+        return task?.conversationId === input.rootSessionId && !task.daemon;
+      });
+      return { running: named(running), ended: named(ended), holdableRunning };
     };
     return yield* Effect.tryPromise({
       try: read,

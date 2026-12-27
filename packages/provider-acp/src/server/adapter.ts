@@ -848,7 +848,7 @@ export interface AcpAdapterFlavor {
     {
       readonly running: ReadonlyArray<string>;
       readonly ended: ReadonlyArray<string>;
-      readonly anyRunning: boolean;
+      readonly holdableRunning: boolean;
     },
     Error
   >;
@@ -13886,7 +13886,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     return { matched: [] };
                   }
                   const requested = [...new Set(taskIds)];
-                  const { running, ended, anyRunning } = yield* readTasks({
+                  const { running, ended, holdableRunning } = yield* readTasks({
                     sessionId,
                     agentStartedAt: runtimeStartedAt,
                     taskIds: requested,
@@ -13940,6 +13940,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     for (const tool of held) {
                       context.unawaitedToolCallIds.delete(tool.toolCallId);
                     }
+                    // Awaited again, so an expired command once more keeps agy from being recycled.
+                    for (const toolCallId of earlier) holdExpiredCommandIds.delete(toolCallId);
                     const added = earlier.filter((toolCallId) => !awaitedIds.has(toolCallId));
                     if (added.length > 0) {
                       const awaitedAt = yield* Clock.currentTimeMillis;
@@ -13956,7 +13958,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   }
                   // A requested task ended and the records show none running: whatever still looks
                   // like it runs here lost its terminal update.
-                  const lost = ended.length > 0 && !anyRunning;
+                  const lost = ended.length > 0 && !holdableRunning;
                   if (running.length === 0 && !lost) return report([]);
                   const released = held.filter(
                     (tool) => !context.unawaitedToolCallIds.has(tool.toolCallId),
