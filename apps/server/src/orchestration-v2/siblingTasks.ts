@@ -46,14 +46,15 @@ const inertTitle = (title: string) =>
 
 /**
  * The list is the only place a child learns which machine a sibling is on. On a linked machine the
- * note above the prompt names the parent's environment, which a child otherwise passes for them.
+ * note above the prompt names the parent's environment, which a child otherwise passes for them. A
+ * sibling that started first has that note and no list, so the message itself must tell it.
  */
 const whereToSend = (
   listed: ReadonlyArray<{ readonly elsewhere: boolean }>,
   parentElsewhere: boolean,
 ): string => {
   if (parentElsewhere)
-    return "They all run on your own machine, so leave environmentId out. The linked environment named above is only where the thread that delegated this task runs.";
+    return "They all run on your own machine, so leave environmentId out. The linked environment named above is only where the thread that delegated this task runs. Say in your message that you are on the same machine, so an answer needs no environmentId either.";
   if (!listed.some(({ elsewhere }) => elsewhere))
     return "They all run on your own machine, so leave environmentId out.";
   if (listed.every(({ elsewhere }) => elsewhere))

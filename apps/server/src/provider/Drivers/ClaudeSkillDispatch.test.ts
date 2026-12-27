@@ -256,8 +256,11 @@ describe("planClaudeSkillDispatch", () => {
       expect(prompt.includes("on your own machine")).toBe(ownMachine.length > 0);
       expect(prompt.includes("pass the environmentId listed with it")).toBe(elsewhere.length > 0);
       // The note above the list names the parent's machine, which is not where the siblings are.
-      expect(prompt.includes("The linked environment named above is only")).toBe(
-        child !== HERE && ownMachine.length > 0,
+      const besideItThere = child !== HERE && ownMachine.length > 0;
+      expect(prompt.includes("The linked environment named above is only")).toBe(besideItThere);
+      // A sibling that started first has the same note and no list to correct it.
+      expect(prompt.includes("Say in your message that you are on the same machine")).toBe(
+        besideItThere,
       );
     },
   );
