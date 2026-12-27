@@ -77,8 +77,6 @@ export function savedEnvironmentDoneText(
       }
     : {
         title: resolve(msg("Paired again")),
-        description: resolve(
-          msg`${{ environment }} is paired at ${{ address: claim.address }}.`,
-        ),
+        description: resolve(msg`${{ environment }} is paired at ${{ address: claim.address }}.`),
       };
 }

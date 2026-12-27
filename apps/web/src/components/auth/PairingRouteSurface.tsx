@@ -226,8 +226,8 @@ export function HostedPairingRouteSurface() {
         answer
           ? savedEnvironmentDoneText(answer.claim, answer.choice, m).description
           : request.label
-          ? gt`${{ environment: request.label }} is saved in this browser.`
-          : gt`The environment is saved in this browser.`,
+            ? gt`${{ environment: request.label }} is saved in this browser.`
+            : gt`The environment is saved in this browser.`,
       );
       return;
     }

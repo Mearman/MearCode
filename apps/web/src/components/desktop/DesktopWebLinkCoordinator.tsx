@@ -346,7 +346,7 @@ export function DesktopWebLinkCoordinator() {
       <AlertDialogPopup>
         <AlertDialogHeader>
           <AlertDialogTitle>{offer.title}</AlertDialogTitle>
-          <AlertDialogDescription className="whitespace-pre-line wrap-anywhere">
+          <AlertDialogDescription className="whitespace-pre-line">
             {`${offer.claim}\n\n${offer.choices}`}
           </AlertDialogDescription>
         </AlertDialogHeader>
