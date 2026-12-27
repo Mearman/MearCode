@@ -79,7 +79,7 @@ const play = Effect.fn("productReplies.play")(function* (
 ) {
   const testCase = cases.find((candidate) => candidate.id === id)!;
   const sample = makeSample(testCase, base);
-  const answered = [];
+  const answered: Array<Parameters<typeof gradeSample>[1]["calls"][number]> = [];
   for (const [step, [tool, input]] of calls.entries()) {
     const name = `mcp__t3-code__${tool}`;
     sample.tools.push({ name });
