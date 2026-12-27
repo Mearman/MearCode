@@ -115,6 +115,7 @@ import {
   knownProviderFailureMessage,
   makeProviderFailure,
 } from "@t3tools/provider-core/server/failure";
+import { hidesBoundary, withSetAsideTurns } from "./RecordHealing.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -2683,11 +2684,16 @@ export const layer: Layer.Layer<
           const sourceAttempt = sourceProjection.attempts.find(
             (candidate) => candidate.id === sourceRun?.activeAttemptId,
           );
+          const setAsideTurns = yield* projectionStore.getSetAsideProviderTurns(
+            nativeForkTransfer.sourceThreadId,
+          );
+          const sourceProviderTurns = withSetAsideTurns(
+            sourceProjection.providerTurns,
+            setAsideTurns,
+          );
           const sourceProviderTurn =
-            latestProviderTurnForAttempt(sourceProjection.providerTurns, sourceAttempt?.id) ??
-            sourceProjection.providerTurns.find(
-              (candidate) => candidate.id === sourceAttempt?.providerTurnId,
-            );
+            latestProviderTurnForAttempt(sourceProviderTurns, sourceAttempt?.id) ??
+            sourceProviderTurns.find((candidate) => candidate.id === sourceAttempt?.providerTurnId);
           if (sourceRun === undefined || sourceProviderThread === undefined) {
             return yield* new ProviderTurnStartError({
               runId,
@@ -2701,6 +2707,8 @@ export const layer: Layer.Layer<
           let nativeForkFailure: string | undefined;
           if (
             (sourceRun.status === "completed" || sourceRun.status === "waiting") &&
+            // The fork would copy a turn that it cannot leave out, so it starts from the history.
+            !hidesBoundary(setAsideTurns, sourceProviderThread.id, sourceProviderTurn) &&
             (!sourceBusy ||
               canForkBusySourceNatively(
                 session.providerSession.capabilities,
@@ -2725,7 +2733,7 @@ export const layer: Layer.Layer<
                     Effect.map(({ messages }) => messages.length > 0),
                     Effect.orElseSucceed(() => true),
                   ),
-                sourceProviderTurns: sourceProjection.providerTurns,
+                sourceProviderTurns,
                 targetThreadId: projection.thread.id,
                 modelSelection: run.modelSelection,
                 runtimePolicy: resolvedRuntimePolicy,

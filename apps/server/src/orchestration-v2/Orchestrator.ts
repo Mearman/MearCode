@@ -279,6 +279,7 @@ import {
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import { hidesBoundary, withSetAsideTurns } from "./RecordHealing.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
@@ -11292,11 +11293,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       sourceProjection === null || sourceRun === null
         ? undefined
         : providerThreadForRun(sourceProjection, sourceRun);
+    const sourceSetAsideTurns =
+      pendingForkTransfer === undefined
+        ? undefined
+        : yield* mapDispatchError(command)(
+            projectionStore.getSetAsideProviderTurns(pendingForkTransfer.sourceThreadId),
+          );
+    const sourceProviderTurns =
+      sourceProjection === null || sourceSetAsideTurns === undefined
+        ? []
+        : withSetAsideTurns(sourceProjection.providerTurns, sourceSetAsideTurns);
     const sourceProviderTurnId =
       sourceProjection === null || sourceRun === null || sourceRun.activeAttemptId === null
         ? undefined
-        : (latestProviderTurnForAttempt(sourceProjection.providerTurns, sourceRun.activeAttemptId)
-            ?.id ??
+        : (latestProviderTurnForAttempt(sourceProviderTurns, sourceRun.activeAttemptId)?.id ??
           sourceProjection.attempts.find((candidate) => candidate.id === sourceRun.activeAttemptId)
             ?.providerTurnId ??
           undefined);
@@ -11373,9 +11383,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : sourceProjection.runs.filter(
             (candidate) => sourceRun === null || candidate.ordinal > sourceRun.ordinal,
           );
-    const sourceProviderTurn = sourceProjection?.providerTurns.find(
-      (turn) => turn.id === sourceProviderTurnId,
-    );
+    const sourceProviderTurn = sourceProviderTurns.find((turn) => turn.id === sourceProviderTurnId);
     // A fork from the provider thread's newest turn forks the session head, which every native fork supports.
     const rolledBackRunIds = new Set(
       sourceRunsAfterFork.filter((run) => run.status === "rolled_back").map((run) => run.id),
@@ -11383,15 +11391,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const forkFromSpecificTurn =
       sourceProviderTurn === undefined
         ? sourceRunsAfterFork.length > 0
-        : (sourceProjection?.providerTurns.some(
+        : sourceProviderTurns.some(
             (turn) =>
               turn.providerThreadId === sourceProviderTurn.providerThreadId &&
               turn.ordinal > sourceProviderTurn.ordinal &&
-              !sourceProjection.attempts.some(
+              !sourceProjection?.attempts.some(
                 (attempt) =>
                   attempt.id === turn.runAttemptId && rolledBackRunIds.has(attempt.runId),
               ),
-          ) ?? false);
+          );
     // Agents can advertise native forks only when a session negotiates them.
     const forkCapabilities =
       sourceProjection?.providerSessions.find(
@@ -11416,7 +11424,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 pendingForkTransfer.sourceProviderInstanceId === modelSelection.instanceId,
               hasStrongNativeSource:
                 sourceProviderThread?.nativeThreadRef?.strength === "strong" &&
-                !sourceSessionLostForkHistory,
+                !sourceSessionLostForkHistory &&
+                !(
+                  sourceSetAsideTurns !== undefined &&
+                  hidesBoundary(sourceSetAsideTurns, sourceProviderThread.id, sourceProviderTurn)
+                ),
               hasNativeTurnBoundary: sourceProviderTurn?.nativeTurnRef != null,
               sourceRunStatus: sourceRun.status,
               fromSpecificTurn: forkFromSpecificTurn,

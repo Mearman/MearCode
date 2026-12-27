@@ -54,6 +54,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { openCodeBoundaryAfterProviderTurn } from "@t3tools/provider-opencode/testing";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 
 declare module "node:sqlite" {
@@ -4698,6 +4699,114 @@ it.effect.each<{
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect.each([
+  { name: "leaves out a later turn that was set aside", place: "known", forksFromTurn: true },
+  {
+    name: "starts from the history without a fork from a turn",
+    place: "known",
+    forksFromTurn: false,
+  },
+  {
+    name: "starts from the history when that turn's place is lost",
+    place: "lost",
+    forksFromTurn: true,
+  },
+])("a fork $name", ({ place, forksFromTurn }) => {
+  const providerCalls: Array<unknown> = [];
+  const capabilities = {
+    ...CodexProviderCapabilities,
+    threads: { ...CodexProviderCapabilities.threads, canForkFromTurn: forksFromTurn },
+  };
+  const layer = makeTestLayer(undefined, {
+    ...liveSessionAdapter,
+    getCapabilities: () => Effect.succeed(capabilities),
+    openSession: (input) =>
+      liveSessionAdapter.openSession(input).pipe(
+        Effect.map((session) => {
+          const nativeThread = (nativeId: string) => ({
+            providerSessionId: input.providerSessionId,
+            nativeThreadRef: { driver: adapter.driver, nativeId, strength: "strong" as const },
+          });
+          return {
+            ...session,
+            providerSession: { ...session.providerSession, capabilities },
+            ensureThread: ({ existingProviderThread }) =>
+              Effect.succeed({ ...existingProviderThread!, ...nativeThread("native:fresh") }),
+            forkThread: (fork) =>
+              Effect.sync(() => {
+                providerCalls.push({
+                  openCodeCutsAt: openCodeBoundaryAfterProviderTurn(
+                    fork.sourceProviderTurns ?? [],
+                    fork.providerTurnId!,
+                  ),
+                });
+                return {
+                  ...fork.sourceProviderThread,
+                  ...nativeThread("native:forked"),
+                  id: ProviderThreadId.make("provider-thread:forked"),
+                  appThreadId: fork.targetThreadId,
+                };
+              }),
+            startTurn: (turn) =>
+              Effect.sync(() => {
+                providerCalls.push(turn.providerThread.nativeThreadRef?.nativeId);
+              }),
+          };
+        }),
+      ),
+  });
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const { threadId, run } = yield* forkSourceThread();
+    yield* sql`INSERT INTO orchestration_v2_projection_run_attempts
+      (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider,
+        provider_thread_id, status, payload_json)
+      VALUES ('later-attempt', ${threadId}, 'failed-1', 1, 'later-node', 'codex',
+        ${run.providerThreadId}, 'completed', '{}')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+      (provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal, status,
+        payload_json)
+      SELECT 'later-turn', thread_id, provider_thread_id, node_id, 'later-attempt', 4, status,
+        CASE ${place} WHEN 'lost' THEN '{}' ELSE json_set(payload_json, '$.id', 'later-turn',
+          '$.ordinal', 4, '$.runAttemptId', 'later-attempt',
+          '$.nativeTurnRef.nativeId', 'native:later-turn') END
+      FROM orchestration_v2_projection_provider_turns WHERE thread_id = ${threadId}`;
+    yield* projections.healThread(threadId, yield* DateTime.now);
+    const targetThreadId = ThreadId.make("thread:fork-target");
+    yield* orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("fork-before-set-aside"),
+      sourceThreadId: threadId,
+      targetThreadId,
+      sourcePoint: { type: "run", runId: run.id },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send-fork-before-set-aside"),
+      threadId: targetThreadId,
+      messageId: MessageId.make("message:fork-before-set-aside"),
+      text: "What changed?",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    // The source's own start is still queued; only the fork's first turn is under test.
+    yield* sql`DELETE FROM orchestration_v2_effect_outbox WHERE thread_id = ${threadId}`;
+    yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+    assert.deepEqual(
+      providerCalls,
+      place === "known" && forksFromTurn
+        ? [{ openCodeCutsAt: "native:later-turn" }, "native:forked"]
+        : ["native:fresh"],
+    );
+  }).pipe(Effect.provide(layer));
+});
 
 it.effect("starts an agent pull request watch without reading runs Stop cannot have reached", () =>
   Effect.gen(function* () {
