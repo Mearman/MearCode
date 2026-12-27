@@ -31,7 +31,7 @@ import * as Socket from "effect/socket/Socket";
 import { chromium, type Browser } from "playwright-core";
 
 import * as Topology from "../apps/server/testkit/topology/Topology.ts";
-import { drive } from "./stock-client/journey.ts";
+import { drive, signIn } from "./stock-client/journey.ts";
 import {
   hostTarget,
   newestArchive,
@@ -152,8 +152,7 @@ const driveClient = Effect.fn("driveClient")(function* (
   let step = "sign in";
   yield* Effect.tryPromise({
     try: async () => {
-      await page.goto(`${servers[product].origin}/pair#token=${ownCode}`);
-      await page.waitForURL((url) => url.pathname !== "/pair");
+      await signIn(page, servers[product].origin, ownCode);
       await drive({
         page,
         client: servers[product].origin,

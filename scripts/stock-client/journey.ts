@@ -27,6 +27,22 @@ export interface Journey {
   readonly step: (name: string) => void;
 }
 
+/**
+ * Signs `page` in to the server that serves its client. After pairing, a client changes the address first and then loads itself again, and a navigation that starts between the two can lose to that load, so this settles only once a document that did not start at the pairing page has loaded.
+ */
+export async function signIn(page: Page, client: string, code: string): Promise<void> {
+  await page.addInitScript(() => {
+    const { pathname } = window.location;
+    window.addEventListener("load", () => {
+      document.documentElement.dataset.startedAt = pathname;
+    });
+  });
+  await page.goto(`${client}/pair#token=${code}`);
+  await page
+    .locator('html[data-started-at]:not([data-started-at="/pair"])')
+    .waitFor({ state: "attached" });
+}
+
 export async function drive(journey: Journey): Promise<void> {
   const { page, server, step } = journey;
   const composer = page.getByRole("textbox");
