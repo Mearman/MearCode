@@ -3683,6 +3683,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // Detached outliving commands that were still awaited when the turn settled post-reply,
         // each with the clock millis of its latest progress.
         const detachedAwaitedToolIds = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+        // Commands the agent's records proved over although no terminal update ever arrived.
+        const lostTerminalToolCallIds = new Set<string>();
         // Ended detached awaited command ids not yet claimed by an offered continuation wake.
         const unassignedEndedDetachedAwaitedIds = yield* Ref.make<ReadonlySet<string>>(new Set());
         // Ended detached awaited command ids owned by the currently offered continuation wake.
@@ -13920,7 +13922,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   const earlier = [...(yield* Ref.get(detachedUnawaitedTools))].flatMap(
                     ([toolCallId, owner]) => {
                       const tool = owner.tools.get(toolCallId);
-                      return owner.nativeThreadId === sessionId && tool !== undefined && runs(tool)
+                      return owner.nativeThreadId === sessionId &&
+                        tool !== undefined &&
+                        runs(tool) &&
+                        !lostTerminalToolCallIds.has(toolCallId)
                         ? [toolCallId]
                         : [];
                     },
@@ -13955,6 +13960,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     (tool) => !context.unawaitedToolCallIds.has(tool.toolCallId),
                   );
                   const dropped = earlier.filter((toolCallId) => awaitedIds.has(toolCallId));
+                  if (lost) {
+                    for (const tool of held) lostTerminalToolCallIds.add(tool.toolCallId);
+                    for (const toolCallId of earlier) lostTerminalToolCallIds.add(toolCallId);
+                  }
                   if (released.length + dropped.length === 0) return report([]);
                   for (const tool of released) {
                     context.unawaitedToolCallIds.add(tool.toolCallId);

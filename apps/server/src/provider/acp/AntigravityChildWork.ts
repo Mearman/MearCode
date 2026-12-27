@@ -1530,6 +1530,17 @@ const recordedSince = (step: TranscriptStep, agentStartedAt: number) => {
 };
 
 /**
+ * The task a finish notice ends: the id it names, when the task sent the notice itself. Either
+ * may be the bare `task-N` form of the other; the fuller one is returned.
+ */
+function endedTaskId(content: string, sender: string | undefined) {
+  const taskId = BACKGROUND_TASK_FINISHED.exec(content)?.[1];
+  if (taskId === undefined || sender === undefined) return undefined;
+  if (taskId === sender || taskId.endsWith(`/${sender}`)) return taskId;
+  return sender.endsWith(`/${taskId}`) ? sender : undefined;
+}
+
+/**
  * The task a system finish notice is from. The notice's header is its first `[Message] ` line,
  * and the task sends it itself, so the sender is the task id. The result text after it can quote
  * anything.
@@ -1546,8 +1557,7 @@ function finishedBackgroundTask(content: string) {
     .split(" ")
     .find((field) => field.startsWith("sender="))
     ?.slice("sender=".length);
-  const taskId = BACKGROUND_TASK_FINISHED.exec(header.slice(contentAt + " content=".length))?.[1];
-  return taskId !== undefined && taskId === sender ? taskId : undefined;
+  return endedTaskId(header.slice(contentAt + " content=".length), sender);
 }
 
 /**
@@ -1670,10 +1680,8 @@ export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgrou
               stoppedAt.set(conversationId, Math.max(stoppedAt.get(conversationId) ?? time, time));
               return;
             }
-            const taskId = BACKGROUND_TASK_FINISHED.exec(message.content ?? "")?.[1];
-            if (taskId === undefined) return;
-            const fullId = fullTaskId(conversationId, taskId);
-            if (fullId === fullTaskId(conversationId, message.sender)) ended.add(fullId);
+            const taskId = endedTaskId(message.content ?? "", message.sender);
+            if (taskId !== undefined) ended.add(fullTaskId(conversationId, taskId));
           }).catch(() => undefined);
           // The whole file: a task announced long ago is still a finished one, not an unknown one.
           for (const line of (await NodeFSP.readFile(transcript.path, "utf8")).split("\n")) {
