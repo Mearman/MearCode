@@ -29,6 +29,7 @@ export async function resumeThread<E>(input: {
   readonly modelSelection: ModelSelection | null;
   readonly messageId: MessageId;
   readonly createdAt: string;
+  readonly creationSource?: StartThreadTurnInput["creationSource"];
   readonly setRuntimeMode: Command<SetThreadRuntimeModeInput, E>;
   readonly setInteractionMode: Command<SetThreadInteractionModeInput, E>;
   readonly startTurn: Command<StartThreadTurnInput, E>;
@@ -56,7 +57,7 @@ export async function resumeThread<E>(input: {
     const continued = await input.startTurn({
       environmentId,
       input: {
-        creationSource: "mobile",
+        creationSource: input.creationSource ?? "mobile",
         threadId: thread.id,
         manualContinuationOfRunId: input.resumableRunId,
         ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),

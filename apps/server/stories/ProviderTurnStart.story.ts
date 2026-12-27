@@ -5,10 +5,13 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { OrchestrationV2RunLiveness } from "@t3tools/contracts/orchestrationV2";
+import { PROVIDER_RETRY_BUDGET_MS } from "@t3tools/provider-core/server/failure";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import { RUN_QUIET_BOUND_MS, RUN_START_BOUND_MS } from "../src/orchestration-v2/RunLiveness.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Provider turn startup", () => {
@@ -297,6 +300,190 @@ const assertStartupFailure = (thread: ThreadId, title: string) =>
     assert.equal(nodes.find((node) => node.id === runs.at(-1)?.rootNodeId)?.status, "failed");
     assert.equal(turnItems.findLast((item) => item.type === "error")?.title, title);
   });
+
+const livenessOf = (thread: ThreadId, expected: OrchestrationV2RunLiveness | undefined) => [
+  Story.projection(thread, ({ runs }) => {
+    const { since: _since, ...stored } = runs.at(-1)?.liveness ?? { since: "" };
+    assert.deepEqual(stored, expected === undefined ? {} : stateOf(expected));
+  }),
+  Story.shell(thread, ({ runLiveness }) => {
+    const { since: _since, ...shown } = runLiveness ?? { since: "" };
+    assert.deepEqual(shown, expected === undefined ? {} : stateOf(expected));
+  }),
+];
+const stateOf = ({ since: _since, ...state }: OrchestrationV2RunLiveness) => state;
+const since = "ignored";
+
+describe("Spec: Run liveness", () => {
+  const model = (instance: string) => ({
+    instanceId: ProviderInstanceId.make(instance),
+    model: `${instance}-model`,
+  });
+  const quietStory = Story.make({
+    name: "run-liveness",
+    defaultModel: model("codex"),
+    providers: { codex: { supportsResumeTurn: true }, claude: { driver: "claudeAgent" } },
+  });
+  const startBound = Duration.millis(RUN_START_BOUND_MS);
+  const quietBound = Duration.millis(RUN_QUIET_BOUND_MS);
+
+  it.effect.each(["openSession", "ensureThread", "startTurn"] as const)(
+    "a start that hangs in %s is reported, and a retry reaches the provider",
+    (step) => {
+      const thread = Thread.ref(`never-starts-${step}`);
+      const hangs = Story.make({
+        name: "run-never-starts",
+        providers: {
+          codex: {
+            scriptOpenSession: step === "openSession",
+            scriptEnsureThread: step === "ensureThread",
+          },
+        },
+      });
+      const status = step === "startTurn" ? "running" : "starting";
+      return hangs(
+        Story.when(Thread.create(thread)),
+        Story.when(Thread.send(thread, "Original request")),
+        Story.call(Provider[step], { threadId: thread }),
+        Story.advance(Duration.millis(RUN_START_BOUND_MS - 1_000)),
+        livenessOf(thread, undefined),
+        Story.advance("1 second"),
+        livenessOf(thread, {
+          state: "not_started",
+          since,
+          phase: step === "startTurn" ? "prompt" : "session",
+        }),
+        Story.runs(thread, [status]),
+
+        // It stays an observation however long it lasts.
+        Story.advance(startBound),
+        Story.runs(thread, [status]),
+
+        Story.when(Thread.interrupt(thread)),
+        Story.runs(thread, ["interrupted"]),
+        Story.shell(thread, ({ runLiveness }) => assert.isUndefined(runLiveness)),
+        Story.when(Thread.continue(thread)),
+        Story.call(Provider[step], { threadId: thread }),
+        Story.succeed(Provider[step]),
+        step === "startTurn"
+          ? Story.emit(Provider.turnRunning(thread))
+          : Story.turnStarts(thread, /Original request$/),
+        Story.runs(thread, ["interrupted", "running"]),
+        livenessOf(thread, undefined),
+      );
+    },
+  );
+
+  it.effect("a hung start can go on with another provider", () => {
+    const thread = Thread.ref("switch-after-hang");
+    const switching = Story.make({
+      name: "run-switch-after-hang",
+      defaultModel: model("codex"),
+      providers: { codex: { scriptOpenSession: true }, claude: { driver: "claudeAgent" } },
+    });
+    return switching(
+      Story.when(Thread.create(thread)),
+      Story.when(Thread.send(thread, "Original request")),
+      Story.call(switching.providers.codex.openSession, { threadId: thread }),
+      Story.advance(startBound),
+      livenessOf(thread, { state: "not_started", since, phase: "session" }),
+      Story.when(Thread.interrupt(thread)),
+      Story.when(Thread.continue(thread, { modelSelection: model("claude") })),
+      Story.turnStarts(thread, /Original request$/, { provider: switching.providers.claude }),
+      Story.runs(thread, ["interrupted", "running"]),
+    );
+  });
+
+  it.effect(
+    "a silent turn is quiet with what was last seen, until the provider reports again",
+    () => {
+      const thread = Thread.ref("goes-quiet");
+      return quietStory(
+        Story.runningTurn(thread, "Original request"),
+        Story.emit(Provider.assistantMessage(thread, "Looking into it")),
+        Story.advance(Duration.millis(RUN_QUIET_BOUND_MS - 1_000)),
+        livenessOf(thread, undefined),
+        Story.advance("1 second"),
+        livenessOf(thread, { state: "quiet", since, lastSeen: { type: "assistant_message" } }),
+        Story.advance("3 hours"),
+        Story.runs(thread, ["running"]),
+
+        Story.emit(Provider.assistantMessage(thread, "Found it")),
+        livenessOf(thread, undefined),
+        Story.runs(thread, ["running"]),
+        Story.advance(quietBound),
+        livenessOf(thread, { state: "quiet", since, lastSeen: { type: "assistant_message" } }),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.shell(thread, ({ runLiveness }) => assert.isUndefined(runLiveness)),
+      );
+    },
+  );
+
+  it.effect("a quiet turn can go on with another provider", () => {
+    const thread = Thread.ref("switch-while-quiet");
+    const { codex, claude } = quietStory.providers;
+    return quietStory(
+      Story.runningTurn(thread, "Original request"),
+      Story.emit(Provider.assistantMessage(thread, "HALFWAY")),
+      Story.advance(quietBound),
+      livenessOf(thread, { state: "quiet", since, lastSeen: { type: "assistant_message" } }),
+      Story.when(Thread.interrupt(thread)),
+      Story.turnInterrupts(thread, { provider: codex }),
+      Story.when(Thread.continue(thread, { modelSelection: model("claude") })),
+      Story.call(codex.unloadThread, { threadId: thread }),
+      Story.succeed(codex.unloadThread),
+      Story.turnStarts(thread, /HALFWAY/, { provider: claude }),
+      Story.runs(thread, ["interrupted", "running"]),
+    );
+  });
+
+  it.effect("a long command is named while it runs", () => {
+    const thread = Thread.ref("long-command");
+    return quietStory(
+      Story.runningTurn(thread, "Build it"),
+      Story.emit(Provider.commandItem(thread, { id: "build", command: "make  all" })),
+      Story.emit(Provider.assistantMessage(thread, "The build is running")),
+      Story.advance(quietBound),
+      livenessOf(thread, {
+        state: "quiet",
+        since,
+        lastSeen: { type: "command_execution", label: "make all", running: true },
+      }),
+      Story.runs(thread, ["running"]),
+    );
+  });
+
+  it.effect("a turn that waits for a person is not quiet", () => {
+    const thread = Thread.ref("waits-for-approval");
+    return quietStory(
+      Story.runningTurn(thread, "Original request"),
+      Story.emit(Provider.approvalRequest(thread, { id: "approve" })),
+      Story.advance("1 hour"),
+      livenessOf(thread, undefined),
+    );
+  });
+
+  it.effect("an adapter that ends its unanswered request reports that failure, not quiet", () => {
+    const thread = Thread.ref("unanswered-request");
+    return quietStory(
+      Story.runningTurn(thread, "Original request"),
+      Story.advance(Duration.millis(PROVIDER_RETRY_BUDGET_MS)),
+      livenessOf(thread, undefined),
+      Story.emit(
+        Provider.turnFailed(thread, {
+          class: "transport_error",
+          message: "The provider sent nothing.",
+        }),
+      ),
+      Story.advance("1 hour"),
+      Story.runs(thread, ["failed"]),
+      Story.shell(thread, ({ lastErrorClass, runLiveness }) => {
+        assert.equal(lastErrorClass, "transport_error");
+        assert.isUndefined(runLiveness);
+      }),
+    );
+  });
+});
 
 NodeV8.setFlagsFromString("--expose-gc");
 const collectGarbage = NodeVM.runInNewContext("gc") as () => void;

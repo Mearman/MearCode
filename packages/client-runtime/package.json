@@ -210,6 +210,8 @@
     "./state/thread-list": "./src/state/threadList.ts",
     "./state/thread-selection": "./src/state/threadSelection.ts",
     "./state/thread-status": "./src/state/threadStatus.ts",
+    "./state/run-liveness": "./src/state/runLiveness.ts",
+    "./state/run-recovery": "./src/state/runRecovery.ts",
     "./state/thread-list-environments": "./src/state/threadListEnvironments.ts",
     "./state/saved-drafts": "./src/state/savedDrafts.ts",
     "./state/thread-outbox": "./src/state/threadOutbox.ts",

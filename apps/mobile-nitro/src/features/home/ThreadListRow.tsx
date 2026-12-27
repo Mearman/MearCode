@@ -514,6 +514,16 @@ const STATUS_BY_STATUS: Partial<Record<ThreadListStatus, StatusEntry>> = {
     icon: "circle.dashed.inset.filled",
     color: (theme) => theme.muted,
   },
+  quiet: {
+    label: msg({ context: "thread status, the agent reported nothing for a while" })`Quiet`,
+    icon: "circle.dashed.inset.filled",
+    color: (theme) => theme.warningForeground,
+  },
+  not_started: {
+    label: msg({ context: "thread status, the agent never started" })`Not started`,
+    icon: "circle.dashed.inset.filled",
+    color: (theme) => theme.warningForeground,
+  },
   failed: {
     label: msg({ context: "thread status" })`Failed`,
     icon: "exclamationmark.circle.fill",

@@ -1,0 +1,182 @@
+import type { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
+import type { ModelListSource } from "@t3tools/shared/listedModels";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+
+import { resumeThread } from "./resumeThread.ts";
+import { type AtomCommandResult, squashAtomCommandFailure } from "./runtime.ts";
+import type { EnvironmentThreadShell, ThreadStructure } from "./models.ts";
+import { threadCanMoveNow, threadCanMoveOnceStopped } from "./peerLinks.ts";
+import { type ProviderChoice, otherProviderChoices } from "./runLiveness.ts";
+import { canContinueRun } from "./threadExecution.ts";
+
+/** Longer than the server gives a provider to confirm a Stop before it ends the turn itself. */
+const STOP_WAIT_MS = 30_000;
+
+type Resume = Parameters<typeof resumeThread<unknown>>[0];
+type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
+
+export type RunRecoveryResult =
+  | { readonly status: "done" }
+  /** The Stop was accepted, and the provider has not ended the turn. */
+  | { readonly status: "not_stopped" }
+  | { readonly status: "failed"; readonly error: unknown };
+
+export interface RunRecoveryOptions {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly projectionAtom: (
+    ref: ThreadRef,
+  ) => Atom.Atom<{ readonly projection: OrchestrationV2ThreadProjection } | null>;
+  readonly queueAtom: (ref: ThreadRef) => Atom.Atom<{ readonly isHeld: boolean } | null>;
+  readonly interruptTurn: (request: {
+    readonly environmentId: EnvironmentId;
+    readonly input: { readonly threadId: ThreadId; readonly runId: RunId };
+  }) => Promise<AtomCommandResult<unknown, unknown>>;
+  readonly setRuntimeMode: Resume["setRuntimeMode"];
+  readonly setInteractionMode: Resume["setInteractionMode"];
+  readonly startTurn: Resume["startTurn"];
+  readonly resumeQueue: Resume["resumeQueue"];
+  readonly newMessageId: () => MessageId;
+  readonly creationSource: NonNullable<Resume["creationSource"]>;
+  readonly stopWaitMs?: number;
+}
+
+/** Silences the person chose to wait out, by `RunLivenessPresentation.key`. */
+export const waitedOutRunsAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("run-liveness:waited-out"),
+);
+
+/** What the thread's records add to its row for `runRecoveryChoices`. */
+export const selectRunRecovery = (projection: ThreadStructure | null) => {
+  const run = projection === null ? null : latestExecutedRun(projection.runs);
+  return projection === null || run === null
+    ? null
+    : {
+        canContinue: canContinueRun(projection, run.id),
+        hasQueuedRuns: projection.runs.some((candidate) => candidate.status === "queued"),
+      };
+};
+
+export interface RunRecoveryChoices {
+  /** Stop, if it is still active, and continue on the same provider. */
+  readonly canRetry: boolean;
+  readonly providers: ReadonlyArray<ProviderChoice>;
+  readonly canMove: boolean;
+}
+
+/** The ways out that would work now, so a card offers no other. */
+export function runRecoveryChoices(input: {
+  readonly thread: Parameters<typeof threadCanMoveNow>[0] &
+    Pick<EnvironmentThreadShell, "projectId" | "providerInstanceId">;
+  readonly recovery: ReturnType<typeof selectRunRecovery>;
+  readonly config: ModelListSource | null | undefined;
+  /** This client may move the machine's threads, and there is somewhere to move them. */
+  readonly canMoveThreads: boolean;
+}): RunRecoveryChoices {
+  const { thread, recovery } = input;
+  if (recovery === null) return { canRetry: false, providers: [], canMove: false };
+  return {
+    canRetry: recovery.canContinue,
+    providers: recovery.canContinue
+      ? otherProviderChoices(input.config, thread.projectId, thread.providerInstanceId)
+      : [],
+    // A Stop holds what is queued, and a thread with a held queue cannot move.
+    canMove:
+      input.canMoveThreads &&
+      (threadCanMoveNow(thread) || (threadCanMoveOnceStopped(thread) && !recovery.hasQueuedRuns)),
+  };
+}
+
+const isActive = (projection: OrchestrationV2ThreadProjection, runId: RunId) => {
+  const status = projection.runs.find((run) => run.id === runId)?.status;
+  return status === "preparing" || status === "starting" || status === "running";
+};
+
+/** The ways out of a run that is quiet, has not started or is at its provider's limit. */
+export function makeRunRecovery(options: RunRecoveryOptions) {
+  const { registry } = options;
+  const read = (ref: ThreadRef) => registry.get(options.projectionAtom(ref))?.projection ?? null;
+
+  const awaitEnd = (ref: ThreadRef, runId: RunId) =>
+    new Promise<boolean>((resolve) => {
+      let finish = (_ended: boolean) => {};
+      const timer = setTimeout(() => finish(false), options.stopWaitMs ?? STOP_WAIT_MS);
+      const unsubscribe = registry.subscribe(options.projectionAtom(ref), (thread) => {
+        if (thread !== null && !isActive(thread.projection, runId)) finish(true);
+      });
+      finish = (ended) => {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(ended);
+      };
+      const projection = read(ref);
+      if (projection !== null && !isActive(projection, runId)) finish(true);
+    });
+
+  /** Stops the run and waits until it has ended, which a move and a continuation both need. */
+  const stop = async (ref: ThreadRef, runId: RunId): Promise<RunRecoveryResult> => {
+    const projection = read(ref);
+    if (projection !== null && isActive(projection, runId)) {
+      const stopped = await options.interruptTurn({
+        environmentId: ref.environmentId,
+        input: { threadId: ref.threadId, runId },
+      });
+      if (stopped._tag === "Failure") {
+        return { status: "failed", error: squashAtomCommandFailure(stopped) };
+      }
+    }
+    return { status: (await awaitEnd(ref, runId)) ? "done" : "not_stopped" };
+  };
+
+  return {
+    stop,
+    /**
+     * Continues the run, on `modelSelection` if given, stopping it first while it is active. What
+     * was queued behind it goes on after it.
+     */
+    continueRun: async (
+      ref: ThreadRef,
+      runId: RunId,
+      modelSelection: ModelSelection | null,
+    ): Promise<RunRecoveryResult> => {
+      const stopped = await stop(ref, runId);
+      if (stopped.status !== "done") return stopped;
+      const projection = read(ref);
+      if (projection === null) return { status: "not_stopped" };
+      // The turn finished, or another one ran, between the press and the Stop.
+      if (latestExecutedRun(projection.runs)?.id !== runId || !canContinueRun(projection, runId)) {
+        return { status: "done" };
+      }
+      const { runtimeMode, interactionMode } = projection.thread;
+      const result = await resumeThread({
+        thread: {
+          environmentId: ref.environmentId,
+          id: ref.threadId,
+          runtimeMode,
+          interactionMode,
+        },
+        resumableRunId: runId,
+        queueHeld: registry.get(options.queueAtom(ref))?.isHeld === true,
+        runtimeMode,
+        interactionMode,
+        modelSelection,
+        messageId: options.newMessageId(),
+        createdAt: new Date().toISOString(),
+        creationSource: options.creationSource,
+        setRuntimeMode: options.setRuntimeMode,
+        setInteractionMode: options.setInteractionMode,
+        startTurn: options.startTurn,
+        resumeQueue: options.resumeQueue,
+      });
+      return result._tag === "Failure"
+        ? { status: "failed", error: squashAtomCommandFailure(result) }
+        : { status: "done" };
+    },
+  };
+}
+
+export type RunRecovery = ReturnType<typeof makeRunRecovery>;
