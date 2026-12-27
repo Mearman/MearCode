@@ -10,6 +10,7 @@ import {
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,
+  OrchestrationV2DispatchCommandError,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadFamily,
 } from "@t3tools/contracts/orchestrationV2";
@@ -644,6 +645,27 @@ describe("settle and snooze while the environment is offline", () => {
       yield* nothingPending(h);
       expect(yield* queued(h)).toEqual([]);
       expect(h.registry.get(h.visibleAtom)).toBe(changed);
+      yield* expectNothingSent(h);
+    }),
+  );
+
+  it.effect("keeps a queued settle that the server refuses", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ connected: false });
+      yield* Effect.exit(h.commands.settle.run(h.registry, target));
+      yield* h.reconnect();
+      const { command, reply } = yield* Queue.take(h.requests);
+      yield* Deferred.fail(
+        reply,
+        new OrchestrationV2DispatchCommandError({
+          commandId: command.commandId,
+          commandType: command.type,
+          message: "The thread received another run before settlement.",
+        }),
+      );
+      yield* nothingPending(h);
+      expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBeNull();
+      expect(yield* queued(h)).toHaveLength(1);
       yield* expectNothingSent(h);
     }),
   );
