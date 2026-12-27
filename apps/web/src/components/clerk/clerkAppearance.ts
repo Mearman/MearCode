@@ -44,8 +44,11 @@ export const clerkAppearance = {
     otpCodeFieldErrorText: { color: "var(--error-foreground)" },
     otpCodeFieldSuccessText: { color: "var(--success-foreground)" },
     // A provider sign-in returns to upstream's `t3code://` scheme, which a fork does not register,
-    // and passkeys need upstream's Apple signing. A fork offers the email code only.
-    ...(IS_FORK_PRODUCT ? { socialButtonsRoot: "hidden", dividerRow: "hidden" } : {}),
+    // and passkeys need upstream's Apple signing. A fork offers the email code only. The list of
+    // other methods asks the browser about passkeys, whatever `offeredPasskeys` says.
+    ...(IS_FORK_PRODUCT
+      ? { socialButtonsRoot: "hidden", dividerRow: "hidden", alternativeMethods: "hidden" }
+      : {}),
   },
   signIn: { elements: authFlowElements },
   signUp: { elements: authFlowElements },
