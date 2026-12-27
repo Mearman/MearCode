@@ -172,6 +172,8 @@ describe("planClaudeSkillDispatch", () => {
     "Build the /settings page",
     "GET /health",
     "clean /tmp first",
+    "Run ./gradlew",
+    "Render <Foo></Foo>",
     "(/review)",
     "**/review**",
     "请用，/review",
