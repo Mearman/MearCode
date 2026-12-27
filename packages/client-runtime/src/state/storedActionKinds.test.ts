@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
+  ProviderSessionId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -170,9 +171,9 @@ describe("what is sent for an entry that waited", () => {
 });
 
 const live = {
-  responseCapability: { type: "live", providerSessionId: "session" },
-} as unknown as NonNullable<Parameters<typeof canStartWork>[1]>;
-const asMessage = { responseCapability: { type: "message" } } as typeof live;
+  responseCapability: { type: "live", providerSessionId: ProviderSessionId.make("session") },
+} as const;
+const asMessage = { responseCapability: { type: "message" } } as const;
 
 it("decides by whether the kind can start work what a lost history means", () => {
   const { answer } = TABLE;
