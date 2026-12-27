@@ -7,6 +7,7 @@ import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -307,42 +308,53 @@ const withdrawn = {
   detail: "Withdrawn before it arrived.",
 } as const;
 
-it.effect("a withdrawal and the message it withdraws never both succeed", () =>
+it.effect("a withdrawal that commits while its command is planned leaves it without effect", () =>
   Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const threadId = ThreadId.make("thread:withdraw");
     yield* createThread(threadId);
-    const won = new Set<string>();
-    for (let round = 0; round < 8; round += 1) {
-      const id = `withdraw-race:${round}`;
-      // Alternate which of the two starts first, and let the second start during the first.
-      const send = Effect.exit(sendTo(threadId, id));
-      const withdraw = messageOutcome(threadId, id, { withdraw: true });
-      const both =
-        round % 2 === 0
-          ? Effect.all([send, withdraw], { concurrency: 2 })
-          : Effect.all([withdraw, send], { concurrency: 2 }).pipe(
-              Effect.map(([outcome, sent]) => [sent, outcome] as const),
-            );
-      const [sent, outcome] = yield* both;
-      const stored = (yield* projections.getMessagesById(threadId, [
-        MessageId.make(`message:${id}`),
-      ])).size;
-      assert.equal(Exit.isSuccess(sent), outcome.outcome === "accepted");
-      assert.equal(stored, outcome.outcome === "accepted" ? 1 : 0);
-      if (Exit.isFailure(sent)) {
-        const error = Cause.findErrorOption(sent.cause);
-        assert.isTrue(
-          error._tag === "Some" &&
-            error.value._tag === "OrchestratorCommandPreviouslyRejectedError" &&
-            error.value.reason === "withdrawn",
-        );
-      }
-      won.add(outcome.outcome);
-      // Either answer stays: a repeat of both changes nothing.
-      assert.deepEqual(yield* messageOutcome(threadId, id, { withdraw: true }), outcome);
-    }
-    assert.isTrue(won.size > 0);
+    const command = {
+      type: "thread.model-selection.set",
+      commandId: CommandId.make("withdrawn-while-planned"),
+      threadId,
+      modelSelection: { ...modelSelection, model: "gpt-6" },
+    } as const;
+    const withdraw = Effect.gen(function* () {
+      return yield* orchestrator.resolveCommand(
+        {
+          commandId: command.commandId,
+          threadId,
+          sent: { type: "command", commandType: command.type },
+          cursors: [yield* cursorHere],
+          withdraw: true,
+        },
+        anyone,
+      );
+    });
+    // The command has read that there is no receipt, and stops there until the withdrawal is in.
+    const planning = yield* Deferred.make<void>();
+    const go = yield* Deferred.make<void>();
+    capabilityGate = Deferred.succeed(planning, undefined).pipe(Effect.andThen(Deferred.await(go)));
+    const sent = yield* Effect.gen(function* () {
+      const late = yield* Effect.forkChild(Effect.exit(orchestrator.dispatch(command)));
+      yield* Deferred.await(planning);
+      assert.deepEqual(yield* withdraw, withdrawn);
+      yield* Deferred.succeed(go, undefined);
+      return yield* Fiber.join(late);
+    }).pipe(Effect.ensuring(Effect.sync(() => (capabilityGate = undefined))));
+
+    const error = Exit.isFailure(sent) ? Cause.findErrorOption(sent.cause) : undefined;
+    assert.isTrue(
+      error?._tag === "Some" &&
+        error.value._tag === "OrchestratorCommandPreviouslyRejectedError" &&
+        error.value.reason === "withdrawn",
+    );
+    assert.equal(
+      (yield* projections.getThreadShell(threadId))?.modelSelection.model,
+      modelSelection.model,
+    );
+    assert.deepEqual(yield* withdraw, withdrawn);
   }).pipe(Effect.provide(layerTest)),
 );
 

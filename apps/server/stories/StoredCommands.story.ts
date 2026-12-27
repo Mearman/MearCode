@@ -243,6 +243,23 @@ describe("Spec: What a stored message was written against", () => {
     },
   );
 
+  it.effect("applies the device's Stop and refuses its message when the mode was lowered", () => {
+    const t = Thread.ref("stored-stop-lowered");
+    const device = deviceOn(t);
+    const stop = Thread.withId(Thread.interrupt(t, { holdQueue: true }), "own-stop");
+    return story(
+      Story.runningTurn(t, "first"),
+      device.looks,
+      Story.when(Thread.setRuntimeMode(t, ask)),
+      Story.when(stop),
+      Story.turnInterrupts(t),
+      Story.when(device.stored(Thread.send(t, "after"), { own: ["own-stop"], runtimeMode: full })),
+      refused("mode-changed"),
+      modeIs(t, ask),
+      Story.runs(t, ["interrupted"]),
+    );
+  });
+
   it.effect("compares an answer that becomes a message, and steers only the run shown", () => {
     const t = Thread.ref("stored-answer");
     const device = deviceOn(t);
@@ -363,10 +380,9 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
       Story.runningTurn(t, "first"),
       Story.when(Thread.queue(t, "waiting")),
       before.looks,
-      Story.reconcile("startup"),
-      Story.turnStarts(t, /Continue where you left off/),
-      Story.when(before.stored(Thread.send(t, "too early"))),
+      Story.reconcile("startup", { beforeEffects: [before.stored(Thread.send(t, "too early"))] }),
       refused("stopped-or-held"),
+      Story.turnStarts(t, /Continue where you left off/),
       Story.runs(t, ["cancelled", "queued:held", "running"]),
 
       // Cut again, now with the hold on screen.
