@@ -104,6 +104,10 @@ export class PlatformEnvironmentRemovalError extends Schema.TaggedError<Platform
 
 interface RegistrationOptions {
   readonly knownAddressOnly?: boolean;
+  /**
+   * Drops the routes whose host refused this device, in the write that adds this one. A T3 Connect
+   * sign-in stays: pairing does not replace it.
+   */
   readonly replaceRefusedRoutes?: boolean;
   readonly sshTunnelClaim?: string;
   readonly adopt?: number;
@@ -121,11 +125,8 @@ export class EnvironmentRegistry extends Context.Service<
     /**
      * Succeeds with `false` and changes nothing for a platform-managed environment. `adopt` is the
      * `relayGeneration` of a T3 Connect listing: it skips an environment saved or removed here, or a
-     * listing a later sign-out ended. `knownAddressOnly` fails like `assertKnownAddress`.
-     * `replaceRefusedRoutes` drops the routes whose host refused this device, in the same write that
-     * adds this one; a route that only did not answer stays, and so does a T3 Connect sign-in,
-     * which pairing does not replace. Every route takes the registration's label, the name its
-     * server reported.
+     * listing a later sign-out ended. `knownAddressOnly` fails like `assertKnownAddress`. Every
+     * route takes the registration's label, the name its server reported.
      */
     readonly register: (
       registration: ConnectionRegistration,
