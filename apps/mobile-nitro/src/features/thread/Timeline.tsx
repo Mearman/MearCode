@@ -951,7 +951,9 @@ const UserMessage = memo(function UserMessage(props: {
         ) : presentation.attribution === "guest" ? (
           <GuestMessageName name={presentation.guestName ?? m(msg("Guest"))} />
         ) : presentation.attribution === "agent" ? (
-          <MessageAgentSender environmentId={threadRef.environmentId} message={message} />
+          <View layout={USER_ATTRIBUTION_LAYOUT}>
+            <MessageAgentSender environmentId={threadRef.environmentId} message={message} />
+          </View>
         ) : null}
         {props.entry.pendingMediaLabel ? (
           <Text fontSize={14} color={theme.secondary} numberOfLines={1}>
