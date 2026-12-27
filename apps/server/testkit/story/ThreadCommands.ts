@@ -74,6 +74,8 @@ export interface ForceStopBuilder {
   readonly _tag: "ForceStopBuilder";
   readonly label: string;
   readonly threadId: ThreadId;
+  /** Declared so that a `StoryCommand` written in place still tells the two kinds of command apart. */
+  readonly peerId?: undefined;
 }
 
 export type StoryCommand = CommandBuilder | ForceStopBuilder;
