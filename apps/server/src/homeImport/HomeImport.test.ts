@@ -986,6 +986,8 @@ it("rewrites settings so that nothing acts by itself or uses the source home", (
           branchNamePrefix: "mine",
           defaultProjectScripts: [script],
         },
+        invalid: ["kept"],
+        dropped: ["/home/me/.original/folder"],
       },
       projectScriptOverrides: { repo: [script] },
       projectAutoPullOverrides: { repo: true },
@@ -1010,9 +1012,14 @@ it("rewrites settings so that nothing acts by itself or uses the source home", (
   });
   expect(settings.projectSettingsOverrides).toEqual({
     repo: { branchNamePrefix: "mine", defaultProjectScripts: [quiet] },
+    invalid: ["kept"],
   });
   expect(settings).not.toHaveProperty("providerInstances.work");
   expect(settings).not.toHaveProperty("projectAutoPullOverrides");
   expect(settings).not.toHaveProperty("previousWorktreesDirectories");
-  expect(dropped).toEqual(["addProjectBaseDirectory", "providerInstances.work"]);
+  expect(dropped).toEqual([
+    "projectSettingsOverrides.dropped",
+    "addProjectBaseDirectory",
+    "providerInstances.work",
+  ]);
 });

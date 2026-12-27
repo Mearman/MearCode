@@ -99,7 +99,11 @@ export function withoutHomeReferences(
     } else if (isRecord(value) && PROJECT_OVERRIDES.includes(key)) {
       const projects: Record<string, unknown> = {};
       for (const [projectId, overrides] of Object.entries(value)) {
-        if (!isRecord(overrides)) continue;
+        if (!isRecord(overrides)) {
+          if (contains(overrides, mentionsHome)) dropped.push(`${name}.${projectId}`);
+          else projects[projectId] = overrides;
+          continue;
+        }
         const cleaned = withoutHomeReferences(overrides, mentionsHome, `${name}.${projectId}.`);
         projects[projectId] = cleaned.settings;
         dropped.push(...cleaned.dropped);
