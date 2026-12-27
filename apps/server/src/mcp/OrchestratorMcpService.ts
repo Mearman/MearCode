@@ -957,11 +957,15 @@ function deliveredResultRun(
     : child.runs.find((run) => run.id === transfer.sourcePoint.runId);
 }
 
-/** `child` needs only the records of `run`'s own result, see `resultOfRunId`. */
+/**
+ * `child` needs only the records of `run`'s own result, see `resultOfRunId`. `items` show `rows`,
+ * one for one. Those were read before `child`, so the run may have changed them and ended since.
+ */
 function pageShowsRunResult(
   child: Pick<OrchestrationV2ThreadProjection, "thread" | "messages" | "turnItems">,
   run: OrchestrationV2Run,
   items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>,
+  rows: OrchestrationV2ThreadProjection["visibleTurnItems"],
 ): boolean {
   if (!isTerminalTaskStatus(taskStatusForRun(run))) return false;
 
@@ -969,25 +973,36 @@ function pageShowsRunResult(
   const result = subagentResultForRun({ ...child, providerTurns: [] }, run);
   if (result.messageId === null && result.turnItemId === null) return false;
 
-  const onPage = (matches: (item: OrchestratorMcpThreadTimelineItem) => boolean) =>
-    items.some(
-      (item) =>
-        item.sourceThreadId === child.thread.id &&
-        matches(item) &&
-        item.text !== null &&
-        !item.textTruncated,
+  const ownRows = rows.flatMap(({ sourceThreadId, item }, index) =>
+    sourceThreadId === child.thread.id ? [{ item, shown: items[index] }] : [],
+  );
+  const settledText = new Map(child.turnItems.map((item) => [item.id, turnItemText(item)]));
+  if (
+    ownRows.some(
+      ({ item }) => settledText.has(item.id) && settledText.get(item.id) !== turnItemText(item),
+    )
+  ) {
+    return false;
+  }
+
+  const onPage = (matches: (item: OrchestrationV2TurnItem) => boolean) =>
+    ownRows.some(
+      ({ item, shown }) =>
+        shown !== undefined && shown.text !== null && !shown.textTruncated && matches(item),
     );
+  const message = child.messages.find((candidate) => candidate.id === result.messageId);
   // The result ends with the stop reason, so the page shows it only when it has both.
   const notice = subagentStopNotice(child, run);
   return (
     onPage(
       (item) =>
-        (result.turnItemId !== null && item.itemId === result.turnItemId) ||
-        (result.messageId !== null &&
+        item.id === result.turnItemId ||
+        (message !== undefined &&
           item.type === "assistant_message" &&
-          item.messageId === result.messageId),
+          item.messageId === message.id &&
+          item.text === message.text),
     ) &&
-    (notice === undefined || onPage((item) => item.itemId === notice.id))
+    (notice === undefined || onPage((item) => item.id === notice.id))
   );
 }
 
@@ -2363,6 +2378,7 @@ const make = Effect.gen(function* () {
       parent: OrchestrationV2ThreadProjection["thread"],
       child: OrchestrationV2ThreadProjection["thread"],
       items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>,
+      rows: OrchestrationV2ThreadProjection["visibleTurnItems"],
       returnedRunIds: ReadonlySet<RunId | null>,
     ) {
       if (
@@ -2396,7 +2412,7 @@ const make = Effect.gen(function* () {
         const result = yield* loadThreadRecords(child.id, ["messages", "turnItems"], {
           resultOfRunId: run.id,
         });
-        if (pageShowsRunResult(result, run, items)) {
+        if (pageShowsRunResult(result, run, items, rows)) {
           yield* acknowledgeTask(scope, task.id, "thread-read-acknowledge");
         }
       }
@@ -4552,6 +4568,7 @@ const make = Effect.gen(function* () {
           parent.thread,
           target.thread,
           items,
+          page,
           returnedRunIds,
         );
       }
