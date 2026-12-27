@@ -2361,6 +2361,9 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       assert.equal((yield* turn2.awaitTerminal()).status, "completed");
       // Recycling the session would kill the command the agent now waits on.
       assert.isTrue(yield* agy.harness.session.hasPendingBackgroundWork!);
+      // Silent again, it stops pinning the session, as when its first hold expired.
+      yield* TestClock.adjust("31 minutes");
+      assert.isFalse(yield* agy.harness.session.hasPendingBackgroundWork!);
     }).pipe(Effect.provide(layerSession)),
   );
 
