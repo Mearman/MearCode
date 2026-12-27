@@ -35,6 +35,7 @@ import {
   serializeAssistantCitation,
 } from "@t3tools/shared/assistantCitations";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import { subagentStopNoticeIds } from "@t3tools/provider-core/server/subagentProjection";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -2264,6 +2265,156 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         ]),
       );
     }).pipe(Effect.provide(layerService({}))),
+  );
+
+  it.effect("a result that changes after its page is read stays pending", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const readerId = ThreadId.make("thread-mcp-late-reader");
+      const scope = makeScope();
+      const reader = { ...scope, thread: { ...scope.thread!, threadId: readerId } };
+      yield* seedReader(store, readerId);
+      type ItemFields = Parameters<typeof PersistenceFixtures.makeTurnItem>[3];
+      const reply = (text: string, streaming: boolean) => (messageId: MessageId) =>
+        ({ type: "assistant_message", messageId, text, streaming }) satisfies ItemFields;
+      const error = (message: string) => () =>
+        ({
+          type: "error",
+          failure: { class: "provider_error", message, code: null, retryable: false },
+        }) satisfies ItemFields;
+      const notice = (message: string) => () =>
+        ({ type: "system_notice", message }) satisfies ItemFields;
+      /** Reads the child's page, and ends the child's run before the read acknowledges anything. */
+      const deliveryAfter = Effect.fnUntraced(function* (
+        name: string,
+        status: "completed" | "failed",
+        onPage: ReadonlyArray<(messageId: MessageId) => ItemFields>,
+        atEnd: ReadonlyArray<(messageId: MessageId) => ItemFields>,
+      ) {
+        const childId = ThreadId.make(`thread-mcp-late-${name}`);
+        const runId = RunId.make(`run-mcp-late-${name}`);
+        const messageId = MessageId.make(`message-mcp-late-${name}`);
+        const task = NodeId.make(`node-mcp-late-${name}`);
+        yield* store.apply(
+          PersistenceFixtures.threadCreatedEvent(
+            `late-${name}`,
+            PersistenceFixtures.makeThread(childId, now, {
+              projectId: ProjectId.make(`project:${readerId}`),
+              lineage: {
+                parentThreadId: readerId,
+                relationshipToParent: "subagent",
+                rootThreadId: readerId,
+              },
+              forkedFrom: { type: "node", nodeId: task },
+            }),
+          ),
+        );
+        const write = Effect.fnUntraced(function* (
+          step: string,
+          runStatus: "running" | "completed" | "failed",
+          items: typeof onPage,
+        ) {
+          yield* store.apply(
+            PersistenceFixtures.runEvent(
+              `late-${name}-run-${step}`,
+              step === "page" ? "run.created" : "run.updated",
+              PersistenceFixtures.makeRun(childId, runId, now, {
+                status: runStatus,
+                completedAt: runStatus === "running" ? null : now,
+              }),
+            ),
+          );
+          for (const [index, itemOf] of items.entries()) {
+            const fields = itemOf(messageId);
+            if (fields.type === "assistant_message") {
+              yield* store.apply(
+                PersistenceFixtures.messageUpdatedEvent(
+                  `late-${name}-message-${step}`,
+                  PersistenceFixtures.makeMessage(childId, messageId, now, {
+                    runId,
+                    text: fields.text,
+                    streaming: fields.streaming,
+                  }),
+                ),
+              );
+            }
+            const itemId =
+              fields.type === "system_notice"
+                ? subagentStopNoticeIds(runId)[0]!
+                : TurnItemId.make(`item-mcp-late-${name}-${index}`);
+            yield* store.apply(
+              PersistenceFixtures.turnItemUpdatedEvent(
+                `late-${name}-item-${index}-${step}`,
+                PersistenceFixtures.makeTurnItem(childId, itemId, now, {
+                  ...fields,
+                  runId,
+                  ordinal: index + 1,
+                }),
+              ),
+            );
+          }
+        });
+        yield* write("page", "running", onPage);
+        const endChild = Effect.gen(function* () {
+          yield* write("end", status, atEnd);
+          yield* seedTaskResult(store, {
+            parentThreadId: readerId,
+            childThreadId: childId,
+            taskId: task,
+            runId,
+            delivery: "pending",
+          });
+        }).pipe(Effect.orDie);
+        const read = yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* service.readThread(reader, { threadId: childId, view: "activity" });
+        }).pipe(
+          Effect.provide(
+            layerService({
+              getTimelinePage: (...input) =>
+                threads.getTimelinePage(...input).pipe(Effect.tap(() => endChild)),
+            }),
+          ),
+        );
+        expect(read.items).toHaveLength(onPage.length);
+        const { subagents } = yield* store.getThreadRecords(readerId, ["subagents"], {
+          subagentIds: [task],
+        });
+        return subagents[0]?.completionDelivery?.state;
+      });
+      const part = reply("The answer", true);
+      const whole = reply("The answer is 42.", false);
+      expect({
+        reply: yield* deliveryAfter("reply", "completed", [part], [whole]),
+        error: yield* deliveryAfter("error", "failed", [error("Retrying")], [error("Gave up")]),
+        replyBeforeError: yield* deliveryAfter(
+          "reply-before-error",
+          "failed",
+          [part, error("Gave up")],
+          [whole, error("Gave up")],
+        ),
+        notice: yield* deliveryAfter(
+          "notice",
+          "completed",
+          [whole, notice("Stopped")],
+          [whole, notice("Stopped by a hook")],
+        ),
+        // Every word was on the page, only the end of the stream was not.
+        unchanged: yield* deliveryAfter(
+          "unchanged",
+          "completed",
+          [reply("The answer is 42.", true)],
+          [whole],
+        ),
+      }).toEqual({
+        reply: "pending",
+        error: "pending",
+        replyBeforeError: "pending",
+        notice: "pending",
+        unchanged: "acknowledged",
+      });
+    }),
   );
 
   it.effect("reading a task's status costs no more rows when its child is longer", () =>
