@@ -1130,21 +1130,29 @@ function ThreadRouteContent(
     void navigation.navigate("Connections");
   };
   const confirmedStopTargetsRef = useRef(new Set<string>());
-  const handleStopThread = useStableCallback((threadKey: string, confirmedRunId: RunId | null) => {
-    if (
-      !selectedThread ||
-      scopedThreadKey(selectedThread.environmentId, selectedThread.id) !== threadKey ||
-      !readEnvironmentScope(selectedThread.environmentId, AuthOrchestrationOperateScope)
-    ) {
-      return;
-    }
-    const stop = shownRunStop(selectedThread, composer.interruptibleRunId, confirmedRunId);
-    if (stop === null) return;
-    confirmedStopTargetsRef.current.add(
-      JSON.stringify([stop.environmentId, stop.input.threadId, stop.input.runId]),
-    );
-    return interruptThreadTurn(stop);
-  });
+  const handleStopThread = useStableCallback(
+    async (threadKey: string, confirmedRunId: RunId | null) => {
+      if (
+        !selectedThread ||
+        scopedThreadKey(selectedThread.environmentId, selectedThread.id) !== threadKey ||
+        !readEnvironmentScope(selectedThread.environmentId, AuthOrchestrationOperateScope)
+      ) {
+        return;
+      }
+      const stop = shownRunStop(selectedThread, composer.interruptibleRunId, confirmedRunId);
+      if (stop === null) return;
+      confirmedStopTargetsRef.current.add(
+        JSON.stringify([stop.environmentId, stop.input.threadId, stop.input.runId]),
+      );
+      const result = await interruptThreadTurn(stop);
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        Dialog.alert(
+          gt`Could not stop agent`,
+          errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+        );
+      }
+    },
+  );
 
   const handleResumeQueue = async () => {
     if (!selectedThread || missingWorkspace) return;

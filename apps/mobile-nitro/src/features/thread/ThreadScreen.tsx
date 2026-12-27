@@ -560,7 +560,13 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       if (interruptibleRunId(runtime) !== runId) return;
       confirmedStopRunIds.current.add(runId);
     }
-    void stopThread(threadRef, runId);
+    const result = await stopThread(threadRef, runId);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      void showAlert(
+        m(msg("Could not stop agent")),
+        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("Try again.")),
+      );
+    }
   };
   const missingWorkspace = useMissingWorkspace(shell);
   const resume = async () => {
