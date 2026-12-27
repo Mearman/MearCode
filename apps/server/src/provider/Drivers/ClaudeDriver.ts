@@ -35,6 +35,7 @@ import { ProviderDriverError } from "../Errors.ts";
 import { claudeUsageReader } from "./claudeUsage.ts";
 import { makeClaudeScopedLimitNames, recordClaudeUsageResponse } from "../claudeUsageLimits.ts";
 import * as ClaudeResetCredits from "../claudeResetCredits.ts";
+import { makeClaudeSessionMove } from "../ClaudeSessionMove.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
 import {
   checkClaudeProviderStatus,
@@ -203,6 +204,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       instanceId,
       driver: DRIVER_KIND,
       hasNeedsOwnTurn: true,
+      sessionMove: makeClaudeSessionMove({ configDir, fileSystem, path }),
       // A restart drops the state of stdio MCP servers, and can miss the prompt cache behind a
       // gateway. A running Claude follows external logins itself, so nothing invalidates it.
       viewedIdlePolicy: () => ({ timeoutMs: 8 * 60 * 1000, invalidated: Effect.never }),

@@ -161,9 +161,12 @@ The choice is remembered for that statement or that key, so nobody is asked twic
 
 ## The provider's own session
 
-A provider's native session holds more than the transcript. Each provider states whether its session can be moved to another machine and in which format. The orchestrator has no list of providers.
+A provider's native session holds more than the transcript. Each provider states whether its session can be moved to another machine and in which format ([`ProviderAdapterSessionMove`](../../../packages/provider-core/src/server/ProviderAdapter.ts)). The orchestrator has no list of providers.
 
 - What moves is only that session's files, checked on arrival. Copies of the project's files that a provider keeps with its session, for going back, are left out. Sign-in details and settings never move, and webhook addresses are [withheld](discovery-and-introductions.md#secrets-the-party-could-have-read) from it. A mode, folder or tool server that the files name is not used, and a call or command that was unfinished in them does not run: the session goes on under this machine's settings and the thread's mode here.
+- The receiving machine does not rely on the sender for any of this. For Claude, both reduce the session to its conversation, because Claude takes a worktree's folder, an agent and scheduled jobs back up from other records of the same file, also when it is started with another folder and an explicit mode. The list names what is let through, so a kind of record that a later Claude adds stays out.
+- Thinking is left out. It is signed or encrypted, so an address in it can be neither seen nor withheld.
+- An arriving session gets an id of its own. A thread can come back to a machine that still has the first copy, and two servers can share one provider home.
 - The session is taken when nothing is writing to it. A move takes it along. A thread continued from a copy starts from a copy of it, so the old thread's own is untouched, and what the copied session reports goes to the new thread.
 - If the provider does not support it, versions differ, or import is refused, the thread continues from its transcript and says so.
 - Full copies include it where supported. Otherwise it would help only moves and not a lost machine.

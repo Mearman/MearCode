@@ -890,6 +890,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             interactionMode,
             linkOrigin,
             ...(workspace === undefined ? {} : { workspace }),
+            sessions: {
+              cwd,
+              file: (attachmentId) => handoffs.sessionFile(attachmentId, uploadOwner),
+            },
           })
           .pipe(
             Effect.mapError(

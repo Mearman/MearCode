@@ -3,19 +3,25 @@ import {
   EventId,
   ProjectId,
   ThreadId,
+  TurnItemId,
   type RunId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
   OrchestrationV2LinkOrigin,
+  OrchestrationV2ProviderThread,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   threadMoveMessageId,
+  type OrchestratorMcpFailure,
+  type OrchestratorMcpNativeSession,
   type OrchestratorMcpThreadImportInput,
   type OrchestratorMcpThreadImportResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { derive as deriveId } from "@t3tools/provider-core/server/IdAllocator";
+import { ProviderSessionMoveError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -28,6 +34,7 @@ import * as Schema from "effect/Schema";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ImportedHistory from "./importedHistory.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
 const IMPORT_EVENT_PREFIX = "thread-import:v1";
@@ -76,10 +83,30 @@ export interface ImportedWorkspace {
   readonly commit?: Effect.Effect<void>;
 }
 
+/** What reading the agent's own session needs from the caller that received it. */
+export interface ReceivedSessions {
+  /** The folder the thread works in when no workspace is prepared for it. */
+  readonly cwd: string;
+  readonly file: (
+    attachmentId: string,
+  ) => Effect.Effect<
+    { readonly path: string; readonly discard: Effect.Effect<void> },
+    OrchestratorMcpFailure
+  >;
+}
+
+type NativeSessionImport =
+  | {
+      readonly type: "adopted";
+      readonly providerThread: OrchestrationV2ProviderThread;
+      readonly undo: Effect.Effect<void>;
+    }
+  | { readonly type: "left"; readonly reason: string };
+
 /**
  * Creates a thread here from another environment's conversation. Its history is run-less and
- * marked imported, so the first run gets it as context whatever the provider. Ids derive from
- * the source thread and the handoff, so a retried import returns the first one's thread.
+ * marked imported, so the first run gets it as context unless the agent's own session came too.
+ * Ids derive from the source thread and the handoff, so a retried import returns the same thread.
  */
 export class ThreadImportService extends Context.Service<
   ThreadImportService,
@@ -92,6 +119,8 @@ export class ThreadImportService extends Context.Service<
         readonly linkOrigin: OrchestrationV2LinkOrigin | undefined;
         /** Prepares the thread's checkout, only when this import creates the thread. */
         readonly workspace?: (threadId: ThreadId) => Effect.Effect<ImportedWorkspace, E>;
+        /** Without it an uploaded session is not read. */
+        readonly sessions?: ReceivedSessions;
       },
     ) => Effect.Effect<OrchestratorMcpThreadImportResult, ThreadImportError | E>;
   }
@@ -116,6 +145,7 @@ const make = Effect.gen(function* () {
   const sink = yield* EventSink.EventSinkV2;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const crypto = yield* Digest.Digest;
+  const adapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const imports = yield* KeyedLock.make<ThreadId>();
 
   const historyEvents = (
@@ -131,6 +161,120 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  const adoptSession = Effect.fn("ThreadImportService.adoptSession")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly instanceId: OrchestrationV2AppThread["providerInstanceId"];
+    readonly session: Extract<OrchestratorMcpNativeSession, { readonly attachmentId: string }>;
+    readonly sessions: ReceivedSessions;
+    readonly cwd: string;
+  }) {
+    const { threadId, instanceId, session } = input;
+    const file = yield* input.sessions.file(session.attachmentId);
+    return yield* Effect.gen(function* () {
+      const { driver, sessionMove } = yield* adapters.get(instanceId);
+      if (driver !== session.driver || sessionMove === undefined || sessionMove === "unsupported") {
+        return yield* new ProviderSessionMoveError({
+          reason: "The agent on this machine cannot read it.",
+        });
+      }
+      if (sessionMove.format !== session.format || sessionMove.version !== session.version) {
+        return yield* new ProviderSessionMoveError({
+          reason: "The two machines run versions that store it differently.",
+        });
+      }
+      const { nativeThreadId, undo } = yield* sessionMove.importSession({
+        threadId,
+        path: file.path,
+        sha256: session.sha256,
+        cwd: input.cwd,
+      });
+      const now = yield* DateTime.now;
+      const nativeRef = (nativeId: string) => ({ driver, nativeId, strength: "strong" as const });
+      const providerThread: OrchestrationV2ProviderThread = {
+        id: deriveId.providerThread({
+          driver,
+          providerInstanceId: instanceId,
+          nativeThreadId,
+        }),
+        driver,
+        providerInstanceId: instanceId,
+        providerSessionId: null,
+        appThreadId: threadId,
+        ownerNodeId: null,
+        nativeThreadRef: nativeRef(nativeThreadId),
+        nativeConversationHeadRef: session.headId === undefined ? null : nativeRef(session.headId),
+        status: "idle",
+        firstRunOrdinal: null,
+        lastRunOrdinal: null,
+        handoffIds: [],
+        forkedFrom: null,
+        pendingBackgroundTasks: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      return { type: "adopted", providerThread, undo } satisfies NativeSessionImport;
+    }).pipe(Effect.ensuring(file.discard));
+  });
+
+  /** A session that cannot be read never fails the import: the transcript came with it. */
+  const nativeSessionFor = (
+    threadId: ThreadId,
+    input: Parameters<ThreadImportService["Service"]["importThread"]>[0],
+    cwd: string | undefined,
+  ): Effect.Effect<NativeSessionImport | undefined> => {
+    const { nativeSession: session, sessions } = input;
+    if (session === undefined) return Effect.undefined;
+    if ("left" in session) return Effect.succeed({ type: "left", reason: session.left });
+    if (sessions === undefined) return Effect.undefined;
+    return adoptSession({
+      threadId,
+      instanceId: input.modelSelection.instanceId,
+      session,
+      sessions,
+      cwd: cwd ?? sessions.cwd,
+    }).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("thread-import.session-refused", { threadId, cause }).pipe(
+          Effect.as({ type: "left", reason: cause.message } as const),
+        ),
+      ),
+    );
+  };
+
+  /** Says, after the imported messages, that the agent goes on from the transcript. */
+  const sessionLeftEvent = (
+    threadId: ThreadId,
+    ordinal: number,
+    reason: string,
+    at: DateTime.Utc,
+  ): OrchestrationV2DomainEvent => {
+    const id = `${IMPORT_EVENT_PREFIX}:session-left:${threadId}`;
+    return {
+      id: EventId.make(id),
+      type: "turn-item.updated",
+      threadId,
+      occurredAt: at,
+      payload: {
+        id: TurnItemId.make(id),
+        threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed",
+        title: null,
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+        type: "system_notice",
+        message: `The agent's own session did not move with this thread, so it continues from the transcript. ${reason}`,
+      },
+    };
+  };
+
   const importThread: ThreadImportService["Service"]["importThread"] = Effect.fn(
     "ThreadImportService.importThread",
   )(function* (input) {
@@ -145,6 +289,13 @@ const make = Effect.gen(function* () {
         let workspace: ImportedWorkspace | undefined;
         if (existing === null) {
           workspace = input.workspace === undefined ? undefined : yield* input.workspace(threadId);
+          const session = yield* nativeSessionFor(
+            threadId,
+            input,
+            workspace?.worktreePath ?? input.worktreePath,
+          ).pipe(Effect.onInterrupt(() => workspace?.undo ?? Effect.void));
+          const adopted = session?.type === "adopted" ? session : undefined;
+          const undo = Effect.andThen(adopted?.undo ?? Effect.void, workspace?.undo ?? Effect.void);
           const now = yield* DateTime.now;
           const thread: OrchestrationV2AppThread = {
             createdBy: "agent",
@@ -162,7 +313,7 @@ const make = Effect.gen(function* () {
               workspace === undefined ? (input.worktreePath ?? null) : workspace.worktreePath,
             linkedPullRequest: null,
             branchPullRequest: null,
-            activeProviderThreadId: null,
+            activeProviderThreadId: adopted?.providerThread.id ?? null,
             historyOrigin: "v1_import",
             ...(workspace && input.subagentBranches?.length
               ? { movedSubagentBranches: input.subagentBranches.map(({ branch }) => branch) }
@@ -199,6 +350,22 @@ const make = Effect.gen(function* () {
                   payload: thread,
                 },
                 ...historyEvents(threadId, input.messages),
+                ...(adopted === undefined
+                  ? []
+                  : [
+                      {
+                        id: EventId.make(`${IMPORT_EVENT_PREFIX}:provider-thread:${threadId}`),
+                        type: "provider-thread.updated" as const,
+                        threadId,
+                        driver: adopted.providerThread.driver,
+                        providerInstanceId: adopted.providerThread.providerInstanceId,
+                        occurredAt: now,
+                        payload: adopted.providerThread,
+                      },
+                    ]),
+                ...(session?.type === "left"
+                  ? [sessionLeftEvent(threadId, input.messages.length + 1, session.reason, now)]
+                  : []),
               ],
             })
             .pipe(
@@ -214,14 +381,12 @@ const make = Effect.gen(function* () {
                 ),
               ),
               // The checkout was made for a thread that now does not exist.
-              Effect.tapError(() => workspace?.undo ?? Effect.void),
+              Effect.tapError(() => undo),
               // An interrupt can land after the write committed; the thread then owns the checkout.
               Effect.onInterrupt(() =>
                 threads.getThreadShell(threadId).pipe(
                   Effect.flatMap((written) =>
-                    written === null
-                      ? (workspace?.undo ?? Effect.void)
-                      : (workspace?.commit ?? Effect.void),
+                    written === null ? undo : (workspace?.commit ?? Effect.void),
                   ),
                   // A lookup that fails says nothing about the write: keep the checkout.
                   Effect.ignore,

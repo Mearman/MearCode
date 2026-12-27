@@ -150,6 +150,7 @@ it.effect("shares a pending preload with a send, retries failed loads, and clean
     const adapter = yield* makeLazyProviderAdapter({
       instanceId: INSTANCE_ID,
       driver: DRIVER,
+      sessionMove: "unsupported",
       hasNeedsOwnTurn: true,
       getCapabilities: () => Effect.succeed(CAPABILITIES),
       planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
@@ -345,6 +346,7 @@ it.effect("reads capabilities from the loaded adapter once it has loaded", () =>
     const adapter = yield* makeLazyProviderAdapter({
       instanceId: INSTANCE_ID,
       driver: DRIVER,
+      sessionMove: "unsupported",
       planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
       loadModule: () => Promise.resolve(),
       create: () =>
@@ -371,6 +373,7 @@ it.effect("reads capabilities from the loaded adapter once it has loaded", () =>
     const withStatic = yield* makeLazyProviderAdapter({
       instanceId: INSTANCE_ID,
       driver: DRIVER,
+      sessionMove: "unsupported",
       getCapabilities: () => Effect.succeed(CAPABILITIES),
       planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
       loadModule: () => Promise.resolve(),
