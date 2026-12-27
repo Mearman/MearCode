@@ -2,7 +2,7 @@
 
 The `mearcode` command runs and manages MearCode servers, background services, remote access, threads, workflows, and diagnostics. Run `mearcode --help` or `mearcode <command> --help` for full flags.
 
-See [Install MearCode](./install.md#command-line) for installation (Homebrew, Scoop, or `curl -fsSL https://github.com/Mearman/MearCode/releases/latest/download/install.sh | sh`).
+See [Install MearCode](./install.md#command-line) for installation (Homebrew, Scoop, or `curl -fsSL https://github.com/Mearman/MearCode/releases/latest/download/install.sh | sh`). In a terminal that T3 Code opened, run `unset T3CODE_HOME` before that script. <!-- product-name: keep -->
 
 ## Running and connecting
 

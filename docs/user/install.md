@@ -25,9 +25,19 @@ scoop bucket add mearcode https://github.com/Mearman/MearCode
 scoop install mearcode/mearcode
 ```
 
-Set `T3CODE_CHANNEL=nightly` for nightly builds or `T3CODE_VERSION=<ver>` to pin a version. On macOS and Linux, if the desktop app already set up a newer `mearcode`, the script keeps it unless you set one of these.
+On macOS (Apple silicon) and Linux you can instead run the install script:
 
-Update with `brew upgrade` or `scoop update`, not `mearcode update`.
+```bash
+curl -fsSL https://github.com/Mearman/MearCode/releases/latest/download/install.sh | sh
+```
+
+In a terminal that T3 Code opened, run `unset T3CODE_HOME` first, or the script installs into the folder that variable names. <!-- product-name: keep -->
+
+Set `T3CODE_VERSION=<ver>` to pin a version.
+
+The command-line archives on the Releases page are named `t3-<version>-<platform>`, and the executable inside is `t3`. The script and the packages install it as `mearcode`, though `mearcode --version` and some messages still call it `t3`. <!-- product-name: keep -->
+
+Update a Homebrew or Scoop install with `brew upgrade` or `scoop update`, and a script install with `mearcode update`.
 
 | Task                          | Command                                                                       |
 | ----------------------------- | ----------------------------------------------------------------------------- |
@@ -65,7 +75,7 @@ The macOS build is not notarised: after the first blocked launch, allow it in Sy
 
 ### The `mearcode` command
 
-The desktop app bundles `mearcode` and sets it up on first launch (manage anytime under **Settings → About → t3 command**). Use **Add to PATH** if needed, then open a new terminal.
+The desktop app bundles `mearcode` and sets it up on first launch (manage anytime under **Settings → About → t3 command**, which is the app's label for `mearcode`). Use **Add to PATH** if needed, then open a new terminal.
 
 - **Open a folder in the running desktop app**: Run `mearcode app` (or `mearcode app ../my-project`) from a terminal, or drag folders from your file manager onto the desktop sidebar.
 
