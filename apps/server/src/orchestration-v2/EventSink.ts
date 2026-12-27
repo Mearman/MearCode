@@ -1795,7 +1795,16 @@ const layerBase: Layer.Layer<
               reason: "withdrawn",
             });
           }
-          return yield* withdrawnOutcome;
+          const outcome = yield* withdrawnOutcome;
+          // A deletion forgets the thread's withdrawals, and this one came after it.
+          yield* sql`
+            DELETE FROM fork_command_withdrawals
+            WHERE thread_id = ${threadId} AND EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_threads
+              WHERE thread_id = ${threadId} AND deleted_at IS NOT NULL
+            )
+          `;
+          return outcome;
         }),
       );
     });

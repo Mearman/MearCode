@@ -284,6 +284,23 @@ it.effect("refuses a known command id that arrives as another type of command", 
       .dispatch({ type: "thread.stop", commandId, threadId })
       .pipe(Effect.flip);
     assert.equal(refused._tag, "OrchestratorCommandIdConflictError");
+
+    // A refusal says nothing of the same command for another thread either.
+    const elsewhere = ThreadId.make("thread:other-thread");
+    yield* createThread(elsewhere);
+    const stop = (id: ThreadId) =>
+      orchestrator
+        .dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make("command:refused"),
+          threadId: id,
+          runId: RunId.make("run:unknown"),
+          holdQueue: true,
+        })
+        .pipe(Effect.flip);
+    assert.equal((yield* stop(threadId))._tag, "OrchestratorDispatchError");
+    assert.equal((yield* stop(threadId))._tag, "OrchestratorCommandPreviouslyRejectedError");
+    assert.equal((yield* stop(elsewhere))._tag, "OrchestratorCommandIdConflictError");
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -617,6 +634,23 @@ it.effect("a withdrawal for another thread or type leaves the id to its command"
     assert.isTrue(
       late._tag === "OrchestratorCommandPreviouslyRejectedError" && late.reason === "withdrawn",
     );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a withdrawal in a deleted thread leaves no record of itself", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:withdraw-deleted");
+    yield* createThread(threadId);
+    yield* orchestrator.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("delete"),
+      threadId,
+    });
+    assert.deepEqual(yield* messageOutcome(threadId, "late", { withdraw: true }), withdrawn);
+    assert.deepEqual(yield* sql`SELECT command_id FROM fork_command_withdrawals`, []);
+    assert.equal((yield* Effect.flip(sendTo(threadId, "late")))._tag, "OrchestratorDispatchError");
   }).pipe(Effect.provide(layerTest)),
 );
 

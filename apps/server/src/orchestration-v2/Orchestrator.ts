@@ -20668,9 +20668,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     receipt: CommandReceiptV2,
   ) {
     yield* refuseOtherCommandType(command, receipt);
-    if (receipt.status === "rejected") return yield* previouslyRejected(command, receipt);
     const dispatchThreadId = commandThreadId(command);
-    // Receipts only prove execution for the thread they were recorded against.
+    // Receipts only speak for the thread they were recorded against, also of a refusal.
     if (receipt.threadId !== dispatchThreadId) {
       return yield* new OrchestratorCommandIdConflictError({
         commandId: command.commandId,
@@ -20679,6 +20678,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandThreadId: dispatchThreadId,
       });
     }
+    if (receipt.status === "rejected") return yield* previouslyRejected(command, receipt);
     const storedEvents = yield* eventSink.readByCommandId({ commandId: command.commandId }).pipe(
       Stream.runCollect,
       Effect.map((events): ReadonlyArray<OrchestrationV2StoredEvent> => Array.from(events)),
@@ -21047,9 +21047,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     // Another command with this id can commit first; its receipt is not this command's result.
     yield* refuseOtherCommandType(command, committed.receipt);
-    if (committed.receipt.status === "rejected") {
-      return yield* previouslyRejected(command, committed.receipt);
-    }
     // A concurrent command with this id for another thread can commit first,
     // under that thread's lock; its receipt is not this command's result.
     if (committed.receipt.threadId !== commandThreadId(command)) {
@@ -21059,6 +21056,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         receiptThreadId: committed.receipt.threadId,
         commandThreadId: commandThreadId(command),
       });
+    }
+    if (committed.receipt.status === "rejected") {
+      return yield* previouslyRejected(command, committed.receipt);
     }
     // No run update follows a Stop that reaches a failed restart continuation before its retry
     // or a restart-cancelled run held open by a recovered question.
