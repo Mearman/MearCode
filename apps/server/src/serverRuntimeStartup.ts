@@ -84,6 +84,8 @@ export class ServerRuntimeStartup extends Context.Service<
   ServerRuntimeStartup,
   {
     readonly awaitCommandReady: Effect.Effect<void, ServerRuntimeStartupError>;
+    /** False once startup has finished, whether or not it succeeded. */
+    readonly isStarting: Effect.Effect<boolean>;
     /**
      * Returns once the server may describe itself: at once while it starts, but only when it takes
      * commands during an update trial, which clients must not mistake for a finished update. Fails
@@ -105,6 +107,7 @@ type CommandReadinessState = "pending" | "ready" | ServerRuntimeStartupError;
 
 interface CommandGate {
   readonly awaitCommandReady: Effect.Effect<void, ServerRuntimeStartupError>;
+  readonly isStarting: Effect.Effect<boolean>;
   /** Fails if startup has failed, and otherwise returns without waiting for it to finish. */
   readonly checkCommandReady: Effect.Effect<void, ServerRuntimeStartupError>;
   readonly signalCommandReady: Effect.Effect<void>;
@@ -153,6 +156,7 @@ export const makeCommandGate = Effect.gen(function* () {
 
   return {
     awaitCommandReady: Deferred.await(commandReady),
+    isStarting: Effect.map(Deferred.isDone(commandReady), (done) => !done),
     checkCommandReady: Effect.flatMap(Deferred.isDone(commandReady), (done) =>
       done ? Deferred.await(commandReady) : Effect.void,
     ),
@@ -862,6 +866,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
 
   return {
     awaitCommandReady: commandGate.awaitCommandReady,
+    isStarting: commandGate.isStarting,
     awaitDescribable: launcher.trialPending
       ? commandGate.awaitCommandReady
       : commandGate.checkCommandReady,

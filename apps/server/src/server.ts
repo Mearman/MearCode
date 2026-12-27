@@ -1030,18 +1030,28 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provide(NetService.layer),
 );
 
-// A starting server describes itself, so that it is told apart from one that is gone. Every other
-// route, the desktop's readiness proof among them, waits until it takes commands.
+// A starting server describes itself, so that it is told apart from one that is gone, and refuses a
+// token that no stored session can make good. Every other request, the desktop's readiness proof
+// among them, waits until it takes commands. The route itself refuses, so only those that
+// authenticate first are let through.
 const layerCommandReadiness = HttpRouter.middleware(
   (httpEffect) =>
     Effect.gen(function* () {
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+      const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const request = yield* HttpServerRequest.HttpServerRequest;
-      const describes = Option.exists(
-        requestUrl(request),
-        (url) => url.pathname === ENVIRONMENT_DESCRIPTOR_PATH,
-      );
-      yield* Effect.orDie(describes ? startup.awaitDescribable : startup.awaitCommandReady);
+      const url = requestUrl(request);
+      const pathname = Option.isSome(url) ? url.value.pathname : "";
+      const refuses = Effect.gen(function* () {
+        if (!(yield* startup.isStarting)) return false;
+        if (request.method === "GET" && pathname === "/ws") {
+          return yield* serverAuth.refusesOnSight(request, "websocket-upgrade");
+        }
+        if (!AuthHttp.refusesBeforeWorking(request.method, pathname)) return false;
+        return yield* serverAuth.refusesOnSight(request, "http");
+      });
+      const answersEarly = pathname === ENVIRONMENT_DESCRIPTOR_PATH || (yield* refuses);
+      yield* Effect.orDie(answersEarly ? startup.awaitDescribable : startup.awaitCommandReady);
       return yield* httpEffect;
     }),
   { global: true },
