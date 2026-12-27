@@ -3261,6 +3261,49 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("asks once per tick after the stream drops again with a stop unconfirmed", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<void>();
+      const running = () => activeSeq({ [SESSION]: { type: "running" } });
+      const drop: ReadonlyArray<ProviderReplayEntry> = [
+        { type: "runtime_exit", status: "success" },
+        out("event.subscribe"),
+        ...unendedAttempt(undefined, [], true),
+      ];
+      const { thread } = yield* openResumed(
+        [
+          ...promptSeq("<any>", PROMPT_ID),
+          ...drop,
+          ...drop,
+          // A confirmer left over from the first drop would ask here too and run out of frames.
+          ...Array.from({ length: 4 }, () => [
+            ...interruptSeq(SESSION, false),
+            ...running(),
+          ]).flat(),
+        ],
+        {
+          external: true,
+          continueLostTurns: true,
+          beforeResponse: (path) =>
+            path === "/api/session/active"
+              ? Queue.offer(reads, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        },
+      );
+      const turn = yield* thread.startTurn("hi");
+      for (let read = 0; read < 4; read += 1) yield* Queue.take(reads);
+      for (let attempt = 1; attempt < 5; attempt += 1) {
+        yield* TestClock.adjust("2 seconds");
+        yield* Queue.take(reads);
+      }
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.isUndefined(terminal.runtimeLost);
+      assert.include(terminal.failure.message, "may still be");
+    }),
+  );
+
   it.effect("does not take a refused Stop for a confirmed one", () =>
     Effect.gen(function* () {
       const reads = yield* Queue.unbounded<void>();
