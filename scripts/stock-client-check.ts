@@ -12,6 +12,7 @@ import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
 import { WsRpcGroup } from "@t3tools/contracts/rpc";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Console from "effect/Console";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
@@ -37,12 +38,14 @@ import {
   pinnedArchive,
   unpackedRelease,
 } from "./stock-client/release.ts";
-import { featureSettings, nested, valueAt, type FeatureSetting } from "./stock-client/settings.ts";
+import { featureRuns, valueAt, type FeatureRun } from "./stock-client/settings.ts";
 
 const PRODUCTS = ["mearcode", "stock"] as const;
 type Product = (typeof PRODUCTS)[number];
 
 const STEP_TIMEOUT_MS = 60_000;
+/** For a server's start, and for what is done with it before the browsers start. */
+const SETUP_LIMIT = Duration.minutes(2);
 const AGENT = { instanceId: "scripted", model: "scripted" };
 
 class StockClientCheckError extends Schema.TaggedError<StockClientCheckError>()(
@@ -50,12 +53,25 @@ class StockClientCheckError extends Schema.TaggedError<StockClientCheckError>()(
   { message: Schema.String },
 ) {}
 
+const within =
+  (limit: Duration.Input, what: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.timeoutOrElse(effect, {
+      duration: limit,
+      orElse: () =>
+        Effect.fail(
+          new StockClientCheckError({
+            message: `Gave up after ${Duration.format(limit)}: ${what}.`,
+          }),
+        ),
+    });
+
 /**
- * A server that cannot read its settings file starts with the defaults, and the run would then say nothing about the features, so the values are read back from the server.
+ * A server that cannot read its settings file or its flags starts with the defaults, and the run would then say nothing about the features, so the values are read back from the server's config.
  */
-const requireSettings = Effect.fn("requireSettings")(function* (
+const requireFeatures = Effect.fn("requireFeatures")(function* (
   server: Topology.TopologyEnvironment,
-  expected: ReadonlyArray<FeatureSetting>,
+  { reported }: FeatureRun,
 ) {
   const { api, headers } = yield* server.client({});
   const { ticket } = yield* api.auth.webSocketTicket({ headers });
@@ -71,8 +87,8 @@ const requireSettings = Effect.fn("requireSettings")(function* (
     ),
   );
   const rpc = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
-  const settings = yield* rpc["server.getSettings"]({});
-  const wrong = expected.filter(({ path, value }) => !Equal.equals(valueAt(settings, path), value));
+  const config = yield* rpc["server.getConfig"]({});
+  const wrong = reported.filter(({ path, value }) => !Equal.equals(valueAt(config, path), value));
   if (wrong.length > 0) {
     return yield* new StockClientCheckError({
       message: `The server does not run with ${wrong.map(({ path }) => path.join(".")).join(", ")} as set.`,
@@ -88,6 +104,7 @@ const pairingCode = (server: Topology.TopologyEnvironment) =>
   server.cli(["auth", "pairing", "create", "--json"]).pipe(
     Effect.flatMap(decodePairing),
     Effect.map(({ credential }) => credential),
+    within(STEP_TIMEOUT_MS, `making a pairing code for ${server.name}`),
   );
 
 const threadTitle = (product: Product) => `Thread on ${product}`;
@@ -174,12 +191,6 @@ const driveClient = Effect.fn("driveClient")(function* (
           catch: (cause) =>
             new StockClientCheckError({ message: `No screenshot: ${String(cause)}` }),
         });
-        for (const name of PRODUCTS) {
-          const logs = path.join(servers[name].baseDir, "userdata", "logs");
-          if (yield* fs.exists(logs)) {
-            yield* fs.copy(logs, path.join(artifacts, `${name}-logs`), { overwrite: true });
-          }
-        }
       }).pipe(Effect.ignore({ log: true })),
     ),
   );
@@ -188,26 +199,33 @@ const driveClient = Effect.fn("driveClient")(function* (
 
 const checkWith = Effect.fn("checkWith")(function* (options: {
   readonly programs: Record<Product, Topology.EnvironmentOptions["program"]>;
-  readonly features: "on" | "off";
+  readonly features: FeatureRun;
   readonly browser: Browser;
   readonly artifacts: string;
+  /** Holds both servers' data and the agents' records. */
+  readonly root: string;
 }) {
+  const { root, features } = options;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const node = yield* HostProcess.ExecutablePath;
   const script = yield* path.fromFileUrl(new URL("./stock-client/agent.ts", import.meta.url));
-  const root = yield* fs.makeTempDirectoryScoped({ prefix: "stock-client-" });
-  const agents = { mearcode: path.join(root, "mearcode"), stock: path.join(root, "stock") };
+  const agents = {
+    mearcode: path.join(root, "mearcode-agent"),
+    stock: path.join(root, "stock-agent"),
+  };
   for (const directory of Object.values(agents)) yield* fs.makeDirectory(directory);
-  const features = featureSettings(options.features);
 
   const environment = (product: Product): Topology.EnvironmentOptions => {
     const program = options.programs[product];
     return {
       ...(program === undefined ? {} : { program }),
+      baseDir: serverDirectory(path, root, product),
       servesClient: true,
+      startLimit: SETUP_LIMIT,
+      ...(product === "mearcode" ? { featureFlags: features.featureFlags } : {}),
       settings: {
-        ...(product === "mearcode" ? nested(features) : {}),
+        ...(product === "mearcode" ? features.settings : {}),
         defaultModelSelection: AGENT,
         // Any other mode lets the agent act without asking.
         defaultRuntimeMode: "approval-required",
@@ -225,24 +243,30 @@ const checkWith = Effect.fn("checkWith")(function* (options: {
     mearcode: environment("mearcode"),
     stock: environment("stock"),
   });
-  yield* requireSettings(servers.mearcode, features);
+  yield* requireFeatures(servers.mearcode, features).pipe(
+    within(STEP_TIMEOUT_MS, "reading the MearCode server's config"),
+  );
 
   yield* Effect.forEach(
     PRODUCTS,
-    Effect.fnUntraced(function* (product) {
-      const server = servers[product];
-      yield* server.cli(["project", "add", server.workspace, "--title", `Project on ${product}`]);
-      const start = ["thread", "start", server.workspace, "check:say opened"];
-      const model = ["--provider", AGENT.instanceId, "--model", AGENT.model];
-      yield* server.cli([...start, "--title", threadTitle(product), ...model, "--wait"]).pipe(
-        // The agent's models are known only once the server has asked it for them.
-        Effect.retry({
-          schedule: Schedule.spaced("250 millis"),
-          times: 40,
-          while: (error) => error.message.includes("is not advertised by provider"),
-        }),
-      );
-    }),
+    Effect.fnUntraced(
+      function* (product) {
+        const server = servers[product];
+        yield* server.cli(["project", "add", server.workspace, "--title", `Project on ${product}`]);
+        const start = ["thread", "start", server.workspace, "check:say opened"];
+        const model = ["--provider", AGENT.instanceId, "--model", AGENT.model];
+        yield* server.cli([...start, "--title", threadTitle(product), ...model, "--wait"]).pipe(
+          // The agent's models are known only once the server has asked it for them.
+          Effect.retry({
+            schedule: Schedule.spaced("250 millis"),
+            times: 40,
+            while: (error) => error.message.includes("is not advertised by provider"),
+          }),
+        );
+      },
+      (effect, product) =>
+        within(SETUP_LIMIT, `starting a thread on the ${product} server`)(effect),
+    ),
     { concurrency: "unbounded", discard: true },
   );
   const { browser, artifacts } = options;
@@ -259,6 +283,32 @@ const checkWith = Effect.fn("checkWith")(function* (options: {
   }
 }, Effect.scoped);
 
+const serverDirectory = (path: Path.Path, root: string, product: Product) =>
+  path.join(root, `${product}-server`);
+
+/** Runs `checkWith` and keeps both servers' logs if it fails, however far it came. */
+const checkKeepingLogs = Effect.fn("checkKeepingLogs")(function* (
+  options: Omit<Parameters<typeof checkWith>[0], "root">,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "stock-client-" });
+  yield* checkWith({ ...options, root }).pipe(
+    Effect.tapCause(() =>
+      Effect.gen(function* () {
+        for (const product of PRODUCTS) {
+          const logs = path.join(serverDirectory(path, root, product), "userdata", "logs");
+          if (!(yield* fs.exists(logs))) continue;
+          yield* fs.makeDirectory(options.artifacts, { recursive: true });
+          yield* fs.copy(logs, path.join(options.artifacts, `${product}-logs`), {
+            overwrite: true,
+          });
+        }
+      }).pipe(Effect.ignore({ log: true })),
+    ),
+  );
+}, Effect.scoped);
+
 const check = Effect.fn("stockClientCheck")(function* (input: {
   readonly release: "pinned" | "newest";
   readonly features: Option.Option<"on" | "off">;
@@ -266,6 +316,10 @@ const check = Effect.fn("stockClientCheck")(function* (input: {
   readonly artifacts: string;
 }) {
   const path = yield* Path.Path;
+  const runs = Option.match(input.features, {
+    onNone: () => [...featureRuns("off"), ...featureRuns("on")],
+    onSome: featureRuns,
+  });
   const repository = yield* path.fromFileUrl(new URL("..", import.meta.url));
   const target = yield* hostTarget;
   const archive = yield* input.release === "pinned" ? pinnedArchive(target) : newestArchive(target);
@@ -275,17 +329,13 @@ const check = Effect.fn("stockClientCheck")(function* (input: {
     Effect.promise(() => chromium.launch()),
     (launched) => Effect.promise(() => launched.close()),
   );
-  const states = Option.match(input.features, {
-    onNone: () => ["off", "on"] as const,
-    onSome: (state) => [state],
-  });
-  for (const features of states) {
-    yield* Console.log(`With ${archive.tag} and every optional feature ${features}:`);
-    yield* checkWith({
+  for (const features of runs) {
+    yield* Console.log(`With ${archive.tag} and every optional feature ${features.name}:`);
+    yield* checkKeepingLogs({
       programs: { mearcode: Option.getOrUndefined(mearcode), stock: [stock] },
       features,
       browser,
-      artifacts: path.resolve(input.artifacts, `features-${features}`),
+      artifacts: path.resolve(input.artifacts, `features-${features.name}`),
     });
   }
 }, Effect.scoped);
@@ -298,7 +348,9 @@ const command = Command.make(
       Flag.withDefault("pinned" as const),
     ),
     features: Flag.Literals("features", ["off", "on"]).pipe(
-      Flag.withDescription("MearCode's optional features. Both, one after the other, by default."),
+      Flag.withDescription(
+        "MearCode's optional features. Both, one after the other, by default. `on` runs again for a feature with another value for on.",
+      ),
       Flag.optional,
     ),
     mearcode: Flag.String("mearcode").pipe(
@@ -306,7 +358,7 @@ const command = Command.make(
       Flag.optional,
     ),
     artifacts: Flag.String("artifacts-dir").pipe(
-      Flag.withDescription("Where a failed run leaves its screenshot and the servers' logs."),
+      Flag.withDescription("Where a failed run leaves its screenshots and the servers' logs."),
       Flag.withDefault("stock-client-check"),
     ),
   },

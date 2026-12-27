@@ -6,15 +6,15 @@ These pages promise that nothing changes for a stock release beyond a [short lis
 
 The check uses a published upstream release, pinned by version and checksum, because that is what people run. The pin moves in a change of its own. A second run against upstream's newest build gives early warning and does not block.
 
-`vp run stock:clients` does the first two rows below in Chromium. Each client is served by its own server and pairs with the other one, as a person adds a machine, and a [scripted agent](../../../scripts/stock-client/agent.ts) says in its reply which answer reached it. Build the web client first (`vp run --filter @t3tools/web build`), or name a built executable with `--mearcode`. What it switches are the features that are server settings. A capability is there or not in a given build, so its off case is left to `stock:check`.
+`vp run stock:clients` does the first two rows below in Chromium. Each client is served by its own server and pairs with the other one, as a person adds a machine, and a [scripted agent](../../../scripts/stock-client/agent.ts) says in its reply which answer reached it. Build the web client first (`vp run --filter @t3tools/web build`), or name a built executable with `--mearcode`. What it switches are the features that are server settings or server flags. A capability is there or not in a given build, so its off case is left to `stock:check`. So are both cases of the capabilities that depend on how a server was launched, such as `serverSelfUpdate` and `serverUpdateStaging` under the service launcher and `desktopAppUpdate` in the desktop app: the check starts its servers from the command line.
 
 | Direction                       | Exercised                                                                               |
 | ------------------------------- | --------------------------------------------------------------------------------------- |
-| Stock client to MearCode server | Pair, list, open a thread, send, answer, approve, stop                                  |
-| MearCode client to stock server | The same, including after a dropped connection                                          |
+| Stock client to MearCode server | Pair, list, open a thread, send, answer, approve, stop, recover a dropped connection    |
+| MearCode client to stock server | The same                                                                                |
 | Links, each way                 | Link, read, launch, move a thread with full and with limited access, revoke, link again |
 
-New links are made at addresses with TLS and at a plain address on the same computer, and both must work as they do between stock machines. Each direction runs once with every optional feature off and once with every one on. What a single feature adds to the wire is checked for that feature alone, on and off, by decoding with the pinned release, which costs little enough to do for each. The list of features comes from the product's own definitions, so a new one cannot be left out by forgetting it.
+New links are made at addresses with TLS and at a plain address on the same computer, and both must work as they do between stock machines. Each direction runs once with every optional feature off and once with every one on, and again where a feature has another value for on. What a single feature adds to the wire is checked for that feature alone, on and off, by decoding with the pinned release, which costs little enough to do for each. The list of features comes from the product's own definitions, so a new one cannot be left out by forgetting it.
 
 - **Off means unchanged:** compared with the same build without that feature, the same messages in the same order, no new listener, no new announcement, no new background work. What is not optional is [listed below](#what-is-always-on).
 - **On means additive:** a stock peer sees nothing it cannot read, and no copied or relayed entry in its lists.
