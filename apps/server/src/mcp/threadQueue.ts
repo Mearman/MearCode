@@ -13,6 +13,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
+import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
 import type * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -24,8 +25,8 @@ import {
 export const QUEUE_RECORDS = ["runs", "providerSessions", "turnItems"] as const;
 export const QUEUE_RECORD_FILTER = {
   recentCommandRuns: { omitOlderCompletedRuns: true, keepRunIds: [] },
-  turnItemTypes: ["error" as const],
-};
+  turnItemTypes: ["error"],
+} satisfies ProjectionRecordFilter;
 
 type QueueThreads = Pick<
   ThreadManagement.ThreadManagementService["Service"],
