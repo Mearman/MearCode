@@ -627,7 +627,7 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
       Story.reconcile("startup", {
         beforeEffects: [device.stored(Thread.send(t, "stored")), Thread.forceStop(t)],
       }),
-      processEnds(t),
+      // The message's turn keeps the session.
       Story.turnStarts(t, /stored$/),
       Story.emit(Provider.turnCompleted(t)),
       Story.runs(t, ["cancelled", "completed"]),
