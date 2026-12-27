@@ -377,6 +377,12 @@ export function SavedBackendListRow({
               onToggle={() => setDiagnosisOpen((open) => !open)}
             />
           ) : null}
+          {/* Which side to update, which the status alone does not say. */}
+          {unsupported && environment.connection.error !== null ? (
+            <p className="text-xs text-destructive">
+              {connectionErrorText(environment.connection, messages)}
+            </p>
+          ) : null}
           {serverUpdateState.status !== "idle" ? (
             <div className="mt-1 max-w-md">
               <ServerUpdateProgress state={serverUpdateState} />

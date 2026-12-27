@@ -1,5 +1,6 @@
 import { MarkedText, markedTextEnglish, translatableMessage } from "../errors/translatable.ts";
 import { msg, type Msg } from "gt-i18n";
+import { readRequestBlock, RequestBlock } from "./requestBlock.ts";
 import type { EnvironmentScopeRequiredError } from "@t3tools/contracts/environmentConnectHttp";
 import {
   EnvironmentHttpApi,
@@ -31,6 +32,8 @@ export class RemoteEnvironmentAuthFetchError extends Schema.TaggedError<RemoteEn
     message: Schema.String,
     i18nMessage: Schema.optionalKey(MarkedText),
     cause: Schema.Defect(),
+    /** What on this device stopped the request, when the platform can say. */
+    block: Schema.optionalKey(RequestBlock),
   },
 ) {}
 
@@ -219,13 +222,16 @@ const failRemoteRequest = (
       }),
     );
   }
-  return Effect.fail(
-    new RemoteEnvironmentAuthFetchError({
-      ...translatableMessage(
-        msg`Failed to fetch remote environment endpoint ${{ url: requestUrl }} (${{ cause: String(cause) }}).`,
-      ),
-      cause,
-    }),
+  return Effect.flatMap(readRequestBlock(requestUrl), (block) =>
+    Effect.fail(
+      new RemoteEnvironmentAuthFetchError({
+        ...translatableMessage(
+          msg`Failed to fetch remote environment endpoint ${{ url: requestUrl }} (${{ cause: String(cause) }}).`,
+        ),
+        cause,
+        ...(block === null ? {} : { block }),
+      }),
+    ),
   );
 };
 

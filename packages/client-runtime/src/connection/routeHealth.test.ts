@@ -41,6 +41,19 @@ describe("explainingFailure", () => {
     expect(explainingFailure([{ error: relayRefusal, answered: false }], silence)).toBe(silence);
   });
 
+  it("ranks what the system said it blocked over silence and under a refusal", () => {
+    const denied = new ConnectionTransientError({
+      reason: "network",
+      hop: "device",
+      failureCause: "local_network_ios",
+      detail: "denied",
+    });
+    expect(explainingFailure([{ error: denied, answered: false }], silence)).toBe(denied);
+    expect(explainingFailure([{ error: denied, answered: false }, ...recorded], silence)).toBe(
+      refusal,
+    );
+  });
+
   it("keeps a wait for approval, which says what happens next", () => {
     const pending = new ConnectionTransientError({ reason: "approval-pending", detail: "approve" });
     expect(explainingFailure(recorded, pending)).toBe(pending);

@@ -12,6 +12,7 @@ import type {
   SupervisorConnectionState,
 } from "./model.ts";
 import { presentConnectionState } from "./presentation.ts";
+import { requestBlockHeadline, requestBlockSteps } from "./requestBlockText.ts";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -51,7 +52,7 @@ export interface ConnectionDiagnosisInput {
 interface Located {
   readonly hop: ConnectionHop;
   readonly cause:
-    | ConnectionFailureCause
+    | Exclude<ConnectionFailureCause, "host_outdated">
     | "offline"
     | "outdated"
     | "released"
@@ -74,6 +75,8 @@ function locate(input: ConnectionDiagnosisInput): Located | null {
   if (failure?._tag === "ConnectionBlockedError" && failure.serverUpdateRequired) {
     return { hop: "server", cause: "outdated" };
   }
+  if (failure?.failureCause === "host_outdated") return { hop: "server", cause: "outdated" };
+  if (failure?.failureCause === "app_outdated") return { hop: "device", cause: "app_outdated" };
   if (failure?.reason === "session-pending" && failure.failureCause === undefined) {
     return { hop: "device", cause: "session_pending" };
   }
@@ -103,6 +106,7 @@ function headline(
   host: string,
   located: Located,
   failure: ConnectionAttemptError | null,
+  relayPath: boolean,
   resolve: M,
 ): string {
   switch (located.cause) {
@@ -116,6 +120,14 @@ function headline(
       return resolve(msg`${{ host }} is waiting for someone to approve this device`);
     case "outdated":
       return resolve(msg`${{ host }} runs an older T3 Code`);
+    case "app_outdated":
+      return resolve(msg`This device runs an older T3 Code than ${{ host }}`);
+    case "certificate_untrusted":
+    case "certificate_possible":
+    case "local_network_macos":
+    case "local_network_ios":
+    case "local_network_browser":
+      return requestBlockHeadline(located.cause, host, relayPath, resolve);
     case "clock_skew":
       return resolve(msg("This device's clock is off"));
     case "session_expired":
@@ -222,6 +234,14 @@ function steps(
     }
     case "outdated":
       return [resolve(msg`Update T3 Code on ${{ host }}.`)];
+    case "app_outdated":
+      return [resolve(msg("Update T3 Code on this device."))];
+    case "certificate_untrusted":
+    case "certificate_possible":
+    case "local_network_macos":
+    case "local_network_ios":
+    case "local_network_browser":
+      return requestBlockSteps(located.cause, host, relayPath, resolve);
     case "clock_skew":
       return [
         resolve(
@@ -368,7 +388,13 @@ function helpSection(
 ): T3ConnectTroubleshootingSection {
   switch (located.cause) {
     case "offline":
+    case "certificate_untrusted":
+    case "certificate_possible":
+    case "local_network_macos":
+    case "local_network_ios":
+    case "local_network_browser":
       return "this-device-cant-reach-t3-connect";
+    case "app_outdated":
     case "outdated":
       return "the-host-runs-an-older-t3-code";
     case "clock_skew":
@@ -504,7 +530,7 @@ export function presentConnectionDiagnosis(
   add(resolve(msg("Trace ID")), failure?.traceId);
 
   return {
-    headline: headline(host, located, failure, resolve),
+    headline: headline(host, located, failure, relayPath, resolve),
     retryAttempt:
       presentConnectionState(input.state).phase === "reconnecting" ? input.state.attempt : null,
     hops,

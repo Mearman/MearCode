@@ -1,6 +1,9 @@
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
 import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 
+import { RequestBlockProbe } from "../src/rpc/requestBlock.ts";
 import * as Story from "../testkit/story/Story.ts";
 
 const { Auth, Connection } = Story;
@@ -1139,6 +1142,37 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       Story.Client.awaitPhase(box, "available"),
       Connection.expectRouteHealth(box, {
         failures: { "bearer:lan": "transport", "bearer:tailnet": "authentication" },
+        lastRouteId: "bearer:tunnel",
+      }),
+    );
+  });
+
+  it.effect("keeps what this device blocked on one route while another connects", () => {
+    const lan = "http://192.168.1.76:3773";
+    const tunnel = "https://beside-a-blocked-lan.example.test";
+    const box = Story.Host.define("env-blocked-lan", {
+      label: "Blocked LAN Box",
+      httpBaseUrl: lan,
+      aliasOrigins: [tunnel],
+    });
+
+    return Story.make({
+      name: "a-blocked-lan-beside-a-connection",
+      initialNetworkStatus: "offline",
+      hosts: [box],
+      extraLayer: Layer.succeed(RequestBlockProbe, {
+        read: ({ address }) => Effect.succeed(address === lan ? "local_network_ios" : null),
+      }),
+    })(
+      Connection.setEndpoint(box, { origin: lan, httpNetworkError: true }),
+      Story.Client.registerBearer(box, { httpBaseUrl: lan, connectionId: "bearer:lan" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: tunnel, connectionId: "bearer:tunnel" }),
+      Story.settle(),
+      Story.Network.setStatus("online"),
+      Story.Client.awaitConnected(box, { minGeneration: 1 }),
+      // A route that only stayed silent says "endpoint-unavailable".
+      Connection.expectRouteHealth(box, {
+        failures: { "bearer:lan": "network" },
         lastRouteId: "bearer:tunnel",
       }),
     );

@@ -13,9 +13,20 @@ import { isLearned } from "./routes.ts";
 function failureRank(error: ConnectionAttemptError, answered: boolean): number {
   if (error._tag === "ConnectionBlockedError") {
     // A T3 Connect or tunnel refusal cannot explain why a direct route failed.
-    return error.hop === "relay" || error.hop === "tunnel" ? 0 : 3;
+    return error.hop === "relay" || error.hop === "tunnel" ? 0 : 4;
   }
-  return answered || error.httpStatus !== undefined || error.hop === "server" ? 2 : 1;
+  if (answered || error.httpStatus !== undefined) return 3;
+  switch (error.failureCause) {
+    // Read from the system, so it explains more than a request that only failed.
+    case "certificate_untrusted":
+    case "local_network_ios":
+      return 3;
+    case "certificate_possible":
+    case "local_network_macos":
+    case "local_network_browser":
+      return 2;
+  }
+  return error.hop === "server" ? 2 : 1;
 }
 
 /**

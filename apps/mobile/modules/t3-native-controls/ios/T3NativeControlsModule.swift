@@ -60,6 +60,10 @@ public final class T3NativeControlsModule: Module {
       ViewName("ScrollEdgeBleed")
     }
 
+    AsyncFunction("readRequestBlock") { (address: String, localNetwork: Bool) async -> String? in
+      await T3RequestBlock.read(address: address, localNetwork: localNetwork)
+    }
+
     AsyncFunction("generateDpopKey") { T3DpopKeys.generate() }
 
     AsyncFunction("dpopKeyMatches") { (privateKey: Data, publicKey: Data) in

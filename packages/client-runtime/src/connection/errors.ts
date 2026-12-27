@@ -7,6 +7,8 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import { dpopFailureText, relayProtectedErrorText } from "../relay/errorPresentation.ts";
 import type { RemoteEnvironmentAuthError } from "../authorization/remote.ts";
 import { NETWORK_BLOCKING_HINT } from "../errors/network.ts";
+import type { RequestBlock } from "../rpc/requestBlock.ts";
+import { requestBlockDetail } from "./requestBlockText.ts";
 import {
   detailFromError,
   errorI18nMessage,
@@ -289,6 +291,19 @@ function mapEnvironmentAuthInvalidError(
   });
 }
 
+/** A request this device stopped: a certificate fails at the other end, the local network here. */
+function requestBlockError(block: RequestBlock, via: "relay" | "direct"): ConnectionTransientError {
+  const isCertificate =
+    block.cause === "certificate_untrusted" || block.cause === "certificate_possible";
+  return new ConnectionTransientError({
+    reason: "network",
+    ...translatableDetail(...requestBlockDetail(block)),
+    hop: !isCertificate ? "device" : via === "relay" ? "tunnel" : "server",
+    via,
+    failureCause: block.cause,
+  });
+}
+
 export function mapRemoteEnvironmentError(
   error: RemoteEnvironmentAuthError,
   connectionMethod: ClientConnectionMethod = "direct",
@@ -342,6 +357,13 @@ export function mapRemoteEnvironmentError(
         via,
       });
     case "RemoteEnvironmentAuthFetchError":
+      // T3 Connect gives its tunnels public certificates, so there only one the system refused counts.
+      if (
+        error.block !== undefined &&
+        (via === "direct" || error.block.cause === "certificate_untrusted")
+      ) {
+        return requestBlockError(error.block, via);
+      }
       return new ConnectionTransientError({
         reason: "network",
         // The HTTP client's own error names the URL twice and its class, which helps nobody.
