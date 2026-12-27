@@ -374,6 +374,31 @@ describe("Spec: Run liveness", () => {
     },
   );
 
+  it.effect("a start that hangs while the provider resumes its thread is reported", () => {
+    const thread = Thread.ref("never-resumes");
+    const hangs = Story.make({
+      name: "run-never-resumes",
+      providers: { codex: { scriptResumeThread: true } },
+    });
+    return hangs(
+      Story.runningTurn(thread, "Earlier request"),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.emit(Provider.streamEnded(thread)),
+      Story.when(Thread.send(thread, "Next request")),
+      Story.call(Provider.resumeThread, { threadId: thread }),
+      Story.advance(startBound),
+      livenessOf(thread, { state: "not_started", since, phase: "session" }),
+      Story.runs(thread, ["completed", "starting"]),
+
+      Story.when(Thread.interrupt(thread)),
+      Story.when(Thread.continue(thread)),
+      Story.call(Provider.resumeThread, { threadId: thread }),
+      Story.succeed(Provider.resumeThread),
+      Story.turnStarts(thread, /Next request$/),
+      Story.runs(thread, ["completed", "interrupted", "running"]),
+    );
+  });
+
   it.effect("one bound covers preparing the folder and starting the provider", () => {
     const thread = Thread.ref("prepares-then-hangs");
     const hangs = Story.make({

@@ -2594,7 +2594,7 @@ const make = Effect.gen(function* () {
     const terminalStatus = terminalRun === undefined ? null : taskStatusForRun(terminalRun);
     const liveness = isTerminalTaskStatus(status)
       ? undefined
-      : child.runs.find(
+      : child.runs.findLast(
           (run) =>
             run.status === "preparing" || run.status === "starting" || run.status === "running",
         )?.liveness;
