@@ -1,6 +1,10 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { queueHoldNotice, releaseQueueHold } from "@t3tools/client-runtime/state/queue-hold";
+import {
+  type QueueHoldNotice,
+  queueHoldNotice,
+  releaseQueueHold,
+} from "@t3tools/client-runtime/state/queue-hold";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -73,15 +77,32 @@ export function QueueHoldLine(props: {
   };
 
   return (
+    <QueueHoldNoticeLine
+      notice={notice}
+      canOperateThread={props.canOperateThread}
+      disabled={busy || props.disabled}
+      onPress={() => void press()}
+    />
+  );
+}
+
+export function QueueHoldNoticeLine(props: {
+  readonly notice: QueueHoldNotice;
+  readonly canOperateThread: boolean;
+  readonly disabled: boolean;
+  readonly onPress: () => void;
+}) {
+  const { title, hint, action } = props.notice;
+  return (
     <ThreadNowLine
       item={{
-        id: `queue-hold:${threadId}`,
+        id: "queue-hold",
         icon: <CirclePauseIcon />,
-        title: notice.title,
-        description: notice.hint ?? undefined,
+        title,
+        description: hint ?? undefined,
         actions:
           action !== null && props.canOperateThread ? (
-            <InlineButton disabled={busy || props.disabled} onClick={() => void press()}>
+            <InlineButton disabled={props.disabled} onClick={props.onPress}>
               {action.label}
             </InlineButton>
           ) : undefined,

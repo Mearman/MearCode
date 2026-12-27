@@ -4,7 +4,9 @@ import type { QueueHoldCause } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describeQueueHold, type QueueReleaseStep } from "@t3tools/shared/queueHold";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 
+import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
 import type { Step } from "../testkit/story/Step.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
@@ -29,11 +31,39 @@ const holdShows = (
     );
   });
 
+/** A question whose turn cannot go on without the answer, and that can still be answered later. */
+const blockingQuestion = (threadId: ThreadId): ProviderEventBuilder => {
+  const request = Provider.userInputRequest(threadId, { id: "kept", responseMode: "message" });
+  const questions = [{ id: "q", header: "Clean up", question: "Delete these?", options: [] }];
+  return {
+    ...request,
+    build: (turn, ctx) =>
+      Effect.map(request.build(turn, ctx), (built) => ({
+        ...built,
+        events: built.events.map((event) => {
+          if (event.type === "runtime_request.updated") {
+            const responseCapability = {
+              type: "live" as const,
+              providerSessionId: turn.providerSessionId,
+            };
+            return { ...event, runtimeRequest: { ...event.runtimeRequest, responseCapability } };
+          }
+          return event.type === "turn_item.updated" && event.turnItem.type === "user_input_request"
+            ? { ...event, turnItem: { ...event.turnItem, questions } }
+            : event;
+        }),
+      })),
+  };
+};
+
 describe("Spec: Queue and Holds", () => {
   it.effect.each(["provider_error", "usage_limit"] as const)(
     "holds a queued message after a %s failure until resumed or reset passes",
     (failureClass) => {
-      const story = Story.make({ name: `queue-hold-${failureClass}` });
+      const story = Story.make({
+        name: `queue-hold-${failureClass}`,
+        providers: { codex: { supportsResumeTurn: true } },
+      });
       const t1 = Thread.ref(`queue-hold-${failureClass}`);
       return story(
         Story.runningTurn(t1, "active"),
@@ -68,7 +98,9 @@ describe("Spec: Queue and Holds", () => {
 
               // Continuing the thread is the way out, and the queue then goes on by itself.
               Story.when(Thread.continue(t1)),
-              Story.turnStarts(t1),
+              Story.call(Provider.resumeTurn, { threadId: t1 }),
+              Story.succeed(Provider.resumeTurn),
+              Story.emit(Provider.turnRunning(t1)),
               Story.emit(Provider.turnCompleted(t1)),
               Story.turnStarts(t1, "queued"),
               Story.emit(Provider.turnCompleted(t1)),
@@ -191,14 +223,14 @@ describe("Spec: Queue and Holds", () => {
         const t1 = Thread.ref(`cut-question-${outcome}`);
         return makeStory(true)(
           Story.runningTurn(t1, "ask me"),
-          Story.emit(Provider.userInputRequest(t1, { id: "kept", responseMode: "message" })),
+          Story.emit(blockingQuestion(t1)),
           Story.when(Thread.queue(t1, "follow-up")),
           Story.reconcile("startup"),
           Story.runs(t1, ["cancelled", "queued:held"]),
           held(t1),
           ...(outcome === "answered"
             ? [
-                Story.when(Thread.respond(t1, "kept", { answers: { choice: "yes" } })),
+                Story.when(Thread.respond(t1, "kept", { answers: { q: "Yes" } })),
                 Story.turnStarts(t1),
                 Story.emit(Provider.turnCompleted(t1)),
                 Story.runs(t1, ["cancelled", "queued:held", "completed"]),
