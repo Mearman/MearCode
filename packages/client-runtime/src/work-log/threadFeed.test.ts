@@ -845,6 +845,47 @@ describe("buildThreadFeed", () => {
     expect(fold).toMatchObject({ label: "Worked for 1s", createdAt: "2026-06-20T00:00:02.000Z" });
   });
 
+  // A turn cut by a lost provider is recorded cancelled, and nobody stopped it.
+  it("does not say a cancelled run was stopped by the person", () => {
+    const feed = buildThreadFeed([
+      projected(userMessage(), 0),
+      projected(command(), 1),
+      projected(assistantMessage(), 2),
+    ]);
+    const fold = deriveThreadFeedPresentation(
+      feed,
+      {
+        runId,
+        status: "cancelled",
+        startedAt: "2026-06-20T00:00:01.000Z",
+        completedAt: "2026-06-20T00:00:03.000Z",
+      },
+      new Set(),
+    ).find((entry) => entry.type === "run-fold");
+    expect(fold).toMatchObject({ label: "Worked for 2s" });
+  });
+
+  it("shows why a turn was not continued on the notice itself", () => {
+    const message = "This turn was cut short and was not continued, because it was stopped.";
+    const [group] = buildThreadFeed([
+      projected(
+        {
+          ...base("item-notice", "2026-06-20T00:00:02.000Z", 1),
+          type: "system_notice",
+          title: "Not continued",
+          level: "warning",
+          message,
+        },
+        0,
+      ),
+    ]);
+    if (group?.type !== "activity-group") throw new Error("expected an activity group");
+    const [row] = group.activities;
+    expect(workEntryRowLabel(row!.workEntry)).toBe(message);
+    expect(row!.getFullDetail()).toBe(message);
+    expect(row!.getCopyText()).toBe(message);
+  });
+
   it("keeps async answers in question history instead of user bubbles", () => {
     const requestId = RuntimeRequestId.make("question");
     const answer = { requestId, answers: { color: "", sizes: [] }, attachmentsByQuestionId: {} };

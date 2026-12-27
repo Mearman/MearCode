@@ -4,6 +4,7 @@ import { ScheduledTaskId, type RunId, type ThreadId } from "@t3tools/contracts/b
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -771,6 +772,115 @@ describe("Spec: Turns cut by a lost provider", () => {
       ...(restart ? [Story.reconcile("startup")] : []),
       Story.runs(t1, ["cancelled"]),
       Story.projection(t1, (p) => assert.include(notices(p)[0], "turned off")),
+    );
+  });
+
+  // Saving a provider's settings retires its instance, which releases the sessions under it.
+  const retiringProvider = (name: string) => {
+    let current = Deferred.makeUnsafe<void>();
+    const retiring = Story.make({
+      name,
+      continueThreadsAfterServerUpdate: true,
+      providers: {
+        codex: {
+          driver: "codex",
+          retired: () => Deferred.await(current),
+        },
+      },
+    });
+    const retire = Story.run(
+      "retire the provider instance",
+      Effect.suspend(() => {
+        const retired = current;
+        current = Deferred.makeUnsafe<void>();
+        return Deferred.succeed(retired, undefined);
+      }),
+    );
+    return { retiring, retire };
+  };
+
+  const turnOff = Story.updateSettings({
+    providerInstances: {
+      [ProviderInstanceId.make("codex")]: {
+        driver: ProviderDriverKind.make("codex"),
+        enabled: false,
+      },
+    },
+  });
+
+  const released = (thread: ThreadId) => [
+    Story.call(Provider.interruptTurn, { threadId: thread }),
+    Story.succeed(Provider.interruptTurn),
+  ];
+
+  it.effect("says why a turn is not continued when its provider is turned off under it", () => {
+    const { retiring, retire } = retiringProvider("cut-retired-off");
+    const t1 = Thread.ref("cut-retired-off");
+    return retiring(
+      Story.runningTurn(t1, "work"),
+      turnOff,
+      retire,
+      released(t1),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => assert.include(notices(p)[0], "turned off")),
+    );
+  });
+
+  it.effect("continues a turn whose provider was reconfigured under it", () => {
+    const { retiring, retire } = retiringProvider("cut-retired-reconfigured");
+    const t1 = Thread.ref("cut-retired-reconfigured");
+    return retiring(
+      Story.runningTurn(t1, "work"),
+      retire,
+      released(t1),
+      Story.turnStarts(t1),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["cancelled", "completed"]),
+    );
+  });
+
+  it.effect("does not start a continuation whose provider was turned off while it started", () => {
+    const scripted = Story.make({
+      name: "cut-off-while-starting",
+      continueThreadsAfterServerUpdate: true,
+      providers: { codex: { driver: "codex", scriptOpenSession: true } },
+    });
+    const t1 = Thread.ref("cut-off-while-starting");
+    return scripted(
+      Story.when(Thread.create(t1)),
+      Story.when(Thread.send(t1, "work")),
+      Story.call(Provider.openSession),
+      Story.succeed(Provider.openSession),
+      Story.turnStarts(t1),
+      // The process is gone, so the continuation opens a session of its own.
+      Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
+      released(t1),
+      Story.call(Provider.openSession),
+      turnOff,
+      Story.succeed(Provider.openSession),
+      Story.runs(t1, ["cancelled", "cancelled"]),
+      Story.projection(t1, (p) => assert.include(notices(p)[0], "turned off")),
+    );
+  });
+
+  it.effect("does not tell a continued turn's reader to retry it", () => {
+    const t1 = Thread.ref("cut-no-retry-advice");
+    const errors = (projection: OrchestrationV2ThreadProjection) =>
+      projection.turnItems.flatMap((item) => (item.type === "error" ? [item.failure.message] : []));
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(
+        Provider.turnFailed(t1, {
+          message: "The agent process exited. Check the server logs, then retry the turn.",
+          class: "transport_error",
+          runtimeLost: true,
+        }),
+      ),
+      Story.turnStarts(t1),
+      Story.projection(t1, (p) =>
+        assert.deepEqual(errors(p), ["The agent process exited. Check the server logs."]),
+      ),
+      Story.emit(Provider.turnCompleted(t1)),
     );
   });
 

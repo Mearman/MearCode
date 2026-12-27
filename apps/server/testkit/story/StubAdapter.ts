@@ -44,6 +44,8 @@ export interface StoryProviderConfig {
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
   readonly hasRunningDetachedCommand?: Effect.Effect<boolean>;
   readonly idleTimeoutMs?: number;
+  /** Read as each session opens; completing it retires the instance under that session. */
+  readonly retired?: () => Effect.Effect<void>;
   readonly continuationKey?: string;
   readonly planSelectionTransition?: ProviderAdapter.ProviderAdapter["Service"]["planSelectionTransition"];
   readonly needsOwnTurn?: ProviderAdapter.ProviderAdapter["Service"]["needsOwnTurn"];
@@ -101,6 +103,9 @@ export const make = (input: {
     instanceId,
     driver,
     getCapabilities: () => Effect.succeed(capabilities),
+    get retired() {
+      return input.config.retired?.();
+    },
     planSelectionTransition:
       input.config.planSelectionTransition ??
       (() => Effect.succeed({ type: "apply_on_next_turn" })),
