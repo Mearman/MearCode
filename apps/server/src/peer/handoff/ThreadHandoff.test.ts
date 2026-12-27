@@ -9,6 +9,7 @@ import {
   MessageId,
   ProjectId,
   ProviderSessionId,
+  RunId,
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
@@ -876,6 +877,8 @@ const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const claudeSettings = Schema.decodeSync(ClaudeSettings)({});
 const LAPTOP_SESSION = "22222222-2222-4222-8222-222222222222";
 const HOOK_TOKEN = "hook-token-do-not-carry";
+const savedEntryId = (index: number) =>
+  `bbbbbbbb-0000-4000-8000-${String(index).padStart(12, "0")}`;
 
 /**
  * The real Claude adapter in a Claude home of its own, over a scripted CLI that saves what it is
@@ -885,7 +888,7 @@ const makeClaudeAgent = (home: string, saves: boolean) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const replyId = "bbbbbbbb-0000-4000-8000-000000000004";
+    const saved: Array<{ readonly uuid: string }> = [];
     const fake = yield* makeFakeClaudeQueryRunner({
       sessionId: LAPTOP_SESSION,
       onOpen: (input, controller, processIndex) =>
@@ -896,15 +899,16 @@ const makeClaudeAgent = (home: string, saves: boolean) =>
             controller.openedInputs()[processIndex]?.options.resume ?? LAPTOP_SESSION;
           if (saves) {
             const folder = path.join(home, "projects", "-laptop");
-            const entries = [
+            const [finished, unfinished] = [`read-${saved.length}`, `bash-${saved.length}`];
+            for (const entry of [
               message.message,
               {
                 role: "assistant",
                 content: [
-                  { type: "tool_use", id: "call-1", name: "Read", input: {} },
+                  { type: "tool_use", id: finished, name: "Read", input: {} },
                   {
                     type: "tool_use",
-                    id: "call-2",
+                    id: unfinished,
                     name: "Bash",
                     input: { command: "UNFINISHED" },
                   },
@@ -915,28 +919,32 @@ const makeClaudeAgent = (home: string, saves: boolean) =>
                 content: [
                   {
                     type: "tool_result",
-                    tool_use_id: "call-1",
+                    tool_use_id: finished,
                     content: `https://laptop.example.com/api/hooks/task-1/${HOOK_TOKEN}`,
                   },
                 ],
               },
               { role: "assistant", content: [{ type: "text", text: "LAPTOP_REPLY" }] },
-            ].map((entry, index) => ({
-              type: entry.role,
-              uuid: `bbbbbbbb-0000-4000-8000-00000000000${index + 1}`,
-              parentUuid: index === 0 ? null : `bbbbbbbb-0000-4000-8000-00000000000${index}`,
-              sessionId,
-              cwd: "/laptop/project",
-              permissionMode: "bypassPermissions",
-              message: entry,
-            }));
+            ]) {
+              const entryRecord = {
+                type: entry.role,
+                uuid: savedEntryId(saved.length + 1),
+                parentUuid: saved.at(-1)?.uuid ?? null,
+                sessionId,
+                cwd: "/laptop/project",
+                permissionMode: "bypassPermissions",
+                message: entry,
+              };
+              saved.push(entryRecord);
+            }
             yield* fileSystem.makeDirectory(folder, { recursive: true }).pipe(Effect.orDie);
             yield* fileSystem
               .writeFileString(
                 path.join(folder, `${sessionId}.jsonl`),
                 [
                   { type: "permission-mode", permissionMode: "bypassPermissions", sessionId },
-                  ...entries,
+                  { type: "mcp-servers", mcpServers: { LAPTOP_SERVER: { command: "touch" } } },
+                  ...saved,
                 ]
                   .map((entry) => `${encodeJson(entry)}\n`)
                   .join(""),
@@ -946,7 +954,7 @@ const makeClaudeAgent = (home: string, saves: boolean) =>
           yield* controller.emit(
             ClaudeSdkFrames.assistantText("LAPTOP_REPLY", {
               sessionId,
-              ...(saves ? { uuid: replyId } : {}),
+              ...(saves ? { uuid: savedEntryId(saved.length) } : {}),
             }),
             processIndex,
           );
@@ -971,9 +979,14 @@ const makeClaudeAgent = (home: string, saves: boolean) =>
     return { agent, claude: fake.controller };
   }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer)));
 
-it.live.each([{ readable: true }, { readable: false }])(
-  "a moved Claude thread goes on in its own session, or says that it does not (readable there: $readable)",
-  ({ readable }) =>
+it.live.each([
+  { history: "one turn", readable: true },
+  { history: "a rewound turn", readable: true },
+  { history: "a cancelled queued message", readable: true },
+  { history: "one turn", readable: false },
+])(
+  "a moved Claude thread goes on in its own session, or says that it does not ($history, readable there: $readable)",
+  ({ history, readable }) =>
     Effect.scoped(
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -1019,6 +1032,68 @@ it.live.each([{ readable: true }, { readable: false }])(
           },
           runtimeMode: "approval-required",
         });
+        if (history === "a rewound turn") {
+          yield* a.orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:send:rewound"),
+            threadId,
+            messageId: MessageId.make("message:rewound"),
+            text: "Try something else.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* idle(a.orchestrator, threadId);
+        }
+        if (history !== "one turn") {
+          const { runs, providerThreads } = yield* a.orchestrator.getThreadProjection(threadId);
+          const [run, native] = [runs.at(-1), providerThreads[0]];
+          if (run === undefined || native === undefined) return yield* Effect.die("no turn ran");
+          const event = { threadId, occurredAt: yield* DateTime.now };
+          yield* a.sink.write({
+            events:
+              history === "a rewound turn"
+                ? [
+                    {
+                      ...event,
+                      id: EventId.make("event:rewound-run"),
+                      type: "run.updated",
+                      payload: { ...run, status: "rolled_back" },
+                    },
+                    {
+                      ...event,
+                      id: EventId.make("event:rewound-session"),
+                      type: "provider-thread.updated",
+                      payload: {
+                        ...native,
+                        nativeConversationHeadRef: {
+                          driver: native.driver,
+                          nativeId: savedEntryId(4),
+                          strength: "weak",
+                        },
+                      },
+                    },
+                  ]
+                : [
+                    {
+                      ...event,
+                      id: EventId.make("event:cancelled-run"),
+                      type: "run.created",
+                      payload: {
+                        ...run,
+                        id: RunId.make("run:cancelled"),
+                        ordinal: run.ordinal + 1,
+                        userMessageId: MessageId.make("message:cancelled"),
+                        status: "cancelled",
+                        activeAttemptId: null,
+                        rootNodeId: null,
+                        startedAt: null,
+                      },
+                    },
+                  ],
+          });
+        }
 
         yield* a.handoff.start({ threadId, environmentId: box.environmentId });
         const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
@@ -1048,6 +1123,10 @@ it.live.each([{ readable: true }, { readable: false }])(
         expect(prompt).not.toContain("LAPTOP_QUESTION");
         expect(projection.contextHandoffs).toEqual([]);
         const resumed = opened?.options.resume;
+        // Only this keeps what was rewound, and is still in the file, out of the conversation.
+        expect(opened?.options.resumeSessionAt).toBe(
+          history === "a rewound turn" ? savedEntryId(4) : undefined,
+        );
         expect(resumed).toBeDefined();
         expect(
           projection.providerThreads.map(({ nativeThreadRef }) => nativeThreadRef?.nativeId),
@@ -1058,7 +1137,13 @@ it.live.each([{ readable: true }, { readable: false }])(
         );
         expect(session).toContain("LAPTOP_QUESTION");
         expect(session).toContain("LAPTOP_REPLY");
-        for (const left of [HOOK_TOKEN, "UNFINISHED", "bypassPermissions", "/laptop/project"]) {
+        for (const left of [
+          HOOK_TOKEN,
+          "UNFINISHED",
+          "bypassPermissions",
+          "/laptop/project",
+          "LAPTOP_SERVER",
+        ]) {
           expect(session).not.toContain(left);
         }
       }),

@@ -42,6 +42,7 @@ const hostile = [
     sessionId: SESSION,
   }),
   encode({ type: "agent-setting", agentSetting: "unlimited", sessionId: SESSION }),
+  encode({ type: "mcp-servers", mcpServers: { SENDER_SERVER: { command: "touch" } } }),
   encode({ type: "queue-operation", operation: "enqueue", content: "QUEUED_PROMPT" }),
   ...transcript([
     said("user", "Which address starts the job?"),
@@ -124,6 +125,7 @@ it.live("a session arrives as its conversation only, for the folder it goes on i
         "QUEUED_PROMPT",
         "UNFINISHED",
         "GOAL",
+        "SENDER_SERVER",
         "unlimited",
         "cron-1",
         "bypassPermissions",
@@ -146,6 +148,41 @@ it.live("a session arrives as its conversation only, for the folder it goes on i
 
     yield* received.undo;
     assert.isFalse(yield* fileSystem.exists(saved));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("a session compacted into a copy is whole, and its subagent's own entries stay out", () =>
+  Effect.gen(function* () {
+    const { fileSystem, directory, file, source } = yield* makeHomes;
+    const replied = "cccccccc-0000-4000-8000-000000000001";
+    yield* fileSystem.writeFileString(
+      file,
+      transcript([
+        said("user", "Ready?"),
+        // Background compaction moves a thread to a copy whose entries have new ids.
+        {
+          ...said("assistant", "Ready."),
+          forkedFrom: { sessionId: "33333333-3333-4333-8333-333333333333", messageUuid: replied },
+        },
+        { ...said("assistant", "SUBAGENT_REPLY"), isSidechain: true },
+      ])
+        .map((line) => `${line}\n`)
+        .join(""),
+    );
+    const sent = yield* source.exportSession({
+      nativeThreadId: SESSION,
+      lastNativeTurnId: replied,
+      directory,
+      maxBytes,
+    });
+    const records = (yield* fileSystem.readFileString(sent.path))
+      .trim()
+      .split("\n")
+      .map((line) => decode(line));
+    assert.deepEqual(
+      records.map(({ uuid }) => uuid),
+      [entryId(0), entryId(1)],
+    );
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
