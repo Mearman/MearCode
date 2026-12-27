@@ -57,6 +57,10 @@
       // The `t3` npm package's files: copied into the package, never imported.
       "ignore": ["npm-launcher/**"],
     },
+    "packages/client-runtime": {
+      // ci.yml passes it to `vp test run --config`, which runs the benchmarks.
+      "entry": ["vite.benchmark.config.ts", "benchmarks/*.benchmark.ts"],
+    },
     "apps/server": {
       // Vite+ pack entries and the launcher used by installed background services.
       "entry": [

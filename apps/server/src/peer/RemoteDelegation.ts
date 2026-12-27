@@ -29,8 +29,10 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -52,6 +54,11 @@ import {
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import {
+  namesCommand,
+  siblingTaskFilter,
+  withSiblingTasks,
+} from "../orchestration-v2/siblingTasks.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -83,6 +90,22 @@ export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>
           Effect.succeed(Duration.min(duration, FOLLOW_MAX_BACKOFF)),
         ),
       ),
+  },
+);
+
+/** How long a machine may take to say which driver an instance there has. After that it is unknown. */
+export const DRIVER_LOOKUP_TIMEOUT = PeerLinks.REMOTE_PROBE_TIMEOUT;
+
+/**
+ * How long a launch waits for the same parent's previous one to that machine: as long as the
+ * driver look-up may take, and then a waking machine to answer the probe and the handshake that come
+ * before a launch. One that takes longer may hang for minutes. Tests set it by hand.
+ */
+export const LaunchTurnWait = Context.Reference<Duration.Duration>(
+  "t3/peer/RemoteDelegation/LaunchTurnWait",
+  {
+    defaultValue: () =>
+      Duration.sum(DRIVER_LOOKUP_TIMEOUT, Duration.times(PeerLinks.REMOTE_PROBE_TIMEOUT, 2)),
   },
 );
 
@@ -175,6 +198,52 @@ const isFinal = (error: OrchestratorMcpFailure) =>
   error.code === "thread_not_found" ||
   error.code === "run_not_found";
 
+/**
+ * Runs a launch once the one before it under `key` ends, or after waiting `launchTurnWait` for it,
+ * which includes any time that one spent waiting itself. A launch cancelled while it waits keeps its
+ * place until that wait is over, so those behind it do not pass the one it waited for.
+ */
+export const makeLaunchTurns = Effect.fn("RemoteDelegation.makeLaunchTurns")(function* (
+  launchTurnWait: Duration.Duration,
+) {
+  // The waits outlive the calls that started them.
+  const waits = yield* Scope.Scope;
+  /** The newest launch under each key, done once it ends. */
+  const launches = new Map<string, Deferred.Deferred<void>>();
+
+  return <A, E, R>(key: string, launch: Effect.Effect<A, E, R>) =>
+    Effect.acquireUseRelease(
+      Effect.gen(function* () {
+        const done = yield* Deferred.make<void>();
+        const previous = launches.get(key);
+        launches.set(key, done);
+        const turn =
+          previous === undefined
+            ? Effect.void
+            : // Joined, so a launch still queued when the server shuts down is interrupted, not sent.
+              Fiber.join(
+                yield* Deferred.await(previous).pipe(
+                  Effect.timeoutOption(launchTurnWait),
+                  Effect.forkIn(waits, { startImmediately: true }),
+                ),
+              );
+        return { done, turn };
+      }),
+      ({ turn }) => Effect.andThen(turn, launch),
+      ({ done, turn }) =>
+        turn.pipe(
+          Effect.andThen(
+            Effect.suspend(() => {
+              if (launches.get(key) === done) launches.delete(key);
+              return Deferred.succeed(done, undefined);
+            }),
+          ),
+          // Not awaited: a cancelled call returns at once.
+          Effect.forkIn(waits, { startImmediately: true }),
+        ),
+    );
+});
+
 const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
   const forwarding = yield* PeerForwarding.PeerForwarding;
@@ -191,6 +260,7 @@ const make = Effect.gen(function* () {
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
   const resultLocks = yield* KeyedLock.make<string>();
+  const inLaunchTurn = yield* makeLaunchTurns(yield* LaunchTurnWait);
 
   // One follower runs per open task and holds what it read across a wait of
   // up to FOLLOW_WAIT_MS, so it reads its own task, never the parent's whole
@@ -200,6 +270,35 @@ const make = Effect.gen(function* () {
     threads
       .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [taskId] })
       .pipe(Effect.map(({ thread, subagents }) => ({ thread, task: subagents[0] })));
+
+  /** Refuses a launch whose task could not be recorded, since the run ended or was asked to stop. */
+  const assertTakesTasks = Effect.fn("RemoteDelegation.assertTakesTasks")(function* (
+    parentThreadId: ThreadId,
+    parentRunId: RunId,
+  ) {
+    const takesTasks = yield* Effect.all([
+      threads.getThreadRecords(parentThreadId, ["runs"], { runIds: [parentRunId] }),
+      projections.hasRunInterruptRequest(parentThreadId, parentRunId),
+    ]).pipe(
+      Effect.map(([{ runs }, stopped]) => !stopped && runs.some(ThreadManagement.isActiveRun)),
+      Effect.tapError((cause) =>
+        Effect.logWarning("remote-delegation.parent-read-failed", { parentThreadId, cause }),
+      ),
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Unable to read the calling thread, so the task was not sent.",
+          }),
+      ),
+    );
+    if (!takesTasks) {
+      return yield* new OrchestratorMcpFailure({
+        code: "parent_not_active",
+        message: "The calling run ended or was stopped before the task was sent.",
+      });
+    }
+  });
 
   /** The peer's project with this thread's repository, or the one the caller named. */
   const resolveRemoteProject = Effect.fn("RemoteDelegation.resolveRemoteProject")(function* (
@@ -249,7 +348,10 @@ const make = Effect.gen(function* () {
     });
   });
 
-  /** The instance there of the driver the caller named, preferring the one this thread runs on, as a task here does. */
+  /**
+   * The instance there of the driver the caller named, preferring the one this thread runs on, as a
+   * task here does. `driver` is what that machine says, undefined for an instance it does not list.
+   */
   const resolveRemoteInstance = Effect.fn("RemoteDelegation.resolveRemoteInstance")(function* (
     scope: ThreadScope,
     environmentId: EnvironmentId,
@@ -270,7 +372,7 @@ const make = Effect.gen(function* () {
           message: `Provider instance ${named.providerInstanceId} there uses driver ${named.driverKind}, not ${requested.driverKind}.`,
         });
       }
-      return requested.providerInstanceId;
+      return { instanceId: requested.providerInstanceId, driver: named?.driverKind };
     }
     const candidates = providers.filter(
       (provider) => provider.driverKind === requested.driverKind && provider.canRunChildTask,
@@ -285,7 +387,7 @@ const make = Effect.gen(function* () {
         message: `No instance of driver ${requested.driverKind} there can run a child task. orchestrator_capabilities with this environmentId lists its providers.`,
       });
     }
-    return chosen.providerInstanceId;
+    return { instanceId: chosen.providerInstanceId, driver: chosen.driverKind };
   });
 
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
@@ -322,14 +424,15 @@ const make = Effect.gen(function* () {
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
-      const instanceId =
+      const resolved =
         target.driverKind === undefined
-          ? (target.providerInstanceId ?? inherited.instanceId)
+          ? undefined
           : yield* resolveRemoteInstance(scope, target.environmentId, {
               driverKind: target.driverKind,
               providerInstanceId: target.providerInstanceId,
               inheritedInstanceId: inherited.instanceId,
             });
+      const instanceId = resolved?.instanceId ?? target.providerInstanceId ?? inherited.instanceId;
       const model =
         target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
       if (model === undefined) {
@@ -384,119 +487,175 @@ const make = Effect.gen(function* () {
       // Both belong to the parent thread, so they outlive its provider session.
       const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
-      const title = input.title ?? parent.thread.title;
-      const launched = yield* forwarding
-        .call(
-          scope,
-          ProjectToolkit.tools.t3_thread_launch,
-          target.environmentId,
-          {
-            projectId,
-            title,
-            modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
-            ...(runtimeMode === undefined ? {} : { runtimeMode }),
-            ...(interactionMode === undefined ? {} : { interactionMode }),
-            // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
-            // Shared is explicit so the peer's own new-thread default (possibly worktree) does not apply.
-            workspaceStrategy:
-              input.isolation === "worktree"
-                ? { type: "worktree" as const, startFromOrigin: true }
-                : { type: "root" as const },
-            message: task,
-            clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
-            // The thread there shows it is this thread's subagent, with a way back.
-            delegatedFrom: {
-              environmentId: hereId,
-              threadId: parent.thread.id,
-              title: parent.thread.title,
-            },
-          },
-          {
-            sendKey: {
-              operation: "delegate_task",
-              clientRequestId: key,
-              madeHere: input.clientRequestId === undefined,
-              // The launch also carries defaults from the parent, which may change before a repeat.
-              asked: {
-                task: input.task,
-                title: input.title,
-                role: input.role,
-                isolation: input.isolation,
-                runtimeMode: input.runtimeMode,
-                interactionMode: input.interactionMode,
-                target,
+      // An instance id there may belong to any driver, so that machine is asked when it matters. The
+      // answer is awaited in the launch queue, so that asking does not cost this task its place.
+      const driverLookup = yield* (
+        resolved !== undefined || input.isolation === "worktree" || !namesCommand(task)
+          ? Effect.succeed(resolved?.driver)
+          : forwarding.call(scope, RemoteCapabilitiesTool, target.environmentId, {}).pipe(
+              Effect.map(
+                ({ providers }) =>
+                  providers.find((provider) => provider.providerInstanceId === instanceId)
+                    ?.driverKind,
+              ),
+              Effect.timeout(DRIVER_LOOKUP_TIMEOUT),
+              // Not known, so the task is told of no siblings.
+              Effect.orElseSucceed(() => undefined),
+            )
+      ).pipe(Effect.forkChild);
+      // The thread there has no id to record until it is launched, so tasks sent to one machine
+      // together go one at a time, each told of those before it. One that is slow is not waited for
+      // long, and those after it are then not told of it.
+      const { launched, recorded } = yield* inLaunchTurn(
+        canonicalJsonDigest([scope.thread.threadId, target.environmentId]),
+        Effect.gen(function* () {
+          const driver = yield* Fiber.join(driverLookup);
+          // Named here because the machine there cannot see this parent's other tasks. A repeat finds
+          // the thread by its key, whatever tasks have come or gone since. That machine may name the
+          // task's branch from this message, so one that gets its own worktree is told of no siblings.
+          const message =
+            input.isolation === "worktree"
+              ? task
+              : yield* threads
+                  .getThreadRecords(scope.thread.threadId, ["subagents"], siblingTaskFilter)
+                  .pipe(
+                    Effect.map(({ subagents }) =>
+                      withSiblingTasks(
+                        task,
+                        subagents,
+                        { environmentId: target.environmentId },
+                        driver,
+                      ),
+                    ),
+                    Effect.catch((cause) =>
+                      Effect.logWarning("Could not name a delegated task's siblings", {
+                        parentThreadId: scope.thread.threadId,
+                        cause,
+                      }).pipe(Effect.as(task)),
+                    ),
+                  );
+          const title = input.title ?? parent.thread.title;
+          // The parent may have been stopped while this waited.
+          yield* assertTakesTasks(scope.thread.threadId, parentRun.id);
+          const launched = yield* forwarding
+            .call(
+              scope,
+              ProjectToolkit.tools.t3_thread_launch,
+              target.environmentId,
+              {
+                projectId,
+                title,
+                modelSelection: {
+                  instanceId,
+                  model,
+                  ...(options === undefined ? {} : { options }),
+                },
+                ...(runtimeMode === undefined ? {} : { runtimeMode }),
+                ...(interactionMode === undefined ? {} : { interactionMode }),
+                // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
+                // Shared is explicit so the peer's own new-thread default (possibly worktree) does not apply.
+                workspaceStrategy:
+                  input.isolation === "worktree"
+                    ? { type: "worktree" as const, startFromOrigin: true }
+                    : { type: "root" as const },
+                message,
+                clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
+                // The thread there shows it is this thread's subagent, with a way back.
+                delegatedFrom: {
+                  environmentId: hereId,
+                  threadId: parent.thread.id,
+                  title: parent.thread.title,
+                },
               },
-            },
-          },
-        )
-        .pipe(
-          Effect.catchIf(
-            (error) =>
-              input.isolation === "worktree" &&
-              error.code === "invalid_request" &&
-              error.message.includes("baseRef"),
-            () =>
-              new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message:
-                  'This linked environment does not yet support isolation "worktree" on delegate_task. Update the peer, omit isolation, or use t3_thread_launch with environmentId and an explicit workspaceStrategy.baseRef.',
-              }),
-          ),
-        );
-      const link = yield* links.get(target.environmentId).pipe(
-        Effect.map(Option.getOrUndefined),
-        Effect.orElseSucceed(() => undefined),
-      );
-      // Named for the machine too: the same key delegated to another is another task.
-      const commandId = CommandId.make(
-        `command:mcp:thread:${encodeURIComponent(scope.thread.threadId)}:remote-delegate:${encodeURIComponent(target.environmentId)}:${encodeURIComponent(key)}`,
-      );
-      const remoteChild: OrchestrationV2RemoteTaskChild = {
-        environmentId: target.environmentId,
-        threadId: launched.threadId,
-        label: link?.label ?? target.environmentId,
-        title,
-        ...(launched.runId === null ? {} : { runId: launched.runId }),
-      };
-      const recorded = yield* threads
-        .dispatch({
-          type: "delegated_task.remote.request",
-          commandId,
-          parentThreadId: scope.thread.threadId,
-          parentRunId: parentRun.id,
-          parentNodeId,
-          task,
-          ...(input.title === undefined ? {} : { title: input.title }),
-          // The driver runs there; this side only labels the task with it.
-          driver: ProviderDriverKind.make("remote"),
-          modelSelection: launched.modelSelection,
-          remoteChild,
-          completionWake: input.mode === "wait" ? "settled_only" : "always",
-        })
-        .pipe(
-          // The cause goes to the log; the caller learns only that recording failed.
-          Effect.tapError((cause) =>
-            Effect.logWarning("remote-delegation.record-failed", {
+              {
+                sendKey: {
+                  operation: "delegate_task",
+                  clientRequestId: key,
+                  madeHere: input.clientRequestId === undefined,
+                  // The launch also carries defaults from the parent, which may change before a repeat.
+                  asked: {
+                    task: input.task,
+                    title: input.title,
+                    role: input.role,
+                    isolation: input.isolation,
+                    runtimeMode: input.runtimeMode,
+                    interactionMode: input.interactionMode,
+                    target,
+                  },
+                },
+              },
+            )
+            .pipe(
+              Effect.catchIf(
+                (error) =>
+                  input.isolation === "worktree" &&
+                  error.code === "invalid_request" &&
+                  error.message.includes("baseRef"),
+                () =>
+                  new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message:
+                      'This linked environment does not yet support isolation "worktree" on delegate_task. Update the peer, omit isolation, or use t3_thread_launch with environmentId and an explicit workspaceStrategy.baseRef.',
+                  }),
+              ),
+            );
+          const link = yield* links.get(target.environmentId).pipe(
+            Effect.map(Option.getOrUndefined),
+            Effect.orElseSucceed(() => undefined),
+          );
+          // Named for the machine too: the same key delegated to another is another task.
+          const commandId = CommandId.make(
+            `command:mcp:thread:${encodeURIComponent(scope.thread.threadId)}:remote-delegate:${encodeURIComponent(target.environmentId)}:${encodeURIComponent(key)}`,
+          );
+          const remoteChild: OrchestrationV2RemoteTaskChild = {
+            environmentId: target.environmentId,
+            threadId: launched.threadId,
+            label: link?.label ?? target.environmentId,
+            title,
+            ...(launched.runId === null ? {} : { runId: launched.runId }),
+          };
+          const recorded = yield* threads
+            .dispatch({
+              type: "delegated_task.remote.request",
+              commandId,
               parentThreadId: scope.thread.threadId,
-              cause,
-            }),
-          ),
-          Effect.mapError(
-            () =>
-              new OrchestratorMcpFailure({
-                code: "orchestration_error",
-                message: "Unable to record the delegated task.",
-              }),
-          ),
-          // Nothing here follows a thread the task was never recorded for, so stop it there.
-          // A crash between the launch and this record still leaves it running there
-          // until a retry with the same clientRequestId records it.
-          Effect.tapError(() =>
-            stopThere(followScope(scope.thread, remoteChild), remoteChild, "stop").pipe(
-              Effect.ignoreCause({ log: true }),
-            ),
-          ),
-        );
+              parentRunId: parentRun.id,
+              parentNodeId,
+              task,
+              ...(input.title === undefined ? {} : { title: input.title }),
+              // The driver runs there; this side only labels the task with it.
+              driver: ProviderDriverKind.make("remote"),
+              modelSelection: launched.modelSelection,
+              remoteChild,
+              completionWake: input.mode === "wait" ? "settled_only" : "always",
+            })
+            .pipe(
+              // The cause goes to the log; the caller learns only that recording failed.
+              Effect.tapError((cause) =>
+                Effect.logWarning("remote-delegation.record-failed", {
+                  parentThreadId: scope.thread.threadId,
+                  cause,
+                }),
+              ),
+              Effect.mapError(
+                () =>
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "Unable to record the delegated task.",
+                  }),
+              ),
+              // Nothing here follows a thread the task was never recorded for, so stop it there.
+              // A crash between the launch and this record still leaves it running there
+              // until a retry with the same clientRequestId records it.
+              Effect.tapError(() =>
+                stopThere(followScope(scope.thread, remoteChild), remoteChild, "stop").pipe(
+                  Effect.ignoreCause({ log: true }),
+                ),
+              ),
+            );
+          return { launched, recorded };
+        }),
+      );
       const taskEvent = recorded.storedEvents.find(
         (stored) => stored.event.type === "subagent.updated",
       );
