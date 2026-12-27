@@ -41,6 +41,7 @@ import * as Cookies from "effect/http/Cookies";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
@@ -261,6 +262,25 @@ export const requireEnvironmentScope = Effect.fn("environment.auth.requireScope"
   }
   return session;
 });
+
+const refusingRoutes = (() => {
+  const routes: Array<{ readonly method: string; readonly path: RegExp }> = [];
+  HttpApi.reflect(EnvironmentHttpApi, {
+    onGroup: () => {},
+    onEndpoint: ({ group, endpoint, middleware }) => {
+      // The session state reports a refused credential as signed out instead of failing.
+      const isSessionState = group.identifier === "auth" && endpoint.identifier === "session";
+      if (!isSessionState && !middleware.has(EnvironmentAuthenticatedAuth)) return;
+      const path = endpoint.path.replace(/:[^/]+/g, "[^/]+");
+      routes.push({ method: endpoint.method, path: new RegExp(`^${path}$`) });
+    },
+  });
+  return routes;
+})();
+
+/** Whether a route of the HTTP API answers a refused credential before it does anything else. */
+export const refusesBeforeWorking = (method: string, pathname: string) =>
+  refusingRoutes.some((route) => route.method === method && route.path.test(pathname));
 
 export const layerAuthenticatedAuth = Layer.effect(
   EnvironmentAuthenticatedAuth,
