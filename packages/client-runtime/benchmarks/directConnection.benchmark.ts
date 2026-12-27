@@ -18,6 +18,12 @@ import {
   TIME_SKIP,
 } from "../../../apps/server/testkit/topology/skippableTime.ts";
 import * as Topology from "../../../apps/server/testkit/topology/Topology.ts";
+import {
+  type AppReads,
+  MOBILE_NITRO_READS,
+  MOBILE_READS,
+  WEB_READS,
+} from "./directConnection/firstScreenReads.ts";
 import * as FirstScreens from "./directConnection/firstScreens.ts";
 import { startMeasuredClient } from "./directConnection/measuredClient.ts";
 import {
@@ -34,8 +40,20 @@ const MOBILE_NETWORK: LinkConditions = { delay: "50 millis", bytesPerSecond: 1_0
 /** A desktop on a link that is slow and loses one segment in ten. */
 const POOR_LINK: LinkConditions = { delay: "100 millis", bytesPerSecond: 64_000, loss: 0.1 };
 
-/** Asked of the open thread's machine once its config is in, before the thread itself. */
-const AFTER_CONFIG = ["subscribeAuthAccess", "subscribeTerminalMetadata", "subscribePreviewEvents"];
+/** A link so slow that every request the client may repeat for want of an answer is repeated. */
+const SLOW_LINK: LinkConditions = { delay: "1100 millis" };
+
+/** Sent for the connection, the list, the open thread and the waiting requests on every client. */
+const CORE_REQUESTS = new Set([
+  "WebSocket",
+  "orchestration.getPendingRequests",
+  "orchestration.subscribeShell",
+  "orchestration.subscribeThread",
+  "server.reportClientActivity",
+  "subscribeServerConfig",
+]);
+/** Whether a screen asked for it: HTTP requests, whose names hold a path, serve the connection. */
+const isScreenRpc = (name: string) => !name.includes("/") && !CORE_REQUESTS.has(name);
 
 /**
  * Exact, so that a saving is recorded like a cost: change these with the code that moves them.
@@ -43,15 +61,17 @@ const AFTER_CONFIG = ["subscribeAuthAccess", "subscribeTerminalMetadata", "subsc
 const CLIENTS: ReadonlyArray<{
   readonly name: string;
   readonly screen: FirstScreens.FirstScreen;
+  readonly reads: AppReads;
   readonly conditions: LinkConditions;
   readonly budget: ConnectBudget;
 }> = [
   {
     name: "Desktop, poor link",
     screen: FirstScreens.WEB,
+    reads: WEB_READS,
     conditions: POOR_LINK,
     budget: {
-      connections: 3,
+      connections: 1,
       rounds: { list: 6, openThread: 7, waitingRequest: 7 },
       aheadOfOpenThread: [
         "OPTIONS /.well-known/t3/environment",
@@ -61,16 +81,16 @@ const CLIENTS: ReadonlyArray<{
         "WebSocket",
         "orchestration.subscribeShell",
         "subscribeServerConfig",
-        ...AFTER_CONFIG,
       ],
     },
   },
   {
     name: "Phone, mobile network",
     screen: FirstScreens.MOBILE,
+    reads: MOBILE_READS,
     conditions: MOBILE_NETWORK,
     budget: {
-      connections: 2,
+      connections: 1,
       rounds: { list: 4, openThread: 5, waitingRequest: 5 },
       aheadOfOpenThread: [
         "GET /.well-known/t3/environment",
@@ -78,7 +98,6 @@ const CLIENTS: ReadonlyArray<{
         "WebSocket",
         "orchestration.subscribeShell",
         "subscribeServerConfig",
-        ...AFTER_CONFIG,
         "vcs.listRefs",
       ],
     },
@@ -86,16 +105,16 @@ const CLIENTS: ReadonlyArray<{
   {
     name: "Nitro phone, mobile network",
     screen: FirstScreens.MOBILE_NITRO,
+    reads: MOBILE_NITRO_READS,
     conditions: MOBILE_NETWORK,
     budget: {
-      connections: 2,
+      connections: 1,
       rounds: { list: 3, openThread: 4, waitingRequest: 4 },
       aheadOfOpenThread: [
         "GET /.well-known/t3/environment",
         "WebSocket",
         "orchestration.subscribeShell",
         "subscribeServerConfig",
-        ...AFTER_CONFIG,
       ],
     },
   },
@@ -191,7 +210,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
       const measured = yield* Effect.forEach(CLIENTS, (client) => measure(client));
       publish(measured.map(formatConnect));
 
-      yield* Effect.gen(function* () {
+      const askedWhenIdle = yield* Effect.gen(function* () {
         const time = makeSkippableTime();
         const idle = yield* Effect.forEach(CLIENTS, ({ name, screen }) =>
           connect({}, { screen }).pipe(
@@ -224,22 +243,42 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
             }),
           ),
         );
+        return before.map(({ requests }) => requests.map(({ name }) => name));
       }).pipe(Effect.scoped);
 
-      for (const [index, { name, budget }] of CLIENTS.entries()) {
+      const [desktop] = CLIENTS;
+      const slow = yield* measure({
+        ...desktop!,
+        name: "Desktop, very slow link",
+        conditions: SLOW_LINK,
+      });
+      publish([formatConnect(slow)]);
+      const crowded = yield* measure(desktop!, (atoms, { environmentId }) => [
+        atoms.server.workflowsLive({ environmentId, input: {} }),
+      ]);
+
+      for (const [index, { name, budget, reads }] of CLIENTS.entries()) {
         assert.deepStrictEqual(countsOf(measured[index]!), budget, name);
+        // The reads are checked against the apps' sources, so the screens have to match them.
+        assert.deepStrictEqual(
+          [...new Set(askedWhenIdle[index]!.filter(isScreenRpc))].toSorted(),
+          [...new Set(reads.firstScreen.map(({ sends }) => sends))].toSorted(),
+          name,
+        );
       }
 
+      assert.isTrue(
+        slow.shown.openThread.requests.some(({ hedge }) => hedge),
+        "the client repeated no request on the slow link",
+      );
+      assert.deepStrictEqual(countsOf(slow), desktop!.budget, slow.client);
+
       // One more request ahead of the thread has to show, or the budget guards nothing.
-      const [desktop] = CLIENTS;
-      const crowded = yield* measure(desktop!, (atoms, { environmentId }) => [
-        atoms.preview.discoveredServers({ environmentId, input: {} }),
-      ]);
       assert.deepStrictEqual(
         countsOf(crowded).aheadOfOpenThread.filter(
           (name) => !desktop!.budget.aheadOfOpenThread.includes(name),
         ),
-        ["subscribeDiscoveredLocalServers"],
+        ["workflows.subscribe"],
       );
     }).pipe(Effect.scoped, Effect.provide([layerServices, FetchHttpClient.layer])),
   );

@@ -1,4 +1,13 @@
+import {
+  AuthAccessWriteScope,
+  type AuthEnvironmentScope,
+  AuthPreviewOperateScope,
+  AuthTerminalReadScope,
+  sessionGrantsScope,
+} from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { htmlRenderTheme } from "@t3tools/shared/htmlRender";
+import { T3_CODE_DARK_THEME_COLORS } from "@t3tools/shared/themePalettes";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as Option from "effect/Option";
@@ -7,9 +16,16 @@ import { offersLinkedEnvironments } from "../../src/linkRequest.ts";
 import type { ConnectionLayerOptions } from "../../src/connection/layer.ts";
 import type { EnvironmentAtoms } from "./measuredClient.ts";
 
+interface ShownThread {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly cwd: string;
+}
+
 /**
  * What a client has open once it starts on a thread. Each entry names an atom its first screen
- * mounts; the atom decides what is asked for and when. Update these with the apps.
+ * mounts, behind the condition the app mounts it on; the atom decides what is asked for and when.
+ * `firstScreenReads.ts` names the app source of each entry, and is checked against it.
  */
 export interface FirstScreen {
   /** The options its `connection/runtime.ts` gives the connection layer. */
@@ -26,11 +42,7 @@ export interface FirstScreen {
   /** Mounted by the open thread's screen for its own machine, the thread itself aside. */
   readonly openThread: (
     atoms: EnvironmentAtoms,
-    thread: {
-      readonly environmentId: EnvironmentId;
-      readonly threadId: ThreadId;
-      readonly cwd: string;
-    },
+    thread: ShownThread,
   ) => ReadonlyArray<Atom.Atom<unknown>>;
 }
 
@@ -46,48 +58,135 @@ const SHARED_CONNECTION_OPTIONS = {
   pingInterval: "10 seconds",
 } satisfies ConnectionLayerOptions;
 
-const everyEnvironment: FirstScreen["everyEnvironment"] = (atoms, environmentId) => [
-  atoms.shell.stateAtom(environmentId),
-  atoms.server.configValueAtom(environmentId),
-  atoms.session.sessionStateAtom(environmentId),
-  atoms.auth.accessChanges({ environmentId, input: null }),
-  atoms.olderSettled.shelfAtom([{ scope: { environmentId, projectIds: null }, pages: 0 }]),
-  // Every client reads clones once it holds the machine's config.
-  Atom.make((get) =>
-    get(atoms.server.configValueAtom(environmentId)) === null
-      ? null
-      : get(atoms.sourceControl.projectClones({ environmentId, input: {} })),
-  ),
-];
+/** Mounts `atom` once `ready` holds. */
+const when = (ready: Atom.Atom<boolean>, atom: Atom.Atom<unknown>) =>
+  Atom.make((get) => (get(ready) ? get(atom) : null));
 
-const openThread: FirstScreen["openThread"] = (atoms, { environmentId, threadId, cwd }) => {
-  const configAtom = atoms.server.configValueAtom(environmentId);
-  const latestRunAtom = Atom.make((get) =>
-    Option.exists(
-      AsyncResult.getOrElse(get(atoms.shell.stateAtom(environmentId)), () => null)?.snapshot ??
-        Option.none(),
-      (shell) => shell.threads.some((thread) => thread.id === threadId),
-    ),
+/** The apps' `useEnvironmentScope`: false until the machine has said what the session may do. */
+const mayUse = (
+  atoms: EnvironmentAtoms,
+  environmentId: EnvironmentId,
+  scope: AuthEnvironmentScope,
+) =>
+  Atom.make((get) => {
+    const result = get(atoms.session.sessionStateAtom(environmentId));
+    const session = AsyncResult.getOrElse(result, () => null);
+    return result._tag !== "Failure" && session !== null && sessionGrantsScope(session, scope);
+  });
+
+const connected = (atoms: EnvironmentAtoms, environmentId: EnvironmentId) =>
+  Atom.make((get) => get(atoms.presentations.connectionPhaseAtom(environmentId)) === "connected");
+
+const shellSnapshot = (atoms: EnvironmentAtoms, environmentId: EnvironmentId) =>
+  Atom.make((get) =>
+    Option.getOrUndefined(get(atoms.shell.stateValueAtom(environmentId)).snapshot),
   );
+
+/** The screens take the thread's folder and agent from its row and its project's. */
+const listedThread = (atoms: EnvironmentAtoms, { environmentId, threadId }: ShownThread) => {
+  const snapshotAtom = shellSnapshot(atoms, environmentId);
+  return Atom.make((get) => get(snapshotAtom)?.threads.find((thread) => thread.id === threadId));
+};
+
+const everyEnvironment: FirstScreen["everyEnvironment"] = (atoms, environmentId) => {
+  const configAtom = atoms.server.configValueAtom(environmentId);
+  const managesAtom = mayUse(atoms, environmentId, AuthAccessWriteScope);
+  const snapshotAtom = shellSnapshot(atoms, environmentId);
   return [
-    atoms.vcs.status({ environmentId, input: { cwd } }),
-    atoms.terminal.metadata({ environmentId, input: null }),
-    atoms.preview.list({ environmentId, input: { threadId } }),
-    atoms.preview.events({ environmentId, input: {} }),
-    Atom.make((get) =>
-      offersLinkedEnvironments(get(configAtom))
-        ? get(atoms.peerLinks.names({ environmentId, input: {} }))
-        : null,
+    atoms.shell.stateAtom(environmentId),
+    configAtom,
+    atoms.session.sessionStateAtom(environmentId),
+    atoms.olderSettled.shelfAtom([{ scope: { environmentId, projectIds: null }, pages: 0 }]),
+    when(
+      Atom.make((get) => get(configAtom) !== null && get(managesAtom)),
+      atoms.auth.accessChanges({ environmentId, input: null }),
     ),
     Atom.make((get) =>
-      get(configAtom)?.settings.promptSuggestionsEnabled === true && get(latestRunAtom)
-        ? get(atoms.orchestration.v2.promptSuggestion({ environmentId, input: { threadId } }))
-        : null,
+      (get(snapshotAtom)?.projects ?? []).map(({ workspaceRoot, faviconPath }) =>
+        get(atoms.projectFaviconUrl({ environmentId, cwd: workspaceRoot, faviconPath })),
+      ),
     ),
   ];
 };
 
-/** `apps/web`, which `apps/desktop` shows. */
+/** Web reads clones for its toasts, `apps/mobile` to ask for a cloned project's icon again. */
+const projectClones: FirstScreen["everyEnvironment"] = (atoms, environmentId) => [
+  when(
+    Atom.make((get) => get(atoms.server.configValueAtom(environmentId)) !== null),
+    atoms.sourceControl.projectClones({ environmentId, input: {} }),
+  ),
+];
+
+const openThread: FirstScreen["openThread"] = (atoms, thread) => {
+  const { environmentId, threadId, cwd } = thread;
+  const configAtom = atoms.server.configValueAtom(environmentId);
+  const threadAtom = listedThread(atoms, thread);
+  return [
+    when(
+      Atom.make((get) => get(threadAtom) !== undefined),
+      atoms.vcs.status({ environmentId, input: { cwd } }),
+    ),
+    when(
+      mayUse(atoms, environmentId, AuthTerminalReadScope),
+      atoms.terminal.metadata({ environmentId, input: null }),
+    ),
+    when(
+      Atom.make(
+        (get) =>
+          get(configAtom)?.settings.promptSuggestionsEnabled === true &&
+          get(threadAtom)?.latestRun != null,
+      ),
+      atoms.orchestration.v2.promptSuggestion({ environmentId, input: { threadId } }),
+    ),
+  ];
+};
+
+/** What `apps/web` and `apps/mobile` share beyond `apps/mobile-nitro`. */
+const linksAndTheme: FirstScreen["openThread"] = (atoms, { environmentId, threadId }) => {
+  const configAtom = atoms.server.configValueAtom(environmentId);
+  return [
+    when(
+      Atom.make((get) => offersLinkedEnvironments(get(configAtom))),
+      atoms.peerLinks.names({ environmentId, input: {} }),
+    ),
+    when(
+      Atom.make((get) => get(configAtom)?.environment.capabilities.htmlPreviewTheme === true),
+      atoms.preview.htmlPreviewTheme(
+        { environmentId, threadId },
+        htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark"),
+      ),
+    ),
+  ];
+};
+
+const servesBrowser = (atoms: EnvironmentAtoms, environmentId: EnvironmentId) =>
+  Atom.make(
+    (get) =>
+      get(atoms.server.configValueAtom(environmentId))?.environment.capabilities.serverBrowser ===
+      true,
+  );
+
+const browserTabs = (
+  atoms: EnvironmentAtoms,
+  { environmentId, threadId }: ShownThread,
+  ready: Atom.Atom<boolean>,
+) => [
+  when(ready, atoms.preview.list({ environmentId, input: { threadId } })),
+  when(ready, atoms.preview.events({ environmentId, input: {} })),
+];
+
+/** The phones read the open thread's checkout again once per connection. */
+const refreshedStatus: FirstScreen["openThread"] = (atoms, thread) => {
+  const threadAtom = listedThread(atoms, thread);
+  return [
+    when(
+      Atom.make((get) => get(threadAtom) !== undefined),
+      atoms.vcsStatusRevalidation({ environmentId: thread.environmentId, cwd: thread.cwd }),
+    ),
+  ];
+};
+
+/** `apps/web`, which `apps/desktop` shows, in a window wide enough for the thread's details. */
 export const WEB: FirstScreen = {
   connection: {
     ...SHARED_CONNECTION_OPTIONS,
@@ -96,8 +195,39 @@ export const WEB: FirstScreen = {
   },
   browser: true,
   historyGaps: true,
-  everyEnvironment,
-  openThread,
+  everyEnvironment: (atoms, environmentId) => [
+    ...everyEnvironment(atoms, environmentId),
+    ...projectClones(atoms, environmentId),
+  ],
+  openThread: (atoms, thread) => {
+    const { environmentId, cwd } = thread;
+    const threadAtom = listedThread(atoms, thread);
+    const listedAtom = Atom.make((get) => get(threadAtom) !== undefined);
+    const mayPreviewAtom = mayUse(atoms, environmentId, AuthPreviewOperateScope);
+    const servesBrowserAtom = servesBrowser(atoms, environmentId);
+    return [
+      ...openThread(atoms, thread),
+      ...linksAndTheme(atoms, thread),
+      ...browserTabs(
+        atoms,
+        thread,
+        Atom.make((get) => get(mayPreviewAtom) && get(servesBrowserAtom)),
+      ),
+      when(listedAtom, atoms.preview.discoveredServers({ environmentId, input: {} })),
+      when(listedAtom, atoms.server.scheduledTasksLive({ environmentId, input: {} })),
+      Atom.make((get) => {
+        const instanceId = get(threadAtom)?.modelSelection.instanceId;
+        const offered = get(atoms.server.configValueAtom(environmentId))?.providers.some(
+          (provider) => provider.instanceId === instanceId,
+        );
+        return instanceId !== undefined && offered === true
+          ? get(
+              atoms.server.providerRuntimeModeLimits({ environmentId, input: { instanceId, cwd } }),
+            )
+          : null;
+      }),
+    ];
+  },
 };
 
 /** `apps/mobile`. */
@@ -105,18 +235,26 @@ export const MOBILE: FirstScreen = {
   connection: { ...SHARED_CONNECTION_OPTIONS, omitKeybindings: true },
   browser: false,
   historyGaps: true,
-  everyEnvironment,
-  openThread: (atoms, thread) => [
-    ...openThread(atoms, thread),
-    atoms.sourceControl.discovery({ environmentId: thread.environmentId, input: {} }),
-    atoms.vcs.listRefs({
-      environmentId: thread.environmentId,
-      input: { cwd: thread.cwd, limit: 100 },
-    }),
+  everyEnvironment: (atoms, environmentId) => [
+    ...everyEnvironment(atoms, environmentId),
+    ...projectClones(atoms, environmentId),
   ],
+  openThread: (atoms, thread) => {
+    const { environmentId, cwd } = thread;
+    const threadAtom = listedThread(atoms, thread);
+    const listedAtom = Atom.make((get) => get(threadAtom) !== undefined);
+    return [
+      ...openThread(atoms, thread),
+      ...linksAndTheme(atoms, thread),
+      ...browserTabs(atoms, thread, servesBrowser(atoms, environmentId)),
+      ...refreshedStatus(atoms, thread),
+      when(listedAtom, atoms.sourceControl.discovery({ environmentId, input: {} })),
+      when(listedAtom, atoms.vcs.listRefs({ environmentId, input: { cwd, limit: 100 } })),
+    ];
+  },
 };
 
-/** `apps/mobile-nitro`. */
+/** `apps/mobile-nitro` on iOS, which also gives Shortcuts the scheduled tasks. */
 export const MOBILE_NITRO: FirstScreen = {
   connection: {
     ...SHARED_CONNECTION_OPTIONS,
@@ -125,6 +263,17 @@ export const MOBILE_NITRO: FirstScreen = {
   },
   browser: false,
   historyGaps: false,
-  everyEnvironment,
-  openThread,
+  everyEnvironment: (atoms, environmentId) => {
+    const connectedAtom = connected(atoms, environmentId);
+    return [
+      ...everyEnvironment(atoms, environmentId),
+      when(connectedAtom, atoms.server.homeWidgetsLive({ environmentId, input: {} })),
+      when(connectedAtom, atoms.server.scheduledTasksLive({ environmentId, input: {} })),
+    ];
+  },
+  openThread: (atoms, thread) => [
+    ...openThread(atoms, thread),
+    ...browserTabs(atoms, thread, servesBrowser(atoms, thread.environmentId)),
+    ...refreshedStatus(atoms, thread),
+  ],
 };

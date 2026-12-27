@@ -13,6 +13,11 @@ export interface LoggedRequest {
    * this. A request in round 3 could not leave before two earlier ones were answered.
    */
   readonly round: number;
+  /**
+   * Part of a second attempt, which the client starts when an answer is slow
+   * (`hedgeIdempotentRequest`). Whether it is sent at all depends on timing.
+   */
+  readonly hedge: boolean;
   /** Decoded bytes of the answer so far, so before compression. */
   readonly answerBytes: number;
   readonly answered: boolean;
@@ -69,9 +74,10 @@ export const makeRequestLog = (options: {
   const answeredRounds = new Map<string, number>();
   let unansweredPings = 0;
   let onAnswered: Array<() => void> = [];
+  /** Requests that an answer is still expected to. */
+  const open = new Set<LoggedRequest>();
   const allAnswered = () =>
-    unansweredPings === 0 &&
-    requests.every(({ answered, name }) => answered || name === SILENT_SUBSCRIPTION);
+    unansweredPings === 0 && [...open].every(({ name }) => name === SILENT_SUBSCRIPTION);
   const noticeAnswers = () => {
     if (!allAnswered()) return;
     for (const resolve of onAnswered) resolve();
@@ -84,57 +90,109 @@ export const makeRequestLog = (options: {
     return environment;
   };
 
-  const send = (environment: string, name: string) => {
-    const request = {
-      environment,
-      name,
-      round: (answeredRounds.get(environment) ?? 0) + 1,
-      answerBytes: 0,
-      answered: false,
-    };
+  const nextRound = (environment: string) => (answeredRounds.get(environment) ?? 0) + 1;
+
+  const send = (
+    environment: string,
+    name: string,
+    { round, hedge }: Pick<LoggedRequest, "round" | "hedge"> = {
+      round: nextRound(environment),
+      hedge: false,
+    },
+  ) => {
+    const request = { environment, name, round, hedge, answerBytes: 0, answered: false };
     requests.push(request);
-    return (bytes: number) => {
-      request.answered = true;
-      request.answerBytes += bytes;
-      answeredRounds.set(
-        environment,
-        Math.max(answeredRounds.get(environment) ?? 0, request.round),
-      );
-      noticeAnswers();
+    open.add(request);
+    return {
+      answer: (bytes: number) => {
+        request.answered = true;
+        request.answerBytes += bytes;
+        open.delete(request);
+        answeredRounds.set(environment, Math.max(answeredRounds.get(environment) ?? 0, round));
+        noticeAnswers();
+      },
+      /** No answer will come. */
+      abandon: () => {
+        open.delete(request);
+        noticeAnswers();
+      },
     };
   };
 
-  const allowed = new Set<string>();
-  const preflight = async (environment: string, url: URL, request: Request) => {
-    const headers = headersToAskFor(request);
-    if (headers.every((header) => allowed.has(`${url.href} ${header}`))) return;
-    const answer = send(environment, `OPTIONS ${url.pathname}`);
-    const response = await globalThis.fetch(url, {
-      method: "OPTIONS",
-      headers: {
-        origin: "https://app.example.test",
-        "access-control-request-method": request.method,
-        "access-control-request-headers": headers.join(","),
-      },
-    });
-    await response.arrayBuffer();
-    answer(0);
-    if (!response.ok) throw new TypeError(`The preflight for ${url.pathname} was refused.`);
-    if (Number(response.headers.get("access-control-max-age")) > 0) {
-      for (const header of headers) allowed.add(`${url.href} ${header}`);
+  /** Sends one HTTP request and reads its whole answer. */
+  const exchange = async (
+    logged: ReturnType<typeof send>,
+    start: () => Promise<Response>,
+  ): Promise<{ readonly response: Response; readonly body: ArrayBuffer }> => {
+    try {
+      const response = await start();
+      const body = await response.arrayBuffer();
+      logged.answer(body.byteLength);
+      return { response, body };
+    } catch (error) {
+      logged.abandon();
+      throw error;
     }
   };
 
+  const allowed = new Set<string>();
+  /** Asks as a browser does before a request with headers of its own. False if it need not. */
+  const preflight = async (
+    request: Request,
+    sendPreflight: () => ReturnType<typeof send>,
+  ): Promise<boolean> => {
+    const headers = headersToAskFor(request);
+    if (headers.every((header) => allowed.has(`${request.url} ${header}`))) return false;
+    const { response } = await exchange(sendPreflight(), () =>
+      globalThis.fetch(request.url, {
+        method: "OPTIONS",
+        headers: {
+          origin: "https://app.example.test",
+          "access-control-request-method": request.method,
+          "access-control-request-headers": headers.join(","),
+        },
+        signal: request.signal,
+      }),
+    );
+    if (!response.ok) throw new TypeError(`The preflight for ${request.url} was refused.`);
+    if (Number(response.headers.get("access-control-max-age")) > 0) {
+      for (const header of headers) allowed.add(`${request.url} ${header}`);
+    }
+    // Node frees the connection a turn after the body was read. Sent sooner, the request would open
+    // one more, where a browser uses the same one.
+    await new Promise((resolve) => setImmediate(resolve));
+    request.signal.throwIfAborted();
+    return true;
+  };
+
+  /** The round that each HTTP request still in flight started in. */
+  const inFlight = new Map<string, number>();
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
     const environment = environmentAt(url);
-    if (options.browser) await preflight(environment, url, request);
-    const answer = send(environment, `${request.method} ${url.pathname}`);
-    const response = await globalThis.fetch(request);
-    const body = await response.arrayBuffer();
-    answer(body.byteLength);
-    return new Response(BODYLESS_STATUS.has(response.status) ? null : body, response);
+    const key = `${request.method} ${request.url}`;
+    const firstAttemptRound = inFlight.get(key);
+    const hedge = firstAttemptRound !== undefined;
+    const round = firstAttemptRound ?? nextRound(environment);
+    if (!hedge) inFlight.set(key, round);
+    try {
+      const asked =
+        options.browser &&
+        (await preflight(request, () =>
+          send(environment, `OPTIONS ${url.pathname}`, { round, hedge }),
+        ));
+      const { response, body } = await exchange(
+        send(environment, `${request.method} ${url.pathname}`, {
+          round: asked ? round + 1 : round,
+          hedge,
+        }),
+        () => globalThis.fetch(request),
+      );
+      return new Response(BODYLESS_STATUS.has(response.status) ? null : body, response);
+    } finally {
+      if (!hedge) inFlight.delete(key);
+    }
   };
 
   const openSocket = (url: string, headers: Readonly<Record<string, string>> | undefined) => {
@@ -142,7 +200,7 @@ export const makeRequestLog = (options: {
     const opened = send(environment, "WebSocket");
     const answers = new Map<string, (bytes: number) => void>();
     const socket = new WebSocket(url, headers === undefined ? {} : { headers });
-    socket.once("open", () => opened(0));
+    socket.once("open", () => opened.answer(0));
 
     let partBytes = 0;
     let parts = "";
@@ -172,7 +230,9 @@ export const makeRequestLog = (options: {
     socket.send = (data: Parameters<typeof write>[0]) => {
       for (const message of messagesIn(String(data))) {
         if (isPing(message)) unansweredPings += 1;
-        if (isRpcRequest(message)) answers.set(String(message.id), send(environment, message.tag));
+        if (isRpcRequest(message)) {
+          answers.set(String(message.id), send(environment, message.tag).answer);
+        }
       }
       write(data);
     };

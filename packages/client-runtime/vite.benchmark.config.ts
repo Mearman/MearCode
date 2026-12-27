@@ -8,7 +8,7 @@ export default defineConfig({
   test: {
     ...packageConfig.test,
     include: ["benchmarks/**/*.benchmark.ts"],
-    // Starts three servers, plays nine agent turns and connects seven clients over links with real delays.
+    // Starts three servers, plays nine agent turns and connects eight clients over links with real delays.
     testTimeout: 400_000,
   },
 });

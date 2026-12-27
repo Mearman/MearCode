@@ -22,7 +22,7 @@ export interface MeasuredConnect {
 
 /** What a client's start costs that does not depend on timing, so a change of it is a decision. */
 export interface ConnectBudget {
-  /** Connections to one machine, the WebSocket included. */
+  /** WebSockets to one machine. How many connections carry its HTTP requests depends on timing. */
   readonly connections: number;
   /** The round in which each thing is asked for: see `LoggedRequest.round`. */
   readonly rounds: {
@@ -46,19 +46,24 @@ const roundOf = (requests: ReadonlyArray<LoggedRequest>, environment: string, na
   return asked.round;
 };
 
-/** The part of a measured start that the budget holds. */
+/** The part of a measured start that the budget holds: what is sent whatever the link's timing. */
 export const countsOf = ({
   openEnvironment,
   waitingEnvironment,
   shown,
 }: MeasuredConnect): ConnectBudget => {
   const openRequests = shown.openThread.requests.filter(
-    ({ environment }) => environment === openEnvironment,
+    ({ environment, hedge }) => environment === openEnvironment && !hedge,
   );
   return {
     connections: Math.max(
-      ...Object.values(shown).flatMap(({ counts }) =>
-        [...counts.values()].map(({ connections }) => connections),
+      ...Object.values(shown).flatMap(({ requests, counts }) =>
+        [...counts.keys()].map(
+          (machine) =>
+            requests.filter(
+              ({ environment, name }) => environment === machine && name === "WebSocket",
+            ).length,
+        ),
       ),
     ),
     rounds: {
@@ -99,7 +104,7 @@ export const formatConnect = (connect: MeasuredConnect): string => {
   return [
     `### ${connect.client}`,
     "",
-    "| Until | Rounds | Connections | Requests | Round trips | Bytes received | Bytes sent |",
+    "| Until | Rounds | TCP connections | Requests | Round trips | Bytes received | Bytes sent |",
     "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ...names.map((name) => {
       const { requests, counts } = connect.shown[name];
@@ -120,8 +125,8 @@ export const formatConnect = (connect: MeasuredConnect): string => {
     "| # | Machine | Round | Request | Answer, decoded bytes |",
     "| ---: | --- | ---: | --- | ---: |",
     ...last.requests.map(
-      ({ environment, round, name, answered, answerBytes }, index) =>
-        `| ${index + 1} | ${environment} | ${round} | \`${name}\` | ${answered ? count(answerBytes) : ""} |`,
+      ({ environment, round, name, hedge, answered, answerBytes }, index) =>
+        `| ${index + 1} | ${environment} | ${round} | \`${name}\`${hedge ? " (second attempt)" : ""} | ${answered ? count(answerBytes) : ""} |`,
     ),
     "",
     "</details>",

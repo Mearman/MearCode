@@ -59,9 +59,12 @@ const TEST_ONLY_DEPS = {
     "@t3tools/web",
   ],
   "@t3tools/provider-pi": ["@t3tools/client-runtime"],
+  // first-screen-reads.test.ts compares the clients' sources with client-runtime's benchmark.
   "@t3tools/scripts": [
+    "@t3tools/client-runtime",
     "@t3tools/desktop",
     "@t3tools/mobile",
+    "@t3tools/mobile-nitro",
     "@t3tools/web",
     "t3",
     "@t3tools/provider-cursor",

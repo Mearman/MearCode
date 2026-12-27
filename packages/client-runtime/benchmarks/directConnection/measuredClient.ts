@@ -24,6 +24,7 @@ import { BearerConnectionTarget } from "../../src/connection/model.ts";
 import * as ClientCapabilities from "../../src/platform/capabilities.ts";
 import { makeBackgroundActivity } from "../../src/rpc/backgroundActivity.ts";
 import * as RpcHttp from "../../src/rpc/http.ts";
+import { createProjectFaviconUrlAtomFamily } from "../../src/state/assets.ts";
 import { createAuthEnvironmentAtoms } from "../../src/state/auth.ts";
 import * as BoundedThreadSnapshotHttp from "../../src/state/boundedThreadSnapshotHttp.ts";
 import * as ClientState from "../../src/state/clientState.ts";
@@ -52,6 +53,7 @@ import { createEnvironmentThreadStateAtoms } from "../../src/state/threads.ts";
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "../../src/state/threadState.ts";
 import { createEnvironmentThreadShellAtoms } from "../../src/state/threadShell.ts";
 import { createVcsEnvironmentAtoms } from "../../src/state/vcs.ts";
+import { createVcsStatusRevalidationAtomFamily } from "../../src/state/vcsStatusRevalidation.ts";
 import { makeFakePlatform, makeInMemoryStorage } from "../../testkit/FakePlatform.ts";
 import { makeFakeDpopSigner, makeFakeRelay, TEST_RELAY_URL } from "../../testkit/FakeRelay.ts";
 import type { FirstScreen } from "./firstScreens.ts";
@@ -183,10 +185,12 @@ const makeEnvironmentAtoms = (runtime: ClientRuntime) => {
     hiddenThreadTagsAtom: server.hiddenThreadTagsAtom,
     threadGroupsEnabledAtom: server.threadGroupsEnabledAtom,
   });
+  const vcs = createVcsEnvironmentAtoms(runtime);
   return {
     shell,
     session,
     server,
+    presentations,
     threads,
     threadCommands,
     threadShells,
@@ -200,9 +204,16 @@ const makeEnvironmentAtoms = (runtime: ClientRuntime) => {
     orchestration: createOrchestrationEnvironmentAtoms(runtime),
     peerLinks: createPeerLinkEnvironmentAtoms(runtime),
     preview: createPreviewEnvironmentAtoms(runtime),
+    projectFaviconUrl: createProjectFaviconUrlAtomFamily({ runtime }),
     sourceControl: createSourceControlEnvironmentAtoms(runtime),
     terminal: createTerminalEnvironmentAtoms(runtime),
-    vcs: createVcsEnvironmentAtoms(runtime),
+    vcs,
+    vcsStatusRevalidation: createVcsStatusRevalidationAtomFamily({
+      refreshStatus: vcs.refreshStatus,
+      makeInput: (cwd) => ({ cwd, omitResult: true }),
+      connected: (environmentId) =>
+        Atom.make((get) => get(presentations.connectionPhaseAtom(environmentId)) === "connected"),
+    }),
   };
 };
 
