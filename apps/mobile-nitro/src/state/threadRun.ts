@@ -6,6 +6,7 @@ import {
   resolveQueuedEditExit,
   withoutRemovedScreenshots,
 } from "@t3tools/client-runtime/queued-run-edit";
+import { type QueueHoldAction, releaseQueueHold } from "@t3tools/client-runtime/state/queue-hold";
 import { resumeThread } from "@t3tools/client-runtime/state/resume-thread";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/shell";
@@ -219,6 +220,21 @@ export async function resumeQueue(ref: ThreadRef) {
   });
   if (result._tag === "Success") armLiveActivityForThread(ref);
   return result;
+}
+
+/** The button of a queue hold: resumes the queue, or does what has to come before that. */
+export async function releaseHold(
+  ref: ThreadRef,
+  action: Exclude<QueueHoldAction, { kind: "open_provider_settings" }>,
+) {
+  return releaseQueueHold({
+    ...ref,
+    action,
+    resumeQueue: () => resumeQueue(ref),
+    retryWorkspacePreparation: (request) =>
+      runAtomCommand(appAtomRegistry, threadEnvironment.retryWorkspacePreparation, request),
+    continueThread: async () => (await resumeThreadRun(ref, null)) ?? undefined,
+  });
 }
 
 /** The queue sheet's Send now: starts the run when the thread is idle, else steers it in. */

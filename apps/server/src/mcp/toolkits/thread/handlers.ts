@@ -12,6 +12,7 @@ import type {
   ThreadRelayedQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
@@ -40,6 +41,7 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
+import { describeQueueHold, type QueueHold } from "@t3tools/shared/queueHold";
 import { describeQueue, instanceDisabledForProject } from "@t3tools/shared/queueWait";
 import type { QueueEntry } from "@t3tools/shared/queueWait";
 import * as DateTime from "effect/DateTime";
@@ -74,6 +76,15 @@ function queueEntryDetails({ position, wait, sender, run, ahead }: QueueEntry) {
     sender,
     queuedAt: DateTime.formatIso(run.requestedAt),
     ...(ahead.length === 0 ? {} : { noticesAhead: ahead }),
+  };
+}
+
+function queueHoldDetails({ reason, cause, messageCount, step }: QueueHold) {
+  return {
+    reason,
+    ...(cause === null ? {} : { cause }),
+    messageCount,
+    personMust: step.kind,
   };
 }
 
@@ -569,11 +580,13 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         const projection = { ...stored, messages: judged };
         const serverSettings = yield* ServerSettings.ServerSettingsService;
         const settings = yield* serverSettings.getSettings.pipe(Effect.mapError(unavailable));
+        const now = yield* DateTime.now;
+        const isProviderDisabled = (instanceId: ProviderInstanceId) =>
+          instanceDisabledForProject(settings, projection.thread.projectId, instanceId);
         const entries = describeQueue(projection, {
-          now: yield* DateTime.now,
+          now,
           runtimeModeCeiling: serverSettings.managedPolicy?.limits?.maxRuntimeMode,
-          isProviderDisabled: (instanceId) =>
-            instanceDisabledForProject(settings, projection.thread.projectId, instanceId),
+          isProviderDisabled,
           pullRequests: { threadPullRequestsOf, threadPullRequestKeysEqual },
         });
         const detailed = (entry: QueueEntry, limit: number) => {
@@ -583,7 +596,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         if (input.action === "list") {
           const cursor = offsetOf(input.cursor);
           const end = cursor + (input.limit ?? 20);
+          const hold = describeQueueHold(projection, { now, isProviderDisabled });
           return {
+            ...(hold === null ? {} : { hold: queueHoldDetails(hold) }),
             items: entries.slice(cursor, end).flatMap((entry) => detailed(entry, 1000)),
             nextCursor: end < entries.length ? end : null,
           };

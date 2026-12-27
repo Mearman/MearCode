@@ -1,0 +1,128 @@
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+  QueueHoldCause,
+} from "@t3tools/contracts/orchestrationV2";
+import type * as DateTime from "effect/DateTime";
+
+import { latestExecutedRun } from "./orchestrationV2ThreadError.ts";
+import {
+  queuedRunModelSelection,
+  queueHoldCauseOf,
+  type QueueWaitProjection,
+  threadQueueBlock,
+  usageLimitHoldsQueue,
+} from "./queueWait.ts";
+import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./queuedRunOrder.ts";
+
+interface WorktreeSetupProjection {
+  readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "worktreePath">;
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+}
+
+/**
+ * The run whose worktree setup failed or was stopped, while the thread still has no worktree.
+ * It keeps the queue held, so queued messages cannot start in the project checkout.
+ * A run that started had its worktree, so ending it later is not a failed setup.
+ */
+export function pendingWorktreeSetupRun(
+  projection: WorktreeSetupProjection,
+): OrchestrationV2Run | undefined {
+  if (projection.thread.worktreePath !== null) return undefined;
+  return projection.runs.findLast(
+    (run) =>
+      (run.status === "failed" || run.status === "interrupted") &&
+      run.startedAt === null &&
+      run.workspacePreparation?.type === "worktree",
+  );
+}
+
+/** The held runs that a new message from a person releases. */
+export function heldRunsReleasedBySend(
+  projection: WorktreeSetupProjection,
+): ReadonlyArray<OrchestrationV2Run> {
+  return pendingWorktreeSetupRun(projection) === undefined
+    ? projection.runs.filter((run) => run.status === "queued" && run.queueHeld === true)
+    : [];
+}
+
+/** What lets the queue go on. Everything but `resume` has to come before the server can resume it. */
+export type QueueReleaseStep =
+  | { readonly kind: "resume" }
+  | { readonly kind: "continue_limited_run"; readonly runId: RunId }
+  | { readonly kind: "retry_worktree"; readonly runId: RunId }
+  | { readonly kind: "restore_workspace" }
+  | { readonly kind: "enable_provider"; readonly providerInstanceId: ProviderInstanceId }
+  | { readonly kind: "end_background_work" };
+
+/** What the projection does not hold. A fact left out reports no step that would need it. */
+export interface QueueHoldFacts {
+  readonly now: DateTime.Utc;
+  readonly workspaceMissing?: boolean;
+  readonly isProviderDisabled?: (instanceId: ProviderInstanceId) => boolean;
+  readonly hasBackgroundWork?: () => boolean;
+}
+
+export interface QueueHold {
+  /** A usage limit holds no run: the queue waits until the limited run is continued. */
+  readonly reason: "held" | "usage_limit";
+  /** Null when no cause was recorded, or this build does not know it. */
+  readonly cause: QueueHoldCause | null;
+  /** How many messages wait, without the automatic notices among them. */
+  readonly messageCount: number;
+  readonly step: QueueReleaseStep;
+}
+
+/**
+ * Why the queue of a thread with nothing running does not go on by itself, and what a person has
+ * to do. Null while something runs, or when nothing in the queue waits for a person.
+ *
+ * The step comes from the thread's state and never from the recorded cause: a hold after a restart
+ * can need its worktree first, and a disabled provider can have been enabled since.
+ */
+export function describeQueueHold(
+  projection: QueueWaitProjection & WorktreeSetupProjection,
+  facts: QueueHoldFacts,
+): QueueHold | null {
+  if (threadQueueBlock(projection) !== null) return null;
+  const queued = queuedRunsInDeliveryOrder(projection);
+  const next = queued[0];
+  if (next === undefined) return null;
+  const { instanceId } = queuedRunModelSelection(projection, next);
+  const held = queued.filter((run) => run.queueHeld === true);
+  // Without a time, as the server judges a resume: a run on another provider since lifts the limit.
+  const refusedByLimit = usageLimitHoldsQueue(projection, instanceId);
+  if (
+    held.length === 0 &&
+    !refusedByLimit &&
+    !usageLimitHoldsQueue(projection, instanceId, facts.now)
+  ) {
+    return null;
+  }
+  const cause = held[0] === undefined ? null : queueHoldCauseOf(held[0]);
+  const limitedRun = refusedByLimit ? latestExecutedRun(projection.runs) : null;
+  const worktreeRun = pendingWorktreeSetupRun(projection);
+  const releaseStep = (): QueueReleaseStep => {
+    if (limitedRun !== null) return { kind: "continue_limited_run", runId: limitedRun.id };
+    if (worktreeRun !== undefined) return { kind: "retry_worktree", runId: worktreeRun.id };
+    if (facts.workspaceMissing === true) return { kind: "restore_workspace" };
+    // The server accepts a resume in these two, and then holds the queue again.
+    if (facts.isProviderDisabled?.(instanceId) === true) {
+      return { kind: "enable_provider", providerInstanceId: instanceId };
+    }
+    if (cause === "background_work" && facts.hasBackgroundWork?.() === true) {
+      return { kind: "end_background_work" };
+    }
+    return { kind: "resume" };
+  };
+  return {
+    reason: held.length > 0 ? "held" : "usage_limit",
+    cause,
+    messageCount: (held.length > 0 ? held : queued).filter(
+      (run) => !isAutomaticCompletionRun(projection, run),
+    ).length,
+    step: releaseStep(),
+  };
+}

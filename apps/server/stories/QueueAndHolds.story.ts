@@ -1,12 +1,33 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import { ScheduledTaskId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { QueueHoldCause } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { describeQueueHold, type QueueReleaseStep } from "@t3tools/shared/queueHold";
+import * as DateTime from "effect/DateTime";
 
+import type { Step } from "../testkit/story/Step.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 const altModel = { instanceId: ProviderInstanceId.make("codex_alt"), model: "gpt-5.5" };
 const claudeModel = { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" };
+
+/** What every client shows for the thread's queue while nothing runs in it. */
+const holdShows = (
+  threadId: ThreadId,
+  expected: {
+    readonly cause: QueueHoldCause | null;
+    readonly messageCount: number;
+    readonly step: QueueReleaseStep["kind"];
+  },
+): Step =>
+  Story.projection(threadId, (p) => {
+    const hold = describeQueueHold(p, { now: DateTime.nowUnsafe() });
+    assert.deepEqual(
+      hold && { cause: hold.cause, messageCount: hold.messageCount, step: hold.step.kind },
+      expected,
+    );
+  });
 
 describe("Spec: Queue and Holds", () => {
   it.effect.each(["provider_error", "usage_limit"] as const)(
@@ -28,6 +49,7 @@ describe("Spec: Queue and Holds", () => {
         ...(failureClass === "provider_error"
           ? [
               Story.runs(t1, ["failed", "queued:held"]),
+              holdShows(t1, { cause: "provider_failed", messageCount: 1, step: "resume" }),
               Story.when(Thread.resumeQueue(t1)),
               Story.turnStarts(t1, "queued"),
               Story.emit(Provider.turnCompleted(t1)),
@@ -42,10 +64,154 @@ describe("Spec: Queue and Holds", () => {
               Story.when(Thread.resumeQueue(t1)),
               Story.rejected("OrchestratorDispatchError", /Continue the limited thread/),
               Story.runs(t1, ["failed", "queued"]),
+              holdShows(t1, { cause: null, messageCount: 1, step: "continue_limited_run" }),
+
+              // Continuing the thread is the way out, and the queue then goes on by itself.
+              Story.when(Thread.continue(t1)),
+              Story.turnStarts(t1),
+              Story.emit(Provider.turnCompleted(t1)),
+              Story.turnStarts(t1, "queued"),
+              Story.emit(Provider.turnCompleted(t1)),
+              Story.projection(t1, (p) => {
+                assert.isTrue(p.runs.slice(1).every((run) => run.status === "completed"));
+              }),
             ]),
       );
     },
   );
+
+  it.effect.each(["a resume", "a new message"] as const)(
+    "runs what Stop held in order after %s",
+    (release) => {
+      const story = Story.make({ name: "queue-stop-release" });
+      const t1 = Thread.ref("stop-release");
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.queue(t1, "first"), Thread.queue(t1, "second")),
+        Story.when(Thread.stop(t1)),
+        Story.turnInterrupts(t1),
+        Story.runs(t1, ["interrupted", "queued:held", "queued:held"]),
+        holdShows(t1, { cause: "stopped", messageCount: 2, step: "resume" }),
+        ...(release === "a resume"
+          ? [Story.when(Thread.resumeQueue(t1))]
+          : [
+              // The same command that a stock client sends.
+              Story.when(Thread.send(t1, "carry on")),
+              Story.turnStarts(t1, "carry on"),
+              Story.emit(Provider.turnCompleted(t1)),
+            ]),
+        Story.turnStarts(t1, "first"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, "second"),
+        Story.emit(Provider.turnCompleted(t1)),
+      );
+    },
+  );
+
+  it.effect("puts back a message whose start a restart cut, ahead of the next one", () => {
+    const story = Story.make({
+      name: "queue-restart-starting",
+      continueThreadsAfterServerUpdate: true,
+    });
+    const t1 = Thread.ref("restart-starting");
+    return story(
+      Story.runningTurn(t1, "active"),
+      Story.when(Thread.queue(t1, "first"), Thread.queue(t1, "second")),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.call(Provider.startTurn, { threadId: t1, text: "first" }),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.runs(t1, ["completed", "queued:held", "queued:held"]),
+      holdShows(t1, { cause: "restart", messageCount: 2, step: "resume" }),
+
+      Story.when(Thread.resumeQueue(t1)),
+      Story.turnStarts(t1, "first"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, "second"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["completed", "completed", "completed"]),
+    );
+  });
+
+  describe("a message queued behind a turn that a restart cut", () => {
+    const makeStory = (continues: boolean) =>
+      Story.make({
+        name: `queue-cut-turn-${continues}`,
+        continueThreadsAfterServerUpdate: continues,
+      });
+    const held = (t: ThreadId) =>
+      holdShows(t, { cause: "restart", messageCount: 1, step: "resume" });
+
+    it.effect("stays held once the turn was continued and completed", () => {
+      const t1 = Thread.ref("cut-continued");
+      return makeStory(true)(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.queue(t1, "follow-up")),
+        Story.reconcile("startup"),
+        Story.turnStarts(t1),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["cancelled", "queued:held", "completed"]),
+        held(t1),
+      );
+    });
+
+    it.effect("stays held where continuing is off", () => {
+      const t1 = Thread.ref("cut-off");
+      return makeStory(false)(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.queue(t1, "follow-up")),
+        Story.reconcile("startup"),
+        Story.runs(t1, ["cancelled", "queued:held"]),
+        held(t1),
+      );
+    });
+
+    it.effect("stays held once the turn was lost too often", () => {
+      const t1 = Thread.ref("cut-limit");
+      const lostAgain = [
+        Story.advance("8 minutes"),
+        Story.reconcile("startup"),
+        ...Story.turnStarts(t1),
+      ];
+      return makeStory(true)(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.queue(t1, "follow-up")),
+        ...lostAgain,
+        ...lostAgain,
+        ...lostAgain,
+        Story.advance("8 minutes"),
+        Story.reconcile("startup"),
+        Story.runs(t1, ["cancelled", "queued:held", "cancelled", "cancelled", "cancelled"]),
+        held(t1),
+      );
+    });
+
+    it.effect.each(["answered", "dismissed"] as const)(
+      "stays held once the question the turn waited for is %s",
+      (outcome) => {
+        const t1 = Thread.ref(`cut-question-${outcome}`);
+        return makeStory(true)(
+          Story.runningTurn(t1, "ask me"),
+          Story.emit(Provider.userInputRequest(t1, { id: "kept", responseMode: "message" })),
+          Story.when(Thread.queue(t1, "follow-up")),
+          Story.reconcile("startup"),
+          Story.runs(t1, ["cancelled", "queued:held"]),
+          held(t1),
+          ...(outcome === "answered"
+            ? [
+                Story.when(Thread.respond(t1, "kept", { answers: { choice: "yes" } })),
+                Story.turnStarts(t1),
+                Story.emit(Provider.turnCompleted(t1)),
+                Story.runs(t1, ["cancelled", "queued:held", "completed"]),
+              ]
+            : [
+                Story.when(Thread.dismiss(t1, "kept")),
+                Story.runs(t1, ["cancelled", "queued:held"]),
+              ]),
+          held(t1),
+        );
+      },
+    );
+  });
 
   it.effect("releases held agent messages once a later run completes, not the user's", () => {
     const story = Story.make({ name: "queue-release-held-agent" });

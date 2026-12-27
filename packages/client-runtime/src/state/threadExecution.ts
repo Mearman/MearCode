@@ -42,6 +42,7 @@ import {
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
+import { pendingWorktreeSetupRun } from "@t3tools/shared/queueHold";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -500,13 +501,15 @@ function runProviderSession(
 
 /**
  * Whether Resume can start: the run's continuation, else the held queue. The server refuses that
- * continuation while any request is pending, so the queue must not be released in its place.
+ * continuation while any request is pending, so the queue must not be released in its place. It
+ * refuses both while a worktree setup has to be retried first.
  */
 export function canResumeThread(
-  projection: Pick<ThreadStructure, "runtimeRequests">,
+  projection: Pick<ThreadStructure, "thread" | "runs" | "runtimeRequests">,
   resumableRunId: RunId | null,
   queueHeld: boolean,
 ): boolean {
+  if (pendingWorktreeSetupRun(projection) !== undefined) return false;
   if (resumableRunId === null) return queueHeld;
   return !projection.runtimeRequests.some((request) => request.status === "pending");
 }

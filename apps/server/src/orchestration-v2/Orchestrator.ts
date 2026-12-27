@@ -288,6 +288,7 @@ import {
   isBufferedProviderNotification,
   queuedRunsInDeliveryOrder,
 } from "@t3tools/shared/queuedRunOrder";
+import { heldRunsReleasedBySend, pendingWorktreeSetupRun } from "@t3tools/shared/queueHold";
 import {
   clearQueueRewinding,
   clearQueueWait,
@@ -1459,24 +1460,6 @@ function delegatedTaskTerminalStatus(
     case "waiting":
       return null;
   }
-}
-
-/**
- * Failed worktree setup keeps the queue held so queued messages cannot start in the project checkout.
- * A run that started had its worktree, so ending it later is not a failed setup.
- */
-function worktreeSetupPending(
-  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
-): boolean {
-  return (
-    projection.thread.worktreePath === null &&
-    projection.runs.some(
-      (run) =>
-        (run.status === "failed" || run.status === "interrupted") &&
-        run.startedAt === null &&
-        run.workspacePreparation?.type === "worktree",
-    )
-  );
 }
 
 function nextQueuedRun(
@@ -4389,7 +4372,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       latestExecutedRun(projection.runs)?.id !== completedRunId ||
       projection.turnItems.length > 0 ||
-      worktreeSetupPending(projection)
+      pendingWorktreeSetupRun(projection) !== undefined
     )
       return;
     const { messages } = projection;
@@ -10088,13 +10071,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
     // A client send resumes a held queue. Answering a question leaves it paused.
     // Provider failure or usage limits re-hold the queue.
-    const worktreeSetupUnresolved = worktreeSetupPending(projection);
+    const worktreeSetupUnresolved = pendingWorktreeSetupRun(projection) !== undefined;
     const heldRunsToRelease =
-      sentByUserFromClient &&
-      !options?.preserveQueueHold &&
-      startsOrQueuesRun &&
-      !worktreeSetupUnresolved
-        ? projection.runs.filter((run) => run.status === "queued" && run.queueHeld === true)
+      sentByUserFromClient && !options?.preserveQueueHold && startsOrQueuesRun
+        ? heldRunsReleasedBySend(projection)
         : [];
     const releasedAt = yield* DateTime.now;
     for (const held of heldRunsToRelease) {
@@ -20230,11 +20210,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // A later run can finish while an older worktree setup still blocks the queue.
         if (
           thread.worktreePath === null &&
-          worktreeSetupPending(
+          pendingWorktreeSetupRun(
             yield* loadProjectionForCommand(command, ["runs"], {
               runStatuses: ["failed", "interrupted"],
             }),
-          )
+          ) !== undefined
         ) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,

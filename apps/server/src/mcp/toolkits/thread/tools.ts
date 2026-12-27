@@ -139,6 +139,15 @@ const queueEntry = Schema.Struct({
     Schema.Array(Schema.Struct({ kind: Schema.String, summary: Schema.NullOr(Schema.String) })),
   ),
 });
+// An agent can see a hold but not end it: what a person queued waits for that person.
+const queueHold = Schema.Struct({
+  reason: Schema.String,
+  /** Why it is held, when a cause was recorded. */
+  cause: Schema.optionalKey(Schema.String),
+  messageCount: NonNegativeInt,
+  /** What a person has to do in the app before the queue goes on. */
+  personMust: Schema.String,
+});
 const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("t3_queue", {
   ...commandTool,
@@ -166,6 +175,8 @@ const QueueTool = Tool.make("t3_queue", {
       items: Schema.Array(
         queueEntry.mapFields(Struct.mapPick(["text", "truncated"], Schema.optional)),
       ),
+      /** Set while nothing runs and the queue waits for a person. */
+      hold: Schema.optionalKey(queueHold),
       nextCursor: Schema.NullOr(OrchestratorMcpRowCursor),
     }),
     Schema.Struct({ ...queueEntry.fields, moved: OrchestratorMcpThreadMoved }),

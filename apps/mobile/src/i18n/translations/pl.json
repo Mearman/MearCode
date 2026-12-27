@@ -4442,6 +4442,25 @@
   "f35ed412353e4761": "Środowisko nie odpowiedziało na żądanie PR.",
   "fbd8f6c6e68baa18": "Środowisko zostało usunięte.",
   "d08ccb18ce9f350f": "Połączenie HTTP środowiska nie jest gotowe.",
+  "307a2d63f8ac22a9": "Kolejka czeka na limit użycia",
+  "8a5c9141318761ca": "Wyślij wiadomość, aby kontynuować wątek",
+  "337a0d2bde47e1c7": "Najpierw odpowiedz na otwarte pytanie",
+  "6415c7a65ad16ca3": "Najpierw kontynuuj wątek",
+  "da6c70f5a57dbf3a": "Najpierw trzeba przygotować drzewo robocze",
+  "c0d780a210d209ef": "Ponów przygotowanie drzewa roboczego",
+  "9d20ce1cd9450870": "Najpierw trzeba odnaleźć folder roboczy",
+  "ff02bd657e1cadf2": "Włącz dostawcę lub edytuj wiadomość, aby wybrać inny model",
+  "4d6e99a8f2d89906": "Otwórz ustawienia dostawców",
+  "c03d1cabb1c4e694": "Zatrzymaj pracę w tle lub poczekaj na jej zakończenie",
+  "54645eb7e4cd02b8": [["count", "plural", { "one": [["count"], " wiadomość czeka"], "few": [["count"], " wiadomości czekają"], "many": [["count"], " wiadomości czeka"], "other": [["count"], " wiadomości czeka"] }]],
+  "0b1aaf6af6dec853": [
+    [
+      "count",
+      "plural",
+      { "one": ["Wysłanie uruchomi też ", ["count"], " wstrzymaną wiadomość"], "few": ["Wysłanie uruchomi też ", ["count"], " wstrzymane wiadomości"], "many": ["Wysłanie uruchomi też ", ["count"], " wstrzymanych wiadomości"], "other": ["Wysłanie uruchomi też ", ["count"], " wstrzymanych wiadomości"] }
+    ]
+  ],
+  "ea6c5c5827f9ec5b": "Anuluj wstrzymane wiadomości",
   "96105912d3032365": "Wstrzymane po zatrzymaniu",
   "fc91c1eb7377cc01": "Wstrzymane po błędzie dostawcy",
   "38d72d6926faad4d": "Wstrzymane, bo dostawca jest wyłączony",
@@ -7592,6 +7611,7 @@
   "660cc8dae49b790d": "Nie udało się wysłać wiadomości z kolejki",
   "5d10a3131a8d5949": "Automatyzacja",
   "4fb2612d7b539d95": "Nie udało się wznowić kolejki",
+  "e29b2feb220cc460": "Nie udało się anulować wstrzymanych wiadomości",
   "88fd7892a67d9bac": "Otwiera tę wiadomość w composerze do edycji",
   "b5e9dcc6e500bf20": ["Wyślij teraz, wiadomość w kolejce ", ["number"]],
   "2ef0a0cae25e2ffd": "Kolejka wstrzymana",

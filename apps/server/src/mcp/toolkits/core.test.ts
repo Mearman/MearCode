@@ -1379,6 +1379,62 @@ it.effect("t3_queue judges a pull request wake against the notices already deliv
   );
 });
 
+it.effect("t3_queue says why the queue is held and what a person must do", () => {
+  const target = ThreadId.make("mcp-core-queue-hold-thread");
+  const shell = McpToolAccessTestkit.liveThreadShell(target, {});
+  const messageId = MessageId.make("message:held");
+  const heldRun = {
+    ...makeRun(target, RunId.make("run:held"), shell.createdAt, {
+      providerInstanceId: shell.providerInstanceId,
+      modelSelection: shell.modelSelection,
+      userMessageId: messageId,
+      status: "queued",
+      queuePosition: 1,
+      startedAt: null,
+    }),
+    queueHeld: true,
+    queueHoldCause: "restart",
+  };
+  const records = {
+    thread: McpToolAccessTestkit.idleThreadProjection(shell).thread,
+    runs: [heldRun],
+    providerSessions: [],
+    turnItems: [],
+    messages: [],
+  };
+  const message = {
+    id: messageId,
+    role: "user",
+    text: "Then the docs",
+    createdBy: "user",
+    creationSource: "web",
+  };
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const listed = yield* server
+      .callTool({ name: "t3_queue", arguments: { action: "list", threadId: target } })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope("read-only")),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+
+    expect(listed.structuredContent).toMatchObject({
+      hold: { reason: "held", cause: "restart", messageCount: 1, personMust: "resume" },
+      items: [{ waitReason: "held", holdCause: "restart" }],
+    });
+  }).pipe(
+    Effect.provide(
+      layerThreadServer({
+        seedThreads: [shell],
+        wrapThreads: () => ({
+          getProjectThreadRecords: () => Effect.succeed(records as never),
+          getMessagesById: () => Effect.succeed(new Map([[messageId, message as never]])),
+        }),
+      }),
+    ),
+  );
+});
+
 it.effect("stops, forks and refuses to file the copy a moved thread left here", () => {
   const box = EnvironmentId.make("environment-box");
   const movedTo = ThreadId.make("thread:on-box");
