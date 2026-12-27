@@ -3206,6 +3206,8 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           out("event.subscribe"),
           ...unendedAttempt(undefined, [], true),
           ...interruptSeq(SESSION, true),
+          ...interruptSeq(SESSION, false),
+          ...activeSeq(),
         ],
         {
           external: true,
@@ -3223,6 +3225,90 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       yield* turn.interrupt();
       yield* TestClock.adjust("2 seconds");
       assert.equal((yield* turn.awaitTerminal()).status, "interrupted");
+    }),
+  );
+
+  it.effect("is not ended by the interrupt that asks it to stop", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<void>();
+      const { thread } = yield* openResumed(
+        [
+          ...promptSeq("<any>", PROMPT_ID),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...unendedAttempt(undefined, [], true),
+          execInt(),
+          ...interruptSeq(SESSION, false),
+          ...activeSeq(),
+        ],
+        {
+          external: true,
+          continueLostTurns: true,
+          beforeResponse: (path) =>
+            path === "/api/session/active"
+              ? Queue.offer(reads, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        },
+      );
+      const turn = yield* thread.startTurn("hi");
+      yield* Queue.take(reads);
+      yield* Queue.take(reads);
+      yield* TestClock.adjust("2 seconds");
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.isTrue(terminal.runtimeLost);
+    }),
+  );
+
+  it.effect("does not take a refused Stop for a confirmed one", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<void>();
+      const answer = yield* Deferred.make<void>();
+      let stops = 0;
+      const running = () => activeSeq({ [SESSION]: { type: "running" } });
+      const { thread } = yield* openResumed(
+        [
+          ...promptSeq("<any>", PROMPT_ID),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...unendedAttempt(undefined, [], true),
+          ...interruptSeq(SESSION, false),
+          ...Array.from({ length: 4 }, () => [
+            ...interruptSeq(SESSION, false),
+            ...running(),
+          ]).flat(),
+        ],
+        {
+          external: true,
+          continueLostTurns: true,
+          beforeResponse: (path) => {
+            if (path === "/api/session/active") {
+              return Queue.offer(reads, undefined).pipe(Effect.asVoid);
+            }
+            // The second interrupt is the user's, held while the confirmer asks.
+            return path.endsWith("/interrupt") && ++stops === 2
+              ? Deferred.await(answer)
+              : Effect.void;
+          },
+        },
+      );
+      const turn = yield* thread.startTurn("hi");
+      yield* Queue.take(reads);
+      yield* Queue.take(reads);
+      const stop = yield* turn.interrupt().pipe(Effect.exit, Effect.forkChild);
+      for (let attempt = 1; attempt < 5; attempt += 1) {
+        yield* TestClock.adjust("2 seconds");
+        yield* Queue.take(reads);
+        if (attempt === 1) {
+          yield* Deferred.succeed(answer, undefined);
+          assert.isTrue(Exit.isFailure(yield* Fiber.join(stop)));
+        }
+      }
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.isUndefined(terminal.runtimeLost);
     }),
   );
 

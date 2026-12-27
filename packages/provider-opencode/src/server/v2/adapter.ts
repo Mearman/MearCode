@@ -167,6 +167,11 @@ interface TurnOwner {
 }
 
 interface ActiveTurn {
+  /**
+   * Set while history shows no end and the stop is unconfirmed, naming the one confirmer asking.
+   * Until it settles the turn, an interrupted end that no Stop asked for is our own doing.
+   */
+  confirmingStop?: symbol;
   readonly input: TurnOwner;
   providerTurn: OrchestrationV2ProviderTurn;
   readonly texts: Map<string, OpenBlock>;
@@ -4118,6 +4123,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (goalHoldsTurn(state) && !state.goalRefreshing) yield* refreshGoal(state);
         return;
       }
+      if (end.status === "interrupted" && turn.confirmingStop !== undefined && !turn.interrupted) {
+        return;
+      }
       yield* finishTurn(state, end);
     });
 
@@ -4970,44 +4978,64 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     const finishedUnheard = (call: SubagentCall) =>
       call.child?.childEnd === "completed" && call.run === call.child.subagent?.turns;
 
+    const settleFinished = Effect.fnUntraced(function* (
+      state: ThreadState,
+      active: Readonly<Record<string, unknown>>,
+    ) {
+      const finished = new Set<string>();
+      for (const call of runningCalls(state)) {
+        const child = call.child?.sessionId;
+        if (!finishedUnheard(call) || (child !== undefined && child in active)) continue;
+        finished.add(call.nativeId);
+        yield* settleCall(call, "completed", call.answer);
+      }
+      return finished;
+    });
     // Asks about one turn off the reconcile, so the session's other threads go on meanwhile.
     const confirmStopLater = Effect.fnUntraced(function* (
       state: ThreadState,
       turn: ActiveTurn,
+      confirmer: symbol,
+      active: Readonly<Record<string, unknown>>,
       settle: Effect.Effect<void, ProviderAdapter.ProviderAdapterError>,
     ) {
-      const gone = () => state.active !== turn;
-      // A Stop ends the asking: the turn is then settled as stopped.
+      // A later reconcile replaces this confirmer, as its history is newer.
+      const gone = () => state.active !== turn || turn.confirmingStop !== confirmer;
+      // Only the server's own answer counts: a Stop still in flight confirms nothing.
       const ask = Effect.sleep(RECONNECT_DELAY).pipe(
         Effect.andThen(
-          Effect.suspend(() =>
-            gone() || turn.interrupted ? Effect.succeed(true) : confirmStopped(state),
-          ),
+          Effect.suspend(() => (gone() ? Effect.succeed(false) : confirmStopped(state))),
         ),
       );
       // The reconcile asked once, and the first run here is not one of `times`.
       const stopped = yield* ask.pipe(
-        Effect.repeat({ until: (answer) => answer, times: RECONNECT_ATTEMPTS - 2 }),
+        Effect.repeat({
+          until: (answer) => answer || gone(),
+          times: RECONNECT_ATTEMPTS - 2,
+        }),
       );
       if (gone()) return;
-      if (stopped || turn.interrupted) return yield* settle;
+      if (stopped) return yield* settle;
       yield* lock.withPermit(
-        Effect.suspend(() =>
-          gone()
-            ? Effect.void
-            : finishTurn(
-                state,
-                {
-                  status: "failed",
-                  failure: makeProviderFailure({
-                    message:
-                      "OpenCode did not confirm that the turn stopped. The turn may still be running on the external OpenCode server, so it was not continued.",
-                    class: "transport_error",
-                  }),
-                },
-                "broken",
-              ),
-        ),
+        Effect.gen(function* () {
+          if (gone()) return;
+          yield* settleFinished(state, active);
+          if (turn.interrupted) {
+            return yield* finishTurn(state, { status: "interrupted" }, "broken");
+          }
+          yield* finishTurn(
+            state,
+            {
+              status: "failed",
+              failure: makeProviderFailure({
+                message:
+                  "OpenCode did not confirm that the turn stopped. The turn may still be running on the external OpenCode server, so it was not continued.",
+                class: "transport_error",
+              }),
+            },
+            "broken",
+          );
+        }),
       );
     });
 
@@ -5051,16 +5079,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         const threadId = state.providerThread.appThreadId;
         if (threadId !== null && (yield* continueLostTurns(threadId))) continuing.add(state);
       }
-      const settleFinished = Effect.fnUntraced(function* (state: ThreadState) {
-        const finished = new Set<string>();
-        for (const call of runningCalls(state)) {
-          const child = call.child?.sessionId;
-          if (!finishedUnheard(call) || (child !== undefined && child in active)) continue;
-          finished.add(call.nativeId);
-          yield* settleCall(call, "completed", call.answer);
-        }
-        return finished;
-      });
       // Returns what an exited server leaves to report once the calls are settled.
       const settleLost = Effect.fnUntraced(function* (
         state: ThreadState,
@@ -5108,6 +5126,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         const turn = state.active;
         if (turn === undefined) continue;
         turn.missedEvents = true;
+        delete turn.confirmingStop;
         const ended = yield* backfill(sessionId, state);
         if (ended?.outcome === "missing") {
           delete active[Session.ID.make(sessionId)];
@@ -5146,7 +5165,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 return yield* clearHeldEnd(turn);
               }
               // A subagent that finished unheard is not lost with the turn that launched it.
-              const finished = yield* settleFinished(state);
+              const finished = yield* settleFinished(state, active);
               const cut = forgotten && !turn.interrupted;
               if (cut) {
                 // Said before the turn ends, which starts its continuation.
@@ -5198,7 +5217,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         // History did not see this turn end, so without a confirmed stop it has no end to record.
         if (forgotten && !(yield* confirmStopped(state))) {
           unconfirmed.add(state);
-          yield* Effect.forkIn(confirmStopLater(state, turn, settle), sessionScope);
+          const confirmer = Symbol();
+          turn.confirmingStop = confirmer;
+          // Confirmed means none of these runs any more, whatever the earlier snapshot listed.
+          const settleStopped = Effect.suspend(() => {
+            for (const session of sessionsOf(state))
+              delete active[Session.ID.make(session.sessionId)];
+            return settle;
+          });
+          yield* Effect.forkIn(
+            confirmStopLater(state, turn, confirmer, active, settleStopped),
+            sessionScope,
+          );
           continue;
         }
         yield* settle;
@@ -5208,7 +5238,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         Effect.gen(function* () {
           for (const state of background) {
             if (unconfirmed.has(state)) continue;
-            yield* settleFinished(state);
+            yield* settleFinished(state, active);
             yield* reportLostWork(state, yield* settleLost(state));
           }
           // Stopped off the lock this reconcile holds; one still running waits for a Stop.
