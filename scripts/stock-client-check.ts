@@ -176,7 +176,9 @@ const driveClient = Effect.fn("driveClient")(function* (
         });
         for (const name of PRODUCTS) {
           const logs = path.join(servers[name].baseDir, "userdata", "logs");
-          if (yield* fs.exists(logs)) yield* fs.copy(logs, path.join(artifacts, `${name}-logs`));
+          if (yield* fs.exists(logs)) {
+            yield* fs.copy(logs, path.join(artifacts, `${name}-logs`), { overwrite: true });
+          }
         }
       }).pipe(Effect.ignore({ log: true })),
     ),
@@ -244,11 +246,17 @@ const checkWith = Effect.fn("checkWith")(function* (options: {
     { concurrency: "unbounded", discard: true },
   );
   const { browser, artifacts } = options;
-  yield* Effect.forEach(
+  // Both directions finish, so that one failure does not hide what the other would have shown.
+  const [, failures] = yield* Effect.partition(
     PRODUCTS,
     (product) => driveClient({ servers, agents, link, browser, artifacts }, product),
-    { concurrency: "unbounded", discard: true },
+    { concurrency: "unbounded" },
   );
+  if (failures.length > 0) {
+    return yield* new StockClientCheckError({
+      message: failures.map(({ message }) => message).join("\n\n"),
+    });
+  }
 }, Effect.scoped);
 
 const check = Effect.fn("stockClientCheck")(function* (input: {
