@@ -66,7 +66,8 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
-import { HealingBuild, readUnreadableRecords } from "./RecordHealing.ts";
+import { ReadingBuild } from "../persistence/ReadingBuild.ts";
+import { readUnreadableRecords } from "./RecordHealing.ts";
 import { THREAD_FIELD_COLUMNS, THREAD_FIELDS, UNREADABLE_WORKTREE_PATH } from "./ThreadRow.ts";
 import {
   isUndecodableRecord,
@@ -98,7 +99,7 @@ const serverOf = (build: string, sessionAdapter = adapter) =>
           ProviderAdapterRegistry.layerFromAdapters([sessionAdapter]),
           { databaseLayer: layerSql, runEffectWorker: false },
         ),
-      ).pipe(Layer.provide(Layer.succeed(HealingBuild, build)));
+      ).pipe(Layer.provide(Layer.succeed(ReadingBuild, build)));
     }),
   );
 const layerTest = serverOf("a").pipe(Layer.provideMerge(layerDatabase));
@@ -913,6 +914,47 @@ it.effect("a client at the newest event before a heal gets a snapshot, connected
 );
 
 it.effect("ends the work of a delegated task whose record was set aside", () =>
+it.effect("a client that resumes at another build gets how that build reads the thread", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:other-build");
+    const resume = (eventLogId: string) =>
+      Effect.gen(function* () {
+        const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+        const items = yield* subscribeOrchestrationV2Thread({
+          threadId,
+          afterSequence: yield* store.latestAgentSequence(threadId),
+          eventLogId,
+          requestCompletionMarker: true,
+        }).pipe(
+          Stream.unwrap,
+          Stream.takeUntil((item) => item.kind === "synchronized"),
+          Stream.runCollect,
+        );
+        return items.flatMap((item) =>
+          item.kind === "snapshot" ? [item.projection.thread.unreadableFields] : [],
+        );
+      });
+    const { eventLogId } = yield* Effect.gen(function* () {
+      yield* createThread(threadId);
+      return yield* OrchestrationEventStore.OrchestrationEventStore;
+    }).pipe(Effect.provide(serverOf("a")));
+    // Stands for a value that only the first build knows. No event is stored.
+    yield* damageThread(threadId, "toolOverrides");
+    const other = yield* Effect.gen(function* () {
+      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+      assert.deepEqual(yield* resume(eventLogId), [["toolOverrides"]]);
+      assert.deepEqual(yield* resume(store.eventLogId), []);
+      return store.eventLogId;
+    }).pipe(Effect.provide(serverOf("b")));
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_remove(payload_json, '$.toolOverrides') WHERE thread_id = ${threadId}
+    `;
+    assert.deepEqual(yield* resume(other).pipe(Effect.provide(serverOf("a"))), [undefined]);
+  }).pipe(Effect.provide(layerDatabase)),
+);
+
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const sql = yield* SqlClient.SqlClient;

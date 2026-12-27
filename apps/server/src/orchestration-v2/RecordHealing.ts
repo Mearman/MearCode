@@ -18,7 +18,6 @@ import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ServerUnreadableRecords } from "@t3tools/contracts/server";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { joinQueueHold } from "@t3tools/shared/queueWait";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -30,7 +29,6 @@ import * as Struct from "effect/Struct";
 import type * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
-import packageJson from "../../package.json" with { type: "json" };
 import { isImportedHome } from "../homeImport/importedHome.ts";
 import { HEAL_NOTE_PREFIX } from "./healNote.ts";
 import {
@@ -42,11 +40,6 @@ import {
   type StoredRecordName,
 } from "./StoredRecords.ts";
 import { isLostThreadRow, readUnreadableValues, replaceLostThreadRow } from "./ThreadRow.ts";
-
-/** Names the build that healed or tried a record: one that failed to read it does not try again. */
-export const HealingBuild = Context.Reference<string>("t3/orchestration-v2/HealingBuild", {
-  defaultValue: () => packageJson.version,
-});
 
 export interface ThreadHeal {
   /** The note, and the end of work that a changed record belonged to. Empty when nothing changed. */

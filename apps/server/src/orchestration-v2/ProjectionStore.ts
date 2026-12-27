@@ -153,6 +153,7 @@ import {
   JAVASCRIPT_TRIM_WHITESPACE,
 } from "./deferredCommandMessage.ts";
 import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
+import { ReadingBuild } from "../persistence/ReadingBuild.ts";
 import * as RecordHealing from "./RecordHealing.ts";
 import { keepUnreadableFields, readThreadRow, THREAD_FIELD_COLUMNS } from "./ThreadRow.ts";
 import { STORED_RECORD_NAMES, storedRecordSqlName, storedRecordTable } from "./StoredRecords.ts";
@@ -3321,7 +3322,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
   ProjectionStoreV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const healingBuild = yield* RecordHealing.HealingBuild;
+    const healingBuild = yield* ReadingBuild;
     const digests = yield* Digest.Digest;
 
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.

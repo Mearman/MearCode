@@ -100,6 +100,8 @@ Clients with a saved copy must see the result. The note is an ordinary event, so
 
 ### Security boundary
 
+A thread or project row that is read in part stores no event, so its saved copies go stale in another way: a build that reads a stored value differently, in either direction, would replay nothing to a client that missed no event. The `eventLogId` that a client keeps with its position therefore also names the build that read the rows, and a client that resumes at another build gets a snapshot, for the thread list and for each thread it opens. A row that something other than MearCode changes under the same build is not noticed until the next event of its thread.
+
 - A read-only viewer or a guest can cause a heal, but cannot steer it. The result follows from stored data alone, never from the request.
 - Healing and putting back never allow more than before. What limits a thread is never replaced by a wider value, and an unreadable limit never counts as no limit.
 - They start no work: no run, queued message, scheduled task or webhook post.

@@ -14,7 +14,8 @@ import {
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { HealingBuild, healDeletedThreadRows } from "./RecordHealing.ts";
+import { ReadingBuild } from "../persistence/ReadingBuild.ts";
+import { healDeletedThreadRows } from "./RecordHealing.ts";
 import {
   expiredOutputMark,
   makeStepRetention,
@@ -118,7 +119,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
   ProjectionMaintenanceV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const healingBuild = yield* HealingBuild;
+    const healingBuild = yield* ReadingBuild;
 
     // Database recovery can leave blank payloads, and one malformed read fails the whole statement.
     // Only CASE guarantees that json_valid is checked first.
