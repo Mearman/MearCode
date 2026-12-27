@@ -136,10 +136,13 @@ const shownThread = (client: SyncingClient) =>
 
 const byId = Order.mapInput(Order.String, ({ id }: { readonly id: string }) => id);
 const encodeProjection = Schema.encodeSync(OrchestrationV2ThreadProjection);
+type EncodedNode = ReturnType<typeof encodeProjection>["nodes"][number];
 /**
  * Fails unless `shown` is what `sent` is. Events add rows as they come and a snapshot sorts them, so messages, nodes and items may be in another order. The order on screen is that of `visibleTurnItems`.
  *
- * `cutOff` is a run that ended with its server. The server does not record the node of a reply it is still streaming, and a snapshot makes that node from the item that recovery cancelled. No event ever has it, so `shown` may lack the node of a cancelled reply in that run, if it has the reply.
+ * `cutOff` is a run that ended with its server, whose last steps can differ in two ways that no client shows:
+ * - The server does not record the node of a reply it is still streaming, and a snapshot makes that node from the item that recovery cancelled. No event ever has it, so `shown` may lack the node of a cancelled reply that it has.
+ * - The server can write the node of a tool call and lose power before it writes the item. Recovery then cancels a node that no item points at. An event has it and a snapshot does not, so `shown` may have it as an extra.
  */
 const assertSameThread = (
   shown: OrchestrationV2ThreadProjection,
@@ -155,18 +158,30 @@ const assertSameThread = (
       turnItems: turnItems.toSorted(byId),
     };
   });
-  const known = new Set(one!.nodes.map(({ id }) => id));
-  const cutOffReplies = new Set(
-    one!.turnItems.flatMap(({ type, status, runId, nodeId }) =>
-      type === "assistant_message" && status === "cancelled" && runId === cutOff ? [nodeId] : [],
+  const shownNodes = new Set(one!.nodes.map(({ id }) => id));
+  const sentNodes = new Set(other!.nodes.map(({ id }) => id));
+  const cancelledReplies = new Set(
+    one!.turnItems.flatMap(({ type, status, nodeId }) =>
+      type === "assistant_message" && status === "cancelled" ? [nodeId] : [],
     ),
   );
-  const nodes = other!.nodes.filter(
-    ({ id, kind, status }) =>
-      known.has(id) ||
-      !(kind === "assistant_message" && status === "cancelled" && cutOffReplies.has(id)),
+  const withItem = new Set(one!.turnItems.map(({ nodeId }) => nodeId));
+  const cancelledInCutOff = ({ runId, status }: EncodedNode) =>
+    runId === cutOff && status === "cancelled";
+  const lackedReply = (node: EncodedNode) =>
+    cancelledInCutOff(node) &&
+    node.kind === "assistant_message" &&
+    !shownNodes.has(node.id) &&
+    cancelledReplies.has(node.id);
+  const extraToolCall = (node: EncodedNode) =>
+    cancelledInCutOff(node) &&
+    node.kind === "tool_call" &&
+    !sentNodes.has(node.id) &&
+    !withItem.has(node.id);
+  assert.deepStrictEqual(
+    { ...one!, nodes: one!.nodes.filter((node) => !extraToolCall(node)) },
+    { ...other!, nodes: other!.nodes.filter((node) => !lackedReply(node)) },
   );
-  assert.deepStrictEqual(one, { ...other!, nodes });
   for (const rows of [one!.messages, one!.nodes, one!.turnItems, one!.runs]) {
     const ids = rows.map(({ id }) => id);
     assert.strictEqual(new Set(ids).size, ids.length);
