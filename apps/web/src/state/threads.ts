@@ -1,3 +1,4 @@
+import { createRelayedQuestionsAtom } from "@t3tools/client-runtime/state/relayed-questions";
 import {
   createChildThreadApprovalsAtom,
   createChildThreadLoadFailuresAtom,
@@ -117,6 +118,13 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: pendingRequestAtoms.waitingRequestsAtom,
+});
+export const relayedQuestionsAtom = createRelayedQuestionsAtom({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  snapshotAtom: threadEnvironment.snapshotAtom,
+  threadShellAtom: environmentThreadShells.threadShellAtom,
+  pendingRequestsAtom: pendingRequestAtoms.waitingRequestsAtom,
+  loadFailedAtom: pendingRequestAtoms.childLoadFailedAtom,
 });
 export const childThreadLoadFailuresAtom = createChildThreadLoadFailuresAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
