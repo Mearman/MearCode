@@ -56,7 +56,11 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { recoverableThreadIds } from "../persistence/databaseLiveState.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
 import { holdServerOwnershipLock } from "../serverOwnership.ts";
-import { ForkMigrations, type ForkMigration } from "../persistence/ForkMigrations.ts";
+import {
+  ForkMigrations,
+  runForkMigrations,
+  type ForkMigration,
+} from "../persistence/ForkMigrations.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CARRIED_TABLES, listDataTables } from "./detachImportedDatabase.ts";
 import { importHome } from "./HomeImport.ts";
@@ -642,6 +646,16 @@ describe("importHome", () => {
     Effect.gen(function* () {
       const { fs, path, sourceHome, destinationHome, destinationState, worktree, run } =
         yield* withHomes();
+      const movedAway = {
+        thread_id: parent,
+        environment_id: "environment:box",
+        ownership_number: 1,
+      };
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runForkMigrations();
+        yield* sql`INSERT INTO fork_thread_owners ${sql.insert(movedAway)}`;
+      }).pipe(onDatabase(path.join(sourceHome, "userdata", "statev2.sqlite")));
       const before = yield* fingerprint(sourceHome);
 
       const report = yield* run;
@@ -676,6 +690,7 @@ describe("importHome", () => {
           if (CARRIED_TABLES.has(table)) continue;
           expect(yield* sql`SELECT * FROM ${sql(table)}`, table).toEqual([]);
         }
+        expect(yield* sql`SELECT * FROM fork_thread_owners`).toEqual([movedAway]);
 
         const copy = yield* store.getThreadProjection(parent);
         expect(copy.thread).toMatchObject({

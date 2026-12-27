@@ -64,6 +64,8 @@ export const CARRIED_TABLES: ReadonlySet<string> = new Set([
   "issue_tracker_accounts",
   "agent_feedback",
   "home_widgets",
+  // Without its row a thread that had moved away would count as owned by the importing server.
+  "fork_thread_owners",
 ]);
 
 const NOT_CARRIED_REASON = "The thread was imported, and its work stayed with the original.";
