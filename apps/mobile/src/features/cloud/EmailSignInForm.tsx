@@ -1,6 +1,7 @@
-import { useSignIn, useSignUp } from "@clerk/expo";
+import { useClerk, useSignIn, useSignUp } from "@clerk/expo";
 import {
   chooseSecondFactor,
+  type EmailSignIn,
   type EmailSignInResult,
   type EmailSignInStep,
   resendEmailCode,
@@ -24,6 +25,7 @@ import { Button } from "../../components/ui/Button";
 import { ErrorBanner } from "../../components/ui/ErrorBanner";
 import { ListSection } from "../../components/ui/ListSection";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
+import { Notice } from "../../components/ui/Notice";
 import { SheetFormScrollView } from "../../components/ui/SheetFormScrollView";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
@@ -40,9 +42,16 @@ type Shown = { readonly kind: "email" } | Exclude<EmailSignInStep, { readonly ki
  */
 export function EmailSignInForm(props: { readonly onClose: () => void }) {
   const gt = useGT();
+  const clerk = useClerk();
   const { signIn } = useSignIn();
   const { signUp } = useSignUp();
-  const flow = { signIn, signUp };
+  // Kept for the whole sign-in: the hooks move on to an empty one once Clerk has a session.
+  const [started, setStarted] = useState<EmailSignIn | null>(null);
+  const flow = started ?? {
+    signIn,
+    signUp,
+    hasSession: () => Boolean(clerk.session),
+  };
   const [shown, setShown] = useState<Shown>({ kind: "email" });
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -50,19 +59,28 @@ export function EmailSignInForm(props: { readonly onClose: () => void }) {
   const [accepted, setAccepted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [resent, setResent] = useState(false);
   const address = email.trim();
 
-  const run = async (attempt: Promise<EmailSignInResult>) => {
+  const failureText = (message: string | undefined) =>
+    message ?? gt`Could not sign in. Check your connection and try again.`;
+  const run = async (attempt: Promise<EmailSignInResult>, resend = false) => {
     setBusy(true);
     setError("");
+    setResent(false);
     const failure = { kind: "error", message: undefined } as const;
     const result = await attempt.catch(() => failure);
     // Stays busy once signed in, until the account sheet closes.
     if (result.kind === "done") return;
     setBusy(false);
     if (result.kind === "error") {
-      setError(result.message ?? gt`Could not sign in. Try again.`);
+      setError(failureText(result.message));
       return;
+    }
+    if (result.kind === "secondFactor" && result.unsent) {
+      setError(failureText(result.unsent.message));
+    } else {
+      setResent(resend);
     }
     setCode("");
     setShown(result);
@@ -70,6 +88,8 @@ export function EmailSignInForm(props: { readonly onClose: () => void }) {
   const startOver = () => {
     setCode("");
     setError("");
+    setResent(false);
+    setStarted(null);
     setShown({ kind: "email" });
   };
 
@@ -109,6 +129,7 @@ export function EmailSignInForm(props: { readonly onClose: () => void }) {
       <Text className="text-foreground-muted">{description}</Text>
       {body}
       {error ? <ErrorBanner message={error} /> : null}
+      {resent ? <Notice message={gt`We sent a new code.`} /> : null}
       <Button
         label={gt`Continue`}
         tone="primary"
@@ -128,7 +149,9 @@ export function EmailSignInForm(props: { readonly onClose: () => void }) {
     switch (shown.kind) {
       case "email": {
         const submit = () => {
-          if (address && !busy) void run(startEmailSignIn(flow, address));
+          if (!address || busy) return;
+          setStarted(flow);
+          void run(startEmailSignIn(flow, address));
         };
         return page(
           gt`We’ll email you a code. If you have no account yet, you can create one next.`,
@@ -162,7 +185,10 @@ export function EmailSignInForm(props: { readonly onClose: () => void }) {
               code.trim() !== "",
             )}
             <View className="items-center">
-              {link(gt`Send a new code`, () => void run(resendEmailCode(flow, account, address)))}
+              {link(
+                gt`Send a new code`,
+                () => void run(resendEmailCode(flow, account, address), true),
+              )}
               {changeEmail}
             </View>
           </>
@@ -194,11 +220,15 @@ export function EmailSignInForm(props: { readonly onClose: () => void }) {
               code.trim() !== "",
             )}
             <View className="items-center">
+              {method === "phone_code" || method === "email_code"
+                ? link(gt`Send a new code`, () => void run(chooseSecondFactor(flow, method), true))
+                : null}
               {methods
                 .filter((other) => other !== method)
                 .map((other) =>
                   link(choose[other], () => void run(chooseSecondFactor(flow, other))),
                 )}
+              {changeEmail}
             </View>
           </>
         );

@@ -9,6 +9,7 @@ import { View } from "react-native";
 
 import { FORK_PRODUCT_NAME } from "../../lib/productName";
 import { EmailSignInForm } from "./EmailSignInForm";
+import { ForkAccountPage } from "./ForkAccountPage";
 import { T3ConnectProfilePage } from "./T3ConnectProfilePage";
 
 const USER_PROFILE_CUSTOM_PAGES = [
@@ -38,14 +39,18 @@ export function AccountView(props: { readonly onClose: () => void }) {
 
   return (
     <View collapsable={false} className="flex-1 overflow-hidden bg-sheet">
-      {shownSignedIn === null ? null : shownSignedIn ? (
+      {shownSignedIn === null ? null : FORK_PRODUCT_NAME !== undefined ? (
+        shownSignedIn ? (
+          <ForkAccountPage onClose={onClose} />
+        ) : (
+          <EmailSignInForm onClose={onClose} />
+        )
+      ) : shownSignedIn ? (
         <UserProfileView
           customPages={USER_PROFILE_CUSTOM_PAGES}
           isDismissible={false}
           onHostBack={onClose}
         />
-      ) : FORK_PRODUCT_NAME !== undefined ? (
-        <EmailSignInForm onClose={onClose} />
       ) : (
         <AuthView isDismissible={false} onHostBack={onClose} />
       )}

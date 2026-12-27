@@ -20,6 +20,9 @@ function accountService(account: {
   readonly status?: string;
 }) {
   const calls: string[] = [];
+  const failures = new Map<string, unknown>();
+  let losesSession = false;
+  let hasSession = false;
   let missing = account.missing ?? [];
   let verified = false;
   const secondFactors = account.secondFactors ?? [];
@@ -27,16 +30,28 @@ function accountService(account: {
   const signUp = { status: "missing_requirements" };
   const answer = (call: string, error: unknown = null) => {
     calls.push(call);
-    return Promise.resolve({ error });
+    const failure = failures.get(call);
+    failures.delete(call);
+    return Promise.resolve({ error: failure ?? error });
   };
   const passSecondFactor = (method: string) => (input: { readonly code: string }) => {
     signIn.status = "complete";
     return answer(`${method} ${input.code}`);
   };
+  /** Fails the next `call`, once. */
+  const fail = (call: string, error: unknown) => {
+    failures.set(call, error);
+  };
   const updateSignUp = () => {
     if (verified && missing.length === 0) signUp.status = "complete";
   };
+  const openSession = (call: string) => {
+    hasSession = !losesSession && !failures.has(call);
+    losesSession = false;
+    return answer(call);
+  };
   const flow: EmailSignIn = {
+    hasSession: () => hasSession,
     signIn: {
       get status() {
         return signIn.status;
@@ -61,7 +76,7 @@ function accountService(account: {
         verifyTOTP: passSecondFactor("app"),
         verifyBackupCode: passSecondFactor("backup"),
       },
-      finalize: () => answer("signed in"),
+      finalize: () => openSession("signed in"),
     },
     signUp: {
       get status() {
@@ -91,10 +106,14 @@ function accountService(account: {
           return answer("verify sign-up code");
         },
       },
-      finalize: () => answer("signed up"),
+      finalize: () => openSession("signed up"),
     },
   };
-  return { flow, calls };
+  /** Lets the next last step report success without a session, as Clerk does while offline. */
+  const loseSession = () => {
+    losesSession = true;
+  };
+  return { flow, calls, fail, loseSession };
 }
 
 describe("email sign-in", () => {
@@ -142,6 +161,83 @@ describe("email sign-in", () => {
       method: "email_code",
     });
     expect(calls.at(-1)).toBe("send second email code");
+  });
+
+  it.each([
+    ["totp", "app 42", undefined],
+    ["phone_code", "phone 42", "send phone code"],
+    ["email_code", "email 42", "send second email code"],
+    ["backup_code", "backup 42", undefined],
+  ] as const)("passes the second factor %s", async (method, verified, sent) => {
+    const { flow, calls } = accountService({ exists: true, secondFactors: [method] });
+    await startEmailSignIn(flow, "me@example.com");
+    expect(await submitEmailCode(flow, "existing", "424242")).toEqual({
+      kind: "secondFactor",
+      method,
+      methods: [method],
+    });
+    expect(calls.at(-1)).toBe(sent ?? "verify sign-in code");
+    expect(await submitSecondFactor(flow, method, "42")).toEqual({ kind: "done" });
+    expect(calls.slice(-2)).toEqual([verified, "signed in"]);
+  });
+
+  it.each([
+    ["the service refuses", { errors: [{ code: "x", message: "Too many texts." }] }],
+    ["the factor is gone", { code: "factor_not_found", message: "Phone code factor not found" }],
+  ])("still offers backup codes when %s to send the second code", async (_case, refusal) => {
+    const { flow, fail } = accountService({
+      exists: true,
+      secondFactors: ["phone_code", "backup_code"],
+    });
+    await startEmailSignIn(flow, "me@example.com");
+    fail("send phone code", refusal);
+    expect(await submitEmailCode(flow, "existing", "424242")).toEqual({
+      kind: "secondFactor",
+      method: "phone_code",
+      methods: ["phone_code", "backup_code"],
+      unsent: { message: "errors" in refusal ? "Too many texts." : undefined },
+    });
+    expect(await chooseSecondFactor(flow, "phone_code")).not.toHaveProperty("unsent");
+    expect(await submitSecondFactor(flow, "backup_code", "42")).toEqual({ kind: "done" });
+  });
+
+  it("finishes a sign-in whose last step failed without using its code again", async () => {
+    const offline = { code: "network_error", message: "ClerkJS: Network error at https://x" };
+    const failed = { kind: "error", message: undefined };
+
+    const plain = accountService({ exists: true });
+    await startEmailSignIn(plain.flow, "me@example.com");
+    plain.fail("signed in", offline);
+    expect(await submitEmailCode(plain.flow, "existing", "424242")).toEqual(failed);
+    expect(await submitEmailCode(plain.flow, "existing", "424242")).toEqual({ kind: "done" });
+    expect(plain.calls.filter((call) => call === "verify sign-in code")).toHaveLength(1);
+
+    const silent = accountService({ exists: true });
+    await startEmailSignIn(silent.flow, "me@example.com");
+    silent.loseSession();
+    expect(await submitEmailCode(silent.flow, "existing", "424242")).toEqual(failed);
+    expect(await submitEmailCode(silent.flow, "existing", "424242")).toEqual({ kind: "done" });
+
+    const second = accountService({ exists: true, secondFactors: ["totp"] });
+    await startEmailSignIn(second.flow, "me@example.com");
+    await submitEmailCode(second.flow, "existing", "424242");
+    second.fail("signed in", offline);
+    expect(await submitSecondFactor(second.flow, "totp", "42")).toEqual(failed);
+    expect(await submitSecondFactor(second.flow, "totp", "42")).toEqual({ kind: "done" });
+    expect(second.calls.filter((call) => call === "app 42")).toHaveLength(1);
+
+    const created = accountService({ exists: false });
+    await startEmailSignIn(created.flow, "new@example.com");
+    created.fail("signed up", offline);
+    expect(await submitEmailCode(created.flow, "new", "424242")).toEqual(failed);
+    expect(await submitEmailCode(created.flow, "new", "424242")).toEqual({ kind: "done" });
+    expect(created.calls.filter((call) => call === "verify sign-up code")).toHaveLength(1);
+  });
+
+  it("says a sign-in is unsupported when the account takes no emailed code", async () => {
+    const { flow, fail } = accountService({ exists: true });
+    fail("send sign-in code", { code: "factor_not_found", message: "Email code factor not found" });
+    expect(await startEmailSignIn(flow, "me@example.com")).toEqual({ kind: "unsupported" });
   });
 
   it("makes a new account only with the terms accepted, then verifies its address", async () => {

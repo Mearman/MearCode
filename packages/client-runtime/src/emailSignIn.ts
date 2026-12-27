@@ -1,6 +1,7 @@
 /**
  * Clerk's sign-in with an emailed code, for a client that shows its own form because Clerk's would
- * offer methods the build cannot finish. Every step returns what to show next.
+ * offer methods the build cannot finish. Every step returns what to show next. Pass one `EmailSignIn`
+ * to all steps of a sign-in: Clerk's hooks hand out a new, empty one once it has a session.
  */
 
 type Attempt = Promise<{ readonly error: unknown }>;
@@ -8,6 +9,8 @@ type CodeAttempt = (input: { readonly code: string }) => Attempt;
 
 /** The parts of Clerk's `useSignIn` and `useSignUp` resources that the steps use. */
 export interface EmailSignIn {
+  /** Whether Clerk has a session now. `finalize` reports no error when it could not load one. */
+  readonly hasSession: () => boolean;
   readonly signIn: {
     readonly status: string | null;
     readonly supportedSecondFactors: ReadonlyArray<{ readonly strategy: string }>;
@@ -54,6 +57,8 @@ export type EmailSignInStep =
       readonly kind: "secondFactor";
       readonly method: SecondFactor;
       readonly methods: ReadonlyArray<SecondFactor>;
+      /** Set when the code for `method` could not be sent. Its `message` is as in an error. */
+      readonly unsent?: { readonly message: string | undefined };
     }
   /** A new account still needs these before its address is verified. */
   | { readonly kind: "details"; readonly needsPassword: boolean; readonly needsTerms: boolean }
@@ -61,36 +66,49 @@ export type EmailSignInStep =
   /** The account service asks for something this form cannot do, such as a challenge or a passkey. */
   | { readonly kind: "unsupported" };
 
-/** `message` is the account service's own text, or undefined when it gave none. */
+/** `message` is the account service's own text, or undefined when it did not answer. */
 export type EmailSignInResult =
   | EmailSignInStep
   | { readonly kind: "error"; readonly message: string | undefined };
 
-interface ServiceError {
-  readonly code?: unknown;
-  readonly message?: unknown;
-  readonly longMessage?: unknown;
-}
-
 const isObject = (value: unknown): value is object => typeof value === "object" && value !== null;
 
-/** What the service answered. Without an answer there is no code, only the client's error. */
-function serviceError(error: unknown): ServiceError {
-  if (!isObject(error)) return {};
-  const first = "errors" in error && Array.isArray(error.errors) ? error.errors[0] : undefined;
-  return isObject(first) ? first : error;
+/** The first error that the account service answered with, or undefined when it did not answer. */
+function serviceError(error: unknown): object | undefined {
+  if (!isObject(error) || !("errors" in error) || !Array.isArray(error.errors)) return undefined;
+  const first: unknown = error.errors[0];
+  return isObject(first) ? first : undefined;
 }
 
-function failed(error: unknown): EmailSignInResult {
-  const { code, longMessage, message } = serviceError(error);
-  if (code === "factor_not_found") return { kind: "unsupported" };
-  const text = [longMessage, message].find((value) => typeof value === "string" && value !== "");
-  return { kind: "error", message: typeof text === "string" ? text : undefined };
+/** The service's code, or the SDK's own for what it noticed before asking. */
+function errorCode(error: unknown): unknown {
+  const source = serviceError(error) ?? error;
+  return isObject(source) && "code" in source ? source.code : undefined;
 }
 
-async function finish(attempt: { readonly finalize: () => Attempt }): Promise<EmailSignInResult> {
+/** What the SDK itself throws, such as for a lost connection, is not meant for people to read. */
+function serviceMessage(error: unknown): string | undefined {
+  const answer = serviceError(error);
+  if (answer === undefined) return undefined;
+  const texts: ReadonlyArray<unknown> = [
+    "longMessage" in answer ? answer.longMessage : undefined,
+    "message" in answer ? answer.message : undefined,
+  ];
+  return texts.find((text): text is string => typeof text === "string" && text !== "");
+}
+
+const failed = (error: unknown): EmailSignInResult =>
+  errorCode(error) === "factor_not_found"
+    ? { kind: "unsupported" }
+    : { kind: "error", message: serviceMessage(error) };
+
+async function finish(
+  { hasSession }: EmailSignIn,
+  attempt: { readonly finalize: () => Attempt },
+): Promise<EmailSignInResult> {
   const { error } = await attempt.finalize();
-  return error ? failed(error) : { kind: "done" };
+  if (error) return failed(error);
+  return hasSession() ? { kind: "done" } : { kind: "error", message: undefined };
 }
 
 /** Moves to `method`, sending its code when it has one. */
@@ -105,8 +123,13 @@ export async function chooseSecondFactor(
         ? signIn.mfa.sendPhoneCode
         : undefined;
   const sent = await send?.();
-  if (sent?.error) return failed(sent.error);
-  return { kind: "secondFactor", method, methods: secondFactors(signIn) };
+  // The first factor is spent by now, so a failed send must still lead to the other methods.
+  return {
+    kind: "secondFactor",
+    method,
+    methods: secondFactors(signIn),
+    ...(sent?.error ? { unsent: { message: serviceMessage(sent.error) } } : {}),
+  };
 }
 
 const secondFactors = (signIn: EmailSignIn["signIn"]) =>
@@ -116,7 +139,7 @@ const secondFactors = (signIn: EmailSignIn["signIn"]) =>
 
 async function continueSignIn(flow: EmailSignIn): Promise<EmailSignInResult> {
   const { status } = flow.signIn;
-  if (status === "complete") return finish(flow.signIn);
+  if (status === "complete") return finish(flow, flow.signIn);
   const [method] = secondFactors(flow.signIn);
   if ((status === "needs_second_factor" || status === "needs_client_trust") && method) {
     return chooseSecondFactor(flow, method);
@@ -124,8 +147,9 @@ async function continueSignIn(flow: EmailSignIn): Promise<EmailSignInResult> {
   return { kind: "unsupported" };
 }
 
-async function continueSignUp({ signUp }: EmailSignIn): Promise<EmailSignInResult> {
-  if (signUp.status === "complete") return finish(signUp);
+async function continueSignUp(flow: EmailSignIn): Promise<EmailSignInResult> {
+  const { signUp } = flow;
+  if (signUp.status === "complete") return finish(flow, signUp);
   const { missingFields } = signUp;
   if (missingFields.some((field) => field !== "password" && field !== "legal_accepted")) {
     return { kind: "unsupported" };
@@ -149,7 +173,7 @@ export async function startEmailSignIn(
 ): Promise<EmailSignInResult> {
   const sent = await flow.signIn.emailCode.sendCode({ emailAddress });
   if (!sent.error) return { kind: "code", account: "existing" };
-  if (serviceError(sent.error).code !== "form_identifier_not_found") return failed(sent.error);
+  if (errorCode(sent.error) !== "form_identifier_not_found") return failed(sent.error);
   const created = await flow.signUp.create({ emailAddress });
   return created.error ? failed(created.error) : continueSignUp(flow);
 }
@@ -170,6 +194,9 @@ export async function submitEmailCode(
   account: "existing" | "new",
   code: string,
 ): Promise<EmailSignInResult> {
+  // The code was right and only the last step failed: a second use of it would be refused.
+  const attempt = account === "new" ? flow.signUp : flow.signIn;
+  if (attempt.status === "complete") return finish(flow, attempt);
   const { error } = await (account === "new"
     ? flow.signUp.verifications.verifyEmailCode({ code })
     : flow.signIn.emailCode.verifyCode({ code }));
@@ -182,6 +209,7 @@ export async function submitSecondFactor(
   method: SecondFactor,
   code: string,
 ): Promise<EmailSignInResult> {
+  if (flow.signIn.status === "complete") return finish(flow, flow.signIn);
   const { mfa } = flow.signIn;
   const verify = {
     totp: mfa.verifyTOTP,
@@ -191,7 +219,7 @@ export async function submitSecondFactor(
   }[method];
   const { error } = await verify({ code });
   if (error) return failed(error);
-  return flow.signIn.status === "complete" ? finish(flow.signIn) : { kind: "unsupported" };
+  return flow.signIn.status === "complete" ? finish(flow, flow.signIn) : { kind: "unsupported" };
 }
 
 export async function submitAccountDetails(
