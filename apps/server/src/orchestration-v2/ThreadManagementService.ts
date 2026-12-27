@@ -455,7 +455,9 @@ export class ThreadManagementBackgroundWaitError extends Schema.TaggedError<Thre
       "failed",
       "unmatched",
     ]),
-    unmatchedKind: Schema.optional(Schema.Literals(["never_listed", "foreground_subagent"])),
+    unmatchedKind: Schema.optional(
+      Schema.Literals(["never_listed", "foreground_subagent", "not_held"]),
+    ),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -472,6 +474,9 @@ export class ThreadManagementBackgroundWaitError extends Schema.TaggedError<Thre
       case "unmatched":
         if (this.unmatchedKind === "foreground_subagent") {
           return "T3 recorded this wait, but it cannot wake you: Claude Code stops these tasks as soon as the subagent that started them ends its turn. If you are that subagent, do not end your turn yet. Wait for them within this turn, read their output, then report.";
+        }
+        if (this.unmatchedKind === "not_held") {
+          return "A task you named is still running, but T3 holds nothing for it in this turn, so it will not wake you and nothing was marked. Wait for it within this turn and read its output before you report.";
         }
         return "None of these IDs is background work of this thread, so this request registers no wait for them. If the task already finished, read its output now. Otherwise pass the task ID of a background command or Monitor you started. Subagent, Agent tool, and Workflow runs already keep the thread working until they finish, and delegate_task IDs don't go here either.";
     }
@@ -2532,11 +2537,13 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-    // A finished id is an answer, but must not hide that running work cannot wake its subagent.
+    // A finished id is an answer, but must not hide that running work cannot wake the agent.
     if (
       input.awaited &&
       matched.length === 0 &&
-      (finished.length === 0 || unmatchedKind === "foreground_subagent")
+      (finished.length === 0 ||
+        unmatchedKind === "foreground_subagent" ||
+        unmatchedKind === "not_held")
     ) {
       return yield* new ThreadManagementBackgroundWaitError({
         threadId: input.threadId,

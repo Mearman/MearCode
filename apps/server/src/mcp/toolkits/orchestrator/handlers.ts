@@ -21,6 +21,7 @@ const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thr
 const UNMATCHED_WAIT_CODES = {
   never_listed: "task_not_found_never_listed",
   foreground_subagent: "task_owned_by_foreground_subagent",
+  not_held: "task_running_but_not_held",
 } as const;
 
 /** A move waits for turns and subagents to end, but not for other background work, such as a server. */
@@ -98,7 +99,9 @@ const handlers = {
           Effect.mapError((cause) => {
             const failure = new OrchestratorMcpFailure({
               code:
-                cause.reason === "unmatched" && cause.unmatchedKind !== "foreground_subagent"
+                cause.reason === "unmatched" &&
+                cause.unmatchedKind !== "foreground_subagent" &&
+                cause.unmatchedKind !== "not_held"
                   ? "task_not_found"
                   : cause.reason === "unmatched" ||
                       cause.reason === "unsupported" ||

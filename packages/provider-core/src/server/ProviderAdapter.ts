@@ -1108,10 +1108,11 @@ export interface ProviderAdapterSessionRuntime {
       readonly finished?: ReadonlyArray<string>;
       /**
        * Why nothing matched. `foreground_subagent`: the tasks run and were marked, but stop when the
-       * subagent that owns them ends its turn, so they cannot wake it. `never_listed` is for
+       * subagent that owns them ends its turn, so they cannot wake it. `not_held`: a task runs, but
+       * the turn holds nothing for it, so it cannot wake the agent. `never_listed` is for
        * analytics: this session never listed any of the ids.
        */
-      readonly unmatchedKind?: "never_listed" | "foreground_subagent";
+      readonly unmatchedKind?: "never_listed" | "foreground_subagent" | "not_held";
     },
     ProviderAdapterError
   >;
