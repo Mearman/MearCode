@@ -1367,6 +1367,14 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     targetInstanceId?: ProviderInstanceId,
   ) => Effect.Effect<ProjectionThreadProviderContext, ProjectionStoreV2Error>;
+  /**
+   * Every provider session that has not stopped or failed, from the table's columns, so that a
+   * record that will not decode is still listed. One without a known instance is left out.
+   */
+  readonly listOpenProviderSessions: () => Effect.Effect<
+    ReadonlyArray<{ readonly id: ProviderSessionId; readonly instanceId: ProviderInstanceId }>,
+    ProjectionStoreV2Error
+  >;
   /** Folders of each thread's unstopped sessions that serve one provider thread. */
   readonly getLiveSessionCwds: () => Effect.Effect<
     ReadonlyMap<ThreadId, ReadonlyArray<{ readonly cwd: string }>>,
@@ -15426,6 +15434,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const shellSnapshotReadError = (cause: unknown) =>
       new ProjectionStoreReadError({ threadId: ThreadId.make("thread:shell"), cause });
 
+    const listOpenProviderSessions: ProjectionStoreV2Shape["listOpenProviderSessions"] = () =>
+      sql<{ readonly id: ProviderSessionId; readonly instanceId: ProviderInstanceId }>`
+        SELECT provider_session_id AS id, provider_instance_id AS "instanceId"
+        FROM orchestration_v2_projection_provider_sessions
+        WHERE rowid IN (
+          SELECT rowid FROM orchestration_v2_projection_provider_sessions
+            INDEXED BY orchestration_v2_projection_provider_sessions_instance_status_idx
+          WHERE status <> 'stopped'
+        ) AND status <> 'error' AND provider_instance_id IS NOT NULL
+        ORDER BY rowid
+      `.pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
+
     const getLiveSessionCwds: ProjectionStoreV2Shape["getLiveSessionCwds"] = () =>
       sql<{ readonly thread_id: ThreadId; readonly cwd: string }>`
         SELECT binding.thread_id, json_extract(session.payload_json, '$.cwd') AS cwd
@@ -16376,6 +16396,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       applyStoredEvents,
       getAgentAwarenessSnapshot: readOnReader(getAgentAwarenessSnapshot),
       getShellSnapshot: readOnReader(getShellSnapshot),
+      listOpenProviderSessions: readOnReader(listOpenProviderSessions),
       getLiveSessionCwds: readOnReader(getLiveSessionCwds),
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),
       getPendingHandoffSnapshot: readOnReader(getPendingHandoffSnapshot),

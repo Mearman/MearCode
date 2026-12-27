@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
@@ -109,7 +110,7 @@ const nowUtc = DateTime.makeUnsafe(now);
 
 const makeProjectionStoreLayer = () =>
   ProjectionStore.layer.pipe(
-    Layer.provide(SqlitePersistence.layerMemory),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provide(NodeCrypto.layerDigest),
   );
 
@@ -158,6 +159,10 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
     stopError?: boolean;
     sharedCredentials?: boolean;
     sharedBusy?: boolean;
+    /** Payloads to store in place of the records of these sessions. */
+    damaged?: ReadonlyMap<string, string>;
+    /** Sessions whose record and columns do not say which instance they belong to. */
+    unowned?: ReadonlyArray<string>;
   } = {},
 ) {
   const actions: string[] = [];
@@ -276,18 +281,24 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
             .pipe(Effect.orDie);
         }
       }
+      const sql = yield* SqlClient.SqlClient;
+      for (const [sessionId, payload] of input.damaged ?? []) {
+        yield* sql`UPDATE orchestration_v2_projection_provider_sessions
+          SET payload_json = ${payload} WHERE provider_session_id = ${sessionId}`;
+      }
+      for (const sessionId of input.unowned ?? []) {
+        yield* sql`UPDATE orchestration_v2_projection_provider_sessions
+          SET payload_json = '{}', provider_instance_id = NULL
+          WHERE provider_session_id = ${sessionId}`;
+      }
       return ProjectionStore.ProjectionStoreV2.of({
         ...real,
-        getRecoveryThreadIds: (kind, projects) =>
+        listOpenProviderSessions: () =>
           Effect.gen(function* () {
             assert.isTrue(gateClosed);
-            actions.push("list-threads");
-            return yield* real.getRecoveryThreadIds(kind, projects);
+            actions.push("list-sessions");
+            return yield* real.listOpenProviderSessions();
           }),
-        getThreadRecords: (threadId, fields, filter) =>
-          Effect.sync(() => {
-            actions.push(`sessions:${threadId}`);
-          }).pipe(Effect.andThen(real.getThreadRecords(threadId, fields, filter))),
       });
     }),
   ).pipe(Layer.provide(makeProjectionStoreLayer()));
@@ -589,14 +600,10 @@ describe("ProviderAuthService", () => {
       assert.strictEqual(state.phase, "idle");
       assert.deepStrictEqual(actions, [
         "close-gate",
-        "list-threads",
-        "sessions:running",
+        "list-sessions",
         "stop:running-session",
-        "sessions:starting",
         "stop:starting-session",
-        "sessions:idle",
         "stop:idle-session",
-        "sessions:other-instance",
         "native-logout",
       ]);
       assert.deepStrictEqual(released, ["running-session", "starting-session", "idle-session"]);
@@ -623,6 +630,31 @@ describe("ProviderAuthService", () => {
 
         assert.deepStrictEqual(released, [shared.id]);
       }),
+  );
+
+  it.effect("stops the instance's sessions whose stored records cannot be read, and no other", () =>
+    Effect.gen(function* () {
+      const list = [
+        makeSession("whole"),
+        makeSession("refused"),
+        makeSession("broken"),
+        makeSession("unowned"),
+        makeSession("foreign", "ready", otherInstanceId),
+      ];
+      const { service, released } = yield* makeHarness({
+        ...sessionThreads(list),
+        damaged: new Map([
+          ["refused", "{}"],
+          ["broken", "{broken"],
+          ["foreign", "{broken"],
+        ]),
+        unowned: ["unowned"],
+      });
+
+      yield* service.logout({ instanceId });
+
+      assert.deepStrictEqual(released, ["whole", "refused", "broken"]);
+    }),
   );
 
   it.effect("refuses a chat sign-out that no person sent", () =>
@@ -671,12 +703,7 @@ describe("ProviderAuthService", () => {
       assert.strictEqual(error.operation, "stopSessions");
       assert.notInclude(error.detail, "private process diagnostics");
       assert.deepStrictEqual(released, []);
-      assert.deepStrictEqual(actions, [
-        "close-gate",
-        "list-threads",
-        "sessions:active",
-        "stop:active-session",
-      ]);
+      assert.deepStrictEqual(actions, ["close-gate", "list-sessions", "stop:active-session"]);
     }),
   );
 });
