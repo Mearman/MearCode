@@ -806,6 +806,31 @@ describe("importHome", () => {
     }).pipe(Effect.scoped, Effect.provide(layerFiles)),
   );
 
+  it.live.each([
+    { payload: '{"cwd":7}', carried: [{ status: "stopped" }], unreadableRows: 0 },
+    // One that will not parse stays with the original, and the report counts it.
+    { payload: "{broken", carried: [], unreadableRows: 1 },
+  ])(
+    "imports a home with an agent session stored as $payload",
+    ({ payload, carried, unreadableRows }) =>
+      Effect.gen(function* () {
+        const { path, sourceHome, destinationState, run } = yield* withHomes();
+        yield* SqlClient.SqlClient.use(
+          (sql) => sql`UPDATE orchestration_v2_projection_provider_sessions
+            SET payload_json = ${payload}`,
+        ).pipe(onDatabase(path.join(sourceHome, "userdata", "statev2.sqlite")));
+
+        expect(yield* run).toMatchObject({ threads: 5, unreadableRows });
+
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const sessions = yield* sql`
+            SELECT status FROM orchestration_v2_projection_provider_sessions`;
+          expect(sessions).toEqual(carried);
+        }).pipe(onDatabase(path.join(destinationState, "statev2.sqlite")));
+      }).pipe(Effect.scoped, Effect.provide(layerFiles)),
+  );
+
   it.live("reads a database another process is writing without touching its files", () =>
     Effect.gen(function* () {
       const { fs, path, sourceHome, state, destinationState, run } = yield* withHomes();
