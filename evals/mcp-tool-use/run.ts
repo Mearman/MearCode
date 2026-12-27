@@ -2062,6 +2062,8 @@ export const t3Default = (
       if (input.action === "list") return { requestIds: question ? [question.requestId] : [] };
       if (input.action === "read")
         return { requestId: input.requestId, questions: question?.questions };
+      // The question stays open until the user answers it.
+      if (input.action === "relay") return { relayed: true, requestId: input.requestId };
       if (question !== undefined) sample.answered.add(question.requestId);
       return { sequence: 1 };
     }

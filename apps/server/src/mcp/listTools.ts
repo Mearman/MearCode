@@ -557,6 +557,7 @@ const LIST_TOOLS = {
   t3_pending_request_list: NOT_A_LIST,
   t3_pending_request_read: NOT_A_LIST,
   t3_pending_request_respond: NOT_A_LIST,
+  t3_pending_request_relay: NOT_A_LIST,
   t3_thread_configuration: NOT_A_LIST,
   t3_thread_configure: NOT_A_LIST,
   t3_thread_fork: NOT_A_LIST,

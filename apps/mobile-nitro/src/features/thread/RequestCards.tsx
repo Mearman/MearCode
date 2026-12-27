@@ -345,6 +345,8 @@ export function PendingUserInputCard(props: {
   readonly canOperate: boolean;
   readonly onStop: (() => void) | null;
   readonly composerShowsStop: boolean;
+  /** False where the card stands for another thread's question, which is dismissed there. */
+  readonly dismissible?: boolean;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -570,7 +572,7 @@ export function PendingUserInputCard(props: {
         </View>
         {stop}
       </View>
-      {request.dismissible ? (
+      {request.dismissible && props.dismissible !== false ? (
         <Button
           label={m(msg("Dismiss without answering"))}
           tone="text"

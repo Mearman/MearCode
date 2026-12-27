@@ -9,6 +9,7 @@ import {
 import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2Command,
+  ThreadRelayedQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
@@ -33,6 +34,7 @@ import {
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import { readPendingRequests } from "../../../orchestration-v2/PendingRequestsRead.ts";
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
@@ -192,6 +194,31 @@ const readQuestion = Effect.fn("mcp.readQuestion")(function* (input: {
     });
   return { ...context, request, item };
 });
+/** Shows a pending question of another thread in the calling one. */
+const relayQuestion = Effect.fn("mcp.relayQuestion")(function* (question: ThreadRelayedQuestion) {
+  const { scope, threads } = yield* readCaller();
+  if (scope.thread === undefined) return yield* unavailable();
+  if (
+    scope.thread.threadId === question.threadId &&
+    scope.environmentId === question.environmentId
+  ) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "This thread already shows its own question. Pass the `threadId` of another thread.",
+    });
+  }
+  yield* threads
+    .dispatch({
+      type: "thread.question-relay.set",
+      commandId: yield* newCommandId(),
+      threadId: scope.thread.threadId,
+      question,
+      relayed: true,
+    })
+    .pipe(Effect.mapError(dispatchFailure));
+  return { relayed: true as const, requestId: question.requestId };
+});
+
 /** A field the chosen action needs. `null` counts as given, as in `beforeRunId: null`. */
 const required = <A>(value: A | undefined, name: string) =>
   value === undefined
@@ -390,59 +417,98 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
-  t3_pending_request: McpToolAccess.either(
-    (input) => input.action !== "respond",
-    McpToolAccess.reads((input) =>
-      Effect.gen(function* () {
-        const { threads, projection } = yield* readThread(input.threadId, []);
-        const pending = (requestId?: RuntimeRequestId) =>
-          readPendingRequests(threads, { threadId: projection.thread.id, requestId }).pipe(
-            Effect.mapError(unavailable),
-          );
-        if (input.action === "list") {
-          const { runtimeRequests } = yield* pending();
-          return {
-            requestIds: runtimeRequests
-              .filter((request) => request.kind === "user_input")
-              .map((request) => request.id),
-          };
-        }
-        const requestId = yield* required(input.requestId, "requestId");
-        const read = yield* pending(requestId);
-        const item = read.turnItems.find((item) => item.type === "user_input_request");
-        if (item?.type === "user_input_request") return { requestId, questions: item.questions };
-        // Not pending: the lookup that answering uses says why.
-        const answered = yield* readQuestion({ threadId: input.threadId, requestId });
-        return { requestId, questions: answered.item.questions };
-      }),
+  t3_pending_request: McpToolAccess.afterForwarding(
+    McpToolAccess.either(
+      (input) => input.action === "list" || input.action === "read",
+      McpToolAccess.reads((input) =>
+        Effect.gen(function* () {
+          const { threads, projection } = yield* readThread(input.threadId, []);
+          const pending = (requestId?: RuntimeRequestId) =>
+            readPendingRequests(threads, { threadId: projection.thread.id, requestId }).pipe(
+              Effect.mapError(unavailable),
+            );
+          if (input.action === "list") {
+            const { runtimeRequests } = yield* pending();
+            return {
+              requestIds: runtimeRequests
+                .filter((request) => request.kind === "user_input")
+                .map((request) => request.id),
+            };
+          }
+          const requestId = yield* required(input.requestId, "requestId");
+          const read = yield* pending(requestId);
+          const item = read.turnItems.find((item) => item.type === "user_input_request");
+          if (item?.type === "user_input_request") return { requestId, questions: item.questions };
+          // Not pending: the lookup that answering uses says why.
+          const answered = yield* readQuestion({ threadId: input.threadId, requestId });
+          return { requestId, questions: answered.item.questions };
+        }),
+      ),
+      McpToolAccess.either(
+        (input) => input.action === "respond",
+        writesThread((input) =>
+          Effect.gen(function* () {
+            const requestId = yield* required(input.requestId, "requestId");
+            const answers = yield* required(input.answers, "answers");
+            const answeredBy = McpInvocationContext.callerThread(
+              yield* McpInvocationContext.McpInvocationContext,
+            );
+            const { threads, projection, item } = yield* readQuestion({
+              threadId: input.threadId,
+              requestId,
+            });
+            const questionIds = new Set(item.questions.map((question) => question.id));
+            const result = yield* threads
+              .dispatch({
+                type: "runtime-request.respond",
+                threadId: projection.thread.id,
+                commandId: yield* newCommandId(),
+                requestId,
+                answers: normalizeAnswerKeys(answers, questionIds),
+                createdBy: "agent",
+                creationSource: "mcp",
+                ...(answeredBy === undefined ? {} : { answeredBy }),
+              })
+              .pipe(Effect.mapError(dispatchFailure));
+            return { sequence: result.sequence };
+          }),
+        ),
+        McpToolAccess.recordsForCaller((input) =>
+          Effect.gen(function* () {
+            const requestId = yield* required(input.requestId, "requestId");
+            const { projection } = yield* readQuestion({ threadId: input.threadId, requestId });
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            return yield* relayQuestion({
+              environmentId: scope.environmentId,
+              threadId: projection.thread.id,
+              requestId,
+              title: projection.thread.title,
+            });
+          }),
+        ),
+      ),
     ),
-    writesThread((input) =>
+    (input, environmentId, answered) =>
       Effect.gen(function* () {
+        if (input.action !== "relay") return answered;
+        const threadId = yield* required(input.threadId, "threadId");
         const requestId = yield* required(input.requestId, "requestId");
-        const answers = yield* required(input.answers, "answers");
-        const answeredBy = McpInvocationContext.callerThread(
-          yield* McpInvocationContext.McpInvocationContext,
-        );
-        const { threads, projection, item } = yield* readQuestion({
-          threadId: input.threadId,
-          requestId,
-        });
-        const questionIds = new Set(item.questions.map((question) => question.id));
-        const result = yield* threads
-          .dispatch({
-            type: "runtime-request.respond",
-            threadId: projection.thread.id,
-            commandId: yield* newCommandId(),
-            requestId,
-            answers: normalizeAnswerKeys(answers, questionIds),
-            createdBy: "agent",
-            creationSource: "mcp",
-            ...(answeredBy === undefined ? {} : { answeredBy }),
-          })
-          .pipe(Effect.mapError(dispatchFailure));
-        return { sequence: result.sequence };
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+        // The title only serves a client that cannot reach that thread, so a failed read costs little.
+        const title = Option.isNone(forwarding)
+          ? threadId
+          : yield* forwarding.value
+              .readThread(scope, environmentId, { threadId, limit: 1, runLimit: 1 })
+              .pipe(
+                Effect.map(({ thread }) => thread.title),
+                Effect.orElseSucceed(() => threadId),
+              );
+        return yield* relayQuestion({ environmentId, threadId, requestId, title });
       }),
-    ),
+    undefined,
+    // That environment only reads the question, which fails unless it is still pending. An older one can.
+    (input) => (input.action === "relay" ? { ...input, action: "read" as const } : input),
   ),
   t3_submit_output: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
