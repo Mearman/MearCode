@@ -5,7 +5,7 @@ import type {
 import type { Milestone } from "./measuredClient.ts";
 import type { LoggedRequest } from "./requestLog.ts";
 
-export const MILESTONES = {
+const MILESTONES = {
   firstList: "First machine's list",
   everyList: "Every machine's list",
   openThread: "Open thread",
