@@ -1,6 +1,9 @@
 import {
   openingThreadLabel,
   openingThreadRows,
+  PROVISIONAL_ROW_READ_MS,
+  provisionalFeedMessageId,
+  provisionalRowPlacement,
 } from "@t3tools/client-runtime/state/opening-thread";
 import { savedCopyHeaderLabel } from "@t3tools/client-runtime/state/saved-copy";
 import { useNowMinuteMs } from "../usage/UsageLimits";
@@ -254,6 +257,17 @@ const ENTRY_CELL_TYPES = [
   "entry",
 ] as const;
 type EntryCellType = (typeof ENTRY_CELL_TYPES)[number];
+
+/** The row a provisional message shows as, kept where it is when the loaded rows replace it. */
+interface ProvisionalAnchor {
+  readonly type: EntryCellType;
+  readonly key: string;
+  /** The list's end, above the composer, where the message shows before anything follows it. */
+  readonly alignment: 1;
+  readonly shownAt: number;
+  /** Once loaded: the last user message then. A later one takes the view. */
+  readonly loadedWith: string | null | undefined;
+}
 
 interface JumpAnchor {
   readonly type: EntryCellType;
@@ -1719,6 +1733,8 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     pendingThreadMessageJump(threadKey),
   );
   const [jumpAnchor, setJumpAnchor] = useState<JumpAnchor | null>(null);
+  const [provisionalAnchor, setProvisionalAnchor] = useState<ProvisionalAnchor | null>(null);
+  const [keepsProvisionalSpace, setKeepsProvisionalSpace] = useState(false);
   const revealedMessageId = jumpId ?? jumpAnchor?.sourceId ?? null;
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(new Set());
   const [expandedRows, setExpandedRows] = useState<ReadonlySet<string>>(new Set());
@@ -1969,8 +1985,25 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         },
       });
     }
+    const provisionalId = provisionalFeedMessageId(feed);
+    const provisionalEntry =
+      provisionalId === null ? undefined : presented.find((entry) => entry.id === provisionalId);
+    const settlesProvisional =
+      provisionalAnchor?.loadedWith === undefined && provisionalId === null && presented.length > 0
+        ? provisionalAnchor
+        : null;
+    const placement =
+      settlesProvisional === null ||
+      Date.now() - settlesProvisional.shownAt < PROVISIONAL_ROW_READ_MS
+        ? null
+        : provisionalRowPlacement({
+            rows: presented,
+            messageId: settlesProvisional.key,
+            hasMoreHistory,
+          });
+    const addsProvisionalSpace = keepsProvisionalSpace || placement?.needsSpace === true;
     // The list rests short content at its top, but the loaded thread opens at its end.
-    if (feedItems !== items && presented.length > 0) {
+    if (provisionalId !== null || addsProvisionalSpace) {
       listed.unshift({
         type: "provisionalSpace",
         key: "provisional-space",
@@ -2048,6 +2081,29 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       // A sent message takes the view back from the jump.
       setJumpAnchor(null);
       if (openAtLastUserMessage && lastUserMessage) setOpenAnchorKey(lastUserMessage.key);
+    }
+    const lastUserMessageKey = lastUserMessage?.key ?? null;
+    if (provisionalEntry !== undefined) {
+      // Set before the loaded rows arrive, so the list never paints them around another row.
+      if (provisionalAnchor?.key !== provisionalEntry.id) {
+        setProvisionalAnchor({
+          type: entryCellType(provisionalEntry),
+          key: provisionalEntry.id,
+          alignment: 1,
+          shownAt: Date.now(),
+          loadedWith: undefined,
+        });
+      }
+    } else if (settlesProvisional !== null) {
+      setProvisionalAnchor(
+        placement?.held === true ? { ...settlesProvisional, loadedWith: lastUserMessageKey } : null,
+      );
+      if (addsProvisionalSpace) setKeepsProvisionalSpace(true);
+    } else if (
+      provisionalAnchor?.loadedWith !== undefined &&
+      provisionalAnchor.loadedWith !== lastUserMessageKey
+    ) {
+      setProvisionalAnchor(null);
     }
     // Retaining row versions alone still queues a UIKit snapshot.
     let cancelled = false;
@@ -2187,6 +2243,8 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     items,
     jumpAnchor,
     jumpId,
+    keepsProvisionalSpace,
+    provisionalAnchor,
     openAnchorKey,
     openAtLastUserMessage,
     opening,
@@ -2296,7 +2354,9 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           ? { anchorItem: jumpAnchor }
           : openAnchorKey
             ? { anchorItem: { type: "user-message" as const, key: openAnchorKey } }
-            : {})}
+            : provisionalAnchor
+              ? { anchorItem: provisionalAnchor }
+              : {})}
         // UIKit insets top/bottom safe area; KeyboardInset covers the composer up to its top edge.
         contentPadding={{
           left: contentSidesLeft,
@@ -2307,7 +2367,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         layout={{ flex: 1 }}
       />
     ),
-    [rows, jumpAnchor, openAnchorKey, contentSidesLeft, contentSidesRight],
+    [rows, jumpAnchor, openAnchorKey, provisionalAnchor, contentSidesLeft, contentSidesRight],
   );
 
   const showEmptyPlaceholder =

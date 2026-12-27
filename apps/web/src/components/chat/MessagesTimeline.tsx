@@ -188,6 +188,7 @@ import {
 } from "./timelineViewport";
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
+import { useProvisionalRowHold } from "./useProvisionalRowHold";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomValue } from "@effect/atom-react";
@@ -930,9 +931,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const minimapItems = deriveTimelineMinimapItems(rows);
   const minimapRowIndices = minimapItems.map((item) => item.rowIndex);
   // The row to open at arrives with the thread's detail, not with the provisional row.
-  const showsProvisionalRow = rows.some(
+  const provisionalRow = rows.find(
     (row) => row.kind === "message" && isProvisionalTurnItem(row.projectedItem?.item),
   );
+  const provisionalId = provisionalRow?.kind === "message" ? provisionalRow.message.id : null;
+  const showsProvisionalRow = provisionalId !== null;
   // A lone row otherwise sits at the top while the loaded thread opens at its end. The alignment
   // outlives the provisional row, or a thread too short to scroll would jump up as it loads.
   const [endAlignedIdentity, setEndAlignedIdentity] = useState<string | null>(null);
@@ -982,6 +985,21 @@ const ConversationTimeline = memo(function ConversationTimeline({
   ) {
     setHeldOpeningTarget(null);
   }
+  const provisionalHold = useProvisionalRowHold({
+    listRef,
+    viewport: attachedViewport,
+    identity: listIdentityKey,
+    provisionalId,
+    rows,
+    enabled:
+      !opensAwayFromEnd &&
+      liveFollowEnabled &&
+      !findActive &&
+      citationRequest === null &&
+      anchorMessageId === null &&
+      !jump.pending,
+    onLeftEnd: reportLeftEnd,
+  });
   // Z: syncs LegendList's scroll position with which thread it shows. The list
   // is not keyed per thread and reports no "new data" event, and the restore
   // must land before paint, after LegendList's own layout effects applied the
@@ -1069,6 +1087,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const alwaysRenderIndices = [
     ...(restoringAlwaysRender?.indices ?? []),
     ...timelineRowSpanIndices(rows, selectedRowIds),
+    ...(provisionalHold.heldId === null
+      ? []
+      : [rows.findIndex((row) => row.id === provisionalHold.heldId)]),
   ];
   // Screen readers can only reach headings in the DOM. Keeping the first and
   // last messages mounted lets heading navigation wrap to either end.
@@ -1461,6 +1482,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   });
   const maintainScrollAtEnd =
     citationPositioning ||
+    provisionalHold.moving ||
     (restoringThreadPosition && opensAwayFromEnd) ||
     anchoredEndSpace ||
     !liveFollowEnabled ||
@@ -1708,6 +1730,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       {parentThreadLink === null ? listHeaderLeadingContent : null}
       {historyControls ? <TimelineHistoryControl {...historyControls} /> : null}
       {parentThreadLink !== null ? listHeaderLeadingContent : null}
+      {provisionalHold.header}
     </>
   );
 
@@ -2015,6 +2038,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
             data-assistant-citation-viewport="true"
             data-thread-find-key={listIdentityKey}
             data-timeline-loading={loading ? "true" : undefined}
+            data-provisional-row={provisionalHold.state}
             // Scopes the find ::highlight rules in index.css to a timeline that is searching.
             data-thread-find-highlights={findActive ? "" : undefined}
           >

@@ -16,6 +16,7 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  PlanId,
   ProjectId,
   ProviderThreadId,
   RunId,
@@ -26,6 +27,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadLaunchInput,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -41,13 +43,14 @@ import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
-import { cdp, page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent, type Locator } from "vite-plus/test/browser";
 
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
 import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { environmentCatalog } from "~/connection/catalog";
+import { assistantCitationNavigation } from "~/lib/assistantCitationNavigation";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadDetails } from "~/state/threads";
@@ -79,11 +82,13 @@ import {
   answerRpc,
   dispatchedCommands,
   holdThreadFrames,
+  itemBase,
   installFakeEnvironment,
   pushThreadEvent,
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
+  type FakeThread,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
 import { trackPendingWorkspaceDefault } from "~/lib/draftWorkspaceDefaults";
@@ -715,6 +720,22 @@ it("a message sends in browsers without Promise.withResolvers, such as Safari be
   await expect.element(editor).not.toHaveTextContent("Hi?");
 });
 
+const provisionalRowState = () =>
+  document.querySelector("[data-provisional-row]")?.getAttribute("data-provisional-row");
+
+/** Loads the thread and expects `message` to rest where its provisional row was. */
+async function expectKeptPlace(message: Locator, release: () => void) {
+  const bottom = () => message.element().getBoundingClientRect().bottom;
+  // Up long enough to have been read; a faster load opens at the end like any other.
+  await vi.waitFor(() => expect(provisionalRowState()).toBe("read"));
+  const before = bottom();
+  release();
+  await vi.waitFor(() => expect(provisionalRowState()).toBeUndefined());
+  await expect.element(page.getByText(/ · Loading messages\.\.\./)).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(Math.abs(bottom() - before)).toBeLessThan(5));
+  expect(message.elements()).toHaveLength(1);
+}
+
 it.for([
   { reply: "short", paragraphs: 1 },
   { reply: "longer than the list carries", paragraphs: 30 },
@@ -750,15 +771,243 @@ it.for([
     await expect.element(message).toBeVisible();
     await expect.element(page.getByText("Done · Loading messages...")).toBeVisible();
     await expect.element(page.getByText(thread.title).first()).toBeVisible();
-    const top = message.element().getBoundingClientRect().top;
-
-    frames.release();
+    await expectKeptPlace(message, frames.release);
     await expect.element(page.getByText("Step 0 changed a file.")).toBeInTheDocument();
-    await expect.element(page.getByText("Done · Loading messages...")).not.toBeInTheDocument();
-    expect(message.elements()).toHaveLength(1);
-    expect(Math.abs(message.element().getBoundingClientRect().top - top)).toBeLessThan(2);
   },
 );
+
+/** `items` as the thread's last turn, with `newest` listed as its latest finished message. */
+function threadEndingWith(
+  name: string,
+  turns: number,
+  status: "running" | "completed",
+  lastTurn: (at: (id: string, ordinal: number) => ReturnType<typeof itemBase>) => {
+    readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+    readonly newest: {
+      readonly id: string;
+      readonly role: "user" | "assistant";
+      readonly text: string;
+    };
+  },
+): FakeThread {
+  const history = threadWithHistory(name, turns);
+  const runId = RunId.make(`${name}-run-${turns - 1}`);
+  const { items, newest } = lastTurn((id, index) =>
+    itemBase(history.id, runId, `${name}-${id}`, (turns - 1) * 2 + index),
+  );
+  return {
+    ...history,
+    runs: history.runs.map((run) =>
+      run.id === runId && status === "running" ? { ...run, status, completedAt: null } : run,
+    ),
+    items: [...history.items.slice(0, -2), ...items],
+    latestVisibleMessage: {
+      ...newest,
+      id: MessageId.make(newest.id),
+      updatedAt: history.items[0]!.updatedAt,
+    },
+  };
+}
+
+const commands = (
+  at: (id: string, ordinal: number) => ReturnType<typeof itemBase>,
+  first: number,
+  count: number,
+) =>
+  Array.from({ length: count }, (_, index) => ({
+    ...at(`command-${index}`, first + index),
+    type: "command_execution" as const,
+    input: `echo step ${index}`,
+  }));
+const said = (base: ReturnType<typeof itemBase>, text: string, streaming = false) => ({
+  ...base,
+  type: "assistant_message" as const,
+  messageId: MessageId.make(base.id),
+  text,
+  streaming,
+});
+const asked = (base: ReturnType<typeof itemBase>, text: string) => ({
+  ...base,
+  type: "user_message" as const,
+  messageId: MessageId.make(base.id),
+  text,
+  attachments: [],
+  inputIntent: "turn_start" as const,
+  createdBy: "user" as const,
+  creationSource: "web" as const,
+});
+
+it.for([
+  {
+    name: "tool calls after a running turn's note",
+    thread: threadEndingWith("held-tools", 8, "running", (at) => {
+      const note = said(at("note", 1), "Reading the parser first.");
+      return {
+        items: [asked(at("prompt", 0), "Fix the parser"), note, ...commands(at, 2, 6)],
+        newest: { id: note.id, role: "assistant", text: note.text },
+      };
+    }),
+    text: "Reading the parser first.",
+    away: false,
+  },
+  {
+    name: "a reply streaming under the newest prompt",
+    thread: threadEndingWith("held-stream", 8, "running", (at) => {
+      const prompt = asked(at("prompt", 0), "Explain the parser");
+      const reply = Array.from({ length: 12 }, (_, index) => `Part ${index} of the answer.`);
+      return {
+        items: [prompt, said(at("reply", 1), reply.join("\n\n"), true)],
+        newest: { id: prompt.id, role: "user", text: prompt.text },
+      };
+    }),
+    text: "Explain the parser",
+    away: true,
+  },
+  {
+    name: "a plan card after a finished turn's reply",
+    thread: threadEndingWith("held-card", 8, "completed", (at) => {
+      const reply = said(at("reply", 1), "Here is how I would do it.");
+      return {
+        items: [
+          asked(at("prompt", 0), "Plan the parser"),
+          reply,
+          {
+            ...at("plan", 2),
+            type: "proposed_plan",
+            planId: PlanId.make("held-card-plan"),
+            markdown: "# Parser\n\n1. Read it\n2. Change it\n3. Test it",
+            streaming: false,
+          },
+        ],
+        newest: { id: reply.id, role: "assistant", text: reply.text },
+      };
+    }),
+    text: "Here is how I would do it.",
+    away: true,
+  },
+  {
+    name: "tool calls in a thread too short to scroll",
+    thread: threadEndingWith("held-short", 1, "running", (at) => {
+      const prompt = asked(at("prompt", 0), "Fix the lexer");
+      return {
+        items: [prompt, ...commands(at, 1, 2)],
+        newest: { id: prompt.id, role: "user", text: prompt.text },
+      };
+    }),
+    text: "Fix the lexer",
+    away: true,
+  },
+])(
+  "a provisional message keeps its place when it loads with $name",
+  async ({ thread, text, away }) => {
+    using _environment = installFakeEnvironment([thread]);
+    using frames = holdThreadFrames();
+    using _style = appStyle();
+    await using _viewport = await desktopViewport();
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+    const message = page.getByText(text, { exact: true });
+    await expect.element(message).toBeVisible();
+    await expect.element(page.getByText(/ · Loading messages\.\.\./)).toBeVisible();
+    await expectKeptPlace(message, frames.release);
+    // Whatever loaded below the message is a press away.
+    const toEnd = page.getByRole("button", { name: "Scroll to end" });
+    if (away) await expect.element(toEnd).toBeVisible();
+    else await expect.element(toEnd).not.toBeInTheDocument();
+  },
+);
+
+it("a provisional reply offers no copying, quoting or reading aloud until its thread loads", async () => {
+  const thread = threadEndingWith("held-actions", 3, "completed", (at) => {
+    const reply = said(at("reply", 1), "The parser is fixed.");
+    return {
+      items: [asked(at("prompt", 0), "Fix the parser"), reply],
+      newest: { id: reply.id, role: "assistant", text: reply.text },
+    };
+  });
+  using _environment = installFakeEnvironment([thread]);
+  using frames = holdThreadFrames();
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`, () => {
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+      readAloud: { ...DEFAULT_CLIENT_SETTINGS.readAloud, provider: "system" },
+    });
+  });
+  const message = page.getByText("The parser is fixed.");
+  await expect.element(message).toBeVisible();
+  const actions = () => {
+    const row = message.element().closest("[data-timeline-row-id]")!;
+    return ["Copy message", "Reply to this response", "Read aloud", "Copy message link"].filter(
+      (name) => row.querySelector(`[aria-label="${name}"]`) !== null,
+    );
+  };
+  // What a selection has to sit in to be quoted, asked about in a side chat or read from there.
+  const quotable = () =>
+    message
+      .element()
+      .closest("[data-timeline-row-id]")!
+      .querySelector("[data-assistant-citation-source]") !== null;
+  expect(actions()).toEqual(["Copy message link"]);
+  expect(quotable()).toBe(false);
+
+  frames.release();
+  await expect.element(page.getByText("held-actions: question 0")).toBeInTheDocument();
+  await vi.waitFor(() =>
+    expect(actions()).toEqual([
+      "Copy message",
+      "Reply to this response",
+      "Read aloud",
+      "Copy message link",
+    ]),
+  );
+  expect(quotable()).toBe(true);
+});
+
+it("a citation of text the thread list cut off waits for the thread to load", async () => {
+  const quoted = "The first check failed.";
+  const text = [quoted, ...Array.from({ length: 30 }, (_, index) => `Step ${index} ran.`)].join(
+    "\n\n",
+  );
+  const thread = threadEndingWith("held-citation", 3, "completed", (at) => {
+    const reply = said(at("reply", 1), text);
+    return {
+      items: [asked(at("prompt", 0), "Fix the parser"), reply],
+      newest: {
+        id: reply.id,
+        role: "assistant",
+        text: `…\n\n${text.slice(text.indexOf("Step 25"))}`,
+      },
+    };
+  });
+  using _environment = installFakeEnvironment([thread]);
+  using frames = holdThreadFrames();
+  using _style = appStyle();
+  await using _viewport = await desktopViewport();
+  await using app = await openApp("/");
+  await app.router.navigate(
+    assistantCitationNavigation(
+      {
+        version: 1,
+        environmentId: ENVIRONMENT_ID,
+        threadId: thread.id,
+        messageId: thread.latestVisibleMessage!.id,
+        text: quoted,
+        start: 0,
+        end: quoted.length,
+        prefix: "",
+        suffix: "",
+      },
+      null,
+    ),
+  );
+  await expect.element(page.getByText("Step 29 ran.")).toBeVisible();
+  await expect.element(page.getByText("Done · Loading messages...")).toBeVisible();
+  await expect.element(page.getByText("The quoted text has changed")).not.toBeInTheDocument();
+
+  frames.release();
+  await expect.element(page.getByText(quoted)).toBeInViewport();
+  await expect.element(page.getByText("The quoted text has changed")).not.toBeInTheDocument();
+});
 
 it("a rejected send leaves the timeline when a new draft was typed meanwhile", async () => {
   const thread = threadWithHistory("rejected-send", 1);
