@@ -62,6 +62,8 @@ import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import { findSearchTokenRanges, splitSearchText } from "@t3tools/shared/paletteSearch";
+import type { OutboxKeeping } from "@t3tools/client-runtime/platform";
+import { waitingChangeLabel } from "@t3tools/client-runtime/state/outbox-notices";
 import { msg, type Msg } from "gt-i18n";
 import { sameProjects } from "@t3tools/client-runtime/state/project-grouping";
 import { memo, type ReactNode, useRef } from "react";
@@ -410,8 +412,8 @@ export interface ThreadRowContext {
   readonly sidebarPane: boolean;
   /** The thread's environment is checking in, so the row can be out of date. */
   readonly syncing?: boolean;
-  /** Set by the row while a change of its thread waits on the device. */
-  readonly pendingSync?: boolean;
+  /** How long the device keeps the change of its thread that waits on it, when one does. */
+  readonly pendingSync?: OutboxKeeping;
 }
 
 function threadRowContextsEqual(left: ThreadRowContext, right: ThreadRowContext) {
@@ -533,10 +535,15 @@ const GOAL_STATUS: StatusEntry = {
   icon: "circle.dashed",
   color: (theme) => theme.working,
 };
-const PENDING_SYNC_STATUS: StatusEntry = {
-  label: msg({ context: "thread waiting to sync with its environment" })`Pending`,
+const pendingSyncStatus = (keeping: OutboxKeeping): StatusEntry => ({
+  label: waitingChangeLabel(keeping),
   icon: "tray.and.arrow.up",
-  color: (theme) => theme.muted,
+  color: (theme) => (keeping === "kept" ? theme.muted : theme.warningForeground),
+});
+const PENDING_SYNC_STATUS: Readonly<Record<OutboxKeeping, StatusEntry>> = {
+  kept: pendingSyncStatus("kept"),
+  "may-be-removed": pendingSyncStatus("may-be-removed"),
+  "until-closed": pendingSyncStatus("until-closed"),
 };
 const DONE_STATUS: StatusEntry = {
   label: msg({ context: "thread status, turn finished" })`Done`,
@@ -552,13 +559,16 @@ function preloadRowIcons(theme: Theme, tone: ThreadRowTone) {
   preloadedTones.add(tone);
   const attention = tone.status ?? theme.warningForeground;
   preloadIcons([
-    ...[...Object.values(STATUS_BY_STATUS), GOAL_STATUS, PENDING_SYNC_STATUS, DONE_STATUS].map(
-      (entry) => ({
-        name: entry.icon,
-        size: 13,
-        color: tone.status ?? entry.color(theme),
-      }),
-    ),
+    ...[
+      ...Object.values(STATUS_BY_STATUS),
+      GOAL_STATUS,
+      ...Object.values(PENDING_SYNC_STATUS),
+      DONE_STATUS,
+    ].map((entry) => ({
+      name: entry.icon,
+      size: 13,
+      color: tone.status ?? entry.color(theme),
+    })),
     { name: "alarm.fill", size: 13, color: tone.status ?? theme.working },
     { name: "alarm", size: 12, color: tone.status === null ? theme.working : tone.muted },
     { name: "exclamationmark.triangle", size: 11, color: attention },
@@ -584,11 +594,11 @@ type StatusThread = Parameters<typeof resolveThreadListRowStatus>[0] &
 function threadCardStatus(
   thread: StatusThread,
   wokeAt: string | null,
-  { selected, syncing = false, pendingSync = false, multiSelected }: CardContext,
+  { selected, syncing = false, pendingSync, multiSelected }: CardContext,
 ) {
   const status = resolveThreadListRowStatus(thread);
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
-  const showsWoke = status === "ready" && wokeAt !== null && !pendingSync;
+  const showsWoke = status === "ready" && wokeAt !== null && pendingSync === undefined;
   const busy = status === "preparing" || status === "working" || status === "waiting";
   const recede = shouldRecedeThreadListRow({
     status,
@@ -601,7 +611,7 @@ function threadCardStatus(
     status,
     showsWoke,
     entry: pendingSync
-      ? PENDING_SYNC_STATUS
+      ? PENDING_SYNC_STATUS[pendingSync]
       : status === "working" && thread.goal?.status === "active"
         ? GOAL_STATUS
         : // A completion read from rows that are still checking in can be old news.
@@ -1288,10 +1298,12 @@ function ThreadListRowView(props: ThreadRowData) {
   const splitRole = useSplitRole();
   const { item } = props;
   const { thread, variant } = item.item;
-  const pendingSync = useAtomValue(
+  const waitsToSync = useAtomValue(
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),
   );
+  const keeping = useAtomValue(threadEnvironment.outboxKeepingAtom);
+  const pendingSync = waitsToSync ? keeping : undefined;
   const context: ThreadRowContext = pendingSync ? { ...props.context, pendingSync } : props.context;
   const snoozedRow = item.item.snoozed;
   const project = context.project;
@@ -1860,7 +1872,7 @@ function ThreadListRowView(props: ThreadRowData) {
           </View>
         ) : (
           <Text fontSize={14} color={tone.tertiary}>
-            {pendingSync ? m(PENDING_SYNC_STATUS.label) : item.timeLabel}
+            {pendingSync ? m(PENDING_SYNC_STATUS[pendingSync].label) : item.timeLabel}
           </Text>
         )}
       </View>

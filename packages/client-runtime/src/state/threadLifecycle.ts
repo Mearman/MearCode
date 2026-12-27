@@ -16,7 +16,7 @@ import {
   shareBranchPullRequestLinks,
 } from "../threadPullRequests.ts";
 import { applyStoredTriage, queuedThreadIds } from "./commandOutbox.ts";
-import { outboxNotices } from "./outboxNotices.ts";
+import { type ClosedOutboxNotice, outboxNotices } from "./outboxNotices.ts";
 import { type AtomCommand, provideAtomRuntime } from "./runtime.ts";
 import { getShellArrayReplacementIndex, replaceShellArrayAt } from "./shellReducer.ts";
 import {
@@ -167,6 +167,17 @@ export function createOptimisticThreadLifecycle<R, E>(
       ),
   };
 
+  /** Applies the person's answer to a notice, after which it is not shown again. */
+  const closeOutboxNotice: AtomCommand<ClosedOutboxNotice, void, CommandOutboxStorageError | E> = {
+    label: "environment-data:commands:thread:close-outbox-notice",
+    run: (registry, { about, answer }) =>
+      ThreadCommandQueue.use((queue) =>
+        about.type === "failed"
+          ? Effect.asVoid(queue.discard(about.commandId))
+          : queue.settleUnreadable(about.ids, answer === "delete" ? "delete" : "keep"),
+      ).pipe(provideAtomRuntime(registry, runtime)),
+  };
+
   const through = <Input extends { readonly threadId: ThreadId }, A, CE, B, BE>(
     command: AtomCommand<Target<Input>, A, CE>,
     run: (
@@ -231,6 +242,7 @@ export function createOptimisticThreadLifecycle<R, E>(
     outboxNoticesAtom,
     outboxKeepingAtom,
     discardStored,
+    closeOutboxNotice,
     wrap,
     queueWhenOffline,
     cancelQueued,

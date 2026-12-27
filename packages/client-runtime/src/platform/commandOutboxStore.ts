@@ -8,11 +8,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import { MarkedText, translatableMessage } from "../errors/translatable.ts";
-import {
-  type CommandOutboxEntries,
-  CommandOutboxEntry,
-  type HistoryCursor,
-} from "./storedAction.ts";
+import { type CommandOutboxEntries, CommandOutboxEntry, HistoryCursor } from "./storedAction.ts";
 
 export class CommandOutboxStorageError extends Schema.TaggedError<CommandOutboxStorageError>()(
   "CommandOutboxStorageError",
@@ -34,8 +30,14 @@ export type OutboxKeeping = "kept" | "may-be-removed" | "until-closed";
 
 export interface CommandOutboxContents {
   readonly entries: CommandOutboxEntries;
-  /** Entries this version cannot decode, as they are stored. They stay stored. */
-  readonly unreadable: ReadonlyArray<unknown>;
+  /** Entries this version cannot decode. They stay stored until the person deletes them. */
+  readonly unreadable: ReadonlyArray<UnreadableEntry>;
+}
+
+export interface UnreadableEntry {
+  readonly id: string;
+  /** The person was told of it and chose to keep it. */
+  readonly kept: boolean;
 }
 
 /**
@@ -46,6 +48,11 @@ export interface CommandOutboxStoreShape {
   /** Stores `change(entries)` in one step. Returning `entries` itself only reads. */
   readonly update: (
     change: (entries: CommandOutboxEntries) => CommandOutboxEntries,
+  ) => Effect.Effect<CommandOutboxContents, CommandOutboxStorageError>;
+  /** Applies what the person chose for entries that cannot be read, and leaves any other alone. */
+  readonly settleUnreadable: (
+    ids: ReadonlyArray<string>,
+    choice: "keep" | "delete",
   ) => Effect.Effect<CommandOutboxContents, CommandOutboxStorageError>;
   /** For an environment that a person removed. Entries that cannot be read stay. */
   readonly clearEnvironment: (
@@ -67,10 +74,20 @@ export interface CommandOutboxStoreShape {
   readonly newestReached: (environmentId: EnvironmentId) => HistoryCursor | undefined;
 }
 
+/**
+ * What is stored. The points that attempted entries reached are apart from the entries, because a
+ * thread at work adds to them with every batch of events.
+ */
+export interface OutboxDocuments {
+  readonly entries: string | null;
+  readonly cursors: string | null;
+}
+export type OutboxChange = { readonly [Name in keyof OutboxDocuments]?: string };
+
 export interface CommandOutboxStorage {
-  /** Replaces the stored text with `next(stored)`, or keeps it when that is null. */
+  /** Replaces the documents that `next(stored)` names, in one step and the entries first. */
   readonly modify: (
-    next: (stored: string | null) => string | null,
+    next: (stored: OutboxDocuments) => OutboxChange,
   ) => Effect.Effect<void, CommandOutboxStorageError>;
   readonly changes?: Stream.Stream<void>;
   readonly keeping: Stream.Stream<OutboxKeeping>;
@@ -85,21 +102,27 @@ export interface CommandOutboxStorage {
 }
 
 const StoredDocument = Schema.fromJsonString(
-  Schema.Struct({ entries: Schema.Array(Schema.Unknown) }),
+  Schema.Struct({
+    entries: Schema.Array(Schema.Unknown),
+    /** Ids of unreadable entries that the person chose to keep. */
+    kept: Schema.optionalKey(Schema.Array(Schema.String)),
+  }),
 );
+const StoredCursors = Schema.fromJsonString(
+  Schema.Record(Schema.String, Schema.Array(HistoryCursor)),
+);
+const decodeCursors = Schema.decodeUnknownOption(StoredCursors);
+const encodeCursors = Schema.encodeSync(StoredCursors);
 const decodeDocument = Schema.decodeUnknownOption(StoredDocument);
 const encodeDocument = Schema.encodeSync(StoredDocument);
 const decodeEntry = Schema.decodeUnknownOption(CommandOutboxEntry);
 const encodeEntry = Schema.encodeSync(CommandOutboxEntry);
 
-/** The stored text's entries as they are stored. Text that is no document is one unreadable entry. */
-const rawEntries = (text: string | null): ReadonlyArray<unknown> =>
+/** The stored text with its entries as they are. Text that is no document is one unreadable entry. */
+const rawDocument = (text: string | null): typeof StoredDocument.Type =>
   text === null
-    ? []
-    : Option.match(decodeDocument(text), {
-        onNone: () => [text],
-        onSome: ({ entries }) => entries,
-      });
+    ? { entries: [] }
+    : Option.getOrElse(decodeDocument(text), () => ({ entries: [text] }));
 
 const LegacyTriage = Schema.Struct({
   environmentId: EnvironmentId,
@@ -139,6 +162,9 @@ const hasCommandId = Schema.is(Schema.Struct({ commandId: Schema.String }));
 /** Tells whether an entry is already stored, also one that cannot be decoded. */
 const identityOf = (raw: unknown) => (hasCommandId(raw) ? raw.commandId : JSON.stringify(raw));
 
+const storedCursors = (text: string | null): typeof StoredCursors.Type =>
+  text === null ? {} : Option.getOrElse(decodeCursors(text), () => ({}));
+
 /** The server's run. A shell's log id also names the policy that its rows were read under. */
 export const serverRunOf = (eventLogId: string) => eventLogId.replace(/@.*$/, "");
 
@@ -169,12 +195,14 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
           const text = yield* legacy.read;
           if (text === null) return;
           yield* storage.modify((stored) => {
-            const held = rawEntries(stored);
-            const ids = new Set(held.map(identityOf));
-            const added = rawEntries(text)
-              .filter((raw) => !ids.has(identityOf(raw)))
+            const held = rawDocument(stored.entries);
+            const ids = new Set(held.entries.map(identityOf));
+            const added = rawDocument(text)
+              .entries.filter((raw) => !ids.has(identityOf(raw)))
               .map(importedEntry);
-            return added.length === 0 ? null : encodeDocument({ entries: [...held, ...added] });
+            return added.length === 0
+              ? {}
+              : { entries: encodeDocument({ ...held, entries: [...held.entries, ...added] }) };
           });
           yield* legacy.remove(text);
         });
@@ -188,32 +216,67 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
           ),
         );
 
-  const update: CommandOutboxStoreShape["update"] = (change) =>
+  const modify = (
+    change: (contents: CommandOutboxContents) => {
+      readonly entries: CommandOutboxEntries;
+      readonly unreadable: ReadonlyArray<UnreadableEntry>;
+    },
+  ) =>
     lock.withPermits(1)(
       importLegacy.pipe(
         Effect.andThen(
           Effect.suspend(() => {
             let contents: CommandOutboxContents = { entries: [], unreadable: [] };
             return storage
-              .modify((text) => {
+              .modify((texts) => {
+                const document = rawDocument(texts.entries);
+                const reached = storedCursors(texts.cursors);
                 const raws = new Map<CommandOutboxEntry, unknown>();
-                const unreadable: Array<unknown> = [];
-                for (const raw of rawEntries(text)) {
+                const unreadable = new Map<UnreadableEntry, unknown>();
+                for (const raw of document.entries) {
                   const entry = Option.getOrUndefined(decodeEntry(raw));
-                  if (entry === undefined) unreadable.push(raw);
-                  else raws.set(entry, raw);
+                  if (entry === undefined) {
+                    const id = identityOf(raw);
+                    unreadable.set({ id, kept: document.kept?.includes(id) === true }, raw);
+                    continue;
+                  }
+                  const cursors = (reached[entry.commandId] ?? []).reduce(
+                    withCursor,
+                    entry.cursors,
+                  );
+                  raws.set(cursors === entry.cursors ? entry : { ...entry, cursors }, raw);
                 }
-                const stored = [...raws.keys()];
-                const entries = change(stored);
-                contents = { entries, unreadable };
-                return entries === stored
-                  ? null
-                  : encodeDocument({
-                      entries: [
-                        ...entries.map((entry) => raws.get(entry) ?? encodeEntry(entry)),
-                        ...unreadable,
-                      ],
-                    });
+                const stored = { entries: [...raws.keys()], unreadable: [...unreadable.keys()] };
+                contents = change(stored);
+                if (
+                  contents.entries === stored.entries &&
+                  contents.unreadable === stored.unreadable
+                ) {
+                  return {};
+                }
+                const kept = contents.unreadable.flatMap((entry) => (entry.kept ? entry.id : []));
+                const isAttempted = new Set<string>(
+                  contents.entries.flatMap((entry) =>
+                    entry.state === "attempted" ? entry.commandId : [],
+                  ),
+                );
+                const cursors = Object.entries(reached).filter(([id]) => isAttempted.has(id));
+                return {
+                  entries: encodeDocument({
+                    entries: [
+                      ...contents.entries.map((entry) => raws.get(entry) ?? encodeEntry(entry)),
+                      ...contents.unreadable.map(
+                        (entry) =>
+                          unreadable.get(entry) ??
+                          document.entries.find((raw) => identityOf(raw) === entry.id),
+                      ),
+                    ],
+                    ...(kept.length === 0 ? {} : { kept }),
+                  }),
+                  ...(cursors.length === Object.keys(reached).length
+                    ? {}
+                    : { cursors: encodeCursors(Object.fromEntries(cursors)) }),
+                };
               })
               .pipe(
                 Effect.map(() => {
@@ -225,11 +288,39 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
         ),
       ),
     );
+  const update: CommandOutboxStoreShape["update"] = (change) =>
+    modify((contents) => ({ ...contents, entries: change(contents.entries) }));
+
+  /** Adds `reached` to the cursors of `ids`, without touching the entries. */
+  const addCursor = (ids: ReadonlyArray<CommandId>, reached: HistoryCursor) =>
+    lock.withPermits(1)(
+      storage.modify(({ cursors }) => {
+        const held = storedCursors(cursors);
+        const added = ids.flatMap((id) => {
+          const before = held[id] ?? [];
+          const after = withCursor(before, reached);
+          return after === before ? [] : [[id, after] as const];
+        });
+        return added.length === 0
+          ? {}
+          : { cursors: encodeCursors({ ...held, ...Object.fromEntries(added) }) };
+      }),
+    );
 
   return {
     update,
     changes: storage.changes ?? Stream.empty,
     keeping: storage.keeping,
+    settleUnreadable: (ids, choice) =>
+      modify((contents) => ({
+        ...contents,
+        unreadable:
+          choice === "delete"
+            ? contents.unreadable.filter(({ id }) => !ids.includes(id))
+            : contents.unreadable.map((entry) =>
+                ids.includes(entry.id) ? { ...entry, kept: true } : entry,
+              ),
+      })),
     clearEnvironment: (environmentId) =>
       update((entries) =>
         entries.some((entry) => entry.environmentId === environmentId)
@@ -238,44 +329,46 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
       ).pipe(Effect.asVoid),
     newestReached: (environmentId) => newest.get(environmentId),
     recordReached: (environmentId, { eventLogId, snapshotSequence }) =>
-      Effect.suspend(() => {
-        if (eventLogId === undefined) return Effect.void;
+      Effect.gen(function* () {
+        if (eventLogId === undefined) return;
         const reached = { eventLogId: serverRunOf(eventLogId), sequence: snapshotSequence };
         const previous = newest.get(environmentId);
-        const sameRun = previous?.eventLogId === reached.eventLogId;
-        if (!sameRun || previous.sequence < reached.sequence) newest.set(environmentId, reached);
+        const isKnownRun = previous?.eventLogId === reached.eventLogId;
+        if (!isKnownRun || previous.sequence < reached.sequence) {
+          newest.set(environmentId, reached);
+        }
+        // Every event of a working thread comes by here. The entries are read for a run that is new
+        // to this process, where another tab or an earlier start may have attempted something.
+        if (!isKnownRun) yield* update((entries) => entries);
         const lacks = (entry: CommandOutboxEntry) =>
           entry.environmentId === environmentId &&
           entry.state === "attempted" &&
           withCursor(entry.cursors, reached) !== entry.cursors;
-        // Every event of a working thread comes by here. Storage is read for a run that is new to
-        // this process, where another tab or an earlier start may have attempted something.
-        if (sameRun && !known.some(lacks)) return Effect.void;
-        return update((entries) =>
-          entries.some(lacks)
-            ? entries.map((entry) =>
-                lacks(entry) ? { ...entry, cursors: withCursor(entry.cursors, reached) } : entry,
-              )
-            : entries,
-        ).pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("Could not store how far the environment was synced.").pipe(
-              Effect.annotateLogs({ environmentId, cause: error.cause }),
-            ),
-          ),
-          Effect.asVoid,
+        const lacking = known.filter(lacks).map((entry) => entry.commandId);
+        if (lacking.length === 0) return;
+        yield* addCursor(lacking, reached);
+        known = known.map((entry) =>
+          lacking.includes(entry.commandId)
+            ? { ...entry, cursors: withCursor(entry.cursors, reached) }
+            : entry,
         );
-      }),
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not store how far the environment was synced.").pipe(
+            Effect.annotateLogs({ environmentId, cause: error.cause }),
+          ),
+        ),
+      ),
   };
 }
 
 /** Storage for as long as the process runs, for tests and browsers that offer nothing else. */
 export const memoryCommandOutboxStorage = (): CommandOutboxStorage => {
-  let text: string | null = null;
+  let documents: OutboxDocuments = { entries: null, cursors: null };
   return {
     modify: (next) =>
       Effect.sync(() => {
-        text = next(text) ?? text;
+        documents = { ...documents, ...next(documents) };
       }),
     keeping: Stream.make("until-closed"),
   };
@@ -294,11 +387,11 @@ export const fileCommandOutboxStorage = (
   files: CommandOutboxFiles,
   keeping: OutboxKeeping,
 ): CommandOutboxStorage => {
-  const name = "command-outbox.json";
+  const names = { entries: "command-outbox.json", cursors: "command-outbox-cursors.json" };
   const legacyName = "thread-triage-outbox.json";
   // Once read, memory matches the files, so the read on each shell status change (several per
   // resume) skips the disk.
-  let stored: string | null | undefined;
+  let stored: OutboxDocuments | undefined;
   let legacy: string | null | undefined;
   // An interrupted step's promise keeps running, so steps queue here rather than on the fiber.
   let settled: Promise<void> = Promise.resolve();
@@ -318,11 +411,19 @@ export const fileCommandOutboxStorage = (
     keeping: Stream.make(keeping),
     modify: (next) =>
       inOrder(async () => {
-        if (stored === undefined) stored = await files.read(name);
-        const text = next(stored);
-        if (text === null) return;
-        await files.write(name, text);
-        stored = text;
+        stored ??= {
+          entries: await files.read(names.entries),
+          cursors: await files.read(names.cursors),
+        };
+        const { entries, cursors } = next(stored);
+        if (entries !== undefined) {
+          await files.write(names.entries, entries);
+          stored = { ...stored, entries };
+        }
+        if (cursors !== undefined) {
+          await files.write(names.cursors, cursors);
+          stored = { ...stored, cursors };
+        }
       }),
     legacy: {
       read: Effect.suspend(() =>

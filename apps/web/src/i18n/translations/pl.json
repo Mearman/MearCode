@@ -1363,10 +1363,23 @@
   "87bf9917a9349f91": [["hours"], "h ", ["minutes"], "m"],
   "16fdda75ed209332": "Środowisko nie ma sesji.",
   "73697a9ce78c8797": "Środowisko źródłowe nie jest połączone.",
+  "f25d1a5473d68fad": "Usuń",
+  "19aa1f4a37e6cbd0": "Zachowaj",
   "c7675b0879b1857c": "Wątek zmienił się w międzyczasie, więc tego nie zastosowano.",
   "ea49a77870c5c534": "Wątku nie ma już na liście.",
   "6f9d905941d0b9f6": "To mogło już zostać zastosowane, więc nie wysłano tego ponownie.",
   "9256181b4c24842a": "Uśpienie skończyło się, zanim można je było wysłać.",
+  "62b675d31e7837e4": "Odpowiedź już została udzielona.",
+  "82121de951b57722": "Prośba wygasła.",
+  "b03f2a005144db46": "Tura, której to dotyczyło, już się zakończyła.",
+  "3734eb71d5e82c2f": "Ponowne uruchomienie przerwało turę, której to dotyczyło.",
+  "b744c868948ab41e": "Tura, której to dotyczyło, została zatrzymana.",
+  "a79a822c6ea4eacb": "Środowisko nie zna tury, której to dotyczyło.",
+  "62f7e9ae034428a2": "Wątek przeniesiono do innego środowiska.",
+  "eb580cc177f87929": "To połączenie na to nie pozwala.",
+  "c59425b9597aac40": "Tryb wątku zmienił się w międzyczasie.",
+  "02642eec9cc77ca3": "Wątek został w międzyczasie zatrzymany lub wstrzymany.",
+  "0d862c6b02b86a56": "Wycofano to, zanim dotarło.",
   "acf47738aaece886": "Środowisko to odrzuciło.",
   "ac0102b5ec3c6af7": "Wątek nie został dokończony",
   "1c7ec5b1db103126": ["Wątek „", ["thread"], "” nie został dokończony"],
@@ -1374,19 +1387,20 @@
   "d6a1aa0fc131f430": ["Wątek „", ["thread"], "” nie został uśpiony"],
   "e5b2930581e7109b": "Zapisana czynność nie została wysłana",
   "45a7caa9e7f712d9": "Nie można odczytać niektórych zapisanych zmian",
-  "f036897ef7caa9bb": [
+  "dd3ef166dae18478": [
     [
       "count",
       "plural",
       {
-        "one": ["Ta wersja nie może odczytać ", ["count"], " zmiany zapisanej na tym urządzeniu. Zmiana została zachowana i nie została wysłana."],
-        "few": ["Ta wersja nie może odczytać ", ["count"], " zmian zapisanych na tym urządzeniu. Zmiany zostały zachowane i nie zostały wysłane."],
-        "many": ["Ta wersja nie może odczytać ", ["count"], " zmian zapisanych na tym urządzeniu. Zmiany zostały zachowane i nie zostały wysłane."],
-        "other": ["Ta wersja nie może odczytać ", ["count"], " zmiany zapisanych na tym urządzeniu. Zmiany zostały zachowane i nie zostały wysłane."]
+        "one": ["Ta wersja nie może odczytać ", ["count"], " zmiany zapisanej na tym urządzeniu, więc jej nie wysłano. Może uda się to w późniejszej wersji."],
+        "few": ["Ta wersja nie może odczytać ", ["count"], " zmian zapisanych na tym urządzeniu, więc ich nie wysłano. Może uda się to w późniejszej wersji."],
+        "many": ["Ta wersja nie może odczytać ", ["count"], " zmian zapisanych na tym urządzeniu, więc ich nie wysłano. Może uda się to w późniejszej wersji."],
+        "other": ["Ta wersja nie może odczytać ", ["count"], " zmiany zapisanych na tym urządzeniu, więc ich nie wysłano. Może uda się to w późniejszej wersji."]
       }
     ]
   ],
   "acc03b4574ee55a1": "Oczekujące",
+  "2e24961ec7c6c03d": "Może przepaść",
   "62f63baa5c1beb19": "Oczekiwanie na synchronizację ze swoim środowiskiem",
   "48827272758b9af4": "Czeka na synchronizację ze swoim środowiskiem. To urządzenie może wcześniej usunąć zmianę, a okno prywatne robi to przy zamknięciu.",
   "6624612c3a2fadc3": "Nie zapisano",

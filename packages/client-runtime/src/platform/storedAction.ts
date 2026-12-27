@@ -113,6 +113,11 @@ export const CommandOutboxEntry = Schema.Struct({
    */
   state: Schema.Literals(["waiting", "attempted", "failed"]),
   failure: Schema.optionalKey(CommandOutboxFailure),
+  /**
+   * Until when, in epoch milliseconds, the attempt can still be under way. Another tab that finds
+   * the entry does not give up on it before that.
+   */
+  inFlightUntil: Schema.optionalKey(Schema.Number),
   /** Took the place of an attempted entry of the same kind, which may have reached the server. */
   replacedAttempted: Schema.optionalKey(Schema.Literal(true)),
   /**

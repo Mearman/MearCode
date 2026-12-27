@@ -1,6 +1,8 @@
 import {
   CommandOutboxStorageError,
   makeCommandOutboxStore,
+  type OutboxChange,
+  type OutboxDocuments,
   type OutboxKeeping,
 } from "@t3tools/client-runtime/platform";
 import * as Effect from "effect/Effect";
@@ -8,7 +10,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
 const NAME = "t3code:command-outbox";
-const KEY = "document";
+const KEYS = ["entries", "cursors"] as const;
 /** The `localStorage` key and Web Lock of versions before this store. */
 const LEGACY_NAME = "t3code:thread-triage-outbox";
 
@@ -27,30 +29,34 @@ const openDatabase = () =>
   });
 
 /**
- * Replaces the text in one transaction, and tells whether it did. IndexedDB runs read-write
+ * Replaces the documents in one transaction, and tells what it changed. IndexedDB runs read-write
  * transactions on one store in turn, across tabs and also on plain HTTP pages, which have no Web
  * Locks.
  */
 const modifyIn = (
   database: IDBDatabase,
   signal: AbortSignal,
-  next: (stored: string | null) => string | null,
+  next: (stored: OutboxDocuments) => OutboxChange,
 ) =>
-  new Promise<boolean>((resolve, reject) => {
+  new Promise<OutboxChange>((resolve, reject) => {
     const transaction = database.transaction(NAME, "readwrite", { durability: "strict" });
-    let wrote = false;
+    let change: OutboxChange = {};
     let failure: unknown;
-    transaction.oncomplete = () => resolve(wrote);
+    transaction.oncomplete = () => resolve(change);
     transaction.onabort = () => reject(failure ?? transaction.error);
     const store = transaction.objectStore(NAME);
-    const read = store.get(KEY);
-    read.onsuccess = () => {
+    const entries: IDBRequest<unknown> = store.get("entries");
+    const cursors: IDBRequest<unknown> = store.get("cursors");
+    const textOf = ({ result }: IDBRequest<unknown>) =>
+      typeof result === "string" ? result : null;
+    // Requests of one transaction succeed in order, so both are read by now.
+    cursors.onsuccess = () => {
       if (signal.aborted) return;
       try {
-        const text = next(typeof read.result === "string" ? read.result : null);
-        if (text === null) return;
-        store.put(text, KEY);
-        wrote = true;
+        change = next({ entries: textOf(entries), cursors: textOf(cursors) });
+        for (const key of KEYS) {
+          if (change[key] !== undefined) store.put(change[key], key);
+        }
       } catch (cause) {
         failure = cause;
         transaction.abort();
@@ -68,9 +74,9 @@ export function makeBrowserCommandOutboxStore() {
     for (const listener of keepingListeners) listener(next);
   };
 
-  // Null where the browser offers no storage: `text` then lasts as long as the page.
+  // Null where the browser offers no storage: `documents` then last as long as the page.
   let database: Promise<IDBDatabase | null> | undefined;
-  let text: string | null = null;
+  let documents: OutboxDocuments = { entries: null, cursors: null };
   const forgetDatabase = () => {
     database = undefined;
   };
@@ -110,10 +116,11 @@ export function makeBrowserCommandOutboxStore() {
       attempt(async (signal) => {
         const open = await opened();
         if (open === null) {
-          text = next(text) ?? text;
+          documents = { ...documents, ...next(documents) };
           return;
         }
-        if (!(await modifyIn(open, signal, next))) return;
+        // Other tabs read the points again whenever they need them.
+        if ((await modifyIn(open, signal, next)).entries === undefined) return;
         tabs()?.postMessage(null);
         void askToKeep();
       }),

@@ -1,4 +1,9 @@
-import { presentOutboxNotices } from "@t3tools/client-runtime/state/outbox-notices";
+import {
+  DELETE_UNREADABLE,
+  KEEP_UNREADABLE,
+  type OutboxNoticeAnswer,
+  presentOutboxNotices,
+} from "@t3tools/client-runtime/state/outbox-notices";
 import { getMessages, msg } from "gt-react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
@@ -10,14 +15,23 @@ export const installOutboxNotice = () =>
   presentOutboxNotices({
     registry: appAtomRegistry,
     noticesAtom: threadEnvironment.outboxNoticesAtom,
-    discard: threadEnvironment.discardStored,
-    show: async ({ title, description }) => {
+    close: threadEnvironment.closeOutboxNotice,
+    show: async ({ title, description, about }) => {
       const m = await getMessages();
-      await new Promise<void>((resolve) =>
+      return new Promise<OutboxNoticeAnswer>((resolve) =>
         Dialog.alert(
           m(title),
           m(description),
-          [{ text: m(msg("Got it")), onPress: () => resolve() }],
+          about.type === "failed"
+            ? [{ text: m(msg("Got it")), onPress: () => resolve("dismiss") }]
+            : [
+                { text: m(KEEP_UNREADABLE), style: "cancel", onPress: () => resolve("dismiss") },
+                {
+                  text: m(DELETE_UNREADABLE),
+                  style: "destructive",
+                  onPress: () => resolve("delete"),
+                },
+              ],
           { cancelable: false },
         ),
       );

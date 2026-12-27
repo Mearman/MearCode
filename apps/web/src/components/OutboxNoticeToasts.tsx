@@ -1,4 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  DELETE_UNREADABLE,
+  type OutboxNoticeAnswer,
+} from "@t3tools/client-runtime/state/outbox-notices";
 import { useMessages } from "gt-react";
 import { useEffect, useRef } from "react";
 
@@ -11,8 +15,8 @@ import { stackedThreadToast } from "./ui/toastHelpers";
 export function OutboxNoticeToasts() {
   const m = useMessages();
   const notices = useAtomValue(threadEnvironment.outboxNoticesAtom);
-  const discard = useAtomCommand(threadEnvironment.discardStored);
-  // Null once closed here: what cannot be read stays stored and is shown again after a reload.
+  const closeNotice = useAtomCommand(threadEnvironment.closeOutboxNotice);
+  // Null once answered here, until the notice is gone.
   const toasts = useRef(new Map<string, ReturnType<typeof toastManager.add> | null>());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens and closes imperative toastManager toasts to match the stored notices
@@ -24,24 +28,45 @@ export function OutboxNoticeToasts() {
       // Dismissed in another tab.
       if (toastId !== null) toastManager.close(toastId);
     }
-    for (const { id, commandId, title, description } of notices) {
+    for (const { id, title, description, about } of notices) {
       if (toasts.current.has(id)) continue;
+      const answer = (given: OutboxNoticeAnswer) => {
+        // Closed by this component, or answered already.
+        if (toasts.current.get(id) !== toastId) return;
+        toasts.current.set(id, null);
+        toastManager.close(toastId);
+        void closeNotice({ about, answer: given });
+      };
       const toastId = toastManager.add({
         ...stackedThreadToast({
           type: "warning",
           title: m(title),
           description: m(description),
           timeout: 0,
+          ...(about.type === "failed"
+            ? {}
+            : {
+                actionProps: {
+                  children: m(DELETE_UNREADABLE),
+                  onClick: () => answer("delete"),
+                },
+              }),
         }),
-        onClose: () => {
-          if (!toasts.current.has(id)) return;
-          toasts.current.set(id, null);
-          if (commandId !== undefined) void discard(commandId);
-        },
+        onClose: () => answer("dismiss"),
       });
       toasts.current.set(id, toastId);
     }
-  }, [notices, m, discard]);
+  }, [notices, m, closeNotice]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the toasts outlive this component, and the next mount would add them again
+  useEffect(() => {
+    const open = toasts.current;
+    return () => {
+      const ids = [...open.values()];
+      open.clear();
+      for (const toastId of ids) if (toastId !== null) toastManager.close(toastId);
+    };
+  }, []);
 
   return null;
 }

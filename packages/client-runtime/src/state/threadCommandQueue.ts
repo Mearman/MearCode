@@ -134,6 +134,11 @@ export class ThreadCommandQueue extends Context.Service<
      * failed. False, with the entry kept, for one that the server may have.
      */
     readonly discard: (commandId: CommandId) => Effect.Effect<boolean, CommandOutboxStorageError>;
+    /** Applies what the person chose for stored entries that this version cannot read. */
+    readonly settleUnreadable: (
+      ids: ReadonlyArray<string>,
+      choice: "keep" | "delete",
+    ) => Effect.Effect<void, CommandOutboxStorageError>;
     /** How long the device keeps what is stored, then each change. */
     readonly keeping: Stream.Stream<OutboxKeeping>;
     /** The environment's updates its shell may not reflect yet, then each change. */
@@ -290,6 +295,7 @@ const make = Effect.gen(function* () {
     stored: outbox.stored,
     storedFor: outbox.entriesOf,
     discard: outbox.discard,
+    settleUnreadable: outbox.settleUnreadable,
     keeping: outbox.keeping,
     pending,
     snapshots: (environmentId) =>

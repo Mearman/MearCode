@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -41,6 +42,7 @@ import {
   isAuthorizationFailure,
   isLostTransportCause,
   requestInSession,
+  subscriptionRetryDelay,
 } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import {
@@ -56,6 +58,7 @@ import * as ThreadShellUpdates from "./threadShellUpdates.ts";
 export type OutboxFailureReason =
   | "thread-changed"
   | "thread-gone"
+  /** An attempt whose outcome nobody can tell. */
   | "history-lost"
   | "ended"
   | "refused";
@@ -91,6 +94,12 @@ const isOnThread = (thread: ScopedThreadRef) => (entry: CommandOutboxEntry) =>
   entry.environmentId === thread.environmentId && entry.threadId === thread.threadId;
 const mayHaveRun = (entry: CommandOutboxEntry) =>
   entry.state === "attempted" || entry.replacedAttempted === true;
+
+const FIRST_RETRY_DELAY = Duration.seconds(1);
+/** How long an attempt waits for its answer. The connection can stay up without one. */
+const SEND_TIMEOUT = Duration.seconds(60);
+/** Longer than the timeout: a page in the background runs its timers late. */
+const IN_FLIGHT = Duration.seconds(90);
 
 /** Cursors are left out: they change without anything to show. */
 const isSameEntry = (a: CommandOutboxEntry, b: CommandOutboxEntry) =>
@@ -166,7 +175,11 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
       Effect.tap((stored) =>
         SubscriptionRef.update(contents, (current) =>
           sameEntries(current.entries, stored.entries) &&
-          current.unreadable.length === stored.unreadable.length
+          current.unreadable.length === stored.unreadable.length &&
+          current.unreadable.every(
+            ({ id, kept }, index) =>
+              id === stored.unreadable[index]!.id && kept === stored.unreadable[index]!.kept,
+          )
             ? current
             : { ...stored, entries: reuseEntries(current.entries, stored.entries) },
         ),
@@ -179,6 +192,11 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     input.shells
       .changes(environmentId)
       .pipe(Stream.runHead, Effect.map(Option.getOrElse(() => EMPTY_SHELL_STATE)));
+  /**
+   * The session of this process's last attempt at an entry. On the same session the server is the
+   * one that got it, so it answers a repeat from its receipt.
+   */
+  const attempts = new Map<CommandId, RpcSession>();
   /** Never fails: an entry that stays stored is judged again on the next synchronized shell. */
   const forget = (commandIds: ReadonlyArray<CommandId>) =>
     commandIds.length === 0
@@ -187,7 +205,10 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
           stored.some((entry) => commandIds.includes(entry.commandId))
             ? stored.filter((entry) => !commandIds.includes(entry.commandId))
             : stored,
-        ).pipe(Effect.ignore);
+        ).pipe(
+          Effect.ignore,
+          Effect.andThen(Effect.sync(() => commandIds.forEach((id) => attempts.delete(id)))),
+        );
   /** Replaces the entry if it is still stored, and tells whether it is. */
   const revise = (
     commandId: CommandId,
@@ -199,8 +220,30 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
         : stored,
     ).pipe(Effect.map((stored) => stored.some((entry) => entry.commandId === commandId)));
   const fail = (commandId: CommandId, failure: CommandOutboxFailure) =>
-    revise(commandId, (entry) => ({ ...entry, state: "failed", failure })).pipe(Effect.ignore);
-  const giveUp = (commandId: CommandId, reason: OutboxFailureReason) => fail(commandId, { reason });
+    revise(commandId, (entry) => ({ ...entry, state: "failed", failure })).pipe(
+      Effect.ignore,
+      Effect.andThen(Effect.sync(() => attempts.delete(commandId))),
+      Effect.as("done" as const),
+    );
+  /** Gives up on the entry as it was judged, or leaves it while another tab can be sending it. */
+  const giveUp = Effect.fnUntraced(function* (
+    judged: CommandOutboxEntry,
+    reason: OutboxFailureReason,
+  ) {
+    const { commandId, state, inFlightUntil = 0 } = judged;
+    if (state === "attempted" && !attempts.has(commandId)) {
+      const left = inFlightUntil - DateTime.toEpochMillis(yield* DateTime.now);
+      // Never longer than an attempt lasts, whatever was done to the clock.
+      if (left > 0 && left <= Duration.toMillis(IN_FLIGHT)) return "later" as const;
+    }
+    yield* revise(commandId, (entry) =>
+      entry.state === state && (entry.inFlightUntil ?? 0) === inFlightUntil
+        ? { ...entry, state: "failed", failure: { reason } }
+        : entry,
+    ).pipe(Effect.ignore);
+    attempts.delete(commandId);
+    return "done" as const;
+  });
 
   /** The newest point the device has reached, which can be ahead of the shell in an open thread. */
   const reachedCursor = (
@@ -217,7 +260,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
       : { eventLogId, sequence: shell.snapshotSequence };
   };
 
-  /** Whether an attempted entry has still to be sent; if not, it is settled one way or the other. */
+  /** Whether an attempted entry has to be sent again; if not, whether to look at it later. */
   const shouldRepeat = Effect.fnUntraced(function* (
     entry: CommandOutboxEntry,
     session: RpcSession,
@@ -227,19 +270,20 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     const { commandId, threadId, cursors } = entry;
     const lost = Effect.suspend(() =>
       afterLostHistory(entry.action) === "repeat"
-        ? Effect.succeed(true)
-        : Effect.as(giveUp(commandId, "history-lost"), false),
+        ? Effect.succeed("repeat" as const)
+        : giveUp(entry, "history-lost"),
     );
     if (!storedCommands) {
+      if (attempts.get(commandId) === session) return "repeat" as const;
       // A stock server cannot be asked. Within one run it has the receipt, and answers a repeat
       // from that. A later run may be of a restored history, and a release that does not name its
       // runs cannot tell.
       return cursors.length > 0 && cursors.every((c) => c.eventLogId === reached?.eventLogId)
-        ? true
+        ? ("repeat" as const)
         : yield* lost;
     }
     const call = storedCalls(entry, { storedCommands, latestRun: null }).at(-1);
-    if (call === undefined) return false;
+    if (call === undefined) return "done" as const;
     const outcome = yield* requestInSession(session, ORCHESTRATION_V2_WS_METHODS.resolveCommand, {
       commandId,
       threadId,
@@ -256,21 +300,19 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     });
     switch (outcome.outcome) {
       case "not-seen":
-        return true;
+        return "repeat" as const;
       case "unknown-history":
         return yield* lost;
       case "accepted":
         yield* forget([commandId]);
-        return false;
+        return "done" as const;
       case "withdrawn-unless":
-        yield* fail(commandId, { reason: "withdrawn" });
-        return false;
+        return yield* fail(commandId, { reason: "withdrawn" });
       case "rejected":
-        yield* fail(commandId, {
+        return yield* fail(commandId, {
           reason: outcome.reason ?? "refused",
           ...(outcome.detail === undefined ? {} : { detail: outcome.detail }),
         });
-        return false;
     }
   });
 
@@ -299,7 +341,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
   /**
    * Sends a settle or snooze if the thread is still as it was shown. Everything goes over one
    * session, so that what was compared and what is asked are about the server that gets it. An
-   * entry stays stored when this fails.
+   * entry stays stored when this fails. "later" means that the same session can still get further.
    */
   const deliver = Effect.fnUntraced(function* (
     entry: CommandOutboxEntry,
@@ -308,66 +350,95 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
   ) {
     const triage = triageOf(entry.action);
     // Every other kind needs checks of its own before it may go.
-    if (triage === undefined) return;
+    if (triage === undefined) return "done" as const;
     const { commandId, environmentId, threadId } = entry;
     // Also what is left of one that was accepted and whose reply was lost.
-    if (thread !== undefined && triage.isDone(thread)) return yield* forget([commandId]);
+    if (thread !== undefined && triage.isDone(thread)) {
+      yield* forget([commandId]);
+      return "done" as const;
+    }
     const session = yield* currentSession();
     const synchronized = shell.commandHistory?.synchronizedSession;
-    if (synchronized !== undefined && synchronized !== session) return;
+    if (synchronized !== undefined && synchronized !== session) return "done" as const;
     const { environment } = yield* session.initialConfig;
     const storedCommands = environment.capabilities.storedCommands === true;
     const reached = reachedCursor(environmentId, shell);
-    if (
-      entry.state === "attempted" &&
-      !(yield* shouldRepeat(entry, session, storedCommands, reached))
-    ) {
-      return;
+    if (entry.state === "attempted") {
+      const next = yield* shouldRepeat(entry, session, storedCommands, reached);
+      if (next !== "repeat") return next;
     }
+    // Only MearCode can say that an earlier attempt had no effect.
+    const giveUpFor = (reason: OutboxFailureReason) =>
+      giveUp(entry, entry.state === "attempted" && !storedCommands ? "history-lost" : reason);
     const now = yield* DateTime.now;
-    if (triage.hasEnded(now)) return yield* giveUp(commandId, "ended");
-    if (thread === undefined) return yield* giveUp(commandId, "thread-gone");
+    if (triage.hasEnded(now)) return yield* giveUpFor("ended");
+    if (thread === undefined) return yield* giveUpFor("thread-gone");
     const isUnchanged =
       // A change stored before order keys were compared has none, so it matches without them.
       (seenState(thread) === entry.shown.thread ||
         seenState(thread, false) === entry.shown.thread) &&
       triage.update(thread, now, false) !== thread;
     const latestRun = isUnchanged ? yield* latestRunFor(entry, session) : "changed";
-    if (latestRun === "changed") return yield* giveUp(commandId, "thread-changed");
+    if (latestRun === "changed") return yield* giveUpFor("thread-changed");
     const [call] = storedCalls(entry, { storedCommands, latestRun });
-    if (call?.type !== "command") return;
+    if (call?.type !== "command") return "done" as const;
 
     let isFirstAttempt = false;
-    const stored = yield* revise(commandId, (current) => {
-      if (current.state !== "waiting") return current;
-      isFirstAttempt = true;
-      // What is reached later is added as it is synced.
-      return { ...current, state: "attempted", cursors: reached === undefined ? [] : [reached] };
+    let attempt: CommandOutboxEntry | undefined;
+    yield* revise(commandId, (current) => {
+      // Another tab can have given up on it since it was read.
+      if (current.state === "failed") return current;
+      isFirstAttempt = current.state === "waiting";
+      attempt = {
+        ...current,
+        state: "attempted",
+        inFlightUntil: DateTime.toEpochMillis(now) + Duration.toMillis(IN_FLIGHT),
+        // What is reached after the first attempt is added as it is synced.
+        ...(isFirstAttempt ? { cursors: reached === undefined ? [] : [reached] } : {}),
+      };
+      return attempt;
     });
-    if (!stored) return;
+    if (attempt === undefined) return "done" as const;
+    attempts.set(commandId, session);
     const sent = yield* Effect.exit(
       input.show(
         { environmentId, threadId },
         triage.update,
-        dispatchInSession(session, call.command),
+        dispatchInSession(session, call.command).pipe(Effect.timeout(SEND_TIMEOUT)),
       ),
     );
-    if (Exit.isSuccess(sent)) return yield* forget([commandId]);
+    if (Exit.isSuccess(sent)) {
+      yield* forget([commandId]);
+      return "done" as const;
+    }
     // A connection that may only read: the server looked at the permission and at nothing else.
     if (isAuthorizationFailure(sent.cause)) {
       if (isFirstAttempt) {
-        yield* revise(commandId, (current) => ({ ...current, state: "waiting", cursors: [] }));
+        attempts.delete(commandId);
+        yield* revise(
+          commandId,
+          ({ failure: _failure, inFlightUntil: _inFlightUntil, ...current }) => ({
+            ...current,
+            state: "waiting",
+            cursors: [],
+          }),
+        );
       }
-      return;
+      return "done" as const;
     }
     const error = Option.getOrUndefined(Cause.findErrorOption(sent.cause));
-    if (!isRefusal(error)) return;
+    if (!isRefusal(error)) return "later" as const;
     // A server that failed by itself records no refusal, and gets the entry again later.
     if (storedCommands && error.reason === undefined) {
-      yield* shouldRepeat({ ...entry, cursors: reached ? [reached] : [] }, session, true, reached);
-      return;
+      const next = yield* shouldRepeat(
+        { ...attempt, cursors: reached === undefined ? [] : [reached] },
+        session,
+        true,
+        reached,
+      );
+      return next === "repeat" ? ("later" as const) : next;
     }
-    yield* fail(commandId, {
+    return yield* fail(commandId, {
       reason: error.reason ?? "refused",
       detail: error.detail ?? error.message,
     });
@@ -376,12 +447,14 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
   // What the current live replay read first; a change stored after that needs a new replay.
   const replayed = new Map<EnvironmentId, ReadonlySet<CommandId>>();
   // The live shell is the server's state: it wins over a change made against an older one.
-  // Returns true when the shell moved past a read of the host, so the replay runs again.
+  // Returns "restart" when the shell moved past a read of the host, so the replay runs again, and
+  // "later" when an entry is left that this session may still deliver.
   // Untraced: it runs on every shell status of every environment, mostly to read an empty store,
   // and a traced call captures a stack each time.
   const replayOnce = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
     const pending = (yield* read).filter(isPending);
     replayed.set(environmentId, new Set(pending.map((entry) => entry.commandId)));
+    let next: "done" | "later" = "done";
     for (const entry of pending) {
       if (entry.environmentId !== environmentId) continue;
       const { threadId, commandId } = entry;
@@ -403,7 +476,10 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
               ),
             )
           : undefined;
-      if (family?._tag === "Failure") continue;
+      if (family?._tag === "Failure") {
+        if (!isAuthorizationFailure(family.cause)) next = "later";
+        continue;
+      }
       const outcome = yield* input.runInLane(
         { environmentId, threadId },
         Effect.gen(function* () {
@@ -426,22 +502,33 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
               deliver(stored, find(family?.value ?? current), shell),
             ),
           );
-          if (Exit.isFailure(exit) && !isLostTransportCause(exit.cause)) {
+          if (Exit.isSuccess(exit)) return exit.value;
+          if (isAuthorizationFailure(exit.cause)) return "done" as const;
+          if (!isLostTransportCause(exit.cause)) {
             yield* Effect.logDebug(
               "A stored change could not be sent and stays on the device.",
             ).pipe(
               Effect.annotateLogs({ environmentId, threadId, cause: Cause.pretty(exit.cause) }),
             );
           }
-          return "done" as const;
+          return "later" as const;
         }),
       );
-      if (outcome === "restart") return true;
+      if (outcome === "restart") return outcome;
+      if (outcome === "later") next = outcome;
     }
-    return false;
+    return next;
   });
-  const replay = (environmentId: EnvironmentId) =>
-    replayOnce(environmentId).pipe(Effect.repeat({ while: (again) => again }), Effect.asVoid);
+  const replay = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
+    let retries = 0;
+    while (true) {
+      const next = yield* replayOnce(environmentId);
+      if (next === "done") return;
+      if (next === "later") {
+        yield* Effect.sleep(subscriptionRetryDelay(FIRST_RETRY_DELAY, retries++));
+      }
+    }
+  });
   const logFailure = <E>(sync: Effect.Effect<void, E>) =>
     Stream.fromEffect(
       sync.pipe(
@@ -484,13 +571,15 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
       );
     }),
   });
-  /** Wakes the environment's live replay unless it has already seen the entry. */
-  const wakeFor = (environmentId: EnvironmentId, commandId: CommandId) => {
+  const wake = (environmentId: EnvironmentId) => {
     const restarts = replayRestarts.get(environmentId);
-    return restarts === undefined || replayed.get(environmentId)?.has(commandId) === true
+    return restarts === undefined
       ? Effect.void
       : SubscriptionRef.update(restarts, (count) => count + 1);
   };
+  /** Wakes the environment's live replay unless it has already seen the entry. */
+  const wakeFor = (environmentId: EnvironmentId, commandId: CommandId) =>
+    replayed.get(environmentId)?.has(commandId) === true ? Effect.void : wake(environmentId);
   // Another tab's change arrives only through storage; the next shell status would be too late.
   yield* Stream.runForEach(store.changes, () =>
     read.pipe(
@@ -604,7 +693,8 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
   /**
    * Removes matching queued changes from storage first so replay skips them; offline, a change
    * never attempted on the wire returns `cancelledOnDevice`. Once attempted or while live, the
-   * server is asked too (after any send already in the thread's lane).
+   * server is asked too (after any send already in the thread's lane). If that fails, a change that
+   * the server may have is stored again, so that its outcome is still found out.
    */
   const cancelQueued = Effect.fn("CommandOutbox.cancelQueued")(function* <
     A extends { readonly sequence: number },
@@ -615,24 +705,29 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     const isTarget = (entry: CommandOutboxEntry) =>
       isPending(entry) && isOnThread(thread)(entry) && entry.action.type === cancels;
     let removed = false;
-    let attempted = false;
+    let attempted: CommandOutboxEntries = [];
     const left = yield* update((stored) => {
       const matching = stored.filter(isTarget);
       if (matching.length === 0) return stored;
       removed = true;
-      attempted = matching.some(mayHaveRun);
+      attempted = matching.filter(mayHaveRun);
       return stored.filter((entry) => !isTarget(entry));
     });
-    const cancelledOnDevice = removed && !attempted;
+    const cancelledOnDevice = removed && attempted.length === 0;
+    const isPrior = (entry: CommandOutboxEntry) =>
+      isPending(entry) && isOnThread(thread)(entry) && triageOf(entry.action) !== undefined;
+    const putBack =
+      attempted.length === 0
+        ? Effect.void
+        : update((stored) => (stored.some(isPrior) ? stored : [...stored, ...attempted])).pipe(
+            Effect.andThen(wake(thread.environmentId)),
+            Effect.ignore,
+          );
     if (cancelledOnDevice && !live) return CANCELLED_ON_DEVICE;
-    const prior = left
-      .filter(
-        (entry) =>
-          isPending(entry) && isOnThread(thread)(entry) && triageOf(entry.action) !== undefined,
-      )
-      .map((entry) => entry.commandId);
+    const prior = left.filter(isPrior).map((entry) => entry.commandId);
     return yield* send.pipe(
       Effect.tap(() => forget(prior)),
+      Effect.onError(() => putBack),
       // Only a never-sent entry can be treated as cancelled when the send cannot reach the server.
       Effect.catchIf(
         (error): error is E & EnvironmentRpcUnavailableError => isUnavailable(error),
@@ -654,6 +749,14 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     );
     return !left.some((entry) => entry.commandId === commandId);
   });
+
+  /** Applies what the person chose for stored entries that this version cannot read. */
+  const settleUnreadable = (ids: ReadonlyArray<string>, choice: "keep" | "delete") =>
+    store.settleUnreadable(ids, choice).pipe(
+      Effect.tap((stored) => SubscriptionRef.set(contents, stored)),
+      order.withPermit,
+      Effect.asVoid,
+    );
 
   /** The environment's settles and snoozes, then each change; sent while its shell is live. */
   const queued = (environmentId: EnvironmentId) =>
@@ -693,6 +796,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     stored,
     entriesOf,
     discard,
+    settleUnreadable,
     keeping: store.keeping,
   };
 });
