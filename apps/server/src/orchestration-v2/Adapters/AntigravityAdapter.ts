@@ -39,6 +39,7 @@ import {
   readAntigravityDetachedChildrenAtWork,
   readAntigravityExecutedModel,
   readAntigravityPendingReply,
+  readAntigravityBackgroundTasks,
   readAntigravityPromptBackgroundActivity,
   readAntigravitySubagentTranscript,
 } from "../../provider/acp/AntigravityChildWork.ts";
@@ -542,6 +543,17 @@ export function makeAntigravityAcpAdapterFlavor(
             readAntigravityPendingReply({
               profileDirectory,
               sessionId,
+            }),
+          readBackgroundTasks: (input: {
+            readonly sessionId: string;
+            readonly agentStartedAt: number;
+            readonly taskIds: ReadonlyArray<string>;
+          }) =>
+            readAntigravityBackgroundTasks({
+              profileDirectory,
+              rootSessionId: input.sessionId,
+              agentStartedAt: input.agentStartedAt,
+              taskIds: input.taskIds,
             }),
           readPromptBackgroundActivity: (sessionId: string, agentStartedAt: number) =>
             readAntigravityPromptBackgroundActivity({

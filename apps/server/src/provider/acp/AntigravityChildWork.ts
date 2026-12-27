@@ -1552,15 +1552,16 @@ function finishedBackgroundTask(content: string) {
 /**
  * agy returns a backgrounded command to the model as a `RUNNING` step that names a task id,
  * and never rewrites that step. The end arrives later as a system finish notice or as the result
- * of a `manage_task` cancel call. A task announced before `agentStartedAt` belonged to an earlier
- * agent process and died with it.
+ * of a `manage_task` cancel call. Steps must be fed in transcript order.
  */
-function hasLiveBackgroundTask(steps: ReadonlyArray<TranscriptStep>, agentStartedAt: number) {
-  const live = new Set<string>();
+function backgroundTaskReader(
+  onStarted: (taskId: string, step: TranscriptStep) => void,
+  onEnded: (taskId: string) => void,
+) {
   let calls: ReadonlyArray<string | undefined> = [];
   let resultIndex = 0;
-  for (const step of steps) {
-    if (step.type === "CHECKPOINT") continue;
+  return (step: TranscriptStep) => {
+    if (step.type === "CHECKPOINT") return;
     // Results pair 1-to-1 with the planner's calls in order, as in the transcript projection.
     if (NON_TOOL_RESULT_STEP_TYPES.has(step.type)) {
       calls =
@@ -1570,24 +1571,106 @@ function hasLiveBackgroundTask(steps: ReadonlyArray<TranscriptStep>, agentStarte
         step.type === "SYSTEM_MESSAGE" && step.content !== undefined
           ? finishedBackgroundTask(step.content)
           : undefined;
-      if (finished !== undefined) live.delete(finished);
-      continue;
+      if (finished !== undefined) onEnded(finished);
+      return;
     }
     const call = calls[resultIndex];
     resultIndex += 1;
     const content = step.content;
-    if (content === undefined) continue;
+    if (content === undefined) return;
     if (call === "manage_task") {
       const cancelled = BACKGROUND_TASK_CANCELLED.exec(content)?.[1];
-      if (cancelled !== undefined) live.delete(cancelled);
-      continue;
+      if (cancelled !== undefined) onEnded(cancelled);
+      return;
     }
-    if (!isRunningStep(step) || !recordedSince(step, agentStartedAt)) continue;
+    if (!isRunningStep(step)) return;
     const taskId = BACKGROUND_TASK_STARTED.exec(content)?.[1];
-    if (taskId !== undefined) live.add(taskId);
-  }
+    if (taskId !== undefined) onStarted(taskId, step);
+  };
+}
+
+/** A task announced before `agentStartedAt` belonged to an earlier agent process and died with it. */
+function hasLiveBackgroundTask(steps: ReadonlyArray<TranscriptStep>, agentStartedAt: number) {
+  const live = new Set<string>();
+  const read = backgroundTaskReader(
+    (taskId, step) => {
+      if (recordedSince(step, agentStartedAt)) live.add(taskId);
+    },
+    (taskId) => live.delete(taskId),
+  );
+  for (const step of steps) read(step);
   return live.size > 0;
 }
+
+/**
+ * Sorts the task ids an agent names into those its transcripts still show running and those that
+ * ended; the rest were never announced. A bare `task-N` names the root conversation's task. Reads
+ * the root's transcript and its subagents', and fails if one cannot be read.
+ */
+export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgroundTasks")(
+  function* (input: {
+    readonly profileDirectory: string;
+    readonly rootSessionId: string;
+    readonly agentStartedAt: number;
+    readonly taskIds: ReadonlyArray<string>;
+  }) {
+    const read = async () => {
+      const running = new Set<string>();
+      const ended = new Set<string>();
+      const profileRoot = NATIVE_ID.test(input.rootSessionId)
+        ? await antigravityProfileRoot(input.profileDirectory)
+        : undefined;
+      if (profileRoot !== undefined) {
+        const conversationIds = new Set([
+          input.rootSessionId,
+          ...((await listDetachedChildIds(profileRoot, input.rootSessionId)) ?? []),
+          ...(await readDiskSwarmMembersByConversationId(profileRoot, input.rootSessionId)).keys(),
+        ]);
+        for (const conversationId of conversationIds) {
+          const transcript = await antigravityManagedPath(
+            profileRoot,
+            [
+              "antigravity-acp",
+              "brain",
+              conversationId,
+              ".system_generated",
+              "logs",
+              "transcript.jsonl",
+            ],
+            "file",
+          );
+          if (transcript === undefined) continue;
+          const readStep = backgroundTaskReader(
+            (taskId, step) => {
+              const createdAt = parseTranscriptTimestamp(step.created_at);
+              const died =
+                createdAt !== undefined && DateTime.toEpochMillis(createdAt) < input.agentStartedAt;
+              (died ? ended : running).add(taskId);
+            },
+            (taskId) => {
+              running.delete(taskId);
+              ended.add(taskId);
+            },
+          );
+          // The whole file: a task announced long ago is still a finished one, not an unknown one.
+          for (const line of (await NodeFSP.readFile(transcript.path, "utf8")).split("\n")) {
+            const step = decodeTranscriptLine(line);
+            if (Option.isSome(step)) readStep(step.value);
+          }
+        }
+      }
+      const named = (tasks: ReadonlySet<string>) =>
+        input.taskIds.filter(
+          (taskId) => tasks.has(taskId) || tasks.has(`${input.rootSessionId}/${taskId}`),
+        );
+      return { running: named(running), ended: named(ended) };
+    };
+    return yield* Effect.tryPromise({
+      try: read,
+      catch: (cause) => new AntigravityChildWorkReadError({ cause }),
+    });
+  },
+);
 
 async function readDiskSwarmMembersByConversationId(
   profileRoot: string,
