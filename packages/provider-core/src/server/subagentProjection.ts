@@ -351,6 +351,8 @@ function resultOfRun(
   readonly text: string;
   readonly messageId: OrchestrationV2ConversationMessage["id"] | null;
   readonly turnItemId: OrchestrationV2TurnItem["id"] | null;
+  /** The last reply before the error, when `turnItemId` is an error and `text` ends with that reply. */
+  readonly replyBeforeFailureId: OrchestrationV2TurnItem["id"] | null;
 } {
   const turnItem =
     projection.turnItems
@@ -414,6 +416,7 @@ function resultOfRun(
         : withExecutedModelNote(text, run.modelSelection.model, executedModel),
     messageId: failure === undefined ? (message?.id ?? turnItem?.messageId ?? null) : null,
     turnItemId: failure?.id ?? turnItem?.id ?? null,
+    replyBeforeFailureId: reportBeforeFailure === undefined ? null : (turnItem?.id ?? null),
   };
 }
 

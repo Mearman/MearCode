@@ -2267,7 +2267,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
     }).pipe(Effect.provide(layerService({}))),
   );
 
-  it.effect("a result that changes after its page is read stays pending", () =>
+  it.effect("a result stays pending unless its page shows all of it as it settled", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
       const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -2291,6 +2291,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         status: "completed" | "failed",
         onPage: ReadonlyArray<(messageId: MessageId) => ItemFields>,
         atEnd: ReadonlyArray<(messageId: MessageId) => ItemFields>,
+        limit = onPage.length,
       ) {
         const childId = ThreadId.make(`thread-mcp-late-${name}`);
         const runId = RunId.make(`run-mcp-late-${name}`);
@@ -2368,7 +2369,11 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         }).pipe(Effect.orDie);
         const read = yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.readThread(reader, { threadId: childId, view: "activity" });
+          return yield* service.readThread(reader, {
+            threadId: childId,
+            view: "activity",
+            limit,
+          });
         }).pipe(
           Effect.provide(
             layerService({
@@ -2377,7 +2382,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             }),
           ),
         );
-        expect(read.items).toHaveLength(onPage.length);
+        expect(read.items).toHaveLength(limit);
         const { subagents } = yield* store.getThreadRecords(readerId, ["subagents"], {
           subagentIds: [task],
         });
@@ -2385,6 +2390,8 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
       });
       const part = reply("The answer", true);
       const whole = reply("The answer is 42.", false);
+      const long = reply("The answer is 42. ".repeat(100), false);
+      const gaveUp = error("Gave up");
       expect({
         reply: yield* deliveryAfter("reply", "completed", [part], [whole]),
         error: yield* deliveryAfter("error", "failed", [error("Retrying")], [error("Gave up")]),
@@ -2407,12 +2414,42 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           [reply("The answer is 42.", true)],
           [whole],
         ),
+        // A failed run's result is its error and the last reply before it.
+        cutReplyBeforeError: yield* deliveryAfter(
+          "cut-reply-before-error",
+          "failed",
+          [long, gaveUp],
+          [long, gaveUp],
+        ),
+        absentReplyBeforeError: yield* deliveryAfter(
+          "absent-reply-before-error",
+          "failed",
+          [whole, gaveUp],
+          [whole, gaveUp],
+          1,
+        ),
+        wholeReplyBeforeError: yield* deliveryAfter(
+          "whole-reply-before-error",
+          "failed",
+          [whole, gaveUp],
+          [whole, gaveUp],
+        ),
+        cutReplyAfterError: yield* deliveryAfter(
+          "cut-reply-after-error",
+          "failed",
+          [gaveUp, long],
+          [gaveUp, long],
+        ),
       }).toEqual({
         reply: "pending",
         error: "pending",
         replyBeforeError: "pending",
         notice: "pending",
         unchanged: "acknowledged",
+        cutReplyBeforeError: "pending",
+        absentReplyBeforeError: "pending",
+        wholeReplyBeforeError: "acknowledged",
+        cutReplyAfterError: "acknowledged",
       });
     }),
   );

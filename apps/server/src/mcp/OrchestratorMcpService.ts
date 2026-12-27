@@ -991,7 +991,7 @@ function pageShowsRunResult(
         shown !== undefined && shown.text !== null && !shown.textTruncated && matches(item),
     );
   const message = child.messages.find((candidate) => candidate.id === result.messageId);
-  // The result ends with the stop reason, so the page shows it only when it has both.
+  // The result ends with the stop reason, or with the last reply before an error, so the page shows it only when it has both.
   const notice = subagentStopNotice(child, run);
   return (
     onPage(
@@ -1002,7 +1002,9 @@ function pageShowsRunResult(
           item.messageId === message.id &&
           item.text === message.text),
     ) &&
-    (notice === undefined || onPage((item) => item.id === notice.id))
+    [notice?.id, result.replyBeforeFailureId].every(
+      (id) => id == null || onPage((item) => item.id === id),
+    )
   );
 }
 
