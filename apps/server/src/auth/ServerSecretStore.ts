@@ -261,9 +261,9 @@ export const make = Effect.gen(function* () {
   ): PlaceState => {
     if (Exit.isSuccess(exit)) return "usable";
     const failure = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
-    return isPlatformError(failure) || !(failure instanceof SecretStoreReadError)
-      ? "unknown"
-      : stateOfExit(Exit.fail(failure.cause), platform);
+    return failure?._tag === "SecretStoreReadError" && isPlatformError(failure.cause)
+      ? stateOfExit(Exit.fail(failure.cause), platform)
+      : "unknown";
   };
 
   const readFileAt = (name: string, secretPath: string) =>

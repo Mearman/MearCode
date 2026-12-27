@@ -123,7 +123,7 @@ it.effect("lists a stalled folder from its deadline until it answers", () => {
       cause: "stalled",
     });
     expect(listed()).toEqual(["stalled /srv/share"]);
-    recovered();
+    recovered.clear();
     yield* Deferred.succeed(answered, undefined);
     yield* TestClock.adjust(0);
     expect(listed()).toEqual([]);
@@ -436,7 +436,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
-        platform: process.platform,
+        platform: HostProcess.Platform.defaultValue(),
         blockedPaths,
       });
       yield* Effect.addFinalizer(() => Effect.sync(helper.close));

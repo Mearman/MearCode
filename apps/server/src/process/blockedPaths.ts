@@ -242,7 +242,7 @@ export const RecheckDelay = Context.Reference<Effect.Effect<void>>(
   {
     defaultValue: () =>
       Effect.callback<void>((resume) => {
-        // oxlint-disable-next-line effecttsgo/global-timers -- unref'd: a command line run that met a blocked place must still end.
+        // oxlint-disable-next-line effecttsgo/global-timers-in-effect -- unref'd: a command line run that met a blocked place must still end.
         const timer = setTimeout(() => resume(Effect.void), RECHECK_INTERVAL_MS);
         timer.unref();
         return Effect.sync(() => clearTimeout(timer));

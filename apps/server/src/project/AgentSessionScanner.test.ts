@@ -3399,7 +3399,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
-        platform: process.platform,
+        platform: HostProcess.Platform.defaultValue(),
         blockedPaths: BlockedPaths.makeBlockedPaths(),
       });
       yield* Effect.addFinalizer(() => Effect.sync(client.close));
@@ -3456,20 +3456,21 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
-        platform: process.platform,
+        platform: HostProcess.Platform.defaultValue(),
         blockedPaths,
       });
       yield* Effect.addFinalizer(() => Effect.sync(client.close));
-      const giveUpAtOnce = Effect.provideService(ScannerFiles.AnswerDeadline, Effect.void);
+      const giveUpAtOnce = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.provideService(effect, ScannerFiles.AnswerDeadline, Effect.void);
 
       const query =
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000000000) SELECT max(i) AS i FROM n";
       yield* client
         .ask(database, "query", { op: "rows", path: database, query, limit: 1 })
-        .pipe(giveUpAtOnce, Effect.flip);
+        .pipe(giveUpAtOnce, Effect.exit);
       yield* client
         .ask(dead, "readFileString", { op: "readFileString", path: dead })
-        .pipe(giveUpAtOnce, Effect.flip);
+        .pipe(giveUpAtOnce, Effect.exit);
       // The query gave up first, so it would be listed by now.
       yield* listed([dead]);
 
@@ -3492,7 +3493,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
-        platform: process.platform,
+        platform: HostProcess.Platform.defaultValue(),
         blockedPaths: BlockedPaths.makeBlockedPaths(),
       });
       yield* Effect.addFinalizer(() => Effect.sync(client.close));

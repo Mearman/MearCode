@@ -252,32 +252,32 @@ export const makeHelperClient = (host: {
   // is not killed: an answer that takes until the path works again is what ends the listing.
   let prober: Helper | undefined;
   const probing = new Set<string>();
-  const touch = (path: string) =>
-    Effect.gen(function* () {
-      if (closed) return "usable" as const;
-      const current = (prober ??= start(PROBER_ENVIRONMENT));
-      const reply = yield* Effect.callback<ScannerFileReply | undefined>((resume) => {
-        const id = nextId++;
-        current.asked.set(id, (answer) => resume(Effect.succeed(answer)));
-        void current.ready.then((ready) => {
-          if (!ready) return resume(Effect.succeed(undefined));
-          if (current.asked.has(id)) {
-            current.process.send({ id, request: { op: "touch", path } }, () => {});
-          }
-        });
-        return Effect.sync(() => void current.asked.delete(id));
+  // Untraced: a recheck repeats it for as long as the path is blocked.
+  const touch = Effect.fnUntraced(function* (path: string) {
+    if (closed) return "usable" as const;
+    const current = (prober ??= start(PROBER_ENVIRONMENT));
+    const reply = yield* Effect.callback<ScannerFileReply | undefined>((resume) => {
+      const id = nextId++;
+      current.asked.set(id, (answer) => resume(Effect.succeed(answer)));
+      void current.ready.then((ready) => {
+        if (!ready) return resume(Effect.undefined);
+        if (current.asked.has(id)) {
+          current.process.send({ id, request: { op: "touch", path } }, () => {});
+        }
       });
-      if (prober === current && current.asked.size === 0) {
-        prober = undefined;
-        if (current.process.connected) current.process.disconnect();
-      }
-      if (closed) return "usable" as const;
-      if (reply === undefined || "ready" in reply) return "unknown" as const;
-      if (!("error" in reply)) return "usable" as const;
-      return reply.error.tag === "NotFound"
-        ? ("usable" as const)
-        : stateOfCode(reply.error.code, host.platform);
+      return Effect.sync(() => void current.asked.delete(id));
     });
+    if (prober === current && current.asked.size === 0) {
+      prober = undefined;
+      if (current.process.connected) current.process.disconnect();
+    }
+    if (closed) return "usable" as const;
+    if (reply === undefined || "ready" in reply) return "unknown" as const;
+    if (!("error" in reply)) return "usable" as const;
+    return reply.error.tag === "NotFound"
+      ? ("usable" as const)
+      : stateOfCode(reply.error.code, host.platform);
+  });
 
   const listIfStuck = Effect.fnUntraced(
     function* (path: string) {

@@ -128,16 +128,15 @@ export const acquireProbeSlot = (slots: ProbeSlots, kind: ProbeKind) =>
  * Runs `call` in a slot that it holds until it settles. The caller fails with `onStall` when the
  * call outlives the deadline, or when no slot has been released for that long while it waits.
  * It fails at once while overdue calls hold every slot it could get, or a path at or above `path`.
- *
- * `listOverdue` lists the place once the call outlives its deadline. `onEnd` then runs when the
- * call ends, even long after its caller stopped waiting, with that listing if there is one.
  */
 const callInSlot = Effect.fn("probeSlots.callInSlot")(function* <A, E, R, E2>(call: {
   readonly kind: ProbeKind;
   readonly call: Effect.Effect<A, E, R>;
   readonly onStall: Effect.Effect<never, E2>;
   readonly path: string | undefined;
+  /** Lists the place once the call outlives its deadline. */
   readonly listOverdue: () => BlockedListing | undefined;
+  /** Runs when the call ends, even long after its caller stopped waiting. */
   readonly onEnd: (
     exit: Exit.Exit<A, E>,
     listed: BlockedListing | undefined,
@@ -208,7 +207,7 @@ export const recheckInSlot = (
     path,
     listOverdue: () => undefined,
     onEnd: () => Effect.void,
-  }).pipe(Effect.catch(() => Effect.succeed("unknown" as const)));
+  }).pipe(Effect.orElseSucceed(() => "unknown" as const));
 
 /**
  * Runs `call` in a slot, as `callInSlot` says. With `path`, a call that outlives the deadline or

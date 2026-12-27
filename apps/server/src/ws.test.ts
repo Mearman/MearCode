@@ -2259,7 +2259,7 @@ it.effect.each([
     ]);
     yield* server.write(0, { _tag: "Ack", requestId });
 
-    recovered();
+    recovered.clear();
     if (!asks) {
       // Sent after the recovery, so it comes first only if the recovery sent nothing.
       const refusedUpdates = [{ targetVersion: "1.1.0", reason: "old launcher" }];

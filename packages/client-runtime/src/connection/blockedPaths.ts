@@ -13,9 +13,9 @@ export interface BlockedPathNotice {
   readonly detail: string;
 }
 
-type Operation = NonNullable<ServerBlockedPath["operation"]>;
+type Defined<K extends keyof ServerBlockedPath> = NonNullable<ServerBlockedPath[K]>;
 
-function operationText(operation: Operation, resolve: M): string {
+function operationText(operation: Defined<"operation">, resolve: M): string {
   switch (operation) {
     case "read-folder":
       return resolve(msg("Reading a project folder"));
@@ -30,14 +30,13 @@ function operationText(operation: Operation, resolve: M): string {
   }
 }
 
-function titleText(host: string, path: string, blocked: ServerBlockedPath, resolve: M): string {
-  switch (blocked.cause) {
+function titleText(host: string, path: string, cause: Defined<"cause">, resolve: M): string {
+  switch (cause) {
     case "permission":
       return resolve(msg`T3 Code does not have permission to read ${{ path }} on ${{ host }}`);
     case "privacy":
       return resolve(msg`macOS does not let T3 Code read ${{ path }} on ${{ host }}`);
     case "stalled":
-    case undefined:
       return resolve(msg`${{ path }} on ${{ host }} is not answering`);
   }
 }
@@ -62,15 +61,21 @@ function privacyFixText(host: string, blocked: ServerBlockedPath, resolve: M): s
         msg`On ${{ host }}, open System Settings > Privacy & Security > Files & Folders, or Full Disk Access, and allow the terminal app that T3 Code was started from. Then restart that app and T3 Code.`,
       );
     case "desktop":
-    case undefined:
-      return resolve(
-        msg`On ${{ host }}, open System Settings > Privacy & Security > Files & Folders, or Full Disk Access, and allow T3 Code. Then restart T3 Code.`,
-      );
+      break;
   }
+  return resolve(
+    msg`On ${{ host }}, open System Settings > Privacy & Security > Files & Folders, or Full Disk Access, and allow T3 Code. Then restart T3 Code.`,
+  );
 }
 
-function fixText(host: string, blocked: ServerBlockedPath, mac: boolean, resolve: M): string {
-  switch (blocked.cause) {
+function fixText(
+  host: string,
+  blocked: ServerBlockedPath,
+  cause: Defined<"cause">,
+  mac: boolean,
+  resolve: M,
+): string {
+  switch (cause) {
     case "permission":
       return resolve(
         msg`On ${{ host }}, give the user that runs T3 Code permission to read this path.`,
@@ -78,7 +83,6 @@ function fixText(host: string, blocked: ServerBlockedPath, mac: boolean, resolve
     case "privacy":
       return privacyFixText(host, blocked, resolve);
     case "stalled":
-    case undefined:
       return mac
         ? resolve(
             msg`On ${{ host }}, answer any macOS prompt asking for access. If the path is on a network or external drive, check that the drive is connected.`,
@@ -101,15 +105,13 @@ export function blockedPathNotices(
   return (config.blockedPaths ?? []).map((blocked): BlockedPathNotice => {
     const when = formatRelativeTimeLabel(blocked.since, resolve, nowMs);
     const noticed = resolve(msg`Noticed ${{ when }}`);
-    if (blocked.path !== undefined) {
+    const { path, operation, cause } = blocked;
+    if (path !== undefined && operation !== undefined && cause !== undefined) {
       return {
-        key: `${blocked.operation}:${blocked.path}`,
-        title: titleText(hostLabel, blocked.path, blocked, resolve),
-        fix: fixText(hostLabel, blocked, mac, resolve),
-        detail:
-          blocked.operation === undefined
-            ? noticed
-            : `${operationText(blocked.operation, resolve)} · ${noticed}`,
+        key: `${operation}:${path}`,
+        title: titleText(hostLabel, path, cause, resolve),
+        fix: fixText(hostLabel, blocked, cause, mac, resolve),
+        detail: `${operationText(operation, resolve)} · ${noticed}`,
       };
     }
     if (blocked.more !== undefined) {
