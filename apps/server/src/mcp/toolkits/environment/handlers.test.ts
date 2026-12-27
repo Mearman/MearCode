@@ -21,6 +21,7 @@ import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
+import * as BlockedPaths from "../../../process/blockedPaths.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as NativeTelemetryClient from "../../../resourceTelemetry/NativeTelemetryClient.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
@@ -164,6 +165,23 @@ const layerEnvironment = (
     ),
   );
 };
+
+it.effect("t3_environment_read reports what the machine cannot use", () => {
+  const blockedPaths = BlockedPaths.makeBlockedPaths();
+  blockedPaths.report({ path: "/srv/share/app", operation: "read-folder", cause: "stalled" });
+  return Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const result = yield* toolkit
+      .handle("t3_environment_read", {})
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(result.at(-1)?.result).toMatchObject({
+      blockedPaths: [{ path: "/srv/share/app", operation: "read-folder", cause: "stalled" }],
+    });
+  }).pipe(
+    Effect.provide(layerEnvironment({})),
+    Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+  );
+});
 
 it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it back", () => {
   const ref = SecretRef.make("secret-ref:linear");

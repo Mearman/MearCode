@@ -23,6 +23,12 @@ Open **Settings → Maintenance → Diagnostics** (select an environment) to ins
 
 On mobile, startup crashes from the last 7 days are recorded under **Settings → Diagnostics** for bug reports.
 
+## When a machine cannot read a folder
+
+A machine's row in the environment list says when MearCode there cannot read a project folder, a disk or a saved secret, and what to do about it. The usual causes are a disconnected network drive and a macOS privacy permission that was never granted. The notice goes away by itself once the machine can read the path again.
+
+Paths are shown only to devices with permission to maintain that environment. Other devices see that something is blocked.
+
 ## Inspect local trace files (`mearcode trace`)
 
 Summarize latency, rates, interrupts, and failures from the server's rotated trace files directly from the host terminal:

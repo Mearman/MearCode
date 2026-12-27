@@ -32,6 +32,7 @@ import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.t
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSessionScanner from "./AgentSessionScanner.ts";
+import * as BlockedPaths from "../process/blockedPaths.ts";
 import * as ScannerFiles from "./ScannerFiles.ts";
 
 interface ScannerTestInput {
@@ -3398,6 +3399,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
+        blockedPaths: BlockedPaths.makeBlockedPaths(),
       });
       yield* Effect.addFinalizer(() => Effect.sync(client.close));
       const isolated = ScannerFiles.makeFileSystem(client, inProcess);
@@ -3446,6 +3448,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
+        blockedPaths: BlockedPaths.makeBlockedPaths(),
       });
       yield* Effect.addFinalizer(() => Effect.sync(client.close));
       const isolated = ScannerFiles.makeFileSystem(client, inProcess);

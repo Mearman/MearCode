@@ -35,6 +35,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as Config from "../config.ts";
+import { BlockedPaths } from "../process/blockedPaths.ts";
 import { ProbeSlots } from "../process/probeSlots.ts";
 import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
@@ -714,6 +715,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
   const probes = yield* HostSystemProbes;
   const slots = yield* ProbeSlots;
+  const blockedPaths = yield* BlockedPaths;
   const config = yield* Config.ServerConfig;
   const scope = yield* Scope.Scope;
   const levels = yield* Ref.make(CALM);
@@ -791,12 +793,21 @@ const make = Effect.fn("makeHostResources")(function* () {
     } satisfies CpuReading;
   });
 
-  // Tells other probes not to wait for a slot this call is unlikely to give back. Returns the
-  // undo, for when the call settles.
-  const markIfOverdue = () => {
+  // Tells other probes not to wait for a slot this call is unlikely to give back, and lists the
+  // directory as blocked. Returns the undo, for when the call settles.
+  const markIfOverdue = (directory: string) => {
     let clear: (() => void) | undefined;
     const timer = setTimeout(() => {
-      clear = slots.overdue("disk");
+      const clearSlot = slots.overdue("disk");
+      const clearPath = blockedPaths.report({
+        path: directory,
+        operation: "check-disk",
+        cause: "stalled",
+      });
+      clear = () => {
+        clearSlot();
+        clearPath();
+      };
     }, PROBE_OVERDUE_MS);
     timer.unref();
     return () => {
@@ -851,7 +862,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       };
       const entry = { promise: settled.promise, timedOut: false };
       const leave = slots.acquire("disk", (release) => {
-        const clearLater = markIfOverdue();
+        const clearLater = markIfOverdue(directory);
         void probes
           .statfs(directory)
           .catch(() => null)
@@ -942,7 +953,7 @@ const make = Effect.fn("makeHostResources")(function* () {
         settled.resolve(resolved);
       };
       const leave = slots.acquire("disk", (release) => {
-        const clearLater = markIfOverdue();
+        const clearLater = markIfOverdue(directory);
         void probes
           .realpath(directory)
           .catch(() => null)

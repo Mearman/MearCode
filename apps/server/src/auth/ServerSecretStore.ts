@@ -15,7 +15,9 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
+import { BlockedPaths, denialCause, watchDenied } from "../process/blockedPaths.ts";
 import { acquireProbeSlot, ProbeSlots } from "../process/probeSlots.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { routineSpan } from "@t3tools/shared/observability";
 
 /**
@@ -243,6 +245,30 @@ export const make = Effect.gen(function* () {
   // A read stuck in open() keeps its libuv thread after every caller has given up.
   const slots = yield* ProbeSlots;
   const readDeadline = yield* ReadDeadline;
+  const blockedPaths = yield* BlockedPaths;
+  const platform = yield* HostProcess.Platform;
+  const scope = yield* Effect.scope;
+
+  const listIfDenied = (name: string, secretPath: string, error: PlatformError.PlatformError) => {
+    const cause = denialCause(error, platform);
+    return cause === undefined
+      ? Effect.void
+      : watchDenied(
+          { path: secretPath, operation: "read-secret", cause },
+          sharedRead(name, secretPath).pipe(
+            Effect.as(false),
+            Effect.catch((failure) =>
+              Effect.succeed(
+                // No answer says nothing about access, so the refusal stands.
+                isSecretStoreReadTimeoutError(failure) ||
+                  (isPlatformError(failure.cause) &&
+                    denialCause(failure.cause, platform) !== undefined),
+              ),
+            ),
+          ),
+          scope,
+        ).pipe(Effect.provideService(BlockedPaths, blockedPaths));
+  };
 
   const readFileAt = (name: string, secretPath: string) =>
     fileSystem.readFile(secretPath).pipe(
@@ -250,11 +276,15 @@ export const make = Effect.gen(function* () {
       Effect.catch((cause) =>
         cause.reason._tag === "NotFound"
           ? Effect.succeedNone
-          : Effect.fail(
-              new SecretStoreReadError({
-                resource: `secret ${name}`,
-                cause,
-              }),
+          : listIfDenied(name, secretPath, cause).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new SecretStoreReadError({
+                    resource: `secret ${name}`,
+                    cause,
+                  }),
+                ),
+              ),
             ),
       ),
     );
@@ -293,7 +323,17 @@ export const make = Effect.gen(function* () {
           let clearOverdue: (() => void) | undefined;
           // Other probes stop waiting for a slot while this read is unlikely to give its one back.
           const deadline = yield* armDeadline(() => {
-            if (!settled) clearOverdue = slots.overdue("secret");
+            if (settled) return;
+            const clearSlot = slots.overdue("secret");
+            const clearPath = blockedPaths.report({
+              path: secretPath,
+              operation: "read-secret",
+              cause: "stalled",
+            });
+            clearOverdue = () => {
+              clearSlot();
+              clearPath();
+            };
           });
           const exit = yield* Effect.exit(readFileAt(name, secretPath));
           settled = true;

@@ -41,6 +41,7 @@ import { useSearchableSetting } from "./settingsSearch";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { EnvironmentRoutesList } from "./EnvironmentRoutesList";
 import { RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
+import { BlockedPathNotices } from "./BlockedPathNotices";
 import {
   ConnectionDiagnosisPanel,
   ConnectionDiagnosisSummary,
@@ -375,6 +376,12 @@ export function SavedBackendListRow({
               attempt={connectionState.attempt}
               expanded={diagnosisOpen}
               onToggle={() => setDiagnosisOpen((open) => !open)}
+            />
+          ) : null}
+          {enabled && isConnected ? (
+            <BlockedPathNotices
+              hostLabel={environment.label}
+              serverConfig={environment.serverConfig}
             />
           ) : null}
           {serverUpdateState.status !== "idle" ? (

@@ -14,6 +14,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import { BlockedPaths } from "../process/blockedPaths.ts";
 import {
   decodeInfo,
   type encodeInfo,
@@ -130,6 +131,7 @@ export const makeHelperClient = (host: {
   readonly executable: string;
   readonly isExecutable: boolean;
   readonly environment: NodeJS.ProcessEnv;
+  readonly blockedPaths: BlockedPaths;
 }) => {
   // In a bundle import.meta.url is bin.mjs; development and tests use this source module.
   const entry = NodeURL.fileURLToPath(
@@ -222,6 +224,17 @@ export const makeHelperClient = (host: {
     return false;
   };
 
+  // The read went with its helper, so nothing says when the path answers again. It is listed for as
+  // long as it is not asked about; a retry that stalls lists it again.
+  const listAsBlocked = (path: string) => {
+    const clear = host.blockedPaths.report({
+      path,
+      operation: "find-sessions",
+      cause: "stalled",
+    });
+    setTimeout(clear, STALLED_PATH_RETRY_MS).unref();
+  };
+
   /** Fails a read of `path` as stalled, and says so to whoever asked. */
   const stalled = (path: string, method: string) =>
     Effect.flatMap(StallTracker, (tracker) => {
@@ -287,6 +300,7 @@ export const makeHelperClient = (host: {
                 stalledPaths.delete(stalledPaths.keys().next().value!);
               }
               stalledPaths.set(path, now + STALLED_PATH_RETRY_MS);
+              listAsBlocked(path);
               if (tracker !== undefined) tracker.timeouts += 1;
               // This read stalled; only the others are told the helper went.
               current.asked.delete(id);
@@ -476,6 +490,7 @@ export const layer = Layer.effectContext(
       executable: yield* HostProcess.ExecutablePath,
       isExecutable: yield* HostProcess.IsExecutable,
       environment: yield* HostProcess.Environment,
+      blockedPaths: yield* BlockedPaths,
     });
     yield* Effect.addFinalizer(() => Effect.sync(client.close));
     return Context.make(FileSystem.FileSystem, makeFileSystem(client, inProcess)).pipe(

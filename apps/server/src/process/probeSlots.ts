@@ -3,6 +3,8 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 
+import { BlockedPaths, isAtOrBelow } from "./blockedPaths.ts";
+
 /**
  * A native call that can block for good keeps its libuv thread, which WebSocket compression also
  * needs, so each takes a slot first. Kinds are limited apart: one kind's stall spares the others.
@@ -32,9 +34,6 @@ const SLOTS_PER_KIND = TOTAL_SLOTS - 1;
 const noneOfEach = (): Record<ProbeKind, number> => ({ path: 0, spawn: 0, disk: 0, secret: 0 });
 const total = (counts: Record<ProbeKind, number>) =>
   counts.path + counts.spawn + counts.disk + counts.secret;
-
-const isAtOrBelow = (path: string, parent: string) =>
-  path === parent || path.startsWith(`${parent}/`) || path.startsWith(`${parent}\\`);
 
 export const makeProbeSlots = (): ProbeSlots => {
   const held = noneOfEach();
@@ -120,6 +119,7 @@ export const acquireProbeSlot = (slots: ProbeSlots, kind: ProbeKind) =>
  * Runs `call` in a slot that it holds until it settles. The caller fails with `onStall` when the
  * call outlives the deadline, or when no slot has been released for that long while it waits.
  * It fails at once while overdue calls hold every slot it could get, or a path at or above `path`.
+ * Past the deadline, `path` is listed as a blocked folder until the call settles.
  */
 export const probeWithDeadline = Effect.fn("probeSlots.probeWithDeadline")(function* <A, E, R, E2>(
   kind: ProbeKind,
@@ -129,6 +129,7 @@ export const probeWithDeadline = Effect.fn("probeSlots.probeWithDeadline")(funct
 ): Effect.fn.Return<A, E | E2, R> {
   const slots = yield* ProbeSlots;
   const deadline = yield* ProbeDeadline;
+  const blockedPaths = yield* BlockedPaths;
   if (slots.blocked(kind, path)) return yield* onStall;
   const noRoom: Effect.Effect<never, E2> = Effect.suspend(() => {
     const before = slots.releases(kind);
@@ -138,6 +139,17 @@ export const probeWithDeadline = Effect.fn("probeSlots.probeWithDeadline")(funct
   });
   let settled = false;
   let clearOverdue: (() => void) | undefined;
+  const markOverdue = () => {
+    const clearSlot = slots.overdue(kind, path);
+    const clearPath =
+      path === undefined
+        ? undefined
+        : blockedPaths.report({ path, operation: "read-folder", cause: "stalled" });
+    return () => {
+      clearSlot();
+      clearPath?.();
+    };
+  };
   const fiber = yield* Effect.uninterruptibleMask((restore) =>
     restore(
       Effect.raceFirst(
@@ -165,7 +177,7 @@ export const probeWithDeadline = Effect.fn("probeSlots.probeWithDeadline")(funct
     Effect.interruptible(deadline).pipe(
       Effect.andThen(
         Effect.suspend(() => {
-          if (!settled) clearOverdue ??= slots.overdue(kind, path);
+          if (!settled) clearOverdue ??= markOverdue();
           return onStall;
         }),
       ),

@@ -15,7 +15,7 @@ import type {
 } from "@t3tools/contracts/environment";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { useAtomValue } from "@effect/atom-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Pressable, type TextLayoutEvent, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -30,6 +30,7 @@ import { environmentPresentations } from "../../state/presentation";
 import { availableCloudEnvironmentPresentation } from "../cloud/cloudEnvironmentPresentation";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { ConnectionStatusDot } from "./ConnectionStatusDot";
+import { BlockedPathNotices } from "./BlockedPathNotices";
 import { useConnectionDiagnosis } from "./ConnectionDiagnosisDetails";
 import { environmentStatusText } from "./environmentStatusText";
 import { type RelayEnvironmentView, useConnectionController } from "./useConnectionController";
@@ -235,6 +236,14 @@ function ConnectedCloudEnvironmentRow(props: {
           : {}
         : { statusText: gt({ context: "environment is switched off" })`Off` })}
       value={enabled}
+      notices={
+        enabled && props.environment.connectionState === "connected" ? (
+          <BlockedPathNotices
+            hostLabel={props.environment.environmentLabel}
+            serverConfig={serverConfig}
+          />
+        ) : null
+      }
     />
   );
 }
@@ -301,6 +310,8 @@ function CloudEnvironmentRowShell(props: {
   readonly onTogglePinned?: (() => void) | undefined;
   readonly statusText?: string;
   readonly value: boolean;
+  /** Shown below the status. */
+  readonly notices?: ReactNode;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -426,6 +437,7 @@ function CloudEnvironmentRowShell(props: {
             />
           ) : null}
         </StatusContainer>
+        {props.notices}
       </ContentContainer>
       {props.onTogglePinned ? (
         <Pressable

@@ -431,6 +431,7 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
               workspaceSnapshotsOnDemand: true,
               discoveryDeltas: true,
               checkStampDeltas: true,
+              blockedPaths: true,
             });
           },
         ),

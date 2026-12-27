@@ -45,6 +45,7 @@ import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
+import { checkFolderAccess } from "../workspace/folderAccess.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import {
   discoverFolders,
@@ -257,6 +258,32 @@ export const make = Effect.gen(function* () {
   const scanningRoots = new Set<string>();
   // A snapshot forks one sync per project. Run them one at a time to bound filesystem work.
   const folderScans = yield* Semaphore.make(1);
+  const worksIn = (row: ProjectStore.ProjectRow) => [
+    row.workspaceRoot,
+    ...row.trackedFolders.map((folder) => folder.path),
+  ];
+  const checkFolders = Effect.fn("ProjectService.checkFolders")(function* (
+    row: ProjectStore.ProjectRow,
+  ) {
+    yield* Effect.forEach(
+      worksIn(row),
+      (folder) =>
+        checkFolderAccess(
+          folder,
+          projects.get(row.projectId).pipe(
+            Effect.map(
+              (current) =>
+                Option.isSome(current) &&
+                current.value.deletedAt === null &&
+                worksIn(current.value).includes(folder),
+            ),
+            Effect.orElseSucceed(() => true),
+          ),
+          scope,
+        ),
+      { discard: true },
+    ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+  });
   const syncFolders = Effect.fn("ProjectService.syncFolders")(function* (
     row: ProjectStore.ProjectRow,
   ) {
@@ -266,7 +293,8 @@ export const make = Effect.gen(function* () {
       return;
     scanningRoots.add(row.workspaceRoot);
     folderSyncDue.set(row.projectId, now + FOLDER_SYNC_INTERVAL_MS);
-    const discovered = yield* discoverFolders(row.workspaceRoot).pipe(
+    const discovered = yield* checkFolders(row).pipe(
+      Effect.andThen(discoverFolders(row.workspaceRoot)),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       folderScans.withPermits(1),
@@ -841,6 +869,14 @@ export const make = Effect.gen(function* () {
       );
       if (workspaceRoot !== previousRoot || input.faviconPath !== undefined) {
         yield* projectEnrichment.invalidate([previousRoot, workspaceRoot]);
+      }
+      if (
+        workspaceRoot !== previousRoot ||
+        input.trackedFolders !== undefined ||
+        input.trackFolders !== undefined
+      ) {
+        // The read below checks the new folders without waiting for the next sync.
+        folderSyncDue.delete(input.projectId);
       }
       return yield* readCommitted(input.projectId);
     },

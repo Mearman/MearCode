@@ -1219,8 +1219,8 @@ export type ServerUpdateRefusal = typeof ServerUpdateRefusal.Type;
 
 /** A place on the host that the server cannot use now. */
 export const ServerBlockedPath = Schema.Struct({
-  /** Sent only to clients that may maintain the environment. */
-  path: Schema.optionalKey(TrimmedNonEmptyString),
+  /** Sent only to clients that may maintain the environment. Untrimmed: a name may end in a space. */
+  path: Schema.optionalKey(Schema.String),
   /** What the server was doing there. */
   operation: Schema.Literals([
     "read-folder",

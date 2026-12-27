@@ -14,6 +14,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as CommandLine from "effect/process/CommandLine";
 
+import { BlockedPaths } from "./blockedPaths.ts";
 import { ProbeDeadline, ProbeSlots } from "./probeSlots.ts";
 
 // libuv's _PATH_DEFPATH, searched when the child environment has no PATH.
@@ -191,8 +192,8 @@ const cancelCheck = (entry: PendingCheck) => {
  */
 const check = (directory: string, path: string, mode: number, cwd?: string) =>
   Effect.flatMap(
-    Effect.all([AccessProbe, ProbeSlots, ProbeDeadline]),
-    ([probeAccess, slots, deadline]) => {
+    Effect.all([AccessProbe, ProbeSlots, ProbeDeadline, BlockedPaths]),
+    ([probeAccess, slots, deadline, blockedPaths]) => {
       let current: PendingCheck | undefined;
       const probed = Effect.callback<CheckResult>((resume) => {
         const key = `${mode}\0${path}\0${cwd ?? ""}`;
@@ -235,7 +236,18 @@ const check = (directory: string, path: string, mode: number, cwd?: string) =>
             Effect.suspend(() => {
               if (running) {
                 if (current !== undefined && current.settled !== true) {
-                  current.clearOverdue ??= slots.overdue("spawn");
+                  if (current.clearOverdue === undefined) {
+                    const clearSlot = slots.overdue("spawn");
+                    const clearPath = blockedPaths.report({
+                      path,
+                      operation: "start-process",
+                      cause: "stalled",
+                    });
+                    current.clearOverdue = () => {
+                      clearSlot();
+                      clearPath();
+                    };
+                  }
                 }
                 return Effect.succeed(
                   Object.assign(new Error(`access '${path}' timed out`), { code: "ETIMEDOUT" }),

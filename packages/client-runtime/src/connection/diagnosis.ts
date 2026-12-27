@@ -3,6 +3,7 @@ import {
   type T3ConnectTroubleshootingSection,
 } from "@t3tools/contracts/environmentHttp";
 import type { RelayEnvironmentStatusResponse } from "@t3tools/contracts/relay";
+import type { ServerBlockedPath } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 
 import type {
@@ -46,6 +47,8 @@ export interface ConnectionDiagnosisInput {
   > | null;
   readonly clientVersion?: string | undefined;
   readonly serverVersion?: string | null | undefined;
+  /** What the host last reported as blocked, which may be why it stopped answering. */
+  readonly blockedPaths?: ReadonlyArray<ServerBlockedPath> | undefined;
 }
 
 interface Located {
@@ -500,6 +503,10 @@ export function presentConnectionDiagnosis(
   );
   add(resolve(msg("App version")), input.clientVersion);
   add(resolve(msg("Host version")), input.serverVersion);
+  add(
+    resolve(msg("Blocked when last connected")),
+    input.blockedPaths?.map((blocked) => blocked.path ?? blocked.operation).join(", "),
+  );
   add(resolve(msg({ context: "diagnostics field label" })`Error`), failure?.detail);
   add(resolve(msg("Trace ID")), failure?.traceId);
 

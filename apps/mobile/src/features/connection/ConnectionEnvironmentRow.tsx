@@ -22,6 +22,7 @@ import { cn } from "../../lib/cn";
 import type { ConnectedEnvironmentSummary } from "../../state/remote-runtime-types";
 import { serverEnvironment } from "../../state/server";
 import { environmentPresentations } from "../../state/presentation";
+import { BlockedPathNotices } from "./BlockedPathNotices";
 import { ConnectionDiagnosisDetails, useConnectionDiagnosis } from "./ConnectionDiagnosisDetails";
 import { ConnectionFormField } from "./ConnectionFormField";
 import { ConnectionStatusDot } from "./ConnectionStatusDot";
@@ -206,6 +207,12 @@ export function ConnectionEnvironmentRow(props: {
             >
               {`${freeze.title}. ${freeze.description}`}
             </Text>
+          ) : null}
+          {enabled && props.environment.connectionState === "connected" ? (
+            <BlockedPathNotices
+              hostLabel={props.environment.environmentLabel}
+              serverConfig={serverConfig}
+            />
           ) : null}
         </Pressable>
 
