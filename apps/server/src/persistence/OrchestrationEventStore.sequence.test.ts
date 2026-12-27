@@ -1,14 +1,25 @@
-import { CommandId, EventId, ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import {
+  CommandId,
+  EnvironmentId,
+  EventId,
+  ProviderSessionId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { assert, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
+import * as ThreadPositions from "../orchestration-v2/ThreadPositions.ts";
 import * as OrchestrationEventStore from "./OrchestrationEventStore.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
@@ -240,4 +251,166 @@ it.effect("holds a cursor across a restart, but not one a restored backup never 
     assert.isFalse(restored.holdsCursor({ sequence: lost, eventLogId: backedUp.eventLogId }));
     assert.isTrue(restored.holdsCursor({ sequence: lost, eventLogId: undefined }));
   }).pipe(Effect.scoped, Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
+);
+
+it.effect("tells a restored history from a run that was forgotten", () =>
+  Effect.gen(function* () {
+    const here = EnvironmentId.make("environment:here");
+    const elsewhere = EnvironmentId.make("environment:elsewhere");
+    const threadId = ThreadId.make("thread:position");
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped();
+    const livePath = `${directory}/live.sqlite`;
+    const backupPath = `${directory}/backup.sqlite`;
+    const openDatabase = (path: string) =>
+      Layer.build(Layer.fresh(SqlitePersistence.layerFromPath(path)));
+    const startServer = Layer.build(
+      Layer.fresh(
+        Layer.merge(
+          OrchestrationEventStore.layer,
+          Layer.succeed(ServerEnvironmentIdentity, { getEnvironmentId: Effect.succeed(here) }),
+        ),
+      ),
+    ).pipe(
+      Effect.flatMap((context) =>
+        Effect.gen(function* () {
+          const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+          const positions = yield* ThreadPositions.make;
+          const append = (id: string) =>
+            store.appendAgentEvents({
+              events: [
+                {
+                  id: EventId.make(id),
+                  type: "provider-session.detached",
+                  threadId,
+                  occurredAt: DateTime.makeUnsafe(occurredAt),
+                  payload: {
+                    providerSessionId: ProviderSessionId.make("session"),
+                    detachedAt: DateTime.makeUnsafe(occurredAt),
+                  },
+                },
+              ],
+            });
+          return {
+            append,
+            answer: positions.answer,
+            current: Effect.map(positions.current(threadId), Option.getOrThrow),
+          };
+        }).pipe(Effect.provide(context)),
+      ),
+    );
+
+    const lost = yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const live = yield* startServer;
+      yield* live.append("before");
+      const saved = yield* live.current;
+      // Taken while the run goes on, so the copy knows the run and not what it wrote afterwards.
+      yield* sql`VACUUM INTO ${backupPath}`;
+      yield* live.append("lost");
+      const position = yield* live.current;
+      const nextRun = yield* startServer;
+      const fromNextRun = yield* nextRun.current;
+      assert.deepEqual(yield* Effect.forEach([saved, position, fromNextRun], nextRun.answer), [
+        "known",
+        "known",
+        "known",
+      ]);
+      return { saved, position, fromNextRun };
+    }).pipe(Effect.provide(yield* openDatabase(livePath)));
+
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const restored = yield* startServer;
+      yield* restored.append("restored:1");
+      yield* restored.append("restored:2");
+      assert.isAbove((yield* restored.current).threadSequence, lost.position.threadSequence);
+      const answers = Effect.forEach(
+        [
+          lost.saved,
+          lost.position,
+          lost.fromNextRun,
+          // The thread had moved away before the backup, but the log is still this server's.
+          { ...lost.position, ownerEnvironmentId: elsewhere },
+          { ...lost.fromNextRun, logEnvironmentId: elsewhere },
+        ],
+        restored.answer,
+      );
+      assert.deepEqual(yield* answers, ["known", "gone-back", "gone-back", "gone-back", "too-old"]);
+
+      // Upstream keeps a limited number of runs and forgets the oldest at each start.
+      yield* sql`
+        WITH RECURSIVE run(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM run WHERE n < 1000)
+        INSERT INTO orchestration_v2_projection_metadata (
+          projection_name, schema_version, last_sequence, updated_at
+        )
+        SELECT 'event-log-run:filler-' || n, 1, 1000000, ${occurredAt} FROM run
+      `;
+      yield* startServer;
+      const later = yield* startServer;
+      assert.deepEqual(yield* Effect.forEach([lost.saved, lost.fromNextRun], later.answer), [
+        "too-old",
+        "gone-back",
+      ]);
+    }).pipe(Effect.provide(yield* openDatabase(backupPath)));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("every thread has an owner and an ownership number", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const here = EnvironmentId.make("environment:here");
+    const positions = yield* ThreadPositions.make.pipe(
+      Effect.provideService(ServerEnvironmentIdentity, { getEnvironmentId: Effect.succeed(here) }),
+    );
+    const stayed = ThreadId.make("thread:stayed");
+    const moved = ThreadId.make("thread:moved");
+    yield* seedEvents([eventRow(1, "thread", 2, stayed), eventRow(2, "thread", 2, moved)]);
+    yield* sql`
+      INSERT INTO fork_thread_owners (thread_id, environment_id, ownership_number)
+      VALUES (${moved}, 'environment:there', 1)
+    `;
+    const owners = yield* Effect.forEach([stayed, moved], (threadId) =>
+      Effect.map(positions.current(threadId), (position) => {
+        const { ownerEnvironmentId, ownershipNumber } = Option.getOrThrow(position);
+        return [ownerEnvironmentId, ownershipNumber];
+      }),
+    );
+    assert.deepEqual(owners, [
+      [here, 0],
+      ["environment:there", 1],
+    ]);
+    assert.isTrue(Option.isNone(yield* positions.current(ThreadId.make("thread:unknown"))));
+  }).pipe(Effect.provide(Layer.fresh(layerEventStore))),
+);
+
+it.effect("a new owner cannot tell a position that the former owner read after the move", () =>
+  Effect.gen(function* () {
+    const formerOwner = EnvironmentId.make("environment:former");
+    const newOwner = EnvironmentId.make("environment:new");
+    const threadId = ThreadId.make("thread:moved");
+    const onServer = <A, E, R>(
+      environmentId: EnvironmentId,
+      use: (positions: Effect.Success<typeof ThreadPositions.make>) => Effect.Effect<A, E, R>,
+    ) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedEvents([eventRow(1, "thread", 2, threadId)]);
+        yield* sql`
+          INSERT INTO fork_thread_owners (thread_id, environment_id, ownership_number)
+          VALUES (${threadId}, ${newOwner}, 1)
+        `;
+        return yield* use(yield* ThreadPositions.make);
+      }).pipe(
+        Effect.provideService(ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(environmentId),
+        }),
+        Effect.provide(Layer.fresh(layerEventStore)),
+      );
+    const position = yield* onServer(formerOwner, (positions) =>
+      Effect.map(positions.current(threadId), Option.getOrThrow),
+    );
+    assert.equal(position.ownerEnvironmentId, newOwner);
+    assert.equal(yield* onServer(newOwner, (positions) => positions.answer(position)), "too-old");
+  }),
 );

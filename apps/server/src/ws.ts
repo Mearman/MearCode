@@ -252,7 +252,7 @@ import {
   compactThreadStreamItemForWire,
   makeLiveBodyDeduper,
   omitProjectionCheckpointFilesForWire,
-  projectDomainEventForWire,
+  projectStoredEventForWire,
   projectThreadProjectionForWire,
   threadStreamEventItem,
 } from "./orchestration-v2/WireProjection.ts";
@@ -1654,11 +1654,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           skipUnknownEventTypes: true,
         })
         .pipe(
-          Stream.map((stored) => ({
-            kind: "event" as const,
-            sequence: stored.sequence,
-            event: projectDomainEventForWire(stored.event),
-          })),
+          Stream.map((stored) => threadStreamEventItem(projectStoredEventForWire(stored))),
           Stream.runCollect,
           Effect.map((items) => Array.from(items)),
           Effect.mapError(

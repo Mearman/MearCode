@@ -637,7 +637,9 @@ describe("EventSinkV2 batching and isolation", () => {
           );
           assert.deepEqual(
             valid,
-            Exit.succeed([{ sequence: before + 1, commandId: null, event: nodes[1]! }]),
+            Exit.succeed([
+              { sequence: before + 1, threadSequence: 1, commandId: null, event: nodes[1]! },
+            ]),
           );
           assert.isTrue(Exit.isFailure(rejected!));
           assert.deepEqual(skipped, Exit.succeed([]));

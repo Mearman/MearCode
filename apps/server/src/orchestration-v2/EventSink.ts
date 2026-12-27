@@ -779,6 +779,7 @@ const layerBase: Layer.Layer<
       readonly prefix: ReadonlyArray<Statement.Statement<unknown>>;
       readonly insert: Statement.Statement<{
         readonly sequence: number;
+        readonly thread_sequence: number;
         readonly ordinal?: number;
       }>;
       readonly projections: ReadonlyArray<Statement.Statement<unknown>>;
@@ -812,14 +813,19 @@ const layerBase: Layer.Layer<
                   Effect.map((results) =>
                     writes.map(({ event }, i) => {
                       const row = results[rows[i]!]![0] as
-                        | { sequence: number; ordinal?: number }
+                        | { sequence: number; thread_sequence: number; ordinal?: number }
                         | undefined;
                       if (!row) return undefined;
                       const normalized =
                         event.type === "turn-item.updated" && row.ordinal !== undefined
                           ? { ...event, payload: { ...event.payload, ordinal: row.ordinal } }
                           : event;
-                      return { sequence: row.sequence, commandId: null, event: normalized };
+                      return {
+                        sequence: row.sequence,
+                        threadSequence: row.thread_sequence,
+                        commandId: null,
+                        event: normalized,
+                      };
                     }),
                   ),
                 );

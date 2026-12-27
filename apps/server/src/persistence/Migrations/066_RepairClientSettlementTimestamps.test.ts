@@ -9,6 +9,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as ProjectionReplay from "../../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { runForkMigrations } from "../ForkMigrations.ts";
 import { runMigrations } from "../Migrations.ts";
 import Migration0066 from "./066_RepairClientSettlementTimestamps.ts";
 
@@ -372,6 +373,7 @@ layer("066_RepairClientSettlementTimestamps", (it) => {
 
       // A rebuild always runs on the full schema; the current projector writes later tables.
       yield* runMigrations();
+      yield* runForkMigrations();
       assert.isTrue((yield* rebuild).valid);
       assert.deepEqual(yield* imported, expectedImported);
     }),

@@ -773,7 +773,13 @@ const threadStreamEvents = new WeakMap<OrchestrationV2StoredEvent, ThreadStreamE
 export function threadStreamEventItem(stored: OrchestrationV2StoredEvent): ThreadStreamEvent {
   const cached = threadStreamEvents.get(stored);
   if (cached !== undefined) return cached;
-  const item = { kind: "event" as const, sequence: stored.sequence, event: stored.event };
+  const { sequence, threadSequence, event } = stored;
+  const item = {
+    kind: "event" as const,
+    sequence,
+    ...(threadSequence === undefined ? {} : { threadSequence }),
+    event,
+  };
   threadStreamEvents.set(stored, item);
   return item;
 }
