@@ -9621,13 +9621,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     // An explicit restart that Stop reached has only its start left, so it
     // queues behind the stopping run like any other start.
-    let startQueuesBecause: QueuedSendReason = "turn_ending";
     if (
       dispatchMode.type === "restart_active" &&
       (yield* stopReachedRun(command, command.threadId, dispatchMode.targetRunId))
     ) {
       dispatchMode = { type: "start_immediately" };
-      startQueuesBecause = "turn_stopping";
     }
     // A scheduled steer-or-start send never stops, restarts or skips the turn it would join.
     // Decided under the thread lock, so a request or model switch since the scheduler's read counts.
@@ -10075,7 +10073,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : !askedToJoinTurn
           ? null
           : activeRun !== undefined
-            ? startQueuesBecause
+            ? "turn_ending"
             : worktreeMissingRun !== undefined
               ? "worktree_missing"
               : deferredRun !== undefined
@@ -10086,20 +10084,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (freshContext || command.outputSchema !== undefined) {
         queuedBecause = "needs_own_turn";
       } else if (
-        (queuedBecause === "turn_starting" || queuedBecause === "turn_ending") &&
-        (command.deliveryIntent === "auto" || command.deliveryIntent === "steer")
+        queuedBecause === "turn_starting" ||
+        queuedBecause === "turn_ending" ||
+        queuedBecause === "provider_cannot_steer"
       ) {
-        // Before the provider session starts, the adapter's capabilities stand in for its own.
+        const intent =
+          command.steerRequested === true
+            ? "steer"
+            : (command.deliveryIntent ??
+              (command.dispatchMode.type === "steer_active" ? "steer" : undefined));
+        // Undefined when the provider may still gain steering as its session opens.
         const turns =
           providerTurnCapabilities(projection, activeRun) ??
           (yield* providerAdapters.get(activeRun.providerInstanceId).pipe(
-            Effect.flatMap((adapter) => adapter.getCapabilities()),
-            Effect.map((capabilities) => capabilities.turns),
+            Effect.flatMap((adapter) =>
+              adapter.steeringNeverNegotiated === true
+                ? adapter.getCapabilities()
+                : Effect.succeed(undefined),
+            ),
+            Effect.map((capabilities) => capabilities?.turns),
             // The message queues either way, so an unavailable provider must not refuse it.
             Effect.orElseSucceed(() => undefined),
           ));
-        if (turns !== undefined && !canJoinRunningTurn(turns, command.deliveryIntent)) {
+        if (
+          turns !== undefined &&
+          (intent === "auto" || intent === "steer") &&
+          !canJoinRunningTurn(turns, intent)
+        ) {
           queuedBecause = "provider_cannot_steer";
+        } else if (yield* stopReachedRun(command, command.threadId, activeRun.id)) {
+          queuedBecause = "turn_stopping";
+        } else if (queuedBecause === "provider_cannot_steer") {
+          // A steer sent as `auto` because the turn had not started when its sender looked.
+          queuedBecause = "turn_starting";
         }
       }
     }
