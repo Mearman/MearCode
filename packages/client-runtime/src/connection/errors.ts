@@ -38,12 +38,16 @@ export function credentialMissingError(connectionId: string): ConnectionBlockedE
 
 /**
  * The host itself sent this failure. `hop` alone only says where the attempt stopped: a refused
- * connection, a timeout and an answer from another web server there name the server too.
+ * connection, a timeout and an answer from another web server there name the server too. So does a
+ * tunnel with no T3 Code behind it, whose trace ID is the relay's.
  */
 export function isHostReply(error: ConnectionAttemptError): boolean {
   return (
     error.hop === "server" &&
-    (error._tag === "ConnectionBlockedError" || error.traceId !== undefined)
+    error.failureCause !== "origin_unreachable" &&
+    (error._tag === "ConnectionBlockedError" ||
+      error.traceId !== undefined ||
+      error.failureCause === "server_error")
   );
 }
 

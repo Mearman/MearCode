@@ -7,7 +7,11 @@ import {
   EnvironmentRequestInvalidError,
   EnvironmentResourceNotFoundError,
 } from "@t3tools/contracts/environmentHttp";
-import { RelayEnvironmentConnectNotAuthorizedError } from "@t3tools/contracts/relay";
+import {
+  RelayEnvironmentConnectNotAuthorizedError,
+  RelayEnvironmentEndpointUnavailableError,
+} from "@t3tools/contracts/relay";
+import { ServerSettingsError } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "@effect/vitest";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -27,6 +31,7 @@ import {
   RemoteEnvironmentAuthTimeoutError,
   RemoteEnvironmentAuthUndeclaredStatusError,
 } from "../rpc/http.ts";
+import { mapSessionRpcError } from "../rpc/session.ts";
 
 describe("mapManagedRelayError", () => {
   it("retries a tunnel that is still being set up, and blocks other refusals", () => {
@@ -246,5 +251,43 @@ describe("isHostReply", () => {
     // All of them stop at the server, so the hop does not tell them apart.
     expect(mapped.hop).toBe("server");
     expect(isHostReply(mapped)).toBe(fromHost);
+  });
+
+  it.each([
+    // The tunnel answered and T3 Code behind it did not, though the relay adds a trace ID of its own.
+    ["origin_unreachable", false],
+    // Only something on the machine itself answers past the tunnel.
+    ["invalid_response", true],
+    ["tunnel_down", false],
+  ] as const)("reads the relay's %s", (endpointFailure, fromHost) => {
+    const relayError = new RelayEnvironmentEndpointUnavailableError({
+      code: "environment_endpoint_unavailable",
+      reason: "endpoint_request_failed",
+      endpointFailure,
+      traceId,
+    });
+    const mapped = mapManagedRelayError(
+      new ManagedRelayRequestFailedError({
+        action: "connect relay environment",
+        cause: relayError,
+        relayError,
+      }),
+    );
+    expect(isHostReply(mapped)).toBe(fromHost);
+  });
+
+  it("counts a settings error that the host sends over its socket", () => {
+    const mapped = mapSessionRpcError(
+      new ServerSettingsError({
+        settingsPath: "settings.json",
+        operation: "read-file",
+        cause: null,
+      }),
+      "direct",
+      () => {
+        throw new Error("The socket did not fail.");
+      },
+    );
+    expect(isHostReply(mapped)).toBe(true);
   });
 });
