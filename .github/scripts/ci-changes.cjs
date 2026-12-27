@@ -51,6 +51,8 @@ const RUST = /^native\/(resource-monitor|kde-snap-shot|hyprland-snap-shot)\//;
 
 // These tests read other packages without declaring dependencies.
 const TEST_ONLY_DEPS = {
+  // benchmarks/directConnection.benchmark.ts runs the client against real servers.
+  "@t3tools/client-runtime": ["t3"],
   // Evals import the server's source to test its real model-facing text, and each client's search
   // order to test where results land.
   "@t3tools/evals": [
@@ -61,9 +63,12 @@ const TEST_ONLY_DEPS = {
     "@t3tools/web",
   ],
   "@t3tools/provider-pi": ["@t3tools/client-runtime"],
+  // first-screen-reads.test.ts compares the clients' sources with client-runtime's benchmark.
   "@t3tools/scripts": [
+    "@t3tools/client-runtime",
     "@t3tools/desktop",
     "@t3tools/mobile",
+    "@t3tools/mobile-nitro",
     "@t3tools/web",
     "t3",
     "@t3tools/provider-cursor",
@@ -256,6 +261,8 @@ function decide(files, packages, full) {
       release_smoke: scriptsChanged,
       // Reads what contracts encodes with the pinned upstream release.
       stock_decode: has("@t3tools/contracts") || scriptsChanged,
+      // Drives the web client and the server against the pinned upstream release.
+      stock_clients: has("t3") || has("@t3tools/web") || scriptsChanged,
       mobile_native: files === null || files.some((file) => MOBILE_NATIVE.test(file)),
       mobile_bundle: has("@t3tools/mobile") || has("@t3tools/mobile-nitro"),
     },

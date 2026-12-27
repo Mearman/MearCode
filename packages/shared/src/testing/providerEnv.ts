@@ -13,6 +13,7 @@ const KEPT_ENV = new Set([
   "T3CODE_WIRE_BENCHMARK_RESULT_PATH",
   "T3CODE_CLIENT_WIRE_BENCHMARK_REPORT_PATH",
   "T3CODE_CLIENT_WIRE_BENCHMARK_RESULT_PATH",
+  "T3CODE_DIRECT_CONNECTION_REPORT_PATH",
   // Opt-in: points the HtmlRender tests at a headless browser, which they skip without.
   "T3CODE_TEST_HEADLESS_SHELL",
 ]);

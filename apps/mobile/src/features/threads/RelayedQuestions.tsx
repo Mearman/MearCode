@@ -20,7 +20,8 @@ import Animated, { useAnimatedStyle, type DerivedValue } from "react-native-rean
 import { AppText, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useEnvironmentScope } from "../../state/session";
-import { relayedQuestionsAtom, threadEnvironment } from "../../state/threads";
+import { relayedQuestionsAtom } from "../../state/relayed-questions";
+import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRelayedQuestionAnswer } from "../../state/use-selected-thread-requests";
 import { PendingUserInputQuestions, QuestionText } from "./PendingUserInputCard";

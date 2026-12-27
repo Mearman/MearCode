@@ -23,6 +23,7 @@ export function decide(
     rust: boolean;
     release_smoke: boolean;
     stock_decode: boolean;
+    stock_clients: boolean;
     mobile_native: boolean;
     mobile_bundle: boolean;
   };

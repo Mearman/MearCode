@@ -33,8 +33,9 @@ import { useId, useState } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { usePendingUserInputAnswers } from "../../questionAttachments";
+import { relayedQuestionsAtom } from "../../state/relayedQuestions";
 import { useEnvironmentScope } from "../../state/session";
-import { relayedQuestionsAtom, threadEnvironment } from "../../state/threads";
+import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
 import { Button, InlineButton } from "../ui/button";
