@@ -405,6 +405,34 @@ describe("pending requests without their thread", () => {
     }),
   );
 
+  it.effect("asks nothing of a thread that waits on nothing, such as a draft's reserved one", () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("environment-1");
+      const ref = { environmentId, threadId };
+      const loads: ThreadId[] = [];
+      const supervisor = yield* makeSupervisor({ reads: [], commands: [], capability: false });
+      const { atoms, registry, shell } = yield* mountAtoms(
+        supervisor,
+        { environmentId, id: threadId } as EnvironmentThreadShell,
+        pageLoader(loads),
+      );
+      // What an open chat mounts for its thread, listed or not.
+      registry.mount(atoms.pendingRequestsAtom(ref));
+      registry.mount(atoms.waitingCardsAtom(ref));
+      registry.mount(atoms.loadFailedAtom(ref));
+      registry.mount(atoms.childLoadFailedAtom(ref));
+      yield* TestClock.adjust("1 minute");
+      expect(loads).toEqual([]);
+
+      registry.set(shell, waiting("question", 1));
+      yield* AtomRegistry.toStream(registry, atoms.waitingRequestsAtom(ref)).pipe(
+        Stream.filter((value) => value?.userInputs.length === 1),
+        Stream.runHead,
+      );
+      expect(loads).toEqual([threadId]);
+    }),
+  );
+
   it.effect("follows the shell without subscribing to the thread", () =>
     Effect.gen(function* () {
       const environmentId = EnvironmentId.make("environment-1");
