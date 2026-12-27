@@ -39,6 +39,8 @@ import {
 import { createEnvironmentPresentationAtoms } from "../../src/state/presentation.ts";
 import { createPreviewEnvironmentAtoms } from "../../src/state/preview.ts";
 import * as PullRequestDiffLoader from "../../src/state/pullRequestDiffHttp.ts";
+import { createProjectEnvironmentAtoms } from "../../src/state/projectCommands.ts";
+import { createEnvironmentProjectAtoms } from "../../src/state/projectEntities.ts";
 import { createServerEnvironmentAtoms } from "../../src/state/server.ts";
 import { createEnvironmentSessionAtoms } from "../../src/state/session.ts";
 import { createEnvironmentShellAtoms } from "../../src/state/shell.ts";
@@ -188,6 +190,11 @@ const makeEnvironmentAtoms = (runtime: ClientRuntime) => {
     threadGroupsEnabledAtom: server.threadGroupsEnabledAtom,
   });
   const vcs = createVcsEnvironmentAtoms(runtime);
+  const { projectAtom } = createEnvironmentProjectAtoms({
+    catalogValueAtom: catalog.catalogValueAtom,
+    snapshotAtom: threadCommands.snapshotAtom,
+    serverConfigValueAtom: server.configValueAtom,
+  });
   return {
     shell,
     session,
@@ -208,6 +215,7 @@ const makeEnvironmentAtoms = (runtime: ClientRuntime) => {
     preview: createPreviewEnvironmentAtoms(runtime),
     projectFaviconUrl: createProjectFaviconUrlAtomFamily({ runtime }),
     sourceControl: createSourceControlEnvironmentAtoms(runtime),
+    projects: createProjectEnvironmentAtoms(runtime, { projectAtom }),
     terminal: createTerminalEnvironmentAtoms(runtime),
     vcs,
     vcsStatusRevalidation: createVcsStatusRevalidationAtomFamily({

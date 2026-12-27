@@ -54,8 +54,7 @@ What each client mounts first is listed by hand in
 where its app does so in
 [`firstScreenReads.ts`](../../packages/client-runtime/benchmarks/directConnection/firstScreenReads.ts).
 [`first-screen-reads.test.ts`](../../scripts/first-screen-reads.test.ts) fails when an app gains or
-loses a live subscription that is not listed. It cannot see a changed condition on a listed one, or a
-new one-shot query, so a change to an app's first screen belongs in both files too.
+loses a live subscription that is not listed, and when what an app mounts for every machine, such as a row of its thread list, uses a read that is listed for the open thread's machine alone. The benchmark compares the list with what each machine was asked for. Neither can see a changed condition on a listed read, a new one-shot query, or a row that reaches a read through a second module, so a change to an app's first screen belongs in both files too.
 
 Core wire invariants:
 

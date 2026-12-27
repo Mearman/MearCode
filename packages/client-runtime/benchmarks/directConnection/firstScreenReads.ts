@@ -6,20 +6,26 @@ export interface FirstScreenRead {
   readonly read: string;
   /** What the machine is asked for. */
   readonly sends: string;
+  /** Asked of every machine with a thread listed, and not of the open thread's alone. */
+  readonly everyMachine?: true;
+  /** Files of `everyMachineFiles` that use it, but not for what the benchmark seeds. */
+  readonly laterIn?: ReadonlyArray<string>;
 }
 
 /**
- * Where each app mounts what `firstScreens.ts` lists. `scripts/first-screen-reads.test.ts` checks
- * these against the apps' sources, and the benchmark that a client asks for just these.
+ * Where each app mounts what `firstScreens.ts` lists. `scripts/first-screen-reads.test.ts` checks these against the apps' sources, and the benchmark that a client asks each machine for just these.
  */
 export interface AppReads {
   readonly app: string;
   readonly firstScreen: ReadonlyArray<FirstScreenRead>;
+  /** Files, and folders of files, that the thread list or the app's root mounts for every machine. */
+  readonly everyMachineFiles: ReadonlyArray<string>;
   /** Folders whose screens are never the first. */
   readonly otherScreens: ReadonlyArray<string>;
   /**
    * The app's other reads of a live subscription, each by what mounts it: another screen, a menu or
-   * sheet someone opens, or a thread that has a worktree, a linked task or a device preview.
+   * sheet someone opens, or a thread that has a worktree, only a branch, a linked task or a device
+   * preview.
    */
   readonly later: Readonly<Record<string, ReadonlyArray<string>>>;
 }
@@ -31,16 +37,19 @@ export const WEB_READS: AppReads = {
       file: "components/ConnectDeviceApprovalCoordinator.tsx",
       read: "authEnvironment.accessChanges",
       sends: "subscribeAuthAccess",
+      everyMachine: true,
     },
     {
       file: "components/ProjectFavicon.tsx",
       read: "projectFaviconUrlAtom",
       sends: "assets.createUrl",
+      everyMachine: true,
     },
     {
       file: "state/projectClones.ts",
       read: "sourceControlEnvironment.projectClones",
       sends: "subscribeProjectClones",
+      everyMachine: true,
     },
     {
       file: "components/ChatView.tsx",
@@ -51,6 +60,7 @@ export const WEB_READS: AppReads = {
       file: "state/terminalSessions.ts",
       read: "terminalEnvironment.metadata",
       sends: "subscribeTerminalMetadata",
+      everyMachine: true,
     },
     {
       file: "components/chat/usePromptSuggestion.ts",
@@ -79,6 +89,11 @@ export const WEB_READS: AppReads = {
       sends: "subscribeDiscoveredLocalServers",
     },
     {
+      file: "components/chat/ThreadDetailsPanel.tsx",
+      read: "useT3ProjectFileState",
+      sends: "projects.readFile",
+    },
+    {
       file: "components/chat/ThreadAutomationsPanel.tsx",
       read: "serverEnvironment.scheduledTasksLive",
       sends: "scheduledTasks.subscribe",
@@ -88,6 +103,12 @@ export const WEB_READS: AppReads = {
       read: "serverEnvironment.providerRuntimeModeLimits",
       sends: "server.getProviderRuntimeModeLimits",
     },
+  ],
+  everyMachineFiles: [
+    "components/ConnectDeviceApprovalCoordinator.tsx",
+    "components/ProjectCloneToastCoordinator.tsx",
+    "components/Sidebar.tsx",
+    "components/sidebar/",
   ],
   otherScreens: ["components/onboarding/", "components/settings/", "components/workflows/"],
   later: {
@@ -126,16 +147,19 @@ export const MOBILE_READS: AppReads = {
       file: "features/connection/ConnectDeviceApprovalCoordinator.tsx",
       read: "authEnvironment.accessChanges",
       sends: "subscribeAuthAccess",
+      everyMachine: true,
     },
     {
       file: "components/ProjectFavicon.tsx",
       read: "projectFaviconUrlAtom",
       sends: "assets.createUrl",
+      everyMachine: true,
     },
     {
       file: "state/projectClones.ts",
       read: "sourceControlEnvironment.projectClones",
       sends: "subscribeProjectClones",
+      everyMachine: true,
     },
     {
       file: "features/threads/ThreadRouteScreen.tsx",
@@ -174,7 +198,19 @@ export const MOBILE_READS: AppReads = {
       read: "sourceControlEnvironment.discovery",
       sends: "server.discoverSourceControl",
     },
-    { file: "state/queries.ts", read: "vcsEnvironment.listRefs", sends: "vcs.listRefs" },
+    {
+      file: "state/queries.ts",
+      read: "vcsEnvironment.listRefs",
+      sends: "vcs.listRefs",
+      // For the row of a draft whose branch has to be looked up.
+      laterIn: ["features/threads/thread-list-items.tsx"],
+    },
+  ],
+  everyMachineFiles: [
+    "features/connection/ConnectDeviceApprovalCoordinator.tsx",
+    "features/home/",
+    "features/threads/thread-list-items.tsx",
+    "state/assets.ts",
   ],
   otherScreens: ["features/settings/", "features/workflows/"],
   later: {
@@ -205,17 +241,25 @@ export const MOBILE_NITRO_READS: AppReads = {
       file: "features/connection/ConnectDeviceApprovalCoordinator.tsx",
       read: "authEnvironment.accessChanges",
       sends: "subscribeAuthAccess",
+      everyMachine: true,
     },
-    { file: "ui/ProjectFavicon.tsx", read: "projectFaviconUrlAtom", sends: "assets.createUrl" },
+    {
+      file: "ui/ProjectFavicon.tsx",
+      read: "projectFaviconUrlAtom",
+      sends: "assets.createUrl",
+      everyMachine: true,
+    },
     {
       file: "widgets/homeWidgetsRuntime.ts",
       read: "serverEnvironment.homeWidgetsLive",
       sends: "homeWidgets.subscribe",
+      everyMachine: true,
     },
     {
       file: "features/intents/intentsRuntime.ts",
       read: "serverEnvironment.scheduledTasksLive",
       sends: "scheduledTasks.subscribe",
+      everyMachine: true,
     },
     {
       file: "features/thread/git/threadGit.ts",
@@ -243,6 +287,12 @@ export const MOBILE_NITRO_READS: AppReads = {
       read: "previewEnvironment.events",
       sends: "subscribePreviewEvents",
     },
+  ],
+  everyMachineFiles: [
+    "features/connection/ConnectDeviceApprovalCoordinator.tsx",
+    "features/home/",
+    "features/intents/",
+    "widgets/",
   ],
   otherScreens: ["features/settings/", "features/workflows/"],
   later: {

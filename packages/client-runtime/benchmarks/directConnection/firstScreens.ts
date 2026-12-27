@@ -1,11 +1,13 @@
 import {
   AuthAccessWriteScope,
   type AuthEnvironmentScope,
+  AuthFilesystemReadScope,
   AuthPreviewOperateScope,
   AuthTerminalReadScope,
   sessionGrantsScope,
 } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
 import { htmlRenderTheme } from "@t3tools/shared/htmlRender";
 import { T3_CODE_DARK_THEME_COLORS } from "@t3tools/shared/themePalettes";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -117,6 +119,23 @@ const projectClones: FirstScreen["everyEnvironment"] = (atoms, environmentId) =>
   ),
 ];
 
+const terminals = (atoms: EnvironmentAtoms, environmentId: EnvironmentId) =>
+  when(
+    mayUse(atoms, environmentId, AuthTerminalReadScope),
+    atoms.terminal.metadata({ environmentId, input: null }),
+  );
+
+/** Each row of web's thread list shows whether its terminals run something. The phones' do not. */
+const listedTerminals: FirstScreen["everyEnvironment"] = (atoms, environmentId) => {
+  const snapshotAtom = shellSnapshot(atoms, environmentId);
+  return [
+    when(
+      Atom.make((get) => (get(snapshotAtom)?.threads.length ?? 0) > 0),
+      terminals(atoms, environmentId),
+    ),
+  ];
+};
+
 const openThread: FirstScreen["openThread"] = (atoms, thread) => {
   const { environmentId, threadId, cwd } = thread;
   const configAtom = atoms.server.configValueAtom(environmentId);
@@ -126,10 +145,7 @@ const openThread: FirstScreen["openThread"] = (atoms, thread) => {
       Atom.make((get) => get(threadAtom) !== undefined),
       atoms.vcs.status({ environmentId, input: { cwd } }),
     ),
-    when(
-      mayUse(atoms, environmentId, AuthTerminalReadScope),
-      atoms.terminal.metadata({ environmentId, input: null }),
-    ),
+    terminals(atoms, environmentId),
     when(
       Atom.make(
         (get) =>
@@ -186,6 +202,22 @@ const refreshedStatus: FirstScreen["openThread"] = (atoms, thread) => {
   ];
 };
 
+/** The thread's details on web read the project's own file for its scripts. */
+const projectFile: FirstScreen["openThread"] = (atoms, thread) => {
+  const { environmentId, cwd } = thread;
+  const threadAtom = listedThread(atoms, thread);
+  const mayReadAtom = mayUse(atoms, environmentId, AuthFilesystemReadScope);
+  return [
+    when(
+      Atom.make((get) => get(threadAtom) !== undefined && get(mayReadAtom)),
+      atoms.projects.readFile({
+        environmentId,
+        input: { cwd, relativePath: T3_PROJECT_FILE_NAME, allowMissing: true },
+      }),
+    ),
+  ];
+};
+
 /** `apps/web`, which `apps/desktop` shows, in a window wide enough for the thread's details. */
 export const WEB: FirstScreen = {
   connection: {
@@ -198,6 +230,7 @@ export const WEB: FirstScreen = {
   everyEnvironment: (atoms, environmentId) => [
     ...everyEnvironment(atoms, environmentId),
     ...projectClones(atoms, environmentId),
+    ...listedTerminals(atoms, environmentId),
   ],
   openThread: (atoms, thread) => {
     const { environmentId, cwd } = thread;
@@ -208,6 +241,7 @@ export const WEB: FirstScreen = {
     return [
       ...openThread(atoms, thread),
       ...linksAndTheme(atoms, thread),
+      ...projectFile(atoms, thread),
       ...browserTabs(
         atoms,
         thread,

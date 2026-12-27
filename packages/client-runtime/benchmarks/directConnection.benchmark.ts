@@ -132,7 +132,12 @@ function publish(sections: ReadonlyArray<string>): void {
   if (REPORT_PATH) NodeFS.appendFileSync(REPORT_PATH, report);
 }
 
-/** Three machines: one holds the thread the client opens, one a thread that waits for an answer. */
+/** Holds the thread the client opens. */
+const OPEN_MACHINE = "desktop";
+/** Holds a thread that waits for an answer. */
+const WAITING_MACHINE = "server";
+
+/** Three machines, each with a thread to list. */
 const seededTopology = Effect.gen(function* () {
   const { environments, link } = yield* Topology.make({
     laptop: { skippableTime: true },
@@ -200,8 +205,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
         });
         return {
           client: name,
-          openEnvironment: "desktop",
-          waitingEnvironment: "server",
+          openEnvironment: OPEN_MACHINE,
+          waitingEnvironment: WAITING_MACHINE,
           shown,
         } satisfies MeasuredConnect;
       }, Effect.scoped);
@@ -242,7 +247,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
             }),
           ),
         );
-        return before.map(({ requests }) => requests.map(({ name }) => name));
+        return before.map(({ requests }) =>
+          requests
+            .filter(({ name }) => isScreenRpc(name))
+            .map(({ environment, name }) => `${environment} ${name}`),
+        );
       }).pipe(Effect.scoped);
 
       const [desktop] = CLIENTS;
@@ -260,8 +269,16 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
         assert.deepStrictEqual(countsOf(measured[index]!), budget, name);
         // The reads are checked against the apps' sources, so the screens have to match them.
         assert.deepStrictEqual(
-          [...new Set(askedWhenIdle[index]!.filter(isScreenRpc))].toSorted(),
-          [...new Set(reads.firstScreen.map(({ sends }) => sends))].toSorted(),
+          [...new Set(askedWhenIdle[index]!)].toSorted(),
+          [
+            ...new Set(
+              reads.firstScreen.flatMap(({ sends, everyMachine }) =>
+                (everyMachine ? Object.keys(environments) : [OPEN_MACHINE]).map(
+                  (machine) => `${machine} ${sends}`,
+                ),
+              ),
+            ),
+          ].toSorted(),
           name,
         );
       }
