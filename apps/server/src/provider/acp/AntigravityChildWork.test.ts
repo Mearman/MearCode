@@ -280,6 +280,13 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
             status: "DONE",
             content: `[Message] sender=${task(2)} priority=MESSAGE_PRIORITY_HIGH content=Task id "${task(2)}" failed with result:`,
           },
+          started(10, task(9), after),
+          {
+            step_index: 11,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `[Message] sender=${task(9)} priority=MESSAGE_PRIORITY_HIGH content=Task id "task-9" finished.`,
+          },
         ]
           .map((step) => `${JSON.stringify(step)}\n`)
           .join(""),
@@ -303,9 +310,9 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
         profileDirectory: profile,
         rootSessionId: ROOT,
         agentStartedAt: 0,
-        taskIds: [1, 2, 3, 4, 5, 6, 7, 8].map(task),
+        taskIds: [1, 2, 3, 4, 5, 6, 7, 8, 9].map(task),
       });
-      expect(result.ended).toEqual([1, 2, 3, 4, 5, 6].map(task));
+      expect(result.ended).toEqual([1, 2, 3, 4, 5, 6, 9].map(task));
       expect(result.running).toEqual([7, 8].map(task));
     }),
   );
