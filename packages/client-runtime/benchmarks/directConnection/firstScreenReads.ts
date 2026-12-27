@@ -25,7 +25,8 @@ export interface AppReads {
   /**
    * The app's other reads of a live subscription, each by what mounts it: another screen, a menu or
    * sheet someone opens, or a thread that has a worktree, only a branch, a linked task or a device
-   * preview.
+   * preview. A one-shot query is here only where the benchmark's folders not being Git repositories
+   * is what keeps it off the first screen, and nothing checks that all of those are.
    */
   readonly later: Readonly<Record<string, ReadonlyArray<string>>>;
 }
@@ -114,7 +115,7 @@ export const WEB_READS: AppReads = {
   later: {
     "components/BranchToolbarBranchSelector.tsx": ["vcsEnvironment.status"],
     "components/DiffPanel.tsx": ["vcsEnvironment.status"],
-    "components/GitActionsControl.tsx": ["vcsEnvironment.status"],
+    "components/GitActionsControl.tsx": ["reviewEnvironment.diffPreview", "vcsEnvironment.status"],
     "components/PullRequestThreadDialog.tsx": ["vcsEnvironment.status"],
     "components/ReopenClosedViewShortcut.tsx": ["serverEnvironment.workflowsLive"],
     "components/ThreadStatusIndicators.tsx": ["vcsEnvironment.status"],

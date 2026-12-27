@@ -105,16 +105,20 @@ it.each([WEB_READS, MOBILE_READS, MOBILE_NITRO_READS])(
   (reads) => {
     // A subscription added to the app belongs in `firstScreen`, with firstScreens.ts, or in `later`.
     const listed = [
-      ...reads.firstScreen
-        .filter(({ read }) => SUBSCRIPTIONS.has(read.slice(read.lastIndexOf(".") + 1)))
-        .map(({ file, read }) => `${file} ${read}`),
+      ...reads.firstScreen,
       ...Object.entries(reads.later).flatMap(([file, later]) =>
-        later.map((read) => `${file} ${read}`),
+        later.map((read) => ({ file, read })),
       ),
     ];
-    expect(subscriptionReads(reads)).toEqual(inOrder(listed));
+    expect(subscriptionReads(reads)).toEqual(
+      inOrder(
+        listed
+          .filter(({ read }) => SUBSCRIPTIONS.has(read.slice(read.lastIndexOf(".") + 1)))
+          .map(({ file, read }) => `${file} ${read}`),
+      ),
+    );
 
-    for (const { file, read } of reads.firstScreen) {
+    for (const { file, read } of listed) {
       const text = NodeFS.readFileSync(NodePath.join(ROOT, reads.app, "src", file), "utf8");
       expect(text, `${file} no longer reads ${read}`).toContain(read);
     }
