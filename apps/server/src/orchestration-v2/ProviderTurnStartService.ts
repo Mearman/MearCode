@@ -842,7 +842,6 @@ export const layer: Layer.Layer<
       },
     );
 
-    /** Joined steers stay queued until the provider takes the prompt, so a failed start loses none. */
     /** Read as the turn starts, so tasks delegated together know of each other. */
     const nameSiblings = Effect.fn("ProviderTurnStartService.nameSiblings")(function* (
       thread: OrchestrationV2ThreadProjection["thread"],
@@ -873,6 +872,7 @@ export const layer: Layer.Layer<
         );
     });
 
+    /** Joined steers stay queued until the provider takes the prompt, so a failed start loses none. */
     const settleJoinedSteers = Effect.fn("ProviderTurnStartService.settleJoinedSteers")(function* (
       run: OrchestrationV2Run,
       steers: Effect.Success<ReturnType<typeof joinWaitingSteers>>["steers"],
