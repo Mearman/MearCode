@@ -3146,14 +3146,14 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           out("event.subscribe"),
           ...activeSeq({ [OTHER]: { type: "running" } }),
           ...msgList([userMsg(PROMPT_ID, "hi")], { limit: "50" }),
-          ...interruptSeq(SESSION, false),
-          ...activeSeq(stillRunning),
           ...req(
             "message.list",
             { sessionID: OTHER, order: "desc", limit: "50" },
             { data: [userMsg("msg_recorded_turn_b", "hi")], cursor: {} },
           ),
           ...openRequests([], [], OTHER),
+          ...interruptSeq(SESSION, false),
+          ...activeSeq(stillRunning),
           execOk(OTHER),
           ...Array.from({ length: 4 }, () => [
             ...interruptSeq(SESSION, false),
@@ -3193,6 +3193,95 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       if (terminal.status !== "failed") return;
       assert.isUndefined(terminal.runtimeLost);
       assert.include(terminal.failure.message, "may still be");
+    }),
+  );
+
+  it.effect("asks two hanging stops at once, without holding up a live thread", () =>
+    Effect.gen(function* () {
+      const SECOND = "ses_f148ca2deffeOtherSession000";
+      const THIRD = "ses_f148ca2deffeThirdSession000";
+      const interrupts = yield* Queue.unbounded<void>();
+      const joining = (sid: string) => [
+        ...reqData(
+          "session.get",
+          { sessionID: sid },
+          sessionInfo({ id: sid, permissions: externalT3Rules }),
+        ),
+        ...openRequests([], [], sid),
+      ];
+      const prompting = (sid: string, id: string) => [
+        ...req("session.instructions.entry.put", {
+          sessionID: sid,
+          key: "t3-code",
+          value: "<any>",
+        }),
+        ...promptSeq("<any>", id, sid),
+      ];
+      const unanswered = (sid: string, id: string) =>
+        req(
+          "message.list",
+          { sessionID: sid, order: "desc", limit: "50" },
+          { data: [userMsg(id, "hi")], cursor: {} },
+        );
+      const stops = () => [...interruptSeq(SESSION, false), ...interruptSeq(SECOND, false)];
+      const { harness, thread } = yield* openResumed(
+        [
+          ...joining(SECOND),
+          ...joining(THIRD),
+          ...promptSeq("<any>", PROMPT_ID),
+          ...prompting(SECOND, "msg_recorded_turn_b"),
+          ...prompting(THIRD, "msg_recorded_turn_c"),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...activeSeq({ [THIRD]: { type: "running" } }),
+          ...msgList([userMsg(PROMPT_ID, "hi")], { limit: "50" }),
+          ...unanswered(SECOND, "msg_recorded_turn_b"),
+          ...unanswered(THIRD, "msg_recorded_turn_c"),
+          ...openRequests([], [], THIRD),
+          ...stops(),
+          execOk(THIRD),
+          ...Array.from({ length: 4 }, stops).flat(),
+        ],
+        {
+          external: true,
+          continueLostTurns: true,
+          // Neither stop is ever answered.
+          beforeResponse: (path) =>
+            path.endsWith("/interrupt")
+              ? Queue.offer(interrupts, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.void,
+        },
+      );
+      const join = (sid: string, name: string) =>
+        harness.ensureThread({
+          threadId,
+          existingProviderThread: {
+            ...thread.currentProviderThread(),
+            id: ProviderThreadId.make(`provider-thread:opencode2-adapter:${name}`),
+            nativeThreadRef: { driver: OPENCODE_PROVIDER, nativeId: sid, strength: "strong" },
+          },
+        });
+      const second = yield* join(SECOND, "second");
+      const third = yield* join(THIRD, "third");
+      const lost = [yield* thread.startTurn("hi"), yield* second.startTurn("hi")];
+      const healthy = yield* third.startTurn("hi");
+      // No time has passed: both stops are out and the third thread has gone on.
+      assert.equal((yield* healthy.awaitTerminal()).status, "completed");
+      yield* Queue.take(interrupts);
+      yield* Queue.take(interrupts);
+      for (let attempt = 1; attempt < 5; attempt += 1) {
+        yield* TestClock.adjust("10 seconds");
+        yield* TestClock.adjust("2 seconds");
+        yield* Queue.take(interrupts);
+        yield* Queue.take(interrupts);
+      }
+      yield* TestClock.adjust("10 seconds");
+      for (const turn of lost) {
+        const terminal = yield* turn.awaitTerminal();
+        assert.equal(terminal.status, "failed");
+        if (terminal.status !== "failed") return;
+        assert.include(terminal.failure.message, "may still be");
+      }
     }),
   );
 

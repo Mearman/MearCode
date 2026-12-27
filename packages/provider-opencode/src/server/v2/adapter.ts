@@ -5002,16 +5002,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       // A later reconcile replaces this confirmer, as its history is newer.
       const gone = () => state.active !== turn || turn.confirmingStop !== confirmer;
       // Only the server's own answer counts: a Stop still in flight confirms nothing.
-      const ask = Effect.sleep(RECONNECT_DELAY).pipe(
-        Effect.andThen(
-          Effect.suspend(() => (gone() ? Effect.succeed(false) : confirmStopped(state))),
-        ),
-      );
-      // The reconcile asked once, and the first run here is not one of `times`.
-      const stopped = yield* ask.pipe(
+      const stopped = yield* Effect.suspend(() =>
+        gone() ? Effect.succeed(false) : confirmStopped(state),
+      ).pipe(
         Effect.repeat({
           until: (answer) => answer || gone(),
-          times: RECONNECT_ATTEMPTS - 2,
+          schedule: Schedule.spaced(RECONNECT_DELAY),
+          times: RECONNECT_ATTEMPTS - 1,
         }),
       );
       if (gone()) return;
@@ -5122,6 +5119,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       });
       // Turns still waiting for their stop to be confirmed; their work is not yet known lost.
       const unconfirmed = new Set<ThreadState>();
+      // Started together once every turn is read, so no thread's stop waits on another's.
+      const confirmers: Array<Effect.Effect<void, ProviderAdapter.ProviderAdapterError>> = [];
       for (const [sessionId, state] of running) {
         const turn = state.active;
         if (turn === undefined) continue;
@@ -5215,7 +5214,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           );
         });
         // History did not see this turn end, so without a confirmed stop it has no end to record.
-        if (forgotten && !(yield* confirmStopped(state))) {
+        // Asked off the reconcile, whose deadline a few hanging interrupts would use up.
+        if (forgotten) {
           unconfirmed.add(state);
           const confirmer = Symbol();
           turn.confirmingStop = confirmer;
@@ -5225,10 +5225,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               delete active[Session.ID.make(session.sessionId)];
             return settle;
           });
-          yield* Effect.forkIn(
-            confirmStopLater(state, turn, confirmer, active, settleStopped),
-            sessionScope,
-          );
+          confirmers.push(confirmStopLater(state, turn, confirmer, active, settleStopped));
           continue;
         }
         yield* settle;
@@ -5284,6 +5281,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           }
         }),
       );
+      for (const confirmer of confirmers) yield* Effect.forkIn(confirmer, sessionScope);
     });
 
     const reconnect = Effect.gen(function* () {
