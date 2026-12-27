@@ -891,6 +891,9 @@ describe("Spec: Turns cut by a lost provider", () => {
       everyAttempt,
       Story.runs(t1, ["cancelled"]),
       Story.projection(t1, (p) => assert.deepEqual(notices(p), [])),
+      // Past the first attempt's wait, so a later attempt picks the provider up.
+      Story.advance("2 minutes"),
+      Story.advance("1 second"),
       finish("available"),
       Story.turnStarts(t1),
       Story.emit(Provider.turnCompleted(t1)),

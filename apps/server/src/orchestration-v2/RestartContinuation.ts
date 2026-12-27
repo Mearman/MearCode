@@ -51,7 +51,8 @@ const isProviderAdapterRegistryError = Schema.is(
 
 /**
  * How long one attempt waits for a missing provider: a secret read, then the build that uses it. The
- * wait holds back the thread's other effects.
+ * wait holds back the thread's other effects. Secret providers are read in turn, so slow ones can
+ * outlast it; the read goes on without the attempt, and the retries wait for the rest.
  */
 const PROVIDER_WAIT_LIMIT = Duration.sum(SECRET_READ_LIMIT, Duration.seconds(15));
 
