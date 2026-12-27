@@ -2222,6 +2222,7 @@ it.effect.each([
       cause: "stalled",
     });
     const since = blockedPaths.current()[0]!.since;
+    let folderChecks = 0;
     const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
     const server = yield* RpcServer.makeNoSerialization(RpcGroup.make(WsSubscribeServerConfigRpc), {
       ...WS_RPC_SERVER_OPTIONS,
@@ -2236,7 +2237,14 @@ it.effect.each([
         makeServerConfigRpcLayer("blocked-paths-test", [
           maintains ? AuthEnvironmentMaintainScope : AuthOrchestrationReadScope,
         ]).pipe(
-          Layer.provide(layerServerConfigRpcServices("blocked-paths-test")),
+          Layer.provide(
+            Layer.merge(
+              layerServerConfigRpcServices("blocked-paths-test"),
+              overrideService(ProjectService.ProjectService, {
+                checkFolders: Effect.sync(() => void folderChecks++),
+              }),
+            ),
+          ),
           Layer.provide(Layer.succeed(BlockedPaths.BlockedPaths, blockedPaths)),
         ),
       ),
@@ -2257,6 +2265,8 @@ it.effect.each([
         ? { path: "/srv/share/project", operation: "read-folder", cause: "stalled", since }
         : { since },
     ]);
+    // Only a client that shows the answer makes the server look into the project folders.
+    assert.equal(folderChecks, asks ? 1 : 0);
     yield* server.write(0, { _tag: "Ack", requestId });
 
     recovered.clear();

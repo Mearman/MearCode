@@ -204,6 +204,11 @@ export class ProjectService extends Context.Service<
     readonly listShells: (options?: {
       readonly projectIds?: ReadonlyArray<ProjectId>;
     }) => Effect.Effect<ReadonlyArray<OrchestrationProjectShell>, ProjectOperationError>;
+    /**
+     * Looks into the folders of every project, seldom, and lists those it may not use as blocked.
+     * Returns at once: nothing else notices a folder that broke since its project was last used.
+     */
+    readonly checkFolders: Effect.Effect<void>;
     /** Monotonic counter bumped whenever projects or their workspace/tracked folders change. */
     readonly topologyRevision: Effect.Effect<number>;
   }
@@ -281,7 +286,6 @@ export const make = Effect.gen(function* () {
     return rootEntries;
   });
   let allFoldersDue = 0;
-  /** Finds folders that broke since they were added, for a client that lists the projects. */
   const checkAllFolders = Effect.fn("ProjectService.checkAllFolders")(function* () {
     const now = yield* Clock.currentTimeMillis;
     if (allFoldersDue > now) return;
@@ -1127,9 +1131,6 @@ export const make = Effect.gen(function* () {
   const listShells: ProjectService["Service"]["listShells"] = Effect.fn(
     "ProjectService.listShells",
   )(function* (options) {
-    if (options?.projectIds === undefined) {
-      yield* checkAllFolders().pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
-    }
     const shells = yield* projects
       .listShells(options)
       .pipe(
@@ -1192,6 +1193,11 @@ export const make = Effect.gen(function* () {
     listPage,
     getShell,
     listShells,
+    checkFolders: checkAllFolders().pipe(
+      Effect.ignoreCause({ log: true }),
+      Effect.forkIn(scope),
+      Effect.asVoid,
+    ),
     topologyRevision: Effect.sync(() => topologyRevision),
   });
 });

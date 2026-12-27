@@ -160,7 +160,7 @@ describe.skipIf(!deniesAccess)("a folder with other permissions", () => {
 });
 
 it.effect.skipIf(!deniesAccess)(
-  "lists a folder that broke after it was added once projects are listed",
+  "lists a folder that broke after it was added once a client asks",
   () => {
     const blockedPaths = BlockedPaths.makeBlockedPaths();
     return Effect.gen(function* () {
@@ -175,8 +175,7 @@ it.effect.skipIf(!deniesAccess)(
       });
       yield* fileSystem.chmod(workspaceRoot, 0o000);
       yield* TestClock.adjust("30 seconds");
-      // What a connecting client asks for.
-      yield* service.listShells();
+      yield* service.checkFolders;
       const listed = yield* BlockedPaths.changes(blockedPaths).pipe(
         Stream.filter((blocked) => blocked.length === 1),
         Stream.runHead,

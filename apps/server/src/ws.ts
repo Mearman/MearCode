@@ -2714,6 +2714,8 @@ export const layerServerConfigWsRpc = (options: {
         [WS_METHODS.subscribeServerConfig]: (input) =>
           Stream.unwrap(
             Effect.gen(function* () {
+              // Only for a client that shows the answer, so that others cause no more disk access.
+              if (input.blockedPaths === true) yield* projectService.checkFolders;
               const omitKeybindings = input.omitKeybindings === true;
               const keybindingsOverridesOnly =
                 !omitKeybindings &&
