@@ -934,6 +934,11 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
     readonly runId: RunId;
     readonly json: boolean;
     readonly followWakes: boolean;
+    /** How the message was delivered, for the JSON result. */
+    readonly sent?: Pick<
+      OrchestratorMcpThreadSendResult,
+      "delivery" | "position" | "waitReason" | "holdCause" | "queuedBecause"
+    >;
   },
 ) {
   const outcome = yield* waitForRun(tools, input.threadId, input.runId, input.followWakes);
@@ -956,6 +961,7 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
       reply,
       error,
       ...(output === undefined ? {} : { output }),
+      ...(input.sent === undefined ? {} : { sent: input.sent }),
     });
   } else if (reply !== null) {
     yield* Console.log(reply);
@@ -1361,7 +1367,7 @@ const threadSendCommand = Command.make("send", {
   ),
   mode: Flag.Literals("mode", ["queue", "auto", "steer", "restart"]).pipe(
     Flag.withDescription(
-      "What a busy thread does with it. queue: wait for the whole turn to end. auto: join the running turn if it can, else queue and say why. steer: join the running turn. restart: interrupt the turn and restart with it. An idle thread starts a turn, except that restart needs a running one.",
+      "What a busy thread does with it. queue: wait for the whole turn to end. auto: join the running turn if it can, else queue and say why. steer: join the running turn. restart: interrupt the turn and restart with it. An idle thread starts a turn, except that restart needs a running one. With --fresh or --output-schema the message needs a turn of its own, so every mode queues it and restart interrupts nothing.",
     ),
     Flag.withDefault("queue" as const),
   ),
@@ -1410,23 +1416,25 @@ const threadSendCommand = Command.make("send", {
             },
             OrchestratorMcpThreadSendResult,
           );
-          if (flags.wait) {
-            return yield* finishRun(tools, {
-              threadId,
-              runId: sent.runId,
-              json: flags.json,
-              followWakes,
-            });
-          }
-          if (flags.json) return yield* printJson(sent);
-          yield* Console.log(SENT_LINES[sent.delivery]);
-          // On stderr, so a script that reads the outcome line still gets only that.
+          if (flags.json && !flags.wait) return yield* printJson(sent);
+          if (!flags.wait) yield* Console.log(SENT_LINES[sent.delivery]);
+          // On stderr, so a script that reads the outcome or the reply still gets only that.
           const details = [
             ...(sent.position === undefined ? [] : [`position ${sent.position}`]),
             ...(sent.waitReason === undefined ? [] : [`waiting: ${waitLabel(sent)}`]),
             ...(sent.queuedBecause === undefined ? [] : [`not steered: ${sent.queuedBecause}`]),
           ];
           if (details.length > 0) yield* Console.error(details.join(", "));
+          if (flags.wait) {
+            const { delivery, position, waitReason, holdCause, queuedBecause } = sent;
+            return yield* finishRun(tools, {
+              threadId,
+              runId: sent.runId,
+              json: flags.json,
+              followWakes,
+              sent: { delivery, position, waitReason, holdCause, queuedBecause },
+            });
+          }
         }),
       );
     }).pipe(reportThreadErrors),
@@ -1441,7 +1449,7 @@ const waitLabel = (entry: {
     ? (entry.waitReason ?? "queued")
     : `${entry.waitReason} (${entry.holdCause})`;
 
-// Everything after `text` is optional: a server on an older release omits it.
+// Everything after `truncated` is optional: a server on an older release omits it.
 const QueuedMessage = Schema.Struct({
   queuedRunId: RunId,
   text: Schema.String,
@@ -1456,6 +1464,10 @@ const QueuedMessage = Schema.Struct({
   ),
   queuedAt: Schema.optional(Schema.String),
   noticesAhead: Schema.optional(Schema.Array(Schema.Json)),
+});
+const QueuedMessageRead = Schema.Struct({
+  ...QueuedMessage.fields,
+  moved: OrchestratorMcpThreadMoved,
 });
 const QueuedMessagePage = Schema.Struct({
   moved: OrchestratorMcpThreadMoved,
@@ -1528,8 +1540,9 @@ const queueReadCommand = Command.make("read", {
           const entry = yield* tools.call(
             "t3_queue",
             { action: "read", threadId, queuedRunId: flags.message },
-            QueuedMessage,
+            QueuedMessageRead,
           );
+          if (entry.moved !== undefined) yield* Console.error(entry.moved.note);
           yield* flags.json ? printJson(entry) : Console.log(entry.text);
         }),
       );

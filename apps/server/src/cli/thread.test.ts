@@ -466,7 +466,7 @@ it.effect("send answers the question a thread waits on instead of queuing behind
   ),
 );
 
-it.effect("a script can choose the send mode and list, cancel and move queued messages", () =>
+it.effect("a script can choose the send mode, and list, read and change queued messages", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -480,6 +480,13 @@ it.effect("a script can choose the send mode and list, cancel and move queued me
     });
     const calls: Array<{ readonly tool: string; readonly args: Record<string, unknown> }> = [];
     let details: Record<string, unknown> = {};
+    const moved = {
+      environmentId: "environment-2",
+      label: "Other machine",
+      threadId: "thread-2",
+      followed: true,
+      note: "This thread moved.",
+    };
     const entry = (id: string) => ({ queuedRunId: id, text: `Text of ${id}`, truncated: false });
     const run = (...args: ReadonlyArray<string>) =>
       Command.runWith(threadCommand, { version: "0.0.0" })([...args, "--base-dir", baseDir]).pipe(
@@ -501,6 +508,12 @@ it.effect("a script can choose the send mode and list, cancel and move queued me
             });
           }
           if (tool !== "t3_queue") return Effect.die(`unexpected ${tool} call`);
+          if (args.action === "read") {
+            return Effect.succeed({ structuredContent: { ...entry("run-a"), position: 1, moved } });
+          }
+          if (args.action === "promote_to_steer") {
+            return Effect.succeed({ structuredContent: { delivery: "steered" } });
+          }
           return Effect.succeed({
             structuredContent:
               args.action !== "list"
@@ -551,6 +564,32 @@ it.effect("a script can choose the send mode and list, cancel and move queued me
     assert.deepStrictEqual(listed[1]?.sender, { kind: "agent", threadId: "thread-2" });
     yield* run("queue", "list", threadId);
     assert.match(String((yield* TestConsole.logLines).at(-1)), /^2 {2}run-b {2}held \(stopped\)/);
+
+    yield* run("queue", "read", threadId, "run-a");
+    assert.deepStrictEqual(calls.at(-1)?.args, { threadId, queuedRunId: "run-a", action: "read" });
+    assert.strictEqual((yield* TestConsole.logLines).at(-1), "Text of run-a");
+    assert.strictEqual((yield* TestConsole.errorLines).at(-1), moved.note);
+    yield* run("queue", "read", threadId, "run-a", "--json");
+    assert.deepStrictEqual(JSON.parse(String((yield* TestConsole.logLines).at(-1))), {
+      ...entry("run-a"),
+      position: 1,
+      moved,
+    });
+
+    yield* run("queue", "edit", threadId, "run-a", "New text");
+    assert.deepStrictEqual(calls.at(-1)?.args, {
+      threadId,
+      queuedRunId: "run-a",
+      action: "edit",
+      text: "New text",
+    });
+    yield* run("queue", "steer", threadId, "run-a");
+    assert.deepStrictEqual(calls.at(-1)?.args, {
+      threadId,
+      queuedRunId: "run-a",
+      action: "promote_to_steer",
+    });
+    assert.strictEqual((yield* TestConsole.logLines).at(-1), "Steered into the running turn.");
 
     yield* run("queue", "cancel", threadId, "run-a");
     assert.deepStrictEqual(calls.at(-1)?.args, {
@@ -1585,6 +1624,7 @@ it.effect.each([
       createdAt: at,
       updatedAt: at,
     };
+    const queued = { position: 2, waitReason: "active_run", queuedBecause: "turn_starting" };
     const session = provideToolSession((tool, args) => {
       if (tool === "t3_pending_request") {
         return Effect.succeed({ structuredContent: { requestIds: [] } });
@@ -1597,6 +1637,7 @@ it.effect.each([
             runId,
             status: "queued",
             delivery: "queued",
+            ...queued,
           },
         });
       }
@@ -1675,6 +1716,23 @@ it.effect.each([
     ]).pipe(session);
 
     assert.strictEqual((yield* TestConsole.logLines).at(-1), `Reply of ${runIds.at(-1)}.`);
+    const details = "position 2, waiting: active_run, not steered: turn_starting";
+    assert.deepStrictEqual(yield* TestConsole.errorLines, [details]);
+
+    yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      "send",
+      threadId,
+      "Go on",
+      "--wait",
+      "--json",
+      "--base-dir",
+      baseDir,
+    ]).pipe(session);
+    assert.deepStrictEqual(yield* TestConsole.errorLines, [details, details]);
+    assert.deepInclude(JSON.parse(String((yield* TestConsole.logLines).at(-1))), {
+      status: "completed",
+      sent: { delivery: "queued", ...queued },
+    });
   }).pipe(
     Effect.scoped,
     Effect.provide(
