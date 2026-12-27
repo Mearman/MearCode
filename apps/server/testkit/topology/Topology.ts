@@ -198,9 +198,10 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
 
   // A pipe with no writer holds the server's read of it for as long as the test likes.
   const keybindings = path.join(stateDir, "keybindings.json");
-  if (holdStartup) {
-    yield* spawner.exitCode(ChildProcess.make("mkfifo", [keybindings]));
-  }
+  const holdNextStart = fs
+    .remove(keybindings, { force: true })
+    .pipe(Effect.andThen(spawner.exitCode(ChildProcess.make("mkfifo", [keybindings]))));
+  if (holdStartup) yield* holdNextStart;
   const releaseStartup = fs.writeFileString(keybindings, "[]", { flag: "r+" });
 
   const timeSkipped = yield* Queue.unbounded<void>();
@@ -396,6 +397,8 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
     start,
     /** Lets a server started with `holdStartup` finish starting. */
     releaseStartup,
+    /** Makes the next start of a server started with `holdStartup` wait as its first one did. */
+    holdNextStart,
     /** Lets it shut down in order. */
     stop,
     /**

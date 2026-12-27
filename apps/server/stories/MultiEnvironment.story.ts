@@ -19,6 +19,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -185,6 +186,18 @@ describe("a link", () => {
       assert.strictEqual(yield* Queue.take(again.reads), "forged");
     }).pipe(Effect.scoped),
   );
+});
+
+/** Sends a request line as it is, which a URL would normalise, and waits for what comes back. */
+const ask = Effect.fnUntraced(function* (
+  origin: string,
+  target: string,
+  headers: ReadonlyArray<string>,
+) {
+  const { socket, reads } = yield* connect(origin);
+  const lines = [`${target} HTTP/1.1`, "Host: 127.0.0.1", "Content-Length: 0", ...headers];
+  socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+  return yield* Queue.take(reads).pipe(Effect.forkScoped);
 });
 
 const stateOf = Effect.fnUntraced(function* (pid: number) {
@@ -409,8 +422,21 @@ describe("a server that is still starting", () => {
       const { environments } = yield* Topology.make({ starting: { holdStartup: true } });
       const { starting } = environments;
       const http = yield* HttpClient.HttpClient;
-      const { headers: signed } = yield* starting.client({});
-      const badlySigned = `${signed.authorization.split(".")[0]}.${"A".repeat(43)}`;
+      const { api, headers: signed } = yield* starting.client({});
+      const forge = (token: string) => `${token.split(".")[0]}.${"A".repeat(43)}`;
+      const badlySigned = forge(signed.authorization);
+      // Only a server that takes commands issues a ticket, so it starts once before the held start.
+      yield* starting.releaseStartup;
+      const issued = yield* api.auth.webSocketTicketFor({
+        headers: signed,
+        params: { use: "rpc" },
+      });
+      const signedTicket = Redacted.value(issued.ticket);
+      yield* starting.kill;
+      yield* starting.holdNextStart;
+      yield* starting.start;
+      // Issued by the command line while the server runs, which hears of it from the first request.
+      const { headers: unseen } = yield* starting.client({});
       const projects = `${starting.origin}/api/projects`;
       const session = `${starting.origin}/api/auth/session`;
       const answered = <A, E, R>(what: string, request: Effect.Effect<A, E, R>) =>
@@ -423,13 +449,37 @@ describe("a server that is still starting", () => {
 
       // Asked first, and left waiting: a token this server signed is judged from its row, and
       // neither a request without a token nor a route that needs none is a refusal.
-      const accepted = yield* http.get(projects, { headers: signed }).pipe(Effect.forkScoped);
+      const accepted = yield* http.get(projects, { headers: unseen }).pipe(Effect.forkScoped);
       const anonymous = yield* http.get(session).pipe(Effect.forkScoped);
       const open = yield* http
         .get(`${starting.origin}/.well-known/oauth-protected-resource`, {
           headers: { authorization: badlySigned },
         })
         .pipe(Effect.forkScoped);
+      // The router ends these paths at the ";", where a URL resolves them to a route that refuses
+      // and to the description.
+      const disguised = yield* Effect.forEach(
+        [
+          "POST /oauth/token;/../../api/projects/mutate",
+          "GET /.well-known/oauth-protected-resource;/../t3/environment",
+        ],
+        (target) => ask(starting.origin, target, ["Authorization: Bearer malformed"]),
+      );
+      const socketUrl = `/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`;
+      const upgrades = yield* Effect.forEach(
+        [
+          { target: `${socketUrl}&wsTicket=${signedTicket}`, headers: [] },
+          { target: socketUrl, headers: [`Authorization: ${signed.authorization}`] },
+        ],
+        ({ target, headers }) =>
+          ask(starting.origin, `GET ${target}`, [
+            "Connection: Upgrade",
+            "Upgrade: websocket",
+            "Sec-WebSocket-Version: 13",
+            "Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==",
+            ...headers,
+          ]),
+      );
 
       for (const authorization of ["Bearer malformed", badlySigned]) {
         const headers = { authorization };
@@ -443,20 +493,32 @@ describe("a server that is still starting", () => {
         const state = yield* answered("a session state", http.get(session, { headers }));
         assert.propertyVal(yield* state.json, "authenticated", false);
       }
-      const socket = yield* answered(
-        "a socket refusal",
-        http.get(
-          `${starting.origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}&wsTicket=malformed`,
-        ),
+      const { auth } = yield* answered(
+        "a session state",
+        api.auth.session({ headers: { authorization: badlySigned } }),
       );
-      assert.strictEqual(socket.status, 401);
+      const refusedSockets: ReadonlyArray<{ query: string; headers: Record<string, string> }> = [
+        { query: "&wsTicket=malformed", headers: {} },
+        { query: `&wsTicket=${forge(signedTicket)}`, headers: {} },
+        { query: "", headers: { authorization: badlySigned } },
+        { query: "", headers: { cookie: `${auth.sessionCookieName}=malformed` } },
+      ];
+      for (const { query, headers } of refusedSockets) {
+        const socket = yield* answered(
+          "a socket refusal",
+          http.get(`${starting.origin}${socketUrl}${query}`, { headers }),
+        );
+        assert.strictEqual(socket.status, 401);
+      }
       for (const waiting of [accepted, anonymous, open]) assert.isUndefined(waiting.pollUnsafe());
+      for (const waiting of [...disguised, ...upgrades]) assert.isUndefined(waiting.pollUnsafe());
 
-      // Issued by the command line while the server ran, so this is the first it hears of it.
       yield* starting.releaseStartup;
       for (const waiting of [accepted, anonymous, open]) {
         assert.strictEqual((yield* Fiber.join(waiting)).status, 200);
       }
+      for (const waiting of disguised) assert.match(yield* Fiber.join(waiting), /^HTTP\/1\.1 /);
+      for (const waiting of upgrades) assert.match(yield* Fiber.join(waiting), /^HTTP\/1\.1 101 /);
     }).pipe(
       Effect.scoped,
       Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
