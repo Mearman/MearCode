@@ -49,7 +49,11 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import { deletedProjectOverridePatch } from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as ServerSettingsModule from "./serverSettings.ts";
-import { mergeWaitingProviderSettings, PersistedServerSettings } from "./settingsFileEntries.ts";
+import {
+  entryName,
+  mergeWaitingProviderSettings,
+  PersistedServerSettings,
+} from "./settingsFileEntries.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { BUILT_IN_DRIVERS } from "./provider/builtInDrivers.ts";
@@ -3709,7 +3713,7 @@ it.effect.each([
     yield* file.write({
       providerInstances: { [first]: entries[first], [second]: entries[second] },
     });
-    assert.deepEqual(yield* skippedSettingsEntries, ["providerInstances. codex "]);
+    assert.deepEqual(yield* skippedSettingsEntries, ['providerInstances." codex "']);
     const loaded = yield* file.save("changed");
     assert.equal(loaded.providerInstances[codexInstance]?.displayName, "Valid");
     assert.deepEqual((yield* file.read).providerInstances, entries);
@@ -3784,7 +3788,7 @@ it.effect.each<{
         " codex ": { driver: "codex", displayName: "Other" },
       },
     },
-    name: "providerInstances. codex ",
+    name: 'providerInstances." codex "',
     mutation: { operation: "remove", instanceId: ProviderInstanceId.make("codex") },
   },
   {
@@ -3898,6 +3902,14 @@ it.effect.each<{
     assert.equal(yield* file.text, before);
   }).pipe(Effect.provide(layerSettingsFile)),
 );
+
+it("an entry's name shows the spaces in its keys", () => {
+  assert.equal(entryName(["mcpServers", "docs"]), "mcpServers.docs");
+  assert.equal(entryName(["mcpServers", " docs "]), 'mcpServers." docs "');
+  assert.equal(entryName(["mcpServers", "docs\n"]), 'mcpServers."docs\\n"');
+  assert.equal(entryName(["mcpServers", ""]), 'mcpServers.""');
+  assert.equal(entryName(["deviceHosts", 0]), "deviceHosts.0");
+});
 
 it.effect("what an invalid project setting read as is not left behind once it is removed", () =>
   Effect.gen(function* () {

@@ -276,7 +276,11 @@ function standInFor(
     : restrictive[String(projectSetting)];
 }
 
-export const entryName = (path: EntryPath) => path.join(".");
+/** The path as users read it. A key with spaces, or an empty one, is quoted, or nobody would see them. */
+export const entryName = (path: EntryPath) =>
+  path
+    .map((key) => (typeof key === "string" && /^$|\s/.test(key) ? JSON.stringify(key) : key))
+    .join(".");
 
 const isListItem = (path: EntryPath) => typeof path.at(-1) === "number";
 const isWithin = (path: EntryPath, parent: EntryPath) =>

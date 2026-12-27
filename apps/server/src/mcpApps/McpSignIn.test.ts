@@ -889,7 +889,7 @@ it.effect("a save that settings refuse leaves the server's sign-in", () =>
             { server: name, forSave: removal },
           ]) {
             const error = yield* Effect.flip(service.gatewaySignOut(input));
-            assert.include(error.detail, "mcpServers. old ");
+            assert.include(error.detail, 'mcpServers." old "');
           }
           assert.deepStrictEqual(calls.signedOut, []);
           // An address change keeps the entry, so it is not refused, and neither is a plain sign-out.
