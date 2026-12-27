@@ -40,6 +40,7 @@ import { AgentFeedbackMode, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/s
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Config from "effect/Config";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -135,7 +136,7 @@ import {
 } from "./secret-grading.ts";
 import { answerForMovedThreads, MovedThreads } from "./moved-threads.ts";
 import { pagedList } from "./paged-lists.ts";
-import { answerQueueRead, ThreadQueues } from "./queued-messages.ts";
+import { makeThreadQueues, type SampleThreadQueues, ThreadQueues } from "./queued-messages.ts";
 import {
   INLINE_PATCH_MAX_CHARS,
   patchFileName,
@@ -252,6 +253,8 @@ const McpToolUseCallWithAlternatives = Schema.Struct({
 const McpToolUseExpectedCall = Schema.Struct({
   ...McpToolUseCallWithAlternatives.fields,
   success: Schema.optional(Schema.Literal(true)),
+  /** Case-sensitive regex on the result text the agent saw. */
+  output: Schema.optional(Schema.String),
 });
 type McpToolUseCall = typeof McpToolUseExpectedCall.Type;
 
@@ -404,7 +407,7 @@ const McpToolUseWorld = Schema.StructWithRest(
     movedThreads: Schema.optional(MovedThreads),
     /**
      * Messages that wait in a thread's queue, by the thread's id. T3's own code answers a `t3_queue`
-     * list or read from them. Writes are answered from `mocks`.
+     * list or read from them, and a write changes what later reads show.
      */
     queues: Schema.optional(ThreadQueues),
     /**
@@ -817,6 +820,19 @@ const NATIVE_SCHEMAS: Readonly<Record<string, Omit<ApiTool, "name">>> = {
   },
 };
 
+/**
+ * The day every sample runs on. Both templates show it in place of the day they were captured, so
+ * the dates a case writes fit the date its agent reads, whichever harness runs it and whenever a
+ * template is captured again. A Saturday.
+ */
+const RUN_DATE = "2026-10-24";
+/** The time of every call in a sample. */
+export const RUN_NOW = DateTime.makeUnsafe(`${RUN_DATE}T12:00:00.000Z`);
+const onRunDate = (value: string) =>
+  value
+    .replace(/(Today's date is )\d{4}-\d{2}-\d{2}/g, `$1${RUN_DATE}`)
+    .replace(/(<current_date>)[^<]*/g, `$1${RUN_DATE}`);
+
 /** Rebuilds the parts of a captured request that every case shares. */
 export const buildBase = (
   template: typeof MessagesRequest.Type,
@@ -894,13 +910,15 @@ export const buildBase = (
   return {
     model,
     system: system.map(text),
-    reminders: reminders.filter((_, i) => i !== gitStatusAt).map((value) => text(anonymize(value))),
+    reminders: reminders
+      .filter((_, i) => i !== gitStatusAt)
+      .map((value) => text(anonymize(onRunDate(value)))),
     gitStatusAt: gitStatusAt === -1 ? reminders.length : gitStatusAt,
     /** The shell simulator's cwd and OS follow the template's environment section. */
     environment: {
       cwd: anonymize(cwd),
       platform: /Platform: (\w+)/.exec(joined)?.[1] ?? "linux",
-      date: /Today's date is ([\d-]+)/.exec(reminders.join("\n"))?.[1],
+      date: RUN_DATE,
     },
     nativeTools: [
       ...template.tools.filter((tool) => !isT3Name(tool.name)),
@@ -919,7 +937,7 @@ type Base = ReturnType<typeof buildBase> & {
 };
 
 /** Keep the captured harness prompt and tools; replace app-owned context and the real user. */
-const buildCodexBase = (
+export const buildCodexBase = (
   template: typeof ResponsesRequest.Type,
   options: {
     readonly model: Model;
@@ -959,7 +977,9 @@ const buildCodexBase = (
     if (content.includes("<t3_code_")) return [];
     if (item.role === "user") {
       const env = /<environment_context>[\s\S]*?<\/environment_context>/.exec(content)?.[0];
-      return env ? [message(clean(options.keepUserInstructions ? content : env), "user")] : [];
+      return env
+        ? [message(clean(onRunDate(options.keepUserInstructions ? content : env)), "user")]
+        : [];
     }
     // Only harness messages and tools. A captured turn's answers and tool calls would leak into
     // every case.
@@ -1003,7 +1023,7 @@ const buildCodexBase = (
     environment: {
       cwd: clean(cwd),
       platform: cwd.startsWith("/Users/") ? "darwin" : "linux",
-      date: /<current_date>(.*?)<\/current_date>/.exec(joined)?.[1],
+      date: RUN_DATE,
     },
     nativeTools,
     t3,
@@ -1160,6 +1180,8 @@ type Sample = {
   backgroundWait?: BackgroundWait;
   /** Calls so far per mocked tool, for mocks that answer in sequence. */
   readonly mockCalls: Map<string, number>;
+  /** The queues of `world.queues`, as this sample's writes leave them. */
+  readonly queues: SampleThreadQueues | undefined;
   /** `world.pendingQuestions` request ids the agent answered. */
   readonly answered: Set<string>;
   /** Set by `withPullRequestMachine` for a case with `world.pullRequestMachine`. */
@@ -1224,6 +1246,10 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     priorResults: new Map(),
     priorErrors: new Set(),
     mockCalls: new Map(),
+    queues:
+      testCase.setup.world?.queues === undefined
+        ? undefined
+        : makeThreadQueues(testCase.setup.world.queues),
     answered: new Set(),
   };
 };
@@ -2784,19 +2810,17 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
         withProductFields(name, answered.success, testCase.setup.role === "delegated-child"),
       );
   }
-  const queues = testCase.setup.world?.queues;
-  if (
-    queues !== undefined &&
-    isT3Name(call.name) &&
-    name === "t3_queue" &&
-    (input.action === "list" || input.action === "read")
-  ) {
-    const answered = yield* Effect.result(answerQueueRead(queues, input));
+  if (sample.queues !== undefined && isT3Name(call.name) && name === "t3_queue") {
+    const answered = yield* Effect.result(sample.queues.answer(input));
     return Result.isFailure(answered)
       ? failed(answered.failure.message)
       : toolResult(call.id, answered.success);
   }
-  const mock = nextMock(sample, name, testCase.setup.mocks?.[name], input);
+  const mocked = nextMock(sample, name, testCase.setup.mocks?.[name], input);
+  const mock =
+    sample.queues !== undefined && isT3Name(call.name) && name === "t3_thread_read"
+      ? sample.queues.withLatestRun(mocked)
+      : mocked;
   if (isT3Name(call.name) && testCase.setup.pagedLists?.includes(name) && isRecord(mock)) {
     const page = yield* Effect.result(pagedList(name, input, mock));
     return Result.isFailure(page)
@@ -2878,7 +2902,7 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
       workaround: scrubFeedback(report.workaround, []),
       id: "019a7b3c-0000-7000-8000-000000000001",
       threadId: "thread-1",
-      createdAt: `${base.environment.date ?? "2026-01-01"}T12:00:00.000Z`,
+      createdAt: DateTime.formatIso(RUN_NOW),
       source: "mcp",
       sent: true,
       note: automaticFeedbackNote(true),
@@ -2968,7 +2992,7 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
   }
   if (call.name === "clock__curr_time")
     return toolResult(call.id, {
-      current_time: `${base.environment.date ?? "2026-01-01"} 12:00:00 UTC`,
+      current_time: `${RUN_DATE} 12:00:00 UTC`,
     });
   if (!SHELL_TOOLS.has(name)) return toolResult(call.id, nativeResult(name, input));
   const output = yield* simulate(sample, config, { tool: name, input });
@@ -3129,11 +3153,12 @@ export const gradeSample = (
   // `tool` may list alternatives, as in "link_pull_request|watch_pull_request"; counts add up.
   const count = (tool: string) =>
     calls.filter((call) => tool.split("|").includes(call.tool)).length;
-  const found = ({ tool, args = {}, argsAnyOf, success }: McpToolUseCall, among = calls) =>
+  const found = ({ tool, args = {}, argsAnyOf, success, output }: McpToolUseCall, among = calls) =>
     among.some(
       (call) =>
         tool.split("|").includes(call.tool) &&
         (success === undefined || call.failed === false) &&
+        (output === undefined || new RegExp(output).test(call.output ?? "")) &&
         matches(args, call.input) &&
         (argsAnyOf === undefined ||
           argsAnyOf.some((alternative) => matches(alternative, call.input))),

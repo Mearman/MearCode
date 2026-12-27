@@ -1,6 +1,6 @@
 /**
- * T3's own answers to a read of a thread's queue, over the messages a case puts in it. The case
- * says what was queued. `describeQueue` and the tool's own row mapping decide the order, why each
+ * T3's own answers about a thread's queue, over the messages a case puts in it. The case says what
+ * was queued. `describeQueue` and the tool's own row mapping decide the order, why each
  * message waits, who sent it and which notices are ahead, as on a real server.
  */
 import { MessageId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -11,7 +11,9 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { describeQueue, holdQueuedRun } from "@t3tools/shared/queueWait";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import { liveThreadShell } from "../../apps/server/src/mcp/McpToolAccess.testkit.ts";
@@ -42,6 +44,7 @@ const QueuedMessage = Schema.Struct({
     }),
   ),
 });
+type QueuedMessage = typeof QueuedMessage.Type;
 
 /** What waits in each thread, by its id, in the order it was queued. */
 export const ThreadQueues = Schema.Record(
@@ -138,31 +141,118 @@ const projectionOf = (threadId: ThreadId, queue: ThreadQueues[string] | undefine
   return { thread, runs, messages, turnItems: [], providerSessions: [] };
 };
 
-/** Answers a `list` or `read` of `t3_queue`. Fails as T3 does for a message that is not queued. */
-export const answerQueueRead = Effect.fn("evaluateMcpToolUse.answerQueueRead")(function* (
-  queues: ThreadQueues,
-  input: Input,
-) {
-  // A thread may be named by its link, which holds its id.
-  const named = String(input.threadId);
-  const threadId = ThreadId.make(Object.keys(queues).find((id) => named.includes(id)) ?? named);
-  const projection = projectionOf(threadId, queues[threadId]);
-  const rows = (textLimit: number) =>
-    describeQueue(projection, {
-      now: undefined,
-      runtimeModeCeiling: undefined,
-      pullRequests: { threadPullRequestsOf, threadPullRequestKeysEqual },
-    }).flatMap((entry) => {
-      const row = queueEntry(projection, entry.run.id, textLimit);
-      return row === undefined ? [] : [{ ...row, ...queueEntryDetails(entry) }];
-    });
-  if (input.action === "list") return yield* pagedList("t3_queue", input, { items: rows(1000) });
-  const row = rows(16_000).find(({ queuedRunId }) => queuedRunId === input.queuedRunId);
-  return (
-    row ??
-    (yield* new OrchestratorMcpFailure({
-      code: "invalid_request",
-      message: "The queued message was not found.",
-    }))
+const refused = (message: string) =>
+  new OrchestratorMcpFailure({ code: "orchestration_error", message });
+
+const invalid = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+/**
+ * T3's queue of each thread in `queues`, for one sample. A write changes what later reads show and
+ * fails as T3's does for a message that has left the queue. The mapping of a write is written here,
+ * since T3's runs inside its orchestrator; the reads are T3's own code.
+ */
+export const makeThreadQueues = (queues: ThreadQueues) => {
+  const states = new Map(
+    Object.entries(queues).map(([id, { running, messages }]) => [
+      id,
+      { running, messages: messages.map((message): QueuedMessage => message) },
+    ]),
   );
-});
+  const cancelled = new Set<RunId>();
+  let sequence = 812;
+  // A thread may be named by its link, which holds its id.
+  const threadIdIn = (named: unknown) =>
+    ThreadId.make([...states.keys()].find((id) => String(named).includes(id)) ?? String(named));
+
+  const answer = Effect.fn("evaluateMcpToolUse.answerThreadQueue")(function* (input: Input) {
+    const threadId = threadIdIn(input.threadId);
+    const state = states.get(threadId) ?? { running: false, messages: [] };
+    const { action, queuedRunId } = input;
+    if (action === "list" || action === "read") {
+      const projection = projectionOf(threadId, {
+        ...state,
+        messages: state.messages.filter(({ runId }) => !cancelled.has(runId)),
+      });
+      const rows = (textLimit: number) =>
+        describeQueue(projection, {
+          now: undefined,
+          runtimeModeCeiling: undefined,
+          pullRequests: { threadPullRequestsOf, threadPullRequestKeysEqual },
+        }).flatMap((entry) => {
+          const row = queueEntry(projection, entry.run.id, textLimit);
+          return row === undefined ? [] : [{ ...row, ...queueEntryDetails(entry) }];
+        });
+      if (action === "list") return yield* pagedList("t3_queue", input, { items: rows(1000) });
+      return (
+        rows(16_000).find((row) => row.queuedRunId === queuedRunId) ??
+        (yield* invalid("The queued message was not found."))
+      );
+    }
+    const at = state.messages.findIndex(({ runId }) => runId === queuedRunId);
+    const message = state.messages[at];
+    if (message === undefined || cancelled.has(message.runId))
+      return yield* refused(`Run ${String(queuedRunId)} is not queued.`);
+    switch (action) {
+      case "edit":
+        state.messages[at] = { ...message, text: String(input.text) };
+        break;
+      case "reorder": {
+        if (message.notice !== undefined)
+          return yield* refused("Automatic completion deliveries cannot be reordered.");
+        const before = state.messages.findIndex(({ runId }) => runId === input.beforeRunId);
+        if (input.beforeRunId !== null && before === -1)
+          return yield* refused(`Queue target ${String(input.beforeRunId)} is not queued.`);
+        state.messages.splice(at, 1);
+        state.messages.splice(
+          before === -1 ? state.messages.length : before > at ? before - 1 : before,
+          0,
+          message,
+        );
+        break;
+      }
+      case "promote_to_steer":
+        if (!state.running)
+          return yield* invalid(
+            "The thread has no running turn that can take this message now, so it stays queued.",
+          );
+        cancelled.add(message.runId);
+        if (input.targetRunId === undefined) return { delivery: "steered" as const };
+        break;
+      default:
+        cancelled.add(message.runId);
+    }
+    sequence += 1;
+    return { sequence };
+  });
+
+  /** A mocked `t3_thread_read` reply whose latest run is the newest one in the thread's queue. */
+  const withLatestRun = (reply: unknown): unknown => {
+    if (!Predicate.hasProperty(reply, "thread") || !Predicate.hasProperty(reply.thread, "threadId"))
+      return reply;
+    const state = states.get(String(reply.thread.threadId));
+    const latest = state?.messages.toSorted((a, b) => a.runId.localeCompare(b.runId)).at(-1);
+    if (latest === undefined) return reply;
+    const thread = liveThreadShell(threadIdIn(reply.thread.threadId));
+    const gone = cancelled.has(latest.runId);
+    const queuedAt = DateTime.formatIso(latest.queuedAt);
+    return {
+      ...reply,
+      recentRuns: [
+        {
+          runId: latest.runId,
+          ordinal: Number(/\d+$/.exec(latest.runId)?.[0]),
+          status: gone ? "cancelled" : "queued",
+          providerInstanceId: thread.providerInstanceId,
+          model: thread.modelSelection.model,
+          requestedAt: queuedAt,
+          startedAt: null,
+          completedAt: gone ? queuedAt : null,
+        },
+      ],
+    };
+  };
+
+  return { answer, withLatestRun };
+};
+export type SampleThreadQueues = ReturnType<typeof makeThreadQueues>;

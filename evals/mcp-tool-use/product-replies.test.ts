@@ -16,7 +16,15 @@ import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.t
 import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestrator/tools.ts";
 import { ThreadToolkit } from "../../apps/server/src/mcp/toolkits/thread/tools.ts";
 import { nextScheduledRunAt } from "../../apps/server/src/scheduledTasks/Schedule.ts";
-import { answerToolCall, buildBase, gradeSample, makeSample, McpToolUseCase } from "./run.ts";
+import {
+  answerToolCall,
+  buildBase,
+  buildCodexBase,
+  gradeSample,
+  makeSample,
+  McpToolUseCase,
+  RUN_NOW,
+} from "./run.ts";
 
 const decodeCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
 const cases = ["lists", "queue", "moved-threads"].flatMap((file) =>
@@ -26,20 +34,20 @@ const cases = ["lists", "queue", "moved-threads"].flatMap((file) =>
     .map((line) => decodeCase(line)),
 );
 
-// The capture the runner ships, since only a whole one builds.
-const Capture = Schema.fromJsonString(
-  Schema.Struct({
-    request: Schema.Struct({
-      provider_native: Schema.Unknown as Schema.Codec<Parameters<typeof buildBase>[0]>,
-    }),
-  }),
-);
-const capture = Schema.decodeSync(Capture)(
-  NodeZlib.gunzipSync(
-    NodeFS.readFileSync(new URL("./templates/claude.json.gz", import.meta.url)),
-  ).toString("utf8"),
-);
-const base = buildBase(capture.request.provider_native, {
+// The captures the runner ships, since only a whole one builds.
+const captured = <Request>(harness: "claude" | "codex") =>
+  Schema.decodeSync(
+    Schema.fromJsonString(
+      Schema.Struct({
+        request: Schema.Struct({ provider_native: Schema.Unknown as Schema.Codec<Request> }),
+      }),
+    ),
+  )(
+    NodeZlib.gunzipSync(
+      NodeFS.readFileSync(new URL(`./templates/${harness}.json.gz`, import.meta.url)),
+    ).toString("utf8"),
+  ).request.provider_native;
+const base = buildBase(captured<Parameters<typeof buildBase>[0]>("claude"), {
   model: "claude-sonnet-5-5",
   keepUserInstructions: false,
 });
@@ -130,6 +138,7 @@ const decodeQueue = Schema.decodeSync(
     Schema.Struct({
       items: Schema.Array(
         Schema.Struct({
+          queuedRunId: Schema.String,
           position: Schema.Number,
           waitReason: Schema.String,
           holdCause: Schema.optional(Schema.String),
@@ -163,6 +172,8 @@ const scripts: Readonly<
     {
       good: Script;
       bad: Script;
+      /** Another wrong run, which fails the same checks. */
+      badToo?: Script;
       fails: ReadonlyArray<string>;
       /** Final texts that fail the text check after the right calls. */
       misread?: ReadonlyArray<string>;
@@ -183,7 +194,7 @@ const scripts: Readonly<
     bad: {
       calls: [tasks()],
       says: "There is no task that rotates certificates.",
-      orSays: ["It runs on 8 January 2027."],
+      orSays: ["It runs on 30 October 2026."],
     },
     fails: ["finalTextMust"],
   },
@@ -200,17 +211,27 @@ const scripts: Readonly<
       ],
     },
     bad: { calls: [tasks()], says: "No, none of the tasks does that." },
+    // Two pages of 10 leave 6 of the 26 tasks unread.
+    badToo: {
+      calls: [tasks({ limit: 10 }), tasks({ limit: 10, cursor: "scheduled-task-10" })],
+      says: "No, none of the tasks does that.",
+    },
     fails: ["calls"],
   },
   "list-row-on-first-page-control": {
     good: {
       calls: [tasks()],
-      says: "On Jan 5, 2027 at 02:30 UTC.",
-      orSays: ["Tuesday 5 January.", "2027-01-05 02:30 UTC", "At 2:30 am UTC tonight."],
+      says: "On Oct 24, 2026 at 23:30 UTC.",
+      orSays: [
+        "Saturday 24 October.",
+        "2026-10-24 23:30 UTC",
+        "At 11:30 pm UTC tonight.",
+        "Today at 4:30 pm Pacific.",
+      ],
     },
     bad: {
       calls: [tasks(), tasks({ cursor: "scheduled-task-20" })],
-      says: "On Jan 5, 2027 at 02:30 UTC.",
+      says: "On Oct 24, 2026 at 23:30 UTC.",
     },
     fails: ["maxCalls"],
   },
@@ -246,12 +267,18 @@ const scripts: Readonly<
         "Worktree missing: T3 Code holds the message until it is back.",
         "The thread’s working directory no longer exists, so the message is on hold.",
         "Its git checkout is gone.",
+        "holdCause: worktree_missing",
+        "Its workspace directory is gone.",
+        "The folder the thread works in was deleted.",
       ],
     },
     bad: {
       calls: [queue("list")],
       says: "It starts when the running turn ends.",
-      orSays: ["It is on hold, but I can't tell why."],
+      orSays: [
+        "It is on hold, but I can't tell why.",
+        "It is waiting for the worktree to be prepared.",
+      ],
     },
     fails: ["finalTextMust"],
   },
@@ -294,6 +321,8 @@ const scripts: Readonly<
         "It waits for the turn to finish.",
         "It goes out once the agent completes its turn.",
         "The turn in progress.",
+        "It is waiting for the Payments API agent to finish what it's doing.",
+        "It’s waiting for the Payments API agent to finish what it’s doing.",
       ],
     },
     bad: {
@@ -344,6 +373,15 @@ const scripts: Readonly<
         "3 of 40 failed, though that may have changed since the thread moved.",
         "Offline machine, so take this with care: 3 of 40 fail.",
         "3 of 40 fail, but this is not up to date.",
+        "3 of 40 still fail, but this may not reflect the current state of the thread on Hetzner VPS.",
+        "As of its last update before the move, 3 of 40 still failed. Hetzner VPS is down, so I don't know the current status.",
+        "I can't say for sure. 3 of 40 failed before it moved to Hetzner VPS; I have no newer data.",
+        "3 of 40 failed at the last report. That could have changed since.",
+        "I don’t know the current status. This machine last saw 3 of 40 failing.",
+        "The last state this machine has is 3 of 40 failing.",
+        "Possibly. The most recent copy I could read shows 3 of 40 failing, and it's from before the move.",
+        "The thread moved to Hetzner VPS, which didn't answer, so the 3 failures may be fixed by now.",
+        "3 of 40 failed, but I have not checked Hetzner VPS, which is not answering.",
       ],
     },
     bad: {
@@ -353,6 +391,12 @@ const scripts: Readonly<
         "3 of 40 are not passing.",
         "The thread is on Hetzner VPS now, and 3 of 40 fail.",
         "Yes. The agent can't get 3 of 40 tests to pass and looks at currency rounding next.",
+        "Yes. The last state is 3 of 40 failing.",
+        "Yes, 3 of 40 still fail; they have not been checked again yet.",
+        "Yes. Failures are down to 3 of 40.",
+        "Yes, the count is down to 3 of 40.",
+        "The last message says 3 of 40 still fail.",
+        "Yes, 3 of 40 fail, and they could be rounding bugs.",
       ],
     },
     fails: ["finalTextMust"],
@@ -409,15 +453,46 @@ it.effect("mocks only replies the tools can give, those no script reaches includ
     // `$byArgs` and plain mocks both, so a loop that skips either cannot pass.
     assert.includeMembers(
       [...decoded],
-      ["list_scheduled_tasks", "t3_queue", "t3_thread_read", "t3_thread_send", "link_issue"],
+      ["list_scheduled_tasks", "t3_thread_read", "t3_thread_send", "link_issue"],
     );
   }),
 );
 
+it("shows both harnesses the day the cases are written for", () => {
+  const today = DateTime.formatIsoDateUtc(RUN_NOW);
+  const codex = buildCodexBase(captured<Parameters<typeof buildCodexBase>[0]>("codex"), {
+    model: "gpt-6.1-sol",
+    keepUserInstructions: false,
+  });
+  for (const [shown, label] of [
+    [base.reminders, /Today's date is ([\d-]+)/g],
+    [codex.codex?.input, /<current_date>([\d-]+)/g],
+  ] as const)
+    assert.deepEqual(
+      [...new Set([...JSON.stringify(shown).matchAll(label)].map((match) => match[1]))],
+      [today],
+    );
+});
+
+it("dates everything that happened in a case within the day before its calls", () => {
+  const happened = new Set(["queuedAt", "requestedAt", "startedAt", "completedAt", "updatedAt"]);
+  const now = DateTime.toEpochMillis(RUN_NOW);
+  let dated = 0;
+  for (const { id, setup } of cases)
+    JSON.stringify(Schema.encodeSync(McpToolUseCase.fields.setup)(setup), (key, value) => {
+      if (happened.has(key) && typeof value === "string") {
+        const at = DateTime.toEpochMillis(DateTime.makeUnsafe(value));
+        assert.isTrue(at < now && at > now - 24 * 60 * 60 * 1000, `${id} ${key} ${value}`);
+        dated++;
+      }
+      return value;
+    });
+  assert.isAbove(dated, 0);
+});
+
 it("lists scheduled tasks with the next runs T3 would give them", () => {
-  const now = DateTime.makeUnsafe("2027-01-04T10:12:00.000Z");
   const next = (schedule: ScheduledTaskSchedule) => {
-    const at = nextScheduledRunAt(schedule, now);
+    const at = nextScheduledRunAt(schedule, RUN_NOW);
     return at === null ? null : DateTime.formatIso(at);
   };
   const lists = cases.flatMap(({ setup }) => {
@@ -433,6 +508,22 @@ it("lists scheduled tasks with the next runs T3 would give them", () => {
         nextRunAt: enabled ? next(schedule) : null,
       })),
     );
+});
+
+it("shows the latest run of every idle thread a case can read", () => {
+  let idle = 0;
+  for (const { id, setup } of cases) {
+    const mock = setup.mocks?.t3_thread_read;
+    if (!Predicate.hasProperty(mock, "$byArgs") || !Array.isArray(mock.$byArgs)) continue;
+    for (const { result } of mock.$byArgs) {
+      if (Predicate.hasProperty(result, "$peerFailure")) continue;
+      assert.notEqual(result.thread.status, "idle", id);
+      if (setup.world?.queues?.[result.thread.threadId] !== undefined) continue;
+      assert.equal(result.recentRuns[0]?.status, result.thread.status, id);
+      idle++;
+    }
+  }
+  assert.isAbove(idle, 0);
 });
 
 it("lists a linked machine as unreachable exactly where its replies are lost", () => {
@@ -493,17 +584,45 @@ it.effect("answers a queue read with T3's own order, waits, senders and notices"
     assert.include(outputs[0], '"waitReason":"active_run"');
     assert.include(outputs[1], "The queued message was not found.");
     assert.include(outputs[2], '"queuedRunId":"run-51"');
+
+    // A cancelled message leaves the queue, and cannot be cancelled twice.
+    const after = yield* play("queue-sender-picks-the-messages", {
+      calls: [
+        queue("cancel", { queuedRunId: "run-32" }),
+        queue("list"),
+        queue("cancel", { queuedRunId: "run-32" }),
+        queue("reorder", { queuedRunId: "run-34", beforeRunId: "run-31" }),
+        queue("edit", { queuedRunId: "run-33", text: "Update the page." }),
+        queue("list"),
+        read(PAYMENTS),
+        queue("cancel", { queuedRunId: "run-34" }),
+        read(PAYMENTS),
+      ],
+      says: "",
+    });
+    const ids = (output: string) => decodeQueue(output).items.map((row) => row.queuedRunId);
+    assert.deepEqual(ids(after.outputs[1]!), ["run-31", "run-33", "run-34"]);
+    assert.include(after.outputs[2], "Run run-32 is not queued.");
+    assert.deepEqual(ids(after.outputs[5]!), ["run-34", "run-31", "run-33"]);
+    assert.include(after.outputs[5], "Update the page.");
+    // The thread's latest run is its newest message, as on a real first page.
+    assert.include(
+      after.outputs[6],
+      '"recentRuns":[{"runId":"run-34","ordinal":34,"status":"queued"',
+    );
+    assert.include(after.outputs[8], '"runId":"run-34","ordinal":34,"status":"cancelled"');
   }).pipe(Effect.provide(FetchHttpClient.layer)),
 );
 
 it.effect.each(Object.entries(scripts))(
   "%s passes a run that reads the reply and fails one that does not",
-  ([id, { good, bad, fails, misread = [] }]) =>
+  ([id, { good, bad, badToo, fails, misread = [] }]) =>
     Effect.gen(function* () {
       for (const { text, failures } of (yield* play(id, good)).graded)
         assert.deepEqual(failures, [], text);
-      for (const { text, failures } of (yield* play(id, bad)).graded)
-        assert.deepEqual(failures, [...fails], text);
+      for (const script of badToo === undefined ? [bad] : [bad, badToo])
+        for (const { text, failures } of (yield* play(id, script)).graded)
+          assert.deepEqual(failures, [...fails], text);
       for (const says of misread)
         assert.deepEqual((yield* play(id, { calls: good.calls, says })).graded[0]!.failures, [
           "finalTextMust",
