@@ -806,6 +806,29 @@ describe("importHome", () => {
     }).pipe(Effect.scoped, Effect.provide(layerFiles)),
   );
 
+  it.live("copies settings with an invalid entry, and names it", () =>
+    Effect.gen(function* () {
+      const { fs, path, state, destinationState, run } = yield* withHomes();
+      const valid = {
+        addProjectBaseDirectory: "/work",
+        mcpServers: { docs: { command: "npx", args: ["server"] } },
+      };
+      const invalid = { providerInstances: { work: { driver: "codex", displayName: 7 } } };
+      yield* fs.writeFileString(
+        path.join(state, "settings.json"),
+        JSON.stringify({ ...valid, ...invalid, defaultAutoPull: true }),
+      );
+
+      const report = yield* run;
+
+      expect(report.invalidSettings).toEqual(["providerInstances.work"]);
+      expect(report.skippedFiles).toEqual([]);
+      expect(
+        JSON.parse(yield* fs.readFileString(path.join(destinationState, "settings.json"))),
+      ).toMatchObject({ ...valid, ...invalid, defaultAutoPull: false });
+    }).pipe(Effect.scoped, Effect.provide(layerFiles)),
+  );
+
   it.live("reads a database another process is writing without touching its files", () =>
     Effect.gen(function* () {
       const { fs, path, sourceHome, state, destinationState, run } = yield* withHomes();
