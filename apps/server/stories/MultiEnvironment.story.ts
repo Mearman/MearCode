@@ -363,9 +363,11 @@ describe("a topology", () => {
         }),
       );
 
-      const { environments } = yield* Topology.make({ desktop: { baseDir, relayUrl }, laptop: {} });
-      const { desktop, laptop } = environments;
+      const { desktop } = (yield* Topology.make({ desktop: { baseDir, relayUrl } })).environments;
+      // A start that waited for the relay would have given a request up before it was ready.
+      assert.strictEqual((yield* relay.counts).closed, 0);
       yield* Deferred.await(asked);
+      const { laptop } = (yield* Topology.make({ laptop: {} })).environments;
       const client = yield* desktop.client({});
       yield* client.api.projects.mutate({
         headers: client.headers,
