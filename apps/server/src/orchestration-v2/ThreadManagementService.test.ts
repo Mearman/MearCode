@@ -2017,6 +2017,11 @@ it.effect("a background wait does not read the provider threads of the thread's 
       reason: "unmatched",
       unmatchedKind: "foreground_subagent",
     });
+    // So does a running task that nothing holds: it is not unknown, and it will not wake anyone.
+    expect(yield* wait(["stuck", "done"]).pipe(Effect.flip)).toMatchObject({
+      reason: "unmatched",
+      unmatchedKind: "not_held",
+    });
   }).pipe(
     Effect.scoped,
     Effect.provide(
@@ -2044,6 +2049,9 @@ it.effect("a background wait does not read the provider threads of the thread's 
                         finished: taskIds.filter((taskId) => taskId === "done"),
                         ...(taskIds.includes("orphan")
                           ? { unmatchedKind: "foreground_subagent" as const }
+                          : {}),
+                        ...(taskIds.includes("stuck")
+                          ? { unmatchedKind: "not_held" as const }
                           : {}),
                       }),
                   }) as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,

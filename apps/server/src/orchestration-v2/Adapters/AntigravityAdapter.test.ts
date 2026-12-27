@@ -2095,7 +2095,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       assert.include(encodeJson(completed.turnItem), "Command exited with code 0.");
       assert.lengthOf(agy.offers, 1);
       // Nothing left running is no proof: a daemon, for one, is never held. agy's notice is.
-      assert.deepEqual(yield* wait(taskIds, true), { matched: [] });
+      assert.deepEqual(yield* wait(taskIds, true), { matched: [], unmatchedKind: "not_held" });
       // The inbox holds agy's finish message before the transcript records its delivery.
       yield* profile.writeJson(SESSION_ID, "messages", "msg-2.json", {
         id: "msg-2",
@@ -2134,14 +2134,22 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       const turn = yield* agy.thread.startTurn("chart");
       yield* agy.awaitPromptSettled();
 
-      assert.deepEqual(
-        yield* agy.harness.session.awaitBackgroundTasks!({
+      const wait = (ids: ReadonlyArray<string>, awaited: boolean) =>
+        agy.harness.session.awaitBackgroundTasks!({
           providerThread: agy.thread.currentProviderThread(),
-          taskIds: [done],
-          awaited: false,
-        }),
-        { matched: [], finished: [done] },
-      );
+          taskIds: ids,
+          awaited,
+        });
+      assert.deepEqual(yield* wait([done], false), { matched: [], finished: [done] });
+
+      // Still in the same turn, a task with no command of its own must not revive the lost one.
+      const other = `${SESSION_ID}/task-2`;
+      yield* profile.writeTranscript(SESSION_ID, [
+        ...finished,
+        tBackgrounded(4, other),
+        tStep(5, "PLANNER_RESPONSE", "Waiting."),
+      ]);
+      assert.deepEqual(yield* wait([other], true), { matched: [], unmatchedKind: "not_held" });
       yield* TestClock.adjust("5 seconds");
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
     }).pipe(Effect.provide(layerSession)),
@@ -2195,10 +2203,18 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       yield* Deferred.await(prompted);
       // The released command is known to be over, so this wait must not list it again.
       const again = yield* wait([other], true);
+      // A later update for the command disproves that it was lost.
+      yield* agy.send({
+        sessionUpdate: "tool_call_update",
+        toolCallId: agy.command.toolCallId,
+        status: "in_progress",
+      });
+      const revived = yield* wait([other], true);
       yield* Deferred.succeed(answer, undefined);
       yield* TestClock.adjust("5 seconds");
       assert.equal((yield* turn2.awaitTerminal()).status, "completed");
-      assert.deepEqual(again, { matched: [] });
+      assert.deepEqual(again, { matched: [], unmatchedKind: "not_held" });
+      assert.deepEqual(revived, { matched: [other] });
     }).pipe(Effect.provide(layerSession)),
   );
 
