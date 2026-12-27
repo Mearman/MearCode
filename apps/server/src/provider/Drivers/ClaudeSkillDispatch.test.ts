@@ -1,5 +1,8 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { describe, expect, it } from "vite-plus/test";
 
+import { withSiblingTasks } from "../../orchestration-v2/siblingTasks.ts";
 import { planClaudeSkillDispatch, type ClaudeSkillTarget } from "./ClaudeSkillDispatch.ts";
 
 const skillPath = (name: string) => `/home/me/.claude/skills/${name}/SKILL.md`;
@@ -62,4 +65,57 @@ describe("planClaudeSkillDispatch", () => {
       commandText: "/implement the fixes",
     });
   });
+
+  it.each([
+    "$review the API",
+    "Then $review it",
+    "€review",
+    "**$review**",
+    "请用，$review",
+    "Run $team:review",
+    "[$review](skill)",
+    "/review the API",
+    "Then /review it",
+    "请用，/review",
+    "(/review)",
+    "/team:review, then stop",
+  ])("a sibling's title runs nothing in the task that is told of it: %s", (title) => {
+    const siblings = (task: { title: string | null; prompt: string }) =>
+      withSiblingTasks(
+        "Build the page",
+        [{ origin: "app_owned", childThreadId: ThreadId.make("thread:sibling"), ...task }],
+        { threadId: ThreadId.make("thread:reader") },
+      );
+    const skills = new Map(
+      ["review", "team:review"].map((name) => [
+        name,
+        { path: skillPath(name), userInvocationOnly: true },
+      ]),
+    );
+    for (const prompt of [
+      siblings({ title, prompt: "Review" }),
+      siblings({ title: null, prompt: title }),
+    ]) {
+      expect(prompt).toContain("thread:sibling");
+      expect(planClaudeSkillDispatch(prompt, skills)).toBeUndefined();
+      // The other adapters match the same mentions, or a slash before the name.
+      expect(prompt.match(SKILL_MENTION_PATTERN)).toBeNull();
+      expect(prompt).not.toMatch(/[$€/](?:team:)?review/u);
+    }
+  });
+
+  it.each(["/review", "$review", "Act on this.\n\n$review the API", "Then €review it"])(
+    "a skill named in a brief is not handed the sibling list as its arguments: %s",
+    (brief) => {
+      const sibling = {
+        origin: "app_owned" as const,
+        childThreadId: ThreadId.make("thread:sibling"),
+        title: "Build the API",
+        prompt: "Build the API",
+      };
+      expect(withSiblingTasks(brief, [sibling], { threadId: ThreadId.make("thread:reader") })).toBe(
+        brief,
+      );
+    },
+  );
 });

@@ -1,6 +1,7 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import { firstLineTitle } from "../mcp/firstLineTitle.ts";
@@ -17,6 +18,12 @@ export const siblingTaskFilter = {
   subagentStatuses: ["pending", "running", "waiting"],
 } as const satisfies ProjectionRecordFilter;
 
+// Providers find `$skill` and `/command` in the middle of a prompt too, and disagree on what may
+// come before one, so a word joiner splits every one. A slash inside a path or `and/or` is safe.
+const INVOCATION = /\p{Sc}(?=[\w:-])|(?<!\w)\/(?=\S)/gu;
+const inertTitle = (title: string) =>
+  graphemePrefix(title, MAX_TITLE_CHARS).replace(INVOCATION, "$&\u2060");
+
 /**
  * Names the parent's other open tasks after a delegated task's first prompt, if there are any and
  * they fit. `reader` is the child, or for one in a linked environment the parent's environment,
@@ -29,7 +36,12 @@ export const withSiblingTasks = (
   >,
   reader: { readonly threadId: ThreadId } | { readonly parentEnvironmentId: EnvironmentId },
 ): string => {
-  if (isSlashCommandMessage({ role: "user", text: prompt })) return prompt;
+  // A command or skill takes the text after it as its arguments.
+  if (
+    isSlashCommandMessage({ role: "user", text: prompt }) ||
+    prompt.search(SKILL_MENTION_PATTERN) !== -1
+  )
+    return prompt;
   // A follow-up to a task's thread is another task with the same thread.
   const siblings = new Map<ThreadId, string>();
   for (const task of tasks) {
@@ -44,9 +56,8 @@ export const withSiblingTasks = (
     const environmentId =
       task.remoteChild?.environmentId ??
       ("parentEnvironmentId" in reader ? reader.parentEnvironmentId : undefined);
-    const title = graphemePrefix(
+    const title = inertTitle(
       firstLineTitle(task.title ?? undefined) ?? firstLineTitle(task.prompt) ?? "",
-      MAX_TITLE_CHARS,
     );
     siblings.set(
       threadId,
