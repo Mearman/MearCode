@@ -739,7 +739,7 @@ export const layer: Layer.Layer<
         readonly attempt: OrchestrationV2RunAttempt;
         readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
         readonly signal: string;
-        readonly status: "cancelled" | "completed" | "failed" | "starting";
+        readonly status: "completed" | "failed" | "starting";
         readonly now: DateTime.Utc;
         readonly startedAt?: DateTime.Utc;
         readonly providerInstanceId: OrchestrationV2Run["providerInstanceId"];
@@ -780,7 +780,9 @@ export const layer: Layer.Layer<
               0,
               ...turnItems.filter((item) => item.runId === runId).map((item) => item.ordinal),
             ) + 1,
-          status: status === "starting" ? "completed" : status,
+          // A notice reports the run's end; it did not fail itself.
+          status:
+            status === "starting" || input.item.type === "system_notice" ? "completed" : status,
           startedAt: now,
           completedAt: now,
           updatedAt: now,
@@ -1345,6 +1347,33 @@ export const layer: Layer.Layer<
           ? projection.messages.find((source) => source.id === resumeSource.userMessageId)
           : undefined;
       const providerMessage = unsentResumeMessage ?? message;
+      // A provider can be turned off after a continuation is dispatched, and a disabled instance
+      // still opens a session.
+      const refuseDisabledContinuation = Effect.fn(
+        "ProviderTurnStartService.refuseDisabledContinuation",
+      )(function* () {
+        if (run.restartContinuationOfRunId === undefined) return false;
+        const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+        const message = continuationRefusedNotice("instance-disabled");
+        if (
+          message === undefined ||
+          !instanceDisabledForProject(settings, projection.thread.projectId, run.providerInstanceId)
+        )
+          return false;
+        yield* writeBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: "continuation-refused",
+          status: "failed",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: { type: "system_notice", title: "Not continued", level: "warning", message },
+        });
+        return true;
+      });
       const settleStartFailure = Effect.fn("ProviderTurnStartService.settleStartFailure")(
         function* (failed: {
           readonly signal: string;
@@ -1353,6 +1382,8 @@ export const layer: Layer.Layer<
           readonly message?: string;
           readonly code?: string;
         }) {
+          // Turning the provider off is often what failed the start, so say that instead.
+          if (yield* refuseDisabledContinuation()) return;
           yield* writeBeforeStart({
             run,
             rootNode,
@@ -1376,33 +1407,6 @@ export const layer: Layer.Layer<
           });
         },
       );
-      // A provider can be turned off after a continuation is dispatched, and a disabled instance
-      // still opens a session.
-      const refuseDisabledContinuation = Effect.fn(
-        "ProviderTurnStartService.refuseDisabledContinuation",
-      )(function* () {
-        if (run.restartContinuationOfRunId === undefined) return false;
-        const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
-        const message = continuationRefusedNotice("instance-disabled");
-        if (
-          message === undefined ||
-          !instanceDisabledForProject(settings, projection.thread.projectId, run.providerInstanceId)
-        )
-          return false;
-        yield* writeBeforeStart({
-          run,
-          rootNode,
-          attempt,
-          turnItems: projection.turnItems,
-          signal: "continuation-refused",
-          status: "cancelled",
-          now: yield* DateTime.now,
-          providerInstanceId: run.providerInstanceId,
-          itemProviderThreadId: providerThread.id,
-          item: { type: "system_notice", title: "Not continued", level: "warning", message },
-        });
-        return true;
-      });
       if (
         expandAssistantCitationsForProvider(providerMessage.text).length >
         PROVIDER_SEND_TURN_MAX_INPUT_CHARS

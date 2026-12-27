@@ -792,7 +792,8 @@ export function continuationRefusedNotice(reason: string): string | undefined {
   const because = CONTINUATION_REFUSALS[reason];
   return because === undefined
     ? undefined
-    : `This turn was cut short and was not continued, because ${because}.`;
+    : // The reason leads: a collapsed row shows only the start of the message.
+      `Not continued: ${because}. The turn was cut short.`;
 }
 
 /** The thread row carrying a refusal; one per run, so a repeat rewrites it. */
