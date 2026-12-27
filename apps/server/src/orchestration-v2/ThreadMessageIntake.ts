@@ -121,8 +121,14 @@ export const withQueuedAttachmentsOnSignOutText = Effect.fn(
     return command;
   }
   const threads = yield* ThreadManagement.ThreadManagementService;
-  // A retry of an accepted edit replays its receipt, even after its run left the queue.
-  if (yield* threads.hasReceipt(command.commandId)) return command;
+  // A retry of an accepted edit replays its receipt, even after its run left the queue. A withdrawal
+  // gives way to a command that needs a permission its caller lacked, so it vouches for nothing.
+  if (
+    (yield* threads.hasReceipt(command.commandId)) &&
+    !(yield* threads.wasWithdrawn(command.commandId))
+  ) {
+    return command;
+  }
   const { runs } = yield* threads.getThreadRecords(command.threadId, ["runs"], {
     runIds: [command.runId],
   });

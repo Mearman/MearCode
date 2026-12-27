@@ -26,6 +26,7 @@ import type { DeviceListInput } from "@t3tools/contracts/device";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,
+  type OrchestrationV2ResolveCommandInput,
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProjectMutation } from "@t3tools/contracts/project";
@@ -42,7 +43,10 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
-import { isProviderSignOutPrompt } from "../orchestration-v2/CommandPolicy.ts";
+import {
+  commandSignsProviderOut,
+  isProviderSignOutPrompt,
+} from "../orchestration-v2/CommandPolicy.ts";
 
 type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 
@@ -328,21 +332,10 @@ const sendsProviderSignOutPrompt = (method: string, payload: unknown): boolean =
     const message = (payload as OrchestrationV2ThreadLaunchInput).initialMessage;
     return message !== undefined && isProviderSignOutPrompt(message);
   }
-  if (method !== ORCHESTRATION_V2_WS_METHODS.dispatchCommand) return false;
-  const command = payload as OrchestrationV2Command;
-  switch (command.type) {
-    case "message.dispatch":
-      return isProviderSignOutPrompt(command);
-    case "queued-run.edit":
-      return (
-        command.attachments !== undefined &&
-        isProviderSignOutPrompt({ text: command.text, attachments: command.attachments })
-      );
-    case "delegated_task.request":
-      return isProviderSignOutPrompt({ text: command.task, attachments: [] });
-    default:
-      return false;
-  }
+  return (
+    method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand &&
+    commandSignsProviderOut(payload as OrchestrationV2Command)
+  );
 };
 
 const requiredScopesForRpcCall = (
@@ -389,6 +382,13 @@ const requiredScopesForRpcCall = (
   }
   if (method === WS_METHODS.projectsMutate) {
     return requiredScopesForProjectMutation(decodeProjectMutation(payload));
+  }
+  // Refused before the id is read, so the answer says nothing about it.
+  if (method === ORCHESTRATION_V2_WS_METHODS.resolveCommand) {
+    const { extraScope } = payload as OrchestrationV2ResolveCommandInput;
+    return extraScope === undefined
+      ? [AuthOrchestrationOperateScope]
+      : [AuthOrchestrationOperateScope, extraScope];
   }
   const guarded = clientRpcRequiredScopes(method, payload);
   const scopes = guarded.length > 0 ? guarded : [requiredScopeForRpcMethod(method)];

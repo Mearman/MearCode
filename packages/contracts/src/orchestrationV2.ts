@@ -49,7 +49,7 @@ import {
   TrimmedNonEmptyString,
   TurnItemId,
 } from "./baseSchemas.ts";
-import { AuthMcpClientAccess } from "./auth.ts";
+import { AuthMcpClientAccess, AuthProvidersManageScope, AuthSettingsWriteScope } from "./auth.ts";
 import { AssetImageDimensions } from "./assets.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
@@ -5461,9 +5461,18 @@ export class OrchestrationV2GetPendingRequestsError extends Schema.TaggedError<O
   },
 ) {}
 
+/** A permission that some commands need beyond the one to operate threads. */
+export const OrchestrationV2CommandExtraScope = Schema.Literals([
+  AuthProvidersManageScope,
+  AuthSettingsWriteScope,
+]);
+export type OrchestrationV2CommandExtraScope = typeof OrchestrationV2CommandExtraScope.Type;
+
 /**
  * Asks what became of a command whose reply was lost or, with `withdraw`, makes sure it never runs
- * from here on. Naming another thread or another kind of command answers as for an unknown id.
+ * from here on. The answer is about the command as it is described here. If the id belongs to one
+ * for another thread, of another type, or that needs a permission the caller lacks, the answer is
+ * the one for an unknown id, and a withdrawal does not touch that command.
  */
 export const OrchestrationV2ResolveCommandInput = Schema.Struct({
   commandId: CommandId,
@@ -5482,6 +5491,12 @@ export const OrchestrationV2ResolveCommandInput = Schema.Struct({
     Schema.Struct({ eventLogId: TrimmedNonEmptyString, sequence: NonNegativeInt }),
   ),
   withdraw: Schema.optional(Schema.Literal(true)),
+  /**
+   * Has to be set if the command needs it: `providers:manage` for one that signs a provider out,
+   * `settings:write` for an approval that the project remembers. A caller without it is refused
+   * whatever the id is. Left out, a withdrawal cannot be relied on to stop such a command.
+   */
+  extraScope: Schema.optional(OrchestrationV2CommandExtraScope),
 });
 export type OrchestrationV2ResolveCommandInput = typeof OrchestrationV2ResolveCommandInput.Type;
 

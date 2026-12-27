@@ -1,3 +1,4 @@
+import { AuthProvidersManageScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
 import {
@@ -61,8 +62,9 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
-  isListedThreadLineage,
+  type OrchestrationV2CommandExtraScope,
   UNKNOWN_QUEUE_HOLD_CAUSE,
+  isListedThreadLineage,
   sameThreadGroup,
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
@@ -189,6 +191,7 @@ import { CUT_DURING_SETUP_SUFFIX, isCommandDecision, refusalReason } from "./Com
 import {
   CanRememberProjectApproval,
   CommandPolicyV2,
+  commandSignsProviderOut,
   followUpOwnerRun,
   goalCommandStopsActiveRun,
   isActiveRun,
@@ -630,6 +633,17 @@ type DispatchCommand =
   | RunInterruptCommand
   | QueuedRunCancelCommand;
 
+/** An approval that the project remembers changes its settings. */
+const changesProjectApprovals = (
+  command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
+  item: OrchestrationV2TurnItem | undefined,
+) =>
+  command.decision === "acceptAlways" &&
+  item?.type === "approval_request" &&
+  item.options?.some(
+    (option) => option.decision === "acceptAlways" && option.scope === "project",
+  ) === true;
+
 /** The type a command was sent as, which its receipt records and a repeat must match. */
 const sentCommandType = (command: DispatchCommand): string =>
   (command.type === "queued-run.cancel" ? command.sentAs : undefined) ?? command.type;
@@ -683,6 +697,8 @@ export interface OrchestratorV2Shape {
   readonly dispatch: (
     command: DispatchCommand,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
+  /** Whether a withdrawal, not the command itself, is what the id's receipt records. */
+  readonly wasWithdrawn: (commandId: CommandId) => Effect.Effect<boolean>;
   readonly resolveCommand: (
     ...args: Parameters<EventSinkV2Shape["resolveCommand"]>
   ) => Effect.Effect<OrchestrationV2CommandOutcome, OrchestratorV2Error>;
@@ -14391,11 +14407,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const approvalTurnItem = context.item;
       if (
-        command.decision === "acceptAlways" &&
-        approvalTurnItem?.type === "approval_request" &&
-        approvalTurnItem.options?.some(
-          (option) => option.decision === "acceptAlways" && option.scope === "project",
-        ) &&
+        changesProjectApprovals(command, approvalTurnItem) &&
         !(yield* CanRememberProjectApproval)
       ) {
         return yield* new OrchestratorDispatchError({
@@ -20593,6 +20605,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  /** The permission the command needs beyond the one to operate threads, as far as is stored. */
+  const extraScopeOf = Effect.fnUntraced(function* (
+    command: DispatchCommand,
+  ): Effect.fn.Return<OrchestrationV2CommandExtraScope | undefined, OrchestratorV2Error> {
+    if (command.type === "runtime-request.respond" && command.decision === "acceptAlways") {
+      const { item } = yield* projectionStore
+        .getRuntimeResponseContext(command.threadId, command.requestId)
+        .pipe(
+          // The answer is then refused for the thread that is gone.
+          Effect.catchTags({
+            ProjectionStoreThreadNotFoundError: () => Effect.succeed({ item: undefined }),
+          }),
+          mapDispatchError(command),
+        );
+      return changesProjectApprovals(command, item) ? AuthSettingsWriteScope : undefined;
+    }
+    return commandSignsProviderOut(
+      command.type === "queued-run.edit"
+        ? { ...command, attachments: command.attachments ?? [] }
+        : command,
+    )
+      ? AuthProvidersManageScope
+      : undefined;
+  });
+
   const replayCommandReceipt = Effect.fn("orchestrationV2.dispatch.replayReceipt")(function* (
     command: DispatchCommand,
     receipt: CommandReceiptV2,
@@ -20701,16 +20738,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       "orchestration_v2.thread_id": commandThreadId(command),
     });
 
-    const existingReceipt = yield* commandReceipts.getByCommandId(command.commandId).pipe(
-      Effect.mapError(
-        (cause) =>
-          new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause,
-          }),
-      ),
-    );
+    const readReceipt = commandReceipts
+      .getByCommandId(command.commandId)
+      .pipe(mapDispatchError(command));
+    let existingReceipt = yield* readReceipt;
+    if (Option.isNone(existingReceipt) || existingReceipt.value.status === "rejected") {
+      const scope = yield* extraScopeOf(command);
+      if (scope !== undefined) {
+        yield* eventSink
+          .noteExtraScope({ commandId: command.commandId, scope })
+          .pipe(mapDispatchError(command));
+        existingReceipt = yield* readReceipt;
+      }
+    }
 
     if (Option.isSome(existingReceipt)) {
       return yield* replayCommandReceipt(command, existingReceipt.value);
@@ -22166,6 +22206,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
     dispatch: dispatchWithReceipt,
+    wasWithdrawn: (commandId) =>
+      eventSink.readRefusalReason(commandId).pipe(
+        Effect.map((reason) => reason === "withdrawn"),
+        Effect.orElseSucceed(() => false),
+      ),
     resolveCommand: Effect.fn("OrchestratorV2.resolveCommand")((input, caller) =>
       eventSink
         .resolveCommand(input, caller)

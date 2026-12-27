@@ -6,6 +6,7 @@ import {
   type OrchestrationV2GoalCommand,
   type OrchestrationV2ProviderGoalStatus,
   type OrchestrationV2Run,
+  type OrchestrationV2ServerCommand,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
@@ -75,6 +76,30 @@ export function isProviderSignOutPrompt(message: {
   readonly attachments: ReadonlyArray<ChatAttachment>;
 }): boolean {
   return message.attachments.length === 0 && message.text.trim().toLowerCase() === "/logout";
+}
+
+/**
+ * Whether the command's own payload is a provider sign-out. A queued edit that omits `attachments`
+ * keeps the queued ones, which its payload does not show; it counts as none here.
+ */
+export function commandSignsProviderOut(command: OrchestrationV2ServerCommand): boolean {
+  switch (command.type) {
+    case "message.dispatch":
+      return isProviderSignOutPrompt(command);
+    case "thread.create":
+      return (
+        command.initialMessage !== undefined && isProviderSignOutPrompt(command.initialMessage)
+      );
+    case "queued-run.edit":
+      return (
+        command.attachments !== undefined &&
+        isProviderSignOutPrompt({ text: command.text, attachments: command.attachments })
+      );
+    case "delegated_task.request":
+      return isProviderSignOutPrompt({ text: command.task, attachments: [] });
+    default:
+      return false;
+  }
 }
 
 export function isNativeMaintenanceCommand(message: {

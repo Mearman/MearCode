@@ -535,6 +535,7 @@ export interface ThreadManagementServiceShape {
   }) => Effect.Effect<OrchestrationV2GetTurnItemResult, Orchestrator.OrchestratorV2Error>;
   readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
   readonly getDelegatedTaskState: Orchestrator.OrchestratorV2["Service"]["getDelegatedTaskState"];
+  readonly wasWithdrawn: Orchestrator.OrchestratorV2["Service"]["wasWithdrawn"];
   readonly resolveCommand: Orchestrator.OrchestratorV2["Service"]["resolveCommand"];
   readonly getPendingRequestRecords: Orchestrator.OrchestratorV2["Service"]["getPendingRequestRecords"];
   readonly getWorkspaceMoveBlocker: Orchestrator.OrchestratorV2["Service"]["getWorkspaceMoveBlocker"];
@@ -2769,6 +2770,7 @@ const make = Effect.gen(function* () {
       );
     }),
     dispatch,
+    wasWithdrawn: orchestrator.wasWithdrawn,
     resolveCommand: orchestrator.resolveCommand,
     getThreadHistoryPage: Effect.fn("ThreadManagementService.getThreadHistoryPage")(
       function* (threadId, cursor, throughEntryId, conversationOnly, workMode, throughStart) {

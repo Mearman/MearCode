@@ -1,3 +1,4 @@
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import type { ResolvedTarget } from "../pullRequest/pullRequestTarget.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
@@ -71,6 +72,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import { isProviderSignOutPrompt } from "./CommandPolicy.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -1636,6 +1638,20 @@ const make = Effect.gen(function* () {
         )("Reusing an existing thread requires a thread id.");
       }
 
+      if (
+        input.initialMessage !== undefined &&
+        isProviderSignOutPrompt({
+          text: input.initialMessage.text,
+          attachments: input.initialMessage.attachments,
+        })
+      ) {
+        // The claim does not show what the message needs.
+        yield* Effect.forEach(
+          [input.commandId, CommandReceiptStore.initialMessageCommandId(input.commandId)],
+          (commandId) => eventSink.noteExtraScope({ commandId, scope: AuthProvidersManageScope }),
+          { discard: true },
+        ).pipe(Effect.mapError(mapError(input, "read-receipt", input.threadId)));
+      }
       const launchReceipt = yield* readReceipt(input, input.commandId);
       yield* threads.assertProviderInstanceEnabled({
         projectId: input.projectId,

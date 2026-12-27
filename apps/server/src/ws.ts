@@ -3322,11 +3322,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
             "orchestration_v2.thread_id": input.threadId,
           }).pipe(
             Effect.andThen(
-              startup.enqueueCommand(
-                threadManagement.resolveCommand(input, {
-                  managesProviders: currentSession.scopes.includes(AuthProvidersManageScope),
-                }),
-              ),
+              startup.enqueueCommand(threadManagement.resolveCommand(input, currentSession)),
             ),
             Effect.mapError(
               (cause) =>
