@@ -41,7 +41,12 @@ const MOBILE_NETWORK: LinkConditions = { delay: "50 millis", bytesPerSecond: 1_0
 const POOR_LINK: LinkConditions = { delay: "100 millis", bytesPerSecond: 64_000, loss: 0.1 };
 
 /** Longer than the client waits before it asks a second time, and shorter than it waits in all. */
-const SLOW_TICKET = { name: "POST /api/auth/websocket-ticket/rpc", millis: 3_000 };
+const SLOW_MILLIS = 3_000;
+/** With a slow preflight, the second attempt is the first to send the request itself. */
+const SLOW_ANSWERS = [
+  "POST /api/auth/websocket-ticket/rpc",
+  "OPTIONS /api/auth/websocket-ticket/rpc",
+];
 
 /** Sent for the connection, the list, the open thread and the waiting requests on every client. */
 const CORE_REQUESTS = new Set([
@@ -122,7 +127,12 @@ function publish(sections: ReadonlyArray<string>): void {
   if (REPORT_PATH) NodeFS.appendFileSync(REPORT_PATH, report);
 }
 
-/** Three machines: one holds the thread the client opens, one a thread that waits for an answer. */
+/** Holds the thread the client opens. */
+const OPEN_MACHINE = "desktop";
+/** Holds a thread that waits for an answer. */
+const WAITING_MACHINE = "server";
+
+/** Three machines, each with a thread to list. */
 const seededTopology = Effect.gen(function* () {
   const { environments, link } = yield* Topology.make({
     laptop: { skippableTime: true },
@@ -190,14 +200,15 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
           "slowAnswer" | "withoutThreadPaging"
         > = {},
       ) {
-        const { shown } = yield* connect(conditions, {
+        const { client, shown } = yield* connect(conditions, {
           screen,
           ...options,
         });
+        yield* client.atoms.refreshed;
         return {
           client: name,
-          openEnvironment: "desktop",
-          waitingEnvironment: "server",
+          openEnvironment: OPEN_MACHINE,
+          waitingEnvironment: WAITING_MACHINE,
           shown,
         } satisfies MeasuredConnect;
       }, Effect.scoped);
@@ -238,13 +249,19 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
             }),
           ),
         );
-        return before.map(({ requests }) => requests.map(({ name }) => name));
+        return before.map(({ requests }) =>
+          requests
+            .filter(({ name }) => isScreenRpc(name))
+            .map(({ environment, name }) => `${environment} ${name}`),
+        );
       }).pipe(Effect.scoped);
 
       const [desktop] = CLIENTS;
-      const slow = yield* measure(
-        { ...desktop!, name: "Desktop, slow ticket" },
-        { slowAnswer: SLOW_TICKET },
+      const slowed = yield* Effect.forEach(SLOW_ANSWERS, (name) =>
+        measure(
+          { ...desktop!, name: `Desktop, slow ${name}` },
+          { slowAnswer: { name, millis: SLOW_MILLIS } },
+        ),
       );
       const older = yield* measure(
         { ...desktop!, name: "Desktop, older server" },
@@ -256,17 +273,27 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
         assert.deepStrictEqual(countsOf(measured[index]!), budget, name);
         // The reads are checked against the apps' sources, so the screens have to match them.
         assert.deepStrictEqual(
-          [...new Set(askedWhenIdle[index]!.filter(isScreenRpc))].toSorted(),
-          [...new Set(reads.firstScreen.map(({ sends }) => sends))].toSorted(),
+          [...new Set(askedWhenIdle[index]!)].toSorted(),
+          [
+            ...new Set(
+              reads.firstScreen.flatMap(({ sends, everyMachine }) =>
+                (everyMachine ? Object.keys(environments) : [OPEN_MACHINE]).map(
+                  (machine) => `${machine} ${sends}`,
+                ),
+              ),
+            ),
+          ].toSorted(),
           name,
         );
       }
 
-      assert.isTrue(
-        slow.shown.openThread.requests.some(({ hedge }) => hedge),
-        "the client did not ask for a slow ticket again",
-      );
-      assert.deepStrictEqual(countsOf(slow), desktop!.budget, slow.client);
+      for (const slow of slowed) {
+        assert.isTrue(
+          slow.shown.openThread.requests.some(({ hedge }) => hedge),
+          `${slow.client}: the client did not ask again`,
+        );
+        assert.deepStrictEqual(countsOf(slow), desktop!.budget, slow.client);
+      }
 
       // A server that does not name thread paging on its description is asked after its config, and
       // only the thread pays for that. The requests that go ahead of it then have to show here, or

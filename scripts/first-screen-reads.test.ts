@@ -46,6 +46,60 @@ const subscriptionReads = ({ app, otherScreens }: AppReads) =>
       ),
   );
 
+/** What a module exports that reaches `read`, directly or through its other declarations. */
+const exportsReaching = (text: string, read: string) => {
+  const declarations = text
+    .split(/^(?=(?:export )?(?:async )?(?:function|const) \w)/m)
+    .flatMap((source) => {
+      const [, exported, name] =
+        /^(export )?(?:async )?(?:function|const) (\w+)/.exec(source) ?? [];
+      return name === undefined ? [] : [{ name, exported: exported !== undefined, source }];
+    });
+  const reaching = new Set<string>();
+  for (let size = -1; size !== reaching.size;) {
+    size = reaching.size;
+    for (const { name, source } of declarations) {
+      const words = source.match(/\w+/g) ?? [];
+      if (source.includes(read) || words.some((word) => reaching.has(word))) reaching.add(name);
+    }
+  }
+  return declarations.filter(({ name, exported }) => exported && reaching.has(name));
+};
+
+/** The files mounted for every machine that hold `read`, or import what reaches it. */
+const everyMachineUsers = (
+  { app, everyMachineFiles }: AppReads,
+  { file, read }: AppReads["firstScreen"][number],
+) => {
+  const root = `${app}/src/`;
+  const exported = sources(root + file).flatMap(({ text }) => exportsReaching(text, read));
+  return everyMachineFiles
+    .flatMap((path) => sources(root + (path.endsWith("/") ? `${path}**/*.{ts,tsx}` : path)))
+    .filter(({ file: user, text }) => {
+      const imported = [...text.matchAll(/^import\s([^;]*?)\sfrom\s/gm)].flatMap(
+        ([, names]) => names?.match(/\w+/g) ?? [],
+      );
+      return user === root + file || exported.some(({ name }) => imported.includes(name));
+    })
+    .map(({ file: user }) => user.slice(root.length));
+};
+
+it.each([WEB_READS, MOBILE_READS, MOBILE_NITRO_READS])(
+  "lists what $app asks every machine for the direct connection benchmark",
+  (reads) => {
+    // What such a file reads belongs in `everyEnvironment` of firstScreens.ts, with `everyMachine`.
+    for (const entry of reads.firstScreen) {
+      const { file, read, everyMachine = false, laterIn = [] } = entry;
+      const users = everyMachineUsers(reads, entry);
+      expect(users, `${file} ${read}`).toEqual(expect.arrayContaining([...laterIn]));
+      const first = users.filter((user) => !laterIn.includes(user));
+      expect(everyMachine, `${file} ${read} is used by [${first.join(", ")}]`).toBe(
+        first.length > 0,
+      );
+    }
+  },
+);
+
 it.each([WEB_READS, MOBILE_READS, MOBILE_NITRO_READS])(
   "lists what $app mounts on its first screen for the direct connection benchmark",
   (reads) => {

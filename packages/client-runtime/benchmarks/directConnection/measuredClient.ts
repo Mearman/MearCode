@@ -3,6 +3,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
@@ -38,6 +39,8 @@ import {
 } from "../../src/state/pendingRequests.ts";
 import { createEnvironmentPresentationAtoms } from "../../src/state/presentation.ts";
 import { createPreviewEnvironmentAtoms } from "../../src/state/preview.ts";
+import { createProjectEnvironmentAtoms } from "../../src/state/projectCommands.ts";
+import { createEnvironmentProjectAtoms } from "../../src/state/projectEntities.ts";
 import * as PullRequestDiffLoader from "../../src/state/pullRequestDiffHttp.ts";
 import { createServerEnvironmentAtoms } from "../../src/state/server.ts";
 import { createEnvironmentSessionAtoms } from "../../src/state/session.ts";
@@ -189,7 +192,13 @@ const makeEnvironmentAtoms = (runtime: ClientRuntime) => {
     hiddenThreadTagsAtom: server.hiddenThreadTagsAtom,
     threadGroupsEnabledAtom: server.threadGroupsEnabledAtom,
   });
+  const { projectAtom } = createEnvironmentProjectAtoms({
+    catalogValueAtom: catalog.catalogValueAtom,
+    snapshotAtom: threadCommands.snapshotAtom,
+    serverConfigValueAtom: server.configValueAtom,
+  });
   const vcs = createVcsEnvironmentAtoms(runtime);
+  const refreshing = new Set<Deferred.Deferred<void>>();
   return {
     shell,
     session,
@@ -208,16 +217,29 @@ const makeEnvironmentAtoms = (runtime: ClientRuntime) => {
     orchestration: createOrchestrationEnvironmentAtoms(runtime),
     peerLinks: createPeerLinkEnvironmentAtoms(runtime),
     preview: createPreviewEnvironmentAtoms(runtime),
+    projects: createProjectEnvironmentAtoms(runtime, { projectAtom }),
     projectFaviconUrl: createProjectFaviconUrlAtomFamily({ runtime }),
     sourceControl: createSourceControlEnvironmentAtoms(runtime),
     terminal: createTerminalEnvironmentAtoms(runtime),
     vcs,
     vcsStatusRevalidation: createVcsStatusRevalidationAtomFamily({
-      refreshStatus: vcs.refreshStatus,
+      refreshStatus: {
+        ...vcs.refreshStatus,
+        run: (...args: Parameters<typeof vcs.refreshStatus.run>) =>
+          Effect.suspend(() => {
+            const settled = Deferred.makeUnsafe<void>();
+            refreshing.add(settled);
+            return vcs.refreshStatus
+              .run(...args)
+              .pipe(Effect.ensuring(Deferred.succeed(settled, undefined)));
+          }),
+      },
       makeInput: (cwd) => ({ cwd, omitResult: true }),
       connected: (environmentId) =>
         Atom.make((get) => get(presentations.connectionPhaseAtom(environmentId)) === "connected"),
     }),
+    /** Settles once each status refresh has. One cut short writes to the disposed registry. */
+    refreshed: Effect.suspend(() => Effect.forEach(refreshing, Deferred.await, { discard: true })),
   };
 };
 

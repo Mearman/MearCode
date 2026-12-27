@@ -15,7 +15,7 @@ export interface LoggedRequest {
    */
   readonly round: number;
   /**
-   * Part of a second attempt, which the client starts when an answer is slow
+   * Sent a second time by one of the two attempts a client makes when an answer is slow
    * (`hedgeIdempotentRequest`). Whether it is sent at all depends on timing.
    */
   readonly hedge: boolean;
@@ -61,6 +61,15 @@ const headersToAskFor = (request: Request) =>
     .map(([name]) => name)
     .toSorted();
 
+/** What the first and second attempt at one HTTP request share. */
+interface Attempts {
+  /** The round the first one started in. */
+  readonly started: number;
+  /** The round of the request itself, one later once a preflight was answered. */
+  sent: number;
+  readonly namesSent: Set<string>;
+}
+
 /** Says nothing until a preview opens. */
 const SILENT_SUBSCRIPTION = "subscribePreviewEvents";
 
@@ -74,7 +83,7 @@ const BODYLESS_STATUS = new Set([204, 205, 304]);
 export const makeRequestLog = (options: {
   readonly environmentsByOrigin: ReadonlyMap<string, string>;
   readonly browser: boolean;
-  /** Keeps back each answer to an HTTP request of this name, second attempts aside. */
+  /** Keeps back each answer to an HTTP request or preflight of this name, unless it is a `hedge`. */
   readonly slowAnswer?: { readonly name: string; readonly millis: number } | undefined;
   readonly withoutThreadPaging: boolean;
 }) => {
@@ -129,11 +138,22 @@ export const makeRequestLog = (options: {
 
   /** Sends one HTTP request and reads its whole answer. */
   const exchange = async (
-    logged: ReturnType<typeof send>,
-    start: () => Promise<Response>,
+    request: Request,
+    { name, round, attempts }: { name: string; round: number; attempts: Attempts },
   ): Promise<{ readonly response: Response; readonly body: ArrayBuffer }> => {
+    const hedge = attempts.namesSent.has(name);
+    attempts.namesSent.add(name);
+    const logged = send(environmentAt(new URL(request.url)), name, { round, hedge });
+    const { slowAnswer } = options;
     try {
-      const response = await start();
+      const response = await globalThis.fetch(request);
+      if (!hedge && slowAnswer?.name === name) {
+        await new Promise((resolve) => {
+          setTimeout(resolve, slowAnswer.millis);
+          request.signal.addEventListener("abort", resolve, { once: true });
+        });
+        request.signal.throwIfAborted();
+      }
       const body = await response.arrayBuffer();
       logged.answer(body.byteLength);
       return { response, body };
@@ -145,14 +165,11 @@ export const makeRequestLog = (options: {
 
   const allowed = new Set<string>();
   /** Asks as a browser does before a request with headers of its own. False if it need not. */
-  const preflight = async (
-    request: Request,
-    sendPreflight: () => ReturnType<typeof send>,
-  ): Promise<boolean> => {
+  const preflight = async (request: Request, attempts: Attempts): Promise<boolean> => {
     const headers = headersToAskFor(request);
     if (headers.every((header) => allowed.has(`${request.url} ${header}`))) return false;
-    const { response } = await exchange(sendPreflight(), () =>
-      globalThis.fetch(request.url, {
+    const { response } = await exchange(
+      new Request(request.url, {
         method: "OPTIONS",
         headers: {
           origin: "https://app.example.test",
@@ -161,6 +178,11 @@ export const makeRequestLog = (options: {
         },
         signal: request.signal,
       }),
+      {
+        name: `OPTIONS ${new URL(request.url).pathname}`,
+        round: attempts.started,
+        attempts,
+      },
     );
     if (!response.ok) throw new TypeError(`The preflight for ${request.url} was refused.`);
     if (Number(response.headers.get("access-control-max-age")) > 0) {
@@ -173,41 +195,26 @@ export const makeRequestLog = (options: {
     return true;
   };
 
-  /** The first attempts still in flight: the round each started in, and the one it was sent in. */
-  const inFlight = new Map<string, { readonly started: number; sent: number }>();
+  /** The requests whose first attempt is still in flight. */
+  const inFlight = new Map<string, Attempts>();
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
-    const environment = environmentAt(url);
     const key = `${request.method} ${request.url}`;
-    const firstAttempt = inFlight.get(key);
-    const hedge = firstAttempt !== undefined;
+    const earlier = inFlight.get(key);
     // A second attempt shares the rounds of the first, so whichever is answered counts the same.
-    const started = nextRound(environment);
-    const attempt = firstAttempt ?? { started, sent: started };
-    if (!hedge) inFlight.set(key, attempt);
+    const started = nextRound(environmentAt(url));
+    const attempts = earlier ?? { started, sent: started, namesSent: new Set<string>() };
+    if (earlier === undefined) inFlight.set(key, attempts);
     try {
-      const asked =
-        options.browser &&
-        (await preflight(request, () =>
-          send(environment, `OPTIONS ${url.pathname}`, { round: attempt.started, hedge }),
-        ));
-      if (asked) attempt.sent = attempt.started + 1;
-      const { response, body } = await exchange(
-        send(environment, `${request.method} ${url.pathname}`, {
-          round: attempt.sent,
-          hedge,
-        }),
-        async () => {
-          const answer = await globalThis.fetch(request);
-          const { slowAnswer } = options;
-          if (!hedge && slowAnswer?.name === `${request.method} ${url.pathname}`) {
-            await new Promise((resolve) => setTimeout(resolve, slowAnswer.millis));
-            request.signal.throwIfAborted();
-          }
-          return answer;
-        },
-      );
+      if (options.browser && (await preflight(request, attempts))) {
+        attempts.sent = attempts.started + 1;
+      }
+      const { response, body } = await exchange(request, {
+        name: `${request.method} ${url.pathname}`,
+        round: attempts.sent,
+        attempts,
+      });
       if (options.withoutThreadPaging && url.pathname === "/.well-known/t3/environment") {
         const description = decodeDescriptor(new TextDecoder().decode(body));
         const capabilities = { ...description.capabilities, threadSnapshotPagination: false };
@@ -215,7 +222,7 @@ export const makeRequestLog = (options: {
       }
       return new Response(BODYLESS_STATUS.has(response.status) ? null : body, response);
     } finally {
-      if (!hedge) inFlight.delete(key);
+      if (earlier === undefined) inFlight.delete(key);
     }
   };
 
