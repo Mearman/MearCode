@@ -291,12 +291,13 @@ export const makeHelperClient = (host: {
         Effect.andThen(Effect.never),
       );
       const state = yield* Effect.raceFirst(Fiber.join(answer), waited);
-      // Scans may ask again at once, without waiting out the time a stalled path is skipped for.
+      // A path that was stuck and is not any more may be read again at once. One that was only slow
+      // stays skipped: another slow read would end the helper that others read with.
       const answered = (next: PlaceState) =>
         Effect.sync(() => {
           if (next === "usable") stalledPaths.delete(path);
         });
-      yield* answered(state);
+      yield* Effect.suspend(() => (listed === undefined ? Effect.void : answered(state)));
       yield* afterCall({
         place,
         state,

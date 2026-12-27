@@ -3474,6 +3474,17 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
       // The query gave up first, so it would be listed by now.
       yield* listed([dead]);
 
+      // Still skipped: asking a slow database again would end the helper that others read with.
+      const helper = client.pid();
+      yield* client
+        .ask(database, "query", { op: "rows", path: database, query, limit: 1 })
+        .pipe(
+          Effect.provideService(ScannerFiles.AnswerDeadline, Effect.never),
+          Effect.exit,
+          Effect.timeout("10 seconds"),
+        );
+      expect(client.pid()).toBe(helper);
+
       yield* inProcess.writeFileString(dead, "answers");
       yield* listed([]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
