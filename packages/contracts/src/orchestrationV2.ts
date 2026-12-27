@@ -992,6 +992,8 @@ export const QUEUE_HOLD_CAUSES = [
   "steer_unconfirmed",
 ] as const;
 export type QueueHoldCause = (typeof QUEUE_HOLD_CAUSES)[number];
+/** Reported in place of a cause for a queued run that was held without one. */
+export const UNKNOWN_QUEUE_HOLD_CAUSE = "unknown";
 
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
@@ -2868,15 +2870,15 @@ const OrchestrationV2ThreadChangeIds = {
 
 export const OrchestrationV2ThreadSendState = Schema.Struct({
   ...OrchestrationV2ThreadChangeIds,
-  /** Some queued message is held until a person releases it. */
-  held: Schema.optional(Schema.Literal(true)),
+  /** Why queued messages are held until a person releases them, each cause once and in order. */
+  holdCauses: Schema.optional(Schema.Array(Schema.String)),
 });
 export type OrchestrationV2ThreadSendState = typeof OrchestrationV2ThreadSendState.Type;
 
 /**
  * What the person saw of a thread when they wrote a message or an answer, sent with one that waited
  * on the device and never with one sent at once on a live link. If anyone else has changed a mode or
- * stopped the thread since, or the server holds it and that was not shown, it is refused.
+ * stopped the thread since, or the server holds it for a cause that was not shown, it is refused.
  */
 export const OrchestrationV2SeenThread = Schema.Struct({
   ...OrchestrationV2ThreadChangeIds,
@@ -2884,7 +2886,8 @@ export const OrchestrationV2SeenThread = Schema.Struct({
   interactionMode: ProviderInteractionMode,
   /** The last run that had started, never one still queued. An answer steers no other. */
   latestRunId: Schema.NullOr(RunId),
-  held: Schema.Boolean,
+  /** The `holdCauses` shown, empty where there were none. */
+  holdCauses: Schema.Array(Schema.String),
   /** Commands for this thread that this client had stored or sent by then; their changes count as seen. */
   ownCommandIds: Schema.Array(CommandId),
 });
@@ -5214,7 +5217,7 @@ export type OrchestrationV2RefusalReason =
   | "not-allowed"
   /** Someone changed the thread's permission or interaction mode since `seen`. */
   | "mode-changed"
-  /** Someone stopped the thread since `seen`, or the server holds it. */
+  /** Someone stopped the thread since `seen`, or the server holds it for a cause not shown. */
   | "stopped-or-held"
   | "withdrawn";
 

@@ -62,6 +62,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   isListedThreadLineage,
+  UNKNOWN_QUEUE_HOLD_CAUSE,
   sameThreadGroup,
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
@@ -19829,8 +19830,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const reason = staleSeenReason(command.seen, {
       thread,
       changes: yield* eventSink.readThreadChanges(command.threadId).pipe(mapDispatchError(command)),
-      heldByServer: runs.some(
-        (run) => run.queueHeld === true && queueHoldCauseOf(run) !== "stopped",
+      holdCauses: runs.flatMap((run) =>
+        run.queueHeld === true ? [run.queueHoldCause ?? UNKNOWN_QUEUE_HOLD_CAUSE] : [],
       ),
     });
     if (reason === undefined) return;

@@ -72,28 +72,47 @@ const peerSendUploads: ForkMigration = [
   ),
 ];
 
-// Who last changed a thread's modes and who last stopped it. No trigger clears it with the thread's
-// projection, which maintenance deletes and builds again from the events.
-const threadChanges: ForkMigration = [
+// What a stored command is decided by when it arrives late or is asked about.
+const storedCommands: ForkMigration = [
   8,
-  "ThreadChanges",
-  Effect.flatMap(
-    SqlClient.SqlClient,
-    (sql) => sql`
+  "StoredCommands",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    // Who last changed a thread's modes, to what, and who last stopped it. No trigger clears it with
+    // the thread's projection, which maintenance deletes and builds again from the events.
+    yield* sql`
       CREATE TABLE fork_thread_changes (
         thread_id TEXT PRIMARY KEY,
         runtime_mode_command_id TEXT,
+        runtime_mode TEXT,
         interaction_mode_command_id TEXT,
+        interaction_mode TEXT,
         stop_command_id TEXT
       )
-    `,
-  ),
+    `;
+    // The permission a command needed beyond the one to operate threads.
+    yield* sql`
+      CREATE TABLE fork_command_scopes (command_id TEXT PRIMARY KEY, scope TEXT NOT NULL)
+    `;
+    // Every withdrawal, also of an id whose receipt belongs to a command the caller may not know of.
+    // `extra_scope` is empty where none was named, and `held_scopes` lists those the caller had.
+    yield* sql`
+      CREATE TABLE fork_command_withdrawals (
+        command_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        command_type TEXT NOT NULL,
+        extra_scope TEXT NOT NULL,
+        held_scopes TEXT NOT NULL,
+        PRIMARY KEY (command_id, thread_id, command_type, extra_scope, held_scopes)
+      )
+    `;
+  }),
 ];
 
 /** The fork's own migrations, in id order. A reference so that tests can supply their own. */
 export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
   "t3/persistence/ForkMigrations",
-  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads, threadChanges] },
+  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads, storedCommands] },
 );
 
 /**

@@ -2059,7 +2059,7 @@ const layerBase: Layer.Layer<
         ),
       readThreadChanges: (threadId) =>
         ThreadChanges.readThreadChanges(sql, [threadId]).pipe(
-          Effect.map((changes) => changes.get(threadId) ?? {}),
+          Effect.map((changes) => changes.get(threadId) ?? ThreadChanges.NO_THREAD_CHANGES),
           Effect.mapError((cause) => new EventSinkStreamError({ threadId, cause })),
         ),
       readRefusalReason: (commandId) =>

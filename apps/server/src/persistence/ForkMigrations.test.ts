@@ -50,7 +50,7 @@ describe("fork migrations", () => {
         ...(yield* ForkMigrations),
         createProbe,
       ]);
-      const names = ["CommandRefusals", "PeerSends", "PeerSendUploads", "ThreadChanges", "Probe"];
+      const names = ["CommandRefusals", "PeerSends", "PeerSendUploads", "StoredCommands", "Probe"];
 
       for (const dbPath of [fresh, existing]) {
         const opened = Effect.gen(function* () {

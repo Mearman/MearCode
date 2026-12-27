@@ -59,6 +59,7 @@ import {
   type OrchestrationV2SendPoint,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2ThreadHistoryPage,
+  UNKNOWN_QUEUE_HOLD_CAUSE,
   type OrchestrationV2AppThread,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2CheckpointScope,
@@ -1975,7 +1976,7 @@ type ShellThreadRow = {
   readonly active_run_id: string | null;
   readonly active_run_status: string | null;
   readonly handoff_blocked: number;
-  readonly queue_held: number;
+  readonly queue_hold_causes: string | null;
   readonly activity_run_status: string | null;
   readonly activity_run_started_at: string | null;
   readonly runless_work_status: string | null;
@@ -14400,12 +14401,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE r.thread_id = t.thread_id
                   AND r.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
               ) AS handoff_blocked,
-              EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_runs r
+              (
+                SELECT group_concat(DISTINCT COALESCE(
+                  json_extract(r.payload_json, '$.queueHoldCause'), ${UNKNOWN_QUEUE_HOLD_CAUSE}
+                ))
+                FROM orchestration_v2_projection_runs r
                   INDEXED BY orchestration_v2_projection_runs_thread_status_idx
                 WHERE r.thread_id = t.thread_id AND r.status = 'queued'
                   AND json_extract(r.payload_json, '$.queueHeld') IS 1
-              ) AS queue_held,
+              ) AS queue_hold_causes,
               activity.status AS activity_run_status,
               -- Mirrors orchestrationV2RunWorkStartedAt.
               COALESCE(
@@ -15483,12 +15487,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           }
         }
         const changes = rows.changes.get(state.thread.id);
-        const held = row.queue_held === 1;
+        const holdCauses = row.queue_hold_causes?.split(",").toSorted();
         shells.push({
           ...shellFromState({ state, visibleItemCount }),
-          ...(changes === undefined && !held
+          ...(changes === undefined && holdCauses === undefined
             ? {}
-            : { sendState: { ...changes, ...(held ? { held: true as const } : {}) } }),
+            : {
+                sendState: { ...changes?.ids, ...(holdCauses === undefined ? {} : { holdCauses }) },
+              }),
         });
       }
       return shells;
