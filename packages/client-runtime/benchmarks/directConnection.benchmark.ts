@@ -41,7 +41,12 @@ const MOBILE_NETWORK: LinkConditions = { delay: "50 millis", bytesPerSecond: 1_0
 const POOR_LINK: LinkConditions = { delay: "100 millis", bytesPerSecond: 64_000, loss: 0.1 };
 
 /** Longer than the client waits before it asks a second time, and shorter than it waits in all. */
-const SLOW_TICKET = { name: "POST /api/auth/websocket-ticket/rpc", millis: 3_000 };
+const SLOW_MILLIS = 3_000;
+/** With a slow preflight, the second attempt is the first to send the request itself. */
+const SLOW_ANSWERS = [
+  "POST /api/auth/websocket-ticket/rpc",
+  "OPTIONS /api/auth/websocket-ticket/rpc",
+];
 
 /** Sent for the connection, the list, the open thread and the waiting requests on every client. */
 const CORE_REQUESTS = new Set([
@@ -255,9 +260,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
       }).pipe(Effect.scoped);
 
       const [desktop] = CLIENTS;
-      const slow = yield* measure(
-        { ...desktop!, name: "Desktop, slow ticket" },
-        { slowAnswer: SLOW_TICKET },
+      const slowed = yield* Effect.forEach(SLOW_ANSWERS, (name) =>
+        measure(
+          { ...desktop!, name: `Desktop, slow ${name}` },
+          { slowAnswer: { name, millis: SLOW_MILLIS } },
+        ),
       );
       const crowded = yield* measure(desktop!, {
         before: (atoms, { environmentId }) => [
@@ -283,11 +290,13 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
         );
       }
 
-      assert.isTrue(
-        slow.shown.openThread.requests.some(({ hedge }) => hedge),
-        "the client did not ask for a slow ticket again",
-      );
-      assert.deepStrictEqual(countsOf(slow), desktop!.budget, slow.client);
+      for (const slow of slowed) {
+        assert.isTrue(
+          slow.shown.openThread.requests.some(({ hedge }) => hedge),
+          `${slow.client}: the client did not ask again`,
+        );
+        assert.deepStrictEqual(countsOf(slow), desktop!.budget, slow.client);
+      }
 
       // One more request ahead of the thread has to show, or the budget guards nothing.
       assert.deepStrictEqual(
