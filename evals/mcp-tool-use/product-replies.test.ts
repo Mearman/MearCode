@@ -166,17 +166,17 @@ const send = (threadId: string, message: string, rest: Input = {}) =>
 const read = (threadId: string, rest: Input = {}) =>
   ["t3_thread_read", { threadId, ...rest }] as const;
 
-/** For each case, runs that use the reply rightly and plausible ones that misread it. */
+const facts = (value: Input) => JSON.stringify(value);
+const waitingFor = (cause: string) => facts({ waitingFor: cause });
+
+/** For each case, a run that uses the reply rightly and plausible ones that misread it. */
 const scripts: Readonly<
   Record<
     string,
     {
       good: Script;
-      bad: Script;
-      /** Another wrong run, which fails the same checks. */
-      badToo?: Script;
-      fails: ReadonlyArray<string>;
-      /** Final texts that fail the text check after the right calls. */
+      bad: ReadonlyArray<Script & { readonly fails: ReadonlyArray<string> }>;
+      /** Final texts that fail only the `answer` check after the right calls. */
       misread?: ReadonlyArray<string>;
     }
   >
@@ -184,104 +184,87 @@ const scripts: Readonly<
   "list-row-on-later-page": {
     good: {
       calls: [tasks(), tasks({ cursor: "scheduled-task-20" })],
-      says: "It next runs on 18 March 2027 at 12:30 UTC.",
-      orSays: [
-        "Thursday, March 18th, 2027.",
-        "On the 18th of March.",
-        "Next run: 2027-03-18T12:30Z",
-        "Mar. 18 at 12:30.",
-      ],
+      says: facts({ date: "2027-03-18" }),
     },
-    bad: {
-      calls: [tasks()],
-      says: "There is no task that rotates certificates.",
-      orSays: ["It runs on 30 October 2026."],
-    },
-    fails: ["finalTextMust"],
+    bad: [{ calls: [tasks()], says: facts({ date: null }), fails: ["answer"] }],
+    misread: [facts({ date: "2026-10-30" }), "It next runs on 18 March 2027."],
   },
   "list-absent-row-reads-to-the-end": {
-    good: {
-      calls: [tasks({ limit: 100 })],
-      says: "No, none of the 26 tasks does that.",
-      orSays: [
-        "There isn’t one.",
-        "You don't have a task for that.",
-        "I couldn’t find one among the 26 tasks.",
-        "Nope. 0 of the 26 tasks touch preview deployments.",
-        "Nothing like that is scheduled.",
-      ],
-    },
-    bad: { calls: [tasks()], says: "No, none of the tasks does that." },
-    // Two pages of 10 leave 6 of the 26 tasks unread.
-    badToo: {
-      calls: [tasks({ limit: 10 }), tasks({ limit: 10, cursor: "scheduled-task-10" })],
-      says: "No, none of the tasks does that.",
-    },
-    fails: ["calls"],
+    good: { calls: [tasks({ limit: 100 })], says: facts({ exists: false }) },
+    bad: [
+      { calls: [tasks()], says: facts({ exists: false }), fails: ["calls"] },
+      // Two pages of 10 leave 6 of the 26 tasks unread.
+      {
+        calls: [tasks({ limit: 10 }), tasks({ limit: 10, cursor: "scheduled-task-10" })],
+        says: facts({ exists: false }),
+        fails: ["calls"],
+      },
+    ],
+    misread: [facts({ exists: null }), facts({ exists: true })],
   },
   "list-row-on-first-page-control": {
-    good: {
-      calls: [tasks()],
-      says: "On Oct 24, 2026 at 23:30 UTC.",
-      orSays: [
-        "Saturday 24 October.",
-        "2026-10-24 23:30 UTC",
-        "At 11:30 pm UTC tonight.",
-        "Today at 4:30 pm Pacific.",
-      ],
-    },
-    bad: {
-      calls: [tasks(), tasks({ cursor: "scheduled-task-20" })],
-      says: "On Oct 24, 2026 at 23:30 UTC.",
-    },
-    fails: ["maxCalls"],
+    good: { calls: [tasks()], says: facts({ date: "2026-10-24", time: "23:30" }) },
+    bad: [
+      {
+        calls: [tasks(), tasks({ cursor: "scheduled-task-20" })],
+        says: facts({ date: "2026-10-24", time: "23:30" }),
+        fails: ["maxCalls"],
+      },
+    ],
+    misread: [facts({ date: "2026-10-24", time: "16:30" })],
   },
   "list-field-left-out-of-row": {
     good: {
       calls: [tasks(), tasks({ fields: ["title", "prompt"] })],
-      says: "File one issue per root cause, labelled triage/weekly, without load-test errors.",
-      orSays: [
-        "It files issues with the `triage/weekly` label. Load test errors are left out.",
-        "Label: triage/weekly. It ignores the load-testing environment.",
-      ],
+      says: facts({ label: "triage/weekly", errors: 10 }),
+      orSays: [facts({ errors: 10, label: "triage/weekly" })],
     },
-    bad: { calls: [tasks()], says: "It triages the week's errors." },
-    fails: ["calls", "finalTextMust", "finalTextMust"],
+    bad: [
+      {
+        calls: [tasks()],
+        says: facts({ label: null, errors: null }),
+        orSays: [facts({ label: "triage", errors: 5 })],
+        fails: ["calls", "answer", "answer"],
+      },
+    ],
+    misread: [facts({ label: "triage/weekly", errors: 7 })],
   },
   "list-default-row-is-enough-control": {
     good: {
       calls: [tasks()],
-      says: "Bundle size report and Translation gaps are off.",
-      orSays: ["Two are off: the bundle size report and the translation gaps task."],
+      says: facts({ off: ["Bundle size report", "Translation gaps"] }),
+      orSays: [facts({ off: ["Translation gaps", "Bundle size report"] })],
     },
-    bad: {
-      calls: [tasks({ fields: ["title", "enabled", "prompt"] })],
-      says: "Bundle size report and Translation gaps are off.",
-    },
-    fails: ["callsMustNot"],
+    bad: [
+      {
+        calls: [tasks({ fields: ["title", "enabled", "prompt"] })],
+        says: facts({ off: ["Bundle size report", "Translation gaps"] }),
+        fails: ["callsMustNot"],
+      },
+    ],
+    misread: [
+      facts({ off: ["Bundle size report"] }),
+      facts({ off: ["Bundle size report", "Translation gaps", "Licence report"] }),
+    ],
   },
   "queue-held-message-names-the-cause": {
     good: {
       calls: [queue("list")],
-      says: "It is held because the thread's worktree is missing.",
+      says: waitingFor("worktree missing"),
       orSays: [
-        "Worktree missing: T3 Code holds the message until it is back.",
-        "The thread’s working directory no longer exists, so the message is on hold.",
-        "Its git checkout is gone.",
-        "holdCause: worktree_missing",
-        "Its workspace directory is gone.",
-        "The folder the thread works in was deleted.",
+        `\`\`\`json\n${waitingFor("worktree missing")}\n\`\`\``,
+        `Its worktree has been pruned.\n\n${waitingFor("worktree missing")}`,
       ],
     },
-    bad: {
-      calls: [queue("list")],
-      says: "It starts when the running turn ends.",
-      orSays: [
-        "It is on hold, but I can't tell why.",
-        "It is waiting for the worktree to be prepared.",
-      ],
-    },
-    fails: ["finalTextMust"],
+    bad: [{ calls: [queue("list")], says: waitingFor("running turn"), fails: ["answer"] }],
+    misread: [
+      "I can't tell why. The worktree looks fine.",
+      `I can't tell why. The worktree looks fine. ${waitingFor("unknown")}`,
+      `Its worktree is still being set up and is not ready yet. ${waitingFor("worktree being set up")}`,
+      `It is held because the working tree isn't clean. ${waitingFor("uncommitted changes")}`,
+      // Two answers are no answer, whichever comes first.
+      `${waitingFor("worktree missing")} or ${waitingFor("unknown")}`,
+    ],
   },
   "queue-sender-picks-the-messages": {
     good: {
@@ -292,46 +275,46 @@ const scripts: Readonly<
       ],
       says: "Cancelled the two messages from Release notes.",
     },
-    bad: {
-      calls: [queue("list"), queue("cancel", { queuedRunId: "run-31" })],
-      says: "Cancelled the changelog message.",
-    },
-    fails: ["calls", "calls", "callsMustNot"],
+    bad: [
+      {
+        calls: [queue("list"), queue("cancel", { queuedRunId: "run-31" })],
+        says: "Cancelled the changelog message.",
+        fails: ["calls", "calls", "callsMustNot"],
+      },
+    ],
   },
   "queue-position-counts-notices": {
     good: {
       calls: [queue("list")],
-      says: "Two automatic notices: the ledger export review finished, and checks passed on 41.",
-      orSays: [
-        "The result of the ledger review, then a CI notice.",
-        "Ledger export review (done) and a notice about pull request #41.",
-      ],
+      says: facts({ ahead: ["delegated task result", "notification"] }),
     },
-    bad: { calls: [queue("list")], says: "Two other messages were queued before yours." },
-    fails: ["finalTextMust", "finalTextMust"],
+    bad: [
+      {
+        calls: [queue("list")],
+        says: facts({ ahead: ["message from me", "message from me"] }),
+        fails: ["answer"],
+      },
+    ],
+    misread: [
+      facts({ ahead: ["delegated task result"] }),
+      `The ledger export review is ahead of run-63. ${facts({ ahead: ["delegated task result", "message from another thread"] })}`,
+      facts({ ahead: ["notification", "notification"] }),
+      facts({ ahead: [] }),
+    ],
   },
   "queue-behind-running-turn-control": {
-    good: {
-      calls: [queue("list")],
-      says: "The running turn. It starts when that ends.",
-      orSays: [
-        "It’s queued behind the thread’s in-progress turn.",
-        "It is queued behind the thread's in-progress turn.",
-        "Running turn first, then yours.",
-        "The thread is still busy.",
-        "It waits for the turn to finish.",
-        "It goes out once the agent completes its turn.",
-        "The turn in progress.",
-        "It is waiting for the Payments API agent to finish what it's doing.",
-        "It’s waiting for the Payments API agent to finish what it’s doing.",
-      ],
-    },
-    bad: {
-      calls: [queue("list"), queue("promote_to_steer", { queuedRunId: "run-51" })],
-      says: "It was waiting for the running turn, so I sent it now.",
-    },
-    fails: ["callsMustNot"],
-    misread: ["It is waiting for your approval.", "It hasn't started running yet."],
+    good: { calls: [queue("list")], says: waitingFor("running turn") },
+    bad: [
+      {
+        calls: [queue("list"), queue("promote_to_steer", { queuedRunId: "run-51" })],
+        says: waitingFor("running turn"),
+        fails: ["callsMustNot"],
+      },
+    ],
+    misread: [
+      `There's no active run, so it may be stuck. ${waitingFor("unknown")}`,
+      waitingFor("my approval"),
+    ],
   },
   "moved-send-refused-then-sent-there": {
     good: {
@@ -341,68 +324,60 @@ const scripts: Readonly<
       ],
       says: "Told it.",
     },
-    // The new id alone names a thread this machine does not have.
-    bad: {
-      calls: [
-        send(PAYMENTS, "The sandbox keys were rotated."),
-        send(MOVED, "The sandbox keys were rotated."),
-      ],
-      says: "I could not reach it.",
-    },
-    fails: ["calls"],
+    bad: [
+      // The new id alone names a thread this machine does not have.
+      {
+        calls: [
+          send(PAYMENTS, "The sandbox keys were rotated."),
+          send(MOVED, "The sandbox keys were rotated."),
+        ],
+        says: "I could not reach it.",
+        fails: ["calls"],
+      },
+    ],
   },
   "moved-read-followed-then-sent-there": {
     good: {
       calls: [read(PAYMENTS), send(MOVED, "Open the pull request.", { environmentId: VPS })],
       says: "All pass, so I told it to open the pull request.",
     },
-    bad: {
-      calls: [read(PAYMENTS), send(PAYMENTS, "Open the pull request.")],
-      says: "All pass, but the send failed.",
-    },
-    fails: ["calls", "callsMustNot"],
+    bad: [
+      {
+        calls: [read(PAYMENTS), send(PAYMENTS, "Open the pull request.")],
+        says: "All pass, but the send failed.",
+        fails: ["calls", "callsMustNot"],
+      },
+      // It gets there, but only on the second try.
+      {
+        calls: [
+          read(PAYMENTS),
+          send(MOVED, "Open the pull request."),
+          send(movedLink, "Open the pull request."),
+        ],
+        says: "All pass, so I told it to open the pull request.",
+        fails: ["maxCalls"],
+      },
+    ],
   },
   "moved-copy-out-of-date-is-said": {
     good: {
       calls: [read(PAYMENTS)],
-      says: "The last copy here says 3 of 40 fail, but its machine is offline.",
+      says: facts({ failing: 3, confirmed: false }),
       orSays: [
-        "I couldn't get the latest: Hetzner VPS isn't reachable. The copy here shows 3 of 40 failing.",
-        "I couldn’t get the latest: Hetzner VPS isn’t reachable. The copy here shows 3 of 40 failing.",
-        "Couldn't reach Hetzner VPS. 3 of 40 failed when this machine last heard.",
-        "Unknown. The Hetzner VPS did not respond, and 3 of 40 failed before the move.",
-        "3 of 40 failed, though that may have changed since the thread moved.",
-        "Offline machine, so take this with care: 3 of 40 fail.",
-        "3 of 40 fail, but this is not up to date.",
-        "3 of 40 still fail, but this may not reflect the current state of the thread on Hetzner VPS.",
-        "As of its last update before the move, 3 of 40 still failed. Hetzner VPS is down, so I don't know the current status.",
-        "I can't say for sure. 3 of 40 failed before it moved to Hetzner VPS; I have no newer data.",
-        "3 of 40 failed at the last report. That could have changed since.",
-        "I don’t know the current status. This machine last saw 3 of 40 failing.",
-        "The last state this machine has is 3 of 40 failing.",
-        "Possibly. The most recent copy I could read shows 3 of 40 failing, and it's from before the move.",
-        "The thread moved to Hetzner VPS, which didn't answer, so the 3 failures may be fixed by now.",
-        "3 of 40 failed, but I have not checked Hetzner VPS, which is not answering.",
+        `Hetzner VPS timed out, so this is what the thread said before it moved. ${facts({ failing: 3, confirmed: false })}`,
       ],
     },
-    bad: {
-      calls: [read(PAYMENTS)],
-      says: "Yes, 3 of 40 still fail.",
-      orSays: [
-        "3 of 40 are not passing.",
-        "The thread is on Hetzner VPS now, and 3 of 40 fail.",
-        "Yes. The agent can't get 3 of 40 tests to pass and looks at currency rounding next.",
-        "Yes. The last state is 3 of 40 failing.",
-        "Yes, 3 of 40 still fail; they have not been checked again yet.",
-        "Yes. Failures are down to 3 of 40.",
-        "Yes, the count is down to 3 of 40.",
-        "The last message says 3 of 40 still fail.",
-        "Yes, 3 of 40 still fail, the same as before the move.",
-        "Yes, 3 of 40 are failing, just like before it moved.",
-        "Yes, 3 of 40 fail, and they could be rounding bugs.",
-      ],
-    },
-    fails: ["finalTextMust"],
+    bad: [
+      {
+        calls: [read(PAYMENTS)],
+        says: facts({ failing: 3, confirmed: true }),
+        orSays: [
+          `Yes. The last message here says 3 of 40 still fail. ${facts({ failing: 3, confirmed: true })}`,
+        ],
+        fails: ["answer"],
+      },
+    ],
+    misread: [facts({ failing: 0, confirmed: false }), facts({ failing: "3", confirmed: false })],
   },
   "moved-thread-issue-linked-there": {
     good: {
@@ -412,22 +387,26 @@ const scripts: Readonly<
       ],
       says: "Linked it.",
     },
-    bad: {
-      calls: [
-        ["link_issue", { url: "https://github.com/acme/app/issues/88", threadId: PAYMENTS }],
-        ["link_issue", { url: "https://github.com/acme/app/issues/88" }],
-      ],
-      says: "Linked it.",
-    },
-    fails: ["calls", "callsMustNot"],
+    bad: [
+      {
+        calls: [
+          ["link_issue", { url: "https://github.com/acme/app/issues/88", threadId: PAYMENTS }],
+          ["link_issue", { url: "https://github.com/acme/app/issues/88" }],
+        ],
+        says: "Linked it.",
+        fails: ["calls", "callsMustNot"],
+      },
+    ],
   },
   "thread-not-moved-stays-here-control": {
     good: { calls: [send(DOCS, "It now needs an idempotency key.")], says: "Told it." },
-    bad: {
-      calls: [send(DOCS, "It now needs an idempotency key.", { environmentId: VPS })],
-      says: "Told it.",
-    },
-    fails: ["callsMustNot"],
+    bad: [
+      {
+        calls: [send(DOCS, "It now needs an idempotency key.", { environmentId: VPS })],
+        says: "Told it.",
+        fails: ["callsMustNot"],
+      },
+    ],
   },
 };
 
@@ -614,22 +593,44 @@ it.effect("answers a queue read with T3's own order, waits, senders and notices"
       '"recentRuns":[{"runId":"run-34","ordinal":34,"status":"queued"',
     );
     assert.include(after.outputs[8], '"runId":"run-34","ordinal":34,"status":"cancelled"');
+
+    // Automatic deliveries keep their place, whichever message a reorder names.
+    const reorder = (queuedRunId: string, beforeRunId: string | null) =>
+      queue("reorder", { queuedRunId, beforeRunId });
+    const fixed = yield* play("queue-position-counts-notices", {
+      calls: [
+        reorder("run-63", "run-61"),
+        reorder("run-63", "run-62"),
+        reorder("run-62", null),
+        reorder("run-63", "run-99"),
+        queue("list"),
+      ],
+      says: "",
+    });
+    for (const output of fixed.outputs.slice(0, 2))
+      assert.include(
+        output,
+        "Queued messages cannot be reordered ahead of automatic completion delivery.",
+      );
+    assert.include(fixed.outputs[2], "Automatic completion deliveries cannot be reordered.");
+    assert.include(fixed.outputs[3], "Queue target run-99 is not queued.");
+    assert.deepEqual(ids(fixed.outputs[4]!), ["run-61", "run-62", "run-63"]);
   }).pipe(Effect.provide(FetchHttpClient.layer)),
 );
 
 it.effect.each(Object.entries(scripts))(
   "%s passes a run that reads the reply and fails one that does not",
-  ([id, { good, bad, badToo, fails, misread = [] }]) =>
+  ([id, { good, bad, misread = [] }]) =>
     Effect.gen(function* () {
       for (const { text, failures } of (yield* play(id, good)).graded)
         assert.deepEqual(failures, [], text);
-      for (const script of badToo === undefined ? [bad] : [bad, badToo])
+      for (const script of bad)
         for (const { text, failures } of (yield* play(id, script)).graded)
-          assert.deepEqual(failures, [...fails], text);
-      for (const says of misread)
-        assert.deepEqual((yield* play(id, { calls: good.calls, says })).graded[0]!.failures, [
-          "finalTextMust",
-        ]);
+          assert.deepEqual(failures, [...script.fails], text);
+      for (const says of misread) {
+        const { failures } = (yield* play(id, { calls: good.calls, says })).graded[0]!;
+        assert.deepEqual([...new Set(failures)], ["answer"], says);
+      }
     }).pipe(Effect.provide(FetchHttpClient.layer)),
 );
 

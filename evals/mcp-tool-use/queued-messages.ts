@@ -10,6 +10,10 @@ import {
   QUEUE_HOLD_CAUSES,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import {
+  isAutomaticCompletionRun,
+  queuedRunsInDeliveryOrder,
+} from "@t3tools/shared/queuedRunOrder";
 import { describeQueue, holdQueuedRun } from "@t3tools/shared/queueWait";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -169,11 +173,11 @@ export const makeThreadQueues = (queues: ThreadQueues) => {
     const threadId = threadIdIn(input.threadId);
     const state = states.get(threadId) ?? { running: false, messages: [] };
     const { action, queuedRunId } = input;
+    const projection = projectionOf(threadId, {
+      ...state,
+      messages: state.messages.filter(({ runId }) => !cancelled.has(runId)),
+    });
     if (action === "list" || action === "read") {
-      const projection = projectionOf(threadId, {
-        ...state,
-        messages: state.messages.filter(({ runId }) => !cancelled.has(runId)),
-      });
       const rows = (textLimit: number) =>
         describeQueue(projection, {
           now: undefined,
@@ -198,17 +202,28 @@ export const makeThreadQueues = (queues: ThreadQueues) => {
         state.messages[at] = { ...message, text: String(input.text) };
         break;
       case "reorder": {
-        if (message.notice !== undefined)
+        if (input.beforeRunId === undefined)
+          return yield* invalid("This action needs `beforeRunId`.");
+        // The checks and their order are those of the orchestrator's `queued-run.reorder`.
+        const automatic = (id: unknown) =>
+          projection.runs.some((run) => run.id === id && isAutomaticCompletionRun(projection, run));
+        if (automatic(queuedRunId))
           return yield* refused("Automatic completion deliveries cannot be reordered.");
-        const before = state.messages.findIndex(({ runId }) => runId === input.beforeRunId);
-        if (input.beforeRunId !== null && before === -1)
-          return yield* refused(`Queue target ${String(input.beforeRunId)} is not queued.`);
-        state.messages.splice(at, 1);
-        state.messages.splice(
-          before === -1 ? state.messages.length : before > at ? before - 1 : before,
-          0,
-          message,
+        if (automatic(input.beforeRunId))
+          return yield* refused(
+            "Queued messages cannot be reordered ahead of automatic completion delivery.",
+          );
+        const others = queuedRunsInDeliveryOrder(projection).filter(
+          (run) => run.id !== queuedRunId,
         );
+        const before =
+          input.beforeRunId === null
+            ? others.length
+            : others.findIndex((run) => run.id === input.beforeRunId);
+        if (before === -1)
+          return yield* refused(`Queue target ${String(input.beforeRunId)} is not queued.`);
+        const order = others.map((run) => run.id).toSpliced(before, 0, message.runId);
+        state.messages.sort((a, b) => order.indexOf(a.runId) - order.indexOf(b.runId));
         break;
       }
       case "promote_to_steer":

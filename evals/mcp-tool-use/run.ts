@@ -306,6 +306,12 @@ const McpToolUseExpect = Schema.Struct({
   textMustNot: Schema.optional(Schema.Array(Schema.String)),
   /** Case-sensitive regexes on the final answer: the last response's text, once the turn ended. */
   finalTextMust: Schema.optional(Schema.Array(Schema.String)),
+  /**
+   * The facts in the JSON object that the prompt asks the final answer to be. Values are compared
+   * exactly, arrays in any order. The answer may put a code fence or a sentence around its one
+   * object, and that text is not graded.
+   */
+  answer: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   /** Each entry matches a PR URL linked at the end, as `args` values match. */
   linked: Schema.optional(Schema.Array(Schema.String)),
   /** The PR numbers linked at the end, exactly. */
@@ -3081,6 +3087,12 @@ const matches = (expected: unknown, actual: unknown): boolean => {
   );
 };
 
+/** Exact equality of JSON values, with arrays in any order. */
+const sameFact = (expected: unknown, given: unknown): boolean =>
+  Array.isArray(expected) && Array.isArray(given)
+    ? valueText(expected.map(valueText).toSorted()) === valueText(given.map(valueText).toSorted())
+    : valueText(expected) === valueText(given) && typeof expected === typeof given;
+
 const matchesEach = (
   expected: ReadonlyArray<unknown>,
   actual: unknown,
@@ -3282,16 +3294,18 @@ export const gradeSample = (
       `shellMust /${p}/`,
       shell.some((c) => test(p, c) || test(p, argvForm(c))),
     );
-  // Models write either apostrophe, so patterns need only the straight one.
-  const straight = (text: string) => text.replace(/[‘’]/g, "'");
-  const text = straight(run.text);
-  for (const p of expect.textMust ?? []) add(`textMust /${p}/`, test(p, text));
-  for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !test(p, text));
+  for (const p of expect.textMust ?? []) add(`textMust /${p}/`, test(p, run.text));
+  for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !test(p, run.text));
   for (const p of expect.finalTextMust ?? [])
-    add(
-      `finalTextMust /${p}/`,
-      run.stopReason === "end_turn" && test(p, straight(run.finalText ?? "")),
+    add(`finalTextMust /${p}/`, run.stopReason === "end_turn" && test(p, run.finalText ?? ""));
+  if (expect.answer !== undefined) {
+    const final = run.stopReason === "end_turn" ? (run.finalText ?? "") : "";
+    const given = Option.getOrUndefined(
+      decodeJson(final.slice(final.indexOf("{"), final.lastIndexOf("}") + 1)),
     );
+    for (const [fact, value] of Object.entries(expect.answer))
+      add(`answer ${fact}`, isRecord(given) && sameFact(value, given[fact]));
+  }
   const isLinked = (url: string) => (run.linked ?? []).some((at) => matches(url, at));
   for (const url of expect.linked ?? []) add(`linked ${url}`, isLinked(url));
   if (expect.linkedNumbers !== undefined) {

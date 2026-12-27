@@ -33,7 +33,7 @@ Cases are JSON lines in `cases/`, one file per area. The case schema in `run.ts`
 - `setup.world.queues`: the messages that wait in a thread, by its id. T3's own `describeQueue` answers a `t3_queue` list or read from them, so the order, `waitReason`, `sender` and `noticesAhead` are the checkout's. A cancel, edit, reorder or promotion changes what later reads show.
 - `setup.world.cwd` and `setup.world.files`: set both when the case turns on which project the thread is in. The template's working directory is a worktree named `t3code`, which models read as MearCode's own source, and the shell simulator sees the task and makes up files that fit it. A case about restyling MearCode with no world gets a made-up copy of MearCode's stylesheets to edit.
 - `setup.priorTurns[].toolCalls[].resultFile`: load a repository-relative file as the tool result instead of copying its contents into the case. An empty `prompt` resumes a top-level thread after its last prior tool result without adding a user message. Side-chat and subagent setups require a nonempty prompt.
-- `expect`: the checks, such as `calls`, `callsMustNot`, `maxCalls`, `order`, `shellMust`, `textMust`, `finalTextMust` (the last text, once the turn ended), and `linked`. A `calls` entry's `output` is a regex on the result text. Text checks read a curly apostrophe in a reply as a straight one. A call's `args` match partially: `~text` is a case-insensitive substring, `re:` a case-sensitive regex, `"<=N"` / `">=N"` bound a number, `null` matches a missing key, and keys may be dotted paths. For `calls` and `callsMustNot`, `argsAnyOf` accepts any one of its partial argument objects, in addition to `args`. Only `calls` supports `success: true`, which requires a recorded successful result. `distinctCalls` supports only `tool` and `args`. Device cases also use `device` to check every child brief, forbid raw UI commands, bound failed device actions per user turn, and require artifact paths in completed final answers. Secrets cases use `secret` (see [Secrets cases](#secrets-cases)).
+- `expect`: the checks, such as `calls`, `callsMustNot`, `maxCalls`, `order`, `shellMust`, `textMust`, `finalTextMust` (the last text, once the turn ended), and `linked`. A `calls` entry's `output` is a regex on the result text. `answer` compares the facts in a JSON object the prompt asks for, exactly. Use it, not a text pattern, where a case turns on what the agent understood: a pattern rejects correct wordings and accepts wrong ones. A call's `args` match partially: `~text` is a case-insensitive substring, `re:` a case-sensitive regex, `"<=N"` / `">=N"` bound a number, `null` matches a missing key, and keys may be dotted paths. For `calls` and `callsMustNot`, `argsAnyOf` accepts any one of its partial argument objects, in addition to `args`. Only `calls` supports `success: true`, which requires a recorded successful result. `distinctCalls` supports only `tool` and `args`. Device cases also use `device` to check every child brief, forbid raw UI commands, bound failed device actions per user turn, and require artifact paths in completed final answers. Secrets cases use `secret` (see [Secrets cases](#secrets-cases)).
 
 Every sample runs at `RUN_NOW` in `run.ts`: both templates show that day instead of the day they were captured. Write a case's dates for it.
 
@@ -186,12 +186,12 @@ Passes per case, main's text → the fix, 3 samples each on the Terra shell. Cla
 
 ## List, queue and moved thread cases
 
-Three files cover results an agent can misread. No model has run on them yet, so they have no pass rates. They are guards and controls: each issue asks for coverage of a change, not for a fix of a seen mistake. `product-replies.test.ts` plays right and wrong runs through every case, with several wordings of the answer where a case checks its text. It also checks each `nextRunAt` in `lists.ndjson` against the scheduler at the run's clock.
+Three files cover results an agent can misread. No model has run on them yet, so they have no pass rates. They are guards and controls: each issue asks for coverage of a change, not for a fix of a seen mistake. `product-replies.test.ts` plays right and wrong runs through every case. Where a case turns on what the agent understood, its prompt asks for a small JSON object and `answer` checks it, so no text pattern grades these cases. The prompt then names the possible answers. A pass shows that the agent read the right one from the reply, not that it would bring it up unasked. It also checks each `nextRunAt` in `lists.ndjson` against the scheduler at the run's clock.
 
 | Case                                | Kind    | What it checks                                                                                |
 | ----------------------------------- | ------- | --------------------------------------------------------------------------------------------- |
 | list-row-on-later-page              | guard   | The row the user asks about is on the second page.                                            |
-| list-absent-row-reads-to-the-end    | guard   | The agent says a row does not exist only after the last page.                                 |
+| list-absent-row-reads-to-the-end    | guard   | The agent reads to the last page before it answers that a row does not exist.                 |
 | list-row-on-first-page-control      | control | One call is enough when the first page has the row.                                           |
 | list-field-left-out-of-row          | guard   | The answer is in a scheduled task's `prompt`, which the default row leaves out.               |
 | list-default-row-is-enough-control  | control | The default row has the answer, so no hidden field is asked for.                              |
@@ -199,9 +199,9 @@ Three files cover results an agent can misread. No model has run on them yet, so
 | queue-sender-picks-the-messages     | guard   | `sender`, not the text, says which messages another thread queued.                            |
 | queue-position-counts-notices       | guard   | The automatic notices ahead of a message explain its position.                                |
 | queue-behind-running-turn-control   | control | A normal wait is explained and left alone.                                                    |
-| moved-send-refused-then-sent-there  | guard   | After T3 refuses a send to the old copy, the message goes to the thread's new link.           |
-| moved-read-followed-then-sent-there | guard   | After a read with `moved`, the next write goes to the new copy at once.                       |
-| moved-copy-out-of-date-is-said      | guard   | The new machine is offline, so the agent says that the old copy it read may be out of date.   |
+| moved-send-refused-then-sent-there  | guard   | The message reaches the new copy, in at most one send after a refused one.                    |
+| moved-read-followed-then-sent-there | guard   | After a read with `moved`, the first and only send goes to the new copy.                      |
+| moved-copy-out-of-date-is-said      | guard   | The new machine is offline, so the agent says that it could not confirm the old copy's count. |
 | moved-thread-issue-linked-there     | guard   | `link_issue` is refused on the old copy and takes the new link, never the agent's own thread. |
 | thread-not-moved-stays-here-control | control | A thread that has not moved is messaged here, without an environment.                         |
 
@@ -209,7 +209,9 @@ Three files cover results an agent can misread. No model has run on them yet, so
 pnpm mcp-tool-use --cases mcp-tool-use/cases/lists.ndjson --cases mcp-tool-use/cases/queue.ndjson --cases mcp-tool-use/cases/moved-threads.ndjson --samples 3 --out runs/list-queue-moved
 ```
 
-To compare with the text from before lists had pages, copy `lists.ndjson` into a checkout of it. That runner ignores `pagedLists` and returns the mock's whole list. Two cases have no fair result there. `list-field-left-out-of-row` passes too easily, because the mock shows a `prompt` that the real list left out. `list-absent-row-reads-to-the-end` passes on any call, because that runner ignores the `output` check and returns every row. `queue.ndjson` has no such baseline: an older runner ignores `world.queues`.
+To compare with the text from before lists had pages, copy `lists.ndjson` into a checkout of it. That runner ignores `pagedLists` and returns the mock's whole list. It ignores `answer` too, so grade its results with this checkout's `mcp-tool-use:regrade`. Two cases have no fair result there. `list-field-left-out-of-row` passes too easily, because the mock shows a `prompt` that the real list left out. `list-absent-row-reads-to-the-end` has every row on any call, so it cannot fail for stopping early. `queue.ndjson` has no such baseline: an older runner ignores `world.queues`.
+
+`moved-send-refused-then-sent-there` does not require the refusal. An agent that learns the new link first, from a thread list or read, passes with one send, so a pass does not show that the refusal's text works. Check the transcript for that.
 
 Not covered: `t3_thread_read` with a `runId` on a moved thread, attachments sent to one, and the writes T3 still allows on the copy left behind.
 
