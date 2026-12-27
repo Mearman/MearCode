@@ -210,7 +210,8 @@ export const makeLaunchTurns = Effect.fn("RemoteDelegation.makeLaunchTurns")(fun
         const turn =
           previous === undefined
             ? Effect.void
-            : Fiber.await(
+            : // Joined, so a launch still queued when the server shuts down is interrupted, not sent.
+              Fiber.join(
                 yield* Deferred.await(previous).pipe(
                   Effect.timeoutOption(launchTurnWait),
                   Effect.forkIn(waits, { startImmediately: true }),

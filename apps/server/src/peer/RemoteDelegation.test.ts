@@ -36,9 +36,11 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Scope from "effect/Scope";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Option from "effect/Option";
@@ -2064,6 +2066,27 @@ it.effect("a launch cancelled in the queue holds up the next one no longer than 
     yield* TestClock.adjust(Duration.seconds(1));
     yield* Fiber.join(next);
   }).pipe(Effect.scoped),
+);
+
+it.effect("a launch still queued when the server shuts down is not sent", () =>
+  Effect.gen(function* () {
+    const server = yield* Scope.make();
+    const inLaunchTurn = yield* RemoteDelegation.makeLaunchTurns(Duration.seconds(20)).pipe(
+      Effect.provideService(Scope.Scope, server),
+    );
+    yield* inLaunchTurn("box", Effect.never).pipe(Effect.forkChild({ startImmediately: true }));
+    let sent = false;
+    const queued = yield* inLaunchTurn(
+      "box",
+      Effect.sync(() => {
+        sent = true;
+      }),
+    ).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Scope.close(server, Exit.void);
+    const exit = yield* Fiber.await(queued);
+    expect(sent).toBe(false);
+    expect(Exit.hasInterrupts(exit)).toBe(true);
+  }),
 );
 
 it.effect("a delegation repeated after the laptop restarts is still one task", () =>
