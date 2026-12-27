@@ -2117,6 +2117,82 @@ describe("AntigravityAdapter work after the prompt ends", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect("releases a finished command whose terminal update agy lost", () =>
+    Effect.gen(function* () {
+      const profile = yield* makeAgyProfile("t3-agy-wait-lost-");
+      const done = `${SESSION_ID}/task-1`;
+      yield* profile.writeTranscript(SESSION_ID, [tBackgrounded(1, done), tTaskFinished(2, done)]);
+      const agy = yield* openRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        { profileDirectory: profile.dir },
+      );
+      const turn = yield* agy.thread.startTurn("chart");
+      yield* agy.awaitPromptSettled();
+
+      assert.deepEqual(
+        yield* agy.harness.session.awaitBackgroundTasks!({
+          providerThread: agy.thread.currentProviderThread(),
+          taskIds: [done],
+          awaited: false,
+        }),
+        { matched: [], finished: [done] },
+      );
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("waits on a command an earlier turn left running", () =>
+    Effect.gen(function* () {
+      const profile = yield* makeAgyProfile("t3-agy-wait-earlier-");
+      const task = `${SESSION_ID}/task-1`;
+      yield* profile.writeTranscript(SESSION_ID, [tBackgrounded(1, task)]);
+      const prompted = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<void>();
+      const agy = yield* openRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        {
+          profileDirectory: profile.dir,
+          onFollowUpPrompt: ({ send }) =>
+            Deferred.succeed(prompted, undefined).pipe(
+              Effect.andThen(Deferred.await(answer)),
+              Effect.andThen(send(u.msg("Waiting on the render."))),
+              Effect.andThen(send(AGY_USAGE)),
+              Effect.as(END_TURN),
+            ),
+        },
+      );
+      const wait = (awaited: boolean) =>
+        agy.harness.session.awaitBackgroundTasks!({
+          providerThread: agy.thread.currentProviderThread(),
+          taskIds: [task],
+          awaited,
+        });
+      const turn1 = yield* agy.thread.startTurn("turn 1");
+      yield* agy.awaitPromptSettled();
+      assert.deepEqual((yield* wait(false)).matched, [task]);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* turn1.awaitTerminal()).status, "completed");
+
+      const turn2 = yield* agy.thread.startTurn("turn 2");
+      yield* Deferred.await(prompted);
+      assert.deepEqual(yield* wait(true), { matched: [task] });
+      yield* Deferred.succeed(answer, undefined);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* turn2.awaitTerminal()).status, "completed");
+      assert.deepEqual(
+        agy.harness
+          .eventsOf("provider_thread.updated")
+          .at(-1)
+          ?.providerThread.pendingBackgroundTasks?.map((pending) => pending.taskId),
+        [agy.command.toolCallId],
+      );
+
+      yield* agy.send(u.cmdDone(agy.command));
+      assert.lengthOf(agy.offers, 1);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect("steers a running prompt with the next one and leaves its work running", () =>
     Effect.gen(function* () {
       const agy = yield* openRunningCommand({}, { agentVersion: "1.5.11", holdsFirstPrompt: true });
