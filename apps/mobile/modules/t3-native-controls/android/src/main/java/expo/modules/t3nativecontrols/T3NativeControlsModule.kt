@@ -47,10 +47,6 @@ class T3NativeControlsModule : Module() {
 
     AsyncFunction("consumeLaunchIntent", ::consumeLaunchIntent).runOnQueue(Queues.MAIN)
 
-    AsyncFunction("readRequestBlock").Coroutine { address: String, _: Boolean ->
-      withContext(Dispatchers.IO) { T3RequestBlock.read(address) }
-    }
-
     AsyncFunction("generateDpopKey") { T3DpopKeys.generate() }
 
     AsyncFunction("dpopKeyMatches", T3DpopKeys::matches)
