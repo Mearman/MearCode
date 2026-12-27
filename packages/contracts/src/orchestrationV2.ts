@@ -3309,6 +3309,11 @@ export const OrchestrationV2ThreadPosition = Schema.Struct({
   ownerEnvironmentId: EnvironmentId,
   /** Rises with each move the target accepted, from 0. It does not decide by itself who owns the thread. */
   ownershipNumber: NonNegativeInt,
+  /**
+   * The server whose log the position was read from. A former owner still has its log of a thread it
+   * gave away, so this is not always the owner.
+   */
+  logEnvironmentId: EnvironmentId,
   /** The server run the position was read from, not the one that wrote the event. */
   eventLogId: Schema.String,
   threadSequence: NonNegativeInt,
@@ -3319,8 +3324,8 @@ export type OrchestrationV2ThreadPosition = typeof OrchestrationV2ThreadPosition
 /**
  * What a server says of a position. `known`: its history holds it. `gone-back`: it was read from
  * this server after the backup that the server was restored from. `too-old`: the server cannot
- * tell, because it no longer keeps that run, or its history does not hold a position that names
- * another owner.
+ * tell, because it no longer keeps that run, or its history does not hold a position that was read
+ * from another server's log.
  */
 export const OrchestrationV2ThreadPositionAnswer = Schema.Literals([
   "known",

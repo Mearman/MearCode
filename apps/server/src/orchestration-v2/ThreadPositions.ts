@@ -19,7 +19,7 @@ export const make = Effect.gen(function* () {
   const events = yield* OrchestrationEventStore;
   const here = yield* (yield* ServerEnvironmentIdentity).getEnvironmentId;
 
-  /** The thread's newest event as a position. None for a thread this server has no event of. */
+  /** The thread's newest event in this server's log. None for a thread it has no event of. */
   const current = Effect.fn("ThreadPositions.current")(function* (threadId: ThreadId) {
     const rows = yield* sql<{
       readonly sequence: number;
@@ -43,6 +43,7 @@ export const make = Effect.gen(function* () {
       ownerEnvironmentId:
         row.environment_id === null ? here : EnvironmentId.make(row.environment_id),
       ownershipNumber: row.ownership_number ?? 0,
+      logEnvironmentId: here,
       eventLogId: events.eventLogId,
       threadSequence: row.thread_sequence,
       sequence: row.sequence,
@@ -54,8 +55,8 @@ export const make = Effect.gen(function* () {
   ) {
     const reply = (value: OrchestrationV2ThreadPositionAnswer) => value;
     if (events.holdsCursor(position)) return reply("known");
-    // Another owner's run that is missing here says nothing of a restore of this server.
-    if (position.ownerEnvironmentId !== here) return reply("too-old");
+    // A run of another server's log that is missing here says nothing of a restore of this one.
+    if (position.logEnvironmentId !== here) return reply("too-old");
     const remembered = yield* isEventLogRunRemembered(sql, position.eventLogId).pipe(
       NodeSqliteClient.readOnly,
       Effect.mapError(toPersistenceSqlError("ThreadPositions.answer:query")),

@@ -256,6 +256,7 @@ it.effect("holds a cursor across a restart, but not one a restored backup never 
 it.effect("tells a restored history from a run that was forgotten", () =>
   Effect.gen(function* () {
     const here = EnvironmentId.make("environment:here");
+    const elsewhere = EnvironmentId.make("environment:elsewhere");
     const threadId = ThreadId.make("thread:position");
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped();
@@ -329,11 +330,13 @@ it.effect("tells a restored history from a run that was forgotten", () =>
           lost.saved,
           lost.position,
           lost.fromNextRun,
-          { ...lost.fromNextRun, ownerEnvironmentId: EnvironmentId.make("environment:other") },
+          // The thread had moved away before the backup, but the log is still this server's.
+          { ...lost.position, ownerEnvironmentId: elsewhere },
+          { ...lost.fromNextRun, logEnvironmentId: elsewhere },
         ],
         restored.answer,
       );
-      assert.deepEqual(yield* answers, ["known", "gone-back", "gone-back", "too-old"]);
+      assert.deepEqual(yield* answers, ["known", "gone-back", "gone-back", "gone-back", "too-old"]);
 
       // Upstream keeps a limited number of runs and forgets the oldest at each start.
       yield* sql`
@@ -379,4 +382,35 @@ it.effect("every thread has an owner and an ownership number", () =>
     ]);
     assert.isTrue(Option.isNone(yield* positions.current(ThreadId.make("thread:unknown"))));
   }).pipe(Effect.provide(Layer.fresh(layerEventStore))),
+);
+
+it.effect("a new owner cannot tell a position that the former owner read after the move", () =>
+  Effect.gen(function* () {
+    const formerOwner = EnvironmentId.make("environment:former");
+    const newOwner = EnvironmentId.make("environment:new");
+    const threadId = ThreadId.make("thread:moved");
+    const onServer = <A, E, R>(
+      environmentId: EnvironmentId,
+      use: (positions: Effect.Success<typeof ThreadPositions.make>) => Effect.Effect<A, E, R>,
+    ) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedEvents([eventRow(1, "thread", 2, threadId)]);
+        yield* sql`
+          INSERT INTO fork_thread_owners (thread_id, environment_id, ownership_number)
+          VALUES (${threadId}, ${newOwner}, 1)
+        `;
+        return yield* use(yield* ThreadPositions.make);
+      }).pipe(
+        Effect.provideService(ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(environmentId),
+        }),
+        Effect.provide(Layer.fresh(layerEventStore)),
+      );
+    const position = yield* onServer(formerOwner, (positions) =>
+      Effect.map(positions.current(threadId), Option.getOrThrow),
+    );
+    assert.equal(position.ownerEnvironmentId, newOwner);
+    assert.equal(yield* onServer(newOwner, (positions) => positions.answer(position)), "too-old");
+  }),
 );
