@@ -899,11 +899,21 @@ describe("buildThreadFeed", () => {
       projected(command(), 1),
       projected(
         {
-          ...base("item-stopped", "2026-06-20T00:00:03.000Z", 2),
-          type: "run_interrupt_result",
-          message: "Stopped by the user.",
+          ...base("item-cut", "2026-06-20T00:00:03.000Z", 2),
+          type: "system_notice",
+          title: "Server shut down",
+          message: "Cancelled because the server shut down.",
         },
         2,
+      ),
+      projected(
+        {
+          ...base("item-stopped", "2026-06-20T00:00:03.000Z", 3),
+          type: "run_interrupt_result",
+          status: "interrupted",
+          message: "Stopped by user",
+        },
+        3,
       ),
     ]);
     const rows = deriveThreadFeedPresentation(
@@ -916,8 +926,13 @@ describe("buildThreadFeed", () => {
       },
       new Set(),
     );
-    expect(rows.some((entry) => entry.type === "run-fold")).toBe(false);
-    expect(JSON.stringify(rows)).toContain("Run interrupted");
+    expect(
+      rows.flatMap((entry) =>
+        entry.type === "activity-group"
+          ? entry.activities.map((activity) => activity.projectedItem.item.type)
+          : [entry.type],
+      ),
+    ).toEqual(["message", "command_execution", "system_notice", "run_interrupt_result"]);
   });
 
   // A Stop that lands after a lost provider cut the turn has nothing to interrupt.
