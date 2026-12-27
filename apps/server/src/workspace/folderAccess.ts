@@ -18,11 +18,13 @@ export const checkFolderAccess = Effect.fn("folderAccess.checkFolderAccess")(fun
   const fileSystem = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
   const stillDenied = (cause: "permission" | "privacy"): Effect.Effect<boolean> =>
-    Effect.gen(function* () {
-      if (!(yield* inUse)) return false;
-      const found = yield* probe;
-      return found === cause || found === "stalled";
-    });
+    inUse.pipe(
+      Effect.flatMap((used) =>
+        used
+          ? Effect.map(probe, (found) => found === cause || found === "stalled")
+          : Effect.succeed(false),
+      ),
+    );
   // By listing it: macOS privacy protection lets `stat` through.
   const listing = fileSystem.readDirectory(folder).pipe(
     Effect.as("readable" as const),

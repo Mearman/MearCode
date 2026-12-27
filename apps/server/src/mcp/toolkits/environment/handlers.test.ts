@@ -166,7 +166,8 @@ const layerEnvironment = (
   );
 };
 
-it.effect("t3_environment_read reports what the machine cannot use", () => {
+// Live: the machine load in the answer is sampled over real time.
+it.live("t3_environment_read reports what the machine cannot use", () => {
   const blockedPaths = BlockedPaths.makeBlockedPaths();
   blockedPaths.report({ path: "/srv/share/app", operation: "read-folder", cause: "stalled" });
   return Effect.gen(function* () {

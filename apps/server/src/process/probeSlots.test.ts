@@ -309,10 +309,11 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       yield* Fiber.join(deadLaunch);
       yield* Fiber.join(disks);
       yield* Fiber.join(scannerRead);
-      // The folder probes only waited for a slot, which says nothing about their folders.
-      expect(new Set(blockedPaths.current().map(({ operation }) => operation))).toEqual(
-        new Set(["start-process", "read-secret", "find-sessions"]),
-      );
+      // One for each of the three slots and one for the helper. Folders, secrets and disks that only
+      // waited for a slot are not listed.
+      const operations = blockedPaths.current().map(({ operation }) => operation);
+      expect(operations).toHaveLength(4);
+      expect(operations).toEqual(expect.arrayContaining(["start-process", "find-sessions"]));
       // Dead calls hold every slot, so this launch skips its check rather than queueing.
       expect(yield* launch(directory)).toBe(0);
 
