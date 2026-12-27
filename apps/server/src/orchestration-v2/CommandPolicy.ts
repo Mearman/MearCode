@@ -316,7 +316,11 @@ function resolveDeliveryIntent(
   if (capabilities?.supportsSteeringByInterruptRestart === true) {
     return { type: "restart_active", targetRunId: activeRun.id };
   }
-  return { type: "queue_after_active", because: "provider_cannot_steer" };
+  return {
+    type: "queue_after_active",
+    // A running turn whose session is already detached is about to end.
+    because: capabilities === undefined ? "turn_ending" : "provider_cannot_steer",
+  };
 }
 
 interface CapabilityCheckInput {

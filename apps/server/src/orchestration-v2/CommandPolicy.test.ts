@@ -173,6 +173,17 @@ it.each([
   },
 );
 
+it("does not blame the provider when its session is no longer known", () => {
+  assert.deepEqual(
+    CommandPolicy.resolveMessageDispatchIntent(
+      { ...dispatchProjection(baseCapabilities), providerSessions: [] },
+      { type: "start_immediately" },
+      "auto",
+    ),
+    { type: "queue_after_active", because: "turn_ending" },
+  );
+});
+
 // regression: #26695 an interrupt-restart steer cancels Copilot's background agents
 it("queues a steer for a provider that cannot steer either way", () => {
   const projection = dispatchProjection(

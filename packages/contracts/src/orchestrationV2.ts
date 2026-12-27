@@ -4138,6 +4138,8 @@ export const OrchestrationV2Command = Schema.Union([
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
+    /** The sender asked to steer, but no turn was running, so it is delivered as `auto`. Only decides the recorded `queuedBecause`. */
+    steerRequested: Schema.optional(Schema.Literal(true)),
     explicitQueue: Schema.optional(Schema.Literal(true)),
     delegatedCompletion: Schema.optional(
       Schema.Struct({

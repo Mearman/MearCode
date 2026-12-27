@@ -11,6 +11,7 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
+  RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -20,6 +21,7 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
+  QueuedSendReason,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -2362,7 +2364,9 @@ it.effect("a send that could not join the running turn records why it queued", (
     const send = (
       mode: "auto" | "steer" | "queue",
       key: string,
-      ownTurn: { readonly freshContext?: true } = {},
+      ownTurn: Partial<
+        Pick<ThreadManagementService.ThreadManagementSendInput, "freshContext" | "outputSchema">
+      > = {},
     ) =>
       threads.sendToThread({
         projectId,
@@ -2403,6 +2407,8 @@ it.effect("a send that could not join the running turn records why it queued", (
     // It would not have joined the turn later either.
     const fresh = yield* send("auto", "fresh", { freshContext: true });
     expect(fresh.run.queuedBecause).toBe("needs_own_turn");
+    const result = yield* send("auto", "result", { outputSchema: { type: "object" } });
+    expect(result.run.queuedBecause).toBe("needs_own_turn");
 
     const chosen = yield* send("queue", "chosen");
     expect(chosen.delivery).toBe("queued");
@@ -2430,46 +2436,6 @@ it.effect("a send that could not join the running turn records why it queued", (
   }).pipe(Effect.provide(makeLayer()));
 });
 
-const queuedBecause = Effect.fnUntraced(function* (threadId: ThreadId, messageId: MessageId) {
-  const orchestrator = yield* Orchestrator.OrchestratorV2;
-  const { runs } = yield* orchestrator.getThreadProjection(threadId);
-  return runs.findLast((run) => run.userMessageId === messageId)?.queuedBecause;
-});
-
-it.effect("a restart sent while a Stop is under way records why it queued", () =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const sink = yield* EventSink.EventSinkV2;
-    const messageId = MessageId.make("message:restart");
-    const targetRunId = RunId.make("stopping");
-    const thread = yield* seedRuns("restart-after-stop", [{ name: "stopping", status: "running" }]);
-    yield* sink.write({
-      events: [
-        turnItemUpdatedEvent(
-          "stop",
-          makeTurnItem(thread.id, TurnItemId.make("stop"), yield* DateTime.now, {
-            type: "run_interrupt_request",
-            runId: targetRunId,
-            message: "Stop",
-          }),
-        ),
-      ],
-    });
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("restart"),
-      threadId: thread.id,
-      messageId,
-      text: "Start again",
-      attachments: [],
-      dispatchMode: { type: "restart_active", targetRunId },
-      createdBy: "agent",
-      creationSource: "mcp",
-    });
-    expect(yield* queuedBecause(thread.id, messageId)).toBe("turn_stopping");
-  }).pipe(Effect.provide(makeLayer())),
-);
-
 it.effect("a steer its turn left unread records why it queued", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -2487,48 +2453,186 @@ it.effect("a steer its turn left unread records why it queued", () =>
       createdBy: "agent",
       creationSource: "mcp",
     });
-    expect(yield* queuedBecause(thread.id, source.userMessageId)).toBe("steer_unread");
+    const { runs } = yield* orchestrator.getThreadProjection(thread.id);
+    expect(runs.at(-1)).toMatchObject({
+      userMessageId: source.userMessageId,
+      queuedBecause: "steer_unread",
+    });
   }).pipe(Effect.provide(makeLayer())),
 );
 
-it.effect("a provider that cannot steer is the reason even before its turn starts", () =>
-  Effect.gen(function* () {
+const cannotSteer = (supportsSteeringByInterruptRestart: boolean) => ({
+  ...CodexProviderCapabilities,
+  turns: {
+    ...CodexProviderCapabilities.turns,
+    supportsActiveSteering: false,
+    supportsSteeringByInterruptRestart,
+  },
+});
+
+it.effect.each([
+  // What fx and Antigravity report until a session negotiates steering.
+  { send: "auto", turn: "starting", restarts: true, because: "turn_starting" },
+  { send: "auto", turn: "starting", restarts: true, fixed: true, because: "provider_cannot_steer" },
+  { send: "auto", turn: "ending", restarts: true, session: true, because: "provider_cannot_steer" },
+  // A steer would have restarted the turn, had it been running.
+  { send: "steer", turn: "starting", restarts: true, fixed: true, because: "turn_starting" },
+  { send: "steer", turn: "ending", restarts: true, session: true, because: "turn_ending" },
+  { send: "steer", turn: "starting", fixed: true, because: "provider_cannot_steer" },
+  { send: "steer", turn: "ending", session: true, because: "provider_cannot_steer" },
+  // The turn started after the sender looked, so the steer arrives as `auto`.
+  {
+    send: "start_immediately",
+    turn: "running",
+    restarts: true,
+    session: true,
+    because: "turn_starting",
+  },
+  { send: "auto", turn: "starting", stopped: true, because: "turn_stopping" },
+  { send: "auto", turn: "ending", stopped: true, because: "turn_stopping" },
+  // The sender still saw the turn running.
+  { send: "steer_active", turn: "ending", because: "turn_ending" },
+  { send: "steer_active", turn: "running", session: true, because: "provider_cannot_steer" },
+  { send: "restart_active", turn: "ending", because: "turn_ending" },
+  { send: "restart_active", turn: "ending", stopped: true, because: "turn_stopping" },
+  { send: "restart_active", turn: "running", stopped: true, because: "turn_stopping" },
+] satisfies ReadonlyArray<{
+  send: "auto" | "steer" | "start_immediately" | "steer_active" | "restart_active";
+  turn: "starting" | "running" | "ending";
+  /** The provider can take a message by interrupting and restarting its turn. */
+  restarts?: boolean;
+  /** No session of the provider can add steering. */
+  fixed?: boolean;
+  /** A session has opened, so its capabilities are known. */
+  session?: boolean;
+  stopped?: boolean;
+  because: QueuedSendReason;
+}>)("records why a message queued: %j", (scenario) => {
+  const { send, turn, because } = scenario;
+  const capabilities = cannotSteer("restarts" in scenario);
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
     const threads = yield* ThreadManagementService.ThreadManagementService;
-    const thread = yield* seedRuns("cannot-steer", [{ name: "starting", status: "starting" }]);
-    const sent = yield* threads.sendToThread({
-      projectId: thread.projectId,
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const runId = RunId.make("active");
+    const activeAttemptId = RunAttemptId.make("attempt");
+    const thread = yield* seedRuns("queued-because", [
+      { name: runId, status: turn === "starting" ? "starting" : "running", activeAttemptId },
+    ]);
+    const providerThreadId = ProviderThreadId.make("provider-thread:queued-because");
+    const providerSessionId = ProviderSessionId.make("session");
+    const base = { threadId: thread.id, occurredAt: now };
+    yield* sink.write({
+      events: [
+        ...("session" in scenario
+          ? [
+              {
+                ...base,
+                id: EventId.make("session"),
+                type: "provider-session.attached" as const,
+                payload: makeProviderSession(providerSessionId, now, { capabilities }),
+              },
+              providerThreadUpdatedEvent(
+                "attached",
+                makeProviderThread(thread.id, providerThreadId, now, { providerSessionId }),
+              ),
+            ]
+          : []),
+        ...(turn === "starting"
+          ? []
+          : [
+              {
+                ...base,
+                id: EventId.make("attempt"),
+                type: "run-attempt.created" as const,
+                runId,
+                payload: {
+                  id: activeAttemptId,
+                  runId,
+                  attemptOrdinal: 1,
+                  rootNodeId: NodeId.make(`root:${runId}`),
+                  providerInstanceId: codexInstanceId,
+                  providerThreadId,
+                  providerTurnId: ProviderTurnId.make("turn"),
+                  reason: "initial" as const,
+                  status: "running" as const,
+                  startedAt: now,
+                  completedAt: null,
+                },
+              },
+              {
+                ...base,
+                id: EventId.make("turn"),
+                type: "provider-turn.updated" as const,
+                runId,
+                payload: {
+                  id: ProviderTurnId.make("turn"),
+                  providerThreadId,
+                  nodeId: NodeId.make(`root:${runId}`),
+                  runAttemptId: activeAttemptId,
+                  nativeTurnRef: null,
+                  ordinal: 1,
+                  status: turn === "ending" ? ("completed" as const) : ("running" as const),
+                  startedAt: now,
+                  completedAt: turn === "ending" ? now : null,
+                },
+              },
+            ]),
+        ...("stopped" in scenario
+          ? [
+              turnItemUpdatedEvent(
+                "stop",
+                makeTurnItem(thread.id, TurnItemId.make("stop"), now, {
+                  type: "run_interrupt_request",
+                  runId,
+                  message: "Stop",
+                }),
+              ),
+            ]
+          : []),
+      ],
+    });
+    const message = {
       threadId: thread.id,
       commandId: CommandId.make("send"),
       messageId: MessageId.make("message:send"),
       text: "Also check the docs",
       attachments: [],
-      mode: "auto",
       createdBy: "agent",
       creationSource: "mcp",
+    } as const;
+    yield* send === "auto" || send === "steer"
+      ? threads.sendToThread({ ...message, projectId: thread.projectId, mode: send })
+      : orchestrator.dispatch({
+          ...message,
+          type: "message.dispatch",
+          ...(send === "start_immediately"
+            ? { dispatchMode: { type: send }, deliveryIntent: "auto", steerRequested: true }
+            : { dispatchMode: { type: send, targetRunId: runId } }),
+        });
+    const { runs } = yield* orchestrator.getThreadProjection(thread.id);
+    expect(runs.at(-1)).toMatchObject({
+      userMessageId: message.messageId,
+      status: "queued",
+      queuedBecause: because,
     });
-    expect(sent.run.queuedBecause).toBe("provider_cannot_steer");
   }).pipe(
     Effect.provide(
       makeLayer({
         adapters: [
           {
             ...makeStubAdapter(codexInstanceId),
-            getCapabilities: () =>
-              Effect.succeed({
-                ...CodexProviderCapabilities,
-                turns: {
-                  ...CodexProviderCapabilities.turns,
-                  supportsActiveSteering: false,
-                  supportsSteeringByInterruptRestart: false,
-                  supportsQueuedMessages: true,
-                },
-              }),
+            ...("restarts" in scenario || "fixed" in scenario
+              ? { getCapabilities: () => Effect.succeed(capabilities) }
+              : {}),
+            ...("fixed" in scenario ? { steeringNeverNegotiated: true } : {}),
           },
         ],
       }),
     ),
-  ),
-);
+  );
+});
 
 it.effect("an agent's interrupt of its queued message can be repeated under its id", () =>
   Effect.gen(function* () {
