@@ -3122,6 +3122,110 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     userMsg("msg_user_steer", "steered", 4),
   ];
 
+  it.effect("leaves another thread running while one turn's stop is unconfirmed", () =>
+    Effect.gen(function* () {
+      const OTHER = "ses_f148ca2deffeOtherSession000";
+      const reads = yield* Queue.unbounded<void>();
+      const stillRunning = { [SESSION]: { type: "running" }, [OTHER]: { type: "running" } };
+      const { harness, thread } = yield* openResumed(
+        [
+          ...reqData(
+            "session.get",
+            { sessionID: OTHER },
+            sessionInfo({ id: OTHER, permissions: externalT3Rules }),
+          ),
+          ...openRequests([], [], OTHER),
+          ...promptSeq("<any>", PROMPT_ID),
+          ...req("session.instructions.entry.put", {
+            sessionID: OTHER,
+            key: "t3-code",
+            value: "<any>",
+          }),
+          ...promptSeq("<any>", "msg_recorded_turn_b", OTHER),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...activeSeq({ [OTHER]: { type: "running" } }),
+          ...msgList([userMsg(PROMPT_ID, "hi")], { limit: "50" }),
+          ...interruptSeq(SESSION, false),
+          ...activeSeq(stillRunning),
+          ...req(
+            "message.list",
+            { sessionID: OTHER, order: "desc", limit: "50" },
+            { data: [userMsg("msg_recorded_turn_b", "hi")], cursor: {} },
+          ),
+          ...openRequests([], [], OTHER),
+          execOk(OTHER),
+          ...Array.from({ length: 4 }, () => [
+            ...interruptSeq(SESSION, false),
+            ...activeSeq({ [SESSION]: { type: "running" } }),
+          ]).flat(),
+        ],
+        {
+          external: true,
+          continueLostTurns: true,
+          beforeResponse: (path) =>
+            path === "/api/session/active"
+              ? Queue.offer(reads, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        },
+      );
+      const other = yield* harness.ensureThread({
+        threadId,
+        existingProviderThread: {
+          ...thread.currentProviderThread(),
+          id: ProviderThreadId.make("provider-thread:opencode2-adapter:other"),
+          nativeThreadRef: { driver: OPENCODE_PROVIDER, nativeId: OTHER, strength: "strong" },
+        },
+      });
+      const lost = yield* thread.startTurn("hi");
+      const healthy = yield* other.startTurn("hi");
+      // Settles while the other turn's stop is still being asked about.
+      assert.equal((yield* healthy.awaitTerminal()).status, "completed");
+      // The reconnect's snapshot and the first stop confirmation.
+      yield* Queue.take(reads);
+      yield* Queue.take(reads);
+      for (let attempt = 1; attempt < 5; attempt += 1) {
+        yield* TestClock.adjust("2 seconds");
+        yield* Queue.take(reads);
+      }
+      const terminal = yield* lost.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.isUndefined(terminal.runtimeLost);
+      assert.include(terminal.failure.message, "may still be");
+    }),
+  );
+
+  it.effect("ends a turn the user stops while its stop is unconfirmed", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<void>();
+      const { thread } = yield* openResumed(
+        [
+          ...promptSeq("<any>", PROMPT_ID),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...unendedAttempt(undefined, [], true),
+          ...interruptSeq(SESSION, true),
+        ],
+        {
+          external: true,
+          continueLostTurns: true,
+          beforeResponse: (path) =>
+            path === "/api/session/active"
+              ? Queue.offer(reads, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        },
+      );
+      const turn = yield* thread.startTurn("hi");
+      yield* Queue.take(reads);
+      yield* Queue.take(reads);
+      // The server takes the Stop but never says the turn ended.
+      yield* turn.interrupt();
+      yield* TestClock.adjust("2 seconds");
+      assert.equal((yield* turn.awaitTerminal()).status, "interrupted");
+    }),
+  );
+
   it.effect.each(
     [
       { name: "an unfinished turn", ended: undefined, later: [] },
@@ -3140,14 +3244,13 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           [
             ...promptSeq("<any>", PROMPT_ID),
             { type: "runtime_exit", status: "success" },
-            ...Array.from({ length: attempts }, (_, index) => [
-              out("event.subscribe"),
-              ...unendedAttempt(ended, later, index + 1 !== confirmedAt),
+            out("event.subscribe"),
+            ...unendedAttempt(ended, later, confirmedAt !== 1),
+            // Only the stop is asked about again.
+            ...Array.from({ length: attempts - 1 }, (_, index) => [
+              ...interruptSeq(SESSION, false),
+              ...activeSeq(index + 2 === confirmedAt ? {} : { [SESSION]: { type: "running" } }),
             ]).flat(),
-            // Giving up asks once more before it says what became of the turn.
-            ...(confirmedAt === undefined
-              ? [...interruptSeq(SESSION, false), ...activeSeq({ [SESSION]: { type: "running" } })]
-              : []),
           ],
           {
             external: true,
@@ -3159,9 +3262,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           },
         );
         const turn = yield* thread.startTurn("hi");
+        // The reconnect also reads what is active before it asks about the stop.
+        yield* Queue.take(reads);
         for (let attempt = 1; attempt < attempts; attempt += 1) {
-          // One read of what is active, then one to confirm the stop.
-          yield* Queue.take(reads);
           yield* Queue.take(reads);
           yield* TestClock.adjust("2 seconds");
         }
