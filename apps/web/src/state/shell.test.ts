@@ -5,7 +5,11 @@ import {
   type SupervisorConnectionState,
 } from "@t3tools/client-runtime/connection";
 import type { EnvironmentCatalogState } from "@t3tools/client-runtime/state/connections";
-import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "@t3tools/client-runtime/state/shell";
+import {
+  EMPTY_SHELL_STATE,
+  type EnvironmentShellState,
+  SILENT_ENVIRONMENT_GRACE_MS,
+} from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -15,9 +19,12 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { environmentCatalog } from "../connection/catalog";
 import {
+  allEnvironmentShellsAnsweredAtom,
   allEnvironmentShellsBootstrappedAtom,
+  allReachableShellsLiveAtom,
   createAllEnvironmentProjectSnapshotsReadyAtom,
   environmentShell,
+  listedEnvironmentIdsAtom,
 } from "./shell";
 
 const LOCAL = EnvironmentId.make("local");
@@ -177,6 +184,43 @@ describe("all environment shells bootstrapped", () => {
         LOCAL,
       ]),
     ).toBe(true);
+  });
+
+  it("goes on without a connected machine that never sends its list, and says so", () => {
+    vi.useFakeTimers();
+    const catalog = catalogState([LOCAL, REMOTE]);
+    const registry = AtomRegistry.make({
+      initialValues: [
+        [environmentCatalog.catalogAtom, AsyncResult.success(catalog)],
+        ...[LOCAL, REMOTE].flatMap((environmentId) => [
+          [
+            environmentCatalog.stateAtom(environmentId),
+            AsyncResult.success(connectionState("connected")),
+          ] as const,
+          [
+            environmentShell.stateValueAtom(environmentId),
+            shellState(environmentId === LOCAL ? "live" : "empty"),
+          ] as const,
+        ]),
+      ],
+    });
+    try {
+      const mounted = [
+        allEnvironmentShellsBootstrappedAtom,
+        allEnvironmentShellsAnsweredAtom,
+        allReachableShellsLiveAtom,
+      ];
+      for (const atom of mounted) registry.mount(atom);
+      const read = () => mounted.map((atom) => registry.get(atom));
+      expect(read()).toEqual([false, false, false]);
+
+      vi.advanceTimersByTime(SILENT_ENVIRONMENT_GRACE_MS);
+      expect(read()).toEqual([true, false, true]);
+      expect([...registry.get(listedEnvironmentIdsAtom)]).toEqual([LOCAL]);
+    } finally {
+      registry.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it("settles with no environments when no primary is expected", () => {

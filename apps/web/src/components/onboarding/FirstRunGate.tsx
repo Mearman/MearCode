@@ -23,7 +23,11 @@ import {
 } from "../../onboarding/firstRun.logic";
 import { environmentProjects } from "../../state/projects";
 import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../../state/server";
-import { allEnvironmentShellsBootstrappedAtom, environmentShell } from "../../state/shell";
+import {
+  allEnvironmentShellsAnsweredAtom,
+  allEnvironmentShellsBootstrappedAtom,
+  environmentShell,
+} from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
 import { Button } from "../ui/button";
 
@@ -128,6 +132,7 @@ export function FirstRunGate({
   const wizardOwnsRoute = useLocation({
     select: (location) => !settled && location.pathname === "/",
   });
+  const answered = useAtomValue(settled ? SETTLED_TRUE_ATOM : allEnvironmentShellsAnsweredAtom);
   const bootstrapped = useAtomValue(
     settled ? SETTLED_TRUE_ATOM : allEnvironmentShellsBootstrappedAtom,
   );
@@ -171,6 +176,7 @@ export function FirstRunGate({
         enabled,
         hydrated,
         completed: onboardingCompletedAt !== null,
+        answered,
         bootstrapped,
         authoritative: primaryShellLive,
         workspaceAuthoritative: workspaceEvidenceLive,

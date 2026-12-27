@@ -5,6 +5,7 @@ import {
 import {
   createEnvironmentShellAtoms,
   createEnvironmentSnapshotAtom,
+  createSilentEnvironmentIdsAtom,
   createShellEnvironmentAtoms,
   type EnvironmentShellState,
   type EnvironmentShellStatus,
@@ -68,32 +69,65 @@ export const liveShellEnvironmentIdsAtom = Atom.make((get) => {
   return next;
 }).pipe(Atom.withLabel("web-live-shell-environment-ids"));
 
-export const allEnvironmentShellsBootstrappedAtom = Atom.make((get) => {
+const silentEnvironmentIdsAtom = createSilentEnvironmentIdsAtom({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  connectionStateAtom: environmentCatalog.stateAtom,
+  shellStateValueAtom: environmentShell.stateValueAtom,
+});
+
+/**
+ * Enabled environments whose thread list may still come, or null while the catalog itself is
+ * incomplete. `silent` ones are connected and overdue.
+ */
+const pendingShellEnvironmentIdsAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
   if (!catalog.isReady || !catalogHasExpectedPrimary(catalog, expectsPrimaryEnvironment())) {
-    return false;
+    return null;
   }
-  for (const environmentId of enabledEnvironmentIds(catalog)) {
-    if (Option.isSome(get(environmentShell.stateValueAtom(environmentId)).snapshot)) {
-      continue;
-    }
+  return [...enabledEnvironmentIds(catalog)].filter((environmentId) => {
+    if (Option.isSome(get(environmentShell.stateValueAtom(environmentId)).snapshot)) return false;
     const connection = AsyncResult.getOrElse(
       get(environmentCatalog.stateAtom(environmentId)),
       () => AVAILABLE_CONNECTION_STATE,
     );
     // An enabled environment only reads as available until its supervisor publishes.
-    if (
+    return (
       connection.phase === "available" ||
-      connectionProjectionPhase(connection) !== "disconnected"
-    ) {
-      return false;
-    }
-    if (connection.phase === "backoff" && connection.desired && connection.attempt <= 2) {
-      return false;
-    }
-  }
-  return true;
+      connectionProjectionPhase(connection) !== "disconnected" ||
+      (connection.phase === "backoff" && connection.desired && connection.attempt <= 2)
+    );
+  });
+});
+
+/** Every machine's list is here or will not come. Only this proves that something is nowhere. */
+export const allEnvironmentShellsAnsweredAtom = Atom.make(
+  (get) => get(pendingShellEnvironmentIdsAtom)?.length === 0,
+).pipe(Atom.withLabel("web-all-environment-shells-answered"));
+
+/** As `allEnvironmentShellsAnsweredAtom`, without waiting for a silent machine. */
+export const allEnvironmentShellsBootstrappedAtom = Atom.make((get) => {
+  const pending = get(pendingShellEnvironmentIdsAtom);
+  if (pending === null) return false;
+  const silent = get(silentEnvironmentIdsAtom);
+  return pending.every((environmentId) => silent.has(environmentId));
 }).pipe(Atom.withLabel("web-all-environment-shells-bootstrapped"));
+
+let previousListedEnvironmentIds: ReadonlySet<EnvironmentId> = new Set();
+/** Environments whose thread list is held, live or saved. */
+export const listedEnvironmentIdsAtom = Atom.make((get) => {
+  const next = new Set(
+    [...enabledEnvironmentIds(get(environmentCatalog.catalogValueAtom))].filter((environmentId) =>
+      get(environmentShell.hasSnapshotAtom(environmentId)),
+    ),
+  );
+  if (
+    next.size !== previousListedEnvironmentIds.size ||
+    [...next].some((environmentId) => !previousListedEnvironmentIds.has(environmentId))
+  ) {
+    previousListedEnvironmentIds = next;
+  }
+  return previousListedEnvironmentIds;
+}).pipe(Atom.withLabel("web-listed-environment-ids"));
 
 // Catalog can precede primary discovery; an empty or incomplete catalog cannot prove absence.
 function catalogIsComplete(
@@ -147,7 +181,9 @@ export function expectsPrimaryEnvironment(): boolean {
 export const allReachableShellsLiveAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
   if (!catalogIsComplete(catalog, expectsPrimaryEnvironment())) return false;
+  const silent = get(silentEnvironmentIdsAtom);
   for (const environmentId of enabledEnvironmentIds(catalog)) {
+    if (silent.has(environmentId)) continue;
     const shell = get(environmentShell.stateValueAtom(environmentId));
     if (shell.status === "live" && Option.isSome(shell.snapshot)) continue;
     const state = AsyncResult.value(get(environmentCatalog.stateAtom(environmentId)));

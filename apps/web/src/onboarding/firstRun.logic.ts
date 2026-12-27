@@ -37,6 +37,9 @@ interface FirstRunDecisionInput {
   readonly enabled: boolean;
   readonly hydrated: boolean;
   readonly completed: boolean;
+  /** Every machine's list is here or will not come. */
+  readonly answered: boolean;
+  /** As `answered`, except for machines that are connected and silent. */
   readonly bootstrapped: boolean;
   readonly authoritative: boolean;
   readonly workspaceAuthoritative: boolean;
@@ -122,7 +125,7 @@ export function resolveFirstRunDecision(input: FirstRunDecisionInput): {
     return {
       decision: "app",
       persistCompletion:
-        input.bootstrapped &&
+        input.answered &&
         input.authoritative &&
         input.workspaceAuthoritative &&
         input.catalogReady &&
@@ -130,8 +133,13 @@ export function resolveFirstRunDecision(input: FirstRunDecisionInput): {
     };
   }
 
+  // A silent machine may hold this person's work, so the app opens and nothing is concluded.
+  if (input.bootstrapped && !input.answered) {
+    return { decision: "app", persistCompletion: false };
+  }
+
   if (
-    !input.bootstrapped ||
+    !input.answered ||
     !input.authoritative ||
     !input.workspaceProvenanceAuthoritative ||
     !input.catalogReady ||

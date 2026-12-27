@@ -21,7 +21,11 @@ import type {
 } from "@t3tools/contracts/pullRequest";
 import { useEffect, useState } from "react";
 
-import { useAllEnvironmentShellsBootstrapped, useProjects } from "~/state/entities";
+import {
+  useAllEnvironmentShellsAnswered,
+  useListedEnvironmentIds,
+  useProjects,
+} from "~/state/entities";
 import { useEnvironments } from "~/state/environments";
 import {
   applyPullRequestOverrides,
@@ -74,7 +78,8 @@ export function usePullRequestScope(
 ) {
   const { environments } = useEnvironments();
   const allProjects = useProjects();
-  const projectsKnown = useAllEnvironmentShellsBootstrapped();
+  const projectsKnown = useAllEnvironmentShellsAnswered();
+  const listedEnvironmentIds = useListedEnvironmentIds();
   const capableEnvironments = environments
     .filter((environment) => environment.serverConfig !== null)
     .toSorted((left, right) => left.environmentId.localeCompare(right.environmentId));
@@ -143,9 +148,21 @@ export function usePullRequestScope(
     readonly environmentId: EnvironmentId;
     readonly projectIds?: ReadonlyArray<ProjectId>;
   }> => {
-    const plain = queryEnvironmentIds.map((environmentId) => ({ environmentId }));
-    if (!projectsKnown || scopedProjectId !== undefined) return plain;
-    return pullRequestProjectQueries(projects, queryEnvironmentIds, availability, unreachable);
+    if (scopedProjectId !== undefined) {
+      return queryEnvironmentIds.map((environmentId) => ({ environmentId }));
+    }
+    // A machine whose projects are not here yet is asked for all of them, and holds up no other.
+    return [
+      ...pullRequestProjectQueries(
+        projects,
+        queryEnvironmentIds.filter((id) => listedEnvironmentIds.has(id)),
+        availability,
+        unreachable,
+      ),
+      ...queryEnvironmentIds
+        .filter((id) => !listedEnvironmentIds.has(id))
+        .map((environmentId) => ({ environmentId })),
+    ];
   };
   const environmentQueries = queriesFor(hostAvailability);
   // What the page reads once a refresh forgets host reads; refresh must refetch these too.

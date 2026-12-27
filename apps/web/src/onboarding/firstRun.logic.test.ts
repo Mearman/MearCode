@@ -11,6 +11,7 @@ const freshWorkspace = {
   enabled: true,
   hydrated: true,
   completed: false,
+  answered: true,
   bootstrapped: true,
   authoritative: true,
   workspaceAuthoritative: true,
@@ -67,11 +68,19 @@ describe("resolveFirstRunDecision", () => {
     ).toEqual({ decision: "wizard", persistCompletion: false });
   });
 
+  it("opens the app without concluding anything while another machine is silent", () => {
+    expect(resolveFirstRunDecision({ ...freshWorkspace, answered: false })).toEqual({
+      decision: "app",
+      persistCompletion: false,
+    });
+  });
+
   it("does not wait for server data after onboarding is already complete", () => {
     expect(
       resolveFirstRunDecision({
         ...freshWorkspace,
         authoritative: false,
+        answered: false,
         bootstrapped: false,
         completed: true,
         serverConfigAvailable: false,
