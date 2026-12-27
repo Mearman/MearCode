@@ -87,6 +87,9 @@ describe("planClaudeSkillDispatch", () => {
     '@"docs/the plan.md"',
     "@agent-review",
     "[plan](t3-context://v1/thread/plan)",
+    "Ultracode the review",
+    "用ultrathink，再看",
+    "Compare ultraplan with ultrareview",
   ])("a sibling's title runs nothing in the task that is told of it: %s", (title) => {
     const siblings = (task: { title: string | null; prompt: string }) =>
       withSiblingTasks(
@@ -113,6 +116,8 @@ describe("planClaudeSkillDispatch", () => {
       expect(prompt).not.toMatch(/\p{Sc}[^\s\u2060]/u);
       // Claude Code attaches the file or runs the agent named after an `@`, wherever that is.
       expect(prompt).not.toMatch(/@[^\s\u2060]/u);
+      // Claude Code acts on these words wherever they stand alone.
+      expect(prompt).not.toMatch(/\bultra(?:code|think|plan|review)\b/iu);
       // A linked machine reads the list as part of the message, with its references.
       expect(projectComposerContextForProvider({ text: prompt, records: [] })).toBe(prompt);
     }
