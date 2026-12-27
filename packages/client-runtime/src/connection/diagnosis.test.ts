@@ -347,7 +347,9 @@ describe("presentConnectionDiagnosis", () => {
 
   it("blames the network, not the host, for an untrusted certificate on a tunnel", () => {
     const diagnosis = unanswered("certificate_untrusted", "relay");
-    expect(diagnosis?.headline).toBe("This device does not trust the certificate of Mac mini's tunnel");
+    expect(diagnosis?.headline).toBe(
+      "This device does not trust the certificate of Mac mini's tunnel",
+    );
     expect(diagnosis?.steps.join(" ")).not.toContain("pair");
     // A guess about the direct address says nothing about the tunnel.
     expect(unanswered("certificate_possible", "relay")).toEqual(unanswered(null, "relay"));

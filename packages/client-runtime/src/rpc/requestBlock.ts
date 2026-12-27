@@ -24,7 +24,6 @@ export const RequestBlockCause = Schema.Literals([
   "local_network_browser",
 ]);
 export type RequestBlockCause = typeof RequestBlockCause.Type;
-export const isRequestBlockCause = Schema.is(RequestBlockCause);
 
 export const RequestBlock = Schema.Struct({
   cause: RequestBlockCause,
