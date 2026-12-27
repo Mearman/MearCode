@@ -49,12 +49,35 @@ the client has to wait for before it can ask. A client asks a second time when a
 those attempts are in the report and not in the budgets. Bytes, TCP connections, summed round trips
 and the order across machines vary between runs, so they are only reported.
 
+Run it on macOS or Linux; it is skipped on Windows:
+
+```sh
+cd packages/client-runtime
+vp test run --config vite.benchmark.config.ts
+```
+
+It prints the report, then fails on the first client whose counts moved. Each client's budget is in
+its entry of `CLIENTS` in the benchmark: when a change means to move one, set it to the new counts in
+the same change.
+
 What each client mounts first is listed by hand in
 [`firstScreens.ts`](../../packages/client-runtime/benchmarks/directConnection/firstScreens.ts), and
 where its app does so in
 [`firstScreenReads.ts`](../../packages/client-runtime/benchmarks/directConnection/firstScreenReads.ts).
-[`first-screen-reads.test.ts`](../../scripts/first-screen-reads.test.ts) fails when an app gains or
-loses a live subscription that is not listed, and when what an app mounts for every machine, such as a row of its thread list, uses a read that is listed for the open thread's machine alone. The benchmark compares the list with what each machine was asked for. Neither can see a changed condition on a listed read, a new one-shot query, or a row that reaches a read through a second module, so a change to an app's first screen belongs in both files too.
+A change to an app's first screen belongs in both files.
+[`first-screen-reads.test.ts`](../../scripts/first-screen-reads.test.ts) checks the second against
+the apps' sources. From the repository root:
+
+```sh
+vp test run scripts/first-screen-reads.test.ts
+```
+
+It fails when an app gains or loses a live subscription that is not listed, and when what an app
+mounts for every machine, such as a row of its thread list, uses a read that is listed for the open
+thread's machine alone. The benchmark compares the list with what each machine was asked for.
+Neither can see a changed condition on a listed read, a new one-shot query, or a row that reaches a
+read through a second module. The benchmark's folders are not Git repositories, so what an app asks
+only for a repository, such as the diff behind web's **Changes** row, is not measured.
 
 Core wire invariants:
 
