@@ -1,6 +1,7 @@
 import {
   describeProviderInstance,
   providerInstanceFailureText,
+  providerPageProjectKey,
   selectedProjectIds,
 } from "@t3tools/client-runtime/provider-instance-settings";
 import {
@@ -12,6 +13,7 @@ import {
 } from "@t3tools/client-runtime/provider-models";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import { msg } from "gt-i18n";
@@ -29,12 +31,17 @@ export function useProviderModels(
   environment: SettingsTarget,
   instanceId: ProviderInstanceId,
   readOnly: boolean,
+  projectId: ProjectId | undefined,
 ) {
   const m = useMessages();
   const { environmentId, serverConfig } = environment;
   const { settings } = serverConfig;
   const { projectGroups, selectedProjectKey } = useSettingsScopeFilter();
-  const projectIds = selectedProjectIds(projectGroups, selectedProjectKey, environmentId);
+  const projectIds = selectedProjectIds(
+    projectGroups,
+    providerPageProjectKey(projectGroups, selectedProjectKey, { environmentId, projectId }),
+    environmentId,
+  );
   const { row, providers, save } = useProviderInstanceEditor(environment, instanceId, projectIds);
   const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const [storedWrites, setWrites] = useState<ReadonlyArray<ModelPreferenceWrite>>([]);

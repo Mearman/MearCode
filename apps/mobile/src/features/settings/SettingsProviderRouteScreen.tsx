@@ -7,6 +7,7 @@ import {
   isProviderSwitchFixed,
   providerEnvironmentUnavailableText,
   providerInstanceRemovalPrompt,
+  providerPageProjectKey,
   readCodexSetupMode,
   resolveRemoteOperateAccess,
   selectedProjectIds,
@@ -34,7 +35,7 @@ import {
 import { providerPageStatus } from "@t3tools/client-runtime/provider-page-text";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import { groupIconColorLabels } from "@t3tools/client-runtime/thread-group-editor";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ProjectIconColor } from "@t3tools/contracts/project";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { providerSecretSettings } from "@t3tools/client-runtime/provider-secret-forms";
@@ -82,8 +83,10 @@ export function SettingsProviderRouteScreen({
 }: StaticScreenProps<{
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
+  /** Shows this project's settings, whichever project Settings has selected. */
+  readonly projectId?: ProjectId;
 }>) {
-  const { environmentId, instanceId } = route.params;
+  const { environmentId, instanceId, projectId } = route.params;
   const gt = useGT();
   const m = useMessages();
   const { environments } = useEnvironments();
@@ -154,6 +157,7 @@ export function SettingsProviderRouteScreen({
       key={`${environmentId}:${instanceId}`}
       environment={{ ...environment, serverConfig: environment.serverConfig }}
       instanceId={instanceId}
+      projectId={projectId}
       readOnly={access.kind === "read-only"}
       draft={draft}
       setDraft={setDraft}
@@ -215,6 +219,7 @@ function Notice(props: {
 function ProviderDetail(props: {
   readonly environment: SettingsTarget;
   readonly instanceId: ProviderInstanceId;
+  readonly projectId: ProjectId | undefined;
   readonly readOnly: boolean;
   readonly draft: ProviderInstanceDraft;
   readonly setDraft: (update: (draft: ProviderInstanceDraft) => ProviderInstanceDraft) => void;
@@ -225,12 +230,12 @@ function ProviderDetail(props: {
   const m = useMessages();
   const navigation = useNavigation();
   const { projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
-  const project = projectGroups.find((group) => group.key === selectedProjectKey);
-  const projectIds = selectedProjectIds(
-    projectGroups,
-    selectedProjectKey,
-    environment.environmentId,
-  );
+  const projectKey = providerPageProjectKey(projectGroups, selectedProjectKey, {
+    environmentId: environment.environmentId,
+    projectId: props.projectId,
+  });
+  const project = projectGroups.find((group) => group.key === projectKey);
+  const projectIds = selectedProjectIds(projectGroups, projectKey, environment.environmentId);
   const {
     row,
     providers,
@@ -509,6 +514,7 @@ function ProviderDetail(props: {
           environment={environment}
           description={description}
           providers={providers}
+          projectId={props.projectId}
         />
         <ProviderEnvironmentSection
           description={description}

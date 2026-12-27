@@ -19,6 +19,7 @@ import {
   providerModelCounts,
   providerModelsNote,
 } from "@t3tools/client-runtime/provider-models";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
@@ -49,7 +50,8 @@ interface NoticeText {
 /** apps/mobile's models page: which the picker shows, their order, favorites and custom ones. */
 export function ProviderModelsScreen() {
   const m = useMessages();
-  const { environmentId, instanceId } = useRoute().params as SettingsRoutes["ProviderModels"];
+  const { environmentId, instanceId, projectId } = useRoute()
+    .params as SettingsRoutes["ProviderModels"];
   const presentation = useAtomValue(environmentPresentations.presentationAtom(environmentId));
   const session = useAtomValue(environmentSession.sessionStateAtom(environmentId));
   const access =
@@ -101,6 +103,7 @@ export function ProviderModelsScreen() {
       key={`${environmentId}:${instanceId}`}
       environment={last}
       instanceId={instanceId}
+      projectId={projectId}
       readOnly={access?.kind === "read-only"}
       notice={notice}
     />
@@ -124,13 +127,14 @@ function ModelsNotice({ notice }: { readonly notice: NoticeText | null }) {
 function ProviderModels(props: {
   readonly environment: SettingsTarget;
   readonly instanceId: ProviderInstanceId;
+  readonly projectId: ProjectId | undefined;
   readonly readOnly: boolean;
   readonly notice: NoticeText | null;
 }) {
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const { environment, instanceId, notice } = props;
-  const provider = useProviderModels(environment, instanceId, props.readOnly);
+  const provider = useProviderModels(environment, instanceId, props.readOnly, props.projectId);
   const [query, setQuery] = useState("");
   const [held, setHeld] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   // The custom model form is a route of its own, and saves through this page.

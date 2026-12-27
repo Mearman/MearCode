@@ -13,10 +13,11 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { ChatImageAttachment } from "@t3tools/contracts/chatAttachment";
-import type {
-  OrchestrationV2DomainEvent,
-  OrchestrationV2ProjectedTurnItem,
-  OrchestrationV2ThreadShell,
+import {
+  missingWorkspaceMessage,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -1353,6 +1354,7 @@ it.effect("t3_queue judges a pull request wake against the notices already deliv
       }),
     ],
     providerSessions: [],
+    providerThreads: [],
     turnItems: [],
     messages: [ended, wake],
   };
@@ -1379,61 +1381,95 @@ it.effect("t3_queue judges a pull request wake against the notices already deliv
   );
 });
 
-it.effect("t3_queue says why the queue is held and what a person must do", () => {
-  const target = ThreadId.make("mcp-core-queue-hold-thread");
-  const shell = McpToolAccessTestkit.liveThreadShell(target, {});
-  const messageId = MessageId.make("message:held");
-  const heldRun = {
-    ...makeRun(target, RunId.make("run:held"), shell.createdAt, {
-      providerInstanceId: shell.providerInstanceId,
-      modelSelection: shell.modelSelection,
-      userMessageId: messageId,
-      status: "queued",
-      queuePosition: 1,
-      startedAt: null,
-    }),
-    queueHeld: true,
-    queueHoldCause: "restart",
-  };
-  const records = {
-    thread: McpToolAccessTestkit.idleThreadProjection(shell).thread,
-    runs: [heldRun],
-    providerSessions: [],
-    turnItems: [],
-    messages: [],
-  };
-  const message = {
-    id: messageId,
-    role: "user",
-    text: "Then the docs",
-    createdBy: "user",
-    creationSource: "web",
-  };
-  return Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const listed = yield* server
-      .callTool({ name: "t3_queue", arguments: { action: "list", threadId: target } })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope("read-only")),
-        Effect.provideService(McpSchema.McpServerClient, client),
-      );
-
-    expect(listed.structuredContent).toMatchObject({
-      hold: { reason: "held", cause: "restart", messageCount: 1, personMust: "resume" },
-      items: [{ waitReason: "held", holdCause: "restart" }],
-    });
-  }).pipe(
-    Effect.provide(
-      layerThreadServer({
-        seedThreads: [shell],
-        wrapThreads: () => ({
-          getProjectThreadRecords: () => Effect.succeed(records as never),
-          getMessagesById: () => Effect.succeed(new Map([[messageId, message as never]])),
-        }),
+it.effect.each([
+  { name: "a restart", cause: "restart", personMust: "resume" },
+  {
+    name: "background work that still runs",
+    cause: "background_work",
+    model: "another-model",
+    shell: { pendingBackgroundTasks: [{ taskId: "build", kind: "command" }] },
+    personMust: "end_background_work",
+  },
+  {
+    name: "background work, and only a pull request watch left",
+    cause: "background_work",
+    model: "another-model",
+    shell: { pendingBackgroundTasks: [{ taskId: "pull-request-watch:1", kind: "monitor" }] },
+    personMust: "resume",
+  },
+  {
+    name: "a missing workspace folder",
+    cause: "provider_failed",
+    shell: {
+      worktreePath: "/missing/mcp-core-queue-hold",
+      lastError: missingWorkspaceMessage("/missing/mcp-core-queue-hold"),
+    },
+    personMust: "restore_workspace",
+  },
+])(
+  "t3_queue says what a person must do about a queue held by $name",
+  ({ cause, personMust, model, shell: shown }) => {
+    const target = ThreadId.make("mcp-core-queue-hold-thread");
+    const shell = McpToolAccessTestkit.liveThreadShell(target, {});
+    const messageId = MessageId.make("message:held");
+    const heldRun = {
+      ...makeRun(target, RunId.make("run:held"), shell.createdAt, {
+        providerInstanceId: shell.providerInstanceId,
+        modelSelection:
+          model === undefined ? shell.modelSelection : { ...shell.modelSelection, model },
+        userMessageId: messageId,
+        status: "queued",
+        queuePosition: 1,
+        startedAt: null,
       }),
-    ),
-  );
-});
+      queueHeld: true,
+      queueHoldCause: cause,
+    };
+    const records = {
+      thread: McpToolAccessTestkit.idleThreadProjection(shell).thread,
+      runs: [heldRun],
+      providerSessions: [],
+      providerThreads: [],
+      turnItems: [],
+      messages: [],
+    };
+    const message = {
+      id: messageId,
+      role: "user",
+      text: "Then the docs",
+      createdBy: "user",
+      creationSource: "web",
+    };
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const listed = yield* server
+        .callTool({ name: "t3_queue", arguments: { action: "list", threadId: target } })
+        .pipe(
+          Effect.provideService(
+            McpInvocationContext.McpInvocationContext,
+            clientScope("read-only"),
+          ),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+
+      expect(listed.structuredContent).toMatchObject({
+        hold: { reason: "held", cause, messageCount: 1, personMust },
+        items: [{ waitReason: "held", holdCause: cause }],
+      });
+    }).pipe(
+      Effect.provide(
+        layerThreadServer({
+          seedThreads: [shell],
+          wrapThreads: () => ({
+            getThreadShell: () => Effect.succeed({ ...shell, ...shown } as never),
+            getProjectThreadRecords: () => Effect.succeed(records as never),
+            getMessagesById: () => Effect.succeed(new Map([[messageId, message as never]])),
+          }),
+        }),
+      ),
+    );
+  },
+);
 
 it.effect("stops, forks and refuses to file the copy a moved thread left here", () => {
   const box = EnvironmentId.make("environment-box");

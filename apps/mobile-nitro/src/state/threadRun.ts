@@ -6,7 +6,7 @@ import {
   resolveQueuedEditExit,
   withoutRemovedScreenshots,
 } from "@t3tools/client-runtime/queued-run-edit";
-import { type QueueHoldAction, releaseQueueHold } from "@t3tools/client-runtime/state/queue-hold";
+import type { RetryWorkspacePreparationInput } from "@t3tools/client-runtime/operations";
 import { resumeThread } from "@t3tools/client-runtime/state/resume-thread";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/shell";
@@ -223,24 +223,21 @@ export async function resumeQueue(ref: ThreadRef) {
   return result;
 }
 
-/** The button of a queue hold: resumes the queue, or does what has to come before that. */
-export async function releaseHold(
-  ref: ThreadRef,
-  action: Exclude<QueueHoldAction, { kind: "open_provider_settings" }>,
-) {
-  return releaseQueueHold({
-    ...ref,
-    action,
+/** What the button of a queue hold runs. */
+export function queueHoldCommands(ref: ThreadRef) {
+  return {
     resumeQueue: () => resumeQueue(ref),
-    retryWorkspacePreparation: (request) =>
-      runAtomCommand(appAtomRegistry, threadEnvironment.retryWorkspacePreparation, request),
+    retryWorkspacePreparation: (request: {
+      readonly environmentId: EnvironmentId;
+      readonly input: RetryWorkspacePreparationInput;
+    }) => runAtomCommand(appAtomRegistry, threadEnvironment.retryWorkspacePreparation, request),
     // As the composer's Resume: with the model picked there.
-    continueThread: async () =>
+    resumeThread: async () =>
       (await resumeThreadRun(
         ref,
         appAtomRegistry.get(composerSettingsAtom(ref)).modelSelection ?? null,
       )) ?? undefined,
-  });
+  };
 }
 
 /** The queue sheet's Send now: starts the run when the thread is idle, else steers it in. */

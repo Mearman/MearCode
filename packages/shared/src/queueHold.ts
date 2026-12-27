@@ -7,8 +7,10 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type * as DateTime from "effect/DateTime";
 
+import { modelSelectionsEqual } from "./model.ts";
 import { latestExecutedRun } from "./orchestrationV2ThreadError.ts";
 import {
+  followsCurrentConversation,
   queuedRunModelSelection,
   queueHoldCauseOf,
   type QueueWaitProjection,
@@ -65,6 +67,64 @@ export interface QueueHoldFacts {
   readonly hasBackgroundWork?: () => boolean;
 }
 
+type QueueHoldProjection = QueueWaitProjection &
+  WorktreeSetupProjection & {
+    readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "activeProviderThreadId">;
+    readonly providerThreads: ReadonlyArray<
+      Pick<OrchestrationV2ThreadProjection["providerThreads"][number], "id" | "providerInstanceId">
+    >;
+  };
+
+/** Whether starting the run would replace the session, which has to wait for its background work. */
+function replacesSession(projection: QueueHoldProjection, run: OrchestrationV2Run): boolean {
+  if (run.freshContext === true) return false;
+  const { thread } = projection;
+  const selection = queuedRunModelSelection(projection, run);
+  if (!modelSelectionsEqual(selection, thread.modelSelection)) return true;
+  // A run that follows the thread can find the picker ahead of the session it would continue.
+  const active = projection.providerThreads.find(({ id }) => id === thread.activeProviderThreadId);
+  return (
+    active !== undefined &&
+    active.providerInstanceId !== selection.instanceId &&
+    followsCurrentConversation(
+      projection.messages.find((message) => message.id === run.userMessageId),
+    )
+  );
+}
+
+/**
+ * Why the server would hold the queue again at this run, though it accepts a resume or a send.
+ * Only the provider knows whether a new model needs a new session, so the background work counts
+ * only for a run that the server has already held for it.
+ */
+function reheldAt(
+  projection: QueueHoldProjection,
+  run: OrchestrationV2Run,
+  facts: Omit<QueueHoldFacts, "now">,
+): Extract<QueueReleaseStep, { kind: "enable_provider" | "end_background_work" }> | null {
+  const { instanceId } = queuedRunModelSelection(projection, run);
+  if (facts.isProviderDisabled?.(instanceId) === true) {
+    return { kind: "enable_provider", providerInstanceId: instanceId };
+  }
+  return queueHoldCauseOf(run) === "background_work" &&
+    replacesSession(projection, run) &&
+    facts.hasBackgroundWork?.() === true
+    ? { kind: "end_background_work" }
+    : null;
+}
+
+/** Those of the runs that a send releases which then start, in order: a run held again keeps the rest. */
+export function heldRunsStartedBySend(
+  projection: QueueHoldProjection,
+  facts: Omit<QueueHoldFacts, "now">,
+): ReadonlyArray<OrchestrationV2Run> {
+  const released = new Set(heldRunsReleasedBySend(projection));
+  if (released.size === 0) return [];
+  const queued = queuedRunsInDeliveryOrder(projection);
+  const stop = queued.findIndex((run) => reheldAt(projection, run, facts) !== null);
+  return (stop === -1 ? queued : queued.slice(0, stop)).filter((run) => released.has(run));
+}
+
 export interface QueueHold {
   /** A usage limit holds no run: the queue waits until the limited run is continued. */
   readonly reason: "held" | "usage_limit";
@@ -79,11 +139,11 @@ export interface QueueHold {
  * Why the queue of a thread with nothing running does not go on by itself, and what a person has
  * to do. Null while something runs, or when nothing in the queue waits for a person.
  *
- * The step comes from the thread's state and never from the recorded cause: a hold after a restart
- * can need its worktree first, and a disabled provider can have been enabled since.
+ * The step comes from the thread's state, not from the recorded cause: a hold after a restart can
+ * need its worktree first, and a disabled provider can have been enabled since.
  */
 export function describeQueueHold(
-  projection: QueueWaitProjection & WorktreeSetupProjection,
+  projection: QueueHoldProjection,
   facts: QueueHoldFacts,
 ): QueueHold | null {
   if (threadQueueBlock(projection) !== null) return null;
@@ -108,14 +168,7 @@ export function describeQueueHold(
     if (limitedRun !== null) return { kind: "continue_limited_run", runId: limitedRun.id };
     if (worktreeRun !== undefined) return { kind: "retry_worktree", runId: worktreeRun.id };
     if (facts.workspaceMissing === true) return { kind: "restore_workspace" };
-    // The server accepts a resume in these two, and then holds the queue again.
-    if (facts.isProviderDisabled?.(instanceId) === true) {
-      return { kind: "enable_provider", providerInstanceId: instanceId };
-    }
-    if (cause === "background_work" && facts.hasBackgroundWork?.() === true) {
-      return { kind: "end_background_work" };
-    }
-    return { kind: "resume" };
+    return reheldAt(projection, next, facts) ?? { kind: "resume" };
   };
   return {
     reason: held.length > 0 ? "held" : "usage_limit",

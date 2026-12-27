@@ -1,6 +1,8 @@
 import {
+  EnvironmentId,
   MessageId,
   NodeId,
+  ProviderThreadId,
   RunId,
   RuntimeRequestId,
   TurnItemId,
@@ -10,6 +12,8 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -18,15 +22,14 @@ import { describe, expect, it } from "vite-plus/test";
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 import {
   cancelHeldRuns,
-  heldRunIdsReleasedBySend,
+  heldRunIdsStartedBySend,
   heldSendNotice,
-  queueHoldNotice,
-  releaseQueueHold,
+  queueHoldCard,
 } from "./queueHold.ts";
 import { canResumeThread, deriveThreadPendingBackgroundTasks } from "./threadExecution.ts";
 
 const now = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
-const { providerInstanceId, modelSelection, id: threadId } = v2Projection.thread;
+const { providerInstanceId, modelSelection, projectId, id: threadId } = v2Projection.thread;
 
 function run(ordinal: number, fields: Partial<OrchestrationV2Run> = {}): OrchestrationV2Run {
   return {
@@ -94,22 +97,64 @@ const limitFailure = {
   failure: { class: "usage_limit", message: "limit", resetAt: null },
 } as unknown as OrchestrationV2ThreadProjection["turnItems"][number];
 
-const config = (input: { readonly causes?: boolean; readonly disabled?: boolean } = {}) =>
-  ({
+const config = (
+  input: {
+    readonly causes?: boolean;
+    readonly disabled?: "machine" | "project" | "elsewhere";
+  } = {},
+) => {
+  const off = { providerInstances: { [providerInstanceId]: { enabled: false } } };
+  return {
     environment: { capabilities: { queueWaitReasons: input.causes ?? true } },
     settings: {
-      providerInstances: input.disabled ? { [providerInstanceId]: { enabled: false } } : {},
-      projectSettingsOverrides: {},
+      providerInstances: {},
+      ...(input.disabled === "machine" ? off : {}),
+      projectSettingsOverrides:
+        input.disabled === "project"
+          ? { [projectId]: off }
+          : input.disabled === "elsewhere"
+            ? { "another-project": off }
+            : {},
     },
-  }) as unknown as Parameters<typeof queueHoldNotice>[1];
+  } as unknown as ServerConfig;
+};
+
+const environmentId = EnvironmentId.make("environment");
+
+/** The card for `input`, with what its button runs recorded in `calls`. */
+function shownCard(
+  input: OrchestrationV2ThreadProjection,
+  serverConfig: ServerConfig | null,
+  options: { readonly workspaceMissing?: boolean; readonly canOperate?: boolean } = {},
+) {
+  const calls: Array<readonly [string, unknown]> = [];
+  const record = (name: string) => async (request: { readonly input: unknown } | RunId) => {
+    calls.push([name, typeof request === "string" ? request : request.input]);
+    return AsyncResult.success(undefined);
+  };
+  const card = queueHoldCard<never>({
+    environmentId,
+    projection: input,
+    config: serverConfig,
+    workspaceMissing: options.workspaceMissing ?? false,
+    canOperate: options.canOperate ?? true,
+    commands: {
+      resumeQueue: record("resume"),
+      retryWorkspacePreparation: record("retry"),
+      continueThread: record("continue"),
+      openProviderSettings: (settings) => calls.push(["settings", settings]),
+    },
+  });
+  return { card, calls };
+}
 
 const notice = (
   input: OrchestrationV2ThreadProjection,
   settings: Parameters<typeof config>[0] = {},
   workspaceMissing = false,
 ) => {
-  const shown = queueHoldNotice(input, config(settings), workspaceMissing);
-  return shown && { title: shown.title, hint: shown.hint, action: shown.action?.kind ?? null };
+  const { card } = shownCard(input, config(settings), { workspaceMissing });
+  return card && { title: card.title, hint: card.hint, button: card.button?.label ?? null };
 };
 
 describe("the hold of a thread with nothing running", () => {
@@ -125,17 +170,17 @@ describe("the hold of a thread with nothing running", () => {
     expect(notice(projection([last, held(2, cause), held(3, cause)]))).toEqual({
       title: `${reason} · 2 messages waiting`,
       hint: null,
-      action: "resume",
+      button: "Resume queue",
     });
   });
 
   it("names no reason that the server did not record", () => {
     const queued = projection([ended("interrupted"), held(2)]);
-    const shown = { title: "Queue paused · 1 message waiting", hint: null, action: "resume" };
+    const shown = { title: "Queue paused · 1 message waiting", hint: null, button: "Resume queue" };
     expect(notice(queued)).toEqual(shown);
     expect(notice(projection([held(2, "a_newer_cause")]))).toEqual(shown);
     expect(notice(projection([held(2, "stopped")]), { causes: false })).toEqual(shown);
-    expect(queueHoldNotice(queued, null, false)?.action?.kind).toBe("resume");
+    expect(shownCard(queued, null).card?.button?.label).toBe("Resume queue");
   });
 
   it("shows nothing while a run is active or nothing waits for a person", () => {
@@ -154,7 +199,7 @@ describe("the hold of a thread with nothing running", () => {
     expect(notice({ ...input, messages })).toEqual({
       title: "Held after Stop",
       hint: null,
-      action: "resume",
+      button: "Resume queue",
     });
   });
 });
@@ -170,16 +215,15 @@ describe("the step that has to come before the queue can go on", () => {
     expect(notice(input)).toEqual({
       title: "Held after a restart · 1 message waiting",
       hint: "The worktree has to be set up first",
-      action: "retry_worktree",
+      button: "Retry worktree setup",
     });
-    expect(queueHoldNotice(input, config(), false)?.action).toMatchObject({ runId: "run:1" });
     // Continuing that run would only queue behind it.
     expect(canResumeThread(input, failedSetup.id, true)).toBe(false);
     // A later run had its workspace, so that one can still be continued.
     const later = run(3, { status: "interrupted", startedAt: now, completedAt: now });
     expect(canResumeThread(projection([failedSetup, held(2), later]), later.id, true)).toBe(true);
     const bound = { ...input, thread: { ...input.thread, worktreePath: "/worktree" } };
-    expect(notice(bound)?.action).toBe("resume");
+    expect(notice(bound)?.button).toBe("Resume queue");
   });
 
   it("offers to continue a thread at its usage limit, though no run is held", () => {
@@ -187,14 +231,14 @@ describe("the step that has to come before the queue can go on", () => {
     expect(notice(input)).toEqual({
       title: "Queue waiting for the usage limit · 1 message waiting",
       hint: "Continue the thread first",
-      action: "continue_limited_run",
+      button: "Continue thread",
     });
     const pending = [
       { id: RuntimeRequestId.make("request"), status: "pending" },
     ] as unknown as OrchestrationV2ThreadProjection["runtimeRequests"];
     expect(notice({ ...input, runtimeRequests: pending })).toMatchObject({
       hint: "Answer the open request first",
-      action: null,
+      button: null,
     });
   });
 
@@ -211,89 +255,146 @@ describe("the step that has to come before the queue can go on", () => {
     });
     expect(
       notice(projection([ended("failed"), run(2), other], { turnItems: [limited] })),
-    ).toMatchObject({ hint: null, action: "resume" });
+    ).toMatchObject({ hint: null, button: "Resume queue" });
   });
 
   it("offers the settings only while the provider is still disabled", () => {
     const input = projection([ended("completed"), held(2, "provider_disabled")]);
-    expect(notice(input, { disabled: true })).toMatchObject({
+    expect(notice(input, { disabled: "machine" })).toMatchObject({
       hint: "Enable the provider, or edit the message to choose another model",
-      action: "open_provider_settings",
+      button: "Open provider settings",
     });
-    expect(notice(input)).toMatchObject({ hint: null, action: "resume" });
+    expect(notice(input)).toMatchObject({ hint: null, button: "Resume queue" });
   });
 
-  it("does not wait for a pull request watch to end", () => {
-    const watching = {
-      ...v2Projection.thread,
-      pullRequests: [
+  describe("while background work that keeps the session still runs", () => {
+    const otherModel = { ...modelSelection, model: "another-model" };
+    const build = { taskId: "build", kind: "command" };
+    const working = (
+      model: typeof modelSelection,
+      task: object = build,
+    ): OrchestrationV2ThreadProjection => {
+      const providerThreadId = ProviderThreadId.make("provider-thread");
+      return projection(
+        [
+          ended("completed"),
+          { ...held(2, "background_work"), modelSelection: model },
+          { ...held(3, "background_work"), modelSelection: model },
+        ],
         {
-          host: "example.com",
-          repository: "owner/repo",
-          number: 1,
-          url: "https://example.com/owner/repo/pull/1",
-          source: "manual",
-          linkedAt: "2026-01-01T00:00:00.000Z",
-          snapshot: null,
-          stack: null,
-          watch: {
-            startedAt: "2026-01-01T00:00:00.000Z",
-            headSha: "a",
-            failedChecks: [],
-            passed: false,
-            passedChecks: [],
-          },
+          thread: { ...v2Projection.thread, activeProviderThreadId: providerThreadId },
+          providerThreads: [
+            { id: providerThreadId, providerInstanceId, pendingBackgroundTasks: [task] },
+          ] as unknown as OrchestrationV2ThreadProjection["providerThreads"],
         },
-      ],
-    } as unknown as OrchestrationV2ThreadProjection["thread"];
-    const input = projection([ended("completed"), held(2, "background_work")], {
-      thread: watching,
+      );
+    };
+
+    it("says to end it before a message that needs a new session", () => {
+      expect(notice(working(otherModel))).toEqual({
+        title: "Held because background work was running · 2 messages waiting",
+        hint: "Stop the background work or wait for it to finish",
+        button: null,
+      });
+      expect(startedBySend(working(otherModel))).toEqual([]);
     });
-    expect(deriveThreadPendingBackgroundTasks(input)).toHaveLength(1);
-    expect(notice(input)?.action).toBe("resume");
+
+    it("resumes once the message is back on the session's model", () => {
+      expect(notice(working(modelSelection))).toMatchObject({ hint: null, button: "Resume queue" });
+      expect(startedBySend(working(modelSelection))).toEqual(["run:2", "run:3"]);
+    });
+
+    it("resumes once the work has ended", () => {
+      const done = { ...working(otherModel), providerThreads: [] };
+      expect(notice(done)).toMatchObject({ hint: null, button: "Resume queue" });
+    });
+
+    it("does not wait for a pull request watch", () => {
+      const watch = { taskId: "pull-request-watch:1", kind: "monitor" };
+      const watching = working(otherModel, watch);
+      expect(deriveThreadPendingBackgroundTasks(watching)).toHaveLength(1);
+      expect(notice(watching)?.button).toBe("Resume queue");
+    });
+  });
+
+  it("opens the settings where the provider was turned off", async () => {
+    const input = projection([ended("completed"), held(2, "provider_disabled")]);
+    for (const [disabled, project] of [
+      ["machine", null],
+      ["project", projectId],
+    ] as const) {
+      const { card, calls } = shownCard(input, config({ disabled }));
+      await card?.button?.press();
+      expect(calls).toEqual([
+        ["settings", { environmentId, instanceId: providerInstanceId, projectId: project }],
+      ]);
+    }
+    expect(notice(input, { disabled: "elsewhere" })?.button).toBe("Resume queue");
   });
 
   it("offers no button while the workspace folder is missing", () => {
     expect(notice(projection([ended("failed"), held(2, "provider_failed")]), {}, true)).toEqual({
       title: "Held after the provider failed · 1 message waiting",
       hint: "The workspace folder has to be found first",
-      action: null,
+      button: null,
     });
   });
 
   it("runs the command that belongs to the step", async () => {
-    const calls: Array<string> = [];
-    const record = (name: string) => (request?: { readonly input: unknown }) => {
-      calls.push(`${name} ${JSON.stringify(request?.input ?? null)}`);
-      return Promise.resolve(AsyncResult.success(undefined));
-    };
-    const runId = RunId.make("run:1");
-    for (const action of [
-      { kind: "resume" },
-      { kind: "retry_worktree", runId },
-      { kind: "continue_limited_run", runId },
+    for (const [input, expected] of [
+      [projection([ended("interrupted"), held(2, "stopped")]), ["resume", { threadId }]],
+      [
+        projection([failedSetup, held(2, "restart")]),
+        ["retry", { threadId, runId: failedSetup.id }],
+      ],
+      [projection([ended("failed"), run(2)], { turnItems: [limitFailure] }), ["continue", "run:1"]],
     ] as const) {
-      await releaseQueueHold({
-        environmentId: "environment" as never,
-        threadId,
-        action,
-        resumeQueue: record("resume"),
-        retryWorkspacePreparation: record("retry"),
-        continueThread: record("continue"),
-      });
+      const { card, calls } = shownCard(input, config());
+      await card?.button?.press();
+      expect(calls).toEqual([expected]);
     }
-    expect(calls).toEqual([
-      `resume {"threadId":"${threadId}"}`,
-      `retry {"threadId":"${threadId}","runId":"run:1"}`,
-      "continue null",
-    ]);
+  });
+
+  it("offers no button to a connection that may only read", () => {
+    const input = projection([ended("interrupted"), held(2, "stopped")]);
+    expect(shownCard(input, config(), { canOperate: false }).card).toEqual({
+      title: "Held after Stop · 1 message waiting",
+      hint: null,
+      button: null,
+    });
   });
 });
 
+const startedBySend = (
+  input: OrchestrationV2ThreadProjection,
+  settings: Parameters<typeof config>[0] = {},
+) => heldRunIdsStartedBySend(input, config(settings));
+
 describe("what a send runs with it", () => {
+  it("leaves out what the server would hold again, and all behind it", () => {
+    const other = ProviderInstanceId.make("other");
+    const queued = [
+      {
+        ...held(2, "stopped"),
+        providerInstanceId: other,
+        modelSelection: { ...modelSelection, instanceId: other },
+      },
+      held(3, "stopped"),
+      held(4, "stopped"),
+    ];
+    const input = projection([ended("interrupted"), ...queued]);
+    expect(startedBySend(input)).toEqual(["run:2", "run:3", "run:4"]);
+    expect(startedBySend(input, { disabled: "machine" })).toEqual(["run:2"]);
+    expect(
+      startedBySend(projection([ended("completed"), held(2, "provider_disabled")]), {
+        disabled: "project",
+      }),
+    ).toEqual([]);
+  });
+
   it("counts the held messages, and none while the worktree is missing", () => {
     const queued = [held(2, "stopped"), held(3, "stopped"), run(4)];
-    expect(heldRunIdsReleasedBySend(projection([ended("interrupted"), ...queued]))).toEqual([
+    expect(startedBySend(projection([ended("interrupted"), ...queued]))).toEqual([
       "run:2",
       "run:3",
     ]);
@@ -301,7 +402,7 @@ describe("what a send runs with it", () => {
       status: "failed",
       workspacePreparation: { type: "worktree", baseRef: "main" },
     } as Partial<OrchestrationV2Run>);
-    expect(heldRunIdsReleasedBySend(projection([failedSetup, ...queued]))).toEqual([]);
+    expect(startedBySend(projection([failedSetup, ...queued]))).toEqual([]);
     expect(heldSendNotice(1).text).toBe("Sending also runs 1 held message");
     expect(heldSendNotice(2).text).toBe("Sending also runs 2 held messages");
   });
@@ -310,7 +411,7 @@ describe("what a send runs with it", () => {
     const cancelled: Array<string> = [];
     const failure = AsyncResult.failure(Cause.fail(new Error("started")));
     const result = await cancelHeldRuns({
-      environmentId: "environment" as never,
+      environmentId,
       threadId,
       runIds: [RunId.make("run:2"), RunId.make("run:3")],
       cancel: ({ input }) => {

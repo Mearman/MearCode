@@ -20,7 +20,7 @@ import {
   providerModelCounts,
   providerModelsNote,
 } from "@t3tools/client-runtime/provider-models";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { StaticScreenProps } from "@react-navigation/native";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -47,8 +47,10 @@ export function SettingsProviderModelsRouteScreen({
 }: StaticScreenProps<{
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
+  /** Shows this project's settings, whichever project Settings has selected. */
+  readonly projectId?: ProjectId;
 }>) {
-  const { environmentId, instanceId } = route.params;
+  const { environmentId, instanceId, projectId } = route.params;
   const gt = useGT();
   const m = useMessages();
   const { environments } = useEnvironments();
@@ -93,6 +95,7 @@ export function SettingsProviderModelsRouteScreen({
       key={`${environmentId}:${instanceId}`}
       environment={last}
       instanceId={instanceId}
+      projectId={projectId}
       readOnly={access?.kind === "read-only"}
       notice={notice}
     />
@@ -129,13 +132,14 @@ function ModelsNotice({ title, description, error }: NoticeText) {
 function ProviderModels(props: {
   readonly environment: SettingsTarget;
   readonly instanceId: ProviderInstanceId;
+  readonly projectId: ProjectId | undefined;
   readonly readOnly: boolean;
   readonly notice: NoticeText | null;
 }) {
   const gt = useGT();
   const m = useMessages();
   const { environment, instanceId, notice } = props;
-  const provider = useProviderModels(environment, instanceId, props.readOnly);
+  const provider = useProviderModels(environment, instanceId, props.readOnly, props.projectId);
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<CustomModelMode | null>(null);
   const [held, setHeld] = useState<ReadonlyMap<string, boolean>>(() => new Map());

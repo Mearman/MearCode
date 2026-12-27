@@ -6,16 +6,19 @@ import {
   type RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type {
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2Command,
-  ThreadRelayedQuestion,
+import {
+  missingWorkspacePath,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
+  type OrchestrationV2Command,
+  type ThreadRelayedQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
@@ -41,6 +44,7 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
+import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { describeQueueHold, type QueueHold } from "@t3tools/shared/queueHold";
 import { describeQueue, instanceDisabledForProject } from "@t3tools/shared/queueWait";
 import type { QueueEntry } from "@t3tools/shared/queueWait";
@@ -49,6 +53,7 @@ import {
   threadPullRequestKeysEqual,
   threadPullRequestsOf,
 } from "../../../sourceControl/threadPullRequests.ts";
+import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
@@ -78,6 +83,18 @@ function queueEntryDetails({ position, wait, sender, run, ahead }: QueueEntry) {
     ...(ahead.length === 0 ? {} : { noticesAhead: ahead }),
   };
 }
+
+/** Whether the folder that the thread's last run did not find is still the thread's, and still gone. */
+const workspaceFolderMissing = Effect.fn("t3_queue.workspaceFolderMissing")(function* (
+  shell: Pick<OrchestrationV2ThreadShell, "id" | "lastError"> | null,
+) {
+  const missing = missingWorkspacePath(shell?.lastError);
+  if (shell === null || missing === undefined) return false;
+  if ((yield* threadWorkspaceRoot(shell.id)) !== missing) return false;
+  const fs = yield* FileSystem.FileSystem;
+  // A folder that cannot be checked must not hide the resume.
+  return !(yield* fs.exists(missing).pipe(Effect.orElseSucceed(() => true)));
+});
 
 function queueHoldDetails({ reason, cause, messageCount, step }: QueueHold) {
   return {
@@ -550,7 +567,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const { threads, projection: stored } = yield* readThread(
           input.threadId,
-          ["runs", "providerSessions", "turnItems"],
+          ["runs", "providerSessions", "providerThreads", "turnItems"],
           {
             recentCommandRuns: { omitOlderCompletedRuns: true, keepRunIds: [] },
             turnItemTypes: ["error"],
@@ -596,7 +613,17 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         if (input.action === "list") {
           const cursor = offsetOf(input.cursor);
           const end = cursor + (input.limit ?? 20);
-          const hold = describeQueueHold(projection, { now, isProviderDisabled });
+          const shell = yield* threads
+            .getThreadShell(projection.thread.id)
+            .pipe(Effect.mapError(unavailable));
+          const hold = describeQueueHold(projection, {
+            now,
+            isProviderDisabled,
+            workspaceMissing: yield* workspaceFolderMissing(shell),
+            // A watched pull request keeps no provider session busy, so it does not hold the queue.
+            hasBackgroundWork: () =>
+              (shell?.pendingBackgroundTasks ?? []).some((task) => !isPullRequestWatchTask(task)),
+          });
           return {
             ...(hold === null ? {} : { hold: queueHoldDetails(hold) }),
             items: entries.slice(cursor, end).flatMap((entry) => detailed(entry, 1000)),

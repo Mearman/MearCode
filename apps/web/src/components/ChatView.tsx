@@ -440,6 +440,7 @@ import {
   shouldShowThreadErrorBanner,
 } from "./chat/ThreadErrorBanner";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
+import type { HeldProviderSettings } from "@t3tools/client-runtime/state/queue-hold";
 import { QueueHoldLine } from "./chat/QueueHoldLine";
 import { useHeldRunsBanner } from "./chat/useHeldRunsBanner";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
@@ -3244,7 +3245,7 @@ export default function ChatView(props: ChatViewProps) {
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
   const heldRunsBanner = useHeldRunsBanner({
     environmentId,
-    projection: isServerThread ? serverProjection : null,
+    threadId: isServerThread ? (activeThread?.id ?? null) : null,
     enabled: canOperateThread && !activeEnvironmentUnavailable,
   });
   const composerBannerItems = (() => {
@@ -4017,6 +4018,20 @@ export default function ChatView(props: ChatViewProps) {
   // The end of the timeline holds the thread's present and next turns: what it is doing now,
   // its lifecycle status, guest messages awaiting you, then your queued messages.
   const showsQueueHold = hasQueuedTurns || hasHeldQueuedRuns;
+  const openHeldProviderSettings = ({ projectId, instanceId }: HeldProviderSettings) => {
+    void navigate({
+      to: "/settings/providers",
+      search: {
+        // Naming both leaves no scope over from an earlier visit to Settings.
+        machine: environmentId,
+        project:
+          projectId === null || activeProject === null
+            ? undefined
+            : deriveLogicalProjectKeyFromSettings(activeProject, projectGroupingSettings),
+        instanceId,
+      },
+    });
+  };
   const timelineFooter =
     !mergeBackPending &&
     !hasThreadNow &&
@@ -4051,6 +4066,7 @@ export default function ChatView(props: ChatViewProps) {
             disabled={isSendBusy || isResuming || activeEnvironmentUnavailable}
             workspaceMissing={missingWorkspace !== null}
             onContinueThread={onComposerResumeStable}
+            onOpenProviderSettings={openHeldProviderSettings}
           />
         ) : null}
         {hasQueuedTurns ? queuedRunsControl : null}

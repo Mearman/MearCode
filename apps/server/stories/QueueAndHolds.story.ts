@@ -2,7 +2,11 @@ import { assert, describe, it } from "@effect/vitest";
 import { ScheduledTaskId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { QueueHoldCause } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { describeQueueHold, type QueueReleaseStep } from "@t3tools/shared/queueHold";
+import {
+  describeQueueHold,
+  type QueueHoldFacts,
+  type QueueReleaseStep,
+} from "@t3tools/shared/queueHold";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -22,9 +26,10 @@ const holdShows = (
     readonly messageCount: number;
     readonly step: QueueReleaseStep["kind"];
   },
+  facts: Omit<QueueHoldFacts, "now"> = {},
 ): Step =>
   Story.projection(threadId, (p) => {
-    const hold = describeQueueHold(p, { now: DateTime.nowUnsafe() });
+    const hold = describeQueueHold(p, { now: DateTime.nowUnsafe(), ...facts });
     assert.deepEqual(
       hold && { cause: hold.cause, messageCount: hold.messageCount, step: hold.step.kind },
       expected,
@@ -161,6 +166,119 @@ describe("Spec: Queue and Holds", () => {
       Story.turnStarts(t1, "second"),
       Story.emit(Provider.turnCompleted(t1)),
       Story.runs(t1, ["completed", "completed", "completed"]),
+    );
+  });
+
+  it.effect("holds a message for a disabled provider until it names one that is on", () => {
+    const story = Story.make({
+      name: "queue-provider-disabled",
+      defaultModel: codexModel,
+      providers: { codex: { driver: "codex" }, codex_alt: { driver: "codex", enabled: false } },
+    });
+    const t1 = Thread.ref("provider-disabled");
+    const facts = { isProviderDisabled: (id: ProviderInstanceId) => id === altModel.instanceId };
+    return story(
+      Story.runningTurn(t1, "active"),
+      Story.when(Thread.queue(t1, "elsewhere", { modelSelection: altModel })),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["completed", "queued:held"]),
+      holdShows(
+        t1,
+        { cause: "provider_disabled", messageCount: 1, step: "enable_provider" },
+        facts,
+      ),
+
+      Story.when(Thread.editQueued(t1, 0, { text: "here", modelSelection: codexModel })),
+      holdShows(t1, { cause: "provider_disabled", messageCount: 1, step: "resume" }, facts),
+      Story.when(Thread.resumeQueue(t1)),
+      Story.turnStarts(t1, "here"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["completed", "completed"]),
+    );
+  });
+
+  it.effect("holds a message for a new session until it is back on the busy one's model", () => {
+    const story = Story.make({
+      name: "queue-background-work",
+      defaultModel: codexModel,
+      providers: {
+        codex: {
+          driver: "codex",
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+          hasPendingBackgroundWork: Effect.succeed(true),
+          planSelectionTransition: () => Effect.succeed({ type: "restart_session" }),
+        },
+      },
+    });
+    const t1 = Thread.ref("background-work");
+    const facts = { hasBackgroundWork: () => true };
+    return story(
+      Story.runningTurn(t1, "active"),
+      Story.when(
+        Thread.queue(t1, "other model", { modelSelection: { ...codexModel, model: "gpt-5.5" } }),
+      ),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["completed", "queued:held"]),
+      holdShows(
+        t1,
+        { cause: "background_work", messageCount: 1, step: "end_background_work" },
+        facts,
+      ),
+
+      // The work still runs, but the session it keeps can take this message.
+      Story.when(Thread.editQueued(t1, 0, { text: "same model", modelSelection: codexModel })),
+      holdShows(t1, { cause: "background_work", messageCount: 1, step: "resume" }, facts),
+      Story.when(Thread.resumeQueue(t1)),
+      Story.turnStarts(t1, "same model"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["completed", "completed"]),
+    );
+  });
+
+  it.effect("holds a message sent after a restart cut the worktree setup until Retry", () => {
+    const story = Story.make({
+      name: "queue-worktree-missing",
+      continueThreadsAfterServerUpdate: false,
+    });
+    const t1 = Thread.ref("worktree-missing");
+    return story(
+      Story.when(Thread.create(t1, { worktreeMessage: "set up" })),
+      Story.runs(t1, ["preparing"]),
+      Story.reconcile("startup"),
+      Story.runs(t1, ["interrupted"]),
+      Story.when(Thread.send(t1, "next")),
+      Story.runs(t1, ["interrupted", "queued:held"]),
+      holdShows(t1, { cause: "worktree_missing", messageCount: 1, step: "retry_worktree" }),
+
+      Story.when(Thread.resumeQueue(t1)),
+      Story.rejected("OrchestratorDispatchError", /Retry worktree setup/),
+      Story.runs(t1, ["interrupted", "queued:held"]),
+      Story.when(Thread.retryPreparation(t1)),
+      Story.runs(t1, ["preparing", "queued"]),
+    );
+  });
+
+  it.effect("holds a steer that nobody knows the provider read before a restart", () => {
+    const story = Story.make({
+      name: "queue-steer-unconfirmed",
+      continueThreadsAfterServerUpdate: false,
+    });
+    const t1 = Thread.ref("steer-unconfirmed");
+    return story(
+      Story.runningTurn(t1, "active"),
+      Story.when(Thread.steer(t1, "and this")),
+      Story.call(Provider.steerTurn, { threadId: t1, text: "and this" }),
+      Story.succeed(Provider.steerTurn),
+      Story.reconcile("startup"),
+      Story.runs(t1, ["cancelled"]),
+      Story.when(Thread.steerFollowUp(t1)),
+      Story.runs(t1, ["cancelled", "queued:held"]),
+      holdShows(t1, { cause: "steer_unconfirmed", messageCount: 1, step: "resume" }),
+
+      Story.when(Thread.resumeQueue(t1)),
+      Story.turnStarts(t1, /and this$/),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["cancelled", "completed"]),
     );
   });
 

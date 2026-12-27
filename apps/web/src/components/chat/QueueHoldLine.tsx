@@ -1,16 +1,11 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import {
-  type QueueHoldNotice,
-  queueHoldNotice,
-  releaseQueueHold,
-} from "@t3tools/client-runtime/state/queue-hold";
+import { type HeldProviderSettings, queueHoldCard } from "@t3tools/client-runtime/state/queue-hold";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { useNavigate } from "@tanstack/react-router";
 import { msg, useMessages } from "gt-react";
 import { CirclePauseIcon } from "lucide-react";
 import { useState } from "react";
@@ -31,10 +26,10 @@ export function QueueHoldLine(props: {
   readonly workspaceMissing: boolean;
   /** Continues the limited run with the composer's settings, then releases the queue. */
   readonly onContinueThread: () => Promise<void>;
+  readonly onOpenProviderSettings: (settings: HeldProviderSettings) => void;
 }) {
   const { environmentId, threadId } = props;
   const messages = useMessages();
-  const navigate = useNavigate();
   const projection = useQuietThreadProjection(scopeThreadRef(environmentId, threadId))?.projection;
   const serverConfig = useServerConfigs().get(environmentId) ?? null;
   const resumeQueue = useAtomCommand(threadEnvironment.resumeThreadQueue, {
@@ -44,27 +39,30 @@ export function QueueHoldLine(props: {
     reportFailure: false,
   });
   const [busy, setBusy] = useState(false);
-  const notice = projection
-    ? queueHoldNotice(projection, serverConfig, props.workspaceMissing, messages)
-    : null;
-  if (notice === null) return null;
-  const { action } = notice;
+  const card =
+    projection === undefined
+      ? null
+      : queueHoldCard({
+          environmentId,
+          projection,
+          config: serverConfig,
+          workspaceMissing: props.workspaceMissing,
+          canOperate: props.canOperateThread,
+          commands: {
+            resumeQueue,
+            retryWorkspacePreparation,
+            continueThread: props.onContinueThread,
+            openProviderSettings: props.onOpenProviderSettings,
+          },
+          resolve: messages,
+        });
+  if (card === null) return null;
+  const { title, hint, button } = card;
 
   const press = async () => {
-    if (action === null || busy) return;
-    if (action.kind === "open_provider_settings") {
-      void navigate({ to: "/settings/providers", search: { environmentId } });
-      return;
-    }
+    if (button === null || busy) return;
     setBusy(true);
-    const result = await releaseQueueHold({
-      environmentId,
-      threadId,
-      action,
-      resumeQueue,
-      retryWorkspacePreparation,
-      continueThread: props.onContinueThread,
-    });
+    const result = await button.press();
     setBusy(false);
     if (result?._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     toastManager.add({
@@ -77,35 +75,18 @@ export function QueueHoldLine(props: {
   };
 
   return (
-    <QueueHoldNoticeLine
-      notice={notice}
-      canOperateThread={props.canOperateThread}
-      disabled={busy || props.disabled}
-      onPress={() => void press()}
-    />
-  );
-}
-
-export function QueueHoldNoticeLine(props: {
-  readonly notice: QueueHoldNotice;
-  readonly canOperateThread: boolean;
-  readonly disabled: boolean;
-  readonly onPress: () => void;
-}) {
-  const { title, hint, action } = props.notice;
-  return (
     <ThreadNowLine
       item={{
-        id: "queue-hold",
+        id: `queue-hold:${threadId}`,
         icon: <CirclePauseIcon />,
         title,
         description: hint ?? undefined,
         actions:
-          action !== null && props.canOperateThread ? (
-            <InlineButton disabled={props.disabled} onClick={props.onPress}>
-              {action.label}
+          button === null ? undefined : (
+            <InlineButton disabled={busy || props.disabled} onClick={() => void press()}>
+              {button.label}
             </InlineButton>
-          ) : undefined,
+          ),
       }}
     />
   );

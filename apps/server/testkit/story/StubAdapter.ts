@@ -25,6 +25,8 @@ import { makeProviderSession, makeProviderThread } from "../PersistenceFixtures.
 
 export interface StoryProviderConfig {
   readonly driver?: string;
+  /** Whether the server's settings have the instance on, as they do by default. */
+  readonly enabled?: boolean;
   readonly capabilities?: Partial<
     Omit<OrchestrationV2ProviderCapabilities, "turns" | "threads" | "sessions">
   > & {

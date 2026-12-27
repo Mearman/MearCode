@@ -1,9 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   cancelHeldRuns,
-  heldRunIdsReleasedBySend,
+  heldRunIdsStartedBySend,
   heldSendNotice,
-  queueHoldNotice,
 } from "@t3tools/client-runtime/state/queue-hold";
 import {
   atomCommandFailureMessage,
@@ -17,10 +16,10 @@ import { useState } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
-import { openAppLink } from "../../navigation/rootNavigation.ts";
+import { openTabDetail } from "../../navigation/rootNavigation.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
-import { releaseHold } from "../../state/threadRun.ts";
+import { queueHoldCommands } from "../../state/threadRun.ts";
 import {
   environmentThreadDetails,
   environmentThreadShells,
@@ -29,6 +28,7 @@ import {
 import { Button } from "../../ui/Button.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { showAlert } from "../../ui/uikit.ts";
+import { threadQueueHoldCard } from "./queueHoldCard.logic.ts";
 import { useMissingWorkspace } from "./useThreadWorkspace.ts";
 
 type HoldTarget = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
@@ -49,19 +49,32 @@ export function QueueHoldCard(props: {
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const [busy, setBusy] = useState(false);
-  const notice = projection ? queueHoldNotice(projection, serverConfig, workspaceMissing, m) : null;
-  if (notice === null) return null;
-  const { action } = notice;
+  const card =
+    projection === undefined
+      ? null
+      : threadQueueHoldCard({
+          environmentId,
+          projection,
+          serverConfig,
+          workspaceMissing,
+          canOperate,
+          commands: queueHoldCommands(target),
+          onLeave: props.onLeave,
+          openProviderSettings: ({ instanceId, projectId }) =>
+            openTabDetail("SettingsTab", "Provider", {
+              environmentId,
+              instanceId,
+              ...(projectId === null ? {} : { projectId }),
+            }),
+          resolve: m,
+        });
+  if (card === null) return null;
+  const { title, hint, button } = card;
 
   const press = async () => {
-    if (action === null || busy) return;
-    if (action.kind === "open_provider_settings") {
-      props.onLeave?.();
-      openAppLink({ kind: "settings", screen: { name: "Providers" } });
-      return;
-    }
+    if (button === null || busy) return;
     setBusy(true);
-    const result = await releaseHold(target, action);
+    const result = await button.press();
     setBusy(false);
     if (result?._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     void showAlert(mNow(msg("Could not resume queue")), atomCommandFailureMessage(result, mNow));
@@ -73,15 +86,15 @@ export function QueueHoldCard(props: {
       style={{ background: theme.screen, borderColor: theme.border, cornerRadius: 16 }}
     >
       <Text fontSize={14} fontWeight="medium" color={theme.foreground} numberOfLines={0}>
-        {notice.title}
+        {title}
       </Text>
-      {notice.hint === null ? null : (
+      {hint === null ? null : (
         <Text fontSize={14} color={theme.muted} numberOfLines={0}>
-          {notice.hint}
+          {hint}
         </Text>
       )}
-      {action !== null && canOperate ? (
-        <Button label={action.label} compact disabled={busy} onPress={() => void press()} />
+      {button !== null ? (
+        <Button label={button.label} compact disabled={busy} onPress={() => void press()} />
       ) : null}
     </View>
   );
@@ -93,11 +106,12 @@ export function HeldSendNotice(props: { readonly target: HoldTarget }) {
   const theme = useTheme();
   const m = useMessages();
   const projection = useAtomValue(
-    environmentThreadDetails.threadOutlineAtom(props.target),
+    environmentThreadDetails.quietThreadAtom(props.target),
   )?.projection;
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const [cancelling, setCancelling] = useState(false);
-  const runIds = projection ? heldRunIdsReleasedBySend(projection) : [];
+  const runIds = projection ? heldRunIdsStartedBySend(projection, serverConfig) : [];
   if (runIds.length === 0) return null;
   const notice = heldSendNotice(runIds.length, m);
   const cancelAll = async () => {

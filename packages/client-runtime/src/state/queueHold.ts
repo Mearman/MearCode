@@ -1,11 +1,11 @@
-import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
   describeQueueHold,
-  heldRunsReleasedBySend,
+  heldRunsStartedBySend,
   type QueueHold,
-  type QueueReleaseStep,
 } from "@t3tools/shared/queueHold";
 import { isAutomaticCompletionRun } from "@t3tools/shared/queuedRunOrder";
 import { instanceDisabledForProject } from "@t3tools/shared/queueWait";
@@ -33,18 +33,48 @@ type Command<Input, E> = (request: {
   readonly input: Input;
 }) => Promise<AtomCommandResult<unknown, E>>;
 
-/** What pressing the hold's button does. `open_provider_settings` is a page and not a command. */
-export type QueueHoldAction =
-  | Extract<QueueReleaseStep, { kind: "resume" | "continue_limited_run" | "retry_worktree" }>
-  | { readonly kind: "open_provider_settings" };
+/** The settings page where a disabled provider can be enabled for the held thread. */
+export interface HeldProviderSettings {
+  readonly environmentId: EnvironmentId;
+  readonly instanceId: ProviderInstanceId;
+  /** Set when the thread's project turned the provider off, so the machine's switch does not help. */
+  readonly projectId: ProjectId | null;
+}
 
-export interface QueueHoldNotice {
+export interface QueueHoldCommands<E> {
+  readonly resumeQueue: Command<ResumeThreadQueueInput, E>;
+  readonly retryWorkspacePreparation: Command<RetryWorkspacePreparationInput, E>;
+  /** Continues the limited run, then releases the queue. Gives nothing when it shows its own failure. */
+  readonly continueThread: (runId: RunId) => Promise<AtomCommandResult<unknown, E> | void>;
+  readonly openProviderSettings: (settings: HeldProviderSettings) => void;
+}
+
+export interface QueueHoldCard<E> {
   /** Why the queue stopped and how many messages wait. */
   readonly title: string;
   /** What has to come before the queue can go on. */
   readonly hint: string | null;
-  /** Null when the step is not one press, such as ending background work. */
-  readonly action: (QueueHoldAction & { readonly label: string }) | null;
+  /** Null when the step is not one press, such as ending background work, or not allowed here. */
+  readonly button: {
+    readonly label: string;
+    readonly press: () => Promise<AtomCommandResult<unknown, E> | void>;
+  } | null;
+}
+
+type HoldConfig = Pick<ServerConfig, "environment" | "settings"> | null;
+
+function holdFacts(projection: ThreadStructure, config: HoldConfig) {
+  return {
+    ...(config === null
+      ? {}
+      : {
+          isProviderDisabled: (instanceId: ProviderInstanceId) =>
+            instanceDisabledForProject(config.settings, projection.thread.projectId, instanceId),
+        }),
+    // A watched pull request keeps no provider session busy, so it does not hold the queue.
+    hasBackgroundWork: () =>
+      deriveThreadPendingBackgroundTasks(projection).some((task) => !isPullRequestWatchTask(task)),
+  };
 }
 
 function holdReason(hold: QueueHold, recordsCauses: boolean, resolve: M): string {
@@ -54,78 +84,97 @@ function holdReason(hold: QueueHold, recordsCauses: boolean, resolve: M): string
     : resolve(HELD_BY[hold.cause]);
 }
 
-function presentStep(
-  projection: ThreadStructure,
-  step: QueueReleaseStep,
-  resolve: M,
-): Pick<QueueHoldNotice, "hint" | "action"> {
-  switch (step.kind) {
-    case "resume":
-      return { hint: null, action: { ...step, label: resolve(msg("Resume queue")) } };
-    case "continue_limited_run": {
-      const resumableRunId = deriveResumableRunId(
-        projection,
-        deriveThreadStructureRuntime(projection),
-      );
-      if (resumableRunId !== step.runId) {
-        return { hint: resolve(msg("Send a message to continue the thread")), action: null };
-      }
-      if (!canResumeThread(projection, resumableRunId, true)) {
-        return { hint: resolve(msg("Answer the open request first")), action: null };
-      }
-      return {
-        hint: resolve(msg("Continue the thread first")),
-        action: { ...step, label: resolve(msg("Continue thread")) },
-      };
-    }
-    case "retry_worktree":
-      return {
-        hint: resolve(msg("The worktree has to be set up first")),
-        action: { ...step, label: resolve(msg("Retry worktree setup")) },
-      };
-    case "restore_workspace":
-      return { hint: resolve(msg("The workspace folder has to be found first")), action: null };
-    case "enable_provider":
-      return {
-        hint: resolve(msg("Enable the provider, or edit the message to choose another model")),
-        action: {
-          kind: "open_provider_settings",
-          label: resolve(msg("Open provider settings")),
-        },
-      };
-    case "end_background_work":
-      return {
-        hint: resolve(msg("Stop the background work or wait for it to finish")),
-        action: null,
-      };
-  }
-}
-
 /**
  * The held queue of a thread that has nothing running: why, how many messages wait and the way on.
  * Null while something runs or no message waits for a person. A server that records no hold causes
  * shows no cause, only the hold.
  */
-export function queueHoldNotice(
-  projection: ThreadStructure,
-  config: Pick<ServerConfig, "environment" | "settings"> | null,
-  workspaceMissing: boolean,
-  resolve: M = mSource,
-): QueueHoldNotice | null {
+export function queueHoldCard<E>(input: {
+  readonly environmentId: EnvironmentId;
+  readonly projection: ThreadStructure;
+  readonly config: HoldConfig;
+  readonly workspaceMissing: boolean;
+  /** Whether this connection may change the thread. Without it the card only says why. */
+  readonly canOperate: boolean;
+  readonly commands: QueueHoldCommands<E>;
+  readonly resolve?: M;
+}): QueueHoldCard<E> | null {
+  const { environmentId, projection, config, commands, resolve = mSource } = input;
+  const { id: threadId, projectId } = projection.thread;
   const hold = describeQueueHold(projection, {
     now: DateTime.nowUnsafe(),
-    workspaceMissing,
-    ...(config === null
-      ? {}
-      : {
-          isProviderDisabled: (instanceId) =>
-            instanceDisabledForProject(config.settings, projection.thread.projectId, instanceId),
-        }),
-    // A watched pull request keeps no provider session busy, so it does not hold the queue.
-    hasBackgroundWork: () =>
-      deriveThreadPendingBackgroundTasks(projection).some((task) => !isPullRequestWatchTask(task)),
+    workspaceMissing: input.workspaceMissing,
+    ...holdFacts(projection, config),
   });
   if (hold === null) return null;
+  const { step } = hold;
+  const present = (): Pick<QueueHoldCard<E>, "hint" | "button"> => {
+    switch (step.kind) {
+      case "resume":
+        return {
+          hint: null,
+          button: {
+            label: resolve(msg("Resume queue")),
+            press: () => commands.resumeQueue({ environmentId, input: { threadId } }),
+          },
+        };
+      case "continue_limited_run": {
+        const resumableRunId = deriveResumableRunId(
+          projection,
+          deriveThreadStructureRuntime(projection),
+        );
+        if (resumableRunId !== step.runId) {
+          return { hint: resolve(msg("Send a message to continue the thread")), button: null };
+        }
+        if (!canResumeThread(projection, resumableRunId, true)) {
+          return { hint: resolve(msg("Answer the open request first")), button: null };
+        }
+        return {
+          hint: resolve(msg("Continue the thread first")),
+          button: {
+            label: resolve(msg("Continue thread")),
+            press: () => commands.continueThread(step.runId),
+          },
+        };
+      }
+      case "retry_worktree":
+        return {
+          hint: resolve(msg("The worktree has to be set up first")),
+          button: {
+            label: resolve(msg("Retry worktree setup")),
+            press: () =>
+              commands.retryWorkspacePreparation({
+                environmentId,
+                input: { threadId, runId: step.runId },
+              }),
+          },
+        };
+      case "restore_workspace":
+        return { hint: resolve(msg("The workspace folder has to be found first")), button: null };
+      case "enable_provider": {
+        const instanceId = step.providerInstanceId;
+        const override =
+          config?.settings.projectSettingsOverrides[projectId]?.providerInstances?.[instanceId];
+        return {
+          hint: resolve(msg("Enable the provider, or edit the message to choose another model")),
+          button: {
+            label: resolve(msg("Open provider settings")),
+            press: async () =>
+              commands.openProviderSettings({
+                environmentId,
+                instanceId,
+                projectId: override?.enabled === false ? projectId : null,
+              }),
+          },
+        };
+      }
+      case "end_background_work":
+        return {
+          hint: resolve(msg("Stop the background work or wait for it to finish")),
+          button: null,
+        };
+    }
+  };
   const reason = holdReason(
     hold,
     config?.environment.capabilities.queueWaitReasons === true,
@@ -141,43 +190,23 @@ export function queueHoldNotice(
       },
     )}`,
   );
+  const { hint, button } = present();
   return {
     title: count === 0 ? reason : `${reason} · ${waiting}`,
-    ...presentStep(projection, hold.step, resolve),
+    hint,
+    button: input.canOperate ? button : null,
   };
 }
 
 /**
- * Runs the command behind a hold's button. `continueThread` also releases the queue after it, and
- * gives nothing when it shows its own failure.
+ * The held messages that run with the next message from the composer. One that the server would
+ * hold again, such as for a disabled provider, is not among them. Automatic notices are not messages.
  */
-export function releaseQueueHold<E>(input: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly action: Exclude<QueueHoldAction, { kind: "open_provider_settings" }>;
-  readonly resumeQueue: Command<ResumeThreadQueueInput, E>;
-  readonly retryWorkspacePreparation: Command<RetryWorkspacePreparationInput, E>;
-  readonly continueThread: () => Promise<AtomCommandResult<unknown, E> | void>;
-}): Promise<AtomCommandResult<unknown, E> | void> {
-  const { action, environmentId, threadId } = input;
-  switch (action.kind) {
-    case "resume":
-      return input.resumeQueue({ environmentId, input: { threadId } });
-    case "retry_worktree":
-      return input.retryWorkspacePreparation({
-        environmentId,
-        input: { threadId, runId: action.runId },
-      });
-    case "continue_limited_run":
-      return input.continueThread();
-  }
-}
-
-/** The held messages that the next message from the composer starts too. Automatic notices are not messages. */
-export function heldRunIdsReleasedBySend(
-  projection: Pick<ThreadStructure, "thread" | "runs" | "messages">,
+export function heldRunIdsStartedBySend(
+  projection: ThreadStructure,
+  config: HoldConfig,
 ): ReadonlyArray<RunId> {
-  return heldRunsReleasedBySend(projection)
+  return heldRunsStartedBySend(projection, holdFacts(projection, config))
     .filter((run) => !isAutomaticCompletionRun(projection, run))
     .map((run) => run.id);
 }

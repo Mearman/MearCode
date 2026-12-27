@@ -1,5 +1,6 @@
 import type { ProviderInstanceDescription } from "@t3tools/client-runtime/provider-instance-settings";
 import { providerModelLists, shownModelsLabel } from "@t3tools/client-runtime/provider-models";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
@@ -14,11 +15,13 @@ export function ProviderModelsRow(props: {
   readonly environment: SettingsTarget;
   readonly description: ProviderInstanceDescription;
   readonly providers: ReadonlyArray<ServerProvider>;
+  /** The project that the provider's page was opened for. */
+  readonly projectId: ProjectId | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation();
-  const { environment, description, providers } = props;
+  const { environment, description, providers, projectId } = props;
   if (description.definition === undefined) return null;
   const lists = providerModelLists({
     description,
@@ -35,6 +38,7 @@ export function ProviderModelsRow(props: {
           pushSettingsPage(navigation, "SettingsProviderModels", {
             environmentId: environment.environmentId,
             instanceId: description.row.instanceId,
+            ...(projectId === undefined ? {} : { projectId }),
           })
         }
       />

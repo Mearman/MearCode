@@ -3,19 +3,15 @@ import { useNavigation } from "@react-navigation/native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   cancelHeldRuns,
-  heldRunIdsReleasedBySend,
+  heldRunIdsStartedBySend,
   heldSendNotice,
-  queueHoldNotice,
-  releaseQueueHold,
 } from "@t3tools/client-runtime/state/queue-hold";
-import { resumeThread } from "@t3tools/client-runtime/state/resume-thread";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { type EnvironmentId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
@@ -33,6 +29,8 @@ import { environmentThreadDetails, threadEnvironment } from "../../state/threads
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useComposerDraftSettings } from "../../state/use-composer-drafts";
 import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/remoteRegistration";
+import { pushSettingsPage } from "../settings/settings-navigation";
+import { threadQueueHoldCard } from "./queueHoldCard.logic";
 import { useMissingWorkspace } from "./useThreadWorkspace";
 
 type HoldTarget = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
@@ -60,47 +58,39 @@ export function QueueHoldCard(props: { readonly target: HoldTarget }) {
   const startTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
   const draftSettings = useComposerDraftSettings(scopedThreadKey(environmentId, threadId));
   const [busy, setBusy] = useState(false);
-  const notice = projection ? queueHoldNotice(projection, serverConfig, workspaceMissing, m) : null;
-  if (notice === null || projection === undefined) return null;
-  const { action } = notice;
+  const card =
+    projection === undefined
+      ? null
+      : threadQueueHoldCard({
+          environmentId,
+          projection,
+          serverConfig,
+          workspaceMissing,
+          canOperate,
+          picks: draftSettings,
+          commands: {
+            resumeQueue,
+            retryWorkspacePreparation,
+            setRuntimeMode,
+            setInteractionMode,
+            startTurn,
+          },
+          openProviderSettings: ({ instanceId, projectId }) =>
+            pushSettingsPage(navigation, "SettingsProvider", {
+              environmentId,
+              instanceId,
+              ...(projectId === null ? {} : { projectId }),
+            }),
+          newMessageId: () => MessageId.make(uuidv4()),
+          resolve: m,
+        });
+  if (card === null) return null;
+  const { title, hint, button } = card;
 
   const press = async () => {
-    if (action === null || busy) return;
-    if (action.kind === "open_provider_settings") {
-      navigation.navigate("SettingsProviderAccounts");
-      return;
-    }
+    if (button === null || busy) return;
     setBusy(true);
-    const result = await releaseQueueHold({
-      environmentId,
-      threadId,
-      action,
-      resumeQueue,
-      retryWorkspacePreparation,
-      continueThread: () =>
-        resumeThread({
-          thread: {
-            environmentId,
-            id: threadId,
-            runtimeMode: projection.thread.runtimeMode,
-            interactionMode: projection.thread.interactionMode,
-          },
-          resumableRunId: action.kind === "continue_limited_run" ? action.runId : null,
-          queueHeld: projection.runs.some(
-            (run) => run.status === "queued" && run.queueHeld === true,
-          ),
-          // As the composer's Resume: with what is picked there.
-          runtimeMode: draftSettings.runtimeMode ?? projection.thread.runtimeMode,
-          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          modelSelection: draftSettings.modelSelection ?? null,
-          messageId: MessageId.make(uuidv4()),
-          createdAt: new Date().toISOString(),
-          setRuntimeMode,
-          setInteractionMode,
-          startTurn,
-          resumeQueue,
-        }),
-    });
+    const result = await button.press();
     setBusy(false);
     if (result?._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) return;
@@ -110,6 +100,8 @@ export function QueueHoldCard(props: { readonly target: HoldTarget }) {
       );
       return;
     }
+    // Opening the settings gives no result and starts no work.
+    if (result === undefined) return;
     armAgentAwarenessLiveActivityForLocalWork({
       environmentId,
       threadTitle: shell?.title ?? "",
@@ -121,13 +113,11 @@ export function QueueHoldCard(props: { readonly target: HoldTarget }) {
 
   return (
     <View className="mx-3 mb-2 gap-2 rounded-xl border border-border-subtle bg-screen p-3">
-      <Text className="text-sm font-t3-medium text-foreground">{notice.title}</Text>
-      {notice.hint === null ? null : (
-        <Text className="text-sm text-foreground-secondary">{notice.hint}</Text>
-      )}
-      {action !== null && canOperate ? (
+      <Text className="text-sm font-t3-medium text-foreground">{title}</Text>
+      {hint === null ? null : <Text className="text-sm text-foreground-secondary">{hint}</Text>}
+      {button !== null ? (
         <Button
-          label={action.label}
+          label={button.label}
           size="compact"
           loading={busy}
           disabled={busy}
@@ -144,12 +134,13 @@ export function HeldSendNotice(props: { readonly target: HoldTarget }) {
   const gt = useGT();
   const m = useMessages();
   const projection = useAtomValue(
-    environmentThreadDetails.threadOutlineAtom(props.target),
+    environmentThreadDetails.quietThreadAtom(props.target),
   )?.projection;
+  const serverConfig = useEnvironmentServerConfig(environmentId);
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun, { reportFailure: false });
   const [cancelling, setCancelling] = useState(false);
-  const runIds = projection ? heldRunIdsReleasedBySend(projection) : [];
+  const runIds = projection ? heldRunIdsStartedBySend(projection, serverConfig) : [];
   if (runIds.length === 0) return null;
   const notice = heldSendNotice(runIds.length, m);
   const cancelAll = async () => {
