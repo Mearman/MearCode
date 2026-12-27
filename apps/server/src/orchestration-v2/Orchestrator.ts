@@ -622,6 +622,8 @@ type QueuedRunCancelCommand = Extract<
 > & {
   /** The command a caller sent, when this carries it out. Its receipt records that type. */
   readonly sentAs?: "run.interrupt";
+  /** Cancels only a timed run that nobody edited, and records it as skipped for the message `by`. */
+  readonly replaced?: { readonly messageId: MessageId; readonly by: MessageId };
 };
 type DispatchCommand =
   | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" | "queued-run.cancel" }>
@@ -20372,6 +20374,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchQueuedRunReorder(command, events);
         break;
       case "queued-run.cancel":
+        if (command.replaced !== undefined) {
+          const { messageId, by } = command.replaced;
+          const timed = yield* eventSink
+            .readTimedOccurrences([messageId])
+            .pipe(mapDispatchError(command));
+          if (!timed.has(messageId)) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: `Run ${command.runId} is no longer a timed run.`,
+            });
+          }
+          timedOccurrences = { type: "replaced", messageIds: [messageId], by };
+        }
         updateDelegatedCompletionOnlyRunId = yield* dispatchQueuedRunCancel(command, events);
         break;
       case "queued-run.edit":

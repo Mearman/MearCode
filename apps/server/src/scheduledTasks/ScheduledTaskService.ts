@@ -760,7 +760,7 @@ export const layer = Layer.effect(
       WHERE task_id = ${id}
     `.pipe(NodeSqliteClient.readOnly);
 
-    const findTaskWithOutcome = Effect.fn("ScheduledTaskService.findTask")(function* (
+    const findTask = Effect.fn("ScheduledTaskService.findTask")(function* (
       id: ScheduledTaskId,
       origin?: WebhookOrigin | null,
     ) {
@@ -771,16 +771,10 @@ export const layer = Layer.effect(
       );
       const row = rows[0];
       if (row === undefined) return null;
-      return {
-        task: withPolicy(
-          yield* decodeRow(row, origin === undefined ? yield* readWebhookOrigin : origin),
-        ),
-        pendingMessageId: row.pending_outcome_message_id,
-      };
+      return withPolicy(
+        yield* decodeRow(row, origin === undefined ? yield* readWebhookOrigin : origin),
+      );
     });
-
-    const findTask = (id: ScheduledTaskId, origin?: WebhookOrigin | null) =>
-      findTaskWithOutcome(id, origin).pipe(Effect.map((found) => found?.task ?? null));
 
     // A run's turn can finish before runTask records it, so wait for the completion write.
     const findSettled = Effect.fn("ScheduledTaskService.findSettled")(function* (
@@ -1091,28 +1085,32 @@ export const layer = Layer.effect(
         ),
     );
 
-    const timedAmong = (messageIds: ReadonlyArray<MessageId>) =>
-      TimedOccurrences.timedAmong(messageIds).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+    const withSql = Effect.provideService(SqlClient.SqlClient, sql);
 
-    // Reads only queued runs (and, for fresh-session tasks, any runs awaiting background work)
+    // Reads only queued and active runs (and, for fresh-session tasks, any runs awaiting background work)
     // plus their messages, so the cost per due interval stays bounded regardless of run history.
     const unfinishedOccurrence = Effect.fn("ScheduledTaskService.unfinishedOccurrence")(function* (
       taskId: ScheduledTaskId,
       threadId: ThreadId,
       freshSession: boolean,
     ) {
-      const { runs: queuedRuns, providerThreads } = freshSession
+      const waitingOrActive = ["queued", ...ThreadManagementService.ACTIVE_RUN_STATUSES] as const;
+      const {
+        thread,
+        runs: liveRuns,
+        providerThreads,
+      } = freshSession
         ? yield* threadManagement.getThreadRecords(threadId, ["runs", "providerThreads"], {
-            runStatuses: ["queued"],
+            runStatuses: waitingOrActive,
             providerThreadsWithPendingBackgroundTasksOnly: true,
           })
         : {
             ...(yield* threadManagement.getThreadRecords(threadId, ["runs"], {
-              runStatuses: ["queued"],
+              runStatuses: waitingOrActive,
             })),
             providerThreads: [],
           };
-      const queued = queuedRuns.filter((run) => run.status === "queued");
+      const queued = liveRuns.filter((run) => run.status === "queued");
       // A fresh session leaves the previous one alive, so an occurrence still waiting on its
       // background work would resume beside the next one.
       const awaitingRunIds = new Set(
@@ -1146,17 +1144,26 @@ export const layer = Layer.effect(
         return { state: "awaiting" as const };
       }
       // A webhook delivery or "Run now" that waits is a request of its own, and so is an edited run.
-      const timed = yield* timedAmong([...taskMessages.keys()]);
+      const timed = yield* TimedOccurrences.timedAmong([...taskMessages.keys()]).pipe(withSql);
       const occurrences = queued
         .filter((run) => timed.has(run.userMessageId))
         .toSorted((left, right) => left.ordinal - right.ordinal);
       const [firstQueued] = occurrences;
       const message = firstQueued && taskMessages.get(firstQueued.userMessageId);
-      return firstQueued !== undefined &&
-        message !== undefined &&
-        !occurrences.some((run) => run.queueHeld === true)
-        ? { state: "queued" as const, runId: firstQueued.id, message }
-        : null;
+      if (firstQueued === undefined || message === undefined) return null;
+      const held = occurrences.some((run) => run.queueHeld === true);
+      return {
+        state: "queued" as const,
+        run: firstQueued,
+        message,
+        held,
+        // A newer run would start, or at least be free of what holds this one.
+        startsIfReplaced:
+          held &&
+          liveRuns.length === queued.length &&
+          (firstQueued.queueHoldCause !== "worktree_missing" || thread.worktreePath !== null),
+        alone: occurrences.length === 1,
+      };
     });
 
     // The run already started the thread, so a failed write only costs the binding.
@@ -1503,6 +1510,33 @@ export const layer = Layer.effect(
       }),
     );
 
+    // A task pointed at another thread leaves its waiting run where no later one would replace it.
+    // Done after the new run is sent, so a refused send keeps the old one.
+    const skipWaitingElsewhere = Effect.fn("ScheduledTaskService.skipWaitingElsewhere")(
+      function* (taskId: ScheduledTaskId, threadId: ThreadId | null, by: MessageId) {
+        for (const sent of yield* TimedOccurrences.sentElsewhere(taskId, threadId).pipe(withSql)) {
+          const { runs } = yield* threadManagement.getThreadRecords(sent.threadId, ["runs"], {
+            runStatuses: ["queued"],
+          });
+          const run = runs.find(
+            (candidate) =>
+              candidate.status === "queued" && candidate.userMessageId === sent.messageId,
+          );
+          if (run === undefined) continue;
+          yield* threadManagement.dispatch({
+            type: "queued-run.cancel",
+            commandId: CommandId.make(`scheduled-task-replace:${run.id}`),
+            threadId: sent.threadId,
+            runId: run.id,
+            replaced: { messageId: sent.messageId, by },
+          });
+        }
+      },
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not skip a run that waits in a task's earlier thread.", cause),
+      ),
+    );
+
     // Passed: exit 0. Skipped: any other exit. A string: the command could not finish.
     const checkGate = Effect.fn("ScheduledTaskService.checkGate")(function* (
       task: ScheduledTask,
@@ -1580,8 +1614,8 @@ export const layer = Layer.effect(
       let persistedWebhook = false;
       const run = Effect.gen(function* () {
         // Re-read stale poll snapshots so deleted, paused or postponed tasks cannot fire.
-        const found = yield* findTaskWithOutcome(task.id);
-        if (found === null) {
+        const active = yield* findTask(task.id);
+        if (active === null) {
           if (webhook !== undefined) {
             return yield* new WebhookDeliverySkipped({
               reason: "The task was deleted before this delivery ran.",
@@ -1592,7 +1626,6 @@ export const layer = Layer.effect(
           }
           return { task, threadId: null, dispatchFailed: false };
         }
-        const { task: active, pendingMessageId } = found;
         if (
           webhook !== undefined &&
           (yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${webhook.deliveryId} AND state = 'completed'`.pipe(
@@ -1631,17 +1664,19 @@ export const layer = Layer.effect(
           active.threadId !== null;
         if (checksQueuedRun && active.threadId !== null) {
           const threadId = ThreadId.make(active.threadId);
+          // Not the task's last run: a "Run now" sent since does not settle an earlier timed steer.
+          const latestTimed = yield* TimedOccurrences.latest(active.id).pipe(
+            withSql,
+            Effect.mapError((cause) =>
+              taskError("Could not read the last timed run.", { taskId: active.id, cause }),
+            ),
+          );
           // A promoted message has left the queue. Check delivery first so a declined steer
           // that moves back to the queue is covered by the lookup below.
           if (
-            pendingMessageId !== null &&
+            latestTimed !== null &&
             scheduledTaskEffectiveSendMode(active) === "auto" &&
-            (yield* timedAmong([pendingMessageId]).pipe(
-              Effect.mapError((cause) =>
-                taskError("Could not check what sent the last run.", { taskId: active.id, cause }),
-              ),
-            )).has(pendingMessageId) &&
-            (yield* threadManagement.hasUnreadSteer(threadId, pendingMessageId).pipe(
+            (yield* threadManagement.hasUnreadSteer(threadId, latestTimed).pipe(
               Effect.mapError((cause) =>
                 taskError("Could not check scheduled steer delivery.", {
                   taskId: active.id,
@@ -1661,6 +1696,7 @@ export const layer = Layer.effect(
           if (occurrence !== null) {
             const promotes =
               occurrence.state === "queued" &&
+              !occurrence.held &&
               scheduledTaskThreadMode(active) === "continue" &&
               active.sendMode === "auto" &&
               !isSlashCommand(occurrence.message);
@@ -1675,19 +1711,39 @@ export const layer = Layer.effect(
                 .steerQueuedRun({
                   threadId,
                   commandId: CommandId.make(
-                    `scheduled-task-steer-queued:${occurrence.runId}:${startedAtIso}`,
+                    `scheduled-task-steer-queued:${occurrence.run.id}:${startedAtIso}`,
                   ),
-                  queuedRunId: occurrence.runId,
+                  queuedRunId: occurrence.run.id,
                 })
                 .pipe(
                   Effect.catch((error) =>
                     Effect.logWarning("Could not steer queued scheduled task", {
                       taskId: active.id,
-                      queuedRunId: occurrence.runId,
+                      queuedRunId: occurrence.run.id,
                       reason: error._tag,
                     }).pipe(Effect.as(false)),
                   ),
                 ));
+            // A copy in the same place would change nothing, and would leave a cancelled run in the
+            // thread's history at every interval of a long turn or usage limit.
+            if (
+              occurrence.state === "queued" &&
+              !steered &&
+              occurrence.alone &&
+              !occurrence.startsIfReplaced &&
+              occurrence.message.text === active.prompt &&
+              (occurrence.run.freshContext === true) ===
+                (scheduledTaskThreadMode(active) === "fresh_session")
+            ) {
+              yield* rescheduleMissedRun(
+                active,
+                startedAt,
+                "previous occurrence still waiting",
+                undefined,
+                occurrence.message.id,
+              );
+              return { task: active, threadId: null, dispatchFailed: false };
+            }
             // Otherwise this run is sent, and the orchestrator puts it in the waiting one's place.
             if (steered || occurrence.state === "awaiting") {
               yield* rescheduleMissedRun(
@@ -1751,34 +1807,38 @@ export const layer = Layer.effect(
             : `${active.id}:webhook:${webhook.deliveryId}`;
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
 
+        const boundThreadId = active.threadId === null ? null : ThreadId.make(active.threadId);
+
         if (webhook === undefined) {
-          const start = markRunning(active.id, startedAtIso);
-          yield* trigger === "scheduled"
-            ? sql
-                .withTransaction(
-                  start.pipe(
-                    Effect.andThen(
-                      TimedOccurrences.record({
-                        taskId: active.id,
-                        messageId,
-                        sentAt: startedAtIso,
-                      }).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
-                    ),
-                  ),
-                )
-                .pipe(
-                  Effect.mapError((cause) =>
-                    isScheduledTaskError(cause)
-                      ? cause
-                      : taskError("Could not start the timed run.", { taskId: active.id, cause }),
-                  ),
-                )
-            : start;
+          yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* markRunning(active.id, startedAtIso);
+                yield* TimedOccurrences.forgetSkipped(active.id);
+                if (trigger === "scheduled") {
+                  yield* TimedOccurrences.record({
+                    taskId: active.id,
+                    threadId: boundThreadId,
+                    messageId,
+                    sentAt: startedAtIso,
+                  });
+                }
+              }),
+            )
+            .pipe(
+              withSql,
+              Effect.mapError((cause) =>
+                isScheduledTaskError(cause)
+                  ? cause
+                  : taskError("Could not start the run.", { taskId: active.id, cause }),
+              ),
+            );
         } else
           yield* sql
             .withTransaction(
               Effect.gen(function* () {
                 yield* markRunning(active.id, startedAtIso, webhook.deliveryId);
+                yield* TimedOccurrences.forgetSkipped(active.id).pipe(withSql);
                 // Recovery must distinguish this delivery from other windows waiting on the same task.
                 const pending =
                   yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running'
@@ -1798,7 +1858,6 @@ export const layer = Layer.effect(
         const prompt = webhook?.prompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
 
-        const boundThreadId = active.threadId === null ? null : ThreadId.make(active.threadId);
         // The orchestrator queues a steer-or-start prompt that would not join the running turn as is.
         const boundMode = scheduledTaskEffectiveSendMode(active);
 
@@ -1881,6 +1940,10 @@ export const layer = Layer.effect(
                   })),
                 ),
               );
+
+        if (trigger === "scheduled" && dispatch._tag === "Success") {
+          yield* skipWaitingElsewhere(active.id, boundThreadId, messageId);
+        }
 
         // A lost reply can hide a committed command. Check on the writer so a reader
         // failure cannot strand an immediate delivery's replay key without a retry window.
@@ -2045,6 +2108,8 @@ export const layer = Layer.effect(
       now: DateTime.DateTime,
       reason = "missed",
       runError?: string,
+      /** The message that still waits with the same prompt, when that is why this time is skipped. */
+      waiting?: MessageId,
     ) {
       const next = nextRunAt(task, now, task.nextRunAt);
       yield* Effect.logInfo("Skipping schedule task run", {
@@ -2054,7 +2119,7 @@ export const layer = Layer.effect(
         rescheduledTo: next,
       });
       // `task` can be a stale batch snapshot; a run or edit since then already moved the row on.
-      const updated = yield* sql`
+      const update = sql`
         UPDATE scheduled_tasks
         SET next_run_at = ${next},
             updated_at = ${iso(now)}
@@ -2073,7 +2138,25 @@ export const layer = Layer.effect(
           AND last_run_at IS ${task.lastRunAt}
           AND updated_at = ${task.updatedAt}
         RETURNING task_id
-      `.pipe(
+      `;
+      const updated = yield* (
+        waiting === undefined
+          ? update
+          : sql.withTransaction(
+              Effect.tap(update, (rows) =>
+                rows.length === 0
+                  ? Effect.void
+                  : TimedOccurrences.recordKeptWaiting({
+                      taskId: task.id,
+                      messageId: MessageId.make(
+                        `scheduled-task-message:${directRunFireKey(task.id, now, "scheduled")}`,
+                      ),
+                      dueAt: iso(now),
+                      waiting,
+                    }).pipe(withSql),
+              ),
+            )
+      ).pipe(
         Effect.mapError((cause) =>
           taskError("Could not reschedule missed schedule task run.", { taskId: task.id, cause }),
         ),

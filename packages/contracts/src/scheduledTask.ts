@@ -247,9 +247,9 @@ export const ScheduledTaskRunStatus = Schema.Literals(["never", "running", "succ
 export type ScheduledTaskRunStatus = typeof ScheduledTaskRunStatus.Type;
 
 /** Why a timed run was skipped. A closed list here, an open string on the wire. */
-export type ScheduledTaskSkipReason = "next_run_due";
+export type ScheduledTaskSkipReason = "next_run_due" | "previous_run_waiting";
 
-/** A timed run that never started. `at` is when it was sent to its thread's queue. */
+/** A timed run that never started. `at` is when it was due or sent to its thread's queue. */
 export const ScheduledTaskSkippedRun = Schema.Struct({
   at: IsoDateTime,
   /** A `ScheduledTaskSkipReason`. A string, so a reason from a newer server never fails the list. */
@@ -319,7 +319,7 @@ export const ScheduledTask = Schema.Struct({
   lastRunQueued: Schema.optional(Schema.Boolean),
   /** The last run was sent and its turn has not ended, so its status is not final yet. */
   lastRunInProgress: Schema.optional(Schema.Boolean),
-  /** The timed run before the latest one, when it was skipped. Cleared by the next timed run. */
+  /** The latest timed run that was skipped. Cleared when a run of any kind starts after it. */
   lastSkippedRun: Schema.optional(ScheduledTaskSkippedRun),
   runCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   /** Shell command run before each scheduled run; the run starts only if it exits 0. */

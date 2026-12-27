@@ -73,7 +73,8 @@ const peerSendUploads: ForkMigration = [
 ];
 
 // The runs that a task's schedule sent. One with no row was sent some other way, or a person edited
-// it while it waited. `skipped_by` is the message that took the place of one that had not started.
+// it while it waited. `thread_id` is empty for one that made its own thread. `skipped_by` is the message
+// that runs in place of one that was skipped, which may never have been sent.
 const timedOccurrences: ForkMigration = [
   11,
   "TimedOccurrences",
@@ -83,6 +84,7 @@ const timedOccurrences: ForkMigration = [
       CREATE TABLE fork_timed_occurrences (
         message_id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL,
+        thread_id TEXT,
         sent_at TEXT NOT NULL,
         skipped_by TEXT,
         skip_reason TEXT

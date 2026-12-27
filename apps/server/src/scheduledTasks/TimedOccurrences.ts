@@ -1,4 +1,4 @@
-import type { MessageId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { MessageId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScheduledTaskSkipReason } from "@t3tools/contracts/scheduledTask";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -13,33 +13,82 @@ export type TimedOccurrenceChange =
   /** A person changed the text, so it is a request of its own now. */
   | { readonly type: "edited"; readonly messageId: MessageId };
 
-/** Each later run replaces the one that waits, so older rows only matter for a run sent back. */
+/** Only the newest can wait or be an unread steer; older rows cover one that a thread sends back late. */
 const KEPT_PER_TASK = 20;
 
 const REPLACED: ScheduledTaskSkipReason = "next_run_due";
+const KEPT_WAITING: ScheduledTaskSkipReason = "previous_run_waiting";
 
-/**
- * Records that a task's schedule sent this message, and forgets which run was skipped before it.
- * Run it with the write that starts the run.
- */
+/** Forgets the skipped run a task shows. Run it with the write that starts any run of the task. */
+export const forgetSkipped = Effect.fn("TimedOccurrences.forgetSkipped")(function* (
+  taskId: ScheduledTaskId,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    DELETE FROM fork_timed_occurrences WHERE task_id = ${taskId} AND skipped_by IS NOT NULL
+  `;
+});
+
+/** Records that a task's schedule sent this message. Run it with the write that starts the run. */
 export const record = Effect.fn("TimedOccurrences.record")(function* (input: {
   readonly taskId: ScheduledTaskId;
+  /** Null for a run that makes its own thread. */
+  readonly threadId: ThreadId | null;
   readonly messageId: MessageId;
   readonly sentAt: string;
 }) {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
+    INSERT OR REPLACE INTO fork_timed_occurrences (message_id, task_id, thread_id, sent_at)
+    VALUES (${input.messageId}, ${input.taskId}, ${input.threadId}, ${input.sentAt})
+  `;
+  yield* sql`
     DELETE FROM fork_timed_occurrences
     WHERE task_id = ${input.taskId} AND message_id NOT IN (
-      SELECT message_id FROM fork_timed_occurrences
-      WHERE task_id = ${input.taskId} AND skipped_by IS NULL
+      SELECT message_id FROM fork_timed_occurrences WHERE task_id = ${input.taskId}
       ORDER BY sent_at DESC LIMIT ${KEPT_PER_TASK}
     )
   `;
+});
+
+/** Records a time that sent nothing, because the same prompt from an earlier time still waits. */
+export const recordKeptWaiting = Effect.fn("TimedOccurrences.recordKeptWaiting")(function* (input: {
+  readonly taskId: ScheduledTaskId;
+  readonly messageId: MessageId;
+  readonly dueAt: string;
+  readonly waiting: MessageId;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* forgetSkipped(input.taskId);
   yield* sql`
-    INSERT OR REPLACE INTO fork_timed_occurrences (message_id, task_id, sent_at)
-    VALUES (${input.messageId}, ${input.taskId}, ${input.sentAt})
+    INSERT INTO fork_timed_occurrences (message_id, task_id, sent_at, skipped_by, skip_reason)
+    VALUES (${input.messageId}, ${input.taskId}, ${input.dueAt}, ${input.waiting}, ${KEPT_WAITING})
   `;
+});
+
+/** The message that a task's schedule sent last, if nobody edited it since. */
+export const latest = Effect.fn("TimedOccurrences.latest")(function* (taskId: ScheduledTaskId) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly message_id: MessageId }>`
+    SELECT message_id FROM fork_timed_occurrences
+    WHERE task_id = ${taskId} AND skipped_by IS NULL
+    ORDER BY sent_at DESC LIMIT 1
+  `;
+  return rows[0]?.message_id ?? null;
+});
+
+/** What a task's schedule sent to other threads than this one, before the task was pointed here. */
+export const sentElsewhere = Effect.fn("TimedOccurrences.sentElsewhere")(function* (
+  taskId: ScheduledTaskId,
+  threadId: ThreadId | null,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly message_id: MessageId; readonly thread_id: ThreadId }>`
+    SELECT message_id, thread_id FROM fork_timed_occurrences
+    WHERE task_id = ${taskId} AND skipped_by IS NULL
+      AND thread_id IS NOT NULL AND thread_id IS NOT ${threadId}
+  `;
+  return rows.map((row) => ({ messageId: row.message_id, threadId: row.thread_id }));
 });
 
 /** The messages among these that a schedule sent and nobody edited. */

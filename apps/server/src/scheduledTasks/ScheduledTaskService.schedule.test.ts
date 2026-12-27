@@ -94,6 +94,7 @@ it.effect("a timed run takes the place of the one before it that has not started
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
     const threadId = ThreadId.make("thread:replaced");
+    const otherThreadId = ThreadId.make("thread:replaced:other");
     const projectId = ProjectId.make("project-replaced");
     const activeRunId = RunId.make("run:replaced:active");
     const activeNodeId = NodeId.make("node:replaced:active");
@@ -141,6 +142,13 @@ it.effect("a timed run takes the place of the one before it that has not started
             }),
           },
           {
+            id: EventId.make("seed:replaced:other-thread"),
+            type: "thread.created",
+            threadId: otherThreadId,
+            occurredAt: startAt,
+            payload: makeThread(otherThreadId, startAt, { projectId }),
+          },
+          {
             id: EventId.make("seed:replaced:provider-thread"),
             type: "provider-thread.updated",
             threadId,
@@ -157,7 +165,11 @@ it.effect("a timed run takes the place of the one before it that has not started
           },
         ],
       });
-      const addTask = (name: string, schedule: Record<string, unknown>) =>
+      const addTask = (
+        name: string,
+        schedule: Record<string, unknown>,
+        changes: Record<string, unknown> = {},
+      ) =>
         decodeUpsertInput({
           id: `scheduled-task:${name}`,
           title: name,
@@ -170,6 +182,7 @@ it.effect("a timed run takes the place of the one before it that has not started
           modelSelection: { instanceId: "codex", model: "gpt-5.4" },
           runtimeMode: "full-access",
           interactionMode: "default",
+          ...changes,
         }).pipe(
           Effect.flatMap(service.upsert),
           Effect.map(({ task }) => task),
@@ -205,21 +218,47 @@ it.effect("a timed run takes the place of the one before it that has not started
         2,
       );
 
-      // Each newer timed run keeps its task's place and the time it has waited since. "Run now" and
-      // each webhook delivery keep their own.
-      const after = yield* nextInterval;
-      expect(after.map(({ message }) => message.text)).toEqual([
+      // The same prompt still waits, so a further interval adds nothing to the thread.
+      const kept = yield* nextInterval;
+      expect(kept.map(({ message }) => message.text)).toEqual([
         ...before.map(({ message }) => message.text),
         "first",
         "hook",
         "hook",
       ]);
-      expect(after.slice(0, 2).map(({ run }) => DateTime.formatIso(run.requestedAt))).toEqual(
+      expect(kept.slice(0, 2).map(({ message }) => message.id)).toEqual(
+        before.map(({ message }) => message.id),
+      );
+      expect((yield* threadManagement.getThreadRecords(threadId, ["runs"])).runs).toHaveLength(6);
+      expect((yield* taskNamed(first.id)).lastSkippedRun).toEqual({
+        at: "2026-07-01T09:02:00.000Z",
+        reason: "previous_run_waiting",
+      });
+
+      // A changed prompt takes the place and the waiting time of the old one. A waiting run that a
+      // person edited is that person's request from then on, so the schedule sends its own beside it.
+      yield* addTask("first", { type: "interval", everyMs: 60_000 }, { prompt: "changed" });
+      yield* threadManagement.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make("command:replaced:edit"),
+        threadId,
+        runId: kept.find(({ message }) => message.scheduledTaskId === second.id)!.run.id,
+        text: "edited by a person",
+      });
+      const changed = yield* nextInterval;
+      const waitingTexts = [
+        ...before.map(({ message }) =>
+          message.text === "first" ? "changed" : "edited by a person",
+        ),
+        "first",
+        "hook",
+        "hook",
+        "second",
+      ];
+      expect(changed.map(({ message }) => message.text)).toEqual(waitingTexts);
+      expect(changed.slice(0, 2).map(({ run }) => DateTime.formatIso(run.requestedAt))).toEqual(
         before.map(({ run }) => DateTime.formatIso(run.requestedAt)),
       );
-      for (const { message } of before) {
-        expect(after.map((entry) => entry.message.id)).not.toContain(message.id);
-      }
       const replaced = yield* taskNamed(first.id);
       expect(replaced.lastSkippedRun).toEqual({
         at: "2026-07-01T09:01:00.000Z",
@@ -227,23 +266,12 @@ it.effect("a timed run takes the place of the one before it that has not started
       });
       // The skipped run is not counted: one waits from the schedule and one from "Run now".
       expect(replaced.runCount).toBe(2);
-
-      // A waiting run that a person edited is that person's request from then on.
-      const edited = after.find(({ message }) => message.scheduledTaskId === second.id)!;
-      yield* threadManagement.dispatch({
-        type: "queued-run.edit",
-        commandId: CommandId.make("command:replaced:edit"),
-        threadId,
-        runId: edited.run.id,
-        text: "edited by a person",
-      });
-      const afterEdit = yield* nextInterval;
-      expect(
-        afterEdit
-          .filter(({ message }) => message.scheduledTaskId === second.id)
-          .map(({ message }) => message.text),
-      ).toEqual(["edited by a person", "second"]);
       expect((yield* taskNamed(second.id)).lastSkippedRun).toBeUndefined();
+
+      // The skipped run is no longer the one before the latest.
+      yield* service.runNow({ id: first.id });
+      expect((yield* taskNamed(first.id)).lastSkippedRun).toBeUndefined();
+      waitingTexts.push("changed");
 
       // The thread's turn reaches a usage limit. Nothing holds the queue, but nothing can start.
       const limitedAt = yield* DateTime.now;
@@ -291,13 +319,19 @@ it.effect("a timed run takes the place of the one before it that has not started
         ],
       });
       const limited = yield* nextInterval;
-      expect(limited.map(({ message }) => message.text)).toEqual(
-        afterEdit.map(({ message }) => message.text),
-      );
-      expect(limited.map(({ message }) => message.id)).not.toEqual(
-        afterEdit.map(({ message }) => message.id),
+      expect(limited.map(({ message }) => message.text)).toEqual(waitingTexts);
+      expect(limited.map(({ message }) => message.id)).toEqual(
+        expect.arrayContaining(changed.map(({ message }) => message.id)),
       );
       expect(limited.some(({ run }) => run.queueHeld === true)).toBe(false);
+
+      // Pointed at another thread, the task takes its waiting run out of the old one.
+      yield* addTask("second", { type: "interval", everyMs: 60_000 }, { threadId: otherThreadId });
+      const moved = yield* nextInterval;
+      expect(moved.map(({ message }) => message.text)).toEqual(
+        waitingTexts.filter((text) => text !== "second"),
+      );
+      expect((yield* taskNamed(second.id)).lastSkippedRun?.reason).toBe("next_run_due");
 
       // Stop holds everything that waits. The schedule still runs at its next time.
       const stoppedAt = yield* DateTime.now;
@@ -311,7 +345,7 @@ it.effect("a timed run takes the place of the one before it that has not started
             occurredAt: stoppedAt,
             payload: { ...activeRun, status: "interrupted", completedAt: stoppedAt },
           },
-          ...limited.map(({ run }) => ({
+          ...moved.map(({ run }) => ({
             id: EventId.make(`seed:replaced:held:${run.id}`),
             type: "run.updated" as const,
             threadId,
@@ -331,8 +365,10 @@ it.effect("a timed run takes the place of the one before it that has not started
       );
       expect(started).toHaveLength(1);
       const startedMessage = messages.find((message) => message.id === started[0]?.userMessageId);
-      expect(limited.map(({ message }) => message.id)).not.toContain(startedMessage?.id);
-      expect((yield* taskNamed(startedMessage!.scheduledTaskId!)).lastSkippedRun).toBeDefined();
+      expect(moved.map(({ message }) => message.id)).not.toContain(startedMessage?.id);
+      expect((yield* taskNamed(startedMessage!.scheduledTaskId!)).lastSkippedRun?.reason).toBe(
+        "next_run_due",
+      );
     }).pipe(Effect.provide(serviceLayer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
@@ -490,7 +526,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
           ),
         );
       const queuedOccurrences = queuedOccurrencesOf(task.id);
-      // Each interval sent a message, which took the place of the one before it.
+      // Skipped intervals still move the schedule forward.
       expect(yield* queuedOccurrences).toBe(1);
       const [listed] = (yield* service.list()).tasks;
       expect(Date.parse(listed?.nextRunAt ?? "")).toBeGreaterThan(
@@ -513,20 +549,20 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       expect(sentNow).toHaveLength(1);
 
       // Promotion removed the queued run while the unread steer is still in flight; the next
-      // interval sees the unread steer and does not enqueue a second copy.
+      // interval sees the unread steer and does not enqueue a second copy, also after a "Run now".
+      yield* service.runNow({ id: task.id });
       yield* TestClock.adjust("61 seconds");
       yield* runPoll();
       const recordsAfterSteer = yield* threadManagement.getThreadRecords(threadId, ["messages"]);
       expect(
         recordsAfterSteer.messages.filter((message) => message.scheduledTaskId === task.id),
-      ).toHaveLength(3);
+      ).toHaveLength(2);
 
       // The provider declines the steer and its message returns to a held queue.
       yield* effectWorker.drain();
-      const declinedMessage = recordsAfterSteer.messages
-        .filter((message) => message.scheduledTaskId === task.id)
-        .toSorted((left, right) => DateTime.Order(left.createdAt, right.createdAt))
-        .at(-1)!;
+      const declinedMessage = recordsAfterSteer.messages.find((message) =>
+        message.id.endsWith(":scheduled"),
+      )!;
       const heldRunId = RunId.make("run:held-requeued");
       yield* eventSink.write({
         events: [
@@ -549,12 +585,13 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       yield* TestClock.adjust("61 seconds");
       yield* untilRunsEnd(Effect.flatten(Ref.get(runDueWork)), 1);
       const [blocked] = (yield* service.list()).tasks;
-      // The newer run took the held one's place, and what held that one no longer applies.
+      // A newer copy would wait behind the same turn, so the held one stays until that ends.
       expect(blocked?.lastRunStatus).toBe("succeeded");
       expect(blocked?.lastRunError).toBeNull();
-      const [replacement] = yield* waitingRuns(threadManagement, threadId);
-      expect(replacement?.message.id).not.toBe(declinedMessage.id);
-      expect(replacement?.run.queueHeld).not.toBe(true);
+      expect(blocked?.lastSkippedRun?.reason).toBe("previous_run_waiting");
+      expect(
+        (yield* waitingRuns(threadManagement, threadId)).map(({ message }) => message.id),
+      ).toEqual([declinedMessage.id]);
       expect(yield* queuedOccurrences).toBe(1);
 
       // Run now is an explicit request, so it still queues behind the waiting one.
