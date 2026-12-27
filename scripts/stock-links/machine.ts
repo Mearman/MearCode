@@ -1,12 +1,15 @@
 /** One of the two linked machines: a server, a thread of its own agent, and a person signed in to it. */
 import { AuthAccessWriteScope, AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { unsetInheritedGitRepositoryEnv } from "@t3tools/shared/testing/gitRepositoryEnv";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -96,19 +99,38 @@ export const lentTools = Effect.fn("lentTools")(function* (agent: string, word: 
   };
 });
 
-/** Runs git without the settings of whoever runs the check. */
+/** Runs git in `folder`, without the settings or the repository of whoever runs the check, which a git hook hands on. Fails unless git succeeds. */
 export const git = Effect.fn("git")(function* (folder: string, ...args: ReadonlyArray<string>) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  return yield* spawner
-    .string(
-      ChildProcess.make("git", args, {
-        cwd: folder,
-        extendEnv: true,
-        env: { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
-      }),
-    )
-    .pipe(Effect.map((output) => output.trim()));
-});
+  const child = yield* spawner.spawn(
+    ChildProcess.make("git", args, {
+      cwd: folder,
+      extendEnv: true,
+      env: {
+        ...unsetInheritedGitRepositoryEnv(
+          yield* HostProcess.Environment,
+          yield* HostProcess.Platform,
+        ),
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    }),
+  );
+  const [stdout, stderr, exitCode] = yield* Effect.all(
+    [
+      Stream.mkString(Stream.decodeText(child.stdout)),
+      Stream.mkString(Stream.decodeText(child.stderr)),
+      child.exitCode,
+    ],
+    { concurrency: "unbounded" },
+  );
+  if (Number(exitCode) !== 0) {
+    return yield* new StockCheckError({
+      message: `git ${args.join(" ")} ended with ${exitCode}: ${stderr.trim()}`,
+    });
+  }
+  return stdout.trim();
+}, Effect.scoped);
 
 /** A bare repository in `root` with one commit on `main`, which every machine clones. */
 export const sharedRepository = Effect.fn("sharedRepository")(function* (root: string) {
