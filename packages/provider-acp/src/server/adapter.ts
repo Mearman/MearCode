@@ -7764,6 +7764,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
             return none;
           }
+          lostTerminalToolCallIds.delete(update.toolCallId);
           if (active?.finalized === false && active.tools.has(update.toolCallId)) return none;
           if (yield* Ref.get(stoppedRunQuarantine)) return none;
           if (notification.sessionId !== (yield* Ref.get(activeSessionId))) return none;
@@ -13900,7 +13901,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     ),
                   );
                   const runs = (tool: AcpToolCallState) =>
-                    toolStatus(tool.status) === "running" && outlives(tool);
+                    toolStatus(tool.status) === "running" &&
+                    outlives(tool) &&
+                    !lostTerminalToolCallIds.has(tool.toolCallId);
                   const active = yield* Ref.get(activeTurn);
                   const context =
                     defersFinalizeForBackgroundWork &&
@@ -13915,17 +13918,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     ...(ended.length === 0 ? {} : { finished: ended }),
                     ...(running.length === 0 && ended.length === 0
                       ? { unmatchedKind: "never_listed" as const }
-                      : {}),
+                      : matched.length === 0 && running.length > 0
+                        ? { unmatchedKind: "not_held" as const }
+                        : {}),
                   });
                   if (context === null) return report([]);
                   // Commands an earlier turn left running are not in this turn's tools.
                   const earlier = [...(yield* Ref.get(detachedUnawaitedTools))].flatMap(
                     ([toolCallId, owner]) => {
                       const tool = owner.tools.get(toolCallId);
-                      return owner.nativeThreadId === sessionId &&
-                        tool !== undefined &&
-                        runs(tool) &&
-                        !lostTerminalToolCallIds.has(toolCallId)
+                      return owner.nativeThreadId === sessionId && tool !== undefined && runs(tool)
                         ? [toolCallId]
                         : [];
                     },
