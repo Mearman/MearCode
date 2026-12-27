@@ -227,7 +227,7 @@ export const fetchSshSessionState = DesktopIpc.makeIpcMethod({
       fetchRemoteSessionState({
         httpBaseUrl: resolvedHttpBaseUrl,
         bearerToken,
-      }),
+      }).pipe(Effect.provideService(RequestPatience, PAIRING_REQUEST_PATIENCE)),
     )(httpBaseUrl);
   }),
 });
