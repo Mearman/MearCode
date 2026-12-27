@@ -62,8 +62,11 @@ const LINK_REDIRECT_URI = "http://127.0.0.1/t3code-peer-link";
 export const PROBE_TIMEOUT = Duration.seconds(30);
 /** Unlinking a peer that is gone should not take long, and its session expires by itself. */
 const REVOKE_TIMEOUT = Duration.seconds(10);
-/** How long linking still waits for a peer's other addresses once one has answered as it. */
-const OTHER_ADDRESS_GRACE = Duration.millis(2_500);
+/**
+ * How long linking still waits for a peer's other addresses once one has answered as it. The link
+ * saves only those that answered, so a slow one left out is lost until the peer is linked again.
+ */
+const OTHER_ADDRESS_GRACE = Duration.seconds(10);
 /** How long a listing waits on a link's addresses; a real call still gives a busy or waking peer `PROBE_TIMEOUT`. */
 const LIST_PROBE_TIMEOUT = Duration.seconds(3);
 /**
