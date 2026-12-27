@@ -1,13 +1,14 @@
 import { describe, expect, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  DeviceError,
   DeviceId,
   DeviceOperationError,
   LOCAL_DEVICE_HOST_ID,
   type DeviceSummary,
   type SshDeviceHostConfig,
 } from "@t3tools/contracts/device";
-import type { ServerSettings as Settings } from "@t3tools/contracts/settings";
+import { type ServerSettings as Settings, ServerSettingsError } from "@t3tools/contracts/settings";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
@@ -41,6 +42,8 @@ import { NodeRuntimeUnavailableError } from "@t3tools/shared/nodeRuntime";
 import * as DeviceService from "./DeviceService.ts";
 import { agentDeviceSession, releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
 
+const encodeDeviceError = Schema.encodeEffect(DeviceError);
+const decodeDeviceError = Schema.decodeEffect(DeviceError);
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 const pngChunk = (type: string, length: number) => {
@@ -151,10 +154,15 @@ const fixture = Effect.fn("fixture")(function* (
     readonly routesStreams?: boolean;
     readonly onClose?: Effect.Effect<"ok" | "missing" | "reject" | "http_error" | "malformed">;
     readonly onPlatformAvailability?: Effect.Effect<void>;
+    readonly saveSettings?: Effect.Effect<Settings, ServerSettingsError>;
   } = {},
 ) {
+  const { saveSettings } = options;
   const settings = yield* ServerSettings.ServerSettingsService.pipe(
     Effect.provide(ServerSettings.layerTest()),
+    Effect.map((service) =>
+      saveSettings === undefined ? service : { ...service, updateSettings: () => saveSettings },
+    ),
   );
   const starts: string[] = [];
   const agentStarts: string[] = [];
@@ -428,6 +436,21 @@ const fixture = Effect.fn("fixture")(function* (
 });
 
 describe("device setup consent", () => {
+  it.effect("says why the settings could not be saved", () =>
+    Effect.gen(function* () {
+      const refusal = new ServerSettingsError({
+        settingsPath: "/settings.json",
+        operation: "write-file",
+        invalidEntries: ["enableDeviceSupport"],
+      });
+      const { service } = yield* fixture(undefined, undefined, false, undefined, false, undefined, {
+        saveSettings: Effect.fail(refusal),
+      });
+      const error = yield* Effect.flip(service.configure({ enabled: true }));
+      const received = yield* encodeDeviceError(error).pipe(Effect.flatMap(decodeDeviceError));
+      expect(received.message).toContain(refusal.message);
+    }),
+  );
   it.effect("stops helpers started before the settings notification arrives", () =>
     Effect.gen(function* () {
       const { service, settings, starts, agentStops } = yield* fixture();
