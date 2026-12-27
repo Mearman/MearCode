@@ -3,6 +3,7 @@
  * sends over the link, a thread moves with its files, and the link is revoked and made again.
  */
 import { AuthSessionId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -15,6 +16,9 @@ import { git, lentTools, until, type Machine } from "./machine.ts";
 /** A link below full access, with what `t3 environment link` gives by default, and one with it. */
 export const LINK_LEVELS = ["approval-required", "full-access"] as const;
 export type LinkLevel = (typeof LINK_LEVELS)[number];
+
+/** For one step, whose own waits each have `STEP_LIMIT`. It ends what waits without one, such as a client's call. */
+const WHOLE_STEP_LIMIT = Duration.minutes(5);
 
 export interface Address {
   /** Part of the names of threads and branches, so letters, digits and hyphens. */
@@ -271,6 +275,13 @@ const move = Effect.fn("move")(function* (
   const page = yield* to.tools.call("t3_thread_read", { threadId: arrived }, ThreadPage);
   yield* same("Its branch", page.thread.branch, name);
   const folder = page.thread.worktreePath ?? "";
+  // Both servers are on one computer, so a path of the other one would work here too.
+  yield* same(
+    `It works in a folder of its own machine (${folder})`,
+    path.isAbsolute(folder) &&
+      (yield* fs.realPath(folder)).startsWith(`${to.server.baseDir}${path.sep}`),
+    true,
+  );
   yield* same("Its last commit", yield* git(folder, "log", "-1", "--format=%s"), name);
   yield* same(
     "What is not committed there",
@@ -318,6 +329,7 @@ export const useLinks = Effect.fn("useLinks")(function* (
     effect: Effect.Effect<A, E, R>,
   ) =>
     effect.pipe(
+      within(WHOLE_STEP_LIMIT, name),
       Effect.mapError(
         (error) =>
           new StockCheckError({
