@@ -1319,8 +1319,16 @@ async function forEachInboxMessage(
   profileRoot: string,
   conversationId: string,
   onMessage: (message: ChildMessage) => void,
+  ...subdirectory: ReadonlyArray<"undelivered">
 ): Promise<void> {
-  const directory = ["antigravity-acp", "brain", conversationId, ".system_generated", "messages"];
+  const directory = [
+    "antigravity-acp",
+    "brain",
+    conversationId,
+    ".system_generated",
+    "messages",
+    ...subdirectory,
+  ];
   const inbox = await antigravityManagedPath(profileRoot, directory, "directory");
   if (inbox === undefined) return;
   // `read.json` is the runtime's read receipts, not a message.
@@ -1517,7 +1525,8 @@ interface DiskSwarmMember {
 }
 
 const BACKGROUND_TASK_STARTED = /^Tool is running as a background task with task id: (\S+)$/mu;
-const BACKGROUND_TASK_FINISHED = /^Task id "([^"]+)" finished with result:/u;
+// Whatever follows the id (finished, failed or was canceled), the task has ended.
+const BACKGROUND_TASK_FINISHED = /^Task id "([^"]+)" /u;
 const BACKGROUND_TASK_CANCELLED =
   /^(?:Created At: .*\nCompleted At: .*\n)*Task "([^"]+)" cancelled\.\s*$/u;
 const RUNNING_STEP_STATUSES = new Set(["RUNNING", "PENDING", "IN_PROGRESS"]);
@@ -1529,11 +1538,27 @@ const recordedSince = (step: TranscriptStep, agentStartedAt: number) => {
 };
 
 /**
- * The task a system finish notice is from. The notice's header is its first `[Message] ` line,
- * and the task sends it itself, so the sender is the task id. The result text after it can quote
- * anything.
+ * The task a finish notice ends: the id it names, when the task sent the notice itself. Either
+ * may be the bare `task-N` form of the other; the fuller one is returned.
  */
-function finishedBackgroundTask(content: string) {
+function endedTaskId(content: string, sender: string | undefined) {
+  const taskId = BACKGROUND_TASK_FINISHED.exec(content)?.[1];
+  if (taskId === undefined || sender === undefined) return undefined;
+  if (taskId === sender || taskId.endsWith(`/${sender}`)) return taskId;
+  return sender.endsWith(`/${taskId}`) ? sender : undefined;
+}
+
+// agy's own match for its notice that a server restart, the user's Stop or anything else ended
+// every background task.
+const TASKS_STOPPED = /^\[Notice\] All your (?:subagents and )?background tasks have been stopped/u;
+const stopsAllTasks = (sender: string | undefined, content: string) =>
+  sender === "system" && TASKS_STOPPED.test(content);
+
+/**
+ * The sender and body of the message a system step delivers. Its header is the first `[Message] `
+ * line; the text after it can quote anything.
+ */
+function systemStepMessage(content: string) {
   const start = content.startsWith("[Message] ") ? 0 : content.indexOf("\n[Message] ") + 1;
   if (start === 0 && !content.startsWith("[Message] ")) return undefined;
   const end = content.indexOf("\n", start);
@@ -1545,49 +1570,193 @@ function finishedBackgroundTask(content: string) {
     .split(" ")
     .find((field) => field.startsWith("sender="))
     ?.slice("sender=".length);
-  const taskId = BACKGROUND_TASK_FINISHED.exec(header.slice(contentAt + " content=".length))?.[1];
-  return taskId !== undefined && taskId === sender ? taskId : undefined;
+  return { sender, content: header.slice(contentAt + " content=".length) };
 }
 
 /**
  * agy returns a backgrounded command to the model as a `RUNNING` step that names a task id,
  * and never rewrites that step. The end arrives later as a system finish notice or as the result
- * of a `manage_task` cancel call. A task announced before `agentStartedAt` belonged to an earlier
- * agent process and died with it.
+ * of a `manage_task` cancel call, or with agy's notice that it stopped every task. Steps must be
+ * fed in transcript order.
  */
-function hasLiveBackgroundTask(steps: ReadonlyArray<TranscriptStep>, agentStartedAt: number) {
-  const live = new Set<string>();
-  let calls: ReadonlyArray<string | undefined> = [];
+function backgroundTaskReader(
+  onStarted: (taskId: string, step: TranscriptStep, daemon: boolean) => void,
+  onEnded: (taskId: string) => void,
+  onAllStopped: (step: TranscriptStep) => void,
+) {
+  let calls: NonNullable<TranscriptStep["tool_calls"]> = [];
   let resultIndex = 0;
-  for (const step of steps) {
-    if (step.type === "CHECKPOINT") continue;
+  return (step: TranscriptStep) => {
+    if (step.type === "CHECKPOINT") return;
     // Results pair 1-to-1 with the planner's calls in order, as in the transcript projection.
     if (NON_TOOL_RESULT_STEP_TYPES.has(step.type)) {
-      calls =
-        step.type === "PLANNER_RESPONSE" ? (step.tool_calls ?? []).map((call) => call.name) : [];
+      calls = step.type === "PLANNER_RESPONSE" ? (step.tool_calls ?? []) : [];
       resultIndex = 0;
-      const finished =
+      const message =
         step.type === "SYSTEM_MESSAGE" && step.content !== undefined
-          ? finishedBackgroundTask(step.content)
+          ? systemStepMessage(step.content)
           : undefined;
-      if (finished !== undefined) live.delete(finished);
-      continue;
+      if (message === undefined) return;
+      if (stopsAllTasks(message.sender, message.content)) onAllStopped(step);
+      const finished = endedTaskId(message.content, message.sender);
+      if (finished !== undefined) onEnded(finished);
+      return;
     }
     const call = calls[resultIndex];
     resultIndex += 1;
     const content = step.content;
-    if (content === undefined) continue;
-    if (call === "manage_task") {
+    if (content === undefined) return;
+    if (call?.name === "manage_task") {
       const cancelled = BACKGROUND_TASK_CANCELLED.exec(content)?.[1];
-      if (cancelled !== undefined) live.delete(cancelled);
-      continue;
+      if (cancelled !== undefined) onEnded(cancelled);
+      return;
     }
-    if (!isRunningStep(step) || !recordedSince(step, agentStartedAt)) continue;
+    if (!isRunningStep(step)) return;
     const taskId = BACKGROUND_TASK_STARTED.exec(content)?.[1];
-    if (taskId !== undefined) live.add(taskId);
-  }
+    if (taskId === undefined) return;
+    const args = call === undefined ? undefined : toolArguments(call.args);
+    const daemon = Predicate.isObject(args) && (args.IsDaemon === true || args.IsDaemon === "true");
+    onStarted(taskId, step, daemon);
+  };
+}
+
+/** A task announced before `agentStartedAt` belonged to an earlier agent process and died with it. */
+function hasLiveBackgroundTask(steps: ReadonlyArray<TranscriptStep>, agentStartedAt: number) {
+  const live = new Set<string>();
+  const bare = (taskId: string) => taskId.slice(taskId.lastIndexOf("/") + 1);
+  const read = backgroundTaskReader(
+    (taskId, step) => {
+      if (recordedSince(step, agentStartedAt)) live.add(bare(taskId));
+    },
+    (taskId) => live.delete(bare(taskId)),
+    () => live.clear(),
+  );
+  for (const step of steps) read(step);
   return live.size > 0;
 }
+
+/** agy's full form of a task id. A bare `task-N` names a task of `conversationId`. */
+const fullTaskId = (conversationId: string, taskId: string) =>
+  taskId.includes("/") ? taskId : `${conversationId}/${taskId}`;
+
+/**
+ * Splits the named task ids into running and ended ones by the root's and subagents' records;
+ * unannounced ids are in neither, and a bare `task-N` is the root's. `holdableRunning`: any root
+ * task other than a daemon still runs. Fails if a transcript cannot be read.
+ */
+export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgroundTasks")(
+  function* (input: {
+    readonly profileDirectory: string;
+    readonly rootSessionId: string;
+    readonly agentStartedAt: number;
+    readonly taskIds: ReadonlyArray<string>;
+  }) {
+    const read = async () => {
+      const announced = new Map<
+        string,
+        {
+          readonly conversationId: string;
+          readonly createdAt: number | undefined;
+          readonly daemon: boolean;
+        }
+      >();
+      const ended = new Set<string>();
+      // When agy last told a conversation that it stopped all of its subagents and tasks.
+      const stoppedAt = new Map<string, number>();
+      const profileRoot = NATIVE_ID.test(input.rootSessionId)
+        ? await antigravityProfileRoot(input.profileDirectory)
+        : undefined;
+      if (profileRoot !== undefined) {
+        const conversationIds = new Set([
+          input.rootSessionId,
+          ...((await listDetachedChildIds(profileRoot, input.rootSessionId)) ?? []),
+          ...(await readDiskSwarmMembersByConversationId(profileRoot, input.rootSessionId)).keys(),
+        ]);
+        for (const conversationId of conversationIds) {
+          const transcript = await antigravityManagedPath(
+            profileRoot,
+            [
+              "antigravity-acp",
+              "brain",
+              conversationId,
+              ".system_generated",
+              "logs",
+              "transcript.jsonl",
+            ],
+            "file",
+          );
+          if (transcript === undefined) continue;
+          const readStep = backgroundTaskReader(
+            (taskId, step, daemon) => {
+              const createdAt = parseTranscriptTimestamp(step.created_at);
+              announced.set(fullTaskId(conversationId, taskId), {
+                conversationId,
+                createdAt: createdAt === undefined ? undefined : DateTime.toEpochMillis(createdAt),
+                daemon,
+              });
+            },
+            (taskId) => ended.add(fullTaskId(conversationId, taskId)),
+            () => {
+              // Only the tasks announced before the notice: agy goes on to start new ones.
+              for (const [taskId, task] of announced) {
+                if (task.conversationId === conversationId) ended.add(taskId);
+              }
+            },
+          );
+          // A finish message reaches the inbox before the transcript records its delivery. It only
+          // adds ends, so an inbox that cannot be read leaves the transcript's answer standing.
+          const readMessage = (message: ChildMessage) => {
+            const content = message.content ?? "";
+            if (
+              message.sourceMetadata?.conversationId === undefined &&
+              stopsAllTasks(message.sender, content)
+            ) {
+              const time = messageTime(message, Number.NEGATIVE_INFINITY);
+              stoppedAt.set(conversationId, Math.max(stoppedAt.get(conversationId) ?? time, time));
+              return;
+            }
+            const taskId = endedTaskId(content, message.sender);
+            if (taskId !== undefined) ended.add(fullTaskId(conversationId, taskId));
+          };
+          await forEachInboxMessage(profileRoot, conversationId, readMessage).catch(
+            () => undefined,
+          );
+          await forEachInboxMessage(profileRoot, conversationId, readMessage, "undelivered").catch(
+            () => undefined,
+          );
+          // The whole file: a task announced long ago is still a finished one, not an unknown one.
+          for (const line of (await NodeFSP.readFile(transcript.path, "utf8")).split("\n")) {
+            const step = decodeTranscriptLine(line);
+            if (Option.isSome(step)) readStep(step.value);
+          }
+        }
+      }
+      const running = new Set<string>();
+      for (const [taskId, task] of announced) {
+        // The root's notice covers every conversation; a subagent's covers its own tasks. A task
+        // from before the current agent process died with that process.
+        const stopped = Math.max(
+          stoppedAt.get(input.rootSessionId) ?? Number.NEGATIVE_INFINITY,
+          stoppedAt.get(task.conversationId) ?? Number.NEGATIVE_INFINITY,
+          input.agentStartedAt,
+        );
+        if (task.createdAt !== undefined && task.createdAt < stopped) ended.add(taskId);
+        else if (!ended.has(taskId)) running.add(taskId);
+      }
+      const named = (tasks: ReadonlySet<string>) =>
+        input.taskIds.filter((taskId) => tasks.has(fullTaskId(input.rootSessionId, taskId)));
+      const holdableRunning = [...running].some((taskId) => {
+        const task = announced.get(taskId);
+        return task?.conversationId === input.rootSessionId && !task.daemon;
+      });
+      return { running: named(running), ended: named(ended), holdableRunning };
+    };
+    return yield* Effect.tryPromise({
+      try: read,
+      catch: (cause) => new AntigravityChildWorkReadError({ cause }),
+    });
+  },
+);
 
 async function readDiskSwarmMembersByConversationId(
   profileRoot: string,

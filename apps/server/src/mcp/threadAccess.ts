@@ -4,6 +4,7 @@ import type {
 } from "../orchestration-v2/ProjectionStore.ts";
 import { CommandId, EnvironmentId, ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
+  isMovedThreadId,
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
@@ -144,12 +145,16 @@ export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")
       ? null
       : yield* threads.getThreadShell(scope.thread.threadId).pipe(Effect.orElseSucceed(() => null));
   // A peer link's caller would be pointed at this machine's links, and a fenced one may not use them.
+  // Handoff sources match the message for a moved thread exactly, so that one gets no hint.
   const linksHint =
-    scope.linkedEnvironments === false ||
-    scope.client?.linked === true ||
-    fencingLinkOrigin({ scope, caller: caller ?? undefined }) !== undefined
-      ? ""
-      : " Thread ids belong to one environment: for a thread on a linked one, find it with `t3_environment_links` and pass its `environmentId` to a tool that takes one.";
+    scope.client?.linked === true
+      ? isMovedThreadId(threadId)
+        ? ""
+        : " Thread ids belong to one environment: for a thread on your own machine, leave `environmentId` out."
+      : scope.linkedEnvironments === false ||
+          fencingLinkOrigin({ scope, caller: caller ?? undefined }) !== undefined
+        ? ""
+        : " Thread ids belong to one environment: for a thread on a linked one, find it with `t3_environment_links` and pass its `environmentId` to a tool that takes one.";
   return yield* new OrchestratorMcpFailure({
     code: "thread_not_found",
     message: `${message}${mcpHint}${linksHint}`,

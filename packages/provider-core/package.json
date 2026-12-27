@@ -15,6 +15,7 @@
     "./server/errors": "./src/server/errors.ts",
     "./server/failure": "./src/server/failure.ts",
     "./server/handoffBudget": "./src/server/handoffBudget.ts",
+    "./server/listedTaskIds": "./src/server/listedTaskIds.ts",
     "./server/IdAllocator": "./src/server/IdAllocator.ts",
     "./server/instanceEnvironment": "./src/server/instanceEnvironment.ts",
     "./server/instanceIdentity": "./src/server/instanceIdentity.ts",

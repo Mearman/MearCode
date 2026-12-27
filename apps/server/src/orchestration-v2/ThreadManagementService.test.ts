@@ -2019,12 +2019,30 @@ it.effect("a background wait does not read the provider threads of the thread's 
     yield* sql`UPDATE orchestration_v2_projection_provider_threads
       SET payload_json = '{"obsolete":true}' WHERE provider_thread_id = ${childProviderThread.id}`;
 
-    const result = yield* threads.awaitBackgroundTasks({
-      threadId,
-      taskIds: ["build"],
-      awaited: true,
+    const wait = (taskIds: ReadonlyArray<string>, awaited = true) =>
+      threads.awaitBackgroundTasks({ threadId, taskIds, awaited });
+    expect(yield* wait(["build"])).toEqual({ matched: ["build"], finished: [], unmatched: [] });
+    expect(yield* wait(["done", "missing"])).toEqual({
+      matched: [],
+      finished: ["done"],
+      unmatched: ["missing"],
     });
-    expect(result).toEqual({ matched: ["build"], unmatched: [] });
+    expect(yield* wait(["build", "done", "missing"], false)).toEqual({
+      matched: ["build"],
+      finished: ["done"],
+      unmatched: ["missing"],
+    });
+    expect((yield* wait(["missing"]).pipe(Effect.flip)).reason).toBe("unmatched");
+    // The warning that the subagent must not end its turn outweighs a finished id.
+    expect(yield* wait(["orphan", "done"]).pipe(Effect.flip)).toMatchObject({
+      reason: "unmatched",
+      unmatchedKind: "foreground_subagent",
+    });
+    // So does a running task that nothing holds: it is not unknown, and it will not wake anyone.
+    expect(yield* wait(["stuck", "done"]).pipe(Effect.flip)).toMatchObject({
+      reason: "unmatched",
+      unmatchedKind: "not_held",
+    });
   }).pipe(
     Effect.scoped,
     Effect.provide(
@@ -2046,7 +2064,17 @@ it.effect("a background wait does not read the provider threads of the thread's 
                       taskIds,
                     }: {
                       readonly taskIds: ReadonlyArray<string>;
-                    }) => Effect.succeed({ matched: taskIds }),
+                    }) =>
+                      Effect.succeed({
+                        matched: taskIds.filter((taskId) => taskId === "build"),
+                        finished: taskIds.filter((taskId) => taskId === "done"),
+                        ...(taskIds.includes("orphan")
+                          ? { unmatchedKind: "foreground_subagent" as const }
+                          : {}),
+                        ...(taskIds.includes("stuck")
+                          ? { unmatchedKind: "not_held" as const }
+                          : {}),
+                      }),
                   }) as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
               ),
           },

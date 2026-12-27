@@ -944,7 +944,7 @@ it.effect.each([
 );
 
 it.effect(
-  "t3_background_wait marks work from a turn Claude started before T3 started its run and reports unmatched tasks as task_not_found",
+  "t3_background_wait marks work from a turn Claude started before T3 started its run, reports each finished or unknown item, and fails an unknown id alone as task_not_found",
   () =>
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
@@ -960,36 +960,47 @@ it.effect(
           Effect.provideService(McpSchema.McpServerClient, client),
         );
       const result = yield* callWait(["checks"]);
-      expect(result.structuredContent).toEqual({ matched: ["checks"], unmatched: [] });
+      expect(result.structuredContent).toEqual({
+        matched: ["checks"],
+        finished: [],
+        unmatched: [],
+      });
+      const mixed = yield* callWait(["finished", "missing"]);
+      expect(mixed.isError).toBe(false);
+      expect(mixed.structuredContent).toEqual({
+        matched: [],
+        finished: ["finished"],
+        unmatched: ["missing"],
+        note: "Finished tasks will not wake you. Read their output now.",
+      });
       const analytics: { code?: string } = {};
       const missing = yield* callWait(["missing"]).pipe(
         Effect.provideService(ToolFailures.ToolCallFailure, analytics),
       );
       expect(declaredFailure(missing)).toMatchObject({ code: "task_not_found" });
-      expect(analytics.code).toBe("task_not_found");
-      const finished = yield* callWait(["finished"]).pipe(
-        Effect.provideService(ToolFailures.ToolCallFailure, analytics),
-      );
-      // The agent reads the same failure either way; only analytics tells the two apart.
-      expect(declaredFailure(finished)).toEqual(declaredFailure(missing));
-      expect(analytics.code).toBe("task_not_found_finished");
+      expect(analytics.code).toBe("task_not_found_never_listed");
     }).pipe(
       Effect.provide(
         layerOrchestratorServer({
           seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: null })],
           wrapThreads: () => ({
-            awaitBackgroundTasks: ({ threadId, taskIds }) =>
-              taskIds.includes("checks")
-                ? Effect.succeed({ matched: taskIds, unmatched: [] })
+            awaitBackgroundTasks: ({ threadId, taskIds }) => {
+              const matched = taskIds.filter((taskId) => taskId === "checks");
+              const finished = taskIds.filter((taskId) => taskId === "finished");
+              return matched.length + finished.length > 0
+                ? Effect.succeed({
+                    matched,
+                    finished,
+                    unmatched: taskIds.filter((taskId) => taskId === "missing"),
+                  })
                 : Effect.fail(
                     new ThreadManagement.ThreadManagementBackgroundWaitError({
                       threadId,
                       reason: "unmatched",
-                      ...(taskIds.includes("finished")
-                        ? { unmatchedKind: "finished" as const }
-                        : {}),
+                      unmatchedKind: "never_listed",
                     }),
-                  ),
+                  );
+            },
           }),
         }),
       ),

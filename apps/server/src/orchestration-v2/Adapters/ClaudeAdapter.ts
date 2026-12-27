@@ -11,6 +11,10 @@ import {
   canSuggestPrompt,
   offerablePromptSuggestion,
 } from "@t3tools/provider-core/server/promptSuggestion";
+import {
+  LISTED_TASK_IDS_MAX,
+  rememberListedTaskId,
+} from "@t3tools/provider-core/server/listedTaskIds";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
 import {
   commandDescription,
@@ -3012,8 +3016,6 @@ function splitClaudeSleepTimerSteps(tail: string): string[] | undefined {
   steps.push(step);
   return steps;
 }
-
-const LISTED_BACKGROUND_TASK_IDS_MAX = 256;
 
 // Claude Code defers most MCP tools behind ToolSearch, and the system prompt tells it when
 // to reach for t3_background_wait.
@@ -7863,8 +7865,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const lastKnownOpaqueTasks = yield* Ref.make(
           new Map<string, OrchestrationV2PendingBackgroundTask>(),
         );
-        // Outlives the roster entry, so an unmatched wait can tell a late call from a made-up id.
-        const listedBackgroundTaskIds = yield* Ref.make(new Set<string>());
+        // Outlives the roster entry, so a wait can tell finished work from a made-up id.
+        const listedBackgroundTaskIds = new Set<string>();
         // Roster entries carry only Claude's task id; the timeline item is keyed by the tool call.
         const toolUseIdsByTaskId = yield* Ref.make(new Map<string, string>());
         const claudeMonitors = yield* Ref.make<{
@@ -8144,6 +8146,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             if (adoptedId === fromId) clearedNativeSessions.set(originId, toId);
           }
           clearedNativeSessions.set(fromId, toId);
+          // Keys added here are visited too and skipped: they carry the new id.
+          for (const key of listedBackgroundTaskIds) {
+            if (!key.startsWith(`${fromId}\0`)) continue;
+            listedBackgroundTaskIds.delete(key);
+            listedBackgroundTaskIds.add(`${toId}${key.slice(fromId.length)}`);
+          }
           moveMapKey(pdfBudgets, fromId, toId);
           moveMapKey(deliveredAppContext, fromId, toId);
           moveMapKey(heldTurnNotificationsByNativeThread, fromId, toId);
@@ -8885,7 +8893,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           });
         });
 
-        const rememberOpaqueTasks = (tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>) =>
+        const rememberOpaqueTasks = (
+          nativeThreadId: string,
+          tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+        ) =>
           tasks.length === 0
             ? Effect.void
             : Ref.update(lastKnownOpaqueTasks, (current) => {
@@ -8898,15 +8909,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 return updated;
               }).pipe(
                 Effect.andThen(
-                  Ref.update(listedBackgroundTaskIds, (current) => {
-                    if (tasks.every((task) => current.has(task.taskId))) return current;
-                    const updated = new Set(current);
-                    for (const task of tasks) updated.add(task.taskId);
-                    for (const oldest of updated) {
-                      if (updated.size <= LISTED_BACKGROUND_TASK_IDS_MAX) break;
-                      updated.delete(oldest);
+                  Effect.sync(() => {
+                    for (const task of tasks) {
+                      rememberListedTaskId(
+                        listedBackgroundTaskIds,
+                        `${nativeThreadId}\0${task.taskId}`,
+                      );
                     }
-                    return updated;
                   }),
                 ),
               );
@@ -8934,7 +8943,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               }
               return updated;
             });
-            yield* rememberOpaqueTasks(tasks);
+            yield* rememberOpaqueTasks(nativeThreadId, tasks);
             if (tasks.length > 0) {
               yield* markWakeEligibleOpaqueBackgroundTasks(
                 nativeThreadId,
@@ -8984,7 +8993,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 [task.taskId],
               );
             }
-            yield* rememberOpaqueTasks([task]);
+            yield* rememberOpaqueTasks(nativeThreadId, [task]);
             yield* markWakeEligibleOpaqueBackgroundTasks(nativeThreadId, [task.taskId]);
           });
 
@@ -19542,14 +19551,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 yield* Ref.get(pendingBackgroundTasksByNativeThread),
                 nativeThreadId,
               );
-              const matched = [...new Set(taskIds)].filter((taskId) => roster.has(taskId));
+              const requested = [...new Set(taskIds)];
+              const matched = requested.filter((taskId) => roster.has(taskId));
+              const finished = requested.filter(
+                (taskId) =>
+                  !roster.has(taskId) &&
+                  listedBackgroundTaskIds.has(`${nativeThreadId}\0${taskId}`),
+              );
+              const ended = finished.length === 0 ? {} : { finished };
               if (matched.length === 0) {
-                const listed = yield* Ref.get(listedBackgroundTaskIds);
-                if (taskIds.some((taskId) => listed.has(taskId))) {
-                  return { matched, unmatchedKind: "finished" as const };
-                }
+                if (finished.length > 0) return { matched, finished };
                 // A full history has dropped ids, so an absent one may still have been listed.
-                return listed.size < LISTED_BACKGROUND_TASK_IDS_MAX
+                return listedBackgroundTaskIds.size < LISTED_TASK_IDS_MAX
                   ? { matched, unmatchedKind: "never_listed" as const }
                   : { matched };
               }
@@ -19588,7 +19601,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 nativeThreadId,
                 active?.nativeThreadId === nativeThreadId ? active : null,
               );
-              if (!awaited) return { matched };
+              if (!awaited) return { matched, ...ended };
               // Marked above like any other, so a wait that needs the user shows once the main run ends.
               // But these tasks stop when their subagent ends its turn, so they cannot wake it.
               const wakes = matched.filter((taskId) => {
@@ -19596,8 +19609,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 return owner === undefined || !foregroundLaunchedSubagentTaskIds.has(owner);
               });
               return wakes.length > 0
-                ? { matched: wakes }
-                : { matched: wakes, unmatchedKind: "foreground_subagent" as const };
+                ? { matched: wakes, ...ended }
+                : { matched: wakes, ...ended, unmatchedKind: "foreground_subagent" as const };
             },
             (effect) => sdkMessageLock.withPermits(1)(effect),
           ),

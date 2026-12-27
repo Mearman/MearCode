@@ -1,13 +1,20 @@
-import { expect, it } from "@effect/vitest";
+import * as NodeSqlite from "node:sqlite";
+
+import { expect, it, vi } from "@effect/vitest";
 import {
   CommandId,
+  ContextTransferId,
   EnvironmentId,
   EventId,
   MessageId,
   NodeId,
   ProjectId,
+  ProviderSessionId,
+  ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -28,6 +35,7 @@ import {
   serializeAssistantCitation,
 } from "@t3tools/shared/assistantCitations";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import { subagentStopNoticeIds } from "@t3tools/provider-core/server/subagentProjection";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -39,6 +47,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import * as PersistenceFixtures from "../../testkit/PersistenceFixtures.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -376,6 +385,298 @@ function makeShellSnapshot(
     projects: [],
   };
 }
+
+/** Counts the rows SQLite hands to the server, whichever service asked for them. */
+function countRowsRead() {
+  let count = 0;
+  const all = NodeSqlite.StatementSync.prototype.all;
+  const spy = vi.spyOn(NodeSqlite.StatementSync.prototype, "all").mockImplementation(function (
+    this: NodeSqlite.StatementSync,
+    ...parameters
+  ) {
+    const rows = all.apply(this, parameters);
+    count += rows.length;
+    return rows;
+  });
+  return { count: () => count, stop: () => spy.mockRestore() };
+}
+
+/** A thread whose agent is at work, so it can read others and acknowledge their results. */
+const seedReader = Effect.fnUntraced(function* (
+  store: ProjectionStore.ProjectionStoreV2["Service"],
+  readerId: ThreadId,
+) {
+  yield* store.apply(
+    PersistenceFixtures.threadCreatedEvent(
+      `event-${readerId}`,
+      PersistenceFixtures.makeThread(readerId, now),
+    ),
+  );
+  yield* store.apply(
+    PersistenceFixtures.runEvent(
+      `event-${readerId}-run`,
+      "run.created",
+      PersistenceFixtures.makeRun(readerId, RunId.make(`run-${readerId}`), now, {
+        status: "running",
+      }),
+    ),
+  );
+});
+
+/** A settled task of a delegated child, with the transfer that hands `runId`'s answer to the parent. */
+const seedTaskResult = Effect.fnUntraced(function* (
+  store: ProjectionStore.ProjectionStoreV2["Service"],
+  input: {
+    readonly parentThreadId: ThreadId;
+    readonly childThreadId: ThreadId;
+    readonly taskId: NodeId;
+    readonly runId: RunId;
+    readonly delivery: "pending" | "acknowledged";
+    /** The task has no result yet, and no transfer. */
+    readonly unsettled?: boolean;
+  },
+) {
+  const { parentThreadId: parentId, childThreadId: childId, taskId: id, runId } = input;
+  yield* store.apply({
+    id: EventId.make(`event-task-${id}`),
+    occurredAt: now,
+    type: "subagent.updated",
+    threadId: parentId,
+    payload: {
+      id,
+      threadId: parentId,
+      runId: null,
+      parentNodeId: id,
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: PersistenceFixtures.TEST_PROVIDER_DRIVER,
+      providerInstanceId: parentInstanceId,
+      providerThreadId: null,
+      childThreadId: childId,
+      nativeTaskRef: null,
+      prompt: `Task ${id}`,
+      title: null,
+      model: null,
+      completionDelivery: { state: input.delivery, observedByRunId: null },
+      status: input.unsettled === true ? "running" : "completed",
+      result: input.unsettled === true ? null : `Result of ${runId}`,
+      startedAt: now,
+      completedAt: input.unsettled === true ? null : now,
+      updatedAt: now,
+    },
+  });
+  if (input.unsettled === true) return;
+  yield* store.apply({
+    id: EventId.make(`event-transfer-${id}`),
+    occurredAt: now,
+    type: "context-transfer.created",
+    threadId: childId,
+    payload: {
+      id: ContextTransferId.make(`transfer-${id}`),
+      type: "subagent_result",
+      sourceThreadId: childId,
+      targetThreadId: parentId,
+      sourcePoint: { threadId: childId, runId },
+      basePoint: null,
+      sourceProviderInstanceId: parentInstanceId,
+      targetProviderInstanceId: parentInstanceId,
+      targetRunId: null,
+      status: "pending",
+      resolution: null,
+      createdBy: "agent",
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+      consumedAt: null,
+    },
+  });
+});
+
+/**
+ * A finished thread of `length` runs, whose last run is itself `length` steps long. Everything a
+ * page does not show grows with it: rewound and steered runs, answered questions, native turns of
+ * one attempt and, for a delegated child, one follow-up task with its result per run.
+ */
+const seedLongThread = Effect.fnUntraced(function* (input: {
+  readonly store: ProjectionStore.ProjectionStoreV2["Service"];
+  readonly name: string;
+  readonly length: number;
+  readonly parentThreadId?: ThreadId;
+  readonly taskIdOf?: (run: number) => NodeId;
+  /** Fork this run of another thread, whose rows then come before this thread's own. */
+  readonly forkOf?: { readonly threadId: ThreadId; readonly runId: RunId };
+  /** Writes more of a run once the run itself is stored. */
+  readonly afterRun?: (
+    runId: RunId,
+    index: number,
+  ) => Effect.Effect<unknown, ProjectionStore.ProjectionStoreV2Error>;
+}) {
+  const { store, name, length, parentThreadId: parentId, taskIdOf, forkOf } = input;
+  const threadId = ThreadId.make(`thread-${name}`);
+  let events = 0;
+  let ordinal = 0;
+  const base = () => ({ id: EventId.make(`event-${name}-${events++}`), occurredAt: now });
+  yield* store.apply(
+    PersistenceFixtures.threadCreatedEvent(
+      `event-${name}-thread`,
+      PersistenceFixtures.makeThread(threadId, now, {
+        projectId: ProjectId.make(`project:${parentId ?? threadId}`),
+        ...(parentId === undefined || taskIdOf === undefined
+          ? {}
+          : {
+              lineage: {
+                parentThreadId: parentId,
+                relationshipToParent: "subagent",
+                rootThreadId: parentId,
+              },
+              forkedFrom: { type: "node", nodeId: taskIdOf(1) },
+            }),
+        ...(forkOf === undefined
+          ? {}
+          : {
+              lineage: {
+                parentThreadId: forkOf.threadId,
+                relationshipToParent: "fork",
+                rootThreadId: forkOf.threadId,
+              },
+              forkedFrom: { type: "run", ...forkOf },
+            }),
+      }),
+    ),
+  );
+  const providerThreadId = ProviderThreadId.make(`provider-thread-${name}`);
+  yield* store.apply(
+    PersistenceFixtures.providerThreadUpdatedEvent(
+      `event-${name}-provider-thread`,
+      PersistenceFixtures.makeProviderThread(threadId, providerThreadId, now),
+    ),
+  );
+  let providerTurnOrdinal = 0;
+  for (let index = 1; index <= length; index += 1) {
+    const runId = RunId.make(`run-${name}-${index}`);
+    const last = index === length;
+    const rewound = !last && index % 5 === 0;
+    const steered = !last && index % 5 === 1;
+    const attemptId = RunAttemptId.make(`attempt-${name}-${index}`);
+    const rootNodeId = NodeId.make(`root-${name}-${index}`);
+    const run = PersistenceFixtures.makeRun(threadId, runId, now, {
+      ordinal: index,
+      status: rewound ? "rolled_back" : "completed",
+      completedAt: now,
+      rootNodeId,
+      activeAttemptId: attemptId,
+      ...(taskIdOf === undefined ? {} : { delegatedTaskId: taskIdOf(index) }),
+    });
+    yield* store.apply(PersistenceFixtures.runEvent(base().id, "run.created", run));
+    const item = Effect.fnUntraced(function* (
+      kind: string,
+      fields: Parameters<typeof PersistenceFixtures.makeTurnItem>[3],
+    ) {
+      ordinal += 1;
+      yield* store.apply(
+        PersistenceFixtures.turnItemUpdatedEvent(
+          base().id,
+          PersistenceFixtures.makeTurnItem(
+            threadId,
+            TurnItemId.make(`item-${runId}-${kind}`),
+            now,
+            { ...fields, runId, ordinal },
+          ),
+        ),
+      );
+    });
+    const say = Effect.fnUntraced(function* (kind: string, text: string) {
+      const messageId = MessageId.make(`message-${runId}-${kind}`);
+      yield* store.apply(
+        PersistenceFixtures.messageUpdatedEvent(
+          base().id,
+          PersistenceFixtures.makeMessage(threadId, messageId, now, { runId, text }),
+        ),
+      );
+      yield* item(kind, { type: "assistant_message", messageId, text, streaming: false });
+    });
+    for (const [position, status] of (["superseded", "completed"] as const).entries()) {
+      if (status === "superseded" && !steered) continue;
+      const attemptRoot = status === "superseded" ? NodeId.make(`${rootNodeId}-cut`) : rootNodeId;
+      yield* store.apply({
+        ...base(),
+        type: "run-attempt.created",
+        threadId,
+        runId,
+        payload: {
+          id: status === "superseded" ? RunAttemptId.make(`${attemptId}-cut`) : attemptId,
+          runId,
+          attemptOrdinal: position + 1,
+          rootNodeId: attemptRoot,
+          providerInstanceId: parentInstanceId,
+          providerThreadId,
+          providerTurnId: null,
+          reason: status === "superseded" ? "initial" : "steering_restart",
+          status,
+          startedAt: now,
+          completedAt: now,
+        },
+      });
+      if (status === "superseded") {
+        yield* item("cut", {
+          type: "run_interrupt_result",
+          nodeId: attemptRoot,
+          message: "Interrupted.",
+        });
+      }
+    }
+    for (let turn = 1; turn <= (last ? length : 2); turn += 1) {
+      providerTurnOrdinal += 1;
+      yield* store.apply({
+        ...base(),
+        type: "provider-turn.updated",
+        threadId,
+        driver: PersistenceFixtures.TEST_PROVIDER_DRIVER,
+        payload: {
+          id: ProviderTurnId.make(`provider-turn-${runId}-${turn}`),
+          providerThreadId,
+          nodeId: rootNodeId,
+          runAttemptId: attemptId,
+          nativeTurnRef: null,
+          ordinal: providerTurnOrdinal,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+        },
+      });
+    }
+    yield* store.apply({
+      ...base(),
+      type: "runtime-request.updated",
+      threadId,
+      payload: {
+        id: RuntimeRequestId.make(`request-${runId}`),
+        nodeId: rootNodeId,
+        providerTurnId: ProviderTurnId.make(`provider-turn-${runId}-1`),
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "resolved",
+        responseCapability: { type: "not_resumable", reason: "Answered." },
+        createdAt: now,
+        resolvedAt: now,
+      },
+    });
+    for (let step = 1; step <= (last ? length : 2); step += 1) {
+      yield* say(`step-${step}`, `Step ${step} of run ${index}`);
+    }
+    yield* say("result", `Result of run ${index}`);
+    if (input.afterRun !== undefined) yield* input.afterRun(runId, index);
+    if (parentId === undefined || taskIdOf === undefined) continue;
+    yield* seedTaskResult(store, {
+      parentThreadId: parentId,
+      childThreadId: threadId,
+      taskId: taskIdOf(index),
+      runId,
+      delivery: last ? "pending" : "acknowledged",
+    });
+  }
+  return threadId;
+});
 
 it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
   it.effect(
@@ -1783,5 +2084,577 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         expect(sends).toEqual([delegatedChildId]);
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect("reading a page of a thread costs no more rows when the thread is longer", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const readerId = ThreadId.make("thread-mcp-page-reader");
+      const scope = makeScope();
+      const reader = { ...scope, thread: { ...scope.thread!, threadId: readerId } };
+      yield* seedReader(store, readerId);
+      const pages = {
+        newest: {},
+        older: { beforePosition: 60 },
+        forward: { afterPosition: 5 },
+      } as const;
+      const measure = Effect.fnUntraced(function* (
+        length: number,
+        kind: "plain" | "child" | "fork" | "nestedFork",
+      ) {
+        const name = `mcp-page-${kind}-${length}`;
+        const ownChild = kind === "child";
+        const taskIdOf = (run: number) => NodeId.make(`node-${name}-${run}`);
+        // Each source goes on after the run its fork starts from.
+        const ancestors = kind === "nestedFork" ? 2 : kind === "fork" ? 1 : 0;
+        let forkOf: { readonly threadId: ThreadId; readonly runId: RunId } | undefined;
+        for (let depth = 1; depth <= ancestors; depth += 1) {
+          const sourceName = `${name}-source-${depth}`;
+          forkOf = {
+            threadId: yield* seedLongThread({
+              store,
+              name: sourceName,
+              length,
+              ...(forkOf === undefined ? {} : { forkOf }),
+            }),
+            runId: RunId.make(`run-${sourceName}-${length - 6}`),
+          };
+        }
+        const threadId = yield* seedLongThread({
+          store,
+          name,
+          length,
+          ...(ownChild ? { parentThreadId: readerId, taskIdOf } : {}),
+          ...(forkOf === undefined ? {} : { forkOf }),
+        });
+        const deliveryState = store
+          .getThreadRecords(readerId, ["subagents"], { subagentIds: [taskIdOf(length)] })
+          .pipe(Effect.map(({ subagents }) => subagents[0]?.completionDelivery?.state));
+        // The older pages come first, so none of them reads a result the newest page settled.
+        const counts: Record<string, number> = {};
+        for (const page of ["older", "forward", "newest"] as const) {
+          if (ownChild) expect(yield* deliveryState).toBe("pending");
+          const rows = countRowsRead();
+          const read = yield* service
+            .readThread(reader, { threadId, ...pages[page] })
+            .pipe(Effect.ensuring(Effect.sync(rows.stop)));
+          counts[page] = rows.count();
+          expect(read.items).toHaveLength(10);
+          if (page === "newest") expect(read.thread.runCount).toBe(length);
+        }
+        if (ownChild) expect(yield* deliveryState).toBe("acknowledged");
+        return counts;
+      });
+      const measureAt = (length: number) =>
+        Effect.all({
+          plain: measure(length, "plain"),
+          ownChild: measure(length, "child"),
+          fork: measure(length, "fork"),
+          nestedFork: measure(length, "nestedFork"),
+        });
+      // Every page falls in the same part of the timeline at both lengths, inherited rows included.
+      const short = yield* measureAt(45);
+      expect(yield* measureAt(90)).toEqual(short);
+    }).pipe(Effect.provide(layerService({}))),
+  );
+
+  it.effect("reading a child's page acknowledges only the task whose answer it shows", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const readerId = ThreadId.make("thread-mcp-answers-reader");
+      const childId = ThreadId.make("thread-mcp-answers-child");
+      const scope = makeScope();
+      const reader = { ...scope, thread: { ...scope.thread!, threadId: readerId } };
+      const firstTask = NodeId.make("node-mcp-answers-first");
+      const followupTask = NodeId.make("node-mcp-answers-followup");
+      // The first task's runs carry no task id. Its answer came after the follow-up's, from a wake.
+      const runs = [
+        { runId: RunId.make("run-mcp-answers-start"), taskId: undefined },
+        { runId: RunId.make("run-mcp-answers-followup"), taskId: followupTask },
+        { runId: RunId.make("run-mcp-answers-wake"), taskId: undefined },
+      ];
+      const itemIdOf = (index: number) => TurnItemId.make(`item-mcp-answers-${index}`);
+      yield* seedReader(store, readerId);
+      yield* store.apply(
+        PersistenceFixtures.threadCreatedEvent(
+          "answers-child",
+          PersistenceFixtures.makeThread(childId, now, {
+            projectId: ProjectId.make(`project:${readerId}`),
+            lineage: {
+              parentThreadId: readerId,
+              relationshipToParent: "subagent",
+              rootThreadId: readerId,
+            },
+            forkedFrom: { type: "node", nodeId: firstTask },
+          }),
+        ),
+      );
+      for (const [index, run] of runs.entries()) {
+        const { runId } = run;
+        const messageId = MessageId.make(`message-mcp-answers-${index}`);
+        const text = `Answer ${index}`;
+        yield* store.apply(
+          PersistenceFixtures.runEvent(
+            `answers-run-${index}`,
+            "run.created",
+            PersistenceFixtures.makeRun(childId, runId, now, {
+              ordinal: index + 1,
+              ...(run.taskId === undefined ? {} : { delegatedTaskId: run.taskId }),
+            }),
+          ),
+        );
+        yield* store.apply(
+          PersistenceFixtures.messageUpdatedEvent(
+            `answers-message-${index}`,
+            PersistenceFixtures.makeMessage(childId, messageId, now, { runId, text }),
+          ),
+        );
+        yield* store.apply(
+          PersistenceFixtures.turnItemUpdatedEvent(
+            `answers-item-${index}`,
+            PersistenceFixtures.makeTurnItem(childId, itemIdOf(index), now, {
+              type: "assistant_message",
+              runId,
+              ordinal: index + 1,
+              messageId,
+              text,
+              streaming: false,
+            }),
+          ),
+        );
+      }
+      for (const [taskId, run] of [
+        [followupTask, runs[1]!],
+        [firstTask, runs[2]!],
+      ] as const) {
+        yield* seedTaskResult(store, {
+          parentThreadId: readerId,
+          childThreadId: childId,
+          taskId,
+          runId: run.runId,
+          delivery: "pending",
+        });
+      }
+      const deliveriesAfterReading = Effect.fnUntraced(function* (index: number) {
+        const read = yield* service.readThread(reader, {
+          threadId: childId,
+          itemId: itemIdOf(index),
+        });
+        expect(read.items.map((item) => item.text)).toEqual([`Answer ${index}`]);
+        const { subagents } = yield* store.getThreadRecords(readerId, ["subagents"]);
+        return new Map(subagents.map((task) => [task.id, task.completionDelivery?.state]));
+      });
+      expect(yield* deliveriesAfterReading(0)).toEqual(
+        new Map([
+          [firstTask, "pending"],
+          [followupTask, "pending"],
+        ]),
+      );
+      expect(yield* deliveriesAfterReading(1)).toEqual(
+        new Map([
+          [firstTask, "pending"],
+          [followupTask, "acknowledged"],
+        ]),
+      );
+      expect(yield* deliveriesAfterReading(2)).toEqual(
+        new Map([
+          [firstTask, "acknowledged"],
+          [followupTask, "acknowledged"],
+        ]),
+      );
+    }).pipe(Effect.provide(layerService({}))),
+  );
+
+  it.effect("a result stays pending unless its page shows all of it as it settled", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const readerId = ThreadId.make("thread-mcp-late-reader");
+      const scope = makeScope();
+      const reader = { ...scope, thread: { ...scope.thread!, threadId: readerId } };
+      yield* seedReader(store, readerId);
+      type ItemFields = Parameters<typeof PersistenceFixtures.makeTurnItem>[3];
+      const reply = (text: string, streaming: boolean) => (messageId: MessageId) =>
+        ({ type: "assistant_message", messageId, text, streaming }) satisfies ItemFields;
+      const error = (message: string) => () =>
+        ({
+          type: "error",
+          failure: { class: "provider_error", message, code: null, retryable: false },
+        }) satisfies ItemFields;
+      const notice = (message: string) => () =>
+        ({ type: "system_notice", message }) satisfies ItemFields;
+      /** Reads the child's page, and ends the child's run before the read acknowledges anything. */
+      const deliveryAfter = Effect.fnUntraced(function* (
+        name: string,
+        status: "completed" | "failed",
+        onPage: ReadonlyArray<(messageId: MessageId) => ItemFields>,
+        atEnd: ReadonlyArray<(messageId: MessageId) => ItemFields>,
+        limit = onPage.length,
+      ) {
+        const childId = ThreadId.make(`thread-mcp-late-${name}`);
+        const runId = RunId.make(`run-mcp-late-${name}`);
+        const messageId = MessageId.make(`message-mcp-late-${name}`);
+        const task = NodeId.make(`node-mcp-late-${name}`);
+        yield* store.apply(
+          PersistenceFixtures.threadCreatedEvent(
+            `late-${name}`,
+            PersistenceFixtures.makeThread(childId, now, {
+              projectId: ProjectId.make(`project:${readerId}`),
+              lineage: {
+                parentThreadId: readerId,
+                relationshipToParent: "subagent",
+                rootThreadId: readerId,
+              },
+              forkedFrom: { type: "node", nodeId: task },
+            }),
+          ),
+        );
+        const write = Effect.fnUntraced(function* (
+          step: string,
+          runStatus: "running" | "completed" | "failed",
+          items: typeof onPage,
+        ) {
+          yield* store.apply(
+            PersistenceFixtures.runEvent(
+              `late-${name}-run-${step}`,
+              step === "page" ? "run.created" : "run.updated",
+              PersistenceFixtures.makeRun(childId, runId, now, {
+                status: runStatus,
+                completedAt: runStatus === "running" ? null : now,
+              }),
+            ),
+          );
+          for (const [index, itemOf] of items.entries()) {
+            const fields = itemOf(messageId);
+            if (fields.type === "assistant_message") {
+              yield* store.apply(
+                PersistenceFixtures.messageUpdatedEvent(
+                  `late-${name}-message-${step}`,
+                  PersistenceFixtures.makeMessage(childId, messageId, now, {
+                    runId,
+                    text: fields.text,
+                    streaming: fields.streaming,
+                  }),
+                ),
+              );
+            }
+            const itemId =
+              fields.type === "system_notice"
+                ? subagentStopNoticeIds(runId)[0]!
+                : TurnItemId.make(`item-mcp-late-${name}-${index}`);
+            yield* store.apply(
+              PersistenceFixtures.turnItemUpdatedEvent(
+                `late-${name}-item-${index}-${step}`,
+                PersistenceFixtures.makeTurnItem(childId, itemId, now, {
+                  ...fields,
+                  runId,
+                  ordinal: index + 1,
+                }),
+              ),
+            );
+          }
+        });
+        yield* write("page", "running", onPage);
+        const endChild = Effect.gen(function* () {
+          yield* write("end", status, atEnd);
+          yield* seedTaskResult(store, {
+            parentThreadId: readerId,
+            childThreadId: childId,
+            taskId: task,
+            runId,
+            delivery: "pending",
+          });
+        }).pipe(Effect.orDie);
+        const read = yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* service.readThread(reader, {
+            threadId: childId,
+            view: "activity",
+            limit,
+          });
+        }).pipe(
+          Effect.provide(
+            layerService({
+              getTimelinePage: (...input) =>
+                threads.getTimelinePage(...input).pipe(Effect.tap(() => endChild)),
+            }),
+          ),
+        );
+        expect(read.items).toHaveLength(limit);
+        const { subagents } = yield* store.getThreadRecords(readerId, ["subagents"], {
+          subagentIds: [task],
+        });
+        return subagents[0]?.completionDelivery?.state;
+      });
+      const part = reply("The answer", true);
+      const whole = reply("The answer is 42.", false);
+      const long = reply("The answer is 42. ".repeat(100), false);
+      const gaveUp = error("Gave up");
+      expect({
+        reply: yield* deliveryAfter("reply", "completed", [part], [whole]),
+        error: yield* deliveryAfter("error", "failed", [error("Retrying")], [error("Gave up")]),
+        replyBeforeError: yield* deliveryAfter(
+          "reply-before-error",
+          "failed",
+          [part, error("Gave up")],
+          [whole, error("Gave up")],
+        ),
+        notice: yield* deliveryAfter(
+          "notice",
+          "completed",
+          [whole, notice("Stopped")],
+          [whole, notice("Stopped by a hook")],
+        ),
+        // Every word was on the page, only the end of the stream was not.
+        unchanged: yield* deliveryAfter(
+          "unchanged",
+          "completed",
+          [reply("The answer is 42.", true)],
+          [whole],
+        ),
+        // A failed run's result is its error and the last reply before it.
+        cutReplyBeforeError: yield* deliveryAfter(
+          "cut-reply-before-error",
+          "failed",
+          [long, gaveUp],
+          [long, gaveUp],
+        ),
+        absentReplyBeforeError: yield* deliveryAfter(
+          "absent-reply-before-error",
+          "failed",
+          [whole, gaveUp],
+          [whole, gaveUp],
+          1,
+        ),
+        wholeReplyBeforeError: yield* deliveryAfter(
+          "whole-reply-before-error",
+          "failed",
+          [whole, gaveUp],
+          [whole, gaveUp],
+        ),
+        cutReplyAfterError: yield* deliveryAfter(
+          "cut-reply-after-error",
+          "failed",
+          [gaveUp, long],
+          [gaveUp, long],
+        ),
+      }).toEqual({
+        reply: "pending",
+        error: "pending",
+        replyBeforeError: "pending",
+        notice: "pending",
+        unchanged: "acknowledged",
+        cutReplyBeforeError: "pending",
+        absentReplyBeforeError: "pending",
+        wholeReplyBeforeError: "acknowledged",
+        cutReplyAfterError: "acknowledged",
+      });
+    }),
+  );
+
+  it.effect("reading a task's status costs no more rows when its child is longer", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const readerId = ThreadId.make("thread-mcp-status-reader");
+      const scope = makeScope();
+      const reader = { ...scope, thread: { ...scope.thread!, threadId: readerId } };
+      yield* seedReader(store, readerId);
+      const measure = Effect.fnUntraced(function* (
+        length: number,
+        kind: "first" | "followup",
+        unsettled: boolean,
+      ) {
+        const name = `mcp-status-${kind}-${unsettled ? "open" : "settled"}-${length}`;
+        const taskId = NodeId.make(`node-${name}`);
+        const childId = ThreadId.make(`thread-${name}`);
+        const runIdOf = (index: number) => RunId.make(`run-${name}-${index}`);
+        // Each run after the first wakes for a subagent the run before it started.
+        yield* seedLongThread({
+          store,
+          name,
+          length,
+          afterRun: Effect.fnUntraced(function* (runId, index) {
+            const helperId = NodeId.make(`node-${runId}-helper`);
+            yield* seedTaskResult(store, {
+              parentThreadId: childId,
+              childThreadId: ThreadId.make(`thread-${runId}-helper`),
+              taskId: helperId,
+              runId: RunId.make(`run-${runId}-helper`),
+              delivery: "acknowledged",
+            });
+            yield* store.apply(
+              PersistenceFixtures.messageUpdatedEvent(
+                `event-${runId}-wake`,
+                PersistenceFixtures.makeMessage(
+                  childId,
+                  MessageId.make(`message-${runId}-wake`),
+                  now,
+                  {
+                    role: "user",
+                    createdBy: "system",
+                    runId,
+                    ...(index === 1
+                      ? {}
+                      : {
+                          delegatedCompletion: {
+                            parentRunId: runIdOf(index - 1),
+                            generation: 1,
+                            taskIds: [helperId],
+                          },
+                        }),
+                  },
+                ),
+              ),
+            );
+            if (index !== 1 || kind !== "followup") return;
+            yield* store.apply(
+              PersistenceFixtures.runEvent(
+                `event-${runId}-tag`,
+                "run.updated",
+                PersistenceFixtures.makeRun(childId, runId, now, { delegatedTaskId: taskId }),
+              ),
+            );
+          }),
+        });
+        yield* seedTaskResult(store, {
+          parentThreadId: readerId,
+          childThreadId: childId,
+          taskId,
+          runId: runIdOf(length),
+          delivery: "pending",
+          unsettled,
+        });
+        const rows = countRowsRead();
+        const status = yield* service
+          .taskStatus(reader, taskId)
+          .pipe(Effect.ensuring(Effect.sync(rows.stop)));
+        expect(status).toMatchObject({
+          status: "completed",
+          workState: "result_available",
+          childRunId: runIdOf(1),
+          latestTerminalRunId: runIdOf(length),
+          summary: unsettled ? `Result of run ${length}` : `Result of ${runIdOf(length)}`,
+        });
+        return rows.count();
+      });
+      const measureAt = (length: number) =>
+        Effect.all({
+          first: measure(length, "first", false),
+          openFirst: measure(length, "first", true),
+          followup: measure(length, "followup", false),
+          openFollowup: measure(length, "followup", true),
+        });
+      const short = yield* measureAt(30);
+      expect(yield* measureAt(90)).toEqual(short);
+    }).pipe(Effect.provide(layerService({}))),
+  );
+
+  it.effect("readThread names a question that waits in a turn a steer replaced", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const threadId = ThreadId.make("thread-mcp-steered-question");
+      const readerId = ThreadId.make("thread-mcp-steered-question-reader");
+      const scope = makeScope();
+      const reader = { ...scope, thread: { ...scope.thread!, threadId: readerId } };
+      yield* seedReader(store, readerId);
+      const runId = RunId.make("run-mcp-steered-question");
+      const providerThreadId = ProviderThreadId.make("provider-thread-mcp-steered-question");
+      const requestId = RuntimeRequestId.make("request-mcp-steered-question");
+      const attemptIdOf = (ordinal: number) =>
+        RunAttemptId.make(`attempt-mcp-steered-question-${ordinal}`);
+      const nodeIdOf = (ordinal: number) => NodeId.make(`node-mcp-steered-question-${ordinal}`);
+      const turnIdOf = (ordinal: number) =>
+        ProviderTurnId.make(`provider-turn-mcp-steered-question-${ordinal}`);
+      yield* store.apply(
+        PersistenceFixtures.threadCreatedEvent(
+          "steered-question",
+          PersistenceFixtures.makeThread(threadId, now),
+        ),
+      );
+      yield* store.apply(
+        PersistenceFixtures.providerThreadUpdatedEvent(
+          "steered-question-provider-thread",
+          PersistenceFixtures.makeProviderThread(threadId, providerThreadId, now),
+        ),
+      );
+      yield* store.apply(
+        PersistenceFixtures.runEvent(
+          "steered-question-run",
+          "run.created",
+          PersistenceFixtures.makeRun(threadId, runId, now, {
+            status: "running",
+            rootNodeId: nodeIdOf(2),
+            activeAttemptId: attemptIdOf(2),
+          }),
+        ),
+      );
+      for (const ordinal of [1, 2]) {
+        const replaced = ordinal === 1;
+        yield* store.apply({
+          id: EventId.make(`steered-question-attempt-${ordinal}`),
+          occurredAt: now,
+          type: "run-attempt.created",
+          threadId,
+          runId,
+          payload: {
+            id: attemptIdOf(ordinal),
+            runId,
+            attemptOrdinal: ordinal,
+            rootNodeId: nodeIdOf(ordinal),
+            providerInstanceId: parentInstanceId,
+            providerThreadId,
+            providerTurnId: turnIdOf(ordinal),
+            reason: replaced ? "initial" : "steering_restart",
+            status: replaced ? "superseded" : "running",
+            startedAt: now,
+            completedAt: replaced ? now : null,
+          },
+        });
+        yield* store.apply({
+          id: EventId.make(`steered-question-turn-${ordinal}`),
+          occurredAt: now,
+          type: "provider-turn.updated",
+          threadId,
+          driver: PersistenceFixtures.TEST_PROVIDER_DRIVER,
+          payload: {
+            id: turnIdOf(ordinal),
+            providerThreadId,
+            nodeId: nodeIdOf(ordinal),
+            runAttemptId: attemptIdOf(ordinal),
+            nativeTurnRef: null,
+            ordinal,
+            status: "running",
+            startedAt: now,
+            completedAt: null,
+          },
+        });
+      }
+      yield* store.apply({
+        id: EventId.make("steered-question-request"),
+        occurredAt: now,
+        type: "runtime-request.updated",
+        threadId,
+        payload: {
+          id: requestId,
+          nodeId: nodeIdOf(1),
+          providerTurnId: turnIdOf(1),
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("provider-session-mcp-steered-question"),
+          },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+      const read = yield* service.readThread(reader, { threadId });
+      expect(read.thread.pendingQuestionRequestIds).toEqual([requestId]);
+    }).pipe(Effect.provide(layerService({}))),
   );
 });

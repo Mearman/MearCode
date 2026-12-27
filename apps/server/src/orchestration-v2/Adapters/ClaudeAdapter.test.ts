@@ -9468,7 +9468,27 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           taskIds: [WAKE_TASK_ID, "never-listed"],
           awaited: true,
         }),
-        { matched: [], unmatchedKind: "finished" },
+        { matched: [], finished: [WAKE_TASK_ID] },
+      );
+      assert.deepStrictEqual(
+        yield* awaitTasks({
+          providerThread: h.providerThread,
+          taskIds: ["dev-server", WAKE_TASK_ID, "never-listed"],
+          awaited: true,
+        }),
+        { matched: ["dev-server"], finished: [WAKE_TASK_ID] },
+      );
+      // Another native thread of this session never listed it.
+      assert.deepStrictEqual(
+        yield* awaitTasks({
+          providerThread: {
+            ...h.providerThread,
+            nativeThreadRef: { ...h.providerThread.nativeThreadRef!, nativeId: "other-native" },
+          },
+          taskIds: [WAKE_TASK_ID],
+          awaited: true,
+        }),
+        { matched: [], unmatchedKind: "never_listed" },
       );
       yield* h.finishTurn();
     }).pipe(Effect.provide(layerAdapterTest)),
@@ -9576,6 +9596,14 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       Effect.gen(function* () {
         const h = yield* makeClaudeHarness();
         yield* h.startTurn("Run tests in the background.");
+        yield* h.claude.emit(
+          F.bgTasksChanged([
+            { task_id: "early-task", task_type: "local_bash", description: "early" },
+          ]),
+        );
+        yield* h.harness.awaitEventOf("provider_thread.updated", (e) =>
+          (e.providerThread.pendingBackgroundTasks ?? []).some((t) => t.taskId === "early-task"),
+        );
         yield* h.claude.emitAndWait(F.init({ session_id: "adopted-native-session" }));
         yield* h.claude.emit(
           F.bgTasksChanged(
@@ -9590,6 +9618,23 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             (e.providerThread.pendingBackgroundTasks?.length ?? 0) === 1,
         );
         const adoptedThread = adoptedEvent.providerThread;
+
+        // Listed before the session id changed, and gone from the roster since.
+        yield* h.harness.awaitEventOf(
+          "provider_thread.updated",
+          (e) =>
+            e.providerThread.nativeThreadRef?.nativeId === "adopted-native-session" &&
+            e.providerThread.pendingBackgroundTasks?.some((t) => t.taskId === WAKE_TASK_ID) ===
+              true,
+        );
+        assert.deepStrictEqual(
+          yield* h.runtime.awaitBackgroundTasks!({
+            providerThread: adoptedThread,
+            taskIds: ["early-task"],
+            awaited: true,
+          }),
+          { matched: [], finished: ["early-task"] },
+        );
 
         assert.deepStrictEqual(
           (yield* h.runtime.awaitBackgroundTasks!({

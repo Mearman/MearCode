@@ -456,7 +456,7 @@ export class ThreadManagementBackgroundWaitError extends Schema.TaggedError<Thre
       "unmatched",
     ]),
     unmatchedKind: Schema.optional(
-      Schema.Literals(["finished", "never_listed", "foreground_subagent"]),
+      Schema.Literals(["never_listed", "foreground_subagent", "not_held"]),
     ),
     cause: Schema.optional(Schema.Defect()),
   },
@@ -475,7 +475,10 @@ export class ThreadManagementBackgroundWaitError extends Schema.TaggedError<Thre
         if (this.unmatchedKind === "foreground_subagent") {
           return "T3 recorded this wait, but it cannot wake you: Claude Code stops these tasks as soon as the subagent that started them ends its turn. If you are that subagent, do not end your turn yet. Wait for them within this turn, read their output, then report.";
         }
-        return "None of these IDs is running background work on this thread, so this request registers no wait for them. If the task already finished, read its output now. Otherwise pass the task ID of a background command or Monitor you started. Subagent, Agent tool, and Workflow runs already keep the thread working until they finish, and delegate_task IDs don't go here either.";
+        if (this.unmatchedKind === "not_held") {
+          return "A task you named is still running, but T3 holds nothing for it in this turn, so it will not wake you and nothing was marked. Wait for it within this turn and read its output before you report.";
+        }
+        return "None of these IDs is background work of this thread, so this request registers no wait for them. If the task already finished, read its output now. Otherwise pass the task ID of a background command or Monitor you started. Subagent, Agent tool, and Workflow runs already keep the thread working until they finish, and delegate_task IDs don't go here either.";
     }
   }
 }
@@ -531,6 +534,7 @@ export interface ThreadManagementServiceShape {
     readonly itemId: TurnItemId;
   }) => Effect.Effect<OrchestrationV2GetTurnItemResult, Orchestrator.OrchestratorV2Error>;
   readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
+  readonly getDelegatedTaskState: Orchestrator.OrchestratorV2["Service"]["getDelegatedTaskState"];
   readonly getPendingRequestRecords: Orchestrator.OrchestratorV2["Service"]["getPendingRequestRecords"];
   readonly getWorkspaceMoveBlocker: Orchestrator.OrchestratorV2["Service"]["getWorkspaceMoveBlocker"];
   readonly hasUnsettledCheckpointCapture: Orchestrator.OrchestratorV2["Service"]["hasUnsettledCheckpointCapture"];
@@ -673,7 +677,11 @@ export interface ThreadManagementServiceShape {
     /** Only a person can end the awaited work; ignored when unmarking. */
     readonly needsUserAction?: boolean;
   }) => Effect.Effect<
-    { readonly matched: ReadonlyArray<string>; readonly unmatched: ReadonlyArray<string> },
+    {
+      readonly matched: ReadonlyArray<string>;
+      readonly finished: ReadonlyArray<string>;
+      readonly unmatched: ReadonlyArray<string>;
+    },
     ThreadManagementBackgroundWaitError
   >;
   readonly stopDelegatedTasks: (input: {
@@ -2531,7 +2539,11 @@ const make = Effect.gen(function* () {
         reason: "user_action_unsupported",
       });
     }
-    const { matched, unmatchedKind } = yield* runtime.value
+    const {
+      matched,
+      finished = [],
+      unmatchedKind,
+    } = yield* runtime.value
       .awaitBackgroundTasks({
         providerThread,
         taskIds: input.taskIds,
@@ -2549,15 +2561,26 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-    if (input.awaited && matched.length === 0) {
+    // A finished id is an answer, but must not hide that running work cannot wake the agent.
+    if (
+      input.awaited &&
+      matched.length === 0 &&
+      (finished.length === 0 ||
+        unmatchedKind === "foreground_subagent" ||
+        unmatchedKind === "not_held")
+    ) {
       return yield* new ThreadManagementBackgroundWaitError({
         threadId: input.threadId,
         reason: "unmatched",
         ...(unmatchedKind === undefined ? {} : { unmatchedKind }),
       });
     }
-    const matchedIds = new Set(matched);
-    return { matched, unmatched: input.taskIds.filter((taskId) => !matchedIds.has(taskId)) };
+    const knownIds = new Set([...matched, ...finished]);
+    return {
+      matched,
+      finished,
+      unmatched: input.taskIds.filter((taskId) => !knownIds.has(taskId)),
+    };
   });
 
   // Mirrors what Orchestrator's thread.stop would change; a clause missing here leaves that work running.
@@ -2833,6 +2856,13 @@ const make = Effect.gen(function* () {
       function (threadId, fields, filter) {
         return ensureProjectionTranscript(threadId).pipe(
           Effect.andThen(orchestrator.getThreadRecords(threadId, fields, filter)),
+        );
+      },
+    ),
+    getDelegatedTaskState: Effect.fn("ThreadManagementService.getDelegatedTaskState")(
+      function (threadId, taskId) {
+        return ensureProjectionTranscript(threadId).pipe(
+          Effect.andThen(orchestrator.getDelegatedTaskState(threadId, taskId)),
         );
       },
     ),

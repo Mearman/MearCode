@@ -24,6 +24,8 @@ import { threadIssueKeysEqual } from "@t3tools/contracts/issue";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  MAX_THREAD_RELAYED_QUESTIONS,
+  sameRelayedQuestion,
   type OrchestrationV2RefusalReason,
   type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationV2SearchThreadInput,
@@ -258,6 +260,7 @@ import {
   isSnoozed,
   threadShellFromProjection,
   ProjectionStoreV2,
+  type ProjectionDelegatedTaskState,
   type ProjectionRecordField,
   type ProjectionTimelinePage,
   type ProjectionTimelinePageOptions,
@@ -327,6 +330,7 @@ import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { openRelayedQuestions } from "./relayedQuestions.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -753,6 +757,10 @@ export interface OrchestratorV2Shape {
     fields: ReadonlyArray<K>,
     filter?: ProjectionRecordFilter,
   ) => Effect.Effect<ProjectionRecords<K>, OrchestratorV2Error>;
+  readonly getDelegatedTaskState: (
+    threadId: ThreadId,
+    taskId?: NodeId,
+  ) => Effect.Effect<ProjectionDelegatedTaskState, OrchestratorV2Error>;
   readonly getPendingRequestRecords: (
     threadId: ThreadId,
   ) => Effect.Effect<
@@ -985,6 +993,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.tag.set":
     case "thread.group.set":
     case "thread.tool-overrides.set":
+    case "thread.question-relay.set":
     case "thread.visit":
     case "thread.mark-unread":
     case "thread.metadata.update":
@@ -1074,6 +1083,7 @@ function isAllowedOnImportedThread(command: OrchestrationV2ServerCommand): boole
     case "thread.active.reorder":
     case "thread.tag.set":
     case "thread.group.set":
+    case "thread.question-relay.set":
     case "thread.visit":
     case "thread.mark-unread":
     case "thread.pull-request.link":
@@ -5775,6 +5785,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.tag.set"
           | "thread.group.set"
           | "thread.tool-overrides.set"
+          | "thread.question-relay.set"
           | "thread.active.reorder"
           | "thread.mark-unread"
           | "thread.metadata.update"
@@ -6378,6 +6389,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
+    // Clients hide a closed question by themselves, so the list is only tidied as it is written.
+    const relayedQuestions =
+      command.type === "thread.question-relay.set"
+        ? yield* openRelayedQuestions(projectionStore, thread.relayedQuestions ?? [])
+        : [];
+
     const now = yield* DateTime.now;
     if (toolOverridesChanged) {
       const projection = yield* loadProjectionForCommand(
@@ -6668,6 +6685,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         case "thread.tool-overrides.set":
           return { ...thread, toolOverrides: command.toolOverrides };
+        case "thread.question-relay.set": {
+          const others = relayedQuestions.filter(
+            (relayed) => !sameRelayedQuestion(relayed, command.question),
+          );
+          return {
+            ...thread,
+            relayedQuestions: command.relayed
+              ? [...others, command.question].slice(-MAX_THREAD_RELAYED_QUESTIONS)
+              : others,
+          };
+        }
         case "thread.group.set":
           return groupSnoozedUntil === null
             ? { ...thread, group: command.group }
@@ -7228,6 +7256,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.tags-updated" as const;
         // Like a tag, a group is organization and not activity. Older clients decode this event.
         case "thread.group.set":
+          return "thread.tags-updated" as const;
+        // Not activity either, and older clients decode this event.
+        case "thread.question-relay.set":
           return "thread.tags-updated" as const;
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
@@ -20073,6 +20104,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.tag.set":
       case "thread.group.set":
       case "thread.tool-overrides.set":
+      case "thread.question-relay.set":
       case "thread.mark-unread":
       case "thread.pull-request.link":
       case "thread.pull-request.unlink":
@@ -21789,18 +21821,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       taskId?: NodeId,
       onPendingContinuation?: (run: OrchestrationV2Run) => void,
     ) {
-      const child = yield* projectionStore.getThreadRecords(
-        childThreadId,
-        ["runs", "messages", "subagents", "providerThreads", "turnItems", "runtimeRequests"],
-        {
-          messageRoles: ["user"],
-          turnItemTypes: ["user_message", "notification"],
-          turnItemStatuses: ["pending"],
-          runtimeRequestStatuses: ["pending"],
-        },
-      );
+      const child = yield* projectionStore.getDelegatedTaskState(childThreadId, taskId);
       if (taskId !== undefined) {
-        const runs = delegatedTaskRuns(child, taskId);
+        const runs = child.taskRuns;
         const run = delegatedTaskResultRun(runs, child.messages);
         if (
           run === undefined ||
@@ -22318,6 +22341,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       function (threadId, fields, filter) {
         return projectionStore
           .getThreadRecords(threadId, fields, filter)
+          .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+      },
+    ),
+    getDelegatedTaskState: Effect.fn("OrchestratorV2.getDelegatedTaskState")(
+      function (threadId, taskId) {
+        return projectionStore
+          .getDelegatedTaskState(threadId, taskId)
           .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       },
     ),

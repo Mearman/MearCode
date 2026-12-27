@@ -11,6 +11,7 @@ import {
   describeAntigravitySubagentLaunches,
   readAntigravityChildrenAtWork,
   readAntigravityChildWork,
+  readAntigravityBackgroundTasks,
   readAntigravityDetachedChildrenAtWork,
   readAntigravityPendingReply,
   readAntigravityPromptBackgroundActivity,
@@ -235,6 +236,150 @@ const AT_WORK = [["call_child"], ["call_child"]];
 const STOPPED = [[], []];
 
 it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
+  it.effect("reads stop notices and finishes wherever agy leaves them", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-stops-" });
+      const write = (segments: ReadonlyArray<string>, body: string) => {
+        const file = path.join(profile, "antigravity-acp", "brain", ROOT, ...segments);
+        return fs
+          .makeDirectory(path.dirname(file), { recursive: true })
+          .pipe(Effect.andThen(fs.writeFileString(file, body)));
+      };
+      const task = (n: number) => `${ROOT}/task-${n}`;
+      const started = (step_index: number, n: number, created_at: string) => ({
+        step_index,
+        type: "RUN_COMMAND",
+        status: "RUNNING",
+        created_at,
+        content: `Tool is running as a background task with task id: ${task(n)}`,
+      });
+      // agy words the notice with or without subagents, and gives any reason.
+      const stopped = "[Notice] All your background tasks have been stopped due to an update.";
+      yield* write(
+        [".system_generated", "logs", "transcript.jsonl"],
+        [
+          started(1, 1, "2026-12-06T23:10:00Z"),
+          {
+            step_index: 2,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            created_at: "2026-12-06T23:11:00Z",
+            content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] sender=system priority=MESSAGE_PRIORITY_LOW content=${stopped}`,
+          },
+          started(3, 2, "2026-12-06T23:12:00Z"),
+          started(4, 3, "2026-12-06T23:14:00Z"),
+          started(5, 4, "2026-12-06T23:14:00Z"),
+        ]
+          .map((step) => `${JSON.stringify(step)}\n`)
+          .join(""),
+      );
+      // Low-priority messages wait here without waking the agent.
+      const undelivered = (name: string, message: Readonly<Record<string, unknown>>) =>
+        write(
+          [".system_generated", "messages", "undelivered", `${name}.json`],
+          JSON.stringify({ id: name, ...message }),
+        );
+      yield* undelivered("stop", {
+        sender: "system",
+        timestamp: "2026-12-06T23:13:00Z",
+        content: stopped,
+      });
+      yield* undelivered("end", { sender: task(3), content: `Task id "${task(3)}" was canceled.` });
+
+      const result = yield* readAntigravityBackgroundTasks({
+        profileDirectory: profile,
+        rootSessionId: ROOT,
+        agentStartedAt: 0,
+        taskIds: [1, 2, 3, 4].map(task),
+      });
+      expect(result.ended).toEqual([1, 2, 3].map(task));
+      expect(result.running).toEqual([task(4)]);
+    }),
+  );
+
+  it.effect("counts every way agy ends a background task as an end", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-tasks-" });
+      const write = (segments: ReadonlyArray<string>, body: string) => {
+        const file = path.join(profile, "antigravity-acp", "brain", ROOT, ...segments);
+        return fs
+          .makeDirectory(path.dirname(file), { recursive: true })
+          .pipe(Effect.andThen(fs.writeFileString(file, body)));
+      };
+      const task = (n: number) => `${ROOT}/task-${n}`;
+      const started = (step_index: number, id: string, created_at: string) => ({
+        step_index,
+        type: "RUN_COMMAND",
+        status: "RUNNING",
+        created_at,
+        content: `Tool is running as a background task with task id: ${id}`,
+      });
+      const message = (name: string, sender: string, content: string) =>
+        write(
+          [".system_generated", "messages", `${name}.json`],
+          JSON.stringify({ id: name, sender, content }),
+        );
+      const before = "2026-12-06T23:14:00Z";
+      const after = "2026-12-06T23:15:00Z";
+      yield* write(
+        [".system_generated", "logs", "transcript.jsonl"],
+        [
+          started(1, task(1), after),
+          started(2, task(2), after),
+          started(3, task(3), after),
+          // A bare id and its full form name one task.
+          started(4, "task-4", after),
+          started(5, task(5), after),
+          started(6, task(6), before),
+          started(7, task(7), after),
+          started(8, task(8), after),
+          {
+            step_index: 9,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `[Message] sender=${task(2)} priority=MESSAGE_PRIORITY_HIGH content=Task id "${task(2)}" failed with result:`,
+          },
+          started(10, task(9), after),
+          {
+            step_index: 11,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `[Message] sender=${task(9)} priority=MESSAGE_PRIORITY_HIGH content=Task id "task-9" finished.`,
+          },
+        ]
+          .map((step) => `${JSON.stringify(step)}\n`)
+          .join(""),
+      );
+      yield* message("m1", task(1), `Task id "${task(1)}" finished.`);
+      yield* message("m3", task(3), `Task id "${task(3)}" was canceled.\nLog: task-3.log`);
+      yield* message("m4", task(4), `Task id "${task(4)}" failed.`);
+      yield* message(
+        "m5",
+        task(5),
+        `Task id "${task(5)}" finished with result:\nok\nLog: task-5.log`,
+      );
+      // Another task quoting an end is not that task's end.
+      yield* message("m8", task(1), `Task id "${task(8)}" finished.`);
+      yield* write(
+        [".system_generated", "messages", "stop.json"],
+        JSON.stringify(stopNotice("user force cancellation")),
+      );
+
+      const result = yield* readAntigravityBackgroundTasks({
+        profileDirectory: profile,
+        rootSessionId: ROOT,
+        agentStartedAt: 0,
+        taskIds: [1, 2, 3, 4, 5, 6, 7, 8, 9].map(task),
+      });
+      expect(result.ended).toEqual([1, 2, 3, 4, 5, 6, 9].map(task));
+      expect(result.running).toEqual([7, 8].map(task));
+    }),
+  );
+
   it.effect("follows an auto-approved call id through its planner step to the record", () =>
     Effect.gen(function* () {
       const { profile } = yield* makeProfile({ steps: autoApproved });

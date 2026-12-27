@@ -528,6 +528,24 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
   };
 });
 
+/** The `RUNNING` step agy writes when it backgrounds a command, naming its task id. */
+const tBackgrounded = (stepIndex: number, taskId: string) => ({
+  ...tStep(
+    stepIndex,
+    "RUN_COMMAND",
+    `Tool is running as a background task with task id: ${taskId}`,
+  ),
+  status: "RUNNING",
+});
+
+/** agy's notice that a background task ended. */
+const tTaskFinished = (stepIndex: number, taskId: string) =>
+  tStep(
+    stepIndex,
+    "SYSTEM_MESSAGE",
+    `[Message] timestamp=2026-12-06T06:00:00Z sender=${taskId} priority=MESSAGE_PRIORITY_HIGH content=Task id "${taskId}" finished with result:`,
+  );
+
 /** Opens an Antigravity harness whose first prompt emits a running command or detached child. */
 const openRunningCommand = Effect.fn("openRunningCommand")(function* (
   commandInput: Record<string, unknown>,
@@ -2021,7 +2039,18 @@ describe("AntigravityAdapter work after the prompt ends", () => {
 
   it.effect("ends the run when t3_background_wait releases a running command", () =>
     Effect.gen(function* () {
-      const agy = yield* openRunningCommand({ WaitMsBeforeAsync: 10000 });
+      const profile = yield* makeAgyProfile("t3-agy-wait-");
+      const done = `${SESSION_ID}/task-1`;
+      yield* profile.writeTranscript(SESSION_ID, [
+        tBackgrounded(1, done),
+        tBackgrounded(2, `${SESSION_ID}/task-2`),
+        tTaskFinished(3, done),
+        tStep(4, "PLANNER_RESPONSE", "Waiting."),
+      ]);
+      const agy = yield* openRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        { profileDirectory: profile.dir },
+      );
       const turn = yield* agy.thread.startTurn("chart");
       yield* agy.awaitPromptSettled();
       const original = agy.harness
@@ -2030,14 +2059,23 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       assert.isDefined(original);
 
       const taskIds = [`${SESSION_ID}/task-2`];
-      assert.deepEqual(
-        (yield* agy.harness.session.awaitBackgroundTasks!({
+      const wait = (ids: ReadonlyArray<string>, awaited: boolean) =>
+        agy.harness.session.awaitBackgroundTasks!({
           providerThread: agy.thread.currentProviderThread(),
-          taskIds,
-          awaited: false,
-        })).matched,
-        taskIds,
-      );
+          taskIds: ids,
+          awaited,
+        });
+      const unknown = `${SESSION_ID}/task-9`;
+      // An id agy never announced is not matched just because a command runs.
+      assert.deepEqual(yield* wait([unknown], false), {
+        matched: [],
+        unmatchedKind: "never_listed",
+      });
+      assert.deepEqual(yield* wait([done, ...taskIds, unknown], true), {
+        matched: taskIds,
+        finished: [done],
+      });
+      assert.deepEqual((yield* wait(taskIds, false)).matched, taskIds);
       yield* TestClock.adjust("5 seconds");
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
       assert.equal(agy.controller().cancels(), 0);
@@ -2056,6 +2094,276 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       assert.equal(completed.turnItem.id, original!.id);
       assert.include(encodeJson(completed.turnItem), "Command exited with code 0.");
       assert.lengthOf(agy.offers, 1);
+      // Nothing left running is no proof: a daemon, for one, is never held. agy's notice is.
+      assert.deepEqual(yield* wait(taskIds, true), { matched: [], unmatchedKind: "not_held" });
+      // The inbox holds agy's finish message before the transcript records its delivery.
+      yield* profile.writeJson(SESSION_ID, "messages", "msg-2.json", {
+        id: "msg-2",
+        priority: "MESSAGE_PRIORITY_HIGH",
+        sender: `${SESSION_ID}/task-2`,
+        content: `Task id "${SESSION_ID}/task-2" finished with result:\nok`,
+      });
+      assert.deepEqual(yield* wait(taskIds, true), { matched: [], finished: taskIds });
+      yield* profile.writeTranscript(SESSION_ID, [
+        tBackgrounded(1, done),
+        tBackgrounded(2, `${SESSION_ID}/task-2`),
+        tTaskFinished(3, done),
+        tTaskFinished(4, `${SESSION_ID}/task-2`),
+      ]);
+      assert.deepEqual(yield* wait([done, ...taskIds, unknown], true), {
+        matched: [],
+        finished: [done, ...taskIds],
+      });
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("releases a finished command whose terminal update agy lost", () =>
+    Effect.gen(function* () {
+      const profile = yield* makeAgyProfile("t3-agy-wait-lost-");
+      const done = `${SESSION_ID}/task-1`;
+      const finished = [
+        tBackgrounded(1, done),
+        tTaskFinished(2, done),
+        tStep(3, "PLANNER_RESPONSE", "The command finished."),
+      ];
+      yield* profile.writeTranscript(SESSION_ID, finished);
+      const agy = yield* openRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        { profileDirectory: profile.dir },
+      );
+      const turn = yield* agy.thread.startTurn("chart");
+      yield* agy.awaitPromptSettled();
+
+      const wait = (ids: ReadonlyArray<string>, awaited: boolean) =>
+        agy.harness.session.awaitBackgroundTasks!({
+          providerThread: agy.thread.currentProviderThread(),
+          taskIds: ids,
+          awaited,
+        });
+      assert.deepEqual(yield* wait([done], false), { matched: [], finished: [done] });
+
+      // Still in the same turn, a task with no command of its own must not revive the lost one.
+      const other = `${SESSION_ID}/task-2`;
+      yield* profile.writeTranscript(SESSION_ID, [
+        ...finished,
+        tBackgrounded(4, other),
+        tStep(5, "PLANNER_RESPONSE", "Waiting."),
+      ]);
+      assert.deepEqual(yield* wait([other], true), { matched: [], unmatchedKind: "not_held" });
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("does not await a lost command again in a later turn", () =>
+    Effect.gen(function* () {
+      const profile = yield* makeAgyProfile("t3-agy-wait-again-");
+      const done = `${SESSION_ID}/task-1`;
+      const finished = [
+        tBackgrounded(1, done),
+        tTaskFinished(2, done),
+        tStep(3, "PLANNER_RESPONSE", "The command finished."),
+      ];
+      yield* profile.writeTranscript(SESSION_ID, finished);
+      const prompted = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<void>();
+      const agy = yield* openRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        {
+          profileDirectory: profile.dir,
+          onFollowUpPrompt: ({ send }) =>
+            Deferred.succeed(prompted, undefined).pipe(
+              Effect.andThen(Deferred.await(answer)),
+              Effect.andThen(send(u.msg("The other task is running."))),
+              Effect.andThen(send(AGY_USAGE)),
+              Effect.as(END_TURN),
+            ),
+        },
+      );
+      const wait = (ids: ReadonlyArray<string>, awaited: boolean) =>
+        agy.harness.session.awaitBackgroundTasks!({
+          providerThread: agy.thread.currentProviderThread(),
+          taskIds: ids,
+          awaited,
+        });
+      const turn = yield* agy.thread.startTurn("chart");
+      yield* agy.awaitPromptSettled();
+
+      assert.deepEqual(yield* wait([done], false), { matched: [], finished: [done] });
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+
+      const other = `${SESSION_ID}/task-2`;
+      yield* profile.writeTranscript(SESSION_ID, [
+        ...finished,
+        tBackgrounded(4, other),
+        tStep(5, "PLANNER_RESPONSE", "Waiting."),
+      ]);
+      const turn2 = yield* agy.thread.startTurn("turn 2");
+      yield* Deferred.await(prompted);
+      // The released command is known to be over, so this wait must not list it again.
+      const again = yield* wait([other], true);
+      // A later update for the command disproves that it was lost.
+      yield* agy.send({
+        sessionUpdate: "tool_call_update",
+        toolCallId: agy.command.toolCallId,
+        status: "in_progress",
+      });
+      const revived = yield* wait([other], true);
+      yield* Deferred.succeed(answer, undefined);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* turn2.awaitTerminal()).status, "completed");
+      assert.deepEqual(again, { matched: [], unmatchedKind: "not_held" });
+      assert.deepEqual(revived, { matched: [other] });
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("waits on a command an earlier turn left running", () =>
+    Effect.gen(function* () {
+      const profile = yield* makeAgyProfile("t3-agy-wait-earlier-");
+      const task = `${SESSION_ID}/task-1`;
+      yield* profile.writeTranscript(SESSION_ID, [tBackgrounded(1, task)]);
+      const prompted = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<void>();
+      const agy = yield* openRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        {
+          profileDirectory: profile.dir,
+          onFollowUpPrompt: ({ send }) =>
+            Deferred.succeed(prompted, undefined).pipe(
+              Effect.andThen(Deferred.await(answer)),
+              Effect.andThen(send(u.msg("Waiting on the render."))),
+              Effect.andThen(send(AGY_USAGE)),
+              Effect.as(END_TURN),
+            ),
+        },
+      );
+      const wait = (awaited: boolean) =>
+        agy.harness.session.awaitBackgroundTasks!({
+          providerThread: agy.thread.currentProviderThread(),
+          taskIds: [task],
+          awaited,
+        });
+      const turn1 = yield* agy.thread.startTurn("turn 1");
+      yield* agy.awaitPromptSettled();
+      assert.deepEqual((yield* wait(false)).matched, [task]);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* turn1.awaitTerminal()).status, "completed");
+
+      const turn2 = yield* agy.thread.startTurn("turn 2");
+      yield* Deferred.await(prompted);
+      assert.deepEqual(yield* wait(true), { matched: [task] });
+      yield* Deferred.succeed(answer, undefined);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* turn2.awaitTerminal()).status, "completed");
+      assert.deepEqual(
+        agy.harness
+          .eventsOf("provider_thread.updated")
+          .at(-1)
+          ?.providerThread.pendingBackgroundTasks?.map((pending) => pending.taskId),
+        [agy.command.toolCallId],
+      );
+
+      yield* agy.send(u.cmdDone(agy.command));
+      assert.lengthOf(agy.offers, 1);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each(["a daemon", "a subagent's task"])(
+    "releases a lost command while %s still runs",
+    (kind) =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("t3-agy-wait-unheld-");
+        const done = `${SESSION_ID}/task-1`;
+        const worker = "11111111-1111-4000-8000-111111111111";
+        const daemon =
+          kind === "a daemon"
+            ? [
+                tStep(3, "PLANNER_RESPONSE", "Starting the server.", {
+                  tool_calls: [
+                    { name: "run_command", args: { CommandLine: '"vp dev"', IsDaemon: "true" } },
+                  ],
+                }),
+                tBackgrounded(4, `${SESSION_ID}/task-2`),
+              ]
+            : [];
+        if (kind !== "a daemon") {
+          yield* profile.writeJson(SESSION_ID, "subagents", `${worker}.json`, {
+            conversationId: worker,
+          });
+          yield* profile.writeTranscript(worker, [tBackgrounded(1, `${worker}/task-1`)]);
+        }
+        yield* profile.writeTranscript(SESSION_ID, [
+          tBackgrounded(1, done),
+          tTaskFinished(2, done),
+          ...daemon,
+          tStep(5, "PLANNER_RESPONSE", "The command finished."),
+        ]);
+        const agy = yield* openRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          { profileDirectory: profile.dir },
+        );
+        const turn = yield* agy.thread.startTurn("chart");
+        yield* agy.awaitPromptSettled();
+
+        assert.deepEqual(
+          yield* agy.harness.session.awaitBackgroundTasks!({
+            providerThread: agy.thread.currentProviderThread(),
+            taskIds: [done],
+            awaited: false,
+          }),
+          { matched: [], finished: [done] },
+        );
+        yield* TestClock.adjust("5 seconds");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("keeps the session for an expired command that is awaited again", () =>
+    Effect.gen(function* () {
+      const profile = yield* makeAgyProfile("t3-agy-wait-expired-");
+      const task = `${SESSION_ID}/task-1`;
+      yield* profile.writeTranscript(SESSION_ID, [tBackgrounded(1, task)]);
+      const prompted = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<void>();
+      const agy = yield* openRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        {
+          profileDirectory: profile.dir,
+          onFollowUpPrompt: ({ send }) =>
+            Deferred.succeed(prompted, undefined).pipe(
+              Effect.andThen(Deferred.await(answer)),
+              Effect.andThen(send(u.msg("Waiting on the render."))),
+              Effect.andThen(send(AGY_USAGE)),
+              Effect.as(END_TURN),
+            ),
+        },
+      );
+      const turn1 = yield* agy.thread.startTurn("turn 1");
+      yield* agy.awaitPromptSettled();
+      yield* TestClock.adjust("20 minutes");
+      yield* TestClock.adjust("11 minutes");
+      assert.equal((yield* turn1.awaitTerminal()).status, "completed");
+      assert.isFalse(yield* agy.harness.session.hasPendingBackgroundWork!);
+
+      const turn2 = yield* agy.thread.startTurn("turn 2");
+      yield* Deferred.await(prompted);
+      assert.deepEqual(
+        yield* agy.harness.session.awaitBackgroundTasks!({
+          providerThread: agy.thread.currentProviderThread(),
+          taskIds: [task],
+          awaited: true,
+        }),
+        { matched: [task] },
+      );
+      yield* Deferred.succeed(answer, undefined);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* turn2.awaitTerminal()).status, "completed");
+      // Recycling the session would kill the command the agent now waits on.
+      assert.isTrue(yield* agy.harness.session.hasPendingBackgroundWork!);
+      // Silent again, it stops pinning the session, as when its first hold expired.
+      yield* TestClock.adjust("31 minutes");
+      assert.isFalse(yield* agy.harness.session.hasPendingBackgroundWork!);
     }).pipe(Effect.provide(layerSession)),
   );
 
@@ -3746,6 +4054,7 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
   ])("keeps $command running command when a provider error fails the turn", ({ awaited }) =>
     Effect.gen(function* () {
       const profile = yield* makeAgyProfile("t3-agy-error-command-");
+      yield* profile.writeTranscript(SESSION_ID, [tBackgrounded(1, `${SESSION_ID}/task-1`)]);
       const failPrompt = yield* Deferred.make<void>();
       const providerError = profile.appendStep(
         17,

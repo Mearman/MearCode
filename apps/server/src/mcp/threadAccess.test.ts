@@ -223,6 +223,11 @@ const LinkProbeToolkit = Toolkit.make(
     McpSchema.EnabledWhen,
     McpInvocationContext.hiddenFromOutsideClients,
   ),
+  // Named as a tool whose list pages, since those rebuild the parameters they send.
+  Tool.make("t3_pending_request", targeted).annotate(
+    McpSchema.EnabledWhen,
+    McpInvocationContext.hiddenFromOutsideClients,
+  ),
   Tool.make("local_only", local),
 );
 
@@ -448,6 +453,13 @@ const makeLinkServer = (
         (_input, _environmentId, result) => Effect.succeed(result),
       ),
       acts_as_caller: McpToolAccess.actsAsCaller(ranWith),
+      t3_pending_request: McpToolAccess.afterForwarding(
+        McpToolAccess.recordsForCaller(ranWith),
+        (input, environmentId, { ran }) =>
+          Effect.succeed({ ran: `recorded ${environmentId} ${input.threadId} from ${ran}` }),
+        undefined,
+        (input) => ({ ...input, threadId: there }),
+      ),
       local_only: McpToolAccess.writesThreads((input) => [input.threadId], ranWith),
     }),
   ).pipe(
@@ -490,6 +502,7 @@ const writeProbes = {
   either: ["either_write", outsideClient],
   afterForwarding: ["after_forwarding", outsideClient],
   actsAsCaller: ["acts_as_caller", agent],
+  recordsForCaller: ["t3_pending_request", agent],
 } as const;
 
 const decodeReply = Schema.decodeUnknownEffect(
@@ -684,6 +697,15 @@ it.layer(makeLinkServer())("thread links", (it) => {
       expect(unread.code).toBe("orchestration_error");
       expect(unread.message).toContain("Attic did not answer.");
       expect(unread.message).toContain(`<${link(attic, there)}>`);
+    }),
+  );
+
+  it.effect("records here what a linked environment was only asked to read", () =>
+    Effect.gen(function* () {
+      const args = { environmentId: box, threadId: openId };
+      expect(yield* call("t3_pending_request", args)).toEqual({
+        ran: `recorded ${box} ${openId} from ${box} ${there}`,
+      });
     }),
   );
 

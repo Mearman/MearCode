@@ -6,6 +6,7 @@ import type {
   NodeId,
   ProviderThreadId,
   ProviderTurnId,
+  RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -62,12 +63,13 @@ export function makeSubagentChildThread(input: {
   readonly creationSource: OrchestrationV2CreationSource;
 }): OrchestrationV2AppThread {
   // The remote parent delegated the parent thread, and an agent launched it, not its subagents.
-  // Nor does a subagent take part in its parent's move, or join its group.
+  // Nor does a subagent take part in its parent's move, join its group, or show what its parent relayed.
   const {
     delegatedFrom: _delegatedFrom,
     launchedFrom: _launchedFrom,
     handoff: _handoff,
     group: _group,
+    relayedQuestions: _relayedQuestions,
     ...inherited
   } = input.parentThread;
   return {
@@ -222,16 +224,18 @@ export const SUBAGENT_RESULT_TURN_ITEM_TYPES = [
   "run_interrupt_result",
 ] as const satisfies ReadonlyArray<OrchestrationV2TurnItem["type"]>;
 
+/** Items that can carry a run's stop reason. Codex ends a hook-stopped turn as completed or interrupted, depending on its version. */
+export const subagentStopNoticeIds = (runId: RunId): ReadonlyArray<TurnItemId> => [
+  derive.runSignalTurnItem({ runId, signal: PROVIDER_STOP_REASON_SIGNAL }),
+  derive.runSignalTurnItem({ runId, signal: "interrupt-result" }),
+];
+
 /** The item carrying a provider's stop reason for a run, which its delegated result ends with. */
 export function subagentStopNotice(
   projection: Pick<OrchestrationV2ThreadProjection, "turnItems">,
   run: OrchestrationV2Run,
 ) {
-  // Codex ends a hook-stopped turn as completed or interrupted, depending on its version.
-  const ids = [
-    derive.runSignalTurnItem({ runId: run.id, signal: PROVIDER_STOP_REASON_SIGNAL }),
-    derive.runSignalTurnItem({ runId: run.id, signal: "interrupt-result" }),
-  ];
+  const ids = subagentStopNoticeIds(run.id);
   return projection.turnItems.find(
     (
       item,
@@ -348,6 +352,8 @@ function resultOfRun(
   readonly text: string;
   readonly messageId: OrchestrationV2ConversationMessage["id"] | null;
   readonly turnItemId: OrchestrationV2TurnItem["id"] | null;
+  /** The last reply before the error, when `turnItemId` is an error and `text` ends with that reply. */
+  readonly replyBeforeFailureId: OrchestrationV2TurnItem["id"] | null;
 } {
   const turnItem =
     projection.turnItems
@@ -411,6 +417,7 @@ function resultOfRun(
         : withExecutedModelNote(text, run.modelSelection.model, executedModel),
     messageId: failure === undefined ? (message?.id ?? turnItem?.messageId ?? null) : null,
     turnItemId: failure?.id ?? turnItem?.id ?? null,
+    replyBeforeFailureId: reportBeforeFailure === undefined ? null : (turnItem?.id ?? null),
   };
 }
 

@@ -1260,10 +1260,10 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         assert.deepEqual(
           yield* session.awaitBackgroundTasks!({
             providerThread: pt,
-            taskIds: [shellID],
+            taskIds: [shellID, "sh_unknown"],
             awaited: true,
           }),
-          { matched: [] },
+          { matched: [], finished: [shellID] },
         );
         const commandItems = commandItemsOf();
         const finalCommand = commandItems.at(-1);

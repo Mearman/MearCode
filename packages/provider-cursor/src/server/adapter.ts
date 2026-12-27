@@ -50,6 +50,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { rememberListedTaskId } from "@t3tools/provider-core/server/listedTaskIds";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { backgroundWorkNotification } from "@t3tools/provider-core/server/notification";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
@@ -1182,6 +1183,8 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             needsUserAction: boolean;
           }
         >();
+        // Both names of every shell reported, which outlive its entry above.
+        const listedShellIds = new Set<string>();
         // Runs a Stop ended; a shell they started that is reported only afterwards is stopped too.
         const stoppedRuns = new Set<ProviderAdapter.ProviderAdapterTurnInput["runId"]>();
         let latestRunId: ProviderAdapter.ProviderAdapterTurnInput["runId"] | undefined;
@@ -1287,6 +1290,10 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               awaited: false,
               needsUserAction: false,
             });
+            for (const name of [shell.id, shell.pid]) {
+              if (name === undefined) continue;
+              rememberListedTaskId(listedShellIds, `${providerThreadId}\0${name}`);
+            }
             return yield* publishBackgroundShells(providerThreadId);
           }
           const started = backgroundShells.get(shell.id);
@@ -3866,7 +3873,11 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               return true;
             });
             if (matched.length > 0) yield* publishBackgroundShells(providerThread.id);
-            return { matched };
+            const finished = [...new Set(taskIds)].filter(
+              (taskId) =>
+                !matched.includes(taskId) && listedShellIds.has(`${providerThread.id}\0${taskId}`),
+            );
+            return { matched, ...(finished.length === 0 ? {} : { finished }) };
           }),
           stopTask: ({ providerThread, taskId }) =>
             Effect.sync(() => {

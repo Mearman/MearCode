@@ -836,6 +836,23 @@ export interface AcpAdapterFlavor {
    */
   readonly unsettledReplyVerifyGrace?: Duration.Input;
   /**
+   * Sorts the background task ids an agent names into those still running and those that ended;
+   * ids in neither were never announced. With `toolOutlivesPrompt`, this offers
+   * `t3_background_wait`.
+   */
+  readonly readBackgroundTasks?: (input: {
+    readonly sessionId: string;
+    readonly agentStartedAt: number;
+    readonly taskIds: ReadonlyArray<string>;
+  }) => Effect.Effect<
+    {
+      readonly running: ReadonlyArray<string>;
+      readonly ended: ReadonlyArray<string>;
+      readonly holdableRunning: boolean;
+    },
+    Error
+  >;
+  /**
    * Checks provider-managed background activity (such as a native swarm worker running outside
    * this turn's ACP tool/subagent stream) before `promptInactivityTimeout` retires an open prompt.
    * `agentStartedAt` is the clock millis when the current agent process started: work recorded
@@ -3666,6 +3683,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // Detached outliving commands that were still awaited when the turn settled post-reply,
         // each with the clock millis of its latest progress.
         const detachedAwaitedToolIds = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+        // Commands the agent's records proved over although no terminal update ever arrived.
+        const lostTerminalToolCallIds = new Set<string>();
         // Ended detached awaited command ids not yet claimed by an offered continuation wake.
         const unassignedEndedDetachedAwaitedIds = yield* Ref.make<ReadonlySet<string>>(new Set());
         // Ended detached awaited command ids owned by the currently offered continuation wake.
@@ -7777,6 +7796,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
             return none;
           }
+          lostTerminalToolCallIds.delete(update.toolCallId);
           if (active?.finalized === false && active.tools.has(update.toolCallId)) return none;
           if (yield* Ref.get(stoppedRunQuarantine)) return none;
           if (notification.sessionId !== (yield* Ref.get(activeSessionId))) return none;
@@ -11470,6 +11490,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               for (const toolCallId of released) next.delete(toolCallId);
               return next;
             });
+            // Its exit may never be reported, so it keeps agy without pinning the session.
+            for (const toolCallId of released) holdExpiredCommandIds.add(toolCallId);
             yield* Effect.logWarning("orchestration-v2.acp-detached-awaited-command-released", {
               driver,
               toolCallIds: [...released],
@@ -13892,9 +13914,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ),
               ),
           ),
-          // The held turn already waits on these commands; their tool calls carry no task id,
-          // so any id matches while one runs on this thread.
-          ...(flavor.toolOutlivesPrompt === undefined
+          // The held turn already waits on these commands. Their tool calls carry no task id, so
+          // the agent's records say which ids are real and any running command holds for them.
+          ...(flavor.toolOutlivesPrompt === undefined || flavor.readBackgroundTasks === undefined
             ? {}
             : {
                 holdsTurnForBackgroundWait: true as const,
@@ -13904,36 +13926,106 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   awaited,
                 }) {
                   const outlives = flavor.toolOutlivesPrompt;
-                  const context = yield* Ref.get(activeTurn);
-                  if (
-                    outlives === undefined ||
-                    !defersFinalizeForBackgroundWork ||
-                    context === null ||
-                    context.finalized ||
-                    context.nativeThreadId !== providerThread.nativeThreadRef?.nativeId
-                  ) {
+                  const readTasks = flavor.readBackgroundTasks;
+                  const sessionId = providerThread.nativeThreadRef?.nativeId;
+                  if (outlives === undefined || readTasks === undefined || sessionId == null) {
                     return { matched: [] };
                   }
-                  const runningOutliving = [...context.tools.values()].filter(
-                    (tool) => toolStatus(tool.status) === "running" && outlives(tool),
+                  const requested = [...new Set(taskIds)];
+                  const { running, ended, holdableRunning } = yield* readTasks({
+                    sessionId,
+                    agentStartedAt: runtimeStartedAt,
+                    taskIds: requested,
+                  }).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProviderAdapter.ProviderAdapterProtocolError({
+                          driver,
+                          detail: "Could not read the agent's background tasks",
+                          cause,
+                        }),
+                    ),
                   );
+                  const runs = (tool: AcpToolCallState) =>
+                    toolStatus(tool.status) === "running" &&
+                    outlives(tool) &&
+                    !lostTerminalToolCallIds.has(tool.toolCallId);
+                  const active = yield* Ref.get(activeTurn);
+                  const context =
+                    defersFinalizeForBackgroundWork &&
+                    active !== null &&
+                    !active.finalized &&
+                    active.nativeThreadId === sessionId
+                      ? active
+                      : null;
+                  const held = context === null ? [] : [...context.tools.values()].filter(runs);
+                  const report = (matched: ReadonlyArray<string>) => ({
+                    matched,
+                    ...(ended.length === 0 ? {} : { finished: ended }),
+                    ...(running.length === 0 && ended.length === 0
+                      ? { unmatchedKind: "never_listed" as const }
+                      : matched.length === 0 && running.length > 0
+                        ? { unmatchedKind: "not_held" as const }
+                        : {}),
+                  });
+                  if (context === null) return report([]);
+                  // Commands an earlier turn left running are not in this turn's tools.
+                  const earlier = [...(yield* Ref.get(detachedUnawaitedTools))].flatMap(
+                    ([toolCallId, owner]) => {
+                      const tool = owner.tools.get(toolCallId);
+                      return owner.nativeThreadId === sessionId && tool !== undefined && runs(tool)
+                        ? [toolCallId]
+                        : [];
+                    },
+                  );
+                  const awaitedIds = yield* Ref.get(detachedAwaitedToolIds);
                   if (awaited) {
-                    if (runningOutliving.length === 0) return { matched: [] };
-                    for (const tool of runningOutliving) {
+                    if (running.length === 0 || held.length + earlier.length === 0) {
+                      return report([]);
+                    }
+                    for (const tool of held) {
                       context.unawaitedToolCallIds.delete(tool.toolCallId);
                     }
-                    return { matched: [...new Set(taskIds)] };
+                    // Awaited again, so an expired command once more keeps agy from being recycled.
+                    for (const toolCallId of earlier) holdExpiredCommandIds.delete(toolCallId);
+                    const added = earlier.filter((toolCallId) => !awaitedIds.has(toolCallId));
+                    if (added.length > 0) {
+                      const awaitedAt = yield* Clock.currentTimeMillis;
+                      yield* Ref.update(
+                        detachedAwaitedToolIds,
+                        (current) =>
+                          new Map([...current, ...added.map((id) => [id, awaitedAt] as const)]),
+                      );
+                      yield* releaseSilentDetachedAwaitedCommands(added).pipe(
+                        Effect.forkIn(sessionScope),
+                      );
+                    }
+                    return report(running);
                   }
-                  const held = runningOutliving.filter(
+                  // A requested task ended and the records show none running: whatever still looks
+                  // like it runs here lost its terminal update.
+                  const lost = ended.length > 0 && !holdableRunning;
+                  if (running.length === 0 && !lost) return report([]);
+                  const released = held.filter(
                     (tool) => !context.unawaitedToolCallIds.has(tool.toolCallId),
                   );
-                  if (held.length === 0) return { matched: [] };
-                  for (const tool of held) {
+                  const dropped = earlier.filter((toolCallId) => awaitedIds.has(toolCallId));
+                  if (lost) {
+                    for (const tool of held) lostTerminalToolCallIds.add(tool.toolCallId);
+                    for (const toolCallId of earlier) lostTerminalToolCallIds.add(toolCallId);
+                  }
+                  if (released.length + dropped.length === 0) return report([]);
+                  for (const tool of released) {
                     context.unawaitedToolCallIds.add(tool.toolCallId);
                   }
+                  yield* Ref.update(detachedAwaitedToolIds, (current) => {
+                    const next = new Map(current);
+                    for (const toolCallId of dropped) next.delete(toolCallId);
+                    return next;
+                  });
                   yield* rearmDeferredFinalize(context);
                   yield* scheduleUnsettledReplyVerification(context);
-                  return { matched: [...new Set(taskIds)] };
+                  return report(running);
                 }),
               }),
           interruptTurn: Effect.fn("AcpAdapter.interruptTurn")(
