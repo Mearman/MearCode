@@ -811,7 +811,9 @@ export interface RunExecutionServiceV2StartRootRunInput {
   /** Joins the write that stores the provider's turn, which then waits until the prompt is taken. */
   readonly onPromptAccepted?: Effect.Effect<
     void,
-    EventSink.EventSinkV2Error | IdAllocator.IdAllocatorV2Error | ProjectionStore.ProjectionStoreV2Error
+    | EventSink.EventSinkV2Error
+    | IdAllocator.IdAllocatorV2Error
+    | ProjectionStore.ProjectionStoreV2Error
   >;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
