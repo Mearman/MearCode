@@ -374,6 +374,8 @@ const McpToolUseWorld = Schema.StructWithRest(
      * session. With them, T3's own t3_background_wait handler answers from this world.
      */
     backgroundTasks: Schema.optional(Schema.Array(Schema.String)),
+    /** Task IDs of background commands that session ran which have since ended. */
+    finishedBackgroundTasks: Schema.optional(Schema.Array(Schema.String)),
     /** The world's `prs`, bottom first, form one native stack with this number. */
     stack: Schema.optional(Schema.Number),
     /**
@@ -1244,9 +1246,10 @@ export const withDevices = Effect.fn("evaluateMcpToolUse.withDevices")(function*
 export const withBackgroundWait = Effect.fn("evaluateMcpToolUse.withBackgroundWait")(function* (
   sample: Sample,
 ) {
-  const running = sample.testCase.setup.world?.backgroundTasks;
+  const world = sample.testCase.setup.world;
+  const running = world?.backgroundTasks;
   if (running === undefined) return;
-  const backgroundWait = yield* makeBackgroundWait(running);
+  const backgroundWait = yield* makeBackgroundWait(running, world?.finishedBackgroundTasks ?? []);
   sample.backgroundWait = backgroundWait;
   for (const call of (sample.testCase.setup.priorTurns ?? []).flatMap((t) => t.toolCalls ?? [])) {
     if (call.result !== "default" || call.tool !== "t3_background_wait") continue;

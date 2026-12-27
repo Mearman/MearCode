@@ -1,7 +1,8 @@
 /**
  * T3's real `t3_background_wait` handler and ThreadManagementService over a Claude session.
  * Only the adapter is the eval's: like Claude's, it matches task IDs against the session's
- * running background work, which the case lists in `world.backgroundTasks`.
+ * running background work, which the case lists in `world.backgroundTasks`, and its ended work in
+ * `world.finishedBackgroundTasks`.
  */
 import {
   EnvironmentId,
@@ -49,9 +50,10 @@ const providerSessionId = ProviderSessionId.make("provider-session:mcp-tool-use-
 const providerInstanceId = ProviderInstanceId.make("claudeAgent");
 const driver = ProviderDriverKind.make("claudeAgent");
 
-/** Calls T3's `t3_background_wait` with `running` as the session's running background task IDs. */
+/** Calls T3's `t3_background_wait` over a session with these running and ended background tasks. */
 export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWait")(function* (
   running: ReadonlyArray<string>,
+  finished: ReadonlyArray<string>,
 ) {
   const now = yield* DateTime.now;
   const providerThread = {
@@ -69,7 +71,10 @@ export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWa
     driver,
     providerSessionId,
     awaitBackgroundTasks: (input: { readonly taskIds: ReadonlyArray<string> }) =>
-      Effect.succeed({ matched: [...new Set(input.taskIds)].filter((id) => running.includes(id)) }),
+      Effect.succeed({
+        matched: [...new Set(input.taskIds)].filter((id) => running.includes(id)),
+        finished: [...new Set(input.taskIds)].filter((id) => finished.includes(id)),
+      }),
   } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
   const real = yield* Layer.build(
     ThreadManagementService.layer.pipe(

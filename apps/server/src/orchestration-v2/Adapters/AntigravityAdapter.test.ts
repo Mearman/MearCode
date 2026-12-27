@@ -528,6 +528,24 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
   };
 });
 
+/** The `RUNNING` step agy writes when it backgrounds a command, naming its task id. */
+const tBackgrounded = (stepIndex: number, taskId: string) => ({
+  ...tStep(
+    stepIndex,
+    "RUN_COMMAND",
+    `Tool is running as a background task with task id: ${taskId}`,
+  ),
+  status: "RUNNING",
+});
+
+/** agy's notice that a background task ended. */
+const tTaskFinished = (stepIndex: number, taskId: string) =>
+  tStep(
+    stepIndex,
+    "SYSTEM_MESSAGE",
+    `[Message] timestamp=2026-12-06T06:00:00Z sender=${taskId} priority=MESSAGE_PRIORITY_HIGH content=Task id "${taskId}" finished with result:`,
+  );
+
 /** Opens an Antigravity harness whose first prompt emits a running command or detached child. */
 const openRunningCommand = Effect.fn("openRunningCommand")(function* (
   commandInput: Record<string, unknown>,
@@ -2021,7 +2039,18 @@ describe("AntigravityAdapter work after the prompt ends", () => {
 
   it.effect("ends the run when t3_background_wait releases a running command", () =>
     Effect.gen(function* () {
-      const agy = yield* openRunningCommand({ WaitMsBeforeAsync: 10000 });
+      const profile = yield* makeAgyProfile("t3-agy-wait-");
+      const done = `${SESSION_ID}/task-1`;
+      yield* profile.writeTranscript(SESSION_ID, [
+        tBackgrounded(1, done),
+        tBackgrounded(2, `${SESSION_ID}/task-2`),
+        tTaskFinished(3, done),
+        tStep(4, "PLANNER_RESPONSE", "Waiting."),
+      ]);
+      const agy = yield* openRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        { profileDirectory: profile.dir },
+      );
       const turn = yield* agy.thread.startTurn("chart");
       yield* agy.awaitPromptSettled();
       const original = agy.harness
@@ -2030,14 +2059,23 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       assert.isDefined(original);
 
       const taskIds = [`${SESSION_ID}/task-2`];
-      assert.deepEqual(
-        (yield* agy.harness.session.awaitBackgroundTasks!({
+      const wait = (ids: ReadonlyArray<string>, awaited: boolean) =>
+        agy.harness.session.awaitBackgroundTasks!({
           providerThread: agy.thread.currentProviderThread(),
-          taskIds,
-          awaited: false,
-        })).matched,
-        taskIds,
-      );
+          taskIds: ids,
+          awaited,
+        });
+      const unknown = `${SESSION_ID}/task-9`;
+      // An id agy never announced is not matched just because a command runs.
+      assert.deepEqual(yield* wait([unknown], false), {
+        matched: [],
+        unmatchedKind: "never_listed",
+      });
+      assert.deepEqual(yield* wait([done, ...taskIds, unknown], true), {
+        matched: taskIds,
+        finished: [done],
+      });
+      assert.deepEqual((yield* wait(taskIds, false)).matched, taskIds);
       yield* TestClock.adjust("5 seconds");
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
       assert.equal(agy.controller().cancels(), 0);
@@ -2056,6 +2094,11 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       assert.equal(completed.turnItem.id, original!.id);
       assert.include(encodeJson(completed.turnItem), "Command exited with code 0.");
       assert.lengthOf(agy.offers, 1);
+      // With no command left, an announced task has finished, notice written or not.
+      assert.deepEqual(yield* wait([done, ...taskIds, unknown], true), {
+        matched: [],
+        finished: [done, ...taskIds],
+      });
     }).pipe(Effect.provide(layerSession)),
   );
 
@@ -3746,6 +3789,7 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
   ])("keeps $command running command when a provider error fails the turn", ({ awaited }) =>
     Effect.gen(function* () {
       const profile = yield* makeAgyProfile("t3-agy-error-command-");
+      yield* profile.writeTranscript(SESSION_ID, [tBackgrounded(1, `${SESSION_ID}/task-1`)]);
       const failPrompt = yield* Deferred.make<void>();
       const providerError = profile.appendStep(
         17,
