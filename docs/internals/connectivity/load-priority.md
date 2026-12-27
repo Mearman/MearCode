@@ -13,8 +13,11 @@ When a client connects, and whenever work is waiting for the link:
 5. Everything else, with settled and snoozed threads last.
 
 - The open thread does not wait for lists, settings or anything else it does not need.
-- Machines are independent. A list with several machines shows each as it arrives and marks one that has not answered. It never waits for the slowest.
+- Machines are independent. A list with several machines shows each as it arrives and marks one that has not answered. It never waits for the slowest. A view that needs every list goes on without a connected machine that stays silent, but does not take its silence as proof that something is nowhere: setup is not marked complete, for example.
 - Work already sent is not cancelled for something more important, but nothing less important starts ahead of it.
+- The order holds for each connection by itself. The open thread is asked for while the server's config is still on its way, and what that connection answers is shown only once the config proves which machine it is. A server that does not say on its public description that it pages threads is asked for a thread with no saved copy after its config, and its list does not wait for that.
+- On one machine a waiting request follows the list, because the list is what names it.
+- The first page of a thread is the server's usual one. A smaller one would save bytes but no round trip, and a second page would cost one.
 - A person's action moves work up at once. Opening a thread puts it first.
 
 ## Opening a thread
