@@ -16,7 +16,7 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   while attempts end in silence. Do not add a short limit for one kind of address. Once the machine
   has answered on one route, a longer silence on another does mean that the route is dead. After a
   refusal the others still get their full time, because a refusal ends the retries.
-- Only a reply from T3 Code itself shows that the machine is awake. A refused connection, a timeout
+- Only a reply from its own server shows that the machine is awake. A refused connection, a timeout
   and another web server's answer do not, though their failures name the server as the hop too.
 - The route that worked last leads every attempt, with two exceptions. A T3 Connect or SSH route
   saved above it stays first: nothing checks those beside a live session, so they would never be
