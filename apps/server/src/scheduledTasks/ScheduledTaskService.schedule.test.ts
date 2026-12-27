@@ -543,7 +543,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
         (provider_turn_id, provider_thread_id, thread_id, node_id, ordinal, status, payload_json)
         VALUES ('provider-turn:old', 'provider-thread:old', ${threadId}, 'node:old', 0, 'completed', '{}')`;
-      yield* runPoll();
+      yield* untilRunsEnd(Effect.flatten(Ref.get(runDueWork)), 1);
       yield* sql`DELETE FROM orchestration_v2_projection_provider_turns
         WHERE provider_turn_id = 'provider-turn:old'`;
       expect(sentNow).toHaveLength(1);
