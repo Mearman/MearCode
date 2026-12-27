@@ -52,6 +52,9 @@ const headersToAskFor = (request: Request) =>
     .map(([name]) => name)
     .toSorted();
 
+/** Says nothing until a preview opens. */
+const SILENT_SUBSCRIPTION = "subscribePreviewEvents";
+
 const BODYLESS_STATUS = new Set([204, 205, 304]);
 
 /**
@@ -66,6 +69,14 @@ export const makeRequestLog = (options: {
   const answeredRounds = new Map<string, number>();
   let unansweredPings = 0;
   let onAnswered: Array<() => void> = [];
+  const allAnswered = () =>
+    unansweredPings === 0 &&
+    requests.every(({ answered, name }) => answered || name === SILENT_SUBSCRIPTION);
+  const noticeAnswers = () => {
+    if (!allAnswered()) return;
+    for (const resolve of onAnswered) resolve();
+    onAnswered = [];
+  };
 
   const environmentAt = (url: URL) => {
     const environment = options.environmentsByOrigin.get(`http://${url.host}`);
@@ -89,6 +100,7 @@ export const makeRequestLog = (options: {
         environment,
         Math.max(answeredRounds.get(environment) ?? 0, request.round),
       );
+      noticeAnswers();
     };
   };
 
@@ -146,10 +158,7 @@ export const makeRequestLog = (options: {
         // A server also sends this on its own after a while, when no ping is open.
         if (isPong(message) && unansweredPings > 0) {
           unansweredPings -= 1;
-          if (unansweredPings === 0) {
-            for (const resolve of onAnswered) resolve();
-            onAnswered = [];
-          }
+          noticeAnswers();
         }
         // Messages sent together share the frame, so each gets an even part of its size.
         if (isRpcAnswer(message)) {
@@ -175,11 +184,11 @@ export const makeRequestLog = (options: {
     openSocket,
     /** What has been sent so far. */
     requests: (): ReadonlyArray<LoggedRequest> => requests.map((request) => ({ ...request })),
-    /** Settles once every ping sent so far has its answer, and with it all that came before. */
-    heartbeatsAnswered: () =>
+    /** Settles once every request and ping sent so far has its answer. */
+    answered: () =>
       new Promise<void>((resolve) => {
-        if (unansweredPings === 0) resolve();
-        else onAnswered.push(resolve);
+        onAnswered.push(resolve);
+        noticeAnswers();
       }),
   };
 };

@@ -103,7 +103,7 @@ const CLIENTS: ReadonlyArray<{
 
 /** Five minutes. */
 const IDLE_SKIPS = 30;
-/** Shorter than a client waits for the answer to a ping, which takes real time to arrive. */
+/** Shorter than a client waits for any answer, which takes real time to arrive. */
 const CLIENT_STEP = 1_000;
 const REPORT_PATH = process.env.T3CODE_DIRECT_CONNECTION_REPORT_PATH;
 
@@ -209,9 +209,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
             });
             for (let skipped = 0; skipped < Duration.toMillis(TIME_SKIP); skipped += CLIENT_STEP) {
               yield* Effect.promise(() => time.skip(CLIENT_STEP));
-              yield* Effect.promise(() =>
-                Promise.all(idle.map(({ client }) => client.log.heartbeatsAnswered())),
-              );
+              yield* Effect.forEach(idle, ({ client }) => Effect.promise(client.log.answered), {
+                discard: true,
+              });
             }
           });
           yield* skipTime;
@@ -236,9 +236,14 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
         // One more request ahead of the thread has to show, or the budget guards nothing.
         const [desktop] = CLIENTS;
         const crowded = yield* measure(desktop!, (atoms, { environmentId }) => [
-          atoms.sourceControl.discovery({ environmentId, input: {} }),
+          atoms.preview.discoveredServers({ environmentId, input: {} }),
         ]);
-        assert.notDeepEqual(countsOf(crowded).aheadOfOpenThread, desktop!.budget.aheadOfOpenThread);
+        assert.deepStrictEqual(
+          countsOf(crowded).aheadOfOpenThread.filter(
+            (name) => !desktop!.budget.aheadOfOpenThread.includes(name),
+          ),
+          ["subscribeDiscoveredLocalServers"],
+        );
       }).pipe(Effect.scoped, Effect.provide([layerServices, FetchHttpClient.layer])),
     400_000,
   );
