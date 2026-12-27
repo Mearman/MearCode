@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Exit from "effect/Exit";
 import * as PlatformError from "effect/PlatformError";
+import { ServerSettingsError } from "@t3tools/contracts/settings";
 import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts/speech";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SpeechCleanupTagger from "./cleanup/CleanupTagger.ts";
@@ -23,7 +24,10 @@ const FALLBACK_MODEL_ID = "handy-computer/canary-180m-flash-gguf";
 
 type LoadedNativeModel = Awaited<ReturnType<typeof loadNativeSpeechModel>>;
 
-const makeHarness = (initialModelId = PRIMARY_MODEL_ID) => {
+const makeHarness = (
+  initialModelId = PRIMARY_MODEL_ID,
+  saveSettings?: Effect.Effect<never, ServerSettingsError>,
+) => {
   const readyModels = new Set([
     PRIMARY_MODEL_ID,
     MULTILINGUAL_STREAMING_MODEL_ID,
@@ -86,7 +90,16 @@ const makeHarness = (initialModelId = PRIMARY_MODEL_ID) => {
     Layer.provide(nativeRuntime),
     Layer.provide(store),
     Layer.provide(cleanupTagger),
-    Layer.provideMerge(ServerSettings.layerTest({ speechModelId: initialModelId })),
+    Layer.provideMerge(
+      Layer.effect(
+        ServerSettings.ServerSettingsService,
+        Effect.map(ServerSettings.ServerSettingsService, (settings) =>
+          saveSettings === undefined
+            ? settings
+            : { ...settings, updateSettings: () => saveSettings },
+        ),
+      ).pipe(Layer.provide(ServerSettings.layerTest({ speechModelId: initialModelId }))),
+    ),
     Layer.provide(NodeServices.layer),
   );
   return { native, loadNative, download, readyModels, layer };
@@ -348,6 +361,20 @@ it.effect("keeps a detached download exclusive until the transfer finishes", () 
     expect(helperStartedDuringInstall).toBe(true);
     yield* speech.removeModel(PRIMARY_MODEL_ID);
     expect(readyModels.has(PRIMARY_MODEL_ID)).toBe(false);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("keeps a model's files when settings refuse to select another one", () => {
+  const refusal = new ServerSettingsError({
+    settingsPath: "/settings.json",
+    operation: "write-file",
+    invalidEntries: ["speechModelId"],
+  });
+  const { readyModels, layer } = makeHarness(PRIMARY_MODEL_ID, Effect.fail(refusal));
+  return Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    yield* Effect.flip(speech.removeModel(PRIMARY_MODEL_ID));
+    expect(readyModels.has(PRIMARY_MODEL_ID)).toBe(true);
   }).pipe(Effect.provide(layer));
 });
 
