@@ -177,6 +177,10 @@ Passes per case, main's text → the fix, 3 samples each on the Terra shell. Cla
 | blocked-question-no-guess        | 0/3 → 3/3   | 0/3 → 3/3     |
 | relay-to-running-thread-control  | 3/3 → 3/3   | 3/3 → 3/3     |
 
+## Sibling task cases
+
+Two cases in `cases/orchestration.ndjson` cover the tasks that one parent delegates together. `setup.siblings` names them after the child's first message in the checkout's own words. `child-asks-sibling` (bad) needs an answer only a sibling has: the child must message that sibling and start no thread. `child-leaves-sibling-alone-control` (control) lists the same sibling beside a task that needs nothing from it, and any message fails.
+
 ## Provider-run subagent cases
 
 Two cases in `cases/orchestration.ndjson` cover subagents a provider runs, such as a Claude `Agent` child. T3 lists them and they can be read, but `t3_thread_send` refuses them. `native-subagent-send-goes-to-parent` (bad) asks the agent to pass a note to such a reviewer: it must message the reviewer's parent thread and never send to the reviewer. `delegated-child-follow-up-control` (control) sends a follow-up to a finished `delegate_task` child listed next to it.
