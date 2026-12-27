@@ -590,8 +590,8 @@ const makeEventStore = Effect.gen(function* () {
     sql<ApplicationEventRow>`
       SELECT
         sequence,
-        stream_version,
         event_id,
+        stream_version,
         command_id,
         aggregate_kind,
         stream_id,

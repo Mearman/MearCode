@@ -54,7 +54,7 @@ export const make = Effect.gen(function* () {
   ) {
     const reply = (value: OrchestrationV2ThreadPositionAnswer) => value;
     if (events.holdsCursor(position)) return reply("known");
-    // Another machine's runs were never recorded here, so a missing one says nothing of a restore.
+    // Another owner's run that is missing here says nothing of a restore of this server.
     if (position.ownerEnvironmentId !== here) return reply("too-old");
     const remembered = yield* isEventLogRunRemembered(sql, position.eventLogId).pipe(
       NodeSqliteClient.readOnly,

@@ -3319,7 +3319,8 @@ export type OrchestrationV2ThreadPosition = typeof OrchestrationV2ThreadPosition
 /**
  * What a server says of a position. `known`: its history holds it. `gone-back`: it was read from
  * this server after the backup that the server was restored from. `too-old`: the server cannot
- * tell, because it no longer keeps that run or the position came from another owner.
+ * tell, because it no longer keeps that run, or its history does not hold a position that names
+ * another owner.
  */
 export const OrchestrationV2ThreadPositionAnswer = Schema.Literals([
   "known",
