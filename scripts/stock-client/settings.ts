@@ -37,7 +37,9 @@ export function featureRuns(
 ): ReadonlyArray<FeatureRun> {
   const switched = Object.entries(features).flatMap(([name, feature]) => {
     const [source, key] = name.split(".");
-    if (source === "settings") return name === SET_BY_SERVER ? [] : [{ name, feature }];
+    if (source === "settings") {
+      return name === SET_BY_SERVER ? [] : [{ name, feature, flag: undefined }];
+    }
     if (source !== "featureFlags") return [];
     const flag = key === undefined ? undefined : FLAG_NAMES[key];
     if (flag === undefined) {
