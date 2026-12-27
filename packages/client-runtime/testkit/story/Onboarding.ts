@@ -19,7 +19,10 @@ import {
   type ConnectionCatalogEntry,
 } from "../../src/connection/catalog.ts";
 import { BearerConnectionTarget, type ConnectionBlockedError } from "../../src/connection/model.ts";
-import { prepareBearerConnectionUpdate } from "../../src/connection/onboarding.ts";
+import {
+  type PairingConnectionInput,
+  prepareBearerConnectionUpdate,
+} from "../../src/connection/onboarding.ts";
 import { doStep, expectStep } from "./Actors.ts";
 import { createStoryStore, type ClientStoryState, type HostRef, type StoryStep } from "./Runner.ts";
 
@@ -456,6 +459,21 @@ export const Onboarding = {
           : [],
       );
       expect(Object.fromEntries(sources)).toEqual(expected);
+    });
+  },
+
+  /** Starts pairing without waiting for it, so the story can advance the clock meanwhile. */
+  startPairing(ref: HostRef, input: PairingConnectionInput): StoryStep {
+    return doStep(`start pairing ${ref.environmentId}`, (state) =>
+      state.onboarding().registerPairing(input).pipe(Effect.forkScoped, Effect.asVoid),
+    );
+  },
+
+  expectTokenExchanges(ref: HostRef, count: number): StoryStep {
+    return expectStep(`${ref.environmentId} saw ${count} token exchanges`, (state) => {
+      expect(
+        state.host(ref).httpRequests.filter((request) => request.pathname === "/oauth/token"),
+      ).toHaveLength(count);
     });
   },
 

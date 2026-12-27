@@ -184,8 +184,9 @@ export function HostedPairingRouteSurface() {
   const [canRetry, setCanRetry] = useState(false);
   const [savedClaim, setSavedClaim] = useState<SavedEnvironmentClaim | null>(null);
   // Nothing is sent to the link's host until the user confirms.
-  // The token stays in the URL until it is sent: the root route picks this page from it, so a
-  // reload while a question is on screen starts over with the same link.
+  // The first try leaves the token in the URL until its outcome is known, since a question about a
+  // saved machine leaves it unspent and a reload then starts over with the same link. The root
+  // route also picks this page from it.
   const tokenSubmittedRef = useRef(false);
 
   const submitHostedPairingRequest = async (answer?: {
@@ -213,6 +214,7 @@ export function HostedPairingRouteSurface() {
     setCanRetry(false);
     setSavedClaim(null);
     tokenSubmittedRef.current = true;
+    if (answer) stripPairingTokenFromUrl();
 
     const result = await connectPairingEnvironment({
       host: request.host,

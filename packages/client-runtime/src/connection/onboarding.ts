@@ -64,7 +64,10 @@ export interface PairingConnectionInput {
   readonly host?: string;
   readonly pairingCode?: string;
   readonly expectedEnvironmentId?: EnvironmentId;
-  /** Pairs again: the routes whose host refused this device go as this one is added. */
+  /**
+   * Pairs again: the routes of `expectedEnvironmentId` whose host refuses this device go as this
+   * one is added.
+   */
   readonly replaceRefusedRoutes?: boolean;
   /**
    * How the person gave the address. Defaults to a pairing link when `pairingUrl` is set, so a
@@ -243,14 +246,23 @@ const preparePairingRegistration = Effect.fn(
   });
 });
 
+/** Runs before the one-time code is sent: a silent host would otherwise hold up saving its session. */
+const refusedRoutesToReplace = Effect.fnUntraced(function* (
+  input: Pick<PairingConnectionInput, "expectedEnvironmentId" | "replaceRefusedRoutes">,
+) {
+  if (input.replaceRefusedRoutes !== true || input.expectedEnvironmentId === undefined) return {};
+  const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  return { refusedRouteIds: yield* registry.findRefusedRoutes(input.expectedEnvironmentId) };
+});
+
 const registerPairingConnection = Effect.fn(
   "clientRuntime.connection.onboarding.registerPairingConnection",
 )(function* (input: PairingConnectionInput) {
+  const replaced = yield* refusedRoutesToReplace(input);
   const registration = yield* preparePairingRegistration(input);
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
   const knownAddressOnly = input.expectedEnvironmentId === undefined;
-  const replaceRefusedRoutes = input.replaceRefusedRoutes === true;
-  if (!(yield* registry.register(registration, { knownAddressOnly, replaceRefusedRoutes }))) {
+  if (!(yield* registry.register(registration, { knownAddressOnly, ...replaced }))) {
     return registration.target.environmentId;
   }
   yield* registry.setCompatibility(registration.target.environmentId, null);
@@ -542,6 +554,7 @@ const registerSshConnection = Effect.fn(
   "clientRuntime.connection.onboarding.registerSshConnection",
 )(function* (input: SshConnectionInput) {
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  const replaced = yield* refusedRoutesToReplace(input);
   return yield* Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       const { registration, finishTunnelClaim, sshTunnelClaim } = yield* restore(
@@ -558,7 +571,7 @@ const registerSshConnection = Effect.fn(
         }
         return yield* registry.register(registration, {
           knownAddressOnly: input.expectedEnvironmentId === undefined,
-          replaceRefusedRoutes: input.replaceRefusedRoutes === true,
+          ...replaced,
           ...(sshTunnelClaim === undefined ? {} : { sshTunnelClaim }),
         });
       }).pipe(

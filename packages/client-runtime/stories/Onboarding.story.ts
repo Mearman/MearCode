@@ -598,6 +598,40 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
     },
   );
 
+  it.effect("a silent saved route holds up the question to it, never a code already sent", () => {
+    const silent = "http://192.168.1.94:3773";
+    const paired = "https://past-the-silent.example.test";
+    const box = Story.Host.define("env-saved-silent", {
+      label: "Study Box",
+      httpBaseUrl: silent,
+      aliasOrigins: [paired],
+    });
+
+    return Story.make({
+      name: "pair-again-past-a-silent-route",
+      initialNetworkStatus: "offline",
+      hosts: [box],
+    })(
+      Connection.setEndpoint(box, { origin: silent, httpSilent: true }),
+      Story.Client.registerBearer(box, { httpBaseUrl: silent, bearerToken: "saved-silent" }),
+      Onboarding.startPairing(box, {
+        host: paired,
+        pairingCode: "held-code",
+        expectedEnvironmentId: box.environmentId,
+        replaceRefusedRoutes: true,
+      }),
+      Story.advance("1 second"),
+      Onboarding.expectTokenExchanges(box, 0),
+      Story.advance("2 seconds"),
+      Story.settle(12),
+      Onboarding.expectTokenExchanges(box, 1),
+      Onboarding.expectRouteTokens(box, {
+        [silent]: "saved-silent",
+        [paired]: `access-1-${box.environmentId}`,
+      }),
+    );
+  });
+
   it.effect(
     "a machine saved while its code is being exchanged offers no answer for the spent code",
     () => {
