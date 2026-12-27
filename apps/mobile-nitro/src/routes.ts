@@ -7,6 +7,7 @@ import type {
   EnvironmentId,
   MessageId,
   ProjectId,
+  RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
