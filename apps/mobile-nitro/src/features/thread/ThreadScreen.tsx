@@ -65,6 +65,7 @@ import {
   type WorkRowCopyCoordinator,
   threadFeedRunIsUnsettled,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import { stoppedRunIds } from "@t3tools/client-runtime/work-log/run-folds";
 import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
@@ -1809,6 +1810,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         revealedMessageId,
         windowsHost,
         cutOffRun: cutOffRun(hasMoreHistory ? items[0]?.item : undefined, projection?.runs ?? []),
+        stoppedRunIds: stoppedRunIds(items),
         hasSubagents,
         environmentId,
         childThreadInputs,

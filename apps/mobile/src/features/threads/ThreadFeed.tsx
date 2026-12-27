@@ -518,6 +518,7 @@ export interface ThreadFeedProps {
   readonly toolCallVisibility?: ToolCallVisibility;
   readonly windowsHost?: boolean;
   readonly cutOffRun?: ThreadFeedDisplay["cutOffRun"];
+  readonly stoppedRunIds?: ThreadFeedDisplay["stoppedRunIds"];
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly preparingWorktree?: boolean;
   readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
@@ -3697,6 +3698,7 @@ function useThreadFeedPresentation(
         revealedMessageId,
         windowsHost: props.windowsHost ?? false,
         cutOffRun: props.cutOffRun,
+        stoppedRunIds: props.stoppedRunIds,
       },
       messages,
       locale,

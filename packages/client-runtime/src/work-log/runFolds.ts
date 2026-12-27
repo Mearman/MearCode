@@ -1,5 +1,9 @@
 import type { RunId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2RunStatus,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 
 export interface RunFolds {
   readonly expandedRunIds: ReadonlySet<RunId>;
@@ -56,4 +60,28 @@ export function runFoldsAfterLatestRunChange(
     return folds;
   }
   return { ...expandRunFold(folds, latest.runId), autoExpandedRunId: latest.runId };
+}
+
+/**
+ * The run a Stop row says was stopped, or null for any other row. A request counts without its
+ * result: a Stop on a turn that was already cut has nothing to interrupt, so it records no result.
+ */
+export function stoppedRunId(
+  item: Pick<OrchestrationV2TurnItem, "type" | "runId" | "status">,
+): RunId | null {
+  return (item.type === "run_interrupt_request" || item.type === "run_interrupt_result") &&
+    item.status !== "cancelled"
+    ? item.runId
+    : null;
+}
+
+export function stoppedRunIds(
+  rows: ReadonlyArray<Pick<OrchestrationV2ProjectedTurnItem, "item">>,
+): ReadonlySet<RunId> {
+  const runIds = new Set<RunId>();
+  for (const { item } of rows) {
+    const runId = stoppedRunId(item);
+    if (runId !== null) runIds.add(runId);
+  }
+  return runIds;
 }
