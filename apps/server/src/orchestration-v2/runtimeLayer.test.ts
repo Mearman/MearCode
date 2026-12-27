@@ -97,6 +97,7 @@ import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
@@ -431,6 +432,25 @@ const layerTest = Layer.mergeAll(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
   Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provide(layerCheckpointStoreTest),
+  Layer.provide(layerServerConfig),
+  Layer.provideMerge(ServerSettings.layerTest()),
+  Layer.provide(layerTestProviderInstanceRegistry),
+  Layer.provide(layerPlatformTest),
+);
+
+// A record that was set aside is missing from a replay's result, so this has no replay oracle.
+const layerHealingRuntimeTest = Layer.mergeAll(
+  RuntimeLayer.layer,
+  RuntimeLayer.layerEventInfrastructure,
+  RuntimeLayer.layerEventSink,
+  EffectOutbox.layer,
+).pipe(
+  Layer.provide(layerGitWorkflowTest),
+  Layer.provide(layerProjectServiceTest),
+  Layer.provide(McpSessionRegistryTestkit.layer),
+  Layer.provide(McpProviderSessions.layer),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
   Layer.provideMerge(ServerSettings.layerTest()),
@@ -1554,140 +1574,149 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
+  /** A thread outside Git whose turns end as told, with real captures and rewinds. */
+  const nonGitThread = Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-non-git-rewind-" });
+    const threadId = ThreadId.make("runtime-non-git-rewind");
+    const rollbackThread = vi.fn(
+      ({ providerThread }: ProviderAdapter.ProviderAdapterRollbackThreadInput) =>
+        Effect.succeed({
+          providerThread: {
+            ...providerThread,
+            nativeThreadRef: {
+              driver,
+              nativeId: "rewound-native-thread",
+              strength: "strong" as const,
+            },
+          },
+        }),
+    );
+    const sessionSpy = vi.spyOn(sessions, "open").mockReturnValue(
+      Effect.succeed({
+        rollbackThread,
+      } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime),
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => sessionSpy.mockRestore()));
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("non-git-create"),
+      createdBy: "user",
+      creationSource: "web",
+      threadId,
+      projectId: ProjectId.make("non-git-project"),
+      title: "Non-Git rewind",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: cwd,
+    });
+
+    const completeMessage = (name: string) =>
+      Effect.gen(function* () {
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(name),
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          messageId: MessageId.make(name),
+          text: name,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        const run = projection.runs.find((candidate) => candidate.userMessageId === name)!;
+        const node = projection.nodes.find((candidate) => candidate.id === run.rootNodeId)!;
+        const providerThread = projection.providerThreads.find(
+          (candidate) => candidate.id === run.providerThreadId,
+        )!;
+        const now = yield* DateTime.now;
+        const commandId = CommandId.make(`${name}-complete`);
+        // The provider completion is the fixture boundary; capture and rollback use real effects.
+        yield* outbox.cancelUnsettled({
+          threadId,
+          effectTypes: ["provider-turn.start"],
+          reason: "provider completion supplied by fixture",
+        });
+        yield* eventSink.writeWithEffects({
+          commandId,
+          events: [
+            {
+              id: EventId.make(`${name}-run`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "waiting", startedAt: now },
+            },
+            {
+              id: EventId.make(`${name}-node`),
+              type: "node.updated",
+              threadId,
+              runId: run.id,
+              nodeId: node.id,
+              occurredAt: now,
+              payload: { ...node, status: "completed", completedAt: now },
+            },
+            {
+              id: EventId.make(`${name}-turn`),
+              type: "provider-turn.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: {
+                id: ProviderTurnId.make(`${name}-turn`),
+                providerThreadId: providerThread.id,
+                nodeId: node.id,
+                runAttemptId: run.activeAttemptId,
+                nativeTurnRef: { driver, nativeId: `${name}-native`, strength: "strong" },
+                ordinal: run.ordinal,
+                status: "completed",
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+          ],
+          effects: [
+            {
+              id: `${name}-capture`,
+              commandId,
+              threadId,
+              request: {
+                type: "checkpoint.capture",
+                runId: run.id,
+                scopeId: node.checkpointScopeId!,
+              },
+            },
+          ],
+        });
+        yield* worker.drain();
+        const captured = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(
+          captured.runs.find((candidate) => candidate.id === run.id)?.status,
+          "completed",
+        );
+        const checkpoint = captured.checkpoints.find((candidate) => candidate.runId === run.id)!;
+        assert.equal(checkpoint.status, "missing");
+        return { run, checkpoint };
+      });
+
+    return { threadId, rollbackThread, completeMessage };
+  });
+
   it.effect("captures and repeatedly rewinds non-Git conversations without losing run links", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const eventSink = yield* EventSink.EventSinkV2;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
-      const fileSystem = yield* FileSystem.FileSystem;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-non-git-rewind-" });
-      const threadId = ThreadId.make("runtime-non-git-rewind");
-      const rollbackThread = vi.fn(
-        ({ providerThread }: ProviderAdapter.ProviderAdapterRollbackThreadInput) =>
-          Effect.succeed({
-            providerThread: {
-              ...providerThread,
-              nativeThreadRef: {
-                driver,
-                nativeId: "rewound-native-thread",
-                strength: "strong" as const,
-              },
-            },
-          }),
-      );
-      const sessionSpy = vi.spyOn(sessions, "open").mockReturnValue(
-        Effect.succeed({
-          rollbackThread,
-        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime),
-      );
-      yield* Effect.addFinalizer(() => Effect.sync(() => sessionSpy.mockRestore()));
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("non-git-create"),
-        createdBy: "user",
-        creationSource: "web",
-        threadId,
-        projectId: ProjectId.make("non-git-project"),
-        title: "Non-Git rewind",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: cwd,
-      });
-
-      const completeMessage = (name: string) =>
-        Effect.gen(function* () {
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(name),
-            createdBy: "user",
-            creationSource: "web",
-            threadId,
-            messageId: MessageId.make(name),
-            text: name,
-            attachments: [],
-            dispatchMode: { type: "start_immediately" },
-          });
-          const projection = yield* orchestrator.getThreadProjection(threadId);
-          const run = projection.runs.find((candidate) => candidate.userMessageId === name)!;
-          const node = projection.nodes.find((candidate) => candidate.id === run.rootNodeId)!;
-          const providerThread = projection.providerThreads.find(
-            (candidate) => candidate.id === run.providerThreadId,
-          )!;
-          const now = yield* DateTime.now;
-          const commandId = CommandId.make(`${name}-complete`);
-          // The provider completion is the fixture boundary; capture and rollback use real effects.
-          yield* outbox.cancelUnsettled({
-            threadId,
-            effectTypes: ["provider-turn.start"],
-            reason: "provider completion supplied by fixture",
-          });
-          yield* eventSink.writeWithEffects({
-            commandId,
-            events: [
-              {
-                id: EventId.make(`${name}-run`),
-                type: "run.updated",
-                threadId,
-                runId: run.id,
-                occurredAt: now,
-                payload: { ...run, status: "waiting", startedAt: now },
-              },
-              {
-                id: EventId.make(`${name}-node`),
-                type: "node.updated",
-                threadId,
-                runId: run.id,
-                nodeId: node.id,
-                occurredAt: now,
-                payload: { ...node, status: "completed", completedAt: now },
-              },
-              {
-                id: EventId.make(`${name}-turn`),
-                type: "provider-turn.updated",
-                threadId,
-                runId: run.id,
-                occurredAt: now,
-                payload: {
-                  id: ProviderTurnId.make(`${name}-turn`),
-                  providerThreadId: providerThread.id,
-                  nodeId: node.id,
-                  runAttemptId: run.activeAttemptId,
-                  nativeTurnRef: null,
-                  ordinal: run.ordinal,
-                  status: "completed",
-                  startedAt: now,
-                  completedAt: now,
-                },
-              },
-            ],
-            effects: [
-              {
-                id: `${name}-capture`,
-                commandId,
-                threadId,
-                request: {
-                  type: "checkpoint.capture",
-                  runId: run.id,
-                  scopeId: node.checkpointScopeId!,
-                },
-              },
-            ],
-          });
-          yield* worker.drain();
-          const captured = yield* orchestrator.getThreadProjection(threadId);
-          assert.equal(
-            captured.runs.find((candidate) => candidate.id === run.id)?.status,
-            "completed",
-          );
-          const checkpoint = captured.checkpoints.find((candidate) => candidate.runId === run.id)!;
-          assert.equal(checkpoint.status, "missing");
-          return { run, checkpoint };
-        });
-
+      const { threadId, rollbackThread, completeMessage } = yield* nonGitThread;
       const first = yield* completeMessage("non-git-first");
       const second = yield* completeMessage("non-git-second");
       const before = yield* orchestrator.getThreadProjection(threadId);
@@ -1775,6 +1804,96 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         [ProviderTurnId.make("non-git-resent-turn")],
       );
     }).pipe(Effect.provide(Layer.merge(Layer.fresh(layerTest), NodeServices.layer))),
+  );
+
+  it.effect.each([
+    { name: "just after a turn", damaged: "first", path: "$.status", value: "lost" },
+    { name: "past a turn without its place", damaged: "second", path: "$.nativeTurnRef", value: 5 },
+  ])("rewinds $name that was set aside and shows it at once", ({ damaged, path, value }) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const sql = yield* SqlClient.SqlClient;
+      const { threadId, rollbackThread, completeMessage } = yield* nonGitThread;
+      const first = yield* completeMessage("first");
+      const second = yield* completeMessage("second");
+      const turnId = `${damaged}-turn`;
+
+      const synchronized = yield* Deferred.make<void>();
+      const named = yield* Deferred.make<void>();
+      const discarded = yield* Deferred.make<void>();
+      const shortened = yield* Deferred.make<void>();
+      yield* subscribeOrchestrationV2Thread({ threadId, requestCompletionMarker: true }).pipe(
+        Stream.unwrap,
+        Stream.runForEach((item) => {
+          if (item.kind === "synchronized") {
+            return Effect.asVoid(Deferred.succeed(synchronized, undefined));
+          }
+          // A snapshot can already hold what came after the heal, whose events are then left out.
+          const { projection, event } =
+            item.kind === "snapshot"
+              ? { projection: item.projection, event: undefined }
+              : { projection: undefined, event: item.kind === "event" ? item.event : undefined };
+          const runs = projection?.runs ?? (event?.type === "run.updated" ? [event.payload] : []);
+          const conversations =
+            projection?.providerThreads ??
+            (event?.type === "provider-thread.updated" ? [event.payload] : []);
+          return Effect.all(
+            [
+              projection?.attempts.some((attempt) => attempt.providerTurnId === turnId)
+                ? Deferred.succeed(named, undefined)
+                : Effect.void,
+              runs.some((run) => run.id === second.run.id && run.status === "rolled_back")
+                ? Deferred.succeed(discarded, undefined)
+                : Effect.void,
+              conversations.some((conversation) => conversation.lastRunOrdinal === 1)
+                ? Deferred.succeed(shortened, undefined)
+                : Effect.void,
+            ],
+            { discard: true },
+          );
+        }),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(synchronized);
+      const changed = yield* sql`
+        UPDATE orchestration_v2_projection_provider_turns
+        SET payload_json = json_set(payload_json, ${path}, ${value})
+        WHERE provider_turn_id = ${turnId} RETURNING 1
+      `;
+      assert.equal(changed.length, 1);
+      const healed = yield* orchestrator.getThreadProjection(threadId);
+      assert.isFalse(healed.providerTurns.some((turn) => turn.id === turnId));
+
+      const commandId = CommandId.make("rewind-past-set-aside");
+      yield* orchestrator.dispatch({
+        type: "checkpoint.rollback",
+        commandId,
+        threadId,
+        checkpointId: first.checkpoint.id,
+        scopeId: first.checkpoint.scopeId,
+        restoreFiles: false,
+      });
+      yield* worker.drain();
+      assert.deepEqual(
+        (yield* outbox.listByCommandId(commandId)).map((effect) => effect.status),
+        ["succeeded"],
+      );
+      assert.deepEqual(
+        rollbackThread.mock.calls.map(([input]) =>
+          input.providerThreadTurns.map((turn) => turn.id),
+        ),
+        [[ProviderTurnId.make("first-turn"), ProviderTurnId.make("second-turn")]],
+      );
+      yield* Deferred.await(discarded);
+      yield* Deferred.await(shortened);
+      // The snapshot of the heal comes before both or holds them.
+      assert.isTrue(yield* Deferred.isDone(named));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.merge(Layer.fresh(layerHealingRuntimeTest), NodeServices.layer)),
+    ),
   );
 
   it.effect("rejects non-ready rollback targets before persisting events or effects", () =>

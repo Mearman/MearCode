@@ -12,11 +12,18 @@ import {
 } from "@t3tools/client-runtime/connection";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
+  CheckpointId,
+  CheckpointRef,
+  CheckpointScopeId,
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   ProjectId,
+  ProviderSessionId,
   ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -45,6 +52,7 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
+import stylesheet from "~/index.css?inline";
 import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { environmentCatalog } from "~/connection/catalog";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
@@ -82,6 +90,7 @@ import {
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
+  type FakeThread,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
 import { trackPendingWorkspaceDefault } from "~/lib/draftWorkspaceDefaults";
@@ -1835,4 +1844,119 @@ it("opening the sidebar sheet with its shortcut closes the composer model picker
     expect(document.querySelector('[data-mobile="true"][data-open]')).not.toBeNull(),
   );
   await expect.element(search).not.toBeInTheDocument();
+});
+
+/** Dialogs and virtual lists need the layout, which the other tests here do without. */
+function applyStylesheet(): Disposable {
+  const style = document.head.appendChild(document.createElement("style"));
+  style.textContent = stylesheet;
+  return { [Symbol.dispose]: () => style.remove() };
+}
+
+it("Edit from here after a turn that the server set aside rewinds the open page", async () => {
+  const history = threadWithHistory("thread-set-aside", 2);
+  const at = history.runs[0]!.requestedAt;
+  const conversation: OrchestrationV2ProviderThread = {
+    ...coldClaudeThread().providerThreads[0]!,
+    id: ProviderThreadId.make("conversation"),
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: history.modelSelection!.instanceId,
+    providerSessionId: ProviderSessionId.make("session"),
+    appThreadId: history.id,
+    lastRunOrdinal: 2,
+    contextUsage: null,
+  };
+  const attemptIdOf = (ordinal: number) => RunAttemptId.make(`attempt-${ordinal}`);
+  const runs = history.runs.map((run) => ({
+    ...run,
+    providerThreadId: conversation.id,
+    activeAttemptId: attemptIdOf(run.ordinal),
+  }));
+  const [first, second] = [runs[0]!, runs[1]!];
+  const nodeId = NodeId.make("node");
+  const thread: FakeThread = {
+    ...history,
+    runs,
+    providerThreads: [conversation],
+    records: {
+      attempts: runs.map((run) => ({
+        id: run.activeAttemptId,
+        runId: run.id,
+        attemptOrdinal: 1,
+        rootNodeId: nodeId,
+        providerInstanceId: run.providerInstanceId,
+        providerThreadId: conversation.id,
+        // The first turn's record is not in the projection, and the server says which one that is.
+        providerTurnId: run === first ? ProviderTurnId.make("turn-1") : null,
+        reason: "initial",
+        status: "completed",
+        startedAt: at,
+        completedAt: at,
+      })),
+      providerTurns: [
+        {
+          id: ProviderTurnId.make("turn-2"),
+          providerThreadId: conversation.id,
+          nodeId,
+          runAttemptId: second.activeAttemptId,
+          nativeTurnRef: null,
+          ordinal: 2,
+          status: "completed",
+          startedAt: at,
+          completedAt: at,
+        },
+      ],
+      checkpoints: runs.map((run) => ({
+        id: CheckpointId.make(`checkpoint-${run.ordinal}`),
+        threadId: history.id,
+        scopeId: CheckpointScopeId.make("scope"),
+        runId: run.id,
+        nodeId,
+        parentCheckpointId: null,
+        ordinalWithinScope: run.ordinal,
+        appRunOrdinal: run.ordinal,
+        ref: CheckpointRef.make(`refs/t3/${run.ordinal}`),
+        status: "missing",
+        files: [],
+        capturedAt: at,
+      })),
+    },
+  };
+  using _stylesheet = applyStylesheet();
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const answer = page.getByText(`Answer 1 for ${thread.id}.`);
+  await expect.element(answer).toBeVisible();
+
+  await page.getByText(`${thread.id}: question 1`).hover();
+  await page.getByRole("button", { name: "Edit from here" }).click();
+  await page.getByRole("button", { name: "Revert and keep changes" }).click();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "checkpoint.rollback",
+        checkpointId: "checkpoint-1",
+        restoreFiles: false,
+      }),
+    ),
+  );
+  pushThreadEvent({
+    id: EventId.make("event-conversation-rewound"),
+    type: "provider-thread.updated",
+    threadId: thread.id,
+    occurredAt: at,
+    payload: { ...conversation, lastRunOrdinal: 1 },
+  });
+  pushThreadEvent({
+    id: EventId.make("event-run-discarded"),
+    type: "run.updated",
+    threadId: thread.id,
+    runId: second.id,
+    occurredAt: at,
+    payload: { ...second, status: "rolled_back" },
+  });
+  await expect.element(answer).not.toBeInTheDocument();
+  await expect
+    .element(page.getByTestId("composer-editor"))
+    .toHaveTextContent(`${thread.id}: question 1`);
 });

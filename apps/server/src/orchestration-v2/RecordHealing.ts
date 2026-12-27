@@ -699,6 +699,57 @@ const endWork = Effect.fn("RecordHealing.endWork")(function* (
   return events;
 });
 
+/**
+ * Names on its attempt each agent turn that a heal set aside from this unit on. The projection has
+ * no such turn, so a client knows that the agent still holds it and that the user can go back to it.
+ */
+const nameTurnsSetAside = Effect.fn("RecordHealing.nameTurnsSetAside")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  fromUnit: number,
+  now: DateTime.Utc,
+  eventId: () => EventId,
+  ended: ReadonlyArray<OrchestrationV2DomainEvent>,
+) {
+  const rows = yield* sql<{ readonly turn_id: string; readonly payload_json: string }>`
+    SELECT turn.record_id AS turn_id, attempt.payload_json
+    FROM fork_healed_records AS turn
+    JOIN orchestration_v2_projection_run_attempts AS attempt
+      ON attempt.attempt_id = json_extract(turn.columns_json, '$.run_attempt_id')
+        AND attempt.provider_thread_id = json_extract(turn.columns_json, '$.provider_thread_id')
+    WHERE turn.thread_id = ${threadId} AND turn.record_kind = 'provider_turns'
+      AND turn.unit >= ${fromUnit} AND turn.replacement_json IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_provider_turns AS later
+        WHERE later.run_attempt_id = attempt.attempt_id
+          AND later.ordinal > json_extract(turn.columns_json, '$.ordinal')
+      )
+    ORDER BY json_extract(turn.columns_json, '$.ordinal')
+  `;
+  const named = new Map<string, OrchestrationV2DomainEvent>();
+  for (const row of rows) {
+    const stored = yield* STORED_RECORD_TABLES.run_attempts.decode(row.payload_json);
+    const attempt =
+      ended.flatMap((event) =>
+        event.type === "run-attempt.updated" && event.payload.id === stored.id
+          ? [event.payload]
+          : [],
+      )[0] ?? stored;
+    named.set(attempt.id, {
+      id: eventId(),
+      type: "run-attempt.updated",
+      threadId,
+      runId: attempt.runId,
+      nodeId: attempt.rootNodeId,
+      providerInstanceId: attempt.providerInstanceId,
+      occurredAt: now,
+      cleanup: true,
+      payload: { ...attempt, providerTurnId: ProviderTurnId.make(row.turn_id) },
+    });
+  }
+  return [...named.values()];
+});
+
 /** A thread has one row, so its count says nothing. */
 const rebuiltOf = (name: StoredRecordName, count: number) =>
   name === "threads" ? "its details" : countOf(name, count);
@@ -988,7 +1039,8 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
   if (unreadable.length === 0 && returned.size === 0) return undefined;
   const stopped = yield* touchesWork(sql, threadId, unreadable);
   const isCopy = yield* isImportedHome(sql);
-  let unit = yield* nextUnit(sql);
+  const firstUnit = yield* nextUnit(sql);
+  let unit = firstUnit;
   // A heal that only puts back adds no original, so the time keeps its note apart from the others.
   const healId = `${threadId}:${unit}:${DateTime.toEpochMillis(now)}`;
   const healedAt = DateTime.formatIso(now);
@@ -1122,8 +1174,10 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
     threadId,
     returned.size > 0 ? 0 : firstRunOrdinal,
   );
+  const ended = stopped ? yield* endWork(sql, threadId, now, eventId) : [];
   const events = [
-    ...(stopped ? yield* endWork(sql, threadId, now, eventId) : []),
+    ...ended,
+    ...(yield* nameTurnsSetAside(sql, threadId, firstUnit, now, eventId, ended)),
     ...(changed.has("runs") ? yield* followForkPoints(sql, threadId, now, eventId) : []),
   ];
   const describe = (counts: ReadonlyMap<StoredRecordName, number>, inFork = false) =>

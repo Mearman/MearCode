@@ -42,6 +42,7 @@ import {
   MessageId,
   ProjectId,
   ProviderSessionId,
+  ProviderTurnId,
   ProviderThreadId,
   ThreadId,
   RunId,
@@ -1018,6 +1019,21 @@ describe("deriveAvailableRevertTurnCounts", () => {
       projection({ providerSessionId: ProviderSessionId.make("session") }),
     );
     expect([...available.values()].toSorted()).toEqual([0, 1, 3]);
+  });
+
+  it("offers a run whose attempt names a turn that the server set aside", () => {
+    const base = projection({ providerSessionId: ProviderSessionId.make("session") });
+    const available = deriveAvailableRevertTurnCounts({
+      ...base,
+      attempts: base.attempts.map((attempt, index) => ({
+        ...attempt,
+        providerThreadId: index === 2 ? otherProviderThreadId : providerThreadId,
+        providerTurnId: index === 0 ? null : ProviderTurnId.make(`set-aside-${index}`),
+      })),
+      providerTurns: [],
+    });
+    // Run 1 has no turn at all, and the turn of run 3 was in another conversation.
+    expect([...available.values()]).toEqual([0, 2]);
   });
 });
 

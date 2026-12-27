@@ -18429,7 +18429,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (!intermediateBaseline && targetOrdinal > 0) {
         const targetRun = projection.runs.find((run) => run.ordinal === targetOrdinal);
         const targetProviderTurn =
-          targetRun === undefined ? undefined : providerTurnForRun(projection, targetRun);
+          targetRun === undefined
+            ? undefined
+            : providerTurnForRun(
+                {
+                  attempts: projection.attempts,
+                  // The agent still holds a turn whose record was set aside, so it is a place to go back to.
+                  providerTurns: withSetAsideTurns(
+                    projection.providerTurns,
+                    yield* mapDispatchError(command)(
+                      projectionStore.getSetAsideProviderTurns(command.threadId),
+                    ),
+                  ),
+                },
+                targetRun,
+              );
         if (
           targetRun === undefined ||
           targetRun.status === "rolled_back" ||

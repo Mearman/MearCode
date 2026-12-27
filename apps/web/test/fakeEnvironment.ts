@@ -268,6 +268,13 @@ export interface FakeThread {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
+  /** Defaults to the project folder. */
+  readonly worktreePath?: string;
+  readonly unreadableFields?: OrchestrationV2ThreadShell["unreadableFields"];
+  /** Detail records that no other field here gives. */
+  readonly records?: Partial<
+    Pick<OrchestrationV2ThreadProjection, "attempts" | "checkpoints" | "providerTurns">
+  >;
 }
 
 /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
@@ -312,7 +319,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     runtimeMode: "full-access",
     interactionMode: "default",
     branch: "main",
-    worktreePath: null,
+    worktreePath: thread.worktreePath ?? null,
+    ...(thread.unreadableFields ? { unreadableFields: thread.unreadableFields } : {}),
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
@@ -370,6 +378,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       interactionMode: shell.interactionMode,
       branch: shell.branch,
       worktreePath: shell.worktreePath,
+      ...(shell.unreadableFields ? { unreadableFields: shell.unreadableFields } : {}),
       activeProviderThreadId: shell.activeProviderThreadId,
       lineage: shell.lineage,
       forkedFrom: null,
@@ -400,6 +409,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
     checkpoints: [],
     contextHandoffs: [],
     contextTransfers: [],
+    ...thread.records,
     visibleTurnItems,
     updatedAt: AT,
   };

@@ -1812,8 +1812,14 @@ export function deriveAvailableRevertTurnCounts(projection: ThreadOutline | null
     const providerTurn =
       latestTurnByAttempt.get(run.activeAttemptId) ??
       (attempt?.providerTurnId == null ? undefined : providerTurnsById.get(attempt.providerTurnId));
+    // The server names a turn here when it set its record aside, which the agent still holds.
+    const setAsideThreadId =
+      attempt?.providerTurnId == null || providerTurnsById.has(attempt.providerTurnId)
+        ? undefined
+        : attempt.providerThreadId;
     // A ready file checkpoint alone cannot restore the provider conversation.
-    if (providerTurn?.providerThreadId === providerThread.id) available.set(run.id, run.ordinal);
+    if ((setAsideThreadId ?? providerTurn?.providerThreadId) === providerThread.id)
+      available.set(run.id, run.ordinal);
   }
   return available;
 }

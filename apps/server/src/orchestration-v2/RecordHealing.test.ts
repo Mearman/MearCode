@@ -8,6 +8,7 @@ import {
   ProjectId,
   ProviderSessionId,
   ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
@@ -634,6 +635,30 @@ it.effect("stops the turn that needed the record, holds the queue and grants not
     yield* orchestrator.resumeQueuedRuns;
     yield* check;
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(["completed", "running"] as const)(
+  "names the agent turn that it sets aside on the attempt of a %s run",
+  (status) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:named");
+      yield* createThread(threadId);
+      const ids = yield* storeTurn(threadId, 1, status);
+      const turnId = yield* damage("provider_turns", threadId, REFUSED);
+
+      const { attempts, providerTurns } = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(providerTurns, []);
+      assert.deepEqual(
+        attempts.map((attempt) => [attempt.id, attempt.status, attempt.providerTurnId]),
+        [[ids.attempt, status === "running" ? "interrupted" : status, ProviderTurnId.make(turnId)]],
+      );
+      const [note] = yield* healNotes(threadId);
+      assert.include(
+        note?.message,
+        "This version could not read 1 agent turn of this thread. It is hidden here and kept in the database.",
+      );
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect.each([
