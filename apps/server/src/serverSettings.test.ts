@@ -9,6 +9,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import {
   DEFAULT_SERVER_SETTINGS,
+  MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
   ProjectSettingsOverrides,
   ServerSettings,
   ServerSettingsPatch,
@@ -38,6 +39,7 @@ import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import * as ServerSettingsModule from "./serverSettings.ts";
+import { PersistedServerSettings } from "./settingsFileEntries.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 
@@ -1978,6 +1980,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       label: "unreadable browser access restrictions",
       broken: '{"projectAgentBrowserAccessOverrides": [1]}',
     },
+    { label: "unreadable old auto pull overrides", broken: '{"projectAutoPullOverrides": [1]}' },
+    { label: "unreadable old script overrides", broken: '{"projectScriptOverrides": "none"}' },
     {
       label: "unreadable project provider restrictions",
       broken: '{"projectSettingsOverrides": {"project": {"providerInstances": [1]}}}',
@@ -2875,7 +2879,7 @@ it.effect(
     ),
 );
 
-const decodeSettingsOption = Schema.decodeUnknownOption(ServerSettings);
+const decodeSettingsOption = Schema.decodeUnknownOption(PersistedServerSettings);
 
 const layerSettingsFile = Layer.mergeAll(layerServerSettings(), ManagedPolicy.layerTest()).pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -2897,7 +2901,7 @@ it.effect(
       const fs = yield* FileSystem.FileSystem;
       const service = yield* ServerSettingsModule.ServerSettingsService;
       type Wrong = { readonly name: string; readonly value: unknown };
-      // Some settings accept a number or any text, and some already ignore what they cannot read.
+      // Some settings accept a number or any text.
       const wrongAt = (fileWith: (value: unknown) => unknown): ReadonlyArray<unknown> =>
         [7.5, "wrong"]
           .filter((value) => Option.isNone(decodeSettingsOption(fileWith(value))))
@@ -2908,6 +2912,11 @@ it.effect(
         { suffix: ".0", wrap: (value: unknown) => [value], key: [0] },
       ];
       const kept = "threadTitleInstructions";
+      const oldProjectMaps: Readonly<Record<string, string>> = {
+        projectAgentBrowserAccessOverrides: "enableAgentBrowserAccess",
+        projectAutoPullOverrides: "defaultAutoPull",
+        projectScriptOverrides: "defaultProjectScripts",
+      };
 
       for (const { suffix, wrap, key: entryKey } of settingShapes) {
         const wrongSettings = (
@@ -2920,8 +2929,7 @@ it.effect(
             .filter(
               (key) =>
                 suffix === ".member" ||
-                (key !== "projectAgentBrowserAccessOverrides" &&
-                  (prefix === "" || key !== "providerInstances")),
+                (!(key in oldProjectMaps) && (prefix === "" || key !== "providerInstances")),
             )
             // The server owns these flags and writes them again.
             .filter(
@@ -2965,10 +2973,12 @@ it.effect(
           "mcpServers",
           "secretProviders",
           "textGenerators",
+          "projectSettingsOverrides.project.mcpServers",
+          "projectSettingsOverrides.project.disabledSkills",
         ]) {
           if (suffix === ".member") assert.include(names, `${map}.member`);
         }
-        if (suffix === ".0") assert.include(names, "deviceHosts.0");
+        if (suffix === ".0") assert.includeMembers(names, ["deviceHosts.0", "disabledSkills.0"]);
 
         const loaded = yield* ServerSettingsModule.readServerSettingsFromDisk;
         assert.equal(loaded[kept], "kept");
@@ -2981,7 +2991,12 @@ it.effect(
         const entry = (setting: unknown) =>
           entryKey.reduce<unknown>((node, key) => Object(node)[key], setting);
         for (const [key, { value }] of settings) {
-          assert.deepEqual(entry(onDisk[key]), entry(value), key);
+          const newKey = oldProjectMaps[key];
+          const saved =
+            newKey === undefined
+              ? entry(onDisk[key])
+              : onDisk.projectSettingsOverrides.member[newKey];
+          assert.deepEqual(saved, entry(value), key);
         }
         const { project: savedProject, wrong: savedWrong } = onDisk.projectSettingsOverrides;
         for (const [key, { value }] of project) {
@@ -3025,6 +3040,7 @@ it.effect(
           defaultRuntimeMode: "full-access",
           enableAgentDeviceAccess: true,
           worktreeCleanup: { mode: "of" },
+          workflowSkippedRunsKept: "all",
           // Migrations at load would otherwise fill these in over the skipped values.
           providers: { codex: { binaryPath: "/legacy/codex" } },
           github: { enterpriseHosts: ["legacy.example.com"] },
@@ -3054,6 +3070,8 @@ it.effect(
       const loaded = yield* service.getSettings;
       assert.equal(loaded.defaultRuntimeMode, "full-access");
       assert.deepEqual(loaded.worktreeCleanup, { mode: "off" });
+      // Any smaller number would delete runs the unreadable one may keep.
+      assert.equal(loaded.workflowSkippedRunsKept, MAX_WORKFLOW_SKIPPED_RUNS_KEPT);
       assert.isFalse(loaded.providerInstances[codex]?.enabled);
       assert.deepEqual(Object.keys(loaded.mcpServers), ["pasted"]);
       assert.lengthOf(loaded.snoozePresets, 2);
@@ -3066,14 +3084,11 @@ it.effect(
       assert.equal(overrides?.branchNamePrefix, "kept");
 
       const migrated = JSON.parse(yield* fs.readFileString(settingsPath));
-      // The migration removes the old blocks, so what only they held has to survive it.
-      assert.deepEqual(migrated.providerInstances.codex, {
-        ...badCodex,
-        config: { binaryPath: "/legacy/codex" },
-      });
-      assert.deepEqual(migrated.sourceControlHosts.github, {
-        enterpriseHosts: ["legacy.example.com"],
-      });
+      // The old blocks wait for the entries they belong in, and neither value replaces the other.
+      assert.deepEqual(migrated.providerInstances.codex, badCodex);
+      assert.deepEqual(migrated.providers, { codex: { binaryPath: "/legacy/codex" } });
+      assert.equal(migrated.sourceControlHosts.github, 5);
+      assert.deepEqual(migrated.github, { enterpriseHosts: ["legacy.example.com"] });
       // Restoring this flag would migrate, and write the watched file, on every load.
       assert.isTrue(migrated.projectSettingsFolded);
       assert.equal(migrated.projectSettingsOverrides.project.defaultAutoPull, "no");
@@ -3089,7 +3104,227 @@ it.effect(
       assert.equal(edited.projectSettingsOverrides.project.defaultRuntimeMode, "auto-accept-edits");
       assert.equal(edited.projectSettingsOverrides.project.enableAgentDeviceAccess, "no");
       assert.isUndefined(edited.providerInstances.codex);
+      assert.isUndefined(edited.providers);
       assert.deepEqual(edited.providerInstances.claudeAgent, claudeInstance);
       assert.deepEqual(edited.mcpServers.wrong, { httpAddress: "https://example.com/mcp" });
+    }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+const layerSettingsFileWithSecrets = Layer.mergeAll(
+  layerServerSettingsWithSecrets(),
+  ManagedPolicy.layerTest(),
+).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+const settingsFile = Effect.gen(function* () {
+  const { settingsPath } = yield* ServerConfig.ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
+  const service = yield* ServerSettingsModule.ServerSettingsService;
+  return {
+    write: (file: unknown) => fs.writeFileString(settingsPath, JSON.stringify(file)),
+    text: fs.readFileString(settingsPath),
+    read: Effect.map(fs.readFileString(settingsPath), (text) => JSON.parse(text)),
+    /** Every update reads the file again first, so this is an unrelated save after an edit by hand. */
+    save: (threadTitleInstructions: string) => service.updateSettings({ threadTitleInstructions }),
+    service,
+  };
+});
+
+const encodeName = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+
+it.effect.each([
+  {
+    label: "one speech key",
+    broken: { cloudSpeechCredentials: { openai: 5, xai: "saved" } },
+    names: ["voice-cloud-openai", "voice-cloud-xai"],
+  },
+  {
+    label: "every speech key",
+    broken: { cloudSpeechCredentials: "wrong" },
+    names: ["voice-cloud-openai", "voice-cloud-xai"],
+  },
+  {
+    label: "a provider with an old settings block",
+    broken: {
+      providers: { opencode: { serverPassword: "" } },
+      providerInstances: {
+        opencode: { driver: "opencode", accentColor: 5, config: { serverPassword: "saved" } },
+      },
+    },
+    names: [
+      `provider-config-${encodeName("opencode")}-${encodeName("opencode")}-${encodeName("serverPassword")}`,
+    ],
+  },
+  {
+    label: "a source control host with an old settings block",
+    broken: { github: { tokens: { "github.com": "saved" } }, sourceControlHosts: { github: 5 } },
+    names: [
+      `github-token-${encodeName("github.com")}`,
+      sourceControlHostSecretName({ kind: "github", field: "tokens", serverHost: "github.com" }),
+    ],
+  },
+])("no save deletes a stored secret while $label is skipped", ({ broken, names }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const secrets = yield* ServerSecretStore.ServerSecretStore;
+    const value = (name: string) => new TextEncoder().encode(`stored ${name}`);
+    for (const name of names) yield* secrets.set(name, value(name));
+    yield* file.write(JSON.parse(JSON.stringify(broken).replaceAll("saved", SECRET_REDACTED)));
+
+    yield* file.save("changed");
+    yield* file.save("changed again");
+
+    for (const name of names) {
+      assert.deepEqual(yield* secrets.get(name), Option.some(value(name)), name);
+    }
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect("an invalid entry in an old project map stays strict until its correction is used", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const project = ProjectId.make("project");
+    const script = { id: "setup", name: "Setup", command: "make", icon: "play" as const };
+    const correct = { ...script, runOnWorktreeCreate: false };
+    yield* file.write({
+      defaultAutoPull: true,
+      enableAgentBrowserAccess: true,
+      defaultProjectScripts: [correct],
+      projectAutoPullOverrides: { [project]: "no" },
+      projectAgentBrowserAccessOverrides: { [project]: "no" },
+      projectScriptOverrides: { [project]: "none" },
+    });
+    assert.sameMembers(yield* skippedSettingsEntries, [
+      "projectAutoPullOverrides.project",
+      "projectAgentBrowserAccessOverrides.project",
+      "projectScriptOverrides.project",
+    ]);
+
+    const strict = (yield* file.service.getSettings).projectSettingsOverrides[project];
+    assert.deepEqual(strict, {
+      defaultAutoPull: false,
+      enableAgentBrowserAccess: false,
+      defaultProjectScripts: [],
+    });
+    yield* file.save("changed");
+    const saved = yield* file.read;
+    assert.deepEqual(saved.projectSettingsOverrides[project], {
+      defaultAutoPull: "no",
+      enableAgentBrowserAccess: "no",
+      defaultProjectScripts: "none",
+    });
+    // Reported where the values are now, which is where a correction has an effect.
+    assert.sameMembers(yield* skippedSettingsEntries, [
+      "projectSettingsOverrides.project.defaultAutoPull",
+      "projectSettingsOverrides.project.enableAgentBrowserAccess",
+      "projectSettingsOverrides.project.defaultProjectScripts",
+    ]);
+
+    const corrected = {
+      defaultAutoPull: true,
+      enableAgentBrowserAccess: true,
+      defaultProjectScripts: [correct],
+    };
+    yield* file.write({ ...saved, projectSettingsOverrides: { [project]: corrected } });
+    const loaded = yield* file.save("corrected");
+    assert.deepEqual(loaded.projectSettingsOverrides[project], corrected);
+    assert.deepEqual((yield* file.read).projectSettingsOverrides[project], corrected);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("a migration never replaces an invalid map, and runs once the map is corrected", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const invalid = {
+      providerInstances: [{ driver: "claudeAgent", displayName: "Work" }],
+      sourceControlHosts: [{ gitlab: {} }],
+    };
+    const legacy = {
+      providers: { codex: { enabled: false, binaryPath: "/legacy/codex" } },
+      github: { enterpriseHosts: ["legacy.example.com"] },
+    };
+    yield* file.write({ ...invalid, ...legacy });
+
+    const loaded = yield* file.service.getSettings;
+    assert.isFalse(loaded.providerInstances[ProviderInstanceId.make("codex")]?.enabled);
+    yield* file.save("changed");
+    const saved = yield* file.text;
+    const { providerInstances, sourceControlHosts, providers, github } = JSON.parse(saved);
+    assert.deepEqual({ providerInstances, sourceControlHosts }, invalid);
+    assert.deepEqual({ providers, github }, legacy);
+    // The server watches this file, so a load that wrote it each time would never stop.
+    yield* file.service.updateSettings({}, () => false);
+    assert.equal(yield* file.text, saved);
+
+    yield* file.write({
+      ...JSON.parse(saved),
+      providerInstances: { work: { driver: "claudeAgent", displayName: "Work" } },
+      sourceControlHosts: { gitlab: {} },
+    });
+    yield* file.save("corrected");
+    const corrected = yield* file.read;
+    assert.deepEqual(corrected.providerInstances.codex, {
+      driver: "codex",
+      enabled: false,
+      config: { binaryPath: "/legacy/codex" },
+    });
+    assert.equal(corrected.providerInstances.work.displayName, "Work");
+    assert.deepEqual(corrected.sourceControlHosts.github, legacy.github);
+    assert.isUndefined(corrected.providers);
+    assert.isUndefined(corrected.github);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("one invalid tool switch of a project lifts no other, and reads as off", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const server = { transport: { type: "stdio", command: "server", args: [], env: [] } };
+    const project = {
+      mcpServers: { valid: { enabled: false }, wrong: { enabled: "no" } },
+      disabledSkills: { valid: true, wrong: "yes" },
+    };
+    yield* file.write({
+      mcpServers: { valid: server, wrong: server, other: server },
+      disabledSkills: ["valid", 5],
+      projectSettingsOverrides: { project, unreadable: { mcpServers: [1] } },
+    });
+    assert.sameMembers(yield* skippedSettingsEntries, [
+      "disabledSkills.1",
+      "projectSettingsOverrides.project.mcpServers.wrong",
+      "projectSettingsOverrides.project.disabledSkills.wrong",
+      "projectSettingsOverrides.unreadable.mcpServers",
+    ]);
+
+    const loaded = yield* file.save("changed");
+    const overrides = loaded.projectSettingsOverrides[ProjectId.make("project")];
+    assert.deepEqual(overrides?.mcpServers, {
+      valid: { enabled: false },
+      wrong: { enabled: false },
+    });
+    assert.deepEqual(overrides?.disabledSkills, { valid: true, wrong: true });
+    assert.deepEqual(
+      Object.values(
+        loaded.projectSettingsOverrides[ProjectId.make("unreadable")]?.mcpServers ?? {},
+      ).map(({ enabled }) => enabled),
+      [false, false, false],
+    );
+    const saved = yield* file.read;
+    assert.deepEqual(saved.disabledSkills, ["valid", 5]);
+    assert.deepEqual(saved.projectSettingsOverrides.project, project);
+    assert.deepEqual(saved.projectSettingsOverrides.unreadable, { mcpServers: [1] });
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect(
+  "clearing a project's overrides removes its invalid entries, and no other project's",
+  () =>
+    Effect.gen(function* () {
+      const file = yield* settingsFile;
+      const cleared = ProjectId.make("cleared");
+      const invalid = { branchNamePrefix: 5 };
+      yield* file.write({
+        projectSettingsOverrides: { [cleared]: invalid, other: invalid },
+      });
+      yield* file.service.updateSettings({ projectSettingsOverrides: { [cleared]: null } });
+      assert.deepEqual((yield* file.read).projectSettingsOverrides, { other: invalid });
     }).pipe(Effect.provide(layerSettingsFile)),
 );

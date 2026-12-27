@@ -15,10 +15,9 @@ import {
 import type { SecretReference } from "@t3tools/contracts/secretReference";
 import {
   DEFAULT_SERVER_SETTINGS,
-  keepUnknownOverrideKeys,
+  MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
   ProjectSettingsOverrides,
   resolveProviderInstanceEnabled,
-  ResponseStreamingMode,
   ServerSettings,
   ServerSettingsError,
   globalIdleCompaction,
@@ -44,7 +43,6 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
-import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -65,6 +63,7 @@ import {
 } from "@t3tools/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
+import { unmanagedSettings } from "./policy/managedSettings.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
 import {
@@ -90,10 +89,13 @@ import {
 
 import {
   entryName,
-  keepMigratedValues,
+  holdBlockedMigrations,
+  PersistedServerSettings,
   restoreSkippedEntries,
   skipUndecodableEntries,
   type SkippedEntry,
+  type WaitingEntry,
+  withoutClearedProjects,
 } from "./settingsFileEntries.ts";
 
 export {
@@ -544,34 +546,6 @@ export const layerTest = (
   managedPolicy?: ManagedPolicySummary,
 ) => Layer.effect(ServerSettingsService, makeTest(overrides, managedPolicy));
 
-// Accept retired token delivery only on load so one old value cannot reset all settings.
-const PersistedResponseStreamingMode = Schema.Union([
-  ResponseStreamingMode,
-  Schema.Literal("token"),
-]).pipe(
-  Schema.decodeTo(
-    ResponseStreamingMode,
-    SchemaTransformation.transform({
-      decode: (mode) => (mode === "token" ? "paragraph" : mode),
-      encode: (mode) => mode,
-    }),
-  ),
-);
-const PersistedServerSettings = Schema.Struct({
-  ...ServerSettings.fields,
-  responseStreamingMode: PersistedResponseStreamingMode.pipe(
-    Schema.withDecodingDefault(Effect.succeed("paragraph" as const)),
-  ),
-  projectSettingsOverrides: Schema.Record(
-    ProjectId,
-    keepUnknownOverrideKeys(
-      Schema.Struct({
-        ...ProjectSettingsOverrides.fields,
-        responseStreamingMode: Schema.optionalKey(PersistedResponseStreamingMode),
-      }),
-    ),
-  ).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
-});
 // Parse first and decode second, so a managed policy can fill its defaults in between.
 const decodeSettingsFileJsonExit = Schema.decodeUnknownExit(fromLenientJson(Schema.Unknown));
 const decodePersistedServerSettingsExit = Schema.decodeUnknownExit(PersistedServerSettings, {
@@ -619,7 +593,7 @@ export const readServerSettingsFileReport = Effect.gen(function* () {
     if (reason === "NotFound") return Option.none<ServerSettingsFileReport>();
     return Option.some<ServerSettingsFileReport>({ _tag: "Unreadable", settingsPath, reason });
   }
-  const { failure, skipped } = decodeSettingsFile(raw.success, managed);
+  const { failure, skippedNames } = decodeSettingsFile(raw.success, managed);
   if (failure !== undefined) {
     const squashed = Cause.squash(failure);
     return Option.some<ServerSettingsFileReport>({
@@ -628,11 +602,11 @@ export const readServerSettingsFileReport = Effect.gen(function* () {
       reason: squashed instanceof Error ? squashed.message : String(squashed),
     });
   }
-  if (skipped.length > 0) {
+  if (skippedNames.length > 0) {
     return Option.some<ServerSettingsFileReport>({
       _tag: "SkippedEntries",
       settingsPath,
-      skippedEntries: skipped.map(({ path }) => entryName(path)),
+      skippedEntries: skippedNames,
     });
   }
   return Option.none<ServerSettingsFileReport>();
@@ -755,6 +729,8 @@ const RESTRICTIVE_SETTINGS = {
   sidebarAutoSettleOnMerge: false,
   sidebarAutoSettleKeepPullRequests: true,
   defaultAutoPull: false,
+  defaultProjectScripts: [],
+  workflowSkippedRunsKept: MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
   promptSuggestionsEnabled: false,
   telemetryTier: "off",
 } satisfies Partial<ServerSettings>;
@@ -786,20 +762,34 @@ function decodeSettingsFile(
   managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
 ) {
   const parsed = decodeSettingsFileJsonExit(raw);
-  if (Exit.isFailure(parsed)) {
-    return {
-      settings: unreadableSettings(managed),
-      legacy: undefined,
-      failure: parsed.cause,
-      skipped: [],
-    };
-  }
+  return Exit.isFailure(parsed)
+    ? unreadableFile(parsed.cause, managed)
+    : decodeParsedSettingsFile(parsed.value, managed);
+}
+
+const unreadableFile = (
+  failure: Cause.Cause<unknown>,
+  managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
+) => ({
+  settings: unreadableSettings(managed),
+  legacy: undefined,
+  failure,
+  skipped: [],
+  skippedNames: [],
+  waiting: [],
+  moved: false,
+});
+
+function decodeParsedSettingsFile(
+  parsed: unknown,
+  managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
+) {
   const decode = (file: unknown) =>
     decodePersistedServerSettingsExit(
       managed.withDefaults(readInstanceBinaryPaths(readMcpServerSnippets(file))),
     );
-  const { file, skipped } = skipUndecodableEntries(
-    parsed.value,
+  const { file, skipped, names, moved } = skipUndecodableEntries(
+    parsed,
     (candidate) => [
       ...issuePathsOf(decode(candidate)),
       ...issuePathsOf(decodeLegacyProviderSettingsExit(candidate)),
@@ -808,20 +798,48 @@ function decodeSettingsFile(
   );
   const decoded = decode(file);
   const legacy = decodeLegacyProviderSettingsExit(file);
-  const failure = Exit.isFailure(decoded)
-    ? decoded.cause
-    : Exit.isFailure(legacy)
-      ? legacy.cause
-      : undefined;
+  if (Exit.isFailure(decoded)) return unreadableFile(decoded.cause, managed);
+  if (Exit.isFailure(legacy)) return unreadableFile(legacy.cause, managed);
+  const held = holdBlockedMigrations(legacy.value, skipped);
   return {
-    settings:
-      Exit.isSuccess(decoded) && failure === undefined
-        ? decoded.value
-        : unreadableSettings(managed),
-    legacy: Exit.isSuccess(legacy) ? legacy.value : undefined,
-    failure,
-    skipped: failure === undefined ? skipped : [],
+    settings: withWaitingProvidersOff(decoded.value, held.waiting),
+    legacy: held.legacy,
+    failure: undefined,
+    skipped,
+    skippedNames: names,
+    waiting: held.waiting,
+    moved,
   };
+}
+
+/** Providers the legacy block turned off stay off while it waits for `providerInstances` to be corrected. */
+function withWaitingProvidersOff(
+  settings: ServerSettings,
+  waiting: ReadonlyArray<WaitingEntry>,
+): ServerSettings {
+  const off = waiting.flatMap(({ path: [block, driver], raw }) =>
+    block === "providers" &&
+    isProviderDriverKind(driver) &&
+    Predicate.isObject(raw) &&
+    "enabled" in raw &&
+    raw.enabled === false
+      ? [[defaultInstanceIdForDriver(driver), { driver, enabled: false }] as const]
+      : [],
+  );
+  if (off.length === 0) return settings;
+  return {
+    ...settings,
+    providerInstances: { ...Object.fromEntries(off), ...settings.providerInstances },
+  };
+}
+
+/** How the server would read `file`, a parsed settings file, without a managed policy. */
+export function checkSettingsFile(file: unknown): {
+  readonly readable: boolean;
+  readonly skippedEntries: ReadonlyArray<string>;
+} {
+  const { failure, skippedNames } = decodeParsedSettingsFile(file, unmanagedSettings);
+  return { readable: failure === undefined, skippedEntries: skippedNames };
 }
 
 const LEGACY_BITBUCKET_SECRET_NAMES: Readonly<Record<string, string>> = {
@@ -1043,9 +1061,11 @@ interface LegacyProjectSettingsRow {
 function foldLegacyProjectSettings(
   settings: ServerSettings,
   rows: ReadonlyArray<LegacyProjectSettingsRow>,
+  hasMovedEntries: boolean,
 ): ServerSettings {
   if (settings.projectSettingsFolded) return settings;
   if (
+    !hasMovedEntries &&
     rows.length === 0 &&
     Object.keys(settings.projectAgentBrowserAccessOverrides).length === 0 &&
     Object.keys(settings.projectAutoPullOverrides).length === 0 &&
@@ -1163,7 +1183,7 @@ const make = Effect.gen(function* () {
   const writeSettingsAtomically = Effect.fnUntraced(
     function* (
       settings: ServerSettings,
-      skipped: ReadonlyArray<SkippedEntry>,
+      skipped: ReadonlyArray<SkippedEntry | WaitingEntry>,
       before: ServerSettings,
     ) {
       const stripped = stripDefaultServerSettings(settings, managed.defaults) ?? {};
@@ -1254,7 +1274,8 @@ const make = Effect.gen(function* () {
     let legacyProviders: Readonly<Record<string, unknown>> | undefined;
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
     let parseFailure = Option.none<unknown>();
-    let skipped: ReadonlyArray<SkippedEntry> = [];
+    let skipped: ReadonlyArray<SkippedEntry | WaitingEntry> = [];
+    let hasMovedEntries = false;
 
     if (yield* readConfigExists) {
       const file = decodeSettingsFile(yield* readRawConfig, managed);
@@ -1263,7 +1284,8 @@ const make = Effect.gen(function* () {
         legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
       }
       settings = file.settings;
-      skipped = file.skipped;
+      skipped = [...file.skipped, ...file.waiting];
+      hasMovedEntries = file.moved;
       if (file.failure !== undefined) {
         parseFailure = Option.some(Cause.squash(file.failure));
         yield* Effect.logWarning("failed to parse settings.json, using defaults", {
@@ -1271,11 +1293,11 @@ const make = Effect.gen(function* () {
           issues: Cause.pretty(file.failure),
           cause: file.failure,
         });
-      } else if (skipped.length > 0) {
+      } else if (file.skipped.length > 0) {
         yield* Effect.logWarning("skipped invalid entries in settings.json", {
           path: settingsPath,
-          skippedCount: skipped.length,
-          entries: skipped
+          skippedCount: file.skipped.length,
+          entries: file.skipped
             .slice(0, 20)
             .map(({ path }) => entryName(path))
             .map((name) => (name.length > 128 ? `${name.slice(0, 125)}...` : name)),
@@ -1348,7 +1370,7 @@ const make = Effect.gen(function* () {
       ),
     );
     const folded = settingsFileTrusted
-      ? foldLegacyProjectSettings(loaded, legacyProjectRows)
+      ? foldLegacyProjectSettings(loaded, legacyProjectRows, hasMovedEntries)
       : loaded;
     // Remove retired keys only after copying secrets and writing the new file; failures retry on next load.
     const legacySecretsCopied = yield* Effect.forEach(
@@ -1381,10 +1403,10 @@ const make = Effect.gen(function* () {
     if (
       migrated !== loaded ||
       (settingsFileTrusted && legacyProviders !== undefined) ||
-      hasLegacySourceControl
+      hasLegacySourceControl ||
+      hasMovedEntries
     ) {
       // A migration is not the user's edit, so it never replaces a skipped entry.
-      skipped = keepMigratedValues(skipped, settings, migrated);
       yield* writeSettingsAtomically(migrated, skipped, migrated);
       for (const move of sourceControlMigration.secretMoves) {
         yield* secretStore.remove(move.from).pipe(Effect.ignore);
@@ -1503,7 +1525,8 @@ const make = Effect.gen(function* () {
       const previous = new Map<string, SettingsSecret>();
       const inlineValues = new Map<string, string>();
       mapSettingsSecrets(current, (secret) => {
-        if (!secret.sensitive) return secret;
+        // An empty slot claims no secret. A skipped entry reads as one while its secret is stored.
+        if (!secret.sensitive || (!secret.redacted && secret.value.length === 0)) return secret;
         previous.set(secret.secretName, secret);
         if (!secret.redacted && secret.value.length > 0) {
           inlineValues.set(secret.secretName, secret.value);
@@ -1543,7 +1566,9 @@ const make = Effect.gen(function* () {
           return { value: "", redacted: true };
         }
         if (secret.value.length === 0) {
-          changes.push({ ...metadata, kind: "remove", operation: "remove-secret" });
+          if (previous.has(secret.secretName)) {
+            changes.push({ ...metadata, kind: "remove", operation: "remove-secret" });
+          }
           return { value: "", redacted: false };
         }
         nextSecretNames.add(secret.secretName);
@@ -1756,6 +1781,7 @@ const make = Effect.gen(function* () {
           withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
         );
         const next = yield* normalizeServerSettings(persisted.settings);
+        const kept = withoutClearedProjects(skipped, patch.projectSettingsOverrides);
         // Compared with a save that changes nothing, settings derived from others are no edit.
         const unedited = yield* normalizeServerSettings(applyServerSettingsPatch(current, {}));
         const resolved = yield* Effect.uninterruptibleMask(() =>
@@ -1767,7 +1793,7 @@ const make = Effect.gen(function* () {
               yield* rollbackSecretChanges;
               return yield* Effect.failCause(materializedExit.cause);
             }
-            const writeExit = yield* Effect.exit(writeSettingsAtomically(next, skipped, unedited));
+            const writeExit = yield* Effect.exit(writeSettingsAtomically(next, kept, unedited));
             if (Exit.isFailure(writeExit)) {
               yield* rollbackSecretChanges;
               return yield* Effect.failCause(writeExit.cause);
@@ -1775,7 +1801,7 @@ const make = Effect.gen(function* () {
             yield* Cache.set(settingsCache, cacheKey, {
               settings: next,
               parseFailure: Option.none(),
-              skipped,
+              skipped: kept,
             });
             materialized = { source: next, value: toEffective(materializedExit.value) };
             return materialized.value;
