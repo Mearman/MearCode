@@ -70,6 +70,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
           <AssistantCitationSource
             messageId={row.message.id}
             {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
+            provisional={isProvisionalTurnItem(row.projectedItem?.item)}
             itemKey={row.id}
             request={ctx.citationRequest}
             listRef={ctx.listRef}

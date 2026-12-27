@@ -1716,6 +1716,7 @@ const UserMessageBody = memo(function UserMessageBody(props: {
     <AssistantCitationSource
       messageId={props.row.message.id}
       {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
+      provisional={isProvisionalTurnItem(props.row.projectedItem?.item)}
       itemKey={props.row.id}
       request={ctx.citationRequest}
       listRef={ctx.listRef}

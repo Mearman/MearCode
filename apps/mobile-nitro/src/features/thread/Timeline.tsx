@@ -193,7 +193,11 @@ function useCiteSelection(messageId: MessageId) {
 function useCiteUserMessage(message: Extract<ThreadFeedEntry, { type: "message" }>["message"]) {
   const { threadRef, canQuote, onQuote, citesUserMessages } = useActions();
   // An unsent message has no place in the thread yet for a citation to name.
-  const citable = canQuote && citesUserMessages && message.projectedItem !== undefined;
+  const citable =
+    canQuote &&
+    citesUserMessages &&
+    message.projectedItem !== undefined &&
+    !isProvisionalTurnItem(message.projectedItem.item);
   return useMemo(() => {
     if (!citable) return null;
     const source = { ...threadRef, messageId: message.id, author: citedMessageAuthor(message) };
@@ -1040,7 +1044,7 @@ const UserMessage = memo(function UserMessage(props: {
           </Text>
           {copied.trim().length > 0 && !provisional ? <CopyButton text={copied} /> : null}
           <MessageLinkButton messageId={message.id} />
-          {citation && citableText.trim() && !provisional ? (
+          {citation && citableText.trim() ? (
             <QuoteUserMessageButton source={citation.source} text={citableText} />
           ) : null}
         </View>
@@ -1085,7 +1089,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
           text={shownText}
           streaming={message.streaming}
           mediaSizes={message.mediaSizes}
-          onCite={onCite}
+          onCite={provisional ? undefined : onCite}
           reply={message.projectedItem}
         />
       ) : null}

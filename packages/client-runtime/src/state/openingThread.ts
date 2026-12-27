@@ -1,5 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { TurnItemId, type MessageId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
@@ -8,6 +8,7 @@ import type { M, Msg } from "gt-i18n";
 
 import { parseThreadKey, threadKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
+import type { ThreadFeedEntry } from "../work-log/threadFeed.ts";
 import { sameData } from "./sameData.ts";
 import type { EnvironmentThreadState } from "./threadState.ts";
 import { resolveThreadListStatus, type ThreadListStatus } from "./threadStatus.ts";
@@ -20,6 +21,39 @@ const PROVISIONAL_ITEM_PREFIX = "provisional:";
  */
 export const isProvisionalTurnItem = (item: { readonly id: string } | undefined): boolean =>
   item?.id.startsWith(PROVISIONAL_ITEM_PREFIX) ?? false;
+
+/** The provisional message in a feed, by its own id, or null once the detail has replaced it. */
+export function provisionalFeedMessageId(feed: ReadonlyArray<ThreadFeedEntry>): MessageId | null {
+  const entry = feed.find(
+    (candidate) =>
+      candidate.type === "message" && isProvisionalTurnItem(candidate.message.projectedItem?.item),
+  );
+  return entry?.type === "message" ? entry.message.id : null;
+}
+
+/** How long a provisional row is on screen before it counts as read and has to keep its place. */
+export const PROVISIONAL_ROW_READ_MS = 400;
+
+// Even one-line tool rows fill a tall viewport by this many.
+const ROWS_THAT_FILL_A_VIEWPORT = 40;
+
+/**
+ * What the loaded rows need for a provisional message to keep its place at the end of the
+ * viewport. `held`: rows follow it, and a list resting at its end would push it up. `needsSpace`:
+ * the thread may have too little above the message for the list to scroll it back down.
+ */
+export function provisionalRowPlacement(input: {
+  readonly rows: ReadonlyArray<{ readonly id: string }>;
+  readonly messageId: string;
+  readonly hasMoreHistory: boolean;
+}): { readonly held: boolean; readonly needsSpace: boolean } {
+  const index = input.rows.findIndex((row) => row.id === input.messageId);
+  if (index < 0) return { held: false, needsSpace: false };
+  return {
+    held: index < input.rows.length - 1,
+    needsSpace: !input.hasMoreHistory && index < ROWS_THAT_FILL_A_VIEWPORT,
+  };
+}
 
 /** What a thread with nothing saved on this device can show before its detail arrives. */
 export interface OpeningThread {
@@ -41,8 +75,9 @@ function provisionalRows(source: EnvironmentThreadShell["source"]): OpeningThrea
   const base = {
     id,
     threadId: source.id,
-    // No run: the row must not join the fold of a turn whose other rows are missing.
-    runId: null,
+    // A finished turn's run would fold the row with a turn whose other rows are missing. A running
+    // one never folds, and names the reply as part of it, so it gets no footer it would then lose.
+    runId: message.role === "assistant" ? source.activeRunId : null,
     nodeId: null,
     providerThreadId: null,
     providerTurnId: null,
@@ -65,7 +100,12 @@ function provisionalRows(source: EnvironmentThreadShell["source"]): OpeningThrea
       sourceItemId: id,
       item:
         message.role === "assistant"
-          ? { ...base, type: "assistant_message", streaming: false }
+          ? {
+              ...base,
+              type: "assistant_message",
+              streaming: false,
+              ...(message.attachments === undefined ? {} : { attachments: message.attachments }),
+            }
           : {
               ...base,
               type: "user_message",
