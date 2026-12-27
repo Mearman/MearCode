@@ -5,10 +5,12 @@ import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as EventSink from "./EventSink.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import { OrchestratorDispatchError } from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -59,10 +61,17 @@ const codexAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
   openSession: () => Effect.die("ThreadImportService test does not run the effect worker"),
 };
 
-const layerFor = (dispatched: Ref.Ref<ReadonlyArray<CommandId>>, rejectContinuation = false) => {
+const layerFor = (
+  dispatched: Ref.Ref<ReadonlyArray<CommandId>>,
+  rejectContinuation = false,
+  adapter = codexAdapter,
+  layerSink:
+    | Layer.Layer<EventSink.EventSinkV2, never, EventSink.EventSinkV2>
+    | undefined = undefined,
+) => {
   const baseRuntime = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-import-service" },
-    ProviderAdapterRegistry.layerFromAdapters([codexAdapter]),
+    ProviderAdapterRegistry.layerFromAdapters([adapter]),
     {
       databaseLayer: SqlitePersistence.layerMemory,
       runEffectWorker: false,
@@ -97,9 +106,13 @@ const layerFor = (dispatched: Ref.Ref<ReadonlyArray<CommandId>>, rejectContinuat
     }),
   ).pipe(Layer.provide(baseRuntime));
 
+  const layerImports =
+    layerSink === undefined
+      ? ThreadImportService.layer
+      : ThreadImportService.layer.pipe(Layer.provide(layerSink));
   return Layer.mergeAll(
     baseRuntime,
-    ThreadImportService.layer.pipe(
+    layerImports.pipe(
       Layer.provide(Layer.mergeAll(baseRuntime, decoratedThreads, NodeCrypto.layer)),
     ),
   );
@@ -178,5 +191,95 @@ it.effect("a continuation failure still confirms the imported thread", () =>
       const retried = yield* imports.importThread(request);
       assert.deepEqual(retried, { ...first, created: false });
     }).pipe(Effect.provide(layerFor(dispatched, true)));
+  }),
+);
+
+const sentSession = {
+  attachmentId: "session-upload",
+  driver: codexAdapter.driver,
+  format: "test-session",
+  version: 1,
+  sha256: "0".repeat(64),
+  headId: "entry-1",
+};
+const cleanup = Effect.gen(function* () {
+  const done = yield* Ref.make<ReadonlyArray<string>>([]);
+  const note = (step: string) => Ref.update(done, (steps) => [...steps, step]);
+  return {
+    done,
+    parts: {
+      workspace: () =>
+        Effect.succeed({
+          worktreePath: "/box/worktree",
+          branch: null,
+          undo: note("workspace undone"),
+          commit: note("workspace kept"),
+        }),
+      sessions: {
+        cwd: "/box",
+        maxBytes: 1024,
+        file: () => Effect.succeed({ path: "/box/upload", discard: note("upload discarded") }),
+      },
+    },
+  };
+});
+
+it.effect("a session step that breaks leaves the thread with its transcript and says so", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    const { done, parts } = yield* cleanup;
+    const asked = yield* Ref.make<unknown>(undefined);
+    const adapter: typeof codexAdapter = {
+      ...codexAdapter,
+      sessionMove: {
+        format: sentSession.format,
+        version: sentSession.version,
+        exportSession: () => Effect.die("nothing is exported here"),
+        importSession: (input) =>
+          Ref.set(asked, input).pipe(Effect.andThen(Effect.die(new RangeError("too deep")))),
+      },
+    };
+    yield* Effect.gen(function* () {
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const imported = yield* imports.importThread({
+        ...request,
+        ...parts,
+        nativeSession: sentSession,
+      });
+      assert.isTrue(imported.created);
+      const { turnItems } = yield* projections.getThreadProjection(imported.threadId);
+      const notices = turnItems.flatMap((item) =>
+        item.type === "system_notice" ? [item.message] : [],
+      );
+      assert.lengthOf(notices, 1);
+      assert.notInclude(notices[0], "too deep");
+    }).pipe(Effect.provide(layerFor(dispatched, false, adapter)));
+    assert.deepInclude(yield* Ref.get(asked), {
+      headId: "entry-1",
+      maxBytes: 1024,
+      cwd: "/box/worktree",
+    });
+    assert.sameMembers([...(yield* Ref.get(done))], ["workspace kept", "upload discarded"]);
+  }),
+);
+
+it.effect("an import that breaks while it writes undoes the checkout it prepared", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    const { done, parts } = yield* cleanup;
+    const layerBrokenSink = Layer.effect(
+      EventSink.EventSinkV2,
+      Effect.map(EventSink.EventSinkV2, (sink) =>
+        EventSink.EventSinkV2.of({ ...sink, write: () => Effect.die("the disk is gone") }),
+      ),
+    );
+    const failed = yield* ThreadImportService.ThreadImportService.pipe(
+      Effect.flatMap((imports) => imports.importThread({ ...request, ...parts })),
+      Effect.exit,
+      Effect.provide(layerFor(dispatched, false, codexAdapter, layerBrokenSink)),
+    );
+    assert.isTrue(Exit.isFailure(failed));
+    assert.deepEqual(yield* Ref.get(done), ["workspace undone"]);
   }),
 );

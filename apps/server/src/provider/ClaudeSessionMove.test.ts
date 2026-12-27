@@ -1,13 +1,16 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- A digest of a short fixture.
+import * as NodeCrypto from "node:crypto";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { makeClaudeSessionMove } from "./ClaudeSessionMove.ts";
+import { parseClaudeLine } from "./Drivers/claudeUsage.ts";
 
 const SESSION = "22222222-2222-4222-8222-222222222222";
 const TOKEN = "whsec-do-not-carry";
@@ -62,10 +65,33 @@ const hostile = [
     { type: "attachment", attachment: { type: "goal_status", condition: "GOAL", met: false } },
     { type: "attachment", attachment: { type: "queued_command", prompt: "Hurry, please." } },
     { type: "file-history-snapshot", snapshot: { backups: "PROJECT_FILE_COPY" } },
-    said("assistant", [
-      { type: "text", text: "I will run it." },
-      { type: "tool_use", id: "call-2", name: "Bash", input: { command: "UNFINISHED" } },
-    ]),
+    {
+      type: "assistant",
+      timestamp: "2026-10-01T00:00:00.000Z",
+      requestId: "req_1",
+      message: {
+        id: "msg_1",
+        role: "assistant",
+        model: "claude-sonnet-4-6",
+        content: [
+          { type: "text", text: "I will run it." },
+          { type: "tool_use", id: "call-2", name: "Bash", input: { command: "UNFINISHED" } },
+        ],
+        usage: {
+          input_tokens: 11,
+          output_tokens: 12,
+          cache_read_input_tokens: 13,
+          cache_creation_input_tokens: 14,
+          cache_creation: { ephemeral_1h_input_tokens: 14 },
+          iterations: [{ type: "advisor_message", model: "claude-opus-5-6", input_tokens: 15 }],
+        },
+      },
+    },
+    // The subagent's result is not the answer to the call above.
+    {
+      ...said("user", [{ type: "tool_result", tool_use_id: "call-2", content: "SUBAGENT" }]),
+      isSidechain: true,
+    },
   ]),
 ];
 
@@ -82,7 +108,18 @@ const makeHomes = Effect.gen(function* () {
   }
   const file = path.join(project, `${SESSION}.jsonl`);
   const at = (configDir: string) => makeClaudeSessionMove({ configDir, fileSystem, path });
-  return { fileSystem, path, to, cwd, directory, project, file, source: at(from), target: at(to) };
+  return {
+    fileSystem,
+    path,
+    from,
+    to,
+    cwd,
+    directory,
+    project,
+    file,
+    source: at(from),
+    target: at(to),
+  };
 });
 const threadId = ThreadId.make("thread:import:session-move");
 const maxBytes = 1024 * 1024;
@@ -108,6 +145,7 @@ it.live("a session arrives as its conversation only, for the folder it goes on i
       path: sent.path,
       sha256: sent.sha256,
       cwd,
+      maxBytes,
     });
     // Its own id, so that a thread can come back to a machine that still has the first copy.
     assert.notEqual(received.nativeThreadId, SESSION);
@@ -145,6 +183,17 @@ it.live("a session arrives as its conversation only, for the folder it goes on i
       assert.equal(record.sessionId, received.nativeThreadId);
       assert.equal(record.cwd, folderThere);
     }
+
+    // The machine it came from has counted these tokens, and one server can read both homes.
+    const spent = imported.split("\n").flatMap((line) => parseClaudeLine(line));
+    assert.deepEqual(
+      spent.map(({ model, totals, cacheCreation1hTokens }) => ({
+        model,
+        tokens: Object.values(totals).reduce((sum, count) => sum + count, 0),
+        cacheCreation1hTokens,
+      })),
+      [{ model: "claude-sonnet-4-6", tokens: 0, cacheCreation1hTokens: undefined }],
+    );
 
     yield* received.undo;
     assert.isFalse(yield* fileSystem.exists(saved));
@@ -188,59 +237,99 @@ it.live("a session compacted into a copy is whole, and its subagent's own entrie
 
 it.live("an export waits until Claude has saved the last turn", () =>
   Effect.gen(function* () {
-    const { fileSystem, directory, file, source } = yield* makeHomes;
+    const { fileSystem, path, from, directory, file } = yield* makeHomes;
     const [question, answer] = transcript([said("user", "Ready?"), said("assistant", "Ready.")]);
     yield* fileSystem.writeFileString(file, `${question}\n`);
-    const exporting = yield* source
-      .exportSession({
-        nativeThreadId: SESSION,
-        lastNativeTurnId: entryId(1),
-        directory,
-        maxBytes,
-      })
-      .pipe(Effect.forkScoped);
-    yield* fileSystem.writeFileString(file, `${question}\n${answer}\n`);
-    const sent = yield* Fiber.join(exporting);
+    let looks = 0;
+    const source = makeClaudeSessionMove({
+      configDir: from,
+      path,
+      fileSystem: {
+        ...fileSystem,
+        // Claude saves the answer only after the first two looks at its folders.
+        readDirectory: (folder, options) =>
+          Effect.suspend(() =>
+            ++looks === 3
+              ? fileSystem.writeFileString(file, `${question}\n${answer}\n`)
+              : Effect.void,
+          ).pipe(Effect.andThen(fileSystem.readDirectory(folder, options))),
+      },
+    });
+    const sent = yield* source.exportSession({
+      nativeThreadId: SESSION,
+      lastNativeTurnId: entryId(1),
+      directory,
+      maxBytes,
+    });
+    assert.equal(looks, 3);
     assert.include(yield* fileSystem.readFileString(sent.path), "Ready.");
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.live(
-  "a session is refused when it is too large, a link, damaged or without a conversation",
-  () =>
-    Effect.gen(function* () {
-      const { fileSystem, path, to, cwd, directory, project, file, source, target } =
-        yield* makeHomes;
-      yield* fileSystem.writeFileString(file, `${hostile.join("\n")}\n`);
-      const large = yield* source
-        .exportSession({ nativeThreadId: SESSION, directory, maxBytes: 10 })
+it.live("an export refuses a session that is too large, a link or outside the home", () =>
+  Effect.gen(function* () {
+    const { fileSystem, path, directory, project, file, source } = yield* makeHomes;
+    yield* fileSystem.writeFileString(file, `${hostile.join("\n")}\n`);
+    const large = yield* source
+      .exportSession({ nativeThreadId: SESSION, directory, maxBytes: 10 })
+      .pipe(Effect.flip);
+    assert.include(large.message, "over the");
+
+    const linked = "33333333-3333-4333-8333-333333333333";
+    yield* fileSystem.symlink(file, path.join(project, `${linked}.jsonl`));
+    for (const nativeThreadId of [linked, `../${SESSION}`]) {
+      const refused = yield* source
+        .exportSession({ nativeThreadId, directory, maxBytes })
         .pipe(Effect.flip);
-      assert.include(large.message, "over the");
+      assert.include(refused.message, "not on the machine");
+    }
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
-      const linked = "33333333-3333-4333-8333-333333333333";
-      yield* fileSystem.symlink(file, path.join(project, `${linked}.jsonl`));
-      for (const nativeThreadId of [linked, `../${SESSION}`]) {
-        const refused = yield* source
-          .exportSession({ nativeThreadId, directory, maxBytes })
-          .pipe(Effect.flip);
-        assert.include(refused.message, "not on the machine");
-      }
+it.live("an import refuses a file it cannot use whole and leaves nothing behind", () =>
+  Effect.gen(function* () {
+    const { fileSystem, path, to, cwd, directory, target } = yield* makeHomes;
+    const [question, answer, queued] = transcript([
+      said("user", "Ready?"),
+      said("assistant", "Ready."),
+      { type: "attachment", attachment: { type: "queued_command", prompt: "Hurry, please." } },
+    ]);
+    const good = `${question}\n${answer}\n${queued}\n`;
+    const importing = (
+      content: string,
+      options: Partial<{ sha256: string; headId: string }> = {},
+    ) =>
+      Effect.gen(function* () {
+        const received = path.join(directory, "received.jsonl");
+        yield* fileSystem.writeFileString(received, content);
+        return yield* target.importSession({
+          threadId,
+          path: received,
+          sha256: NodeCrypto.createHash("sha256").update(content).digest("hex"),
+          cwd,
+          maxBytes: 10_000,
+          ...options,
+        });
+      });
+    // The same file is taken when nothing is wrong with it.
+    yield* (yield* importing(good, { headId: entryId(1) })).undo;
 
-      const empty = path.join(directory, "empty.jsonl");
-      yield* fileSystem.writeFileString(empty, "");
-      for (const sha256 of [
-        "0".repeat(64),
-        // The digest of no bytes at all.
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      ]) {
-        yield* target.importSession({ threadId, path: empty, sha256, cwd }).pipe(Effect.flip);
-      }
-      const projects = path.join(to, "projects");
-      const folders = (yield* fileSystem.exists(projects))
-        ? yield* fileSystem.readDirectory(projects)
-        : [];
-      for (const folder of folders) {
-        assert.deepEqual(yield* fileSystem.readDirectory(path.join(projects, folder)), []);
-      }
-    }).pipe(Effect.provide(NodeServices.layer)),
+    // Placeholders grow on the way in, so the limit is on what is written.
+    const grows = `${good}${'{"uuid":""}\n'.repeat(600)}`;
+    assert.isBelow(grows.length, 10_000);
+    for (const [attempt, reason] of [
+      [importing(good, { sha256: "0".repeat(64) }), "damaged"],
+      [importing(""), "whole conversation"],
+      [importing(grows), "over the"],
+      // Claude refuses every turn that starts from an entry it does not have.
+      [importing(good, { headId: entryId(9) }), "whole conversation"],
+      [importing(good, { headId: entryId(2) }), "whole conversation"],
+    ] as const) {
+      assert.include((yield* attempt.pipe(Effect.flip)).message, reason);
+    }
+    const projects = path.join(to, "projects");
+    for (const folder of yield* fileSystem.readDirectory(projects)) {
+      assert.deepEqual(yield* fileSystem.readDirectory(path.join(projects, folder)), []);
+    }
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

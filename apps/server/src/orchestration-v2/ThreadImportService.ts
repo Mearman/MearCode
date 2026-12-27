@@ -87,6 +87,8 @@ export interface ImportedWorkspace {
 export interface ReceivedSessions {
   /** The folder the thread works in when no workspace is prepared for it. */
   readonly cwd: string;
+  /** The most one session may take on this machine. */
+  readonly maxBytes: number;
   readonly file: (
     attachmentId: string,
   ) => Effect.Effect<
@@ -189,6 +191,7 @@ const make = Effect.gen(function* () {
         path: file.path,
         sha256: session.sha256,
         cwd: input.cwd,
+        maxBytes: input.sessions.maxBytes,
       });
       const now = yield* DateTime.now;
       const nativeRef = (nativeId: string) => ({ driver, nativeId, strength: "strong" as const });

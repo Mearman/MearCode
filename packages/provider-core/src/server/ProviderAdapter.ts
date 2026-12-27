@@ -1201,7 +1201,11 @@ export interface ProviderAdapterSessionMove {
     readonly threadId: ThreadId;
     readonly path: string;
     readonly sha256: string;
+    /** The entry the conversation goes on from. A file without it is refused. */
+    readonly headId?: string;
     readonly cwd: string;
+    /** The most that is written here, whatever the size of the file. */
+    readonly maxBytes: number;
   }) => Effect.Effect<
     { readonly nativeThreadId: string; readonly undo: Effect.Effect<void> },
     ProviderSessionMoveError
