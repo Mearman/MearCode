@@ -435,7 +435,7 @@ export function presentThreadShell(
     // wait on work only the user can finish; that has no card, and its own end wakes the agent.
     hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input" || waitsOnUserAction,
     pendingUserInputAt,
-    // `openIds` shows every change. Without it only the thread's time does, needed while the named request blocks the run. The agent works on past other requests, and past link cards (`userOnly`, sent as blocking), so the thread's time would re-read them on every tool call. They are keyed by the last user message, which is how the server records the answer to a question beside them; one dismissed there without an answer does not show.
+    // `openIds` shows every change. Without it only the thread's time does, needed while the named request blocks the run. The agent works on past other requests, and past link cards (`userOnly`, sent as blocking), so the thread's time would re-read them on every tool call. They are keyed by the time of the last message in the user role, which is how the server records the answer to a question beside them. Wakes and messages from agents move it too, at the cost of one more read; a question that ends without an answer, dismissed or cancelled with its run, does not.
     ...(thread.pendingRuntimeRequest === null
       ? {}
       : {

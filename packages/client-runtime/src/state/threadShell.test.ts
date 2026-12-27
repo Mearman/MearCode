@@ -636,7 +636,10 @@ describe("v2 thread shell lists", () => {
   });
 
   it("keys a waiting request by time only where nothing else would show a change", () => {
-    const key = (extra: { openIds?: ReadonlyArray<string>; userOnly?: boolean }, at: number) =>
+    const key = (
+      extra: { openIds?: ReadonlyArray<string>; userOnly?: boolean; blocking?: boolean },
+      at: number,
+    ) =>
       presentThreadShell(environmentId, {
         ...v2ThreadShell,
         updatedAt: DateTime.add(v2ThreadShell.updatedAt, { seconds: at }),
@@ -652,6 +655,7 @@ describe("v2 thread shell lists", () => {
     expect(key({ openIds: ["first"] }, 1)).toBe(key({ openIds: ["first"] }, 2));
     // A server without `openIds` sends link cards as blocking, though their agent carries on.
     expect(key({ userOnly: true }, 1)).toBe(key({ userOnly: true }, 2));
+    expect(key({ blocking: false }, 1)).toBe(key({ blocking: false }, 2));
     expect(key({}, 1)).not.toBe(key({}, 2));
   });
 
