@@ -34,6 +34,7 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
+import { CommandOutboxStore } from "../platform/commandOutboxStore.ts";
 import * as Persistence from "../platform/persistence.ts";
 import {
   confirmedAtFor,
@@ -275,6 +276,7 @@ interface LiveShell {
 export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")(function* () {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const cache = yield* Persistence.EnvironmentCacheStore;
+  const outbox = yield* CommandOutboxStore;
   const snapshotLoader = yield* ShellSnapshotLoader.ShellSnapshotLoader;
   const threads = yield* EnvironmentThreads.EnvironmentThreads;
   const wakeups = yield* Effect.serviceOption(ConnectionWakeups.ConnectionWakeups);
@@ -829,6 +831,9 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           : new Set(next.snapshot.value.threads.filter((thread) => pendingLinkIds.has(thread.id)));
     }
     if (Option.isSome(next.snapshot)) {
+      if (next.snapshot !== initial.snapshot) {
+        yield* outbox.recordReached(environmentId, next.snapshot.value);
+      }
       yield* Ref.set(
         latestLive,
         Option.some({ snapshot: next.snapshot.value, origin: nextOrigin, confirmedAt }),

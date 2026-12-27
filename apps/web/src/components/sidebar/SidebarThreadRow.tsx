@@ -1,6 +1,7 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { waitingChangeText } from "@t3tools/client-runtime/state/outbox-notices";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
@@ -188,16 +189,11 @@ export type SidebarProviderEntry = Pick<
   | "models"
 >;
 function PendingSyncLabel() {
+  const keeping = useAtomValue(threadEnvironment.outboxKeepingAtom);
+  const { label, detail } = waitingChangeText(keeping, useMessages());
   return (
-    <SharedTooltipTrigger
-      render={<span />}
-      label={
-        <>
-          <T>Waiting to sync with its environment</T>
-        </>
-      }
-    >
-      <T>Pending</T>
+    <SharedTooltipTrigger render={<span />} label={detail}>
+      {label}
     </SharedTooltipTrigger>
   );
 }

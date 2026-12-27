@@ -8,6 +8,7 @@ import {
   putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
   removeCatalogValue,
+  CommandOutboxStore,
   forgetRemovedConnectionsInCatalog,
   removeConnectionFromCatalog,
   setConnectionEnabledInCatalog,
@@ -16,7 +17,6 @@ import {
   setRoutesInCatalog,
   replaceCatalogValue,
   Persistence,
-  ThreadTriageOutboxStore,
   decodeStoredShellRows,
   makeServerConfigReuse,
   makeStoredShellSnapshotEncoder,
@@ -55,7 +55,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { projectFaviconCache } from "../assets/projectFaviconCache";
-import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
+import { browserCommandOutboxStore } from "./commandOutboxStore";
 
 const DATABASE_NAME = "t3code:connection-runtime";
 const DATABASE_VERSION = 5;
@@ -1339,7 +1339,7 @@ export const layer = Layer.effectContext(
       Context.add(CredentialStore.ConnectionCredentialStore, credentialStore),
       Context.add(TokenStore.RemoteDpopAccessTokenStore, remoteTokenStore),
       Context.add(Persistence.EnvironmentCacheStore, cacheStore),
-      Context.add(ThreadTriageOutboxStore, browserThreadTriageOutboxStore),
+      Context.add(CommandOutboxStore, browserCommandOutboxStore),
       Context.add(EnvironmentQueryStore, queryStore),
     );
   }),

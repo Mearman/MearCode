@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { ThreadGroupTint } from "./ThreadGroupEditSheet.tsx";
 import { toServerClock } from "@t3tools/client-runtime/clock";
@@ -80,7 +81,7 @@ import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { environmentServerConfigsAtom, useNowAfter } from "../../state/threadList.ts";
-import { environmentThreadShells, warmThread } from "../../state/threads.ts";
+import { environmentThreadShells, threadEnvironment, warmThread } from "../../state/threads.ts";
 import { type MenuEntry, ContextMenu } from "../../ui/ContextMenu.tsx";
 import { Icon, preloadIcons } from "../../ui/Icon.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
@@ -409,6 +410,8 @@ export interface ThreadRowContext {
   readonly sidebarPane: boolean;
   /** The thread's environment is checking in, so the row can be out of date. */
   readonly syncing?: boolean;
+  /** Set by the row while a change of its thread waits on the device. */
+  readonly pendingSync?: boolean;
 }
 
 function threadRowContextsEqual(left: ThreadRowContext, right: ThreadRowContext) {
@@ -530,6 +533,11 @@ const GOAL_STATUS: StatusEntry = {
   icon: "circle.dashed",
   color: (theme) => theme.working,
 };
+const PENDING_SYNC_STATUS: StatusEntry = {
+  label: msg({ context: "thread waiting to sync with its environment" })`Pending`,
+  icon: "tray.and.arrow.up",
+  color: (theme) => theme.muted,
+};
 const DONE_STATUS: StatusEntry = {
   label: msg({ context: "thread status, turn finished" })`Done`,
   icon: "checkmark.circle.fill",
@@ -544,7 +552,7 @@ function preloadRowIcons(theme: Theme, tone: ThreadRowTone) {
   preloadedTones.add(tone);
   const attention = tone.status ?? theme.warningForeground;
   preloadIcons([
-    ...[...Object.values(STATUS_BY_STATUS), GOAL_STATUS, DONE_STATUS].map((entry) => ({
+    ...[...Object.values(STATUS_BY_STATUS), GOAL_STATUS, PENDING_SYNC_STATUS, DONE_STATUS].map((entry) => ({
       name: entry.icon,
       size: 13,
       color: tone.status ?? entry.color(theme),
@@ -574,11 +582,11 @@ type StatusThread = Parameters<typeof resolveThreadListRowStatus>[0] &
 function threadCardStatus(
   thread: StatusThread,
   wokeAt: string | null,
-  { selected, syncing = false, multiSelected }: CardContext,
+  { selected, syncing = false, pendingSync = false, multiSelected }: CardContext,
 ) {
   const status = resolveThreadListRowStatus(thread);
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
-  const showsWoke = status === "ready" && wokeAt !== null;
+  const showsWoke = status === "ready" && wokeAt !== null && !pendingSync;
   const busy = status === "preparing" || status === "working" || status === "waiting";
   const recede = shouldRecedeThreadListRow({
     status,
@@ -590,8 +598,9 @@ function threadCardStatus(
   return {
     status,
     showsWoke,
-    entry:
-      status === "working" && thread.goal?.status === "active"
+    entry: pendingSync
+      ? PENDING_SYNC_STATUS
+      : status === "working" && thread.goal?.status === "active"
         ? GOAL_STATUS
         : // A completion read from rows that are still checking in can be old news.
           (STATUS_BY_STATUS[status] ?? (isUnread && !syncing ? DONE_STATUS : undefined)),
@@ -601,7 +610,7 @@ function threadCardStatus(
       : status === "waiting"
         ? (thread.latestRun?.completedAt ?? null)
         : resolveThreadWorkingStartedAt(thread),
-    showsTimer: busy,
+    showsTimer: busy && !pendingSync,
     recede,
     muteTitle:
       status === "ready" &&
@@ -612,7 +621,7 @@ function threadCardStatus(
     // The card dims while its thread is busy.
     fade: busy && !selected,
     // Busy rows already fade, and rows that ask for something stay clear.
-    syncDimmed: syncing && status === "ready",
+    syncDimmed: syncing && status === "ready" && !pendingSync,
   };
 }
 
@@ -727,6 +736,7 @@ type CardContext = Pick<
   | "rowLayout"
   | "selected"
   | "syncing"
+  | "pendingSync"
 > & { readonly multiSelected?: boolean };
 
 type ThreadPrBadge = NonNullable<ReturnType<typeof threadPrBadge>>;
@@ -1274,8 +1284,13 @@ function ThreadListRowView(props: ThreadRowData) {
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const splitRole = useSplitRole();
-  const { item, context } = props;
+  const { item } = props;
   const { thread, variant } = item.item;
+  const pendingSync = useAtomValue(
+    threadEnvironment.pendingSyncAtom(thread.environmentId),
+    (threads) => threads.has(thread.id),
+  );
+  const context: ThreadRowContext = pendingSync ? { ...props.context, pendingSync } : props.context;
   const snoozedRow = item.item.snoozed;
   const project = context.project;
   const canOperate = context.canOperate;
@@ -1661,6 +1676,7 @@ function ThreadListRowView(props: ThreadRowData) {
   const folderCard = inFolder ? threadCardStatus(thread, item.item.wokeAt, context) : null;
   const syncDimmed =
     context.syncing === true &&
+    !pendingSync &&
     (folderCard?.syncDimmed ?? resolveThreadListRowStatus(thread) === "ready");
   const syncStyle = syncDimmed ? OPACITY_SYNC_STYLE : OPACITY_FULL_STYLE;
   const usesCustomLayout =
@@ -1829,7 +1845,7 @@ function ThreadListRowView(props: ThreadRowData) {
             m,
             onAcknowledgeWoke: live.onAcknowledgeWoke,
           })
-        ) : snoozedRow && item.snoozeWakeLabelText !== undefined ? (
+        ) : snoozedRow && !pendingSync && item.snoozeWakeLabelText !== undefined ? (
           <View layout={SLIM_WAKE_LAYOUT}>
             <Icon
               name="alarm"
@@ -1842,7 +1858,7 @@ function ThreadListRowView(props: ThreadRowData) {
           </View>
         ) : (
           <Text fontSize={14} color={tone.tertiary}>
-            {item.timeLabel}
+            {pendingSync ? m(PENDING_SYNC_STATUS.label) : item.timeLabel}
           </Text>
         )}
       </View>

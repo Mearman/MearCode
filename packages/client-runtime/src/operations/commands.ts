@@ -366,8 +366,15 @@ const dispatch = Effect.fnUntraced(function* (command: OrchestrationV2Command) {
   const observe = yield* CommandDispatchObserver;
   if (observe === undefined)
     return yield* request(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, command);
-  const session = yield* currentSession();
-  observe(session);
+  return yield* dispatchInSession(yield* currentSession(), command);
+});
+
+/** Sends the command on `session` and on no later one. */
+export const dispatchInSession = Effect.fnUntraced(function* (
+  session: RpcSession,
+  command: OrchestrationV2Command,
+) {
+  (yield* CommandDispatchObserver)?.(session);
   return yield* requestInSession(session, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, command);
 });
 

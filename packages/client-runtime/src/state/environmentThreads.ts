@@ -49,6 +49,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
+import { CommandOutboxStore } from "../platform/commandOutboxStore.ts";
 import * as Persistence from "../platform/persistence.ts";
 import {
   confirmedAtFor,
@@ -392,6 +393,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 ) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const cache = yield* Persistence.EnvironmentCacheStore;
+  const outbox = yield* CommandOutboxStore;
   const snapshotLoader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
   const historyGap = yield* ClientCapabilities.TimelineHistoryGaps;
   const historyController = yield* Effect.serviceOption(
@@ -1288,6 +1290,20 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         }
         const items = catchUp;
         catchUp = [];
+        const itemSequences = items.flatMap((item) =>
+          item.kind === "snapshot"
+            ? [item.snapshotSequence]
+            : item.kind === "synchronized"
+              ? []
+              : [item.sequence],
+        );
+        yield* outbox.recordReached(environmentId, {
+          eventLogId,
+          snapshotSequence:
+            itemSequences.length === 0
+              ? yield* SubscriptionRef.get(lastSequence)
+              : itemSequences.reduce((a, b) => Math.max(a, b)),
+        });
         const receivedAt = yield* Clock.currentTimeMillis;
         let live = !(yield* Ref.get(awaitingCompletion));
         let events: SequencedItem[] = [];
@@ -1554,6 +1570,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                 attempt = undefined;
                 catchUp = [];
                 yield* Ref.set(awaitingCompletion, true);
+                yield* outbox.recordReached(environmentId, reloadResult.snapshot);
                 yield* SubscriptionRef.set(lastSequence, reloadResult.snapshot.snapshotSequence);
                 eventLogId = reloadResult.snapshot.eventLogId;
                 const history: ThreadHistoryMeta =
@@ -1960,6 +1977,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               // snapshots still go through applyItem (resetHistory).
               yield* applyLock.withPermits(1)(
                 Effect.gen(function* () {
+                  yield* outbox.recordReached(environmentId, httpResult.snapshot);
                   yield* SubscriptionRef.set(lastSequence, httpResult.snapshot.snapshotSequence);
                   eventLogId = httpResult.snapshot.eventLogId;
                   const history: ThreadHistoryMeta =

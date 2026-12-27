@@ -1,6 +1,8 @@
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
 import type { ServerConfigStreamEvent } from "@t3tools/contracts/server";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -42,6 +44,7 @@ import {
 } from "../../src/connection/routes.ts";
 import * as EnvironmentSupervisor from "../../src/connection/supervisor.ts";
 import * as Persistence from "../../src/platform/persistence.ts";
+import type { HistoryCursor } from "../../src/platform/storedAction.ts";
 import { FakeWebSocket, type FakeHost } from "../FakeHost.ts";
 import { doStep, expectStep } from "./Actors.ts";
 import { createHostStore, type ClientStoryState, type HostRef, type StoryStep } from "./Runner.ts";
@@ -289,6 +292,48 @@ export const Connection = {
       Effect.gen(function* () {
         const { entry, service } = yield* withPrPermissions(state, box);
         yield* service.set(entry, permission);
+      }),
+    );
+  },
+
+  /** The platform stops listing every backend it had, as a scan that misses WSL does. */
+  unpublishPlatform(): StoryStep {
+    return doStep("platform publishes no registration", (state) =>
+      state.platform.setPlatformRegistrations([]),
+    );
+  },
+
+  /** A settle that was sent and whose reply was lost, with the device at `cursors`. */
+  storeAttemptedSettle(box: HostRef, ...cursors: ReadonlyArray<HistoryCursor>): StoryStep {
+    return doStep(`a settle for ${box.environmentId} waits on the device`, (state) =>
+      state.storage.commandOutbox.update((entries) => [
+        ...entries,
+        {
+          commandId: CommandId.make(`settle:${box.environmentId}`),
+          environmentId: box.environmentId,
+          threadId: ThreadId.make("thread"),
+          action: { type: "settle" },
+          queuedAt: DateTime.makeUnsafe("2026-12-01T00:00:00.000Z"),
+          shown: { thread: "[]", latestRunId: null },
+          state: "attempted",
+          cursors,
+        },
+      ]),
+    );
+  },
+
+  expectStoredCursors(
+    box: HostRef,
+    expected: ReadonlyArray<ReadonlyArray<HistoryCursor>>,
+  ): StoryStep {
+    return doStep(`${box.environmentId} stored commands`, (state) =>
+      Effect.gen(function* () {
+        const { entries } = yield* state.storage.commandOutbox.update((stored) => stored);
+        expect(
+          entries
+            .filter((entry) => entry.environmentId === box.environmentId)
+            .map(({ cursors }) => cursors),
+        ).toEqual(expected);
       }),
     );
   },

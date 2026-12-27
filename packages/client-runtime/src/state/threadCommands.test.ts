@@ -10,7 +10,10 @@ import {
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,
+  type OrchestrationV2CommandOutcome,
   OrchestrationV2DispatchCommandError,
+  type OrchestrationV2ResolveCommandInput,
+  type OrchestrationV2Run,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadFamily,
 } from "@t3tools/contracts/orchestrationV2";
@@ -30,6 +33,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import {
@@ -40,9 +44,12 @@ import {
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import {
-  makeThreadTriageOutboxStore,
-  ThreadTriageOutboxStore,
-} from "../platform/threadTriageOutboxStore.ts";
+  CommandOutboxStorageError,
+  CommandOutboxStore,
+  makeCommandOutboxStore,
+} from "../platform/commandOutboxStore.ts";
+import type { CommandOutboxEntry, StoredAction } from "../platform/storedAction.ts";
+import { scopeRequiredError } from "../rpc/client.ts";
 import { isBranchPullRequestLinkedElsewhere } from "../threadPullRequests.ts";
 import type { EnvironmentShellState, EnvironmentShellStatus } from "./shell.ts";
 import {
@@ -108,7 +115,15 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
   readonly reconcilePendingWork?: (threadId: ThreadId) => Effect.Effect<void>;
   readonly connected?: boolean;
   /** Shared between harnesses to stand in for a restart. */
-  readonly storage?: { value: string | null };
+  readonly storage?: { value: string | null; full?: boolean };
+  /** False for a stock server. */
+  readonly storedCommands?: boolean;
+  /** What the server says became of a command whose reply was lost. */
+  readonly outcome?: (
+    input: OrchestrationV2ResolveCommandInput,
+  ) => Effect.Effect<OrchestrationV2CommandOutcome, Error>;
+  /** The thread's runs on the server, in the fields that a settle is compared by. */
+  readonly runs?: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "ordinal" | "status">>;
   /** Another tab's writes to `storage`. */
   readonly changes?: Stream.Stream<void>;
   readonly family?: (input: {
@@ -120,8 +135,20 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     reply: Deferred.Deferred<{ sequence: number }, Error>;
   }>();
   const reconciled = yield* Queue.unbounded<ThreadId>();
+  const asked = yield* Queue.unbounded<OrchestrationV2ResolveCommandInput>();
   const liveSession = Option.some({
+    initialConfig: Effect.succeed({
+      environment: { capabilities: { storedCommands: options?.storedCommands ?? true } },
+    }),
     client: {
+      [ORCHESTRATION_V2_WS_METHODS.resolveCommand]: (input: OrchestrationV2ResolveCommandInput) =>
+        Queue.offer(asked, input).pipe(
+          Effect.andThen(options?.outcome?.(input) ?? Effect.die("unused")),
+        ),
+      [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: () =>
+        options?.runs === undefined
+          ? Effect.die("unused")
+          : Effect.succeed({ runs: options.runs }),
       [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
         Effect.gen(function* () {
           const reply = yield* Deferred.make<{ sequence: number }, Error>();
@@ -151,13 +178,19 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     session,
   } as EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
   const storage = options?.storage ?? { value: null };
-  const store = makeThreadTriageOutboxStore(
-    (next) =>
-      Effect.sync(() => {
-        storage.value = next(storage.value) ?? storage.value;
+  const store = makeCommandOutboxStore({
+    modify: (next) =>
+      Effect.suspend(() => {
+        const text = next(storage.value);
+        if (text !== null && storage.full === true) {
+          return Effect.fail(CommandOutboxStorageError.of(new Error("full")));
+        }
+        storage.value = text ?? storage.value;
+        return Effect.void;
       }),
-    options?.changes,
-  );
+    keeping: Stream.make("kept"),
+    ...(options?.changes === undefined ? {} : { changes: options.changes }),
+  });
   const snapshotAtom = Atom.family((_environmentId: EnvironmentId) =>
     Atom.make<OrchestrationV2ShellSnapshot | null>(SNAPSHOT),
   );
@@ -210,7 +243,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
             // Distinct per call, so a resend under a fresh command id would show.
             SecureRandom.make((size) => new Uint8Array(size).fill(++randomCalls % 256)),
           ),
-          Layer.succeed(ThreadTriageOutboxStore, store),
+          Layer.succeed(CommandOutboxStore, store),
           Layer.succeed(
             EnvironmentThreads.EnvironmentThreads,
             EnvironmentThreads.EnvironmentThreads.of({
@@ -235,8 +268,14 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     SubscriptionRef.set(session, liveSession).pipe(
       Effect.andThen(Effect.sync(() => registry.set(statusAtom(ENVIRONMENT_ID), status))),
     );
+  registry.mount(commands.outboxNoticesAtom);
+  const disconnect = SubscriptionRef.set(session, Option.none()).pipe(
+    Effect.andThen(Effect.sync(() => registry.set(statusAtom(ENVIRONMENT_ID), "cached"))),
+  );
   return {
     registry,
+    asked,
+    disconnect,
     commands,
     snapshotAtom,
     statusAtom,
@@ -575,7 +614,10 @@ describe("settle and snooze while the environment is offline", () => {
     environmentId: ENVIRONMENT_ID,
     input: { threadId: THREAD_ID, reason: "user" as const },
   };
-  const queued = (h: Harness) => h.store.update((stored) => stored);
+  const queued = (h: Harness) =>
+    h.store.update((stored) => stored).pipe(Effect.map(({ entries }) => entries));
+  const failures = (h: Harness) =>
+    Effect.map(queued(h), (entries) => entries.map(({ failure }) => failure?.reason));
   const nothingPending = (h: Harness) =>
     waitFor(h.registry, h.pendingSyncAtom, (threads) => threads.size === 0);
   /** Commands on one thread go out in order, so this one arrives first only if no other was sent. */
@@ -643,29 +685,8 @@ describe("settle and snooze while the environment is offline", () => {
       h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), changed);
       h.registry.set(h.statusAtom(ENVIRONMENT_ID), "live");
       yield* nothingPending(h);
-      expect(yield* queued(h)).toEqual([]);
+      expect(yield* failures(h)).toEqual(["thread-changed"]);
       expect(h.registry.get(h.visibleAtom)).toBe(changed);
-      yield* expectNothingSent(h);
-    }),
-  );
-
-  it.effect("keeps a queued settle that the server refuses", () =>
-    Effect.gen(function* () {
-      const h = yield* makeHarness({ connected: false });
-      yield* Effect.exit(h.commands.settle.run(h.registry, target));
-      yield* h.reconnect();
-      const { command, reply } = yield* Queue.take(h.requests);
-      yield* Deferred.fail(
-        reply,
-        new OrchestrationV2DispatchCommandError({
-          commandId: command.commandId,
-          commandType: command.type,
-          message: "The thread received another run before settlement.",
-        }),
-      );
-      yield* nothingPending(h);
-      expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBeNull();
-      expect(yield* queued(h)).toHaveLength(1);
       yield* expectNothingSent(h);
     }),
   );
@@ -704,6 +725,271 @@ describe("settle and snooze while the environment is offline", () => {
       });
       yield* Deferred.succeed(request.reply, { sequence: 2 });
       yield* nothingPending(h);
+    }),
+  );
+
+  /** The thread list as one run of the server has it. */
+  const inRun = (eventLogId: string, snapshotSequence: number) => ({
+    ...SNAPSHOT,
+    eventLogId,
+    snapshotSequence,
+  });
+  const servers = [
+    ["MearCode", true],
+    ["stock", false],
+  ] as const;
+
+  it.effect.each(servers)("keeps a settle that a %s server refuses, until dismissed", ([, own]) =>
+    Effect.gen(function* () {
+      const detail = "The thread received another run before settlement.";
+      const h = yield* makeHarness({
+        connected: false,
+        storedCommands: own,
+        outcome: () => Effect.succeed({ outcome: "rejected", detail }),
+      });
+      yield* Effect.exit(h.commands.settle.run(h.registry, target));
+      yield* h.reconnect();
+      const { command, reply } = yield* Queue.take(h.requests);
+      yield* Deferred.fail(
+        reply,
+        new OrchestrationV2DispatchCommandError({
+          commandId: command.commandId,
+          commandType: command.type,
+          message: detail,
+        }),
+      );
+      yield* waitFor(h.registry, h.commands.outboxNoticesAtom, (notices) => notices.length === 1);
+      expect(h.registry.get(h.commands.outboxNoticesAtom)).toMatchObject([
+        { commandId: command.commandId, description: detail },
+      ]);
+      expect(h.registry.get(h.pendingSyncAtom).size).toBe(0);
+      expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBeNull();
+      yield* expectNothingSent(h);
+
+      expect(yield* h.commands.discardStored.run(h.registry, command.commandId)).toBe(true);
+      expect(h.registry.get(h.commands.outboxNoticesAtom)).toEqual([]);
+      expect(yield* queued(h)).toEqual([]);
+    }),
+  );
+
+  it.effect("sends a settle once more when the server failed instead of refusing it", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({
+        connected: false,
+        outcome: () => Effect.succeed({ outcome: "not-seen" }),
+      });
+      yield* Effect.exit(h.commands.settle.run(h.registry, target));
+      yield* h.reconnect();
+      const first = yield* Queue.take(h.requests);
+      yield* Deferred.fail(
+        first.reply,
+        new OrchestrationV2DispatchCommandError({
+          commandId: first.command.commandId,
+          commandType: first.command.type,
+          message: "disk I/O error",
+        }),
+      );
+      yield* Queue.take(h.asked);
+      yield* h.disconnect;
+      yield* h.reconnect();
+      const second = yield* Queue.take(h.requests);
+      expect(second.command.commandId).toBe(first.command.commandId);
+      yield* Deferred.succeed(second.reply, { sequence: 2 });
+      yield* nothingPending(h);
+      expect(yield* queued(h)).toEqual([]);
+    }),
+  );
+
+  /** Settles on a live link and cuts it before the reply, with the device at `one:5`. */
+  const settleWithoutReply = Effect.fn("settleWithoutReply")(function* (h: Harness) {
+    h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), inRun("one", 5));
+    const settle = yield* Effect.forkChild(
+      Effect.exit(h.commands.settle.run(h.registry, target)),
+      { startImmediately: true },
+    );
+    const { command, reply } = yield* Queue.take(h.requests);
+    yield* h.disconnect;
+    yield* Deferred.interrupt(reply);
+    expect((yield* Fiber.join(settle))._tag).toBe("Success");
+    expect(yield* queued(h)).toMatchObject([
+      {
+        commandId: command.commandId,
+        state: "attempted",
+        cursors: [{ eventLogId: "one", sequence: 5 }],
+      },
+    ]);
+    return command;
+  });
+
+  it.effect("asks what became of a settle whose reply was lost", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({
+        outcome: () => Effect.succeed({ outcome: "accepted", sequence: 6 }),
+      });
+      const command = yield* settleWithoutReply(h);
+      yield* h.reconnect();
+      yield* nothingPending(h);
+      expect(yield* Queue.take(h.asked)).toEqual({
+        commandId: command.commandId,
+        threadId: THREAD_ID,
+        sent: { type: "command", commandType: "thread.settle" },
+        cursors: [{ eventLogId: "one", sequence: 5 }],
+      });
+      expect(yield* queued(h)).toEqual([]);
+      yield* expectNothingSent(h);
+    }),
+  );
+
+  it.effect("repeats it under the same id on the same run of a stock server", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ storedCommands: false });
+      const command = yield* settleWithoutReply(h);
+      yield* h.reconnect();
+      const repeated = yield* Queue.take(h.requests);
+      expect(repeated.command.commandId).toBe(command.commandId);
+      yield* Deferred.succeed(repeated.reply, { sequence: 6 });
+      yield* nothingPending(h);
+      expect(yield* queued(h)).toEqual([]);
+    }),
+  );
+
+  // The server was restored to before the settle: it ran, and so did the script for settling.
+  it.effect.each(servers)("drops it when the history of a %s server was lost", ([, own]) =>
+    Effect.gen(function* () {
+      const storage = { value: null as string | null };
+      let connection = "read-only";
+      const outcome = () =>
+        connection === "read-only"
+          ? Effect.fail(scopeRequiredError("orchestration:operate"))
+          : Effect.succeed({ outcome: "unknown-history" as const });
+      const before = yield* makeHarness({ storage, storedCommands: own, outcome });
+      yield* settleWithoutReply(before);
+
+      // The app starts again and syncs with the restored server over a route that may only read.
+      const h = yield* makeHarness({ connected: false, storage, storedCommands: own, outcome });
+      yield* h.store.recordReached(ENVIRONMENT_ID, { eventLogId: "two", snapshotSequence: 3 });
+      if (own) {
+        h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), inRun("two", 3));
+        yield* h.reconnect();
+        yield* Queue.take(h.asked);
+        yield* h.disconnect;
+        expect(yield* queued(h)).toMatchObject([{ state: "attempted" }]);
+        connection = "full";
+      }
+      h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), inRun("three", 4));
+      yield* h.store.recordReached(ENVIRONMENT_ID, { eventLogId: "three", snapshotSequence: 4 });
+      yield* h.reconnect();
+      yield* waitFor(h.registry, h.commands.outboxNoticesAtom, (notices) => notices.length === 1);
+      if (own) {
+        expect((yield* Queue.take(h.asked)).cursors).toEqual([
+          { eventLogId: "one", sequence: 5 },
+          { eventLogId: "two", sequence: 3 },
+          { eventLogId: "three", sequence: 4 },
+        ]);
+      }
+      expect(yield* failures(h)).toEqual(["history-lost"]);
+      yield* expectNothingSent(h);
+    }),
+  );
+
+  it.effect("keeps a settle for later on a connection that may only read", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ connected: false });
+      yield* Effect.exit(h.commands.settle.run(h.registry, target));
+      yield* h.reconnect();
+      const { reply } = yield* Queue.take(h.requests);
+      yield* Deferred.fail(reply, scopeRequiredError("orchestration:operate"));
+      yield* expectNothingSent(h);
+      expect(yield* queued(h)).toMatchObject([{ state: "waiting", cursors: [] }]);
+    }),
+  );
+
+  it.effect("drops a snooze that ended before it could be sent", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ connected: false });
+      const now = yield* DateTime.now;
+      const snoozedUntil = DateTime.formatIso(DateTime.add(now, { hours: 1 }));
+      yield* h.commands.snooze.run(h.registry, {
+        environmentId: ENVIRONMENT_ID,
+        input: { threadId: THREAD_ID, snoozedUntil },
+      });
+      yield* TestClock.adjust("2 hours");
+      yield* h.reconnect();
+      yield* nothingPending(h);
+      expect(yield* failures(h)).toEqual(["ended"]);
+      yield* expectNothingSent(h);
+    }),
+  );
+
+  const RUN = RunId.make("run-1");
+  const HIDDEN = RunId.make("run-2");
+  it.effect.each([
+    ["names a finished run that the list leaves out", "completed", HIDDEN],
+    ["is dropped when a run has started that the list does not show yet", "running", null],
+  ] as const)("a settle %s", ([, status, expected]) =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({
+        connected: false,
+        runs: [
+          { id: RUN, ordinal: 1, status: "completed" },
+          { id: HIDDEN, ordinal: 2, status },
+        ],
+      });
+      h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), {
+        ...SNAPSHOT,
+        threads: [{ ...SNAPSHOT.threads[0]!, latestRunId: RUN, status: "completed" }],
+      });
+      yield* Effect.exit(h.commands.settle.run(h.registry, target));
+      yield* h.reconnect();
+      if (expected === null) {
+        yield* nothingPending(h);
+        expect(yield* failures(h)).toEqual(["thread-changed"]);
+        return yield* expectNothingSent(h);
+      }
+      const { command, reply } = yield* Queue.take(h.requests);
+      expect(command).toMatchObject({ type: "thread.settle", expectedLatestRunId: expected });
+      yield* Deferred.succeed(reply, { sequence: 2 });
+      yield* nothingPending(h);
+    }),
+  );
+
+  it.effect("reports a settle that the device could not store", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ connected: false, storage: { value: null, full: true } });
+      const error = yield* Effect.flip(h.commands.settle.run(h.registry, target));
+      expect(error).toBeInstanceOf(CommandOutboxStorageError);
+      expect(h.registry.get(h.visibleAtom)).toBe(SNAPSHOT);
+    }),
+  );
+
+  it.effect("takes back an entry of any kind that was never attempted, and no other", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ connected: false });
+      const stored = (
+        commandId: string,
+        action: StoredAction,
+        state: CommandOutboxEntry["state"],
+      ): CommandOutboxEntry => ({
+        commandId: CommandId.make(commandId),
+        environmentId: ENVIRONMENT_ID,
+        threadId: THREAD_ID,
+        action,
+        queuedAt: NOW,
+        shown: { thread: "[]", latestRunId: null },
+        state,
+        cursors: [],
+      });
+      const stop = { type: "stop", runId: RUN } as const;
+      const waiting = stored("waiting", stop, "waiting");
+      const attempted = stored("attempted", stop, "attempted");
+      yield* h.store.update(() => [waiting, attempted]);
+      expect(yield* h.commands.discardStored.run(h.registry, waiting.commandId)).toBe(true);
+      expect(yield* h.commands.discardStored.run(h.registry, attempted.commandId)).toBe(false);
+      expect(yield* queued(h)).toEqual([attempted]);
+      // It has no checks before delivery yet, so it stays where it is.
+      yield* h.reconnect();
+      yield* expectNothingSent(h);
+      expect(yield* queued(h)).toEqual([attempted]);
     }),
   );
 

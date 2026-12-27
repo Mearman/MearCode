@@ -1,13 +1,16 @@
 import { assert, describe, it } from "@effect/vitest";
 import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2SeenThread } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2SeenThread,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
 
 import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
-import type { CommandBuilder } from "../testkit/story/ThreadCommands.ts";
+import type { CommandBuilder, CommandContext } from "../testkit/story/ThreadCommands.ts";
 
 const ask = "approval-required" as const;
 const full = "full-access" as const;
@@ -464,10 +467,33 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
 
   it.effect("refuses a settle, and the turn goes on", () => {
     const t = Thread.ref("stored-settle");
+    const settle = Thread.settle(t);
+    const rows: Array<Pick<OrchestrationV2ThreadShell, "latestRunId" | "status">> = [];
+    const look = ({ latestRunId, status }: OrchestrationV2ThreadShell) => {
+      rows.push({ latestRunId, status });
+    };
     return story(
       Story.runningTurn(t, "first"),
-      Story.reconcile("startup", { beforeEffects: [Thread.settle(t)] }),
+      Story.shell(t, look),
+      Story.reconcile("startup", {
+        beforeEffects: [
+          {
+            ...settle,
+            build: (ctx: CommandContext, threadId: ThreadId) =>
+              ctx.orchestrator.getThreadShell(threadId).pipe(
+                Effect.tap((shell) => Effect.sync(() => shell !== null && look(shell))),
+                Effect.orDie,
+                Effect.andThen(settle.build(ctx, threadId, threadId)),
+              ),
+          },
+        ],
+      }),
       Story.rejected("OrchestratorDispatchError", /is still running/),
+      // A snooze is not refused. The device drops it, and a settle too, because the row differs.
+      Story.shell(t, () => {
+        assert.strictEqual(rows.length, 2);
+        assert.notDeepEqual(rows[1], rows[0]);
+      }),
       Story.turnStarts(t, /Continue where you left off/),
       Story.runs(t, ["cancelled", "running"]),
     );

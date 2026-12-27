@@ -24,7 +24,7 @@ import * as ThreadCommandQueue from "../src/state/threadCommandQueue.ts";
 import { recordRpcStream } from "../testkit/story/Runner.ts";
 import * as Story from "../testkit/story/Story.ts";
 
-const { Shell } = Story;
+const { Connection, Shell } = Story;
 const {
   CACHED_SEQUENCE,
   CURRENT_ORIGIN,
@@ -1172,6 +1172,23 @@ describe("Spec: Environment Shell Synchronization", () => {
       Shell.expectState(box, "the reopened copy keeps the sync time", (current) => {
         expect(current.lastConfirmedAt).toBe(NOW + HOUR);
       }),
+    );
+  });
+
+  it.effect("adds each history that it syncs with to what an unanswered command keeps", () => {
+    const box = Shell.box("env-shell-cursors");
+    const settled = { eventLogId: "one", sequence: 12 };
+
+    return Story.make({ name: "shell-cursors", hosts: [box] })(
+      Connection.storeAttemptedSettle(box, settled),
+      Shell.open(box),
+      Shell.acceptSub(box),
+      Shell.push(box, Shell.snapshot(9, { eventLogId: "two@links" }), Shell.synced()),
+      Shell.expectLive(box, { sequence: 9 }),
+      Connection.expectStoredCursors(box, [[settled, { eventLogId: "two", sequence: 9 }]]),
+      Shell.push(box, Shell.cursor(11)),
+      Shell.awaitSequence(box, 11),
+      Connection.expectStoredCursors(box, [[settled, { eventLogId: "two", sequence: 11 }]]),
     );
   });
 
