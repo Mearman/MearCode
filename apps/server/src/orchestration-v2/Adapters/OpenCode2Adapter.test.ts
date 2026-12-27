@@ -3240,7 +3240,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           ...openRequests([], [], THIRD),
           ...stops(),
           execOk(THIRD),
-          ...Array.from({ length: 4 }, stops).flat(),
+          // Each round passes 12 seconds, so the stream says something or it is taken as dead.
+          ...Array.from({ length: 4 }, (_, round) => [
+            ev("server.heartbeat", {}, `round ${round}`),
+            ...stops(),
+          ]).flat(),
         ],
         {
           external: true,
