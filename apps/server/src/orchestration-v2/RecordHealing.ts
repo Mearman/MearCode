@@ -1,7 +1,18 @@
-import { EventId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
-import type {
-  OrchestrationV2DomainEvent,
-  OrchestrationV2Run,
+import {
+  EventId,
+  NodeId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestrationV2ProviderTurnJson,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ProviderTurn,
+  type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ServerUnreadableRecords } from "@t3tools/contracts/server";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -13,6 +24,7 @@ import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import type * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
@@ -1152,8 +1164,8 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
   } satisfies ThreadHeal;
 });
 
-/** A turn that was set aside whole, and that a build which reads it could put back. */
-export interface RestorableRun {
+/** A turn that was set aside whole and that no rewind has discarded since. */
+export interface SetAsideRun {
   readonly id: string;
   readonly ordinal: number;
   readonly providerThreadId: string | null;
@@ -1161,8 +1173,8 @@ export interface RestorableRun {
   readonly nativeTurnId: string | null;
 }
 
-export const readRestorableRuns = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
-  sql<RestorableRun>`
+export const readSetAsideRuns = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+  sql<SetAsideRun>`
     SELECT record_id AS id, json_extract(columns_json, '$.ordinal') AS ordinal,
       json_extract(columns_json, '$.provider_thread_id') AS "providerThreadId", (
         SELECT CASE WHEN json_valid(turn.payload_json)
@@ -1174,20 +1186,134 @@ export const readRestorableRuns = (sql: SqlClient.SqlClient, threadId: ThreadId)
         ORDER BY turn.healed_id LIMIT 1
       ) AS "nativeTurnId"
     FROM fork_healed_records AS run
-    WHERE thread_id = ${threadId} AND record_kind = 'runs' AND restorable = 1
+    WHERE thread_id = ${threadId} AND record_kind = 'runs' AND discarded = 0
       AND replacement_json IS NULL
     ORDER BY ordinal
   `;
 
-/** Keeps every record that was set aside from the turns, whole or alone, from coming back. */
+/** The agent's own turns that are set aside, but that its conversation still holds. */
+export interface SetAsideProviderTurns {
+  readonly turns: ReadonlyArray<OrchestrationV2ProviderTurn>;
+  /** Those whose place in the agent's conversation cannot be told from what is left of them. */
+  readonly unreadable: ReadonlyArray<
+    Pick<OrchestrationV2ProviderTurn, "id" | "providerThreadId" | "runAttemptId" | "ordinal">
+  >;
+}
+
+// Every payload field by which an adapter finds where a turn starts in its conversation.
+const decodeTurnPlace = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    OrchestrationV2ProviderTurnJson.mapFields(
+      Struct.pick([
+        "nativeTurnRef",
+        "nativeThreadRef",
+        "promptDropped",
+        "startedAt",
+        "completedAt",
+      ]),
+    ),
+  ),
+);
+
+const ENDED_TURN = ["completed", "interrupted", "failed", "cancelled"] as const;
+
+export const readSetAsideProviderTurns = Effect.fn("RecordHealing.readSetAsideProviderTurns")(
+  function* (sql: SqlClient.SqlClient, threadId: ThreadId) {
+    const rows = yield* sql<{
+      readonly id: string;
+      readonly provider_thread_id: string;
+      readonly node_id: string;
+      readonly run_attempt_id: string | null;
+      readonly ordinal: number;
+      readonly status: string;
+      readonly payload_json: string;
+    }>`
+      WITH rolled_back(attempt_id) AS (
+        SELECT attempt.attempt_id FROM orchestration_v2_projection_runs AS run
+        JOIN orchestration_v2_projection_run_attempts AS attempt ON attempt.run_id = run.run_id
+        WHERE run.thread_id = ${threadId} AND run.status = 'rolled_back'
+        UNION
+        SELECT attempt.record_id FROM fork_healed_records AS run
+        JOIN fork_healed_records AS attempt
+          ON attempt.thread_id = run.thread_id AND attempt.record_kind = 'run_attempts'
+            AND attempt.unit = run.unit
+        WHERE run.thread_id = ${threadId} AND run.record_kind = 'runs'
+          AND json_extract(run.columns_json, '$.status') = 'rolled_back'
+      )
+      SELECT record_id AS id, json_extract(columns_json, '$.provider_thread_id') AS provider_thread_id,
+        json_extract(columns_json, '$.node_id') AS node_id,
+        json_extract(columns_json, '$.run_attempt_id') AS run_attempt_id,
+        json_extract(columns_json, '$.ordinal') AS ordinal,
+        json_extract(columns_json, '$.status') AS status, payload_json
+      FROM fork_healed_records
+      WHERE thread_id = ${threadId} AND record_kind = 'provider_turns'
+        AND replacement_json IS NULL AND discarded = 0
+        AND COALESCE(json_extract(columns_json, '$.run_attempt_id'), '') NOT IN rolled_back
+        -- An agent that reports the turn again stores it anew.
+        AND record_id NOT IN (
+          SELECT provider_turn_id FROM orchestration_v2_projection_provider_turns
+          WHERE thread_id = ${threadId}
+        )
+      ORDER BY ordinal
+    `;
+    const turns: Array<OrchestrationV2ProviderTurn> = [];
+    const unreadable: Array<SetAsideProviderTurns["unreadable"][number]> = [];
+    for (const row of rows) {
+      const known = {
+        id: ProviderTurnId.make(row.id),
+        providerThreadId: ProviderThreadId.make(row.provider_thread_id),
+        runAttemptId: row.run_attempt_id === null ? null : RunAttemptId.make(row.run_attempt_id),
+        ordinal: row.ordinal,
+      };
+      const place = decodeTurnPlace(row.payload_json);
+      if (place._tag === "None") {
+        unreadable.push(known);
+        continue;
+      }
+      turns.push({
+        ...place.value,
+        ...known,
+        nodeId: NodeId.make(row.node_id),
+        // Setting a turn aside ends it, and adapters pass over a turn that has not ended.
+        status: ENDED_TURN.find((status) => status === row.status) ?? "interrupted",
+      });
+    }
+    return { turns, unreadable } satisfies SetAsideProviderTurns;
+  },
+);
+
+/** The turns an agent's conversation holds, in order, whether or not the thread still shows them. */
+export const withSetAsideTurns = (
+  shown: ReadonlyArray<OrchestrationV2ProviderTurn>,
+  setAside: SetAsideProviderTurns,
+): ReadonlyArray<OrchestrationV2ProviderTurn> =>
+  setAside.turns.length === 0
+    ? shown
+    : [...shown, ...setAside.turns].toSorted((left, right) => left.ordinal - right.ordinal);
+
+/** Whether a turn whose place cannot be told comes after the one that an agent should end at. */
+export const hidesBoundary = (
+  setAside: SetAsideProviderTurns,
+  providerThreadId: ProviderThreadId,
+  target: Pick<OrchestrationV2ProviderTurn, "ordinal"> | undefined,
+) =>
+  setAside.unreadable.some(
+    (turn) => turn.providerThreadId === providerThreadId && turn.ordinal > (target?.ordinal ?? 0),
+  );
+
+/**
+ * Keeps every record that was set aside from the runs, whole or alone, from coming back, and from
+ * counting as part of the agent's conversation. `providerTurnIds` names turns that belong to no run.
+ */
 export const discardSetAsideRuns = (
   sql: SqlClient.SqlClient,
   threadId: ThreadId,
   runIds: ReadonlyArray<string>,
+  providerTurnIds: ReadonlyArray<string>,
 ) => sql`
   WITH discarded(run_id) AS (SELECT value FROM json_each(${JSON.stringify(runIds)}))
-  UPDATE fork_healed_records SET restorable = 0
-  WHERE thread_id = ${threadId} AND restorable = 1 AND (
+  UPDATE fork_healed_records SET restorable = 0, discarded = 1
+  WHERE thread_id = ${threadId} AND discarded = 0 AND (
     unit IN (
       SELECT unit FROM fork_healed_records
       WHERE thread_id = ${threadId} AND record_kind = 'runs' AND record_id IN discarded
@@ -1196,9 +1322,17 @@ export const discardSetAsideRuns = (
     OR json_extract(columns_json, '$.target_run_id') IN discarded
     OR json_extract(columns_json, '$.run_attempt_id') IN (
       SELECT attempt_id FROM orchestration_v2_projection_run_attempts WHERE run_id IN discarded
+      UNION SELECT record_id FROM fork_healed_records
+      WHERE thread_id = ${threadId} AND record_kind = 'run_attempts'
+        AND json_extract(columns_json, '$.run_id') IN discarded
     )
+    OR (record_kind = 'provider_turns'
+      AND record_id IN (SELECT value FROM json_each(${JSON.stringify(providerTurnIds)})))
     OR (record_kind = 'runtime_requests' AND json_extract(columns_json, '$.node_id') IN (
       SELECT node_id FROM orchestration_v2_projection_nodes WHERE run_id IN discarded
+      UNION SELECT record_id FROM fork_healed_records
+      WHERE thread_id = ${threadId} AND record_kind = 'nodes'
+        AND json_extract(columns_json, '$.run_id') IN discarded
     ))
   )
 `;

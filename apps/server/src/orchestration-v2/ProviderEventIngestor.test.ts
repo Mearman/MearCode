@@ -153,82 +153,101 @@ describe("ProviderEventIngestor plan updates", () => {
 });
 
 describe("ProviderEventIngestor native rewinds", () => {
+  /** Four turns, the last one running, and what the agent reports once it went back. */
+  const rewoundThread = Effect.gen(function* () {
+    yield* createThread;
+    const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const driver = ProviderDriverKind.make("codex");
+    const providerThread = makeProviderThread(
+      threadId,
+      ProviderThreadId.make("provider-thread:rewound"),
+      now,
+    );
+    const runIdOf = (ordinal: number) => RunId.make(`run:rewound:${ordinal}`);
+    yield* eventSink.write({
+      events: [providerThreadUpdatedEvent("event:rewound:conversation", providerThread)],
+    });
+    for (const ordinal of [1, 2, 3, 4]) {
+      const attemptId = RunAttemptId.make(`attempt:rewound:${ordinal}`);
+      const turnId = ProviderTurnId.make(`turn:rewound:${ordinal}`);
+      const nodeId = NodeId.make(`node:rewound:${ordinal}`);
+      const status = ordinal === 4 ? ("running" as const) : ("completed" as const);
+      const completedAt = ordinal === 4 ? null : now;
+      yield* eventSink.write({
+        events: [
+          runEvent(
+            `event:rewound:run:${ordinal}`,
+            "run.created",
+            makeRun(threadId, runIdOf(ordinal), now, {
+              ordinal,
+              status,
+              completedAt,
+              activeAttemptId: attemptId,
+              providerThreadId: providerThread.id,
+            }),
+          ),
+          {
+            id: EventId.make(`event:rewound:attempt:${ordinal}`),
+            type: "run-attempt.created",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: attemptId,
+              runId: runIdOf(ordinal),
+              attemptOrdinal: 1,
+              rootNodeId: nodeId,
+              providerInstanceId: providerThread.providerInstanceId,
+              providerThreadId: providerThread.id,
+              providerTurnId: turnId,
+              reason: "initial",
+              status,
+              startedAt: now,
+              completedAt,
+            },
+          },
+          {
+            id: EventId.make(`event:rewound:turn:${ordinal}`),
+            type: "provider-turn.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: turnId,
+              providerThreadId: providerThread.id,
+              nodeId,
+              runAttemptId: attemptId,
+              nativeTurnRef: { driver, nativeId: `native:${ordinal}`, strength: "strong" },
+              ordinal,
+              status,
+              startedAt: now,
+              completedAt,
+            },
+          },
+        ],
+      });
+    }
+    const runStatuses = Effect.map(projections.getThreadRecords(threadId, ["runs"]), ({ runs }) =>
+      runs.map((run) => [run.id, run.status]).toSorted(),
+    );
+    const goBackTo = (retainedNativeTurnIds: ReadonlyArray<string>) =>
+      ingestor.ingestNormalized({
+        providerSessionId: ProviderSessionId.make("provider-session:rewound"),
+        providerInstanceId: providerThread.providerInstanceId,
+        threadId,
+        runId: runIdOf(4),
+        event: { type: "provider_thread.updated", driver, providerThread, retainedNativeTurnIds },
+      });
+    return { runIdOf, runStatuses, goBackTo };
+  });
+
   it.effect("a turn that was set aside does not come back once the agent went back past it", () =>
     Effect.gen(function* () {
-      yield* createThread;
-      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const { runIdOf, goBackTo } = yield* rewoundThread;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const eventSink = yield* EventSink.EventSinkV2;
       const sql = yield* SqlClient.SqlClient;
       const now = yield* DateTime.now;
-      const driver = ProviderDriverKind.make("codex");
-      const providerThread = makeProviderThread(
-        threadId,
-        ProviderThreadId.make("provider-thread:rewound"),
-        now,
-      );
-      const runIdOf = (ordinal: number) => RunId.make(`run:rewound:${ordinal}`);
-      yield* eventSink.write({
-        events: [providerThreadUpdatedEvent("event:rewound:conversation", providerThread)],
-      });
-      for (const ordinal of [1, 2, 3, 4]) {
-        const attemptId = RunAttemptId.make(`attempt:rewound:${ordinal}`);
-        const turnId = ProviderTurnId.make(`turn:rewound:${ordinal}`);
-        const nodeId = NodeId.make(`node:rewound:${ordinal}`);
-        const status = ordinal === 4 ? ("running" as const) : ("completed" as const);
-        const completedAt = ordinal === 4 ? null : now;
-        yield* eventSink.write({
-          events: [
-            runEvent(
-              `event:rewound:run:${ordinal}`,
-              "run.created",
-              makeRun(threadId, runIdOf(ordinal), now, {
-                ordinal,
-                status,
-                completedAt,
-                activeAttemptId: attemptId,
-                providerThreadId: providerThread.id,
-              }),
-            ),
-            {
-              id: EventId.make(`event:rewound:attempt:${ordinal}`),
-              type: "run-attempt.created",
-              threadId,
-              occurredAt: now,
-              payload: {
-                id: attemptId,
-                runId: runIdOf(ordinal),
-                attemptOrdinal: 1,
-                rootNodeId: nodeId,
-                providerInstanceId: providerThread.providerInstanceId,
-                providerThreadId: providerThread.id,
-                providerTurnId: turnId,
-                reason: "initial",
-                status,
-                startedAt: now,
-                completedAt,
-              },
-            },
-            {
-              id: EventId.make(`event:rewound:turn:${ordinal}`),
-              type: "provider-turn.updated",
-              threadId,
-              occurredAt: now,
-              payload: {
-                id: turnId,
-                providerThreadId: providerThread.id,
-                nodeId,
-                runAttemptId: attemptId,
-                nativeTurnRef: { driver, nativeId: `native:${ordinal}`, strength: "strong" },
-                ordinal,
-                status,
-                startedAt: now,
-                completedAt,
-              },
-            },
-          ],
-        });
-      }
       const asideIds = [2, 3].map((ordinal) => `attempt:rewound:${ordinal}`);
       const attempts = yield* sql<{ readonly attempt_id: string; readonly payload_json: string }>`
         SELECT attempt_id, payload_json FROM orchestration_v2_projection_run_attempts
@@ -242,18 +261,7 @@ describe("ProviderEventIngestor native rewinds", () => {
       );
       assert.deepEqual(yield* runIds, [1, 4].map(runIdOf));
 
-      yield* ingestor.ingestNormalized({
-        providerSessionId: ProviderSessionId.make("provider-session:rewound"),
-        providerInstanceId: providerThread.providerInstanceId,
-        threadId,
-        runId: runIdOf(4),
-        event: {
-          type: "provider_thread.updated",
-          driver,
-          providerThread,
-          retainedNativeTurnIds: ["native:1", "native:2"],
-        },
-      });
+      yield* goBackTo(["native:1", "native:2"]);
 
       // As if a later build read what this one refused.
       for (const { attempt_id, payload_json } of attempts) {
@@ -263,6 +271,27 @@ describe("ProviderEventIngestor native rewinds", () => {
       yield* sql`UPDATE fork_healed_records SET tried_build = 'earlier'`;
       yield* projections.healThread(threadId, now);
       assert.deepEqual(yield* runIds, [1, 2, 4].map(runIdOf));
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("keeps a run whose set-aside agent turn the agent went back to", () =>
+    Effect.gen(function* () {
+      const { runIdOf, goBackTo, runStatuses } = yield* rewoundThread;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE orchestration_v2_projection_provider_turns
+        SET payload_json = json_set(payload_json, '$.model', 0)
+        WHERE provider_turn_id = 'turn:rewound:2'`;
+      yield* projections.healThread(threadId, yield* DateTime.now);
+
+      yield* goBackTo(["native:1", "native:2"]);
+
+      assert.deepEqual(yield* runStatuses, [
+        [runIdOf(1), "completed"],
+        [runIdOf(2), "completed"],
+        [runIdOf(3), "rolled_back"],
+        [runIdOf(4), "running"],
+      ]);
     }).pipe(Effect.provide(layer)),
   );
 });

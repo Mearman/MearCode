@@ -91,6 +91,7 @@ const healedRecords: ForkMigration = [
         replacement_json TEXT,
         reason TEXT NOT NULL,
         restorable INTEGER NOT NULL,
+        discarded INTEGER NOT NULL DEFAULT 0,
         build TEXT NOT NULL,
         tried_build TEXT NOT NULL,
         healed_at TEXT NOT NULL

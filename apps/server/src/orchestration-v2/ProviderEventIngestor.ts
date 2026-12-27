@@ -47,7 +47,7 @@ import { isLaunchNoticeItem } from "./NotificationMailbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failure";
-import type { RestorableRun } from "./RecordHealing.ts";
+import { withSetAsideTurns, type SetAsideRun } from "./RecordHealing.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
 import { capToolItemForStorage } from "./toolItemStorage.ts";
@@ -170,7 +170,7 @@ function runsOffNativeBranch(input: {
   readonly providerThreadId: ProviderThreadId;
   readonly retainedNativeTurnIds: ReadonlySet<string>;
   readonly reportingRunId: RunId | undefined;
-  readonly setAsideRuns: ReadonlyArray<RestorableRun>;
+  readonly setAsideRuns: ReadonlyArray<SetAsideRun>;
 }): {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly setAsideRunIds: ReadonlyArray<string>;
@@ -627,11 +627,18 @@ export const layer: Layer.Layer<
         "checkpoints",
       ]);
       const { runs, setAsideRunIds } = runsOffNativeBranch({
-        projection,
+        projection: {
+          ...projection,
+          // A run whose turn is set aside alone still shows, and the agent can have kept that turn.
+          providerTurns: withSetAsideTurns(
+            projection.providerTurns,
+            yield* projections.getSetAsideProviderTurns(rewind.threadId),
+          ),
+        },
         providerThreadId: rewind.providerThreadId,
         retainedNativeTurnIds: rewind.retainedNativeTurnIds,
         reportingRunId: input.runId,
-        setAsideRuns: yield* projections.getRestorableRuns(rewind.threadId),
+        setAsideRuns: yield* projections.getSetAsideRuns(rewind.threadId),
       });
       const discardedRunIds = [...runs.map((run) => run.id), ...setAsideRunIds];
       if (runs.length === 0) return { events: [], discardedRunIds };

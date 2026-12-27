@@ -1510,17 +1510,22 @@ export interface ProjectionStoreV2Shape {
     },
     ProjectionStoreV2Error
   >;
-  /** The finished turns set aside from the thread that a later build could put back. */
-  readonly getRestorableRuns: (
+  /** The runs set aside whole from the thread that no rewind has discarded since. */
+  readonly getSetAsideRuns: (
     threadId: ThreadId,
-  ) => Effect.Effect<ReadonlyArray<RecordHealing.RestorableRun>, ProjectionStoreV2Error>;
+  ) => Effect.Effect<ReadonlyArray<RecordHealing.SetAsideRun>, ProjectionStoreV2Error>;
+  /** The provider turns that the thread no longer shows but its agent still remembers. */
+  readonly getSetAsideProviderTurns: (
+    threadId: ThreadId,
+  ) => Effect.Effect<RecordHealing.SetAsideProviderTurns, ProjectionStoreV2Error>;
   /**
-   * Keeps what was set aside from the turns out of the thread for good. Runs in the write
-   * transaction of the rewind that discards them.
+   * Keeps what was set aside from the runs, and the named provider turns, out of the thread for
+   * good. Runs in the write transaction of the rewind that discards them.
    */
   readonly discardSetAsideRuns: (
     threadId: ThreadId,
     runIds: ReadonlyArray<string>,
+    providerTurnIds?: ReadonlyArray<string>,
   ) => Effect.Effect<void, ProjectionStoreV2Error>;
   readonly getThreadSnapshot: (threadId: ThreadId) => Effect.Effect<
     {
@@ -16538,12 +16543,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         RecordHealing.readSetAsideOrdinals(sql, threadId).pipe(
           Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
         ),
-      getRestorableRuns: (threadId) =>
-        RecordHealing.readRestorableRuns(sql, threadId).pipe(
+      getSetAsideRuns: (threadId) =>
+        RecordHealing.readSetAsideRuns(sql, threadId).pipe(
           Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
         ),
-      discardSetAsideRuns: (threadId, runIds) =>
-        RecordHealing.discardSetAsideRuns(sql, threadId, runIds).pipe(
+      getSetAsideProviderTurns: (threadId) =>
+        RecordHealing.readSetAsideProviderTurns(sql, threadId).pipe(
+          Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+        ),
+      discardSetAsideRuns: (threadId, runIds, providerTurnIds = []) =>
+        RecordHealing.discardSetAsideRuns(sql, threadId, runIds, providerTurnIds).pipe(
           Effect.asVoid,
           Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
         ),

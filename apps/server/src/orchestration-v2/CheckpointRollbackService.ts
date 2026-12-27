@@ -41,6 +41,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import { hidesBoundary, withSetAsideTurns } from "./RecordHealing.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { RuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
@@ -49,6 +50,9 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 export const ROLLBACK_FAILED_MESSAGE =
   "The provider could not roll back this conversation. Try again; if it keeps failing, check the provider and server logs.";
 
+const UNREADABLE_TURN_MESSAGE =
+  "This version cannot read a later turn of this conversation, so the agent cannot go back past it. Fork the thread before that turn instead.";
+
 export class CheckpointRollbackExecutionError extends Schema.TaggedError<CheckpointRollbackExecutionError>()(
   "CheckpointRollbackExecutionError",
   {
@@ -56,6 +60,7 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
       "rollback-target-invalid",
       "active-provider-changed",
       "provider-turn-unavailable",
+      "provider-turn-unreadable",
       "unexpected-failure",
       "shared-workspace",
     ]),
@@ -73,6 +78,8 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
         return `Active provider changed before rollback target ${this.checkpointId} could execute on thread ${this.threadId}.`;
       case "provider-turn-unavailable":
         return `Provider turn for rollback target ${this.checkpointId} is unavailable on provider thread ${this.providerThreadId}.`;
+      case "provider-turn-unreadable":
+        return UNREADABLE_TURN_MESSAGE;
       case "shared-workspace":
         return SHARED_WORKSPACE_RESTORE_MESSAGE;
       case "unexpected-failure":
@@ -87,12 +94,13 @@ const isCheckpointRestoreError = Schema.is(CheckpointRestoreError);
 const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
 /**
- * The message clients see when a rollback fails. Only a held Git index lock
- * gets its own explanation; other reasons carry internal ids or raw Git
+ * The message clients see when a rollback fails. Only a turn that cannot be read and a held Git
+ * index lock get their own explanation; other reasons carry internal ids or raw Git
  * output, so they fall back to the generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
+  if (error.reason === "provider-turn-unreadable") return UNREADABLE_TURN_MESSAGE;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
     ? GIT_INDEX_LOCKED_DETAIL
@@ -256,6 +264,8 @@ export const layer: Layer.Layer<
         return yield* invalidTarget();
       }
       const targetOrdinal = checkpoint.appRunOrdinal ?? checkpoint.ordinalWithinScope;
+      const setAsideTurns = yield* projections.getSetAsideProviderTurns(input.threadId);
+      const providerTurns = withSetAsideTurns(context.providerTurns, setAsideTurns);
       let rollbackTarget: ProviderAdapter.ProviderAdapterRollbackTarget;
       if (targetOrdinal === 0 || intermediateBaseline) {
         rollbackTarget = {
@@ -265,8 +275,8 @@ export const layer: Layer.Layer<
         };
       } else {
         const targetTurn =
-          latestProviderTurnForAttempt(context.providerTurns, targetAttempt?.id) ??
-          context.providerTurns.find((turn) => turn.id === targetAttempt?.providerTurnId);
+          latestProviderTurnForAttempt(providerTurns, targetAttempt?.id) ??
+          providerTurns.find((turn) => turn.id === targetAttempt?.providerTurnId);
         if (
           targetAttempt === undefined ||
           targetTurn === undefined ||
@@ -295,6 +305,39 @@ export const layer: Layer.Layer<
           providerTurn: targetTurn,
           ...(message === undefined ? {} : { message }),
         };
+      }
+
+      const targetTurn =
+        rollbackTarget.type === "provider_turn" ? rollbackTarget.providerTurn : undefined;
+      const laterSetAsideTurns = [...setAsideTurns.turns, ...setAsideTurns.unreadable].filter(
+        (turn) =>
+          turn.providerThreadId === providerThread.id && turn.ordinal > (targetTurn?.ordinal ?? 0),
+      );
+      // The agent still remembers a run that was set aside, though the thread shows none to discard.
+      const nothingToDiscard =
+        runsToRollback.length === 0 &&
+        !laterSetAsideTurns.some(
+          (turn) => turn.runAttemptId !== null && turn.runAttemptId !== targetAttempt?.id,
+        );
+      const existingSession = context.providerSession;
+      // Non-truncating providers (ACP) discard the native session instead of rewriting it, so
+      // rollback never needs to cold-spawn or reload the outgoing process.
+      const nonTruncatingProvider =
+        existingSession?.capabilities.threads.canRollbackThread === true &&
+        existingSession.capabilities.checkpointing.providerCanRollbackConversation === false;
+      // Refused before any file changes: the agent could keep the turn that the thread drops.
+      if (
+        !nothingToDiscard &&
+        !nonTruncatingProvider &&
+        providerThread.nativeThreadRef?.nativeId != null &&
+        hidesBoundary(setAsideTurns, providerThread.id, targetTurn)
+      ) {
+        return yield* new CheckpointRollbackExecutionError({
+          reason: "provider-turn-unreadable",
+          threadId: input.threadId,
+          providerThreadId: input.providerThreadId,
+          checkpointId: input.checkpointId,
+        });
       }
 
       const isolated = isCheckpointRestoreIsolated(context.thread, scope, taskFolder, {
@@ -450,7 +493,7 @@ export const layer: Layer.Layer<
 
       // Rolled-back turns remain in audit history but no longer exist in the provider conversation.
       const rolledBackAttemptIds = new Set(context.rolledBackAttemptIds);
-      const providerThreadTurns = context.providerTurns.filter(
+      const providerThreadTurns = providerTurns.filter(
         (turn) =>
           turn.providerThreadId === providerThread.id &&
           (turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId)),
@@ -461,12 +504,6 @@ export const layer: Layer.Layer<
         providerThread.nativeThreadRef?.nativeId == null && providerThreadTurns.length === 0;
 
       const modelSelection = context.thread.modelSelection;
-      const existingSession = context.providerSession;
-      // Non-truncating providers (ACP) discard the native session instead of rewriting it, so
-      // rollback never needs to cold-spawn or reload the outgoing process.
-      const nonTruncatingProvider =
-        existingSession?.capabilities.threads.canRollbackThread === true &&
-        existingSession.capabilities.checkpointing.providerCanRollbackConversation === false;
       let session: ProviderAdapter.ProviderAdapterSessionRuntime | undefined;
       if (nonTruncatingProvider) {
         yield* ensureProviderCanOpen;
@@ -525,7 +562,6 @@ export const layer: Layer.Layer<
           },
         };
       };
-      const nothingToDiscard = runsToRollback.length === 0;
       // Work an earlier rewind to this point left running could overwrite the restored files.
       const endsKeptWork =
         nothingToDiscard && restoreFiles && providerThread.rollbackKeptBackgroundWork === true;
@@ -700,13 +736,17 @@ export const layer: Layer.Layer<
               );
             }
           }
-          const setAsideRuns = yield* projections.getRestorableRuns(input.threadId);
+          const setAsideRuns = yield* projections.getSetAsideRuns(input.threadId);
           yield* eventSink.withProviderBatch(
             projections
-              .discardSetAsideRuns(input.threadId, [
-                ...freshContext.runsToRollback.map((run) => run.id),
-                ...setAsideRuns.flatMap((run) => (run.ordinal > targetOrdinal ? [run.id] : [])),
-              ])
+              .discardSetAsideRuns(
+                input.threadId,
+                [
+                  ...freshContext.runsToRollback.map((run) => run.id),
+                  ...setAsideRuns.flatMap((run) => (run.ordinal > targetOrdinal ? [run.id] : [])),
+                ],
+                nothingToDiscard ? [] : laterSetAsideTurns.map((turn) => turn.id),
+              )
               .pipe(Effect.andThen(eventSink.write({ events }))),
           );
           return freshContext;

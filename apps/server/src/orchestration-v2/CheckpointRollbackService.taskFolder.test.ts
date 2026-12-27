@@ -46,6 +46,9 @@ import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import type { ProviderAdapterRollbackThreadInput } from "@t3tools/provider-core/server/ProviderAdapter";
+import { openCodeBoundaryAfterProviderTurn } from "@t3tools/provider-opencode/testing";
+import { resolveCodexRollbackTurnCount } from "./Adapters/CodexAdapter.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -73,6 +76,8 @@ interface State extends TaskFoldersTestState {
   readonly linkOrigin?: OrchestrationV2LinkOrigin;
   /** What the rewind allowed the project's commands when it restored the task folder. */
   readonly restoreCommands?: Array<TaskFolders.ProjectCommandsNow>;
+  /** What each rewind asked of the agent. */
+  readonly rollbacks?: Array<ProviderAdapterRollbackThreadInput>;
 }
 
 const layerFor = (state: State) => {
@@ -104,7 +109,11 @@ const layerFor = (state: State) => {
   const layerRuntime = ProviderReplayHarness.layerWithRegistry(
     { name: "checkpoint-rollback-task-folder" },
     ProviderAdapterRegistry.layerFromAdapters([
-      makeRollbackAdapter({ instanceId: providerInstanceId, driver }),
+      makeRollbackAdapter({
+        instanceId: providerInstanceId,
+        driver,
+        onRollbackThread: (input) => Effect.sync(() => void state.rollbacks?.push(input)),
+      }),
     ]),
     {
       databaseLayer: layerDatabase,
@@ -323,6 +332,7 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
       driver,
       providerInstanceId,
       providerSessionId: ProviderSessionId.make("provider-session:rewind"),
+      nativeThreadRef: { driver, nativeId: "native-thread:rewind", strength: "strong" },
     }),
   });
   yield* apply({ type: "checkpoint-scope.created", payload: rootScope });
@@ -473,7 +483,7 @@ const withThread = <A, E>(
   test: (
     thread: Effect.Success<ReturnType<typeof taskFolderThread>>,
   ) => Effect.Effect<A, E, Layer.Success<ReturnType<typeof layerFor>>>,
-  link: Pick<State, "linkOrigin" | "managedPolicy" | "restoreCommands"> = {},
+  link: Pick<State, "linkOrigin" | "managedPolicy" | "restoreCommands" | "rollbacks"> = {},
 ) => {
   const state: State = {
     workspaceRoot: "/unset",
@@ -584,6 +594,135 @@ it.live("a turn that was set aside does not come back once the thread is rewound
     }),
   ),
 );
+
+/** Where Codex and OpenCode cut their conversation for a rewind, by their own adapters. */
+const cutBy = Effect.fnUntraced(function* (rollback: ProviderAdapterRollbackThreadInput) {
+  return {
+    codexTurnsDropped: yield* resolveCodexRollbackTurnCount(rollback),
+    openCodeCutsAt:
+      rollback.target.type === "provider_turn"
+        ? openCodeBoundaryAfterProviderTurn(
+            rollback.providerThreadTurns,
+            rollback.target.providerTurn.id,
+          )
+        : undefined,
+  };
+});
+
+it.live.each([
+  {
+    name: "a later turn whose own record is set aside",
+    alone: [3],
+    whole: [],
+    rewindTo: 2,
+    cut: { codexTurnsDropped: 1, openCodeCutsAt: "native-turn:3" },
+  },
+  {
+    name: "a set-aside turn between the target and the next one shown",
+    alone: [],
+    whole: [2],
+    rewindTo: 1,
+    cut: { codexTurnsDropped: 2, openCodeCutsAt: "native-turn:2" },
+  },
+  {
+    name: "a set-aside turn that nothing shown follows",
+    alone: [],
+    whole: [3],
+    rewindTo: 2,
+    cut: { codexTurnsDropped: 1, openCodeCutsAt: "native-turn:3" },
+  },
+  {
+    name: "what follows a target whose own record is set aside",
+    alone: [2],
+    whole: [],
+    rewindTo: 2,
+    cut: { codexTurnsDropped: 1, openCodeCutsAt: "native-turn:3" },
+  },
+])("the agent forgets $name", ({ alone, whole, rewindTo, cut }) => {
+  const rollbacks: Array<ProviderAdapterRollbackThreadInput> = [];
+  return withThread(
+    { projectIsRepository: true },
+    (thread) =>
+      Effect.gen(function* () {
+        const { path, folders, write, read } = thread;
+        const sql = yield* SqlClient.SqlClient;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const file = path.join(folders.shop, "a.txt");
+        for (const ordinal of [1, 2, 3]) yield* thread.turn(ordinal, write(file, String(ordinal)));
+        yield* sql`UPDATE orchestration_v2_projection_provider_turns
+          SET payload_json = json_set(payload_json, '$.model', 0)
+          WHERE provider_turn_id IN ${sql.in(alone.map((ordinal) => `turn:rewind:${ordinal}`))}`;
+        yield* sql`UPDATE orchestration_v2_projection_run_attempts SET payload_json = '{}'
+          WHERE attempt_id IN ${sql.in(whole.map((ordinal) => `attempt:rewind:${ordinal}`))}`;
+        yield* projections.healThread(threadId, yield* DateTime.now);
+
+        yield* thread.rewind(rewindTo);
+
+        assert.equal(yield* read(file), String(rewindTo));
+        assert.deepEqual(yield* Effect.forEach(rollbacks, cutBy), [cut]);
+      }),
+    { rollbacks },
+  );
+});
+
+it.live("changes nothing when a later turn's place in the agent's conversation is lost", () => {
+  const rollbacks: Array<ProviderAdapterRollbackThreadInput> = [];
+  return withThread(
+    { projectIsRepository: true },
+    (thread) =>
+      Effect.gen(function* () {
+        const { path, folders, write, read } = thread;
+        const sql = yield* SqlClient.SqlClient;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const file = path.join(folders.shop, "a.txt");
+        for (const ordinal of [1, 2, 3]) yield* thread.turn(ordinal, write(file, String(ordinal)));
+        yield* sql`UPDATE orchestration_v2_projection_provider_turns SET payload_json = '{}'
+          WHERE provider_turn_id = 'turn:rewind:3'`;
+        yield* projections.healThread(threadId, yield* DateTime.now);
+
+        const refused = yield* Effect.flip(thread.rewind(2));
+
+        assert.include(refused.message, "cannot read a later turn");
+        assert.equal(yield* read(file), "3");
+        assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed", "completed"]);
+        assert.deepEqual(rollbacks, []);
+      }),
+    { rollbacks },
+  );
+});
+
+it.live("a second rewind does not look for a set-aside turn that the first one dropped", () => {
+  const rollbacks: Array<ProviderAdapterRollbackThreadInput> = [];
+  return withThread(
+    { projectIsRepository: true },
+    (thread) =>
+      Effect.gen(function* () {
+        const { path, folders, write } = thread;
+        const sql = yield* SqlClient.SqlClient;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const edit = (ordinal: number) =>
+          thread.turn(ordinal, write(path.join(folders.shop, "a.txt"), String(ordinal)));
+        for (const ordinal of [1, 2, 3]) yield* edit(ordinal);
+        // Left unfinished, so no build ever puts it back.
+        yield* sql`UPDATE orchestration_v2_projection_provider_turns
+          SET status = 'running', payload_json = json_set(payload_json, '$.status', 'running')
+          WHERE provider_turn_id = 'turn:rewind:2'`;
+        yield* sql`UPDATE orchestration_v2_projection_run_attempts SET payload_json = '{}'
+          WHERE attempt_id = 'attempt:rewind:2'`;
+        yield* projections.healThread(threadId, yield* DateTime.now);
+
+        yield* thread.rewind(1);
+        yield* edit(4);
+        yield* thread.rewind(1);
+
+        assert.deepEqual(yield* Effect.forEach(rollbacks, cutBy), [
+          { codexTurnsDropped: 2, openCodeCutsAt: "native-turn:2" },
+          { codexTurnsDropped: 1, openCodeCutsAt: "native-turn:4" },
+        ]);
+      }),
+    { rollbacks },
+  );
+});
 
 it.live("rewinds a linked project folder's repositories to how each was before the turn", () =>
   withThread({ projectIsRepository: false }, (thread) =>
