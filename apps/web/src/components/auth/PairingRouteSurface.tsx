@@ -184,7 +184,8 @@ export function HostedPairingRouteSurface() {
   const [canRetry, setCanRetry] = useState(false);
   const [savedClaim, setSavedClaim] = useState<SavedEnvironmentClaim | null>(null);
   // Nothing is sent to the link's host until the user confirms.
-  // The token stays in the URL until then: the root route picks this page from it.
+  // The token stays in the URL until it is sent: the root route picks this page from it, so a
+  // reload while a question is on screen starts over with the same link.
   const tokenSubmittedRef = useRef(false);
 
   const submitHostedPairingRequest = async (answer?: {
@@ -212,7 +213,6 @@ export function HostedPairingRouteSurface() {
     setCanRetry(false);
     setSavedClaim(null);
     tokenSubmittedRef.current = true;
-    stripPairingTokenFromUrl();
 
     const result = await connectPairingEnvironment({
       host: request.host,
@@ -220,6 +220,10 @@ export function HostedPairingRouteSurface() {
       source: "pairing-link",
       ...(answer ? savedEnvironmentAnswer(answer.claim, answer.choice) : {}),
     });
+    const error = result._tag === "Success" ? null : squashAtomCommandFailure(result);
+    const claim = savedEnvironmentClaim(error);
+    // Any other outcome may have spent the token.
+    if (!claim) stripPairingTokenFromUrl();
     if (result._tag === "Success") {
       setStatus("paired");
       setMessage(
@@ -233,8 +237,6 @@ export function HostedPairingRouteSurface() {
     }
 
     tokenSubmittedRef.current = false;
-    const error = squashAtomCommandFailure(result);
-    const claim = savedEnvironmentClaim(error);
     if (claim) {
       setSavedClaim(claim);
       return;
@@ -257,7 +259,14 @@ export function HostedPairingRouteSurface() {
             claim={savedClaim}
             onChoose={(choice) => void submitHostedPairingRequest({ claim: savedClaim, choice })}
           />
-          <Button size="sm" variant="ghost" onClick={() => (window.location.href = "/")}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              stripPairingTokenFromUrl();
+              window.location.href = "/";
+            }}
+          >
             <T>Cancel</T>
           </Button>
         </div>
