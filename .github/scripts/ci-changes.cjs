@@ -47,6 +47,8 @@ const RUST = /^native\/(resource-monitor|kde-snap-shot|hyprland-snap-shot)\//;
 
 // These tests read other packages without declaring dependencies.
 const TEST_ONLY_DEPS = {
+  // Server stories connect the clients' own runtime to a real server.
+  t3: ["@t3tools/client-runtime"],
   // Evals import the server's source to test its real model-facing text, and each client's search
   // order to test where results land.
   "@t3tools/evals": [
