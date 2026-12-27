@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/global-fetch -- The client's `HttpClient` runs on the `fetch` made here.
+// oxlint-disable effecttsgo/global-fetch, effecttsgo/global-timers -- The client's `HttpClient` runs on the `fetch` made here.
 import * as Schema from "effect/Schema";
 
 import { WebSocket } from "../../../../apps/server/testkit/topology/node.ts";
@@ -69,6 +69,8 @@ const BODYLESS_STATUS = new Set([204, 205, 304]);
 export const makeRequestLog = (options: {
   readonly environmentsByOrigin: ReadonlyMap<string, string>;
   readonly browser: boolean;
+  /** Keeps back each answer to an HTTP request of this name, second attempts aside. */
+  readonly slowAnswer?: { readonly name: string; readonly millis: number } | undefined;
 }) => {
   const requests: Array<{ -readonly [Key in keyof LoggedRequest]: LoggedRequest[Key] }> = [];
   const answeredRounds = new Map<string, number>();
@@ -187,7 +189,15 @@ export const makeRequestLog = (options: {
           round: asked ? round + 1 : round,
           hedge,
         }),
-        () => globalThis.fetch(request),
+        async () => {
+          const answer = await globalThis.fetch(request);
+          const { slowAnswer } = options;
+          if (!hedge && slowAnswer?.name === `${request.method} ${url.pathname}`) {
+            await new Promise((resolve) => setTimeout(resolve, slowAnswer.millis));
+            request.signal.throwIfAborted();
+          }
+          return answer;
+        },
       );
       return new Response(BODYLESS_STATUS.has(response.status) ? null : body, response);
     } finally {

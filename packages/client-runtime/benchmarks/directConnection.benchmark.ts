@@ -40,8 +40,8 @@ const MOBILE_NETWORK: LinkConditions = { delay: "50 millis", bytesPerSecond: 1_0
 /** A desktop on a link that is slow and loses one segment in ten. */
 const POOR_LINK: LinkConditions = { delay: "100 millis", bytesPerSecond: 64_000, loss: 0.1 };
 
-/** A link so slow that every request the client may repeat for want of an answer is repeated. */
-const SLOW_LINK: LinkConditions = { delay: "1100 millis" };
+/** Longer than the client waits before it asks a second time, and shorter than it waits in all. */
+const SLOW_TICKET = { name: "POST /api/auth/websocket-ticket/rpc", millis: 3_000 };
 
 /** Sent for the connection, the list, the open thread and the waiting requests on every client. */
 const CORE_REQUESTS = new Set([
@@ -98,7 +98,6 @@ const CLIENTS: ReadonlyArray<{
         "WebSocket",
         "orchestration.subscribeShell",
         "subscribeServerConfig",
-        "vcs.listRefs",
       ],
     },
   },
@@ -162,7 +161,7 @@ const seededTopology = Effect.gen(function* () {
   /** Connects a fresh client, each machine over a new link. */
   const connect = Effect.fnUntraced(function* (
     conditions: LinkConditions,
-    options: Pick<Parameters<typeof startMeasuredClient>[0], "screen" | "before">,
+    options: Pick<Parameters<typeof startMeasuredClient>[0], "screen" | "before" | "slowAnswer">,
   ) {
     const saved = yield* Effect.forEach(seeded, ({ environment, ...rest }) =>
       Effect.gen(function* () {
@@ -193,11 +192,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
       const { environments, connect } = yield* seededTopology;
       const measure = Effect.fnUntraced(function* (
         { name, screen, conditions }: (typeof CLIENTS)[number],
-        before?: Parameters<typeof startMeasuredClient>[0]["before"],
+        options: Pick<Parameters<typeof startMeasuredClient>[0], "before" | "slowAnswer"> = {},
       ) {
         const { shown } = yield* connect(conditions, {
           screen,
-          ...(before === undefined ? {} : { before }),
+          ...options,
         });
         return {
           client: name,
@@ -247,15 +246,15 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
       }).pipe(Effect.scoped);
 
       const [desktop] = CLIENTS;
-      const slow = yield* measure({
-        ...desktop!,
-        name: "Desktop, very slow link",
-        conditions: SLOW_LINK,
+      const slow = yield* measure(
+        { ...desktop!, name: "Desktop, slow ticket" },
+        { slowAnswer: SLOW_TICKET },
+      );
+      const crowded = yield* measure(desktop!, {
+        before: (atoms, { environmentId }) => [
+          atoms.server.workflowsLive({ environmentId, input: {} }),
+        ],
       });
-      publish([formatConnect(slow)]);
-      const crowded = yield* measure(desktop!, (atoms, { environmentId }) => [
-        atoms.server.workflowsLive({ environmentId, input: {} }),
-      ]);
 
       for (const [index, { name, budget, reads }] of CLIENTS.entries()) {
         assert.deepStrictEqual(countsOf(measured[index]!), budget, name);
@@ -269,7 +268,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
 
       assert.isTrue(
         slow.shown.openThread.requests.some(({ hedge }) => hedge),
-        "the client repeated no request on the slow link",
+        "the client did not ask for a slow ticket again",
       );
       assert.deepStrictEqual(countsOf(slow), desktop!.budget, slow.client);
 

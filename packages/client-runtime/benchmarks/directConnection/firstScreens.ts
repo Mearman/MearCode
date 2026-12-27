@@ -134,7 +134,7 @@ const openThread: FirstScreen["openThread"] = (atoms, thread) => {
       Atom.make(
         (get) =>
           get(configAtom)?.settings.promptSuggestionsEnabled === true &&
-          get(threadAtom)?.latestRun != null,
+          (get(threadAtom)?.latestRunId ?? null) !== null,
       ),
       atoms.orchestration.v2.promptSuggestion({ environmentId, input: { threadId } }),
     ),

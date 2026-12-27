@@ -82,11 +82,13 @@ export interface Milestone {
 const makeRuntime = Effect.fn("DirectConnection.makeRuntime")(function* (input: {
   readonly screen: FirstScreen;
   readonly environments: ReadonlyArray<SavedEnvironment>;
+  readonly slowAnswer?: Parameters<typeof makeRequestLog>[0]["slowAnswer"];
 }) {
-  const { screen, environments } = input;
+  const { screen, environments, slowAnswer } = input;
   const log = makeRequestLog({
     environmentsByOrigin: new Map(environments.map(({ name, link }) => [link.url, name])),
     browser: screen.browser,
+    slowAnswer,
   });
   const storage = makeInMemoryStorage();
   for (const { name: label, environmentId, link, token } of environments) {
@@ -233,6 +235,8 @@ export const startMeasuredClient = Effect.fn("DirectConnection.startMeasuredClie
       atoms: EnvironmentAtoms,
       thread: OpenThread,
     ) => ReadonlyArray<Atom.Atom<unknown>>;
+    /** Passed to `makeRequestLog`. */
+    readonly slowAnswer?: Parameters<typeof makeRequestLog>[0]["slowAnswer"];
   }) {
     const { screen, environments, openThread } = input;
     const { log, runtime } = yield* makeRuntime(input);

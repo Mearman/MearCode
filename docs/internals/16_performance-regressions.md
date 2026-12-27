@@ -43,13 +43,19 @@ request on several machines, is measured in
 [`directConnection.benchmark.ts`](../../packages/client-runtime/benchmarks/directConnection.benchmark.ts),
 which runs the client runtime against real servers over shaped links and adds its report to the CI
 job summary. Its budgets are exact, for a saving as much as for a cost, and hold what does not
-depend on timing: connections, what the open thread's machine is asked before the thread, and the
+depend on timing: WebSockets, what the open thread's machine is asked before the thread, and the
 round in which the list, the thread and the request are asked for. A round is one more answer that
-the client has to wait for before it can ask. Bytes, summed round trips and the order across
-machines vary between runs, so they are only reported. The atoms each client mounts first are
-listed by hand in
-[`firstScreens.ts`](../../packages/client-runtime/benchmarks/directConnection/firstScreens.ts), so
-a change to an app's first screen belongs there too.
+the client has to wait for before it can ask. A client asks a second time when an answer is slow, so
+those attempts are in the report and not in the budgets. Bytes, TCP connections, summed round trips
+and the order across machines vary between runs, so they are only reported.
+
+What each client mounts first is listed by hand in
+[`firstScreens.ts`](../../packages/client-runtime/benchmarks/directConnection/firstScreens.ts), and
+where its app does so in
+[`firstScreenReads.ts`](../../packages/client-runtime/benchmarks/directConnection/firstScreenReads.ts).
+[`first-screen-reads.test.ts`](../../scripts/first-screen-reads.test.ts) fails when an app gains or
+loses a live subscription that is not listed. It cannot see a changed condition on a listed one, or a
+new one-shot query, so a change to an app's first screen belongs in both files too.
 
 Core wire invariants:
 
