@@ -1019,11 +1019,9 @@ describe("Spec: Turns cut by a lost provider", () => {
     const t1 = Thread.ref(`cut-refused-at-once-${String(stopped)}`);
     return waiting(
       Story.runningTurn(t1, "work"),
-      ...(stopped ? [] : [turnOff]),
-      Story.emitBeforeEffects(
-        lost(t1),
-        ...(stopped ? [Thread.interrupt(t1, { run: 0, followRestart: true })] : []),
-      ),
+      // Leaves the continuation unclaimed until the next step has blocked it.
+      Story.emitBeforeEffects(lost(t1)),
+      stopped ? Story.when(Thread.interrupt(t1, { run: 0, followRestart: true })) : turnOff,
       // The wait never ends and no time passes, so a refusal that waited would not be here.
       Story.projection(t1, (p) => {
         assert.lengthOf(notices(p), 1);
