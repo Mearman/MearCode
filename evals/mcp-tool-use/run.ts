@@ -34,7 +34,7 @@ import {
   PreviewAutomationError,
   PreviewAutomationUnavailableError,
 } from "@t3tools/contracts/previewAutomation";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { PullRequestOperationError, PullRequestState } from "@t3tools/contracts/pullRequest";
 import { AgentFeedbackMode, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
@@ -1482,6 +1482,7 @@ export const buildMessages = (sample: Sample) => {
         prompt: title,
       })),
       { threadId: ThreadId.make("thread:eval-child") },
+      ProviderDriverKind.make(base.codex ? "codex" : "claudeAgent"),
     );
   if (testCase.prompt !== "")
     push("user", text(role === "delegated-child" ? childPrompt() : prompt));

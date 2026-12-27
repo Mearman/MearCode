@@ -20,10 +20,6 @@ const SLASH_COMMAND = /^\s*\/[^\s/]+(?:\s|$)/u;
 const QUOTED_SLASH_COMMAND = /(?<=^|\s)\/(?=[^\s/]+(?:\s|$))/gu;
 const quoteSlashCommands = (text: string) => text.replace(QUOTED_SLASH_COMMAND, "/\u2060");
 
-/** Whether agy could find a command anywhere in the text. */
-export const namesSlashCommand = (text: string): boolean =>
-  text.search(QUOTED_SLASH_COMMAND) !== -1;
-
 /** Providers only run a native command that opens the prompt, so its turn defers inline context to the next one. */
 export const isSlashCommandMessage = (message: {
   readonly role: string;

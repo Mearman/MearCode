@@ -1,4 +1,5 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { describe, expect, it } from "vite-plus/test";
@@ -12,6 +13,8 @@ const skillMap = (names: Iterable<string>) =>
   new Map<string, ClaudeSkillTarget>([...names].map((name) => [name, { path: skillPath(name) }]));
 
 const SKILLS = skillMap(["2spec", "implement", "review", "re-release-version"]);
+
+const CLAUDE = ProviderDriverKind.make("claudeAgent");
 
 describe("planClaudeSkillDispatch", () => {
   // regression: #9128 skills picked from the composer did not run
@@ -81,6 +84,9 @@ describe("planClaudeSkillDispatch", () => {
     "请用，/review",
     "(/review)",
     "/team:review, then stop",
+    "**/review**",
+    "/审查，然后停止",
+    "/review,/deploy",
     "@docs/plan.md",
     "Follow @docs/plan.md",
     "(@docs/plan.md)",
@@ -96,6 +102,7 @@ describe("planClaudeSkillDispatch", () => {
         "Build the page",
         [{ origin: "app_owned", childThreadId: ThreadId.make("thread:sibling"), ...task }],
         { threadId: ThreadId.make("thread:reader") },
+        CLAUDE,
       );
     const skills = new Map(
       ["review", "team:review"].map((name) => [
@@ -123,7 +130,7 @@ describe("planClaudeSkillDispatch", () => {
     }
   });
 
-  const withSibling = (brief: string) =>
+  const withSibling = (brief: string, driver: ProviderDriverKind | undefined) =>
     withSiblingTasks(
       brief,
       [
@@ -135,23 +142,53 @@ describe("planClaudeSkillDispatch", () => {
         },
       ],
       { threadId: ThreadId.make("thread:reader") },
+      driver,
     );
+  const RUNS_ANY_COMMAND = [
+    ProviderDriverKind.make("antigravity"),
+    // Any agent, Antigravity's own CLI included.
+    ProviderDriverKind.make("acpRegistry"),
+    undefined,
+  ];
+  const RUNS_FIRST_COMMAND = [CLAUDE, ProviderDriverKind.make("codex")];
 
   it.each([
     "/review",
-    "Act as the reviewer sub-agent for this task.\n\n/review the API",
-    "Then /team:review it",
+    "/review the API",
     "$review",
     "Act on this.\n\n$review the API",
     "Then €review it",
   ])(
     "a skill or command in a brief is not handed the sibling list as its arguments: %s",
     (brief) => {
-      expect(withSibling(brief)).toBe(brief);
+      for (const driver of [...RUNS_ANY_COMMAND, ...RUNS_FIRST_COMMAND])
+        expect(withSibling(brief, driver)).toBe(brief);
     },
   );
 
-  it("a path in a brief does not keep the sibling list from it", () => {
-    expect(withSibling("Read /usr/local/bin and/or src/api.ts")).toContain("thread:sibling");
+  it.each([
+    "Act as the reviewer sub-agent for this task.\n\n/review the API",
+    "Then /team:review it",
+    "Build the /settings page",
+    "GET /health",
+    "clean /tmp first",
+    "(/review)",
+    "**/review**",
+    "请用，/review",
+    "使用/review（见docs/plan）",
+    "Run /review,/deploy",
+  ])("a slash later in a brief counts only where a command there could run: %s", (brief) => {
+    for (const driver of RUNS_ANY_COMMAND) expect(withSibling(brief, driver)).toBe(brief);
+    for (const driver of RUNS_FIRST_COMMAND)
+      expect(withSibling(brief, driver)).toContain("thread:sibling");
+  });
+
+  it.each([
+    "Read /usr/local/bin and/or src/api.ts",
+    "Open https://example.com and https://example.com/health",
+    "Render <Foo />",
+  ])("a path, link or tag in a brief does not keep the sibling list from it: %s", (brief) => {
+    for (const driver of [...RUNS_ANY_COMMAND, ...RUNS_FIRST_COMMAND])
+      expect(withSibling(brief, driver)).toContain("thread:sibling");
   });
 });

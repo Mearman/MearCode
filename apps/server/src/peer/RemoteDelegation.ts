@@ -54,7 +54,11 @@ import {
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import { siblingTaskFilter, withSiblingTasks } from "../orchestration-v2/siblingTasks.ts";
+import {
+  namesCommand,
+  siblingTaskFilter,
+  withSiblingTasks,
+} from "../orchestration-v2/siblingTasks.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -473,6 +477,20 @@ const make = Effect.gen(function* () {
       // Both belong to the parent thread, so they outlive its provider session.
       const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
+      // An instance id there may belong to any driver, so that machine is asked when it matters.
+      const driver =
+        target.driverKind ??
+        (input.isolation !== "worktree" && namesCommand(task)
+          ? yield* forwarding.call(scope, RemoteCapabilitiesTool, target.environmentId, {}).pipe(
+              Effect.map(
+                ({ providers }) =>
+                  providers.find((provider) => provider.providerInstanceId === instanceId)
+                    ?.driverKind,
+              ),
+              // Not known, so the task is told of no siblings.
+              Effect.orElseSucceed(() => undefined),
+            )
+          : undefined);
       // The thread there has no id to record until it is launched, so tasks sent to one machine
       // together go one at a time, each told of those before it. One that is slow is not waited for
       // long, and those after it are then not told of it.
@@ -489,7 +507,12 @@ const make = Effect.gen(function* () {
                   .getThreadRecords(scope.thread.threadId, ["subagents"], siblingTaskFilter)
                   .pipe(
                     Effect.map(({ subagents }) =>
-                      withSiblingTasks(task, subagents, { environmentId: target.environmentId }),
+                      withSiblingTasks(
+                        task,
+                        subagents,
+                        { environmentId: target.environmentId },
+                        driver,
+                      ),
                     ),
                     Effect.catch((cause) =>
                       Effect.logWarning("Could not name a delegated task's siblings", {

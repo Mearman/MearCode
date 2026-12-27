@@ -29,6 +29,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   classifyCodexManagedError,
   isCodexRejectedAudioInput,
@@ -847,6 +848,7 @@ export const layer: Layer.Layer<
       thread: OrchestrationV2ThreadProjection["thread"],
       message: OrchestrationV2ConversationMessage,
       prompt: string,
+      driver: ProviderDriverKind,
     ) {
       const { parentThreadId, relationshipToParent } = thread.lineage;
       if (
@@ -860,7 +862,7 @@ export const layer: Layer.Layer<
         .getThreadRecords(parentThreadId, ["subagents"], siblingTaskFilter)
         .pipe(
           Effect.map(({ subagents }) =>
-            withSiblingTasks(prompt, subagents, { threadId: thread.id }),
+            withSiblingTasks(prompt, subagents, { threadId: thread.id }, driver),
           ),
           // The task can be done without them.
           Effect.catch((cause) =>
@@ -2123,7 +2125,7 @@ export const layer: Layer.Layer<
           ? promptText
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
       const userText = opensThread
-        ? yield* nameSiblings(projection.thread, providerMessage, promptWithOutput)
+        ? yield* nameSiblings(projection.thread, providerMessage, promptWithOutput, session.driver)
         : promptWithOutput;
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
       // An undelivered send stays in the retry handoff until a prompt reaches the provider.

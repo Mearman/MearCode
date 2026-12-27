@@ -328,14 +328,14 @@ describe("Spec: Delegated Completion Delivery", () => {
       // Alone, it is told of no one.
       Story.turnStarts(first, /Build the API$/),
       Story.when(Thread.delegate(parent, "Run the suite", { remoteChild })),
-      Story.when(Thread.delegate(parent, "Build the page", { as: second })),
+      Story.when(Thread.delegate(parent, "Build the /settings page", { as: second })),
       Story.turnStarts(
         second,
-        /Build the page\n\n\[T3 Code: .*\]\n- \{"title":"Build the API","threadId":"[^"]*delegated-task[^"]*"\}\n- \{"title":"Run the suite","threadId":"thread:remote","environmentId":"box"\}$/,
+        /Build the \/settings page\n\n\[T3 Code: .*\]\n- \{"title":"Build the API","threadId":"[^"]*delegated-task[^"]*"\}\n- \{"title":"Run the suite","threadId":"thread:remote","environmentId":"box"\}$/,
       ),
       // The brief a person reads is the parent's own.
       Story.projection(second, (p) => {
-        assert.equal(p.messages[0]?.text, "Build the page");
+        assert.equal(p.messages[0]?.text, "Build the /settings page");
       }),
 
       Story.when(Thread.send(first, "What does it return?", from(second))),

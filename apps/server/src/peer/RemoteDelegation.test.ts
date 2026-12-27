@@ -1947,6 +1947,34 @@ it.effect("a task there is told only of its siblings there, and a repeat ignores
   }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect(
+  "a brief with a one-part path is told of siblings unless its driver there is unknown",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, thread } = yield* setupDelegation();
+        const targets = {
+          instance: { providerInstanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+          driver: { driverKind: "claudeAgent", model: "claude-sonnet-4-6" },
+          // Inherits the parent's instance, which the box does not list.
+          unknown: {},
+        };
+        yield* a.call("delegate_task", delegation("Build the API.", "first"));
+        for (const [key, target] of Object.entries(targets)) {
+          const result = yield* a.call("delegate_task", {
+            ...delegation("Fix GET /health there.", key),
+            target: { environmentId: box.environmentId, ...target },
+          });
+          expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        }
+        const [, byInstance, byDriver, unknown] = yield* Ref.get(thread.messages);
+        expect(byInstance).toContain("[T3 Code: ");
+        expect(byDriver).toContain("[T3 Code: ");
+        expect(unknown).toBe("Fix GET /health there.");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("of two tasks sent there at once, the second is told of the first", () =>
   Effect.scoped(
     Effect.gen(function* () {

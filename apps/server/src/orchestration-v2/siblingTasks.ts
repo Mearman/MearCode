@@ -1,11 +1,12 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import { firstLineTitle } from "../mcp/firstLineTitle.ts";
-import { namesSlashCommand } from "./ContextHandoffDelivery.ts";
+import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import type { ProjectionRecordFilter } from "./ProjectionStore.ts";
 
 /** A parent can hold thousands of tasks, and each child pays for this list in its context. */
@@ -18,18 +19,36 @@ export const siblingTaskFilter = {
   subagentStatuses: ["pending", "running", "waiting"],
 } as const satisfies ProjectionRecordFilter;
 
+// A name after a slash, ended by a space or punctuation. In a path of several parts or a link, a
+// slash comes before or after the name.
+const NAME_CHAR = String.raw`(?:[^\s/\p{P}\p{Sm}\p{Sc}\p{Sk}]|[-_:.])`;
+const COMMAND_SLASH = String.raw`(?<![\w/])\/(?=${NAME_CHAR}+(?!${NAME_CHAR}|\/))`;
+const COMMAND = new RegExp(COMMAND_SLASH, "u");
+
+/** Whether a provider that runs a command anywhere in a prompt could find one in the text. */
+export const namesCommand = (text: string): boolean => COMMAND.test(text);
+
+/** Whether text after a command in the middle of the prompt could become its arguments. */
+const runsCommandAnywhere = (driver: ProviderDriverKind | undefined) =>
+  driver === undefined ||
+  driver === "antigravity" ||
+  // Runs whichever agent it is set up with, Antigravity's own CLI included.
+  driver === "acpRegistry";
+
 // Providers act on `$skill`, `@file`, `@agent`, `/command` and Claude Code's `ultracode` words in
-// the middle of a prompt too, and disagree on what may come before one and what its name may hold,
-// so a word joiner splits every one, and the `://` of a context link. A slash in a path is safe.
-const INVOCATION = /[\p{Sc}@](?=\S)|(?<!\w)\/(?=\S)|ultra(?=code|think|plan|review)/giu;
+// the middle of a prompt too, so a word joiner splits every one, and the `://` of a context link.
+const INVOCATION = new RegExp(
+  String.raw`[\p{Sc}@](?=\S)|${COMMAND_SLASH}|:(?=\/\/)|ultra(?=code|think|plan|review)`,
+  "giu",
+);
 const inertTitle = (title: string) =>
   graphemePrefix(title, MAX_TITLE_CHARS).replace(INVOCATION, "$&\u2060");
 
 /**
- * Names the parent's other open tasks after a delegated task's first prompt, if there are any and
- * they fit. `reader` is the child here, or the linked environment a child is about to start in.
- * That one is told only of tasks in its own environment, the only ones it is sure to reach, and
- * never sees the prompt of a task without a title.
+ * Names the parent's other open tasks after a delegated task's first prompt, if any and they fit.
+ * `reader` is the child here, or the linked environment a child is about to start in: told only of
+ * tasks there, the only ones it is sure to reach, and never of the prompt of a task without a title.
+ * `driver` is the child's, or undefined when it is not known.
  */
 export const withSiblingTasks = (
   prompt: string,
@@ -37,9 +56,15 @@ export const withSiblingTasks = (
     Pick<OrchestrationV2Subagent, "origin" | "childThreadId" | "remoteChild" | "title" | "prompt">
   >,
   reader: { readonly threadId: ThreadId } | { readonly environmentId: EnvironmentId },
+  driver: ProviderDriverKind | undefined,
 ): string => {
-  // A command or skill takes the text after it as its arguments, wherever in the prompt it is found.
-  if (namesSlashCommand(prompt) || prompt.search(SKILL_MENTION_PATTERN) !== -1) return prompt;
+  // A command or skill takes the text after it as its arguments.
+  if (
+    isSlashCommandMessage({ role: "user", text: prompt }) ||
+    (runsCommandAnywhere(driver) && namesCommand(prompt)) ||
+    prompt.search(SKILL_MENTION_PATTERN) !== -1
+  )
+    return prompt;
   // A follow-up to a task's thread is another task with the same thread.
   const siblings = new Map<ThreadId, string>();
   for (const task of tasks) {
