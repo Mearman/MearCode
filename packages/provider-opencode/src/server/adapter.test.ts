@@ -2366,7 +2366,7 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         tools: ["failed"],
       },
       {
-        name: "stopped while a tool ran beside one the person refused",
+        name: "died beside a refused tool",
         history: (p) => [
           hUser(p),
           hReply("msg_a", p, [hRefused(PERMISSION_REFUSED), hTool("running")], {
