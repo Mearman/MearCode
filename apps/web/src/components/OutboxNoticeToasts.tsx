@@ -1,7 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  DELETE_UNREADABLE,
+  type ClosedOutboxNotice,
+  type OutboxNotice,
   type OutboxNoticeAnswer,
+  outboxNoticeButtons,
 } from "@t3tools/client-runtime/state/outbox-notices";
 import { useMessages } from "gt-react";
 import { useEffect, useRef } from "react";
@@ -13,9 +15,17 @@ import { stackedThreadToast } from "./ui/toastHelpers";
 
 /** Shows each change stored in this browser that will not be sent, until it is dismissed. */
 export function OutboxNoticeToasts() {
-  const m = useMessages();
   const notices = useAtomValue(threadEnvironment.outboxNoticesAtom);
   const closeNotice = useAtomCommand(threadEnvironment.closeOutboxNotice);
+  return <OutboxNoticeToastList notices={notices} onAnswer={closeNotice} />;
+}
+
+export function OutboxNoticeToastList(props: {
+  readonly notices: ReadonlyArray<OutboxNotice>;
+  readonly onAnswer: (notice: ClosedOutboxNotice) => unknown;
+}) {
+  const m = useMessages();
+  const { notices, onAnswer } = props;
   // Null once answered here, until the notice is gone.
   const toasts = useRef(new Map<string, ReturnType<typeof toastManager.add> | null>());
 
@@ -35,20 +45,21 @@ export function OutboxNoticeToasts() {
         if (toasts.current.get(id) !== toastId) return;
         toasts.current.set(id, null);
         toastManager.close(toastId);
-        void closeNotice({ about, answer: given });
+        onAnswer({ about, answer: given });
       };
+      const deletes = outboxNoticeButtons(about).find((button) => button.answer === "delete");
       const toastId = toastManager.add({
         ...stackedThreadToast({
           type: "warning",
           title: m(title),
           description: m(description),
           timeout: 0,
-          ...(about.type === "failed"
+          ...(deletes === undefined
             ? {}
             : {
                 actionProps: {
-                  children: m(DELETE_UNREADABLE),
-                  onClick: () => answer("delete"),
+                  children: m(deletes.title),
+                  onClick: () => answer(deletes.answer),
                 },
               }),
         }),
@@ -56,7 +67,7 @@ export function OutboxNoticeToasts() {
       });
       toasts.current.set(id, toastId);
     }
-  }, [notices, m, closeNotice]);
+  }, [notices, m, onAnswer]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the toasts outlive this component, and the next mount would add them again
   useEffect(() => {

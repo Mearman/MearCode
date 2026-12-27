@@ -26,12 +26,38 @@ export interface ClosedOutboxNotice {
   readonly answer: OutboxNoticeAnswer;
 }
 
-export const DELETE_UNREADABLE = msg({
-  context: "button, deletes changes stored on this device",
-})`Delete`;
-export const KEEP_UNREADABLE = msg({
-  context: "button, keeps changes stored on this device",
-})`Keep`;
+export interface OutboxNoticeButton {
+  readonly title: Marked;
+  readonly style: "default" | "cancel" | "destructive";
+  readonly answer: OutboxNoticeAnswer;
+}
+const GOT_IT: ReadonlyArray<OutboxNoticeButton> = [
+  { title: msg("Got it"), style: "default", answer: "dismiss" },
+];
+const KEEP_OR_DELETE: ReadonlyArray<OutboxNoticeButton> = [
+  {
+    title: msg({ context: "button, keeps changes stored on this device" })`Keep`,
+    style: "cancel",
+    answer: "dismiss",
+  },
+  {
+    title: msg({ context: "button, deletes changes stored on this device" })`Delete`,
+    style: "destructive",
+    answer: "delete",
+  },
+];
+/** The buttons of an alert about the notice. */
+export const outboxNoticeButtons = ({ type }: OutboxNotice["about"]) =>
+  type === "failed" ? GOT_IT : KEEP_OR_DELETE;
+
+/**
+ * The answer that pressing the button at `index` gives. An alert that was never on screen, or that
+ * went away by itself, has no such index.
+ */
+export const outboxNoticeAnswer = (
+  about: OutboxNotice["about"],
+  index: number,
+): OutboxNoticeAnswer | "not-shown" => outboxNoticeButtons(about)[index]?.answer ?? "not-shown";
 
 const REASONS: Record<Exclude<OutboxFailureReason, "refused">, Marked> = {
   "thread-changed": msg("The thread changed in the meantime, so this was not applied."),

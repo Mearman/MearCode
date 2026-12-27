@@ -762,7 +762,7 @@ describe("settle and snooze while the environment is offline", () => {
       );
       yield* waitFor(h.registry, h.commands.outboxNoticesAtom, (notices) => notices.length === 1);
       expect(h.registry.get(h.commands.outboxNoticesAtom)).toMatchObject([
-        { commandId: command.commandId, description: detail },
+        { about: { type: "failed", commandId: command.commandId }, description: detail },
       ]);
       expect(h.registry.get(h.pendingSyncAtom).size).toBe(0);
       expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBeNull();
@@ -1085,7 +1085,11 @@ describe("settle and snooze while the environment is offline", () => {
 
       const h = yield* makeHarness({ storage, storedCommands: false });
       yield* waitFor(h.registry, h.pendingSyncAtom, (threads) => threads.has(THREAD_ID));
-      yield* TestClock.adjust("2 minutes");
+      // Each look at it starts the wait for the next one.
+      yield* Effect.raceFirst(
+        waitFor(h.registry, h.commands.outboxNoticesAtom, (notices) => notices.length === 1),
+        TestClock.adjust("30 seconds").pipe(Effect.forever),
+      );
       expect(yield* failures(h)).toEqual(["history-lost"]);
       yield* expectNothingSent(h);
     }),

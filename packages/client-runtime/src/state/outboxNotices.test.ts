@@ -12,6 +12,7 @@ import {
   type ClosedOutboxNotice,
   type OutboxNotice,
   type OutboxNoticeAnswer,
+  outboxNoticeAnswer,
   outboxNotices,
   presentOutboxNotices,
 } from "./outboxNotices.ts";
@@ -58,6 +59,20 @@ it("tells of unreadable entries until they are kept, and again beside a new one"
       { id: "y", kept: false },
     ]),
   ).toEqual([{ type: "unreadable", ids: ["x", "y"] }]);
+});
+
+it("takes an alert that nobody answered for one that nobody saw", () => {
+  const failure = { type: "failed", commandId: CommandId.make("a") } as const;
+  const unreadable = { type: "unreadable", ids: ["x"] } as const;
+  expect([-1, 0].map((index) => outboxNoticeAnswer(failure, index))).toEqual([
+    "not-shown",
+    "dismiss",
+  ]);
+  expect([-1, 0, 1].map((index) => outboxNoticeAnswer(unreadable, index))).toEqual([
+    "not-shown",
+    "dismiss",
+    "delete",
+  ]);
 });
 
 const presenter = (answers: Array<OutboxNoticeAnswer | "not-shown" | "throws">) => {

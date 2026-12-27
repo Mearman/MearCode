@@ -307,6 +307,42 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
       }),
     );
 
+  // Untraced: every event of a working thread comes by here.
+  const recordReached: CommandOutboxStoreShape["recordReached"] = Effect.fnUntraced(
+    function* (environmentId, { eventLogId, snapshotSequence }) {
+      if (eventLogId === undefined) return;
+      const reached = { eventLogId: serverRunOf(eventLogId), sequence: snapshotSequence };
+      const previous = newest.get(environmentId);
+      const isKnownRun = previous?.eventLogId === reached.eventLogId;
+      if (!isKnownRun || previous.sequence < reached.sequence) newest.set(environmentId, reached);
+      // Another tab or an earlier start may have attempted something before this run.
+      if (!isKnownRun) yield* update((entries) => entries);
+      const lacking = known
+        .filter(
+          (entry) =>
+            entry.environmentId === environmentId &&
+            entry.state === "attempted" &&
+            withCursor(entry.cursors, reached) !== entry.cursors,
+        )
+        .map((entry) => entry.commandId);
+      if (lacking.length === 0) return;
+      yield* addCursor(lacking, reached);
+      known = known.map((entry) =>
+        lacking.includes(entry.commandId)
+          ? { ...entry, cursors: withCursor(entry.cursors, reached) }
+          : entry,
+      );
+    },
+    (effect, environmentId) =>
+      effect.pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not store how far the environment was synced.").pipe(
+            Effect.annotateLogs({ environmentId, cause: error.cause }),
+          ),
+        ),
+      ),
+  );
+
   return {
     update,
     changes: storage.changes ?? Stream.empty,
@@ -328,37 +364,7 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
           : entries,
       ).pipe(Effect.asVoid),
     newestReached: (environmentId) => newest.get(environmentId),
-    recordReached: (environmentId, { eventLogId, snapshotSequence }) =>
-      Effect.gen(function* () {
-        if (eventLogId === undefined) return;
-        const reached = { eventLogId: serverRunOf(eventLogId), sequence: snapshotSequence };
-        const previous = newest.get(environmentId);
-        const isKnownRun = previous?.eventLogId === reached.eventLogId;
-        if (!isKnownRun || previous.sequence < reached.sequence) {
-          newest.set(environmentId, reached);
-        }
-        // Every event of a working thread comes by here. The entries are read for a run that is new
-        // to this process, where another tab or an earlier start may have attempted something.
-        if (!isKnownRun) yield* update((entries) => entries);
-        const lacks = (entry: CommandOutboxEntry) =>
-          entry.environmentId === environmentId &&
-          entry.state === "attempted" &&
-          withCursor(entry.cursors, reached) !== entry.cursors;
-        const lacking = known.filter(lacks).map((entry) => entry.commandId);
-        if (lacking.length === 0) return;
-        yield* addCursor(lacking, reached);
-        known = known.map((entry) =>
-          lacking.includes(entry.commandId)
-            ? { ...entry, cursors: withCursor(entry.cursors, reached) }
-            : entry,
-        );
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("Could not store how far the environment was synced.").pipe(
-            Effect.annotateLogs({ environmentId, cause: error.cause }),
-          ),
-        ),
-      ),
+    recordReached,
   };
 }
 

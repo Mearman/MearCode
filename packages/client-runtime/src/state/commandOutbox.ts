@@ -444,11 +444,9 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
 
   // What the current live replay read first; a change stored after that needs a new replay.
   const replayed = new Map<EnvironmentId, ReadonlySet<CommandId>>();
-  // The live shell is the server's state: it wins over a change made against an older one.
-  // Returns "restart" when the shell moved past a read of the host, so the replay runs again, and
-  // "later" when an entry is left that this session may still deliver.
-  // Untraced: it runs on every shell status of every environment, mostly to read an empty store,
-  // and a traced call captures a stack each time.
+  // Returns "restart" when the shell moved past a read of the host, and "later" when an entry is
+  // left that this session may still deliver. Untraced: it runs on every shell status of every
+  // environment, mostly to read an empty store, and a traced call captures a stack each time.
   const replayOnce = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
     const pending = (yield* read).filter(isPending);
     replayed.set(environmentId, new Set(pending.map((entry) => entry.commandId)));

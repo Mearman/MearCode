@@ -1,10 +1,9 @@
 import {
-  DELETE_UNREADABLE,
-  KEEP_UNREADABLE,
   type OutboxNoticeAnswer,
+  outboxNoticeButtons,
   presentOutboxNotices,
 } from "@t3tools/client-runtime/state/outbox-notices";
-import { getMessages, msg } from "gt-react-native";
+import { getMessages } from "gt-react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -22,16 +21,11 @@ export const installOutboxNotice = () =>
         Dialog.alert(
           m(title),
           m(description),
-          about.type === "failed"
-            ? [{ text: m(msg("Got it")), onPress: () => resolve("dismiss") }]
-            : [
-                { text: m(KEEP_UNREADABLE), style: "cancel", onPress: () => resolve("dismiss") },
-                {
-                  text: m(DELETE_UNREADABLE),
-                  style: "destructive",
-                  onPress: () => resolve("delete"),
-                },
-              ],
+          outboxNoticeButtons(about).map((button) => ({
+            text: m(button.title),
+            style: button.style,
+            onPress: () => resolve(button.answer),
+          })),
           { cancelable: false },
         ),
       );
