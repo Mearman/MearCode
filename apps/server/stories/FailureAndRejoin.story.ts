@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
+  type RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import {
@@ -133,19 +134,17 @@ const userTexts = ({ messages }: OrchestrationV2ThreadProjection) =>
 const shownThread = (client: SyncingClient) =>
   Effect.map(SubscriptionRef.get(client.thread), ({ data }) => Option.getOrThrow(data));
 
-const STEP_KINDS: ReadonlySet<string> = new Set(["assistant_message", "reasoning", "tool_call"]);
 const byId = Order.mapInput(Order.String, ({ id }: { readonly id: string }) => id);
 const encodeProjection = Schema.encodeSync(OrchestrationV2ThreadProjection);
 /**
- * Fails unless `shown` is what `sent` is, but for two things that no app shows.
+ * Fails unless `shown` is what `sent` is. Events add rows as they come and a snapshot sorts them, so messages, nodes and items may be in another order. The order on screen is that of `visibleTurnItems`.
  *
- * Events add rows as they come and a snapshot sorts them, so messages, nodes and items may be in another order. The order on screen is that of `visibleTurnItems`.
- *
- * The server does not record the node of a reply it is still streaming. When the turn is then cut off, a snapshot makes that node from the reply's item, and no event ever has it.
+ * `cutOff` is a run that ended with its server. The server does not record the node of a reply it is still streaming, and a snapshot makes that node from the item that recovery cancelled. No event ever has it, so `shown` may lack the node of a cancelled reply in that run, if it has the reply.
  */
 const assertSameThread = (
   shown: OrchestrationV2ThreadProjection,
   sent: OrchestrationV2ThreadProjection,
+  cutOff?: RunId,
 ) => {
   const [one, other] = [shown, sent].map((projection) => {
     const { messages, nodes, turnItems, ...encoded } = encodeProjection(projection);
@@ -157,9 +156,15 @@ const assertSameThread = (
     };
   });
   const known = new Set(one!.nodes.map(({ id }) => id));
-  const steps = new Set(one!.turnItems.map(({ nodeId }) => nodeId));
+  const cutOffReplies = new Set(
+    one!.turnItems.flatMap(({ type, status, runId, nodeId }) =>
+      type === "assistant_message" && status === "cancelled" && runId === cutOff ? [nodeId] : [],
+    ),
+  );
   const nodes = other!.nodes.filter(
-    ({ id, kind }) => known.has(id) || !STEP_KINDS.has(kind) || !steps.has(id),
+    ({ id, kind, status }) =>
+      known.has(id) ||
+      !(kind === "assistant_message" && status === "cancelled" && cutOffReplies.has(id)),
   );
   assert.deepStrictEqual(one, { ...other!, nodes });
   for (const rows of [one!.messages, one!.nodes, one!.turnItems, one!.runs]) {
@@ -191,12 +196,13 @@ const atOneSequence = <A>(
   );
 
 /**
- * Fails unless each of `clients` shows exactly what a client that starts from nothing is sent, in the thread and in the list, with each entry once.
+ * Fails unless each of `clients` shows exactly what a client that starts from nothing is sent, in the thread and in the list, with each entry once. `cutOff` is that of `assertSameThread`.
  */
 const assertInStep = Effect.fnUntraced(function* (
   clients: ReadonlyArray<SyncingClient>,
   fresh: SyncingClient,
   driver: SyncingClient,
+  cutOff?: RunId,
 ) {
   yield* fresh.untilThread(() => true);
   // Every client is sent this, so all of them come to the same place in the log. Work that ends after its turn may still be written later.
@@ -209,7 +215,7 @@ const assertInStep = Effect.fnUntraced(function* (
       ({ status, sequence }) => ({ live: status === "live", sequence }),
       ({ data }) => Option.exists(data, ({ thread }) => thread.title === title),
     );
-    assertSameThread(Option.getOrThrow(shown.data), Option.getOrThrow(sent.data));
+    assertSameThread(Option.getOrThrow(shown.data), Option.getOrThrow(sent.data), cutOff);
     const [shownList, sentList] = yield* atOneSequence(
       client.list,
       fresh.list,
@@ -238,16 +244,20 @@ describe("a client that comes back", () => {
       const driver = yield* connect;
       const client = yield* connect;
       yield* start(driver, "first");
-      const before = yield* client.untilThread(({ turnItems }) => turnItems.length >= 3);
+      yield* client.untilThread(({ turnItems }) => turnItems.length >= 3);
       yield* client.link.cut;
       yield* client.untilDisconnected;
-      yield* driver.untilThread(({ turnItems }) => turnItems.length >= before.turnItems.length + 3);
+      const cutAt = yield* shownThread(client);
+      const ahead = yield* driver.untilThread(
+        ({ turnItems }) => turnItems.length >= cutAt.turnItems.length + 3,
+      );
+      assert.deepStrictEqual(itemIds(yield* shownThread(client)), itemIds(cutAt));
       const cursor = (yield* SubscriptionRef.get(client.thread)).sequence;
 
       yield* client.link.heal;
       yield* client.networkReturned;
       const rejoined = yield* client.untilThread(
-        ({ turnItems }) => turnItems.length >= before.turnItems.length + 3,
+        ({ turnItems }) => turnItems.length >= ahead.turnItems.length,
       );
       assert.deepStrictEqual(statuses(rejoined), ["running"]);
       const resumed = client.subscriptions.at(-1)!;
@@ -295,7 +305,7 @@ describe("a client that comes back", () => {
       yield* after.untilThread(({ turnItems }) => turnItems.length > written.turnItems.length);
       yield* after.run(interruptThreadTurn({ threadId }));
       yield* client.untilThread((shown) => !statuses(shown).includes("running"));
-      yield* assertInStep([client], yield* connect, after);
+      yield* assertInStep([client], yield* connect, after, continued.runs[0]!.id);
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
