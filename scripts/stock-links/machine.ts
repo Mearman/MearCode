@@ -39,10 +39,9 @@ const decodeToolResult = Schema.decodeUnknownEffect(ToolResult);
 export const until = <A, E, R>(look: Effect.Effect<A | undefined, E, R>) =>
   look.pipe(
     Effect.repeat({
-      until: (found) => found !== undefined,
+      until: (found): found is A => found !== undefined,
       schedule: Schedule.spaced("200 millis"),
     }),
-    Effect.flatMap((found) => (found === undefined ? Effect.never : Effect.succeed(found))),
   );
 
 /** The T3 tools of the thread whose agent was sent `check:lend <word>`, as that agent has them. */
