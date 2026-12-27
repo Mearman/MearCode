@@ -1,6 +1,7 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
+  blockingUnreadableFields,
   isCompactionCommandMessage,
   type OrchestrationV2ProviderCapabilities,
 } from "@t3tools/contracts/orchestrationV2";
@@ -287,19 +288,23 @@ export function deriveThreadQueueWorkflowState(
     };
   });
 
+  // The server starts nothing in a thread whose settings it cannot read.
+  const canRun = blockingUnreadableFields(projection.thread).length === 0;
   return {
     activeRun,
     queuedRuns,
     isHeld: projection.runs.some((run) => run.status === "queued" && run.queueHeld === true),
     canSendNow:
+      canRun &&
       activeRun === null &&
       projection.thread.archivedAt == null &&
       projection.thread.deletedAt == null,
     canPromoteToSteer:
-      promoteSkipsCompaction ||
-      ((activeRun?.status === "preparing" || activeRun?.status === "starting") &&
-        (capabilities === undefined || canSteer)) ||
-      (hasSteerableProviderTurn && canSteer),
+      canRun &&
+      (promoteSkipsCompaction ||
+        ((activeRun?.status === "preparing" || activeRun?.status === "starting") &&
+          (capabilities === undefined || canSteer)) ||
+        (hasSteerableProviderTurn && canSteer)),
     promoteSkipsCompaction,
   };
 }

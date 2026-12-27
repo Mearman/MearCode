@@ -371,10 +371,19 @@ describe("thread execution presentation", () => {
       held: true,
       expected: true,
     },
-  ])("decides whether Resume can start with $name", ({ requests, runId, held, expected }) => {
+    {
+      name: "a held queue of a thread whose settings cannot be read",
+      requests: [],
+      runId: null,
+      held: true,
+      unreadableFields: ["runtimeMode"],
+      expected: false,
+    },
+  ])("decides whether Resume can start with $name", (input) => {
+    const { requests, runId, held, unreadableFields, expected } = input;
     expect(
       canResumeThread(
-        { runtimeRequests: requests },
+        { thread: { ...v2Projection.thread, unreadableFields }, runtimeRequests: requests },
         runId === null ? null : RunId.make(runId),
         held,
       ),
