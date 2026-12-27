@@ -88,7 +88,7 @@ export const unpackedRelease = Effect.fn("unpackedRelease")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = path.join(cache, archive.sha256);
-  const executable = path.join(directory, archive.name.replace(/\.tar\.gz$/, ""), "t3");
+  const executable = path.join(directory, "t3");
   if (yield* fs.exists(executable)) return executable;
 
   yield* Effect.log(`Downloading ${archive.name}.`);
@@ -113,9 +113,10 @@ export const unpackedRelease = Effect.fn("unpackedRelease")(function* (
   const unpacked = path.join(partial, "unpacked");
   yield* fs.writeFile(file, bytes);
   yield* fs.makeDirectory(unpacked);
+  // Everything is in one folder, whose name has the version in some archives and not in others.
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const exitCode = yield* spawner.exitCode(
-    ChildProcess.make("tar", ["-xzf", file, "-C", unpacked]),
+    ChildProcess.make("tar", ["-xzf", file, "-C", unpacked, "--strip-components=1"]),
   );
   if (Number(exitCode) !== 0) {
     return yield* new StockReleaseError({ message: `tar could not unpack ${archive.name}.` });
