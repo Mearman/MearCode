@@ -2352,6 +2352,75 @@ it.effect("a Stop repeated after it cancelled a queued continuation is accepted"
   }).pipe(Effect.provide(makeLayer())),
 );
 
+it.effect("a send that could not join the running turn records why it queued", () => {
+  const projectId = ProjectId.make("project:queued-because");
+  const threadId = ThreadId.make("thread:queued-because");
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const send = (mode: "auto" | "steer" | "queue", key: string) =>
+      threads.sendToThread({
+        projectId,
+        threadId,
+        commandId: CommandId.make(`${threadId}:${key}`),
+        messageId: MessageId.make(`${threadId}:${key}`),
+        text: key,
+        attachments: [],
+        mode,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`${threadId}:create`),
+      threadId,
+      projectId,
+      title: "Queued because",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const started = yield* send("auto", "first");
+    expect(started.delivery).toBe("started");
+    expect(started.run.queuedBecause).toBeUndefined();
+
+    // The first turn has not reached its provider, so nothing can join it yet.
+    const automatic = yield* send("auto", "automatic");
+    expect(automatic.delivery).toBe("queued");
+    expect(automatic.run.queuedBecause).toBe("turn_starting");
+    expect((yield* send("steer", "steer")).run.queuedBecause).toBe("turn_starting");
+
+    const chosen = yield* send("queue", "chosen");
+    expect(chosen.delivery).toBe("queued");
+    expect(chosen.run.queuedBecause).toBeUndefined();
+
+    // A writer that read the run before it was recorded leaves it as it was, and so does a replay.
+    const { queuedBecause: _dropped, ...stale } = automatic.run;
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make(`${threadId}:stale-write`),
+          type: "run.updated",
+          threadId,
+          runId: stale.id,
+          occurredAt: yield* DateTime.now,
+          payload: stale,
+        },
+      ],
+    });
+    expect(yield* send("auto", "automatic")).toMatchObject({
+      delivery: "queued",
+      dispatch: { replayed: true },
+      run: { id: automatic.run.id, queuedBecause: "turn_starting" },
+    });
+  }).pipe(Effect.provide(makeLayer()));
+});
+
 it.effect("an agent's interrupt of its queued message can be repeated under its id", () =>
   Effect.gen(function* () {
     const threads = yield* ThreadManagementService.ThreadManagementService;
