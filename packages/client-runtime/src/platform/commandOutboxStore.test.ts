@@ -14,6 +14,7 @@ const ENVIRONMENT = EnvironmentId.make("environment");
 const device = (initial: Record<string, string> = {}) => {
   const files = new Map(Object.entries(initial));
   const failing = new Set<"write" | "remove">();
+  const written: Array<string> = [];
   let reads = 0;
   const failIf = (step: "write" | "remove") => {
     if (failing.has(step)) throw new Error("disk full");
@@ -21,6 +22,7 @@ const device = (initial: Record<string, string> = {}) => {
   return {
     files,
     failing,
+    written,
     reads: () => reads,
     start: () =>
       makeCommandOutboxStore(
@@ -32,6 +34,7 @@ const device = (initial: Record<string, string> = {}) => {
             },
             write: async (name, text) => {
               failIf("write");
+              written.push(name);
               files.set(name, text);
             },
             remove: async (name) => {
@@ -102,20 +105,32 @@ it.effect("imports what the version before stored, once, and keeps what it canno
       },
       { commandId: "sent", state: "attempted", cursors: [] },
     ]);
-    expect(imported.unreadable).toEqual([unreadable]);
+    expect(imported.unreadable).toEqual([{ id: "odd", kept: false }]);
     expect(files.has(LEGACY)).toBe(false);
 
     // What cannot be read outlives every change, the removal of its environment included.
     yield* store.clearEnvironment(ENVIRONMENT);
-    expect(yield* read(start())).toEqual({ entries: [], unreadable: [unreadable] });
+    expect(yield* read(start())).toEqual({
+      entries: [],
+      unreadable: [{ id: "odd", kept: false }],
+    });
+    expect(files.get(OUTBOX)).toContain(JSON.stringify(unreadable));
+
+    // Told of it, the person keeps it, and deletes it after all.
+    yield* store.settleUnreadable(["odd"], "keep");
+    expect((yield* read(start())).unreadable).toEqual([{ id: "odd", kept: true }]);
+    expect(files.get(OUTBOX)).toContain(JSON.stringify(unreadable));
+    yield* store.settleUnreadable(["odd"], "delete");
+    expect(files.get(OUTBOX)).not.toContain("odd");
   }),
 );
 
 it.effect("keeps text that is no document at all", () =>
   Effect.gen(function* () {
     const { start } = device({ [LEGACY]: "{ cut off" });
-    expect((yield* read(start())).unreadable).toEqual(["{ cut off"]);
-    expect((yield* read(start())).unreadable).toEqual(["{ cut off"]);
+    const unreadable = [{ id: JSON.stringify("{ cut off"), kept: false }];
+    expect((yield* read(start())).unreadable).toEqual(unreadable);
+    expect((yield* read(start())).unreadable).toEqual(unreadable);
   }),
 );
 
@@ -127,7 +142,7 @@ it.effect("reads the files once, and a failed write is reported and changes noth
     const before = reads();
     yield* read(store);
     yield* read(store);
-    expect(reads() - before).toBe(2);
+    expect(reads() - before).toBe(3);
 
     failing.add("write");
     const failed = yield* Effect.flip(store.update((stored) => [...stored, entry("b")]));
@@ -139,7 +154,7 @@ it.effect("reads the files once, and a failed write is reported and changes noth
 
 it.effect("adds each run of the server that is reached to attempted entries only", () =>
   Effect.gen(function* () {
-    const { start } = device();
+    const { start, written } = device();
     const before = start();
     yield* before.update(() => [
       entry("sent", { state: "attempted", cursors: [{ eventLogId: "one", sequence: 5 }] }),
@@ -148,6 +163,8 @@ it.effect("adds each run of the server that is reached to attempted entries only
     ]);
     yield* before.recordReached(ENVIRONMENT, { eventLogId: "one", snapshotSequence: 7 });
     yield* before.recordReached(ENVIRONMENT, { eventLogId: "one", snapshotSequence: 6 });
+    // A thread at work adds a point with every batch, which does not write the entries again.
+    expect(written).toEqual([OUTBOX, "command-outbox-cursors.json"]);
 
     // After a restart, the first sync is with a restored server: its history is shorter.
     const store = start();
@@ -161,5 +178,11 @@ it.effect("adds each run of the server that is reached to attempted entries only
       [],
       [],
     ]);
+
+    // Later attempts of an entry that went back to waiting start from nothing.
+    yield* store.update((stored) =>
+      stored.map((stale) => ({ ...stale, state: "waiting" as const, cursors: [] })),
+    );
+    expect((yield* read(start())).entries.map(({ cursors }) => cursors)).toEqual([[], [], []]);
   }),
 );

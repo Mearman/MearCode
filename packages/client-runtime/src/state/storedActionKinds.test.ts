@@ -149,7 +149,9 @@ describe("what is sent for an entry that waited", () => {
   it.each(Object.values(TABLE))("$action.type", ({ action, mearcode, stock }) => {
     expect(sent(action, true)).toEqual(mearcode);
     expect(sent(action, false)).toEqual(stock);
-    expect(JSON.stringify([mearcode, stock])).not.toContain("deliveryIntent");
+    for (const command of [...sent(action, true), ...sent(action, false)]) {
+      expect(command).not.toHaveProperty("deliveryIntent");
+    }
   });
 
   it("stops only the named run on a stock server", () => {
