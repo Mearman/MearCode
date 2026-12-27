@@ -302,9 +302,11 @@ function BlockedPathNotices(props: { readonly presentation: EnvironmentPresentat
       <Text fontSize={12} color={theme.warningForeground} numberOfLines={0}>
         {notice.title}
       </Text>
-      <Text fontSize={12} color={theme.foreground} numberOfLines={0}>
-        {notice.fix}
-      </Text>
+      {notice.fix === null ? null : (
+        <Text fontSize={12} color={theme.foreground} numberOfLines={0}>
+          {notice.fix}
+        </Text>
+      )}
       <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
         {notice.detail}
       </Text>

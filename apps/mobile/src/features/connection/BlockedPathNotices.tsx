@@ -16,7 +16,7 @@ export function BlockedPathNotices(props: {
   return blockedPathNotices(props.hostLabel, props.serverConfig, nowMs, m).map((notice) => (
     <View key={notice.key} className="mt-1 gap-0.5">
       <Text className="text-xs text-warning-foreground">{notice.title}</Text>
-      <Text className="text-xs text-foreground">{notice.fix}</Text>
+      {notice.fix === null ? null : <Text className="text-xs text-foreground">{notice.fix}</Text>}
       <Text className="text-xs text-foreground-muted">{notice.detail}</Text>
     </View>
   ));

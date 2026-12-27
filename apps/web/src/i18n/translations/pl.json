@@ -919,15 +919,33 @@
   "72d2344578b842af": "Odczyt zapisanego sekretu",
   "3e09ff433f5b54c8": "Wyszukiwanie wcześniejszych sesji",
   "1767dbb387946417": [["path"], " na ", ["host"], " nie odpowiada"],
+  "398e482215da7b2d": ["Na ", ["host"], " otwórz Ustawienia systemowe > Prywatność i ochrona > Pełny dostęp do dysku i dodaj program uruchamiany przez usługę w tle. Następnie uruchom ponownie usługę w tle."],
+  "520f554de8c9d5fe": ["Na ", ["host"], " otwórz Ustawienia systemowe > Prywatność i ochrona > Pełny dostęp do dysku i dodaj ", ["program"], ". Następnie uruchom ponownie usługę w tle."],
+  "9873b5bb7d67703d": ["Na ", ["host"], " otwórz Ustawienia systemowe > Ogólne > Udostępnianie, wybierz przycisk informacji obok „Zdalne logowanie” i włącz „Daj użytkownikom zdalnym pełny dostęp do dysku”. Następnie połącz się ponownie przez SSH i uruchom T3 Code ponownie."],
+  "064c11db75797d85": ["Na ", ["host"], " otwórz Ustawienia systemowe > Prywatność i ochrona > Pliki i foldery lub Pełny dostęp do dysku i zezwól aplikacji terminala, z której uruchomiono T3 Code. Następnie uruchom ponownie tę aplikację i T3 Code."],
   "1f742e6c48dbdf4c": ["T3 Code nie ma uprawnień do odczytu ", ["path"], " na ", ["host"]],
   "46c7331edc3bc6c7": ["macOS nie pozwala T3 Code odczytać ", ["path"], " na ", ["host"]],
   "1d363b8e81d6c5ae": ["Na ", ["host"], " odpowiedz na prośby macOS o dostęp. Jeśli ścieżka jest na dysku sieciowym lub zewnętrznym, sprawdź, czy dysk jest podłączony."],
   "da1f4b1701cc8241": ["Na ", ["host"], " sprawdź, czy dysk lub udział sieciowy z tą ścieżką jest podłączony."],
+  "1db307be4cfef203": ["Zauważono ", ["when"]],
+  "4cbed98c391d302f": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Na ", ["host"], " zablokowane są jeszcze ", ["count"], " miejsca"],
+        "many": ["Na ", ["host"], " zablokowanych jest jeszcze ", ["count"], " miejsc"],
+        "one": ["Na ", ["host"], " zablokowane jest jeszcze ", ["count"], " miejsce"],
+        "other": ["Na ", ["host"], " zablokowanych jest jeszcze ", ["count"], " miejsca"]
+      }
+    ]
+  ],
   "8156cb339ecceae4": ["Na ", ["host"], " nadaj użytkownikowi, który uruchamia T3 Code, uprawnienia do odczytu tej ścieżki."],
   "958210c4f9f19f33": ["Na ", ["host"], " otwórz Ustawienia systemowe > Prywatność i ochrona > Pliki i foldery lub Pełny dostęp do dysku i zezwól T3 Code. Następnie uruchom T3 Code ponownie."],
-  "04ccad333edc8e4d": ["zauważono ", ["when"]],
   "33e7f17029dcba7d": ["T3 Code na ", ["host"], " nie może użyć potrzebnego pliku lub folderu"],
   "63621f23c88d1c18": ["Osoba z uprawnieniami do utrzymania ", ["host"], " może zobaczyć, o co chodzi i jak to naprawić."],
+  "4d76c55c33a91e34": ["jeszcze ", ["count"]],
+  "cc00f03d51f8ab5c": "Plik lub folder",
   "9c707077ee352c90": ["Ten klient nie jest obsługiwany przez ten serwer. Zaktualizuj aplikację lub użyj zgodnego wydania, aby połączyć się z ", ["host"], "."],
   "c74f5d4944999841": ["Ten klient wymaga nowszego serwera. Zaktualizuj T3 Code na ", ["host"], ", aby się połączyć."],
   "061db4286660c980": "To urządzenie jest offline",

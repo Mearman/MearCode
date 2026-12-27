@@ -21,7 +21,9 @@ export function BlockedPathNotices({
       {notices.map((notice) => (
         <li key={notice.key}>
           <p className="wrap-anywhere text-warning-foreground">{notice.title}</p>
-          <p className="text-foreground">{notice.fix}</p>
+          {notice.fix === null ? null : (
+            <p className="wrap-anywhere text-foreground">{notice.fix}</p>
+          )}
           <p className="text-muted-foreground">{notice.detail}</p>
         </li>
       ))}
