@@ -257,6 +257,8 @@ function decide(files, packages, full) {
       release_smoke: scriptsChanged,
       // Reads what contracts encodes with the pinned upstream release.
       stock_decode: has("@t3tools/contracts") || scriptsChanged,
+      // Drives the web client and the server against the pinned upstream release.
+      stock_clients: has("t3") || has("@t3tools/web") || scriptsChanged,
       mobile_native: files === null || files.some((file) => MOBILE_NATIVE.test(file)),
       mobile_bundle: has("@t3tools/mobile") || has("@t3tools/mobile-nitro"),
     },

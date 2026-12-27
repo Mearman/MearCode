@@ -196,9 +196,9 @@ const question = Schema.Struct({
 const PendingRequestTool = Tool.make("t3_pending_request", {
   ...commandTool,
   description:
-    "Pending user questions in a thread. Omit `threadId` for this thread. list: their ids, paged; approvals are not listed. read: one by `requestId`. respond: answer one with `answers`; this cannot approve a permission request.",
+    "Pending user questions in a thread. Omit `threadId` for this thread. list: their ids, paged; approvals are not listed. read: one by `requestId`. respond: answer one with `answers`; this cannot approve a permission request. relay: when the user must answer another thread's question, show them the original here instead of asking it yourself; their answer goes to that thread, not to you.",
   parameters: Schema.Struct({
-    action: Schema.Literals(["list", "read", "respond"]),
+    action: Schema.Literals(["list", "read", "respond", "relay"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     requestId: Schema.optional(RuntimeRequestId),
@@ -216,6 +216,7 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
       requestId: RuntimeRequestId,
       questions: Schema.Array(question),
     }),
+    Schema.Struct({ relayed: Schema.Literal(true), requestId: RuntimeRequestId }),
     OrchestrationV2DispatchCommandResult,
   ]),
 })

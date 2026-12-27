@@ -24,6 +24,8 @@ import { threadIssueKeysEqual } from "@t3tools/contracts/issue";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  MAX_THREAD_RELAYED_QUESTIONS,
+  sameRelayedQuestion,
   type OrchestrationV2RefusalReason,
   type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationV2SearchThreadInput,
@@ -970,6 +972,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.tag.set":
     case "thread.group.set":
     case "thread.tool-overrides.set":
+    case "thread.question-relay.set":
     case "thread.visit":
     case "thread.mark-unread":
     case "thread.metadata.update":
@@ -1059,6 +1062,7 @@ function isAllowedOnImportedThread(command: OrchestrationV2ServerCommand): boole
     case "thread.active.reorder":
     case "thread.tag.set":
     case "thread.group.set":
+    case "thread.question-relay.set":
     case "thread.visit":
     case "thread.mark-unread":
     case "thread.pull-request.link":
@@ -5704,6 +5708,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.tag.set"
           | "thread.group.set"
           | "thread.tool-overrides.set"
+          | "thread.question-relay.set"
           | "thread.active.reorder"
           | "thread.mark-unread"
           | "thread.metadata.update"
@@ -6307,6 +6312,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
+    // Clients hide a closed question by themselves, so the list is only tidied as it is written.
+    // One on another environment has no record here and stays until removed or replaced.
+    const openRelayedQuestions =
+      command.type === "thread.question-relay.set"
+        ? yield* Effect.filter(thread.relayedQuestions ?? [], ({ threadId, requestId }) =>
+            projectionStore.getRuntimeRequest(threadId, requestId).pipe(
+              Effect.map((request) => request === undefined || request.status === "pending"),
+              Effect.orElseSucceed(() => true),
+            ),
+          )
+        : [];
+
     const now = yield* DateTime.now;
     if (toolOverridesChanged) {
       const projection = yield* loadProjectionForCommand(
@@ -6597,6 +6614,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         case "thread.tool-overrides.set":
           return { ...thread, toolOverrides: command.toolOverrides };
+        case "thread.question-relay.set": {
+          const others = openRelayedQuestions.filter(
+            (relayed) => !sameRelayedQuestion(relayed, command.question),
+          );
+          return {
+            ...thread,
+            relayedQuestions: command.relayed
+              ? [...others, command.question].slice(-MAX_THREAD_RELAYED_QUESTIONS)
+              : others,
+          };
+        }
         case "thread.group.set":
           return groupSnoozedUntil === null
             ? { ...thread, group: command.group }
@@ -7157,6 +7185,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.tags-updated" as const;
         // Like a tag, a group is organization and not activity. Older clients decode this event.
         case "thread.group.set":
+          return "thread.tags-updated" as const;
+        // Not activity either, and older clients decode this event.
+        case "thread.question-relay.set":
           return "thread.tags-updated" as const;
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
@@ -19973,6 +20004,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.tag.set":
       case "thread.group.set":
       case "thread.tool-overrides.set":
+      case "thread.question-relay.set":
       case "thread.mark-unread":
       case "thread.pull-request.link":
       case "thread.pull-request.unlink":

@@ -234,7 +234,7 @@ export const orchestratorMcpQuestionBlocksSend = (
   threadId: string,
   requestIds: ReadonlyArray<string>,
 ): string =>
-  `Nothing was sent: thread ${threadId} is waiting on a question, and a message cannot reach it. Read the question with t3_pending_request action read, threadId ${threadId}, and requestId ${requestIds.join(" or ")}. Answer it with action respond only when the answer follows from the user's instructions; otherwise ask the user. Never guess an answer.`;
+  `Nothing was sent: thread ${threadId} is waiting on a question, and a message cannot reach it. Read the question with t3_pending_request action read, threadId ${threadId}, and requestId ${requestIds.join(" or ")}. Answer it with action respond only when the answer follows from the user's instructions; otherwise show the user the original with action relay instead of asking it yourself. Never guess an answer.`;
 
 /** Why `t3_thread_send` refused a subagent its provider runs. Nothing was sent or claimed. */
 export const orchestratorMcpReadOnlySubagentSend = (input: {
@@ -343,7 +343,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:
-      "A question blocks the child and ends a wait. Answer via `t3_pending_request` on `childThreadId`, or the user does.",
+      "A question blocks the child and ends a wait. Answer or relay it via `t3_pending_request` on `childThreadId`.",
   }),
   pendingApproval: Schema.NullOr(
     Schema.Struct({ requestId: RuntimeRequestId, kind: ProviderRequestKind, runId: RunId }),
