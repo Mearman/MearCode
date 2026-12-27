@@ -904,19 +904,20 @@ describe("pending requests without their thread", () => {
       const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };
       const supervisor = yield* makeSupervisor({ reads: [], commands: [], capability: false });
       const page = read("rm -r build", false);
-      const { atoms, registry } = yield* mountAtoms(
+      const pages = pagesInTurn([
+        {
+          ...page,
+          runtimeRequests: page.runtimeRequests.filter((entry) => entry.id === "question"),
+          turnItems: [question],
+        },
+      ]);
+      let slow = false;
+      const { atoms, registry, shell } = yield* mountAtoms(
         supervisor,
         waiting("item-secret", 1),
-        Layer.succeed(
-          ThreadSnapshotLoader.ThreadSnapshotLoader,
-          pagesInTurn([
-            {
-              ...page,
-              runtimeRequests: page.runtimeRequests.filter((entry) => entry.id === "question"),
-              turnItems: [question],
-            },
-          ]),
-        ),
+        Layer.succeed(ThreadSnapshotLoader.ThreadSnapshotLoader, {
+          load: () => Effect.suspend(() => (slow ? Effect.never : pages.load())),
+        }),
       );
       yield* AtomRegistry.toStream(registry, atoms.loadFailedAtom(ref)).pipe(
         Stream.filter((value) => value),
@@ -926,6 +927,12 @@ describe("pending requests without their thread", () => {
       expect(registry.get(atoms.pendingRequestsAtom(ref))?.userInputs).toMatchObject([
         { requestId: "question" },
       ]);
+
+      // Until the page is read again, the last one says nothing about a newly named request.
+      slow = true;
+      registry.set(shell, waiting("approval", 2));
+      expect(registry.get(atoms.pendingRequestsAtom(ref))).toBeNull();
+      expect(registry.get(atoms.waitingRequestsAtom(ref))).toBeNull();
     }),
   );
 
@@ -966,6 +973,9 @@ describe("pending requests without their thread", () => {
       lost = true;
       const namesAnother = Effect.fnUntraced(function* (ids: ReadonlyArray<string>) {
         registry.set(shell, listing("approval", ids));
+        // Not yet read, which must not pass for read and closed.
+        expect(registry.get(atoms.pendingRequestsAtom(ref))).toBeNull();
+        expect(registry.get(atoms.waitingRequestsAtom(ref))).toBeNull();
         const failed = yield* Effect.forkChild(
           AtomRegistry.toStream(registry, atoms.loadFailedAtom(ref)).pipe(
             Stream.filter((value) => value),
