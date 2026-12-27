@@ -1,4 +1,5 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -80,6 +81,12 @@ describe("planClaudeSkillDispatch", () => {
     "请用，/review",
     "(/review)",
     "/team:review, then stop",
+    "@docs/plan.md",
+    "Follow @docs/plan.md",
+    "(@docs/plan.md)",
+    '@"docs/the plan.md"',
+    "@agent-review",
+    "[plan](t3-context://v1/thread/plan)",
   ])("a sibling's title runs nothing in the task that is told of it: %s", (title) => {
     const siblings = (task: { title: string | null; prompt: string }) =>
       withSiblingTasks(
@@ -104,6 +111,10 @@ describe("planClaudeSkillDispatch", () => {
       expect(prompt).not.toMatch(/[$€/](?:team:)?review/u);
       // Pi takes any text after a currency sign as a skill's name.
       expect(prompt).not.toMatch(/\p{Sc}[^\s\u2060]/u);
+      // Claude Code attaches the file or runs the agent named after an `@`, wherever that is.
+      expect(prompt).not.toMatch(/@[^\s\u2060]/u);
+      // A linked machine reads the list as part of the message, with its references.
+      expect(projectComposerContextForProvider({ text: prompt, records: [] })).toBe(prompt);
     }
   });
 

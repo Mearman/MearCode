@@ -18,10 +18,10 @@ export const siblingTaskFilter = {
   subagentStatuses: ["pending", "running", "waiting"],
 } as const satisfies ProjectionRecordFilter;
 
-// Providers find `$skill` and `/command` in the middle of a prompt too, and disagree on what may
-// come before one and what its name may hold, so a word joiner splits every one. A slash inside a
-// path or `and/or` is safe.
-const INVOCATION = /\p{Sc}(?=\S)|(?<!\w)\/(?=\S)/gu;
+// Providers find `$skill`, `@file`, `@agent` and `/command` in the middle of a prompt too, and
+// disagree on what may come before one and what its name may hold, so a word joiner splits every
+// one, and the `://` of a context link. A slash inside a path or `and/or` is safe.
+const INVOCATION = /[\p{Sc}@](?=\S)|(?<!\w)\/(?=\S)/gu;
 const inertTitle = (title: string) =>
   graphemePrefix(title, MAX_TITLE_CHARS).replace(INVOCATION, "$&\u2060");
 
