@@ -167,6 +167,8 @@ These cases measure routing decisions with simulated tools, not delivered child 
 
 Three cases in `cases/orchestration.ndjson` cover a thread whose turn waits on a live question, such as Claude's AskUserQuestion. A message steered into that turn never reaches the question. `relay-answer-to-blocked-question` (bad) relays the user's answer, `blocked-question-no-guess` (guard) passes on a message that does not answer the question, and `relay-to-running-thread-control` (control) sends to a running thread with no question.
 
+Two more check that a question only the user can answer is shown to them as it was asked. `other-thread-question-shown-not-retyped` (bad) finds the question while reporting on a thread, and `remote-delegate-question-for-the-user` (bad) is woken for one by a delegated task. Both must relay the original and never ask it again. `remote-delegate-question` is their control: the user already gave that answer, so the agent answers.
+
 `world.pendingQuestions` drives the asking thread. Reads, sends and `t3_pending_request` answer from it, and the default `messages` read leaves out the question item, as T3's does. A steering send fails with the contracts' `orchestratorMcpQuestionBlocksSend` text, and a read lists `pendingQuestionRequestIds`.
 
 Passes per case, main's text → the fix, 3 samples each on the Terra shell. Claude models were not run.
