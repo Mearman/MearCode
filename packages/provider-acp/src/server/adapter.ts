@@ -11453,6 +11453,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               for (const toolCallId of released) next.delete(toolCallId);
               return next;
             });
+            // Its exit may never be reported, so it keeps agy without pinning the session.
+            for (const toolCallId of released) holdExpiredCommandIds.add(toolCallId);
             yield* Effect.logWarning("orchestration-v2.acp-detached-awaited-command-released", {
               driver,
               toolCallIds: [...released],
