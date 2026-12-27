@@ -807,7 +807,7 @@ function NodeDetails({
                   : ""}
               </>
             }
-            below={
+            detail={
               environment.connection.phase === "connected" ? (
                 <BlockedPathNotices
                   hostLabel={environment.label}

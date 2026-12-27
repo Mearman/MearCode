@@ -378,12 +378,6 @@ export function SavedBackendListRow({
               onToggle={() => setDiagnosisOpen((open) => !open)}
             />
           ) : null}
-          {enabled && isConnected ? (
-            <BlockedPathNotices
-              hostLabel={environment.label}
-              serverConfig={environment.serverConfig}
-            />
-          ) : null}
           {serverUpdateState.status !== "idle" ? (
             <div className="mt-1 max-w-md">
               <ServerUpdateProgress state={serverUpdateState} />
@@ -393,6 +387,12 @@ export function SavedBackendListRow({
       }
       detail={
         <>
+          {enabled && isConnected ? (
+            <BlockedPathNotices
+              hostLabel={environment.label}
+              serverConfig={environment.serverConfig}
+            />
+          ) : null}
           {diagnosis && diagnosisOpen ? (
             <ConnectionDiagnosisPanel
               hostLabel={environment.label}
