@@ -1027,6 +1027,55 @@ describe("Spec: Turns cut by a lost provider", () => {
     );
   });
 
+  it.effect("says why at once when a starting continuation's provider is removed", () => {
+    let registered = true;
+    const removable = Story.make({
+      name: "cut-removed-while-starting",
+      continueThreadsAfterServerUpdate: true,
+      providers: {
+        codex_work: {
+          driver: "codex",
+          scriptOpenSession: true,
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+          registered: () => registered,
+        },
+      },
+    });
+    const t1 = Thread.ref("cut-removed-while-starting");
+    return removable(
+      runningScripted(t1),
+      lostWhileRunning(t1),
+      Story.updateSettings({ providerInstances: {} }),
+      Story.run(
+        "remove the provider instance",
+        Effect.sync(() => {
+          registered = false;
+        }),
+      ),
+      Story.fail(
+        Provider.openSession,
+        (call) =>
+          new ProviderAdapter.ProviderAdapterOpenSessionError({
+            driver: call.driver,
+            providerSessionId: call.providerSessionId,
+            cause: "Provider configuration changed before session start.",
+          }),
+      ),
+      // Before a continuation that failed to start is started again, which takes a minute.
+      everyAttempt,
+      Story.runs(t1, ["cancelled", "failed"]),
+      refused(t1),
+      Story.projection(t1, (p) =>
+        assert.deepEqual(
+          p.turnItems.filter((item) => item.runId === p.runs[1]?.id && item.type === "error"),
+          [],
+        ),
+      ),
+      Story.advance("5 minutes"),
+      Story.projection(t1, (p) => assert.lengthOf(notices(p), 1)),
+    );
+  });
+
   it.effect("keeps a queued agent message held when a starting continuation is refused", () => {
     const { scripted } = startingProvider("cut-off-queued");
     const t1 = Thread.ref("cut-off-queued");

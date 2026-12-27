@@ -28,13 +28,13 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import {
   classifyCodexManagedError,
   isCodexRejectedAudioInput,
 } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
-import { instanceDisabledForProject } from "@t3tools/shared/queueWait";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import * as Cause from "effect/Cause";
@@ -1348,8 +1348,8 @@ export const layer: Layer.Layer<
           ? projection.messages.find((source) => source.id === resumeSource.userMessageId)
           : undefined;
       const providerMessage = unsentResumeMessage ?? message;
-      // A provider can be turned off after a continuation is dispatched, and a disabled instance
-      // still opens a session.
+      // A provider can be turned off or removed after a continuation is dispatched, and a disabled
+      // instance still opens a session. This is the check dispatch makes.
       const refuseDisabledContinuation = Effect.fn(
         "ProviderTurnStartService.refuseDisabledContinuation",
       )(function* () {
@@ -1358,7 +1358,11 @@ export const layer: Layer.Layer<
         const message = continuationRefusedNotice("instance-disabled");
         if (
           message === undefined ||
-          !instanceDisabledForProject(settings, projection.thread.projectId, run.providerInstanceId)
+          resolveProjectProviderInstanceEnabled(
+            settings,
+            projection.thread.projectId,
+            run.providerInstanceId,
+          )
         )
           return false;
         yield* writeBeforeStart({
