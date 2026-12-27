@@ -61,6 +61,8 @@ export class EnvironmentProcessError extends Schema.TaggedError<EnvironmentProce
 }
 
 export interface EnvironmentOptions {
+  /** What it is called on every device. Without it, its key in `make`. */
+  readonly label?: string;
   /**
    * Holds the server's data and its home folder. It has to be inside the system's temporary folder,
    * and so does whatever the links in it lead to.
@@ -81,6 +83,8 @@ export interface EnvironmentOptions {
   };
   /** Its `T3CODE_FEATURE_FLAGS`. Every flag is off without it. */
   readonly featureFlags?: string;
+  /** A PEM file of certificates that it trusts besides the usual ones. */
+  readonly trustedCertificates?: string;
   /** Fails a start that takes longer. Without it a start waits as long as its caller does. */
   readonly startLimit?: Duration.Duration;
 }
@@ -144,6 +148,7 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
     servesClient = false,
     settings,
     featureFlags = "",
+    trustedCertificates,
     startLimit = Duration.infinity,
   }: EnvironmentOptions,
 ) {
@@ -213,6 +218,7 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
         T3CODE_ENVIRONMENT_LABEL: name,
         // Always set: a server without it takes the one that the login shell exports.
         T3CODE_FEATURE_FLAGS: featureFlags,
+        ...(trustedCertificates === undefined ? {} : { NODE_EXTRA_CA_CERTS: trustedCertificates }),
       },
       stdin: "ignore",
       stdout: "pipe",
@@ -434,7 +440,7 @@ export const make = Effect.fn("Topology.make")(function* <Name extends string>(
   const started = yield* Effect.forEach(
     places,
     ([name, baseDir, environmentOptions]) =>
-      makeEnvironment(name, baseDir, environmentOptions).pipe(
+      makeEnvironment(environmentOptions.label ?? name, baseDir, environmentOptions).pipe(
         Effect.tap((environment) => environment.start),
         Effect.map((environment) => [name, environment] as const),
       ),

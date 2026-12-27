@@ -2,7 +2,7 @@
 /**
  * An ACP agent that does what the message says, so that a client can be checked by its replies.
  * What a person chose is in the reply, because an agent that goes on whatever it is told proves
- * nothing about the answer. `journey.ts` sends the messages.
+ * nothing about the answer. `journey.ts` and `../stock-links/journey.ts` send the messages.
  */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -21,6 +21,7 @@ interface Message {
 
 const answers = new Map<string, (result: unknown) => void>();
 const running = new Map<string, AbortController>();
+const folders = new Map<string, string>();
 let requests = 0;
 
 const send = (message: Message & { readonly error?: unknown }) =>
@@ -45,7 +46,8 @@ async function told(name: string, signal: AbortSignal) {
 }
 
 async function prompt(sessionId: string, text: string, signal: AbortSignal) {
-  const [, instruction, word = ""] = /check:(\w+)(?: (\w+))?/.exec(text) ?? [];
+  // The last one, since a thread that moved here brings its earlier messages in front of the new one.
+  const [, instruction, word = ""] = [...text.matchAll(/check:(\w+)(?: ([\w-]+))?/g)].at(-1) ?? [];
   const say = (reply: string) =>
     send({
       method: "session/update",
@@ -105,6 +107,29 @@ async function prompt(sessionId: string, text: string, signal: AbortSignal) {
       });
       return say(`approval ${String(answer.outcome?.optionId)}`);
     }
+    case "lend": {
+      // Whoever reads the file can use this thread's own T3 tools until it says it is done.
+      const { T3_ACP_MCP_ENDPOINT: endpoint, T3_ACP_MCP_AUTHORIZATION: authorization } =
+        process.env;
+      const file = NodePath.join(directory, `lent-${word}`);
+      NodeFS.writeFileSync(
+        `${file}.partial`,
+        JSON.stringify({ endpoint, authorization, folder: folders.get(sessionId) }),
+        { mode: 0o600 },
+      );
+      NodeFS.renameSync(`${file}.partial`, file);
+      await told(`returned-${word}`, signal);
+      return say(`lent ${word}`);
+    }
+    case "read": {
+      const found = word
+        .split("-")
+        .map((name) => NodePath.join(folders.get(sessionId) ?? "", `${name}.txt`))
+        .map((file) =>
+          NodeFS.existsSync(file) ? NodeFS.readFileSync(file, "utf8").trim() : "nothing",
+        );
+      return say(`read ${found.join(", ")}`);
+    }
     case "hold":
       say("holding");
       await aborted(signal);
@@ -130,14 +155,17 @@ async function handle({ method, params = {} }: Message): Promise<unknown> {
         agentInfo: { name: "stock-client-check", version: "1" },
       };
     case "session/new":
-    case "session/load":
+    case "session/load": {
+      const opened = method === "session/new" ? NodeCrypto.randomUUID() : sessionId;
+      folders.set(opened, String(params.cwd));
       return {
-        ...(method === "session/new" ? { sessionId: NodeCrypto.randomUUID() } : {}),
+        ...(method === "session/new" ? { sessionId: opened } : {}),
         models: {
           currentModelId: "scripted",
           availableModels: [{ modelId: "scripted", name: "Scripted" }],
         },
       };
+    }
     case "session/prompt": {
       const controller = new AbortController();
       running.set(sessionId, controller);
