@@ -21,7 +21,7 @@ import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { readCaller, unavailable } from "../../threadAccess.ts";
+import { readCaller, settingsFailure, unavailable } from "../../threadAccess.ts";
 import { EnvironmentToolkit } from "./tools.ts";
 
 function cutInstructions(text: string, limit: number) {
@@ -330,7 +330,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         yield* check;
         const { settings } = yield* access;
         return preferences(
-          yield* settings.updateSettings(patch).pipe(Effect.mapError(unavailable)),
+          yield* settings.updateSettings(patch).pipe(Effect.mapError(settingsFailure)),
         );
       });
       return yield* scope.thread === undefined
@@ -372,7 +372,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
                 );
           const saved = yield* settings
             .updateProjectMcpServer(projectId, name, entry)
-            .pipe(Effect.mapError(unavailable));
+            .pipe(Effect.mapError(settingsFailure));
           return mcpServersView(saved, projectId);
         }
         const config =
@@ -385,7 +385,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
             Effect.mapError((error) =>
               error._tag === "ProviderMcpSignInError"
                 ? new OrchestratorMcpFailure({ code: "orchestration_error", message: error.detail })
-                : unavailable(),
+                : settingsFailure(error),
             ),
           );
         return mcpServersView(saved, undefined);

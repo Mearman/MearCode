@@ -89,6 +89,7 @@ import {
 
 import {
   derivedFromSkipped,
+  entriesLostByEdit,
   entryName,
   holdBlockedMigrations,
   isBlocked,
@@ -98,7 +99,7 @@ import {
   type SkippedEntry,
   type WaitingEntry,
   waitingProjectSetting,
-  withoutClearedProjects,
+  withoutDeletedProjects,
   withUnreadProvidersOff,
 } from "./settingsFileEntries.ts";
 
@@ -111,6 +112,7 @@ const encodeServerSettings = Schema.encodeEffect(ServerSettings);
 const encodeSparseServerSettings = Schema.encodeUnknownEffect(ServerSettings);
 const encodeServerSettingsJson = Schema.encodeUnknownEffect(fromJsonStringPretty(ServerSettings));
 const encodeUnknownJson = Schema.encodeUnknownEffect(fromJsonStringPretty(Schema.Unknown));
+const isServerSettingsError = Schema.is(ServerSettingsError);
 const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 
 const textEncoder = new TextEncoder();
@@ -441,6 +443,13 @@ export class ServerSettingsService extends Context.Service<
     readonly updateSettings: (
       patch: ServerSettingsPatch,
       guard?: (current: ServerSettings) => boolean,
+      options?: {
+        /**
+         * The projects in `patch.projectSettingsOverrides` are deleted, so their invalid entries go
+         * too. Any other save that would lose an invalid entry fails.
+         */
+        readonly projectsDeleted?: boolean;
+      },
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly updateProviderInstance: (
@@ -841,6 +850,14 @@ function decodeParsedSettingsFile(
     held: [...waiting, ...blocked.waiting, ...providers.kept, ...derivedFromSkipped(file, skipped)],
     moved,
   };
+}
+
+/** Why a save was refused to keep an invalid entry, also when `error` only wraps that refusal. */
+export function invalidEntryRefusal(error: unknown): string | undefined {
+  if (isServerSettingsError(error)) {
+    return error.invalidEntries === undefined ? undefined : error.message;
+  }
+  return Predicate.hasProperty(error, "cause") ? invalidEntryRefusal(error.cause) : undefined;
 }
 
 /** How the server would read `file`, a parsed settings file, without a managed policy. */
@@ -1314,6 +1331,8 @@ const make = Effect.gen(function* () {
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
     let parseFailure = Option.none<unknown>();
     let skipped: ReadonlyArray<SkippedEntry | WaitingEntry> = [];
+    // Those of `skipped` that no edit may lose; the others are valid values an edit can replace.
+    let guarded: ReadonlyArray<SkippedEntry | WaitingEntry> = [];
     let hasMovedEntries = false;
 
     if (yield* readConfigExists) {
@@ -1325,6 +1344,7 @@ const make = Effect.gen(function* () {
       }
       settings = file.settings;
       skipped = [...file.skipped, ...file.held];
+      guarded = [...file.skipped, ...file.held.filter((entry) => "target" in entry)];
       hasMovedEntries = file.moved;
       if (file.failure !== undefined) {
         parseFailure = Option.some(Cause.squash(file.failure));
@@ -1418,6 +1438,7 @@ const make = Effect.gen(function* () {
       : { settings: loaded, waiting: [] };
     // What already waits was read first, so it outranks the same setting read again.
     skipped = [...waiting, ...skipped];
+    guarded = [...waiting, ...guarded];
     // Remove retired keys only after copying secrets and writing the new file; failures retry on next load.
     const legacySecretsCopied = yield* Effect.forEach(
       settingsFileTrusted
@@ -1458,7 +1479,7 @@ const make = Effect.gen(function* () {
         yield* secretStore.remove(move.from).pipe(Effect.ignore);
       }
     }
-    return { settings: migrated, parseFailure, skipped };
+    return { settings: migrated, parseFailure, skipped, guarded };
   });
 
   const settingsCache = yield* Cache.makeWith((_key: typeof cacheKey) => loadSettingsFromDisk, {
@@ -1768,10 +1789,11 @@ const make = Effect.gen(function* () {
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
     guard?: (current: ServerSettings) => boolean,
+    projectsDeleted = false,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        const { settings: current, parseFailure, skipped } = yield* reloadSettings;
+        const { settings: current, parseFailure, skipped, guarded } = yield* reloadSettings;
         if (Option.isSome(parseFailure)) {
           return yield* new ServerSettingsError({
             settingsPath,
@@ -1827,9 +1849,31 @@ const make = Effect.gen(function* () {
           withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
         );
         const next = yield* normalizeServerSettings(persisted.settings);
-        const kept = withoutClearedProjects(skipped, patch.projectSettingsOverrides);
+        const keep = (entries: ReadonlyArray<SkippedEntry | WaitingEntry>) =>
+          projectsDeleted
+            ? withoutDeletedProjects(entries, patch.projectSettingsOverrides ?? {})
+            : entries;
+        const kept = keep(skipped);
         // Compared with a save that changes nothing, settings derived from others are no edit.
         const unedited = yield* normalizeServerSettings(applyServerSettingsPatch(current, {}));
+        if (guarded.length > 0) {
+          const [before, after] = yield* Effect.all([
+            encodeServerSettings(unedited),
+            encodeServerSettings(next),
+          ]).pipe(
+            Effect.mapError(
+              (cause) => new ServerSettingsError({ settingsPath, operation: "normalize", cause }),
+            ),
+          );
+          const invalidEntries = entriesLostByEdit(keep(guarded), before, after);
+          if (invalidEntries.length > 0) {
+            return yield* new ServerSettingsError({
+              settingsPath,
+              operation: "write-file",
+              invalidEntries,
+            });
+          }
+        }
         const resolved = yield* Effect.uninterruptibleMask(() =>
           Effect.gen(function* () {
             yield* bumpSecretWriteGeneration;
@@ -1849,6 +1893,7 @@ const make = Effect.gen(function* () {
                 settings: next,
                 parseFailure: Option.none(),
                 skipped: [],
+                guarded: [],
               });
               materialized = { source: next, value: toEffective(materializedExit.value) };
               return materialized.value;
@@ -2023,7 +2068,7 @@ const make = Effect.gen(function* () {
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
     getSettingsWithoutSecrets: getSettingsFromCache.pipe(Effect.map(toEffective)),
-    updateSettings: (patch, guard) =>
+    updateSettings: (patch, guard, options) =>
       updateAndPersistSettings(
         patch,
         (current) =>
@@ -2031,6 +2076,7 @@ const make = Effect.gen(function* () {
             Effect.as(applyServerSettingsPatch(current, patch)),
           ),
         guard,
+        options?.projectsDeleted,
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateAndPersistSettings(patch, (current) =>

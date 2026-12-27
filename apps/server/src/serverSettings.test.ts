@@ -5,7 +5,11 @@ import type { SimlockDeviceHostConfig } from "@t3tools/contracts/device";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProjectScript } from "@t3tools/contracts/project";
-import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ProviderInstanceMutation,
+} from "@t3tools/contracts/providerInstance";
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -42,6 +46,7 @@ import * as ServerConfig from "./config.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
+import { deletedProjectOverridePatch } from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as ServerSettingsModule from "./serverSettings.ts";
 import { PersistedServerSettings } from "./settingsFileEntries.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
@@ -3013,7 +3018,7 @@ it.effect(
 );
 
 it.effect(
-  "a skipped settings entry never grants more, and only the user's own edit replaces it",
+  "a skipped settings entry never grants more, and an edit beside it leaves it as it is",
   () =>
     Effect.gen(function* () {
       const { settingsPath } = yield* ServerConfig.ServerConfig;
@@ -3106,12 +3111,11 @@ it.effect(
           [project]: { ...overrides, defaultRuntimeMode: "auto-accept-edits" },
         },
       });
-      yield* service.updateProviderInstance({ operation: "remove", instanceId: codex });
       const edited = JSON.parse(yield* fs.readFileString(settingsPath));
       assert.equal(edited.projectSettingsOverrides.project.defaultRuntimeMode, "auto-accept-edits");
       assert.equal(edited.projectSettingsOverrides.project.enableAgentDeviceAccess, "no");
-      assert.isUndefined(edited.providerInstances.codex);
-      assert.isUndefined(edited.providerSettingsWaiting);
+      assert.deepEqual(edited.providerInstances.codex, badCodex);
+      assert.deepEqual(edited.providerSettingsWaiting, migrated.providerSettingsWaiting);
       assert.deepEqual(edited.providerInstances.claudeAgent, claudeInstance);
       assert.deepEqual(edited.mcpServers.wrong, { httpAddress: "https://example.com/mcp" });
     }).pipe(Effect.provide(layerSettingsFile)),
@@ -3322,17 +3326,38 @@ it.effect("one invalid tool switch of a project lifts no other, and reads as off
 );
 
 it.effect(
-  "clearing a project's overrides removes its invalid entries, and no other project's",
+  "only a deleted project loses its invalid entries, as a client that clears one does not see them",
   () =>
     Effect.gen(function* () {
       const file = yield* settingsFile;
       const cleared = ProjectId.make("cleared");
       const invalid = { branchNamePrefix: 5 };
+      const deleted = ProjectId.make("deleted");
+      const kept = ProjectId.make("kept");
+      const badCleanup = { mode: "of", keep: "all" };
       yield* file.write({
-        projectSettingsOverrides: { [cleared]: invalid, other: invalid },
+        projectSettingsOverrides: {
+          [cleared]: { ...invalid, defaultAutoPull: true },
+          [deleted]: { mcpServers: { docs: { enabled: "no" } } },
+          [kept]: { worktreeCleanup: badCleanup, providerInstances: { codex: { enabled: "no" } } },
+        },
       });
       yield* file.service.updateSettings({ projectSettingsOverrides: { [cleared]: null } });
-      assert.deepEqual((yield* file.read).projectSettingsOverrides, { other: invalid });
+      const { projectSettingsOverrides } = yield* file.service.getSettings;
+      yield* file.service.updateSettings(
+        {
+          projectSettingsOverrides: {
+            [deleted]: null,
+            [kept]: deletedProjectOverridePatch(projectSettingsOverrides[kept]),
+          },
+        },
+        undefined,
+        { projectsDeleted: true },
+      );
+      assert.deepEqual((yield* file.read).projectSettingsOverrides, {
+        [cleared]: invalid,
+        [kept]: { worktreeCleanup: badCleanup, providerInstances: {} },
+      });
     }).pipe(Effect.provide(layerSettingsFile)),
 );
 
@@ -3401,7 +3426,7 @@ it.effect.each([
   }).pipe(Effect.provide(layerSettingsFile)),
 );
 
-it.effect("clearing an unreadable project also clears the old settings that wait for it", () =>
+it.effect("the old settings that wait for an unreadable project go only when it is deleted", () =>
   Effect.gen(function* () {
     const file = yield* settingsFile;
     const project = ProjectId.make("project");
@@ -3418,7 +3443,16 @@ it.effect("clearing an unreadable project also clears the old settings that wait
     assert.deepEqual(waiting.projectSettingsWaiting, {
       project: { enableAgentBrowserAccess: "no", defaultAutoPull: true },
     });
-    yield* file.service.updateSettings({ projectSettingsOverrides: { [project]: null } });
+    const clear = { projectSettingsOverrides: { [project]: null } };
+    const refused = yield* Effect.flip(file.service.updateSettings(clear));
+    assert.sameMembers(
+      [...(refused.invalidEntries ?? [])],
+      [
+        "projectSettingsWaiting.project.enableAgentBrowserAccess",
+        "projectSettingsWaiting.project.defaultAutoPull",
+      ],
+    );
+    yield* file.service.updateSettings(clear, undefined, { projectsDeleted: true });
     yield* file.save("changed again");
     const cleared = yield* file.read;
     assert.isUndefined(cleared.projectSettingsOverrides);
@@ -3549,15 +3583,11 @@ it.effect.each([
     assertOff(yield* file.service.updateSettings({ projectSettingsOverrides: { [project]: on } }));
     assertOff(yield* file.service.getSettings);
 
-    const corrected = yield* file.service.updateProviderInstance({
-      operation: "upsert",
-      instanceId: opencode,
-      instance: {
-        driver: ProviderDriverKind.make("opencode"),
-        displayName: "Corrected",
-        enabled: false,
-      },
+    yield* file.write({
+      ...(yield* file.read),
+      providerInstances: { [opencode]: { driver: "opencode", enabled: false } },
     });
+    const corrected = yield* file.save("corrected");
     assert.isTrue(resolveProjectProviderInstanceEnabled(corrected, project, opencode));
   }).pipe(Effect.provide(layerSettingsFile)),
 );
@@ -3570,13 +3600,12 @@ it.effect("a provider runs without its old settings only once they could be read
     yield* file.write({ providerInstances: [1], providers: { codex: config } });
     const loaded = yield* file.service.getSettings;
     assert.isFalse(resolveProjectProviderInstanceEnabled(loaded, null, codex));
-    // A new instance replaces the unreadable map, and the waiting settings apply again.
-    const replaced = yield* file.service.updateProviderInstance({
-      operation: "create",
-      instanceId: ProviderInstanceId.make("work"),
-      instance: { driver: ProviderDriverKind.make("codex") },
+    yield* file.write({
+      ...(yield* file.read),
+      providerInstances: { work: { driver: "codex" } },
     });
-    assert.deepEqual<unknown>(replaced.providerInstances[codex], { driver: "codex", config });
+    const corrected = yield* file.save("corrected");
+    assert.deepEqual<unknown>(corrected.providerInstances[codex], { driver: "codex", config });
   }).pipe(Effect.provide(layerSettingsFile)),
 );
 
@@ -3670,9 +3699,128 @@ it.effect.each([
     const loaded = yield* file.save("changed");
     assert.equal(loaded.providerInstances[codexInstance]?.displayName, "Valid");
     assert.deepEqual((yield* file.read).providerInstances, entries);
-    // The other spelling would otherwise take its place at the next load.
-    yield* file.service.updateProviderInstance({ operation: "remove", instanceId: codexInstance });
-    assert.isUndefined((yield* file.read).providerInstances);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect.each<{
+  readonly label: string;
+  readonly file: unknown;
+  readonly name: string;
+  readonly mutation?: ProviderInstanceMutation;
+  readonly patch?: ServerSettingsPatch;
+}>([
+  {
+    label: "turning on a provider",
+    file: {
+      providerInstances: {
+        claude_bad: {
+          driver: "claudeAgent",
+          displayName: 7,
+          enabled: true,
+          config: { homePath: "/some/folder" },
+        },
+      },
+    },
+    name: "providerInstances.claude_bad",
+    mutation: {
+      operation: "upsert",
+      instanceId: ProviderInstanceId.make("claude_bad"),
+      instance: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
+    },
+  },
+  {
+    label: "resetting a provider",
+    file: { providerInstances: { codex: { driver: "codex", accentColor: 5 } } },
+    name: "providerInstances.codex",
+    mutation: { operation: "remove", instanceId: ProviderInstanceId.make("codex") },
+  },
+  {
+    label: "turning on a provider that names its folder only",
+    file: { providerInstances: { codex: "/some/folder" } },
+    name: "providerInstances.codex",
+    mutation: {
+      operation: "upsert",
+      instanceId: ProviderInstanceId.make("codex"),
+      instance: { driver: ProviderDriverKind.make("codex"), enabled: true },
+    },
+  },
+  {
+    label: "adding a provider to a list of them",
+    file: { providerInstances: [{ driver: "codex", displayName: "Work" }] },
+    name: "providerInstances",
+    mutation: {
+      operation: "create",
+      instanceId: ProviderInstanceId.make("work"),
+      instance: { driver: ProviderDriverKind.make("codex") },
+    },
+  },
+  {
+    label: "removing the valid one of two spellings",
+    file: {
+      providerInstances: {
+        codex: { driver: "codex", displayName: "Valid" },
+        " codex ": { driver: "codex", displayName: "Other" },
+      },
+    },
+    name: "providerInstances. codex ",
+    mutation: { operation: "remove", instanceId: ProviderInstanceId.make("codex") },
+  },
+  {
+    label: "adding an MCP server of the same name",
+    file: { mcpServers: { docs: { httpAddress: "https://example.com/mcp" } } },
+    name: "mcpServers.docs",
+    patch: {
+      mcpServers: {
+        docs: { enabled: true, transport: { type: "stdio", command: "docs", args: [], env: [] } },
+      },
+    },
+  },
+  {
+    label: "resetting a setting with parts",
+    file: { worktreeCleanup: { mode: "custom", rules: { unknown: 5 } } },
+    name: "worktreeCleanup",
+    patch: { worktreeCleanup: null },
+  },
+  {
+    label: "clearing a project with an invalid switch",
+    file: {
+      projectSettingsOverrides: { project: { mcpServers: { docs: { enabled: "no" } } } },
+    },
+    name: "projectSettingsOverrides.project.mcpServers.docs",
+    patch: { projectSettingsOverrides: { [ProjectId.make("project")]: null } },
+  },
+  {
+    label: "clearing a project with an invalid list item",
+    file: {
+      projectSettingsOverrides: { project: { defaultProjectScripts: [{ command: "make" }] } },
+    },
+    name: "projectSettingsOverrides.project.defaultProjectScripts.0",
+    patch: { projectSettingsOverrides: { [ProjectId.make("project")]: null } },
+  },
+  {
+    label: "setting an override in a project that is a list",
+    file: { projectSettingsOverrides: { project: [{ defaultAutoPull: true }] } },
+    name: "projectSettingsOverrides.project",
+    patch: {
+      projectSettingsOverrides: { [ProjectId.make("project")]: { branchNamePrefix: "new" } },
+    },
+  },
+])("$label is refused while the entry is invalid", ({ file: invalid, name, mutation, patch }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    yield* file.write(invalid);
+    yield* file.save("kept");
+    const before = yield* file.text;
+
+    const error = yield* Effect.flip(
+      mutation === undefined
+        ? file.service.updateSettings(patch ?? {})
+        : file.service.updateProviderInstance(mutation),
+    );
+
+    assert.deepEqual(error.invalidEntries, [name]);
+    assert.include(error.message, name);
+    assert.equal(yield* file.text, before);
   }).pipe(Effect.provide(layerSettingsFile)),
 );
 
@@ -3690,5 +3838,34 @@ it.effect("what an invalid project setting read as is not left behind once it is
     });
     const { projectSettingsOverrides } = yield* file.save("corrected");
     assert.deepEqual<unknown>(projectSettingsOverrides, { whole: {}, setting: {} });
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("an edit that leaves out nothing of an invalid entry corrects it", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const project = ProjectId.make("project");
+    yield* file.write({
+      agentFeedback: { mode: "of" },
+      defaultRuntimeMode: "approval",
+      automaticGitFetchInterval: "off",
+      projectSettingsOverrides: {
+        [project]: { mcpServers: { docs: { enabled: "no" } }, defaultAutoPull: "yes" },
+      },
+    });
+    yield* file.service.updateSettings({
+      agentFeedback: { mode: "auto" },
+      defaultRuntimeMode: "auto-accept-edits",
+      automaticGitFetchInterval: Duration.minutes(2),
+      projectSettingsOverrides: {
+        [project]: { mcpServers: { docs: { enabled: true } }, defaultAutoPull: true },
+      },
+    });
+    assert.deepEqual(yield* skippedSettingsEntries, []);
+    const saved = yield* file.read;
+    assert.equal(saved.defaultRuntimeMode, "auto-accept-edits");
+    assert.deepEqual(saved.projectSettingsOverrides, {
+      [project]: { mcpServers: { docs: { enabled: true } }, defaultAutoPull: true },
+    });
   }).pipe(Effect.provide(layerSettingsFile)),
 );

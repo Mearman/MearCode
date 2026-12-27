@@ -138,6 +138,8 @@ export class ProjectOperationError extends Schema.TaggedError<ProjectOperationEr
   },
 ) {
   override get message(): string {
+    const refusal = ServerSettings.invalidEntryRefusal(this.cause);
+    if (refusal !== undefined) return refusal;
     return `Project operation '${this.operation}' failed${this.projectId === undefined ? "" : ` for ${this.projectId}`}.`;
   }
 }
@@ -997,11 +999,15 @@ export const make = Effect.gen(function* () {
   const clearProjectSettingsOverrides = (projectId: ProjectId) =>
     serverSettings.getSettings.pipe(
       Effect.flatMap(({ projectSettingsOverrides }) =>
-        serverSettings.updateSettings({
-          projectSettingsOverrides: {
-            [projectId]: deletedProjectOverridePatch(projectSettingsOverrides[projectId]),
+        serverSettings.updateSettings(
+          {
+            projectSettingsOverrides: {
+              [projectId]: deletedProjectOverridePatch(projectSettingsOverrides[projectId]),
+            },
           },
-        }),
+          undefined,
+          { projectsDeleted: true },
+        ),
       ),
       Effect.asVoid,
       Effect.catchCause((cause) =>

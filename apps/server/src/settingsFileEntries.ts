@@ -680,12 +680,56 @@ export function restoreSkippedEntries(
     }, withEntries);
 }
 
-/** `skipped` without the entries in, or waiting for, the overrides of the projects a save clears. */
-export const withoutClearedProjects = (
+/**
+ * Whether the edit from `before` to `after` gives a value for all that `raw` holds. A client is not
+ * told what a skipped entry holds, so an edit that says nothing about a part of it was made unaware
+ * of that part, and a value the edit did not change is only what the entry read as.
+ */
+function isCorrection(raw: unknown, before: unknown, after: unknown): boolean {
+  if (Equal.equals(raw, after)) return true;
+  if (isPlainRecord(raw)) {
+    return (
+      isPlainRecord(after) &&
+      Object.entries(raw).every(
+        ([key, value]) =>
+          isIn(after, [key]) && isCorrection(value, getPath(before, [key]), getPath(after, [key])),
+      )
+    );
+  }
+  return !Array.isArray(raw) && !Predicate.isObject(after) && !Equal.equals(before, after);
+}
+
+/**
+ * The names of the invalid and waiting entries that `restoreSkippedEntries` would not put back
+ * though the edit from `before` to `after`, both encoded settings, does not correct them.
+ */
+export const entriesLostByEdit = (
+  entries: ReadonlyArray<SkippedEntry | WaitingEntry>,
+  before: unknown,
+  after: unknown,
+): ReadonlyArray<string> =>
+  entries
+    .filter((entry) => {
+      const { path, raw } = entry;
+      if (SERVER_OWNED_SETTINGS.has(path[0])) return false;
+      if ("target" in entry) return isIn(before, entry.target) && !isIn(after, entry.target);
+      if (isListItem(path)) return !Array.isArray(getPath(after, path.slice(0, -1)));
+      const [was, is] = [getPath(before, path), getPath(after, path)];
+      return !Equal.equals(was, is) && !isCorrection(raw, was, is);
+    })
+    .map(({ path }) => entryName(path));
+
+/**
+ * `skipped` without what is in, or waits for, the overrides of the deleted projects in `patch`,
+ * except an entry in a setting the patch keeps for its project.
+ */
+export const withoutDeletedProjects = (
   skipped: ReadonlyArray<SkippedEntry | WaitingEntry>,
-  patch: Readonly<Record<string, unknown>> | undefined,
+  patch: Readonly<Record<string, unknown>>,
 ) =>
   skipped.filter((entry) => {
-    const [setting, project] = "target" in entry ? entry.target : entry.path;
-    return setting !== PROJECTS || project === undefined || getPath(patch, [project]) !== null;
+    const [setting, project, ...rest] = "target" in entry ? entry.target : entry.path;
+    if (setting !== PROJECTS || project === undefined || !Object.hasOwn(patch, project))
+      return true;
+    return rest.length > 0 && isIn(patch, [project, ...rest]);
   });
