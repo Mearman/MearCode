@@ -26,15 +26,16 @@ const inertTitle = (title: string) =>
 
 /**
  * Names the parent's other open tasks after a delegated task's first prompt, if there are any and
- * they fit. `reader` is the child, or for one in a linked environment the parent's environment,
- * which that child has to name to reach the tasks there.
+ * they fit. `reader` is the child here, or the linked environment a child is about to start in.
+ * That one is told only of tasks in its own environment, the only ones it is sure to reach, and
+ * never sees the prompt of a task without a title.
  */
 export const withSiblingTasks = (
   prompt: string,
   tasks: ReadonlyArray<
     Pick<OrchestrationV2Subagent, "origin" | "childThreadId" | "remoteChild" | "title" | "prompt">
   >,
-  reader: { readonly threadId: ThreadId } | { readonly parentEnvironmentId: EnvironmentId },
+  reader: { readonly threadId: ThreadId } | { readonly environmentId: EnvironmentId },
 ): string => {
   // A command or skill takes the text after it as its arguments.
   if (
@@ -50,18 +51,21 @@ export const withSiblingTasks = (
     if (
       task.origin !== "app_owned" ||
       threadId === undefined ||
-      ("threadId" in reader && threadId === reader.threadId)
+      ("threadId" in reader
+        ? threadId === reader.threadId
+        : task.remoteChild?.environmentId !== reader.environmentId)
     )
       continue;
-    const environmentId =
-      task.remoteChild?.environmentId ??
-      ("parentEnvironmentId" in reader ? reader.parentEnvironmentId : undefined);
-    const title = inertTitle(
-      firstLineTitle(task.title ?? undefined) ?? firstLineTitle(task.prompt) ?? "",
-    );
+    const named = firstLineTitle(task.title ?? undefined);
+    const title = "threadId" in reader ? (named ?? firstLineTitle(task.prompt)) : named;
+    const environmentId = "threadId" in reader ? task.remoteChild?.environmentId : undefined;
     siblings.set(
       threadId,
-      `- ${JSON.stringify({ title, threadId, ...(environmentId === undefined ? {} : { environmentId }) })}`,
+      `- ${JSON.stringify({
+        ...(title === undefined ? {} : { title: inertTitle(title) }),
+        threadId,
+        ...(environmentId === undefined ? {} : { environmentId }),
+      })}`,
     );
   }
   if (siblings.size === 0) return prompt;

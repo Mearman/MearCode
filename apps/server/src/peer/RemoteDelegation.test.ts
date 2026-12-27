@@ -128,8 +128,8 @@ interface BoxThread {
   readonly delegatedFrom: Ref.Ref<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>;
   /** The model and modes it was launched with. */
   readonly launchedWith: Ref.Ref<LaunchedWith | null>;
-  /** The first message the thread there was launched with. */
-  readonly message: Ref.Ref<string | null>;
+  /** The first message of each launch there, in order. */
+  readonly messages: Ref.Ref<ReadonlyArray<string | undefined>>;
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
   readonly reply: Ref.Ref<string | null>;
   readonly error: Ref.Ref<string | null>;
@@ -188,7 +188,7 @@ const makeBoxThread = Effect.gen(function* () {
     ),
     delegatedFrom: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>(null),
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
-    message: yield* Ref.make<string | null>(null),
+    messages: yield* Ref.make<ReadonlyArray<string | undefined>>([]),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
     reply: yield* Ref.make<string | null>("Working…"),
     error: yield* Ref.make<string | null>(null),
@@ -775,7 +775,9 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
               Ref.set(thread.launched, input.threadId!).pipe(
                 Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
                 Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
-                Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
+                Effect.andThen(
+                  Ref.update(thread.messages, (seen) => [...seen, input.initialMessage?.text]),
+                ),
                 Effect.andThen(
                   Ref.set(thread.launchedWith, {
                     modelSelection: input.modelSelection,
@@ -1661,7 +1663,7 @@ it.effect("a task's result is its own run's whole last reply, not a later run's"
       expect(result.isError, JSON.stringify(result.content)).toBe(false);
       const { taskId } = result.structuredContent as { taskId: NodeId };
       // The role reaches the thread there, as it does a child here.
-      expect(yield* Ref.get(thread.message)).toBe(
+      expect((yield* Ref.get(thread.messages)).at(-1)).toBe(
         "Act as the review sub-agent for this task.\n\nReview the diff.",
       );
 
@@ -1885,46 +1887,81 @@ it.effect("a delegation repeated after the parent was renamed records one task",
   }).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a task there is told of its siblings, and a repeat of it ignores later ones", () =>
+it.effect("a task there is told only of its siblings there, and a repeat ignores later ones", () =>
   Effect.gen(function* () {
     const wire = lossyFetch(yield* FetchHttpClient.Fetch);
     yield* Effect.scoped(
       Effect.gen(function* () {
         const { a, thread } = yield* setupDelegation();
-        const localSibling = (task: string) =>
+        yield* a.threads.dispatch({
+          type: "delegated_task.request",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make("command:delegate:here"),
+          parentThreadId,
+          parentRunId,
+          parentNodeId: parentRootNode,
+          task: "Private brief of a task here",
+          title: "Task here",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        const siblingOn = (environmentId: EnvironmentId, name: string, title?: string) =>
           a.threads.dispatch({
-            type: "delegated_task.request",
-            createdBy: "agent",
-            creationSource: "mcp",
-            commandId: CommandId.make(`command:delegate:${task}`),
+            type: "delegated_task.remote.request",
+            commandId: CommandId.make(`command:delegate:${name}`),
             parentThreadId,
             parentRunId,
             parentNodeId: parentRootNode,
-            task,
+            task: `Private brief of ${name}`,
+            ...(title === undefined ? {} : { title }),
+            driver: ProviderDriverKind.make("remote"),
             modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
+            remoteChild: { environmentId, threadId: ThreadId.make(`thread:${name}`), label: name },
           });
-        yield* localSibling("Build the API");
+        yield* siblingOn(EnvironmentId.make("environment-attic"), "attic", "Task in the attic");
+        yield* siblingOn(box.environmentId, "titled", "Build the API");
+        yield* siblingOn(box.environmentId, "untitled");
         wire.loseReplies("t3_thread_launch", 2);
         failureMessage(yield* a.call("delegate_task", delegation("Run it.", "suite-on-box")));
-        const message = yield* Ref.get(thread.message);
+        const message = (yield* Ref.get(thread.messages)).at(-1);
         expect(message).toMatch(/^Run it\.\n\n\[T3 Code: /);
-        const siblings = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents;
-        expect(message?.split("\n").at(-1)).toBe(
-          `- ${JSON.stringify({ title: "Build the API", threadId: siblings[0]?.childThreadId, environmentId: laptop.environmentId })}`,
-        );
+        expect(message?.split("\n").slice(3)).toEqual([
+          '- {"title":"Build the API","threadId":"thread:titled"}',
+          '- {"threadId":"thread:untitled"}',
+        ]);
 
-        yield* localSibling("Build the page");
+        yield* siblingOn(box.environmentId, "later", "Build the page");
         const repeated = yield* a.call("delegate_task", delegation("Run it.", "suite-on-box"));
         expect(repeated.isError, JSON.stringify(repeated.content)).toBe(false);
-        const remote = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents.filter(
-          (task) => task.remoteChild !== undefined,
-        );
-        expect(remote.map((task) => task.prompt)).toEqual(["Run it."]);
+        const { subagents } = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        expect(subagents.filter((task) => task.prompt === "Run it.")).toHaveLength(1);
       }),
     ).pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch));
   }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("of two tasks sent there at once, the second is told of the first", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, thread } = yield* setupDelegation();
+      const results = yield* Effect.forEach(
+        ["API", "Page"],
+        (title) => a.call("delegate_task", { ...delegation(`Build it: ${title}.`, title), title }),
+        { concurrency: "unbounded" },
+      );
+      for (const result of results)
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      const [first, second] = yield* Ref.get(thread.messages);
+      const { subagents } = yield* a.orchestrator.getThreadProjection(parentThreadId);
+      const sibling = subagents.find((task) => task.prompt === first);
+      expect(sibling?.remoteChild?.threadId).toBeDefined();
+      expect(second?.split("\n").at(-1)).toBe(
+        `- ${JSON.stringify({ title: sibling?.title, threadId: sibling?.remoteChild?.threadId })}`,
+      );
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a delegation repeated after the laptop restarts is still one task", () =>
@@ -3205,6 +3242,11 @@ it.effect("delegations stay in the peer project root unless worktree isolation i
         type: "worktree",
         startFromOrigin: true,
       });
+      // The peer may name the branch from this message, so only a task without a branch of its own
+      // is told of its siblings in it.
+      const [, besideSibling, inWorktree] = yield* Ref.get(thread.messages);
+      expect(besideSibling).toContain("[T3 Code: ");
+      expect(inWorktree).toBe("Edit in a separate worktree.");
     }),
   ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
 );

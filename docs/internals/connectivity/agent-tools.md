@@ -26,7 +26,7 @@ Agents and scripts meet the same slow links and moved threads as people, but can
 
 ## Relations
 
-- Tasks delegated by the same parent may message each other, within their own permission limits, and are told who their siblings are. A provider's internal subagent is not a thread and cannot be addressed. The refusal says that and names the thread that can be.
+- Tasks delegated by the same parent may message each other, within their own permission limits, and are told who their siblings are. A task on a linked machine is told only of those on that machine, without the text of their briefs, because whether it can reach any other depends on links this side cannot see. A provider's internal subagent is not a thread and cannot be addressed. The refusal says that and names the thread that can be.
 - A sibling's message is marked with its sender and is never presented as the person's.
 
 ## Waiting and watching
