@@ -5472,7 +5472,8 @@ export type OrchestrationV2CommandExtraScope = typeof OrchestrationV2CommandExtr
  * Asks what became of a command whose reply was lost or, with `withdraw`, makes sure it never runs
  * from here on. The answer is about the command as it is described here. If the id belongs to one
  * for another thread, of another type, or that needs a permission the caller lacks, the answer is
- * the one for an unknown id, and a withdrawal does not touch that command.
+ * the one for an unknown id, and a withdrawal does not touch that command. Do not tell a person that
+ * a command was taken back while the answer names a permission in `unlessNeeds` that it needs.
  */
 export const OrchestrationV2ResolveCommandInput = Schema.Struct({
   commandId: CommandId,
@@ -5502,12 +5503,20 @@ export type OrchestrationV2ResolveCommandInput = typeof OrchestrationV2ResolveCo
 
 export const OrchestrationV2CommandOutcome = Schema.Union([
   Schema.Struct({ outcome: Schema.Literal("accepted"), sequence: NonNegativeInt }),
-  /** Had no effect and never will. The reason is "withdrawn" once a withdrawal succeeded. */
+  /**
+   * Had no effect and never will, but for `unlessNeeds`. The reason is "withdrawn" once a withdrawal
+   * succeeded.
+   */
   Schema.Struct({
     outcome: Schema.Literal("rejected"),
     /** An `OrchestrationV2RefusalReason`, or a newer one. Absent when none applies. */
     reason: Schema.optional(Schema.String),
     detail: Schema.optional(Schema.String),
+    /**
+     * With "withdrawn", the extra permissions that the caller lacks, the same for every id. A command
+     * that needs one of them may have run or may still run, and no more is told of it.
+     */
+    unlessNeeds: Schema.optional(Schema.Array(OrchestrationV2CommandExtraScope)),
   }),
   Schema.Struct({ outcome: Schema.Literal("not-seen") }),
   /**

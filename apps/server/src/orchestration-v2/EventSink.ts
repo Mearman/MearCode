@@ -1624,6 +1624,9 @@ const layerBase: Layer.Layer<
       const heldScopes = OrchestrationV2CommandExtraScope.literals.filter((scope) =>
         caller.scopes.includes(scope),
       );
+      const lackedScopes = OrchestrationV2CommandExtraScope.literals.filter(
+        (scope) => !caller.scopes.includes(scope),
+      );
       // Unknown to a caller that lacks the scope the command turned out to need.
       const isHidden = (id: CommandId) =>
         sql<{ readonly scope: string }>`
@@ -1650,7 +1653,12 @@ const layerBase: Layer.Layer<
         );
       // Withdrawn here, but it may have run in the history that was lost.
       const withdrawn: OrchestrationV2CommandOutcome = historyHeld
-        ? { outcome: "rejected", reason: "withdrawn", detail: WITHDRAWN_DETAIL }
+        ? {
+            outcome: "rejected",
+            reason: "withdrawn",
+            detail: WITHDRAWN_DETAIL,
+            ...(lackedScopes.length === 0 ? {} : { unlessNeeds: lackedScopes }),
+          }
         : { outcome: "unknown-history" };
       const readOutcome = Effect.gen(function* (): Effect.fn.Return<
         OrchestrationV2CommandOutcome | undefined,

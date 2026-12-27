@@ -333,6 +333,10 @@ const withdrawn = {
   reason: "withdrawn",
   detail: "Withdrawn before it arrived.",
 } as const;
+const withdrawnForOperator = {
+  ...withdrawn,
+  unlessNeeds: [AuthProvidersManageScope, AuthSettingsWriteScope],
+};
 
 it.effect("a withdrawal that commits while its command is planned leaves it without effect", () =>
   Effect.gen(function* () {
@@ -506,10 +510,10 @@ it.effect("answers a caller without the permission as if nobody had used the id"
       const withdraw = messageOutcome(threadId, id, { ...options, withdraw: true }, operator);
       assert.deepEqual(yield* ask, { outcome: "not-seen" }, id);
       assert.deepEqual(yield* askWithoutHistory, { outcome: "unknown-history" }, id);
-      assert.deepEqual(yield* withdraw, withdrawn, id);
-      assert.deepEqual(yield* ask, withdrawn, id);
+      assert.deepEqual(yield* withdraw, withdrawnForOperator, id);
+      assert.deepEqual(yield* ask, withdrawnForOperator, id);
       assert.deepEqual(yield* askWithoutHistory, { outcome: "unknown-history" }, id);
-      assert.deepEqual(yield* withdraw, withdrawn, id);
+      assert.deepEqual(yield* withdraw, withdrawnForOperator, id);
     }
 
     // Who has the permission still learns what happened, and takes nothing back.
@@ -531,14 +535,17 @@ it.effect("only a withdrawal by who has the permission stops a command that need
     const withdraw = (id: string, caller: Caller, options: { extraScope?: typeof extraScope }) =>
       messageOutcome(threadId, id, { ...options, withdraw: true }, caller);
 
-    assert.deepEqual(yield* withdraw("by-operator", operator, {}), withdrawn);
+    assert.deepEqual(yield* withdraw("by-operator", operator, {}), withdrawnForOperator);
     // The one who may sign out is not told that this can no longer run.
     assert.deepEqual(yield* messageOutcome(threadId, "by-operator", { extraScope }), {
       outcome: "not-seen",
     });
     yield* sendTo(threadId, "by-operator", "/logout");
     assert.equal((yield* messageOutcome(threadId, "by-operator")).outcome, "accepted");
-    assert.deepEqual(yield* messageOutcome(threadId, "by-operator", {}, operator), withdrawn);
+    assert.deepEqual(
+      yield* messageOutcome(threadId, "by-operator", {}, operator),
+      withdrawnForOperator,
+    );
 
     yield* withdraw("ordinary", operator, {});
     yield* withdraw("by-holder", anyone, { extraScope });
@@ -578,12 +585,15 @@ it.effect("a sign-out goes on when its id is withdrawn without the permission me
     yield* Deferred.await(planning);
     assert.deepEqual(
       yield* messageOutcome(threadId, "planned", { withdraw: true }, operator),
-      withdrawn,
+      withdrawnForOperator,
     );
     yield* Deferred.succeed(go, undefined);
     yield* Fiber.join(sending);
     assert.equal((yield* messageOutcome(threadId, "planned")).outcome, "accepted");
-    assert.deepEqual(yield* messageOutcome(threadId, "planned", {}, operator), withdrawn);
+    assert.deepEqual(
+      yield* messageOutcome(threadId, "planned", {}, operator),
+      withdrawnForOperator,
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 
