@@ -1174,45 +1174,61 @@ const loseRuntimeMode = Effect.fnUntraced(function* (threadId: ThreadId) {
     WHERE thread_id = ${threadId}`;
 });
 
-it.effect("setting a permission mode that could not be read leaves the queue to the user", () =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const threadId = ThreadId.make("thread:queue");
-    const queued = Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) =>
-      runs.find((run) => run.userMessageId === `message:queued:${threadId}`),
-    );
-    yield* createThread(threadId, { runtimeMode: "full-access" });
-    yield* storeTurn(threadId, 1, "running");
-    yield* send(threadId, "queued", { type: "queue_after_active" });
-    yield* loseRuntimeMode(threadId);
-    const sink = yield* EventSink.EventSinkV2;
-    yield* sink.write({ events: [turnEnded(threadId, yield* DateTime.now, "completed")] });
-    assert.equal((yield* queued)?.status, "queued");
-    assert.deepEqual(
-      blockingUnreadableFields((yield* orchestrator.getThreadProjection(threadId)).thread),
-      ["runtimeMode"],
-    );
+it.effect.each([{ cause: undefined }, { cause: "restart" }])(
+  "setting a mode that could not be read leaves the queue to the user (held before for $cause)",
+  ({ cause }) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:queue");
+      const queued = Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) =>
+        runs.find((run) => run.userMessageId === `message:queued:${threadId}`),
+      );
+      yield* createThread(threadId, { runtimeMode: "full-access" });
+      yield* storeTurn(threadId, 1, "running");
+      yield* send(threadId, "queued", { type: "queue_after_active" });
+      const sink = yield* EventSink.EventSinkV2;
+      const waiting = yield* queued;
+      if (waiting !== undefined && cause !== undefined) {
+        yield* sink.write({
+          events: [
+            runEvent("event:held", "run.updated", {
+              ...waiting,
+              queueHeld: true,
+              queueHoldCause: cause,
+            }),
+          ],
+        });
+      }
+      yield* loseRuntimeMode(threadId);
+      yield* sink.write({ events: [turnEnded(threadId, yield* DateTime.now, "completed")] });
+      assert.equal((yield* queued)?.status, "queued");
+      assert.deepEqual(
+        blockingUnreadableFields((yield* orchestrator.getThreadProjection(threadId)).thread),
+        ["runtimeMode"],
+      );
 
-    for (const runtimeMode of ["auto-accept-edits", "approval-required"] as const) {
+      for (const runtimeMode of ["auto-accept-edits", "approval-required"] as const) {
+        yield* orchestrator.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make(`mode:${runtimeMode}`),
+          threadId,
+          runtimeMode,
+        });
+        const { thread } = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(thread.runtimeMode, runtimeMode);
+        const held = yield* queued;
+        assert.deepInclude(held, { status: "queued", queueHeld: true });
+        assert.equal(held?.queueHoldCause, cause);
+      }
+      yield* orchestrator.resumeQueuedRuns;
+      assert.equal((yield* queued)?.status, "queued");
       yield* orchestrator.dispatch({
-        type: "thread.runtime-mode.set",
-        commandId: CommandId.make(`mode:${runtimeMode}`),
+        type: "queue.resume",
+        commandId: CommandId.make("resume"),
         threadId,
-        runtimeMode,
       });
-      const { thread } = yield* orchestrator.getThreadProjection(threadId);
-      assert.equal(thread.runtimeMode, runtimeMode);
-      assert.deepInclude(yield* queued, { status: "queued", queueHeld: true });
-    }
-    yield* orchestrator.resumeQueuedRuns;
-    assert.equal((yield* queued)?.status, "queued");
-    yield* orchestrator.dispatch({
-      type: "queue.resume",
-      commandId: CommandId.make("resume"),
-      threadId,
-    });
-    assert.notEqual((yield* queued)?.status, "queued");
-  }).pipe(Effect.provide(layerTest)),
+      assert.notEqual((yield* queued)?.status, "queued");
+    }).pipe(Effect.provide(layerTest)),
 );
 
 /** Damages the field in the row and in its column, so that nothing tells what it was. */

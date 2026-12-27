@@ -17,7 +17,7 @@ import {
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ServerUnreadableRecords } from "@t3tools/contracts/server";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { holdQueuedRun } from "@t3tools/shared/queueWait";
+import { joinQueueHold } from "@t3tools/shared/queueWait";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -584,7 +584,7 @@ const endWork = Effect.fn("RecordHealing.endWork")(function* (
     if (run.status === "queued") waiting.add(run.userMessageId);
     const payload: OrchestrationV2Run =
       run.status === "queued"
-        ? holdQueuedRun(run, "stopped")
+        ? joinQueueHold(run, "stopped")
         : { ...run, status: "interrupted", queuePosition: null, completedAt: now };
     events.push({
       ...base,

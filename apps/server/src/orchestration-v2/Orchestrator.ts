@@ -2669,7 +2669,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       runStatuses: ["queued"],
     });
     return yield* Effect.forEach(
-      runs.filter((run) => run.queueHeld !== true || queueHoldCauseOf(run) !== "stopped"),
+      runs.filter((run) => run.queueHeld !== true),
       (run) =>
         makeSystemEvent({
           type: "run.updated",
@@ -2677,7 +2677,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           runId: run.id,
           providerInstanceId: run.providerInstanceId,
           occurredAt,
-          payload: holdQueuedRun(run, "stopped"),
+          payload: holdQueuedRun(run, null),
         }),
     );
   });
