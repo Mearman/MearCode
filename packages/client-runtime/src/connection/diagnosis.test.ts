@@ -1,3 +1,8 @@
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_PROTOCOL_VERSION,
+  type ExecutionEnvironmentDescriptor,
+} from "@t3tools/contracts/environment";
 import { EnvironmentScopeRequiredError } from "@t3tools/contracts/environmentConnectHttp";
 import {
   EnvironmentAuthInvalidError,
@@ -9,6 +14,7 @@ import {
 } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 
+import { orchestrationProtocolCompatibilityError } from "./compatibility.ts";
 import { presentConnectionDiagnosis } from "./diagnosis.ts";
 import {
   mapManagedRelayError,
@@ -18,9 +24,12 @@ import {
 import {
   AVAILABLE_CONNECTION_STATE,
   type ConnectionAttemptError,
+  ConnectionTransientError,
   type SupervisorConnectionState,
 } from "./model.ts";
 import { ManagedRelayRequestFailedError } from "../relay/managedRelay.ts";
+import { RemoteEnvironmentAuthFetchError } from "../rpc/http.ts";
+import type { RequestBlockCause } from "../rpc/requestBlock.ts";
 
 const backoff = (lastFailure: ConnectionAttemptError): SupervisorConnectionState => ({
   ...AVAILABLE_CONNECTION_STATE,
@@ -279,5 +288,107 @@ describe("presentConnectionDiagnosis", () => {
     );
     expect(legacy?.headline).toBe("T3 Code on Mac mini did not accept this device");
     expect(legacy?.steps.join(" ")).toContain("expired or was revoked");
+  });
+
+  const unanswered = (cause: RequestBlockCause | null, via: "relay" | "direct" = "direct") =>
+    diagnose(
+      backoff(
+        mapRemoteEnvironmentError(
+          new RemoteEnvironmentAuthFetchError({
+            message: "Failed to fetch",
+            cause: new TypeError("Failed to fetch"),
+            ...(cause === null ? {} : { block: { cause, address: "https://192.168.1.20:3773" } }),
+          }),
+          via,
+        ),
+      ),
+      via,
+    );
+
+  it.each([
+    [
+      "local_network_macos",
+      "macOS may be blocking T3 Code from reaching Mac mini on your local network",
+      "System Settings > Privacy & Security > Local Network",
+      "device",
+    ],
+    [
+      "local_network_ios",
+      "T3 Code may not be allowed to reach Mac mini on your local network",
+      "Settings > Privacy & Security > Local Network",
+      "device",
+    ],
+    [
+      "local_network_browser",
+      "This browser may not be allowed to reach Mac mini on your local network",
+      "allow this browser to use the local network",
+      "device",
+    ],
+    [
+      "certificate_untrusted",
+      "This device does not trust Mac mini's certificate",
+      "to see what is wrong with its certificate",
+      "server",
+    ],
+    [
+      "certificate_possible",
+      "Mac mini did not answer, or this browser does not trust its certificate",
+      "Open the address in this browser",
+      "server",
+    ],
+  ] as const)("names %s with its own fix", (cause, headline, fix, hop) => {
+    const diagnosis = unanswered(cause);
+    expect(diagnosis?.headline).toBe(headline);
+    expect(diagnosis?.steps.join(" ")).toContain(fix);
+    expect(diagnosis?.hops.find(({ result }) => result === "failed")?.hop).toBe(hop);
+    expect(diagnosis?.facts).toContainEqual(["Cause", cause]);
+    expect(diagnosis?.steps).not.toEqual(unanswered(null)?.steps);
+  });
+
+  it("blames the network, not the host, for an untrusted certificate on a tunnel", () => {
+    const diagnosis = unanswered("certificate_untrusted", "relay");
+    expect(diagnosis?.headline).toBe("This device does not trust the certificate of Mac mini's tunnel");
+    expect(diagnosis?.steps.join(" ")).not.toContain("pair");
+    // A guess about the direct address says nothing about the tunnel.
+    expect(unanswered("certificate_possible", "relay")).toEqual(unanswered(null, "relay"));
+  });
+
+  it("says which side to update when the versions cannot work together", () => {
+    const versions = (offset: number) => {
+      const descriptor: ExecutionEnvironmentDescriptor = {
+        environmentId: EnvironmentId.make("environment-1"),
+        label: "Mac mini",
+        platform: { os: "darwin", arch: "arm64" },
+        serverVersion: "9.0.0",
+        orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION + offset,
+        capabilities: { repositoryIdentity: true },
+      };
+      const lastFailure = orchestrationProtocolCompatibilityError(descriptor);
+      return diagnose({ ...AVAILABLE_CONNECTION_STATE, phase: "blocked", lastFailure }, "direct");
+    };
+    expect(versions(1)?.headline).toBe("This device runs an older T3 Code than Mac mini");
+    expect(versions(1)?.steps).toEqual(["Update T3 Code on this device."]);
+    expect(versions(-1)?.headline).toBe("Mac mini runs an older T3 Code");
+    expect(versions(-1)?.steps).toEqual(["Update T3 Code on Mac mini."]);
+  });
+
+  it("says a link is still being prepared, and that it retries on its own", () => {
+    const session = diagnose(
+      backoff(new ConnectionTransientError({ reason: "session-pending", detail: "loading" })),
+    );
+    expect(session?.headline).toBe("This device is still loading its T3 Connect sign-in");
+    expect(session?.steps[0]).toBe("Wait a moment. T3 Code retries on its own.");
+    const tunnel = diagnose(
+      backoff(
+        new ConnectionTransientError({
+          reason: "endpoint-unavailable",
+          detail: "pending",
+          hop: "tunnel",
+          failureCause: "tunnel_pending",
+        }),
+      ),
+    );
+    expect(tunnel?.headline).toBe("Mac mini's tunnel is still being set up");
+    expect(tunnel?.steps[0]).toBe("Wait a minute. T3 Code retries on its own.");
   });
 });
