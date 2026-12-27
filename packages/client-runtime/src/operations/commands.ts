@@ -25,6 +25,7 @@ import {
   type OrchestrationV2CreationSource,
   type OrchestrationV2GetThreadProjectionInput,
   type ThreadGroup,
+  type ThreadRelayedQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import type {
   ProjectIconOverride,
@@ -178,6 +179,10 @@ export interface SetThreadInteractionModeInput extends ThreadCommandInput {
 
 export interface SetThreadToolOverridesInput extends ThreadCommandInput {
   readonly toolOverrides: ThreadToolOverrides;
+}
+
+export interface RemoveRelayedQuestionInput extends ThreadCommandInput {
+  readonly question: ThreadRelayedQuestion;
 }
 
 export interface SetThreadGroupInput extends ThreadCommandInput {
@@ -877,6 +882,19 @@ export const setThreadToolOverrides = Effect.fn("EnvironmentCommands.setThreadTo
       commandId: yield* allocateCommandId(input),
       threadId: input.threadId,
       toolOverrides: input.toolOverrides,
+    });
+  },
+);
+
+/** Takes another thread's question out of this one. The question stays open where it was asked. */
+export const removeRelayedQuestion = Effect.fn("EnvironmentCommands.removeRelayedQuestion")(
+  function* (input: RemoveRelayedQuestionInput) {
+    return yield* dispatch({
+      type: "thread.question-relay.set",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      question: input.question,
+      relayed: false,
     });
   },
 );
