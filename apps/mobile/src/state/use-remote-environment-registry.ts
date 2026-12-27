@@ -3,9 +3,8 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   type SavedEnvironmentChoice,
   type SavedEnvironmentClaim,
-  savedEnvironmentAnswer,
-  savedEnvironmentClaim,
-  savedEnvironmentOfferText,
+  pairAskingAboutSaved,
+  savedEnvironmentAlert,
 } from "@t3tools/client-runtime/connection";
 import { useAtomValue } from "@effect/atom-react";
 import { Discovery } from "@t3tools/client-runtime/relay";
@@ -70,16 +69,16 @@ function askAboutSavedEnvironment(
   claim: SavedEnvironmentClaim,
   m: M,
 ): Promise<SavedEnvironmentChoice | null> {
-  const text = savedEnvironmentOfferText(claim, m);
+  const alert = savedEnvironmentAlert(claim, m);
   return new Promise((resolve) => {
     Dialog.alert(
-      text.title,
-      `${text.claim}\n\n${text.choices}`,
-      [
-        { text: m(msg("Cancel")), style: "cancel", onPress: () => resolve(null) },
-        { text: text.pairAgain, onPress: () => resolve("pair-again") },
-        { text: text.addRoute, onPress: () => resolve("add-route") },
-      ],
+      alert.title,
+      alert.message,
+      alert.buttons.map(({ label, choice }) => ({
+        text: label,
+        onPress: () => resolve(choice),
+        ...(choice === null ? { style: "cancel" as const } : {}),
+      })),
       { cancelable: true, onDismiss: () => resolve(null) },
     );
   });
@@ -100,21 +99,18 @@ export async function pairEnvironment(
     ...(expectedEnvironmentId === undefined ? {} : { expectedEnvironmentId }),
     ...(source === undefined ? {} : { source }),
   };
-  const options = { reportFailure: false };
-  let result = await runAtomCommand(appAtomRegistry, connectPairingUrlCommand, input, options);
-  const claim = AsyncResult.isSuccess(result)
-    ? null
-    : savedEnvironmentClaim(Cause.squash(result.cause));
-  if (claim !== null) {
-    const choice = await askAboutSavedEnvironment(claim, m);
-    if (choice === null) return { ok: false, error: null, cancelled: true };
-    result = await runAtomCommand(
-      appAtomRegistry,
-      connectPairingUrlCommand,
-      { ...input, ...savedEnvironmentAnswer(claim, choice) },
-      options,
-    );
-  }
+  const outcome = await pairAskingAboutSaved(
+    (answer) =>
+      runAtomCommand(
+        appAtomRegistry,
+        connectPairingUrlCommand,
+        { ...input, ...answer },
+        { reportFailure: false },
+      ),
+    (claim) => askAboutSavedEnvironment(claim, m),
+  );
+  if (outcome === null) return { ok: false, error: null, cancelled: true };
+  const { result } = outcome;
   if (AsyncResult.isSuccess(result)) {
     appAtomRegistry.set(connectionPairingUrlAtom, "");
     return { ok: true, error: null };

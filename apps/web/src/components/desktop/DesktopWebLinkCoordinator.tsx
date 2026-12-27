@@ -3,8 +3,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   type SavedEnvironmentChoice,
   type SavedEnvironmentClaim,
-  savedEnvironmentAnswer,
-  savedEnvironmentClaim,
+  pairAskingAboutSaved,
   savedEnvironmentDoneText,
   savedEnvironmentOfferText,
 } from "@t3tools/client-runtime/connection";
@@ -179,25 +178,20 @@ export function DesktopWebLinkCoordinator() {
     const confirmed = (await requestConfirmDialog(gt`Add the backend at ${{ origin }}?`)) ?? false;
     if (!confirmed) return;
     const input = { pairingUrl, source: "pairing-link" } as const;
-    let result = await connectPairingEnvironment(input);
-    const claim =
-      result._tag === "Failure" ? savedEnvironmentClaim(squashAtomCommandFailure(result)) : null;
-    const choice = claim ? await askAboutSavedEnvironment(claim) : null;
-    if (claim) {
-      if (!choice) return;
-      result = await connectPairingEnvironment({
-        ...input,
-        ...savedEnvironmentAnswer(claim, choice),
-      });
-    }
+    const outcome = await pairAskingAboutSaved(
+      (answer) => connectPairingEnvironment({ ...input, ...answer }),
+      askAboutSavedEnvironment,
+    );
+    if (!outcome) return;
+    const { result, answered } = outcome;
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) reportPairingFailure(squashAtomCommandFailure(result));
       return;
     }
     pairedUrlsRef.current.add(pairingUrl);
     toastManager.add(
-      claim && choice
-        ? { type: "success", ...savedEnvironmentDoneText(claim, choice, m) }
+      answered
+        ? { type: "success", ...savedEnvironmentDoneText(answered.claim, answered.choice, m) }
         : {
             type: "success",
             title: gt`Backend added`,

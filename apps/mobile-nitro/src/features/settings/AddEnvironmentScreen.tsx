@@ -1,9 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   hasRelayRoute,
-  savedEnvironmentAnswer,
-  savedEnvironmentClaim,
-  savedEnvironmentOfferText,
+  pairAskingAboutSaved,
+  savedEnvironmentAlert,
 } from "@t3tools/client-runtime/connection";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
@@ -51,21 +50,23 @@ async function pair(input: {
   readonly pairingUrl: string;
   readonly source?: "typed" | "pairing-link";
 }) {
-  const result = await runAtomCommand(appAtomRegistry, connectPairingUrl, input);
-  if (result._tag === "Success") return result;
-  const claim = savedEnvironmentClaim(Cause.squash(result.cause));
-  if (claim === null) return result;
-  const text = savedEnvironmentOfferText(claim, mNow);
-  const chosen = await showAlert(text.title, `${text.claim}\n\n${text.choices}`, [
-    { title: mNow(msg("Cancel")), style: "cancel" },
-    { title: text.pairAgain },
-    { title: text.addRoute },
-  ]);
-  if (chosen !== 1 && chosen !== 2) return null;
-  return runAtomCommand(appAtomRegistry, connectPairingUrl, {
-    ...input,
-    ...savedEnvironmentAnswer(claim, chosen === 1 ? "pair-again" : "add-route"),
-  });
+  const outcome = await pairAskingAboutSaved(
+    (answer) => runAtomCommand(appAtomRegistry, connectPairingUrl, { ...input, ...answer }),
+    async (claim) => {
+      const { title, message, buttons } = savedEnvironmentAlert(claim, mNow);
+      const chosen = await showAlert(
+        title,
+        message,
+        buttons.map(({ label, choice }) => ({
+          title: label,
+          ...(choice === null ? { style: "cancel" as const } : {}),
+        })),
+      );
+      // -1 when the alert could not be shown.
+      return buttons[chosen]?.choice ?? null;
+    },
+  );
+  return outcome && outcome.result;
 }
 
 export function AddEnvironmentScreen() {

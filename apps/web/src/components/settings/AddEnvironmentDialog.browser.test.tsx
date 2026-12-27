@@ -195,6 +195,39 @@ describe("AddEnvironmentDialog", () => {
     });
   });
 
+  it("repeats an SSH setup refused for a saved machine with the answer", async () => {
+    using _bridge = setup();
+    const environmentId = EnvironmentId.make("vm");
+    mocks.connectSshEnvironment.mockResolvedValueOnce(
+      AsyncResult.failure(
+        Cause.fail(
+          new ConnectionBlockedError({
+            reason: "configuration",
+            detail: "Already saved",
+            savedEnvironment: {
+              environmentId,
+              label: "Study Box",
+              claimedLabel: "Study Box",
+              address: "devbox",
+            },
+          }),
+        ),
+      ),
+    );
+    await using _screen = await render(<Owner />);
+    await openDialogOnSsh();
+    await userEvent.fill(page.getByPlaceholder("Search hosts or type devbox"), "devbox");
+    await userEvent.click(
+      page.getByRole("dialog").getByRole("button", { name: "Add environment" }),
+    );
+
+    await expect.element(page.getByText(/devbox says it is Study Box/)).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Add as a route" }));
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    const [refused, repeated] = mocks.connectSshEnvironment.mock.calls.map(([input]) => input);
+    expect(repeated).toEqual({ ...(refused as object), expectedEnvironmentId: environmentId });
+  });
+
   it("reopens on Remote link after adding an SSH environment", async () => {
     using _bridge = setup();
     await using _screen = await render(<Owner />);
