@@ -266,6 +266,36 @@ it.effect("never follows a peer's redirect with the pairing code", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("links to a peer that takes longer than a call's limit to describe itself", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const asked = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<void>();
+      const busy = yield* serveRaw((request) =>
+        Effect.gen(function* () {
+          if (request.method !== "GET") return HttpServerResponse.empty({ status: 503 });
+          yield* Deferred.succeed(asked, undefined);
+          yield* Deferred.await(answer);
+          const described = yield* HttpClient.get(`${b.url}${request.url}`);
+          return HttpServerResponse.text(yield* described.text, {
+            contentType: "application/json",
+          });
+        }).pipe(Effect.provide(FetchHttpClient.layer), Effect.orDie),
+      );
+      const a = yield* makeA(laptop);
+      const linking = yield* a.links
+        .link({ url: busy, pairingCode: "ONE-TIME", access: "auto" })
+        .pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(asked);
+      yield* TestClock.adjust(Duration.seconds(20));
+      yield* Deferred.succeed(answer, undefined);
+      // Signing in is what fails here: the description was still waited for.
+      expect((yield* Fiber.join(linking)).message).not.toContain("did not answer");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("never sends a link's token to an address that stops answering as that peer", () =>
   Effect.scoped(
     Effect.gen(function* () {

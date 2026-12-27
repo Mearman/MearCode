@@ -22,6 +22,7 @@ import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
@@ -55,12 +56,15 @@ const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
 /** The redirect registered for a link. Nothing ever listens there: the code comes back in the response. */
 const LINK_REDIRECT_URI = "http://127.0.0.1/t3code-peer-link";
 /**
- * How long a peer's descriptor or MCP handshake may take before a route counts
- * as unreachable. A tailnet or relayed route to a machine that is waking up takes longer.
+ * How long a peer's descriptor or MCP handshake may take before a route counts as unreachable. A
+ * busy peer can take many seconds, over a loopback address too: a forwarded port leads elsewhere.
  */
-export const probeTimeout = (origin: string) =>
-  isLocalLoopbackHost(new URL(origin).hostname) ? Duration.seconds(3) : Duration.seconds(10);
-/** How long a listing waits on a link's addresses; a real call still gives a waking peer `probeTimeout`. */
+export const PROBE_TIMEOUT = Duration.seconds(30);
+/** Unlinking a peer that is gone should not take long, and its session expires by itself. */
+const REVOKE_TIMEOUT = Duration.seconds(10);
+/** How long linking still waits for a peer's other addresses once one has answered as it. */
+const OTHER_ADDRESS_GRACE = Duration.millis(2_500);
+/** How long a listing waits on a link's addresses; a real call still gives a busy or waking peer `PROBE_TIMEOUT`. */
 const LIST_PROBE_TIMEOUT = Duration.seconds(3);
 /**
  * One failing peer holds up the whole listing, so this is shorter than a real call's retry delay.
@@ -333,9 +337,8 @@ const make = Effect.gen(function* () {
     );
 
   /** The environment answering at `origin`, or why nothing there answers as T3 Code. */
-  const probe = (origin: string, retryDelay = Duration.seconds(1)) => {
-    const timeout = probeTimeout(origin);
-    return clientFor(origin).pipe(
+  const probe = (origin: string, timeout: Duration.Duration, retryDelay = Duration.seconds(1)) =>
+    clientFor(origin).pipe(
       Effect.flatMap((client) => client.metadata.descriptor()),
       // A brief network drop must not list a live peer as down; the timeout still bounds both tries.
       Effect.retry({
@@ -347,15 +350,16 @@ const make = Effect.gen(function* () {
       // No cause: a decode error can carry the response body to the client.
       Effect.mapError((error) => probeFailure(origin, error, timeout)),
     );
-  };
 
   /** Whether `url` answers as `environmentId`, counting any failure as no. */
   const answersAs = Effect.fn("PeerLinks.answersAs")(function* (
     url: string,
     environmentId: EnvironmentId,
-    retryDelay?: Duration.Duration,
+    options?: { readonly timeout?: Duration.Duration; readonly retryDelay?: Duration.Duration },
   ) {
-    const found = yield* probe(url, retryDelay).pipe(Effect.option);
+    const found = yield* probe(url, options?.timeout ?? PROBE_TIMEOUT, options?.retryDelay).pipe(
+      Effect.option,
+    );
     return Option.filter(found, (peer) => peer.environmentId === environmentId);
   });
 
@@ -516,6 +520,7 @@ const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     name: string,
   ) {
+    const oneAnswered = yield* Deferred.make<void>();
     const checked = yield* Effect.forEach(
       urls,
       (url) =>
@@ -528,7 +533,22 @@ const make = Effect.gen(function* () {
               message: `${origin} is this machine, not ${name}.`,
             });
           }
-          const descriptor = yield* probe(origin);
+          const descriptor = yield* probe(origin, PROBE_TIMEOUT).pipe(
+            // A dead address must not hold up linking at one that works.
+            Effect.raceFirst(
+              Deferred.await(oneAnswered).pipe(
+                Effect.andThen(Effect.sleep(OTHER_ADDRESS_GRACE)),
+                Effect.andThen(
+                  Effect.fail(
+                    new PeerLinkError({
+                      reason: "unreachable",
+                      message: `${origin} did not answer.`,
+                    }),
+                  ),
+                ),
+              ),
+            ),
+          );
           if (descriptor.environmentId !== environmentId) {
             return yield* new PeerLinkError({
               reason: "unreachable",
@@ -536,6 +556,7 @@ const make = Effect.gen(function* () {
               answeredAs: descriptor.label,
             });
           }
+          yield* Deferred.succeed(oneAnswered, undefined);
           return { origin, descriptor };
         }).pipe(Effect.result),
       { concurrency: "unbounded" },
@@ -564,7 +585,7 @@ const make = Effect.gen(function* () {
   const answeringAt = Effect.fn("PeerLinks.answeringAt")(function* (urls: ReadonlyArray<string>) {
     const origins = yield* Effect.forEach(urls, peerOrigin);
     const primary = origins[0]!;
-    return { primary, peer: yield* probe(primary), origins };
+    return { primary, peer: yield* probe(primary, PROBE_TIMEOUT), origins };
   });
 
   const linkWith = Effect.fn("PeerLinks.link")(function* (
@@ -702,7 +723,7 @@ const make = Effect.gen(function* () {
     if (link.urls.length === 0) return { ...link, status: "unreachable" };
     const answered = yield* Effect.raceAll(
       link.urls.map((url) =>
-        answersAs(url, link.environmentId, LIST_PROBE_RETRY_DELAY).pipe(
+        answersAs(url, link.environmentId, { retryDelay: LIST_PROBE_RETRY_DELAY }).pipe(
           Effect.flatMap(Effect.fromOption),
         ),
       ),
@@ -755,13 +776,13 @@ const make = Effect.gen(function* () {
       yield* Effect.raceAll(
         urls.map((url) =>
           // An address can change hands after linking; only the linked peer may see the token.
-          answersAs(url, environmentId).pipe(
+          answersAs(url, environmentId, { timeout: REVOKE_TIMEOUT }).pipe(
             Effect.flatMap(Effect.fromOption),
             Effect.andThen(clientFor(url)),
             Effect.flatMap((client) =>
               client.mcpOAuth
                 .revoke({ payload: { token: Redacted.make(token) } })
-                .pipe(Effect.timeout(probeTimeout(url))),
+                .pipe(Effect.timeout(REVOKE_TIMEOUT)),
             ),
           ),
         ),
