@@ -845,7 +845,11 @@ export interface AcpAdapterFlavor {
     readonly agentStartedAt: number;
     readonly taskIds: ReadonlyArray<string>;
   }) => Effect.Effect<
-    { readonly running: ReadonlyArray<string>; readonly ended: ReadonlyArray<string> },
+    {
+      readonly running: ReadonlyArray<string>;
+      readonly ended: ReadonlyArray<string>;
+      readonly anyRunning: boolean;
+    },
     Error
   >;
   /**
@@ -13879,7 +13883,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     return { matched: [] };
                   }
                   const requested = [...new Set(taskIds)];
-                  const { running, ended } = yield* readTasks({
+                  const { running, ended, anyRunning } = yield* readTasks({
                     sessionId,
                     agentStartedAt: runtimeStartedAt,
                     taskIds: requested,
@@ -13911,21 +13915,55 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       ? { unmatchedKind: "never_listed" as const }
                       : {}),
                   });
-                  if (context === null || running.length === 0) return report([]);
+                  if (context === null) return report([]);
+                  // Commands an earlier turn left running are not in this turn's tools.
+                  const earlier = [...(yield* Ref.get(detachedUnawaitedTools))].flatMap(
+                    ([toolCallId, owner]) => {
+                      const tool = owner.tools.get(toolCallId);
+                      return owner.nativeThreadId === sessionId && tool !== undefined && runs(tool)
+                        ? [toolCallId]
+                        : [];
+                    },
+                  );
+                  const awaitedIds = yield* Ref.get(detachedAwaitedToolIds);
                   if (awaited) {
-                    if (held.length === 0) return report([]);
+                    if (running.length === 0 || held.length + earlier.length === 0) {
+                      return report([]);
+                    }
                     for (const tool of held) {
                       context.unawaitedToolCallIds.delete(tool.toolCallId);
                     }
+                    const added = earlier.filter((toolCallId) => !awaitedIds.has(toolCallId));
+                    if (added.length > 0) {
+                      const awaitedAt = yield* Clock.currentTimeMillis;
+                      yield* Ref.update(
+                        detachedAwaitedToolIds,
+                        (current) =>
+                          new Map([...current, ...added.map((id) => [id, awaitedAt] as const)]),
+                      );
+                      yield* releaseSilentDetachedAwaitedCommands(added).pipe(
+                        Effect.forkIn(sessionScope),
+                      );
+                    }
                     return report(running);
                   }
+                  // A requested task ended and the records show none running: whatever still looks
+                  // like it runs here lost its terminal update.
+                  const lost = ended.length > 0 && !anyRunning;
+                  if (running.length === 0 && !lost) return report([]);
                   const released = held.filter(
                     (tool) => !context.unawaitedToolCallIds.has(tool.toolCallId),
                   );
-                  if (released.length === 0) return report([]);
+                  const dropped = earlier.filter((toolCallId) => awaitedIds.has(toolCallId));
+                  if (released.length + dropped.length === 0) return report([]);
                   for (const tool of released) {
                     context.unawaitedToolCallIds.add(tool.toolCallId);
                   }
+                  yield* Ref.update(detachedAwaitedToolIds, (current) => {
+                    const next = new Map(current);
+                    for (const toolCallId of dropped) next.delete(toolCallId);
+                    return next;
+                  });
                   yield* rearmDeferredFinalize(context);
                   yield* scheduleUnsettledReplyVerification(context);
                   return report(running);

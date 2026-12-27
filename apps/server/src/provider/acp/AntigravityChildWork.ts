@@ -1517,7 +1517,8 @@ interface DiskSwarmMember {
 }
 
 const BACKGROUND_TASK_STARTED = /^Tool is running as a background task with task id: (\S+)$/mu;
-const BACKGROUND_TASK_FINISHED = /^Task id "([^"]+)" finished with result:/u;
+// Whatever follows the id (finished, failed or was canceled), the task has ended.
+const BACKGROUND_TASK_FINISHED = /^Task id "([^"]+)" /u;
 const BACKGROUND_TASK_CANCELLED =
   /^(?:Created At: .*\nCompleted At: .*\n)*Task "([^"]+)" cancelled\.\s*$/u;
 const RUNNING_STEP_STATUSES = new Set(["RUNNING", "PENDING", "IN_PROGRESS"]);
@@ -1592,20 +1593,26 @@ function backgroundTaskReader(
 /** A task announced before `agentStartedAt` belonged to an earlier agent process and died with it. */
 function hasLiveBackgroundTask(steps: ReadonlyArray<TranscriptStep>, agentStartedAt: number) {
   const live = new Set<string>();
+  const bare = (taskId: string) => taskId.slice(taskId.lastIndexOf("/") + 1);
   const read = backgroundTaskReader(
     (taskId, step) => {
-      if (recordedSince(step, agentStartedAt)) live.add(taskId);
+      if (recordedSince(step, agentStartedAt)) live.add(bare(taskId));
     },
-    (taskId) => live.delete(taskId),
+    (taskId) => live.delete(bare(taskId)),
   );
   for (const step of steps) read(step);
   return live.size > 0;
 }
 
+/** agy's full form of a task id. A bare `task-N` names a task of `conversationId`. */
+const fullTaskId = (conversationId: string, taskId: string) =>
+  taskId.includes("/") ? taskId : `${conversationId}/${taskId}`;
+
 /**
  * Sorts the task ids an agent names into those its transcripts still show running and those that
- * ended; the rest were never announced. A bare `task-N` names the root conversation's task. Reads
- * the root's transcript and inbox and its subagents', and fails if a transcript cannot be read.
+ * ended; the rest were never announced. `anyRunning` covers every task, named or not. A bare
+ * `task-N` names the root conversation's task. Reads the root's transcript and inbox and its
+ * subagents', and fails if a transcript cannot be read.
  */
 export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgroundTasks")(
   function* (input: {
@@ -1615,9 +1622,13 @@ export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgrou
     readonly taskIds: ReadonlyArray<string>;
   }) {
     const read = async () => {
-      const running = new Set<string>();
+      const announced = new Map<
+        string,
+        { readonly conversationId: string; readonly createdAt: number | undefined }
+      >();
       const ended = new Set<string>();
-      const finishedByMessage = new Set<string>();
+      // When agy last told a conversation that it stopped all of its subagents and tasks.
+      const stoppedAt = new Map<string, number>();
       const profileRoot = NATIVE_ID.test(input.rootSessionId)
         ? await antigravityProfileRoot(input.profileDirectory)
         : undefined;
@@ -1644,20 +1655,25 @@ export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgrou
           const readStep = backgroundTaskReader(
             (taskId, step) => {
               const createdAt = parseTranscriptTimestamp(step.created_at);
-              const died =
-                createdAt !== undefined && DateTime.toEpochMillis(createdAt) < input.agentStartedAt;
-              (died ? ended : running).add(taskId);
+              announced.set(fullTaskId(conversationId, taskId), {
+                conversationId,
+                createdAt: createdAt === undefined ? undefined : DateTime.toEpochMillis(createdAt),
+              });
             },
-            (taskId) => {
-              running.delete(taskId);
-              ended.add(taskId);
-            },
+            (taskId) => ended.add(fullTaskId(conversationId, taskId)),
           );
           // A finish message reaches the inbox before the transcript records its delivery. It only
           // adds ends, so an inbox that cannot be read leaves the transcript's answer standing.
           await forEachInboxMessage(profileRoot, conversationId, (message) => {
+            if (isStopNotice(message)) {
+              const time = messageTime(message, Number.NEGATIVE_INFINITY);
+              stoppedAt.set(conversationId, Math.max(stoppedAt.get(conversationId) ?? time, time));
+              return;
+            }
             const taskId = BACKGROUND_TASK_FINISHED.exec(message.content ?? "")?.[1];
-            if (taskId !== undefined && taskId === message.sender) finishedByMessage.add(taskId);
+            if (taskId === undefined) return;
+            const fullId = fullTaskId(conversationId, taskId);
+            if (fullId === fullTaskId(conversationId, message.sender)) ended.add(fullId);
           }).catch(() => undefined);
           // The whole file: a task announced long ago is still a finished one, not an unknown one.
           for (const line of (await NodeFSP.readFile(transcript.path, "utf8")).split("\n")) {
@@ -1666,15 +1682,21 @@ export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgrou
           }
         }
       }
-      for (const taskId of finishedByMessage) {
-        running.delete(taskId);
-        ended.add(taskId);
+      const running = new Set<string>();
+      for (const [taskId, task] of announced) {
+        // The root's notice covers every conversation; a subagent's covers its own tasks. A task
+        // from before the current agent process died with that process.
+        const stopped = Math.max(
+          stoppedAt.get(input.rootSessionId) ?? Number.NEGATIVE_INFINITY,
+          stoppedAt.get(task.conversationId) ?? Number.NEGATIVE_INFINITY,
+          input.agentStartedAt,
+        );
+        if (task.createdAt !== undefined && task.createdAt < stopped) ended.add(taskId);
+        else if (!ended.has(taskId)) running.add(taskId);
       }
       const named = (tasks: ReadonlySet<string>) =>
-        input.taskIds.filter(
-          (taskId) => tasks.has(taskId) || tasks.has(`${input.rootSessionId}/${taskId}`),
-        );
-      return { running: named(running), ended: named(ended) };
+        input.taskIds.filter((taskId) => tasks.has(fullTaskId(input.rootSessionId, taskId)));
+      return { running: named(running), ended: named(ended), anyRunning: running.size > 0 };
     };
     return yield* Effect.tryPromise({
       try: read,
