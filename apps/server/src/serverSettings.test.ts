@@ -3675,3 +3675,20 @@ it.effect.each([
     assert.isUndefined((yield* file.read).providerInstances);
   }).pipe(Effect.provide(layerSettingsFile)),
 );
+
+it.effect("what an invalid project setting read as is not left behind once it is removed", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    yield* file.write({
+      projectSettingsOverrides: { whole: [1], setting: { defaultAutoPull: "yes" } },
+    });
+    yield* file.save("changed");
+    yield* file.save("changed again");
+    yield* file.write({
+      ...(yield* file.read),
+      projectSettingsOverrides: { whole: {}, setting: {} },
+    });
+    const { projectSettingsOverrides } = yield* file.save("corrected");
+    assert.deepEqual<unknown>(projectSettingsOverrides, { whole: {}, setting: {} });
+  }).pipe(Effect.provide(layerSettingsFile)),
+);

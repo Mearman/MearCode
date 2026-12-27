@@ -604,14 +604,24 @@ const MIRRORED_SETTINGS = [
 export const derivedFromSkipped = (
   file: unknown,
   skipped: ReadonlyArray<SkippedEntry>,
-): ReadonlyArray<SkippedEntry> =>
-  MIRRORED_SETTINGS.filter((group) =>
+): ReadonlyArray<SkippedEntry> => [
+  ...MIRRORED_SETTINGS.filter((group) =>
     group.some((setting) => isBlocked(skipped, [setting])),
   ).flatMap((group) =>
     group
       .filter((setting) => !isBlocked(skipped, [setting]))
       .map((setting) => ({ path: [setting], raw: getPath(file, [setting]) })),
-  );
+  ),
+  // The old project maps are copies of the overrides. Until the flag that says so is saved, a load
+  // would take a copy of what a skipped override reads as for an old setting of the user's.
+  ...skipped.flatMap(({ path: [setting, project, key, ...rest] }) =>
+    setting !== PROJECTS || project === undefined || rest.length > 0
+      ? []
+      : [...OLD_PROJECT_MAPS]
+          .filter(([, overrideKey]) => key === undefined || key === overrideKey)
+          .map(([map]) => ({ path: [String(map), project], raw: undefined })),
+  ),
+];
 
 /**
  * Puts skipped entries back into `written`, the settings about to be saved. An entry the user changed
