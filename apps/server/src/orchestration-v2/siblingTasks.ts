@@ -19,8 +19,9 @@ export const siblingTaskFilter = {
 } as const satisfies ProjectionRecordFilter;
 
 // Providers find `$skill` and `/command` in the middle of a prompt too, and disagree on what may
-// come before one, so a word joiner splits every one. A slash inside a path or `and/or` is safe.
-const INVOCATION = /\p{Sc}(?=[\w:-])|(?<!\w)\/(?=\S)/gu;
+// come before one and what its name may hold, so a word joiner splits every one. A slash inside a
+// path or `and/or` is safe.
+const INVOCATION = /\p{Sc}(?=\S)|(?<!\w)\/(?=\S)/gu;
 const inertTitle = (title: string) =>
   graphemePrefix(title, MAX_TITLE_CHARS).replace(INVOCATION, "$&\u2060");
 

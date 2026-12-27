@@ -70,6 +70,7 @@ describe("planClaudeSkillDispatch", () => {
     "$review the API",
     "Then $review it",
     "€review",
+    "Use $审查 now",
     "**$review**",
     "请用，$review",
     "Run $team:review",
@@ -101,6 +102,8 @@ describe("planClaudeSkillDispatch", () => {
       // The other adapters match the same mentions, or a slash before the name.
       expect(prompt.match(SKILL_MENTION_PATTERN)).toBeNull();
       expect(prompt).not.toMatch(/[$€/](?:team:)?review/u);
+      // Pi takes any text after a currency sign as a skill's name.
+      expect(prompt).not.toMatch(/\p{Sc}[^\s\u2060]/u);
     }
   });
 
