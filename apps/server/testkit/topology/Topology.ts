@@ -12,6 +12,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -21,6 +22,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { makeLink, type Link } from "./Link.ts";
+import { SKIP_SIGNAL, TIME_SKIPPED } from "./skippableTime.ts";
 
 /** What a client may hold that only looks. */
 export const READ_ONLY_SCOPES = AuthGrantScope.literals.filter((scope) => scope.endsWith(":read"));
@@ -71,6 +73,8 @@ export interface EnvironmentOptions {
    * take commands until `releaseStartup`. POSIX only.
    */
   readonly holdStartup?: boolean;
+  /** Lets `skipTime` move the server's clock and timers on. POSIX only, and a `program` has to be Node. */
+  readonly skippableTime?: boolean;
   /** The command that is `t3`, for a build other than this checkout. */
   readonly program?: readonly [command: string, ...args: ReadonlyArray<string>];
   /** Serves its web client, which a dev URL replaces. It then registers no replay agent. */
@@ -140,6 +144,7 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
   baseDir: string,
   {
     holdStartup = false,
+    skippableTime = false,
     program,
     servesClient = false,
     settings,
@@ -198,27 +203,32 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
   }
   const releaseStartup = fs.writeFileString(keybindings, "[]", { flag: "r+" });
 
-  const command = (args: ReadonlyArray<string>) =>
-    ChildProcess.make(executable, [...programArgs, ...args, "--base-dir", baseDir], {
-      cwd: workspace,
-      extendEnv: false,
-      env: {
-        PATH: hostEnvironment.PATH,
-        TMPDIR: hostEnvironment.TMPDIR,
-        HOME: home,
-        USERPROFILE: home,
-        OTEL_SDK_DISABLED: "true",
-        T3CODE_TELEMETRY_ENABLED: "false",
-        T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "0",
-        T3CODE_ENVIRONMENT_LABEL: name,
-        // Always set: a server without it takes the one that the login shell exports.
-        T3CODE_FEATURE_FLAGS: featureFlags,
+  const timeSkipped = yield* Queue.unbounded<void>();
+  const command = (args: ReadonlyArray<string>, nodeOptions: ReadonlyArray<string> = []) =>
+    ChildProcess.make(
+      executable,
+      [...nodeOptions, ...programArgs, ...args, "--base-dir", baseDir],
+      {
+        cwd: workspace,
+        extendEnv: false,
+        env: {
+          PATH: hostEnvironment.PATH,
+          TMPDIR: hostEnvironment.TMPDIR,
+          HOME: home,
+          USERPROFILE: home,
+          OTEL_SDK_DISABLED: "true",
+          T3CODE_TELEMETRY_ENABLED: "false",
+          T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "0",
+          T3CODE_ENVIRONMENT_LABEL: name,
+          // Always set: a server without it takes the one that the login shell exports.
+          T3CODE_FEATURE_FLAGS: featureFlags,
+        },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        forceKillAfter: "20 seconds",
       },
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-      forceKillAfter: "20 seconds",
-    });
+    );
   const problem = (description: string, output?: string) =>
     new EnvironmentProcessError({ environment: name, problem: description, output });
 
@@ -271,14 +281,17 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
     let output = "";
     const child = yield* spawner
       .spawn(
-        command([
-          "serve",
-          "--host",
-          "127.0.0.1",
-          "--port",
-          String(port),
-          ...(servesClient ? [] : ["--dev-url", DEV_URL]),
-        ]),
+        command(
+          [
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            String(port),
+            ...(servesClient ? [] : ["--dev-url", DEV_URL]),
+          ],
+          skippableTime ? ["--import", new URL("./skipTimeOnSignal.ts", import.meta.url).href] : [],
+        ),
       )
       .pipe(Scope.provide(scope));
     const pid = Number(child.pid);
@@ -291,6 +304,7 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
       Stream.decodeText(),
       Stream.splitLines,
       Stream.runForEach((line) => {
+        if (line === TIME_SKIPPED) return Queue.offer(timeSkipped, undefined);
         output = `${output}\n${line}`.slice(-LOG_TAIL_CHARACTERS);
         // The token is printed once the server takes commands, which a held one does not.
         const up = holdStartup ? line.includes("Listening on") : line.startsWith("Token:");
@@ -396,6 +410,16 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
       yield* signal(pid, "SIGSTOP");
     }),
     wake,
+    /**
+     * Moves the time of a server started with `skippableTime` on by `TIME_SKIP`, and returns once
+     * every timer due by then has fired. `new Date()` alone keeps real time.
+     */
+    skipTime: Effect.gen(function* () {
+      if (!skippableTime) return yield* problem("was started without `skippableTime`");
+      const { pid } = yield* whileRunning;
+      yield* signal(pid, SKIP_SIGNAL);
+      yield* Queue.take(timeSkipped);
+    }),
     /** Runs `t3` on its data. The server need not be running. Returns what was printed. */
     cli,
     /** Signs in to a session of its own. */
