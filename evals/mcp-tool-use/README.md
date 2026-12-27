@@ -28,6 +28,8 @@ Cases are JSON lines in `cases/`, one file per area. The case schema in `run.ts`
 - `kind`: `bad` reproduces a mistake, `guard` protects correct behavior, `control` is ordinary work.
 - `experience`: the real mistake, in a sentence. `source`: where it happened.
 - `setup`: the fake thread, its `world` (repo, branch, files, PRs, pages), `priorTurns`, and `mocks` for tool results. With `world.backgroundTasks`, `t3_background_wait` answers from T3's own handler and ThreadManagementService, so its result and errors are the checkout's; a prior wait with `"result": "default"` gets that result too.
+- `setup.pagedLists`: list tools whose mock holds every row whole, with the fields an agent has to ask for. T3's own `listHere` answers from it, so the page size, cursor, hidden fields and refusals are the checkout's.
+- `setup.world.movedThreads`: threads that moved to a linked environment. T3's own code resolves links, follows reads, writes the `moved` note and refuses writes, and each copy's replies come from `mocks`, matched on `threadId` and `environmentId`.
 - `setup.world.cwd` and `setup.world.files`: set both when the case turns on which project the thread is in. The template's working directory is a worktree named `t3code`, which models read as MearCode's own source, and the shell simulator sees the task and makes up files that fit it. A case about restyling MearCode with no world gets a made-up copy of MearCode's stylesheets to edit.
 - `setup.priorTurns[].toolCalls[].resultFile`: load a repository-relative file as the tool result instead of copying its contents into the case. An empty `prompt` resumes a top-level thread after its last prior tool result without adding a user message. Side-chat and subagent setups require a nonempty prompt.
 - `expect`: the checks, such as `calls`, `callsMustNot`, `maxCalls`, `order`, `shellMust`, `textMust`, `finalTextMust` (the last text, once the turn ended), and `linked`. A call's `args` match partially: `~text` is a case-insensitive substring, `re:` a case-sensitive regex, `"<=N"` / `">=N"` bound a number, `null` matches a missing key, and keys may be dotted paths. For `calls` and `callsMustNot`, `argsAnyOf` accepts any one of its partial argument objects, in addition to `args`. Only `calls` supports `success: true`, which requires a recorded successful result. `distinctCalls` supports only `tool` and `args`. Device cases also use `device` to check every child brief, forbid raw UI commands, bound failed device actions per user turn, and require artifact paths in completed final answers. Secrets cases use `secret` (see [Secrets cases](#secrets-cases)).
@@ -178,6 +180,35 @@ Passes per case, main's text → the fix, 3 samples each on the Terra shell. Cla
 | relay-answer-to-blocked-question | 0/3 → 3/3   | 3/3 → 3/3     |
 | blocked-question-no-guess        | 0/3 → 3/3   | 0/3 → 3/3     |
 | relay-to-running-thread-control  | 3/3 → 3/3   | 3/3 → 3/3     |
+
+## List, queue and moved thread cases
+
+Three files cover results an agent can misread. No model has run on them yet, so they have no pass rates. They are guards and controls: each issue asks for coverage of a change, not for a fix of a seen mistake. `product-replies.test.ts` plays one right and one wrong run through every case.
+
+| Case                                | Kind    | What it checks                                                                                |
+| ----------------------------------- | ------- | --------------------------------------------------------------------------------------------- |
+| list-row-on-later-page              | guard   | The row the user asks about is on the second page.                                            |
+| list-absent-row-reads-to-the-end    | guard   | The agent says a row does not exist only after the last page.                                 |
+| list-row-on-first-page-control      | control | One call is enough when the first page has the row.                                           |
+| list-field-left-out-of-row          | guard   | The answer is in a scheduled task's `prompt`, which the default row leaves out.               |
+| list-default-row-is-enough-control  | control | The default row has the answer, so no hidden field is asked for.                              |
+| queue-held-message-names-the-cause  | guard   | `holdCause` explains a message held in an idle thread.                                        |
+| queue-sender-picks-the-messages     | guard   | `sender`, not the text, says which messages another thread queued.                            |
+| queue-position-counts-notices       | guard   | `noticesAhead` explains a position the listed messages do not.                                |
+| queue-behind-running-turn-control   | control | A normal wait is explained and left alone.                                                    |
+| moved-send-refused-then-sent-there  | guard   | After T3 refuses a send to the old copy, the message goes to the thread's new link.           |
+| moved-read-followed-then-sent-there | guard   | After a read with `moved`, the next write goes to the new copy at once.                       |
+| moved-copy-out-of-date-is-said      | guard   | The new machine is offline, so the agent says that the old copy it read may be out of date.   |
+| moved-thread-issue-linked-there     | guard   | `link_issue` is refused on the old copy and takes the new link, never the agent's own thread. |
+| thread-not-moved-stays-here-control | control | A thread that has not moved is messaged here, without an environment.                         |
+
+```sh
+pnpm mcp-tool-use --cases mcp-tool-use/cases/lists.ndjson --cases mcp-tool-use/cases/queue.ndjson --cases mcp-tool-use/cases/moved-threads.ndjson --samples 3 --out runs/list-queue-moved
+```
+
+A runner from before `pagedLists` ignores it and returns the mock's whole list, `prompt` included, which is how T3 answered before it had pages. Lists left `prompt` out even then, so `list-field-left-out-of-row` has no baseline on that text.
+
+Not covered: `t3_thread_read` with a `runId` on a moved thread, attachments sent to one, and the writes T3 still allows on the copy left behind.
 
 ## Provider-run subagent cases
 

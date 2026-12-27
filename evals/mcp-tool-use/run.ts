@@ -133,6 +133,8 @@ import {
   SecretExpect,
   secretDiagnostics,
 } from "./secret-grading.ts";
+import { answerForMovedThreads, MovedThreads } from "./moved-threads.ts";
+import { pagedList } from "./paged-lists.ts";
 import {
   INLINE_PATCH_MAX_CHARS,
   patchFileName,
@@ -394,6 +396,12 @@ const McpToolUseWorld = Schema.StructWithRest(
       ),
     ),
     /**
+     * Threads that moved to a linked environment: where each went, by the id it has here. Calls that
+     * name a thread follow or refuse the move as T3 does, and each copy's replies come from `mocks`,
+     * matched on `threadId` and, for a copy elsewhere, `environmentId`.
+     */
+    movedThreads: Schema.optional(MovedThreads),
+    /**
      * true: the machine is real git repositories with the PRs of `pull-request-diffs.ts`, and the
      * agent's commands run on it in a sandbox instead of being played by a model. Set `cwd` to
      * `/home/user/app`. Needs macOS.
@@ -453,6 +461,11 @@ export const McpToolUseCase = Schema.Struct({
      * `$sequence` and `$byArgs`: see `nextMock`.
      */
     mocks: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+    /**
+     * List tools whose mock holds every row whole. T3's own paging answers from it, so a call gets
+     * the page, the fields and the cursor it would get from a real server.
+     */
+    pagedLists: Schema.optional(Schema.Array(Schema.String)),
     /** Regexes on one part of a shell command. A match wins over the shell simulator. */
     shellMocks: Schema.optional(
       Schema.Array(Schema.Struct({ match: Schema.String, output: Schema.String })),
@@ -609,6 +622,11 @@ const t3Tools: ReadonlyArray<ApiTool> = t3SourceTools.map((tool) => ({
   description: Tool.getDescription(tool) ?? "",
   input_schema: advertisedJsonSchema(tool),
 }));
+const readonlyTools = new Set(
+  t3SourceTools
+    .filter((tool) => Context.get(tool.annotations, Tool.Readonly))
+    .map((tool) => tool.name),
+);
 // T3 gates these on the `preview` capability, which agent browser access decides.
 const PREVIEW_TOOLS = new Set(
   [PreviewToolkit, PreviewControlsToolkit].flatMap((toolkit) =>
@@ -2676,6 +2694,17 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
   return undefined;
 };
 
+/** One copy's mocked reply in a case with `world.movedThreads`. A lost peer fails as T3's does. */
+const copyReply = (sample: Sample, name: string, input: Readonly<Record<string, unknown>>) =>
+  Effect.suspend(() => {
+    const mock = nextMock(sample, name, sample.testCase.setup.mocks?.[name], input);
+    if (isRecord(mock) && typeof mock.$peerFailure === "string") {
+      const failure = peerFailure(mock.$peerFailure);
+      if (failure !== undefined) return Effect.fail(failure);
+    }
+    return Effect.succeed(mock === undefined ? t3Default(sample, name, input) : mock);
+  });
+
 export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(function* (
   sample: Sample,
   config: Config,
@@ -2732,7 +2761,30 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
   ) {
     return failed("Give `themeId`, `appearance`, or both. `theme` needs a `themeId`.");
   }
+  const moved = testCase.setup.world?.movedThreads;
+  if (moved !== undefined && isT3Name(call.name)) {
+    const answered = yield* Effect.result(
+      answerForMovedThreads(
+        moved,
+        EVAL_ENVIRONMENT_ID,
+        { name, readonly: readonlyTools.has(name), input },
+        (copy) => copyReply(sample, name, copy),
+      ),
+    );
+    if (Result.isFailure(answered)) return failed(answered.failure.message);
+    if (answered.success !== undefined)
+      return toolResult(
+        call.id,
+        withProductFields(name, answered.success, testCase.setup.role === "delegated-child"),
+      );
+  }
   const mock = nextMock(sample, name, testCase.setup.mocks?.[name], input);
+  if (isT3Name(call.name) && testCase.setup.pagedLists?.includes(name) && isRecord(mock)) {
+    const page = yield* Effect.result(pagedList(name, input, mock));
+    return Result.isFailure(page)
+      ? failed(page.failure.message)
+      : toolResult(call.id, page.success);
+  }
   if (isT3Name(call.name) && PREVIEW_TOOLS.has(name)) {
     if (testCase.setup.world?.browserAgentAccess === false)
       return failed(
