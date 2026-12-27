@@ -21,6 +21,7 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -35,6 +36,16 @@ import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 import { makeProbeSlots, ProbeDeadline, ProbeSlots, probeWithDeadline } from "./probeSlots.ts";
 
 const stalled = Effect.fail("stalled" as const);
+
+/** A file system error as Effect gives it for a Node error it has no tag for. */
+const nodeError = (code: string) =>
+  PlatformError.systemError({
+    _tag: "Unknown",
+    module: "FileSystem",
+    method: "readDirectory",
+    pathOrDescriptor: "/srv/share",
+    cause: Object.assign(new Error(code), { code }),
+  });
 
 it.effect("never starts more calls than leave a thread free, however their callers give up", () => {
   let started = 0;
@@ -119,19 +130,145 @@ it.effect("lists a stalled folder from its deadline until it answers", () => {
   );
 });
 
+it.effect.each([
+  { ending: "it can be read", recover: Effect.void },
+  { ending: "it is gone", recover: Effect.fail(nodeError("ENOENT")) },
+])("keeps a stalled folder listed through a mount's errors until $ending", ({ recover }) => {
+  const blockedPaths = BlockedPaths.makeBlockedPaths();
+  const causes = () => blockedPaths.current().map(({ cause }) => cause);
+  let answer: Effect.Effect<void, PlatformError.PlatformError> = Effect.fail(nodeError("EIO"));
+  const answered = Deferred.makeUnsafe<void>();
+  return Effect.gen(function* () {
+    const probe = yield* probeWithDeadline(
+      "path",
+      Deferred.await(answered).pipe(Effect.andThen(Effect.suspend(() => answer))),
+      stalled,
+      "/srv/share",
+    ).pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust("1 second");
+    yield* Fiber.join(probe);
+    expect(causes()).toEqual(["stalled"]);
+    const { since } = blockedPaths.current()[0]!;
+    yield* Deferred.succeed(answered, undefined);
+    yield* TestClock.adjust(0);
+    expect(causes()).toEqual(["stalled"]);
+    answer = Effect.fail(nodeError("ETIMEDOUT"));
+    yield* TestClock.adjust("15 seconds");
+    expect(causes()).toEqual(["stalled"]);
+    expect(blockedPaths.current()[0]!.since).toBe(since);
+    answer = recover;
+    yield* TestClock.adjust("15 seconds");
+    expect(causes()).toEqual([]);
+  }).pipe(
+    Effect.provideService(ProbeSlots, makeProbeSlots()),
+    Effect.provideService(ProbeDeadline, Effect.sleep("1 second")),
+    Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+    Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
+  );
+});
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "lists what a mount answers with an error, for every kind of probe, until it is back",
+  () => {
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
+    const listed = (operations: ReadonlyArray<string>) =>
+      BlockedPaths.changes(blockedPaths).pipe(
+        Stream.filter(
+          (blocked) =>
+            blocked.length === operations.length &&
+            blocked.every(({ operation }) => operations.includes(operation)),
+        ),
+        Stream.runHead,
+        Effect.timeout("20 seconds"),
+      );
+    let mounted = false;
+    const due = Deferred.makeUnsafe<void>();
+    const whenMounted = <A, R>(call: Effect.Effect<A, PlatformError.PlatformError, R>) =>
+      Effect.suspend(() => (mounted ? call : Effect.fail(nodeError("EIO"))));
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      const share = path.join(directory, "share");
+      yield* fileSystem.makeDirectory(share);
+      const onShare: FileSystem.FileSystem = {
+        ...fileSystem,
+        readDirectory: (target, options) => whenMounted(fileSystem.readDirectory(target, options)),
+        readDirectoryEntries: (target) => whenMounted(fileSystem.readDirectoryEntries(target)),
+        readFile: (target) => whenMounted(fileSystem.readFile(target)),
+      };
+
+      yield* checkFolderAccess(share, Effect.succeed(true), yield* Effect.scope).pipe(
+        Effect.provideService(FileSystem.FileSystem, onShare),
+      );
+      yield* listed(["read-folder"]);
+
+      const secrets = yield* ServerSecretStore.make.pipe(
+        Effect.provideService(FileSystem.FileSystem, onShare),
+      );
+      yield* Effect.flip(secrets.get("token"));
+      yield* listed(["read-folder", "read-secret"]);
+
+      const work = path.join(directory, "work");
+      yield* fileSystem.makeDirectory(work);
+      const access = NonBlockingSpawner.AccessProbe.defaultValue();
+      yield* ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+        spawner.exitCode(ChildProcess.make("true", [], { cwd: work })),
+      ).pipe(
+        Effect.provide(NonBlockingSpawner.layer),
+        Effect.provideService(NonBlockingSpawner.AccessProbe, (target, mode) =>
+          !mounted && target.toString() === work
+            ? Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" }))
+            : access(target, mode),
+        ),
+        Effect.flip,
+      );
+      yield* listed(["read-folder", "read-secret", "start-process"]);
+
+      const probes = HostResources.HostSystemProbes.defaultValue();
+      const hostResources = yield* HostResources.HostResources.pipe(
+        Effect.provide(
+          HostResources.layer.pipe(
+            Layer.provide(NativeTelemetryClient.layerTest()),
+            Layer.provide(
+              Layer.succeed(HostResources.HostSystemProbes, {
+                ...probes,
+                statfs: (target) =>
+                  mounted
+                    ? probes.statfs(target)
+                    : Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" })),
+              }),
+            ),
+          ),
+        ),
+      );
+      yield* hostResources.read;
+      yield* listed(["read-folder", "read-secret", "start-process", "check-disk"]);
+
+      mounted = true;
+      yield* Deferred.succeed(due, undefined);
+      yield* listed([]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(ProbeSlots, makeProbeSlots()),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+      Effect.provideService(BlockedPaths.RecheckDelay, Deferred.await(due)),
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-mount-errors-" }).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    );
+  },
+);
+
 it.effect("lists a folder whose macOS prompt is refused, until access is given", () => {
   const blockedPaths = BlockedPaths.makeBlockedPaths();
   const listed = () => blockedPaths.current().map(({ path, cause }) => `${cause} ${path}`);
   let access: "asking" | "refused" | "given" = "asking";
   const answered = Deferred.makeUnsafe<void>();
   // What Node reports for a privacy refusal, which Effect does not tag as a permission error.
-  const refused = PlatformError.systemError({
-    _tag: "Unknown",
-    module: "FileSystem",
-    method: "readDirectory",
-    pathOrDescriptor: "/Users/me/Documents/app",
-    cause: Object.assign(new Error("operation not permitted"), { code: "EPERM" }),
-  });
+  const refused = nodeError("EPERM");
   const readDirectory = () =>
     (access === "asking" ? Deferred.await(answered) : Effect.void).pipe(
       Effect.andThen(
@@ -161,6 +298,7 @@ it.effect("lists a folder whose macOS prompt is refused, until access is given",
     Effect.provideService(ProbeSlots, makeProbeSlots()),
     Effect.provideService(ProbeDeadline, Effect.sleep("1 second")),
     Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+    Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
     Effect.provideService(HostProcess.Platform, "darwin"),
     Effect.provide(FileSystem.layerNoop({ readDirectory })),
   );

@@ -117,42 +117,85 @@ const layerTestFor = (
 
 const layerTest = layerTestFor(layerMetadata);
 
-it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
-  "lists a project folder it may not read until it may",
-  () => {
-    const blockedPaths = BlockedPaths.makeBlockedPaths();
-    const listed = (count: number) =>
-      BlockedPaths.changes(blockedPaths).pipe(
-        Stream.filter((blocked) => blocked.length === count),
-        Stream.runHead,
-        Effect.map(Option.getOrThrow),
-      );
-    return Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const service = yield* ProjectService.ProjectService;
-      const workspaceRoot = yield* fileSystem.makeTempDirectoryScoped();
-      yield* fileSystem.chmod(workspaceRoot, 0o000);
-      yield* service.create({
-        commandId: CommandId.make("command:denied"),
-        projectId: ProjectId.make("project:denied"),
-        title: "Denied",
-        workspaceRoot,
-      });
-      const [denied] = yield* listed(1);
-      assert.include(denied, {
-        path: workspaceRoot,
-        operation: "read-folder",
-        cause: "permission",
-      });
-      yield* fileSystem.chmod(workspaceRoot, 0o700);
-      yield* TestClock.adjust("15 seconds");
-      yield* listed(0);
-    }).pipe(
-      Effect.provide(Layer.merge(layerTest, NodeServices.layer)),
-      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+const deniesAccess = HostProcess.Platform.defaultValue() !== "win32" && process.getuid?.() !== 0;
+
+it.effect.skipIf(!deniesAccess).each([
+  { may: "read", mode: 0o000 },
+  { may: "enter, though it may list it,", mode: 0o400 },
+])("lists a project folder it may not $may until it may", ({ mode }) => {
+  const blockedPaths = BlockedPaths.makeBlockedPaths();
+  const listed = (count: number) =>
+    BlockedPaths.changes(blockedPaths).pipe(
+      Stream.filter((blocked) => blocked.length === count),
+      Stream.runHead,
+      Effect.map(Option.getOrThrow),
     );
-  },
-);
+  return Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const service = yield* ProjectService.ProjectService;
+    const workspaceRoot = yield* fileSystem.makeTempDirectoryScoped();
+    yield* fileSystem.chmod(workspaceRoot, mode);
+    yield* service.create({
+      commandId: CommandId.make("command:denied"),
+      projectId: ProjectId.make("project:denied"),
+      title: "Denied",
+      workspaceRoot,
+    });
+    const [denied] = yield* listed(1);
+    assert.include(denied, {
+      path: workspaceRoot,
+      operation: "read-folder",
+      cause: "permission",
+    });
+    yield* fileSystem.chmod(workspaceRoot, 0o700);
+    yield* TestClock.adjust("15 seconds");
+    yield* listed(0);
+  }).pipe(
+    Effect.provide(Layer.merge(layerTest, NodeServices.layer)),
+    Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+    Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
+  );
+});
+
+it.effect.skipIf(!deniesAccess)("lists a refused folder while any project works in it", () => {
+  const blockedPaths = BlockedPaths.makeBlockedPaths();
+  return Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const service = yield* ProjectService.ProjectService;
+    const shared = yield* fileSystem.realPath(yield* fileSystem.makeTempDirectoryScoped());
+    yield* fileSystem.chmod(shared, 0o000);
+    const refused = () => blockedPaths.current().map(({ path }) => path);
+    for (const name of ["first", "second"]) {
+      yield* service.create({
+        commandId: CommandId.make(`command:shared:${name}`),
+        projectId: ProjectId.make(`project:shared:${name}`),
+        title: name,
+        workspaceRoot: yield* fileSystem.makeTempDirectoryScoped(),
+        trackedFolders: [{ path: shared, name: "shared" }],
+      });
+    }
+    yield* BlockedPaths.changes(blockedPaths).pipe(
+      Stream.filter((blocked) => blocked.length === 1),
+      Stream.runHead,
+    );
+    yield* service.delete({
+      commandId: CommandId.make("command:shared:delete-first"),
+      projectId: ProjectId.make("project:shared:first"),
+    });
+    assert.deepEqual(refused(), [shared]);
+    yield* TestClock.adjust("15 seconds");
+    assert.deepEqual(refused(), [shared]);
+    yield* service.delete({
+      commandId: CommandId.make("command:shared:delete-second"),
+      projectId: ProjectId.make("project:shared:second"),
+    });
+    assert.deepEqual(refused(), []);
+  }).pipe(
+    Effect.provide(Layer.merge(layerTest, NodeServices.layer)),
+    Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+    Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
+  );
+});
 
 it.effect("resolves only the requested active project page in creation order", () =>
   Effect.gen(function* () {

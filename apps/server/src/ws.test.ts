@@ -2253,12 +2253,9 @@ it.effect.each([
     const snapshot = yield* Queue.take(responses);
     if (snapshot.type !== "snapshot") return yield* Effect.die("Missing initial snapshot");
     assert.deepEqual(snapshot.config.blockedPaths, [
-      {
-        ...(maintains ? { path: "/srv/share/project" } : {}),
-        operation: "read-folder",
-        cause: "stalled",
-        since,
-      },
+      maintains
+        ? { path: "/srv/share/project", operation: "read-folder", cause: "stalled", since }
+        : { since },
     ]);
     yield* server.write(0, { _tag: "Ack", requestId });
 

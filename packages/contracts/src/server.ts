@@ -1217,25 +1217,31 @@ export const ServerUpdateRefusal = Schema.Struct({
 });
 export type ServerUpdateRefusal = typeof ServerUpdateRefusal.Type;
 
-/** A place on the host that the server cannot use now. */
+/**
+ * A place on the host that the server cannot use now. A client that may not maintain the
+ * environment gets one entry with only `since`.
+ */
 export const ServerBlockedPath = Schema.Struct({
-  /** Sent only to clients that may maintain the environment. Untrimmed: a name may end in a space. */
-  path: Schema.optionalKey(Schema.String),
-  /** What the server was doing there. */
-  operation: Schema.Literals([
-    "read-folder",
-    "start-process",
-    "check-disk",
-    "read-secret",
-    "find-sessions",
-  ]),
-  /**
-   * `stalled`: the file system has not answered. `permission`: the server's user may not read it.
-   * `privacy`: macOS privacy protection refused it, which file permissions cannot change.
-   */
-  cause: Schema.Literals(["stalled", "permission", "privacy"]),
   /** When the server found it blocked. */
   since: IsoDateTime,
+  /** Untrimmed: a name may end in a space. */
+  path: Schema.optionalKey(Schema.String),
+  /** What the server was doing there. */
+  operation: Schema.optionalKey(
+    Schema.Literals(["read-folder", "start-process", "check-disk", "read-secret", "find-sessions"]),
+  ),
+  /**
+   * `stalled`: the file system does not answer, or answers that the device or share is not there.
+   * `permission`: the server's user may not use it. `privacy`: macOS privacy protection refused it,
+   * which file permissions cannot change.
+   */
+  cause: Schema.optionalKey(Schema.Literals(["stalled", "permission", "privacy"])),
+  /** With `privacy`: how the server was started, which decides what macOS has to allow. */
+  startedBy: Schema.optionalKey(Schema.Literals(["desktop", "service", "ssh", "terminal"])),
+  /** With `startedBy: "service"`: the program that macOS has to allow. */
+  program: Schema.optionalKey(Schema.String),
+  /** Set on a last entry without a path: how many more places are blocked. */
+  more: Schema.optionalKey(PositiveInt),
 });
 export type ServerBlockedPath = typeof ServerBlockedPath.Type;
 

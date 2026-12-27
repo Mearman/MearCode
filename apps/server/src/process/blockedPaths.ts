@@ -126,7 +126,21 @@ export const denialCause = (
   return code === "EACCES" || error.reason._tag === "PermissionDenied" ? "permission" : undefined;
 };
 
-const DENIED_RECHECK_INTERVAL = "15 seconds";
+const RECHECK_INTERVAL_MS = 15_000;
+
+/** Completes when a blocked place is due to be asked again. Counts real time; tests replace it. */
+export const RecheckDelay = Context.Reference<Effect.Effect<void>>(
+  "t3/process/blockedPaths/RecheckDelay",
+  {
+    defaultValue: () =>
+      Effect.callback<void>((resume) => {
+        // oxlint-disable-next-line effecttsgo/global-timers -- unref'd: a command line run that met a blocked place must still end.
+        const timer = setTimeout(() => resume(Effect.void), RECHECK_INTERVAL_MS);
+        timer.unref();
+        return Effect.sync(() => clearTimeout(timer));
+      }),
+  },
+);
 
 /**
  * Lists a refused place until `stillDenied` answers false. Nothing tells the server that access was
@@ -138,14 +152,12 @@ export const watchDenied = Effect.fnUntraced(function* (
   scope: Scope.Scope,
 ) {
   const blocked = yield* BlockedPaths;
+  const recheckDelay = yield* RecheckDelay;
   if (blocked.isReported(denied)) return;
   yield* Effect.acquireUseRelease(
     Effect.sync(() => blocked.report(denied)),
     () =>
-      Effect.sleep(DENIED_RECHECK_INTERVAL).pipe(
-        Effect.andThen(stillDenied),
-        Effect.repeat({ while: (still) => still }),
-      ),
+      recheckDelay.pipe(Effect.andThen(stillDenied), Effect.repeat({ while: (still) => still })),
     (clear) => Effect.sync(clear),
   ).pipe(Effect.forkIn(scope, { startImmediately: true }));
 });

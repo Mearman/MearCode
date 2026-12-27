@@ -166,6 +166,16 @@ const layerEnvironment = (
   );
 };
 
+it("says how many blocked places a long list leaves out", () => {
+  const blockedPaths = BlockedPaths.makeBlockedPaths();
+  for (let index = 0; index < 25; index++) {
+    blockedPaths.report({ path: `/srv/${index}`, operation: "read-folder", cause: "stalled" });
+  }
+  const visible = BlockedPaths.visibleTo(true, blockedPaths.current());
+  expect(visible.filter((entry) => entry.path !== undefined)).toHaveLength(20);
+  expect(visible.at(-1)).toMatchObject({ more: 5 });
+});
+
 // Live: the machine load in the answer is sampled over real time.
 it.live("t3_environment_read reports what the machine cannot use", () => {
   const blockedPaths = BlockedPaths.makeBlockedPaths();

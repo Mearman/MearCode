@@ -3434,6 +3434,48 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.live("lists a dead path until it answers, and never a slow query on a healthy one", () =>
+    Effect.gen(function* () {
+      const inProcess = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* makeTempDir("t3code-scanner-blocked-");
+      const database = path.join(directory, "state.sqlite");
+      yield* inProcess.writeFile(database, new Uint8Array());
+      const dead = path.join(directory, "dead");
+      yield* makeOpenGate(dead);
+
+      const blockedPaths = BlockedPaths.makeBlockedPaths();
+      const listed = (paths: ReadonlyArray<string>) =>
+        BlockedPaths.changes(blockedPaths).pipe(
+          Stream.filter((blocked) => blocked.map((entry) => entry.path).join() === paths.join()),
+          Stream.runHead,
+          Effect.timeout("30 seconds"),
+        );
+      const client = ScannerFiles.makeHelperClient({
+        executable: process.execPath,
+        isExecutable: false,
+        environment: process.env,
+        blockedPaths,
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(client.close));
+      const giveUpAtOnce = Effect.provideService(ScannerFiles.AnswerDeadline, Effect.void);
+
+      const query =
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000000000) SELECT max(i) AS i FROM n";
+      yield* client
+        .ask(database, "query", { op: "rows", path: database, query, limit: 1 })
+        .pipe(giveUpAtOnce, Effect.flip);
+      yield* client
+        .ask(dead, "readFileString", { op: "readFileString", path: dead })
+        .pipe(giveUpAtOnce, Effect.flip);
+      // The query gave up first, so it would be listed by now.
+      yield* listed([dead]);
+
+      yield* inProcess.writeFileString(dead, "answers");
+      yield* listed([]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.live("answers as the file system does, and is replaced after a read that never returns", () =>
     Effect.gen(function* () {
       const inProcess = yield* FileSystem.FileSystem;
