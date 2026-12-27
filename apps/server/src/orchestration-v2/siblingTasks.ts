@@ -5,7 +5,7 @@ import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import { firstLineTitle } from "../mcp/firstLineTitle.ts";
-import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
+import { namesSlashCommand } from "./ContextHandoffDelivery.ts";
 import type { ProjectionRecordFilter } from "./ProjectionStore.ts";
 
 /** A parent can hold thousands of tasks, and each child pays for this list in its context. */
@@ -38,12 +38,8 @@ export const withSiblingTasks = (
   >,
   reader: { readonly threadId: ThreadId } | { readonly environmentId: EnvironmentId },
 ): string => {
-  // A command or skill takes the text after it as its arguments.
-  if (
-    isSlashCommandMessage({ role: "user", text: prompt }) ||
-    prompt.search(SKILL_MENTION_PATTERN) !== -1
-  )
-    return prompt;
+  // A command or skill takes the text after it as its arguments, wherever in the prompt it is found.
+  if (namesSlashCommand(prompt) || prompt.search(SKILL_MENTION_PATTERN) !== -1) return prompt;
   // A follow-up to a task's thread is another task with the same thread.
   const siblings = new Map<ThreadId, string>();
   for (const task of tasks) {

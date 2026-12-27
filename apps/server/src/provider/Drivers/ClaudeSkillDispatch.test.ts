@@ -118,18 +118,35 @@ describe("planClaudeSkillDispatch", () => {
     }
   });
 
-  it.each(["/review", "$review", "Act on this.\n\n$review the API", "Then €review it"])(
-    "a skill named in a brief is not handed the sibling list as its arguments: %s",
+  const withSibling = (brief: string) =>
+    withSiblingTasks(
+      brief,
+      [
+        {
+          origin: "app_owned",
+          childThreadId: ThreadId.make("thread:sibling"),
+          title: "Build the API",
+          prompt: "Build the API",
+        },
+      ],
+      { threadId: ThreadId.make("thread:reader") },
+    );
+
+  it.each([
+    "/review",
+    "Act as the reviewer sub-agent for this task.\n\n/review the API",
+    "Then /team:review it",
+    "$review",
+    "Act on this.\n\n$review the API",
+    "Then €review it",
+  ])(
+    "a skill or command in a brief is not handed the sibling list as its arguments: %s",
     (brief) => {
-      const sibling = {
-        origin: "app_owned" as const,
-        childThreadId: ThreadId.make("thread:sibling"),
-        title: "Build the API",
-        prompt: "Build the API",
-      };
-      expect(withSiblingTasks(brief, [sibling], { threadId: ThreadId.make("thread:reader") })).toBe(
-        brief,
-      );
+      expect(withSibling(brief)).toBe(brief);
     },
   );
+
+  it("a path in a brief does not keep the sibling list from it", () => {
+    expect(withSibling("Read /usr/local/bin and/or src/api.ts")).toContain("thread:sibling");
+  });
 });
