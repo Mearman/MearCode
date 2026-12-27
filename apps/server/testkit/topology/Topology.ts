@@ -70,6 +70,14 @@ export interface EnvironmentOptions {
    * take commands until `releaseStartup`. POSIX only.
    */
   readonly holdStartup?: boolean;
+  /** The command that is `t3`, for a build other than this checkout. */
+  readonly program?: readonly [command: string, ...args: ReadonlyArray<string>];
+  /** Serves its web client, which a dev URL replaces. It then registers no replay agent. */
+  readonly servesClient?: boolean;
+  /** Added to the settings the server starts with. */
+  readonly settings?: Readonly<Record<string, unknown>> & {
+    readonly providerInstances?: Readonly<Record<string, unknown>>;
+  };
 }
 
 /** A copy of an environment's database at one moment. */
@@ -125,15 +133,17 @@ const requireTemporaryTree = Effect.fn("Topology.requireTemporaryTree")(function
 const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
   name: string,
   baseDir: string,
-  { holdStartup = false }: EnvironmentOptions,
+  { holdStartup = false, program, servesClient = false, settings }: EnvironmentOptions,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const topologyScope = yield* Effect.scope;
-  const node = yield* HostProcess.ExecutablePath;
   const hostEnvironment = yield* HostProcess.Environment;
-  const entry = yield* path.fromFileUrl(new URL("../../src/bin.ts", import.meta.url));
+  const [executable, ...programArgs] = program ?? [
+    yield* HostProcess.ExecutablePath,
+    yield* path.fromFileUrl(new URL("../../src/bin.ts", import.meta.url)),
+  ];
   const port = yield* NetService.NetService.pipe(
     Effect.flatMap((net) => net.reserveLoopbackPort()),
     Effect.provide(NetService.layer),
@@ -149,17 +159,23 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
     path.join(stateDir, "settings.json"),
     yield* encodeSettings({
       defaultModelSelection: REPLAY_MODEL,
-      providerInstances: Object.fromEntries(
-        REAL_PROVIDERS.map((driver) => [
-          driver,
-          {
+      ...settings,
+      providerInstances: {
+        ...Object.fromEntries(
+          REAL_PROVIDERS.map((driver) => [
             driver,
-            enabled: false,
-            // Codex is the last resort even while off, so its command does not exist.
-            ...(driver === "codex" ? { config: { binaryPath: path.join(home, "no-model") } } : {}),
-          },
-        ]),
-      ),
+            {
+              driver,
+              enabled: false,
+              // Codex is the last resort even while off, so its command does not exist.
+              ...(driver === "codex"
+                ? { config: { binaryPath: path.join(home, "no-model") } }
+                : {}),
+            },
+          ]),
+        ),
+        ...settings?.providerInstances,
+      },
     }),
   );
 
@@ -171,7 +187,7 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
   const releaseStartup = fs.writeFileString(keybindings, "[]", { flag: "r+" });
 
   const command = (args: ReadonlyArray<string>) =>
-    ChildProcess.make(node, [entry, ...args, "--base-dir", baseDir], {
+    ChildProcess.make(executable, [...programArgs, ...args, "--base-dir", baseDir], {
       cwd: workspace,
       extendEnv: false,
       env: {
@@ -241,7 +257,14 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
     let output = "";
     const child = yield* spawner
       .spawn(
-        command(["serve", "--host", "127.0.0.1", "--port", String(port), "--dev-url", DEV_URL]),
+        command([
+          "serve",
+          "--host",
+          "127.0.0.1",
+          "--port",
+          String(port),
+          ...(servesClient ? [] : ["--dev-url", DEV_URL]),
+        ]),
       )
       .pipe(Scope.provide(scope));
     const pid = Number(child.pid);
