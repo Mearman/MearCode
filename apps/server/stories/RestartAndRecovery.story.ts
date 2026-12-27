@@ -961,7 +961,22 @@ describe("Spec: Turns cut by a lost provider", () => {
       turnOff,
       Story.succeed(Provider.openSession),
       refused(child),
-      Story.projection(parent, (p) => assert.equal(p.subagents[0]?.status, "failed")),
+      // The task ends as it does when the refusal comes before the continuation is dispatched.
+      Story.projection(parent, (p) => assert.equal(p.subagents[0]?.status, "cancelled")),
+    );
+  });
+
+  it.effect("ends a delegated task whose cut child turn is refused before it is dispatched", () => {
+    const parent = Thread.ref("cut-off-early-parent");
+    const child = Thread.ref("cut-off-early-child");
+    return story(
+      Story.runningTurn(parent, "coordinate"),
+      Story.when(Thread.delegate(parent, "child job", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /child job/),
+      Story.emitBeforeEffects(lost(child)),
+      turnOff,
+      Story.projection(child, (p) => assert.include(notices(p)[0], "turned off")),
+      Story.projection(parent, (p) => assert.equal(p.subagents[0]?.status, "cancelled")),
     );
   });
 
