@@ -34,19 +34,20 @@ const cases = ["lists", "queue", "moved-threads"].flatMap((file) =>
     .map((line) => decodeCase(line)),
 );
 
-// The captures the runner ships, since only a whole one builds.
+const encodeSetup = Schema.encodeSync(McpToolUseCase.fields.setup);
+
+const decodeCapture = Schema.decodeSync(
+  Schema.fromJsonString(
+    Schema.Struct({ request: Schema.Struct({ provider_native: Schema.Unknown }) }),
+  ),
+);
+// The captures the runner ships, since only a whole one builds. The caller names the request type because the runner has no schema for it.
 const captured = <Request>(harness: "claude" | "codex") =>
-  Schema.decodeSync(
-    Schema.fromJsonString(
-      Schema.Struct({
-        request: Schema.Struct({ provider_native: Schema.Unknown as Schema.Codec<Request> }),
-      }),
-    ),
-  )(
+  decodeCapture(
     NodeZlib.gunzipSync(
       NodeFS.readFileSync(new URL(`./templates/${harness}.json.gz`, import.meta.url)),
     ).toString("utf8"),
-  ).request.provider_native;
+  ).request.provider_native as Request;
 const base = buildBase(captured<Parameters<typeof buildBase>[0]>("claude"), {
   model: "claude-sonnet-5-5",
   keepUserInstructions: false,
@@ -479,7 +480,7 @@ it("dates everything that happened in a case within the day before its calls", (
   const now = DateTime.toEpochMillis(RUN_NOW);
   let dated = 0;
   for (const { id, setup } of cases)
-    JSON.stringify(Schema.encodeSync(McpToolUseCase.fields.setup)(setup), (key, value) => {
+    JSON.stringify(encodeSetup(setup), (key, value) => {
       if (happened.has(key) && typeof value === "string") {
         const at = DateTime.toEpochMillis(DateTime.makeUnsafe(value));
         assert.isTrue(at < now && at > now - 24 * 60 * 60 * 1000, `${id} ${key} ${value}`);
