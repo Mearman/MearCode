@@ -701,10 +701,13 @@ const holdsNothing = (raw: unknown): boolean =>
     ? raw.every(holdsNothing)
     : isPlainRecord(raw) && Object.values(raw).every(holdsNothing));
 
+const isSingleValue = (value: unknown) =>
+  typeof value === "string" || typeof value === "number" || typeof value === "boolean";
+
 /**
  * Whether the edit from `before` to `after` gives a value for all that `raw` holds. A client is not
  * told what a skipped entry holds, so an edit that says nothing about a part of it was made unaware
- * of that part, and a value the edit did not change is only what the entry read as.
+ * of that part. A list or record only adds to what the entry read as, and null or nothing clears it.
  */
 function isCorrection(raw: unknown, before: unknown, after: unknown): boolean {
   if (holdsNothing(raw) || Equal.equals(raw, after)) return true;
@@ -719,7 +722,8 @@ function isCorrection(raw: unknown, before: unknown, after: unknown): boolean {
       )
     );
   }
-  return !Array.isArray(raw) && !Predicate.isObject(after) && !Equal.equals(before, after);
+  // A single value the edit did not change is only what the entry read as.
+  return isSingleValue(raw) && isSingleValue(after) && !Equal.equals(before, after);
 }
 
 /**

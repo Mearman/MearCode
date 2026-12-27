@@ -50,6 +50,7 @@ import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import { deletedProjectOverridePatch } from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as ServerSettingsModule from "./serverSettings.ts";
 import {
+  entriesLostByEdit,
   entryName,
   mergeWaitingProviderSettings,
   PersistedServerSettings,
@@ -3466,6 +3467,7 @@ it.effect("the old settings that wait for an unreadable project go only when it 
     assert.sameMembers(
       [...(refused.invalidEntries ?? [])],
       [
+        "projectSettingsOverrides.project",
         "projectSettingsWaiting.project.enableAgentBrowserAccess",
         "projectSettingsWaiting.project.defaultAutoPull",
       ],
@@ -3807,6 +3809,32 @@ it.effect.each<{
     name: "worktreeCleanup",
     patch: { worktreeCleanup: null },
   },
+  ...["wrong", 7, true].flatMap((invalid) => [
+    {
+      label: `starring a model over ${invalid}`,
+      file: { favorites: invalid },
+      name: "favorites",
+      patch: { favorites: [{ provider: ProviderInstanceId.make("codex"), model: "sol" }] },
+    },
+    {
+      label: `clearing a clean-up that is ${invalid}`,
+      file: { worktreeCleanup: invalid },
+      name: "worktreeCleanup",
+      patch: { worktreeCleanup: null },
+    },
+    {
+      label: `resetting a provider that is ${invalid}`,
+      file: { providerInstances: { codex: invalid } },
+      name: "providerInstances.codex",
+      mutation: { operation: "remove" as const, instanceId: ProviderInstanceId.make("codex") },
+    },
+  ]),
+  {
+    label: "clearing a project with an invalid value of its own",
+    file: { projectSettingsOverrides: { project: { defaultAutoPull: "yes" } } },
+    name: "projectSettingsOverrides.project.defaultAutoPull",
+    patch: { projectSettingsOverrides: { [ProjectId.make("project")]: null } },
+  },
   {
     label: "clearing a project with an invalid switch",
     file: {
@@ -3902,6 +3930,52 @@ it.effect.each<{
     assert.equal(yield* file.text, before);
   }).pipe(Effect.provide(layerSettingsFile)),
 );
+
+/** The kinds of value the settings file may hold for a setting. */
+const valueKinds = (ast: SchemaAST.AST): ReadonlyArray<"list" | "record" | "single"> =>
+  ast._tag === "Union"
+    ? ast.types.flatMap(valueKinds)
+    : ast._tag === "Suspend"
+      ? valueKinds(ast.thunk())
+      : ast._tag === "Arrays"
+        ? ["list"]
+        : ast._tag === "Objects"
+          ? ["record"]
+          : ast._tag === "Null" || ast._tag === "Undefined"
+            ? []
+            : ["single"];
+
+it("only a single value replaces an invalid single value, for every setting", () => {
+  const examples = { list: [["new"]], record: [{ new: "value" }], single: ["new", 8, true, false] };
+  const seen = new Set<string>();
+  for (const [prefix, fields] of [
+    [[], ServerSettings.fields],
+    [["projectSettingsOverrides", "project"], ProjectSettingsOverrides.fields],
+  ] as const) {
+    for (const [key, field] of Object.entries(fields)) {
+      if (key === "projectSettingsFolded" || key === "providerDisplayNamesMigrated") continue;
+      const path = [...prefix, key];
+      const settings = (value: unknown) =>
+        path.reduceRight<unknown>((inner, part) => ({ [part]: inner }), value);
+      const kinds = new Set(valueKinds(Schema.toEncoded(field).ast));
+      assert.isAbove(kinds.size, 0, key);
+      const isLost = (raw: unknown, before: unknown, after: unknown) =>
+        entriesLostByEdit([{ path, raw }], settings(before), settings(after)).length > 0;
+      for (const raw of ["wrong", 7.5, true, false]) {
+        for (const kind of kinds) {
+          seen.add(kind);
+          for (const after of examples[kind]) {
+            const label = `${entryName(path)}: ${raw} to ${JSON.stringify(after)}`;
+            assert.equal(isLost(raw, undefined, after), kind !== "single" && raw !== after, label);
+            assert.isTrue(isLost(raw, after, null), `${label} to null`);
+            assert.isTrue(isLost(raw, after, undefined), `${label} to nothing`);
+          }
+        }
+      }
+    }
+  }
+  assert.sameMembers([...seen], ["list", "record", "single"]);
+});
 
 it("an entry's name shows the spaces in its keys", () => {
   assert.equal(entryName(["mcpServers", "docs"]), "mcpServers.docs");
