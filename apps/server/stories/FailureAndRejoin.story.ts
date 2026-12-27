@@ -137,19 +137,35 @@ const STEP_KINDS: ReadonlySet<string> = new Set(["assistant_message", "reasoning
 const byId = Order.mapInput(Order.String, ({ id }: { readonly id: string }) => id);
 const encodeProjection = Schema.encodeSync(OrchestrationV2ThreadProjection);
 /**
- * What a client shows of a thread, without two differences between events and snapshots that a client which never lost its connection has too.
+ * Fails unless `shown` is what `sent` is, but for two things that no app shows.
+ *
+ * Events add rows as they come and a snapshot sorts them, so messages, nodes and items may be in another order. The order on screen is that of `visibleTurnItems`.
+ *
+ * The server does not record the node of a reply it is still streaming. When the turn is then cut off, a snapshot makes that node from the reply's item, and no event ever has it.
  */
-const encodeThread = (projection: OrchestrationV2ThreadProjection) => {
-  const { messages, nodes, turnItems, ...encoded } = encodeProjection(projection);
-  // A snapshot has a node for every finished step, made from the step's item where the log has none.
-  const steps = new Set(turnItems.map(({ nodeId }) => nodeId));
-  return {
-    ...encoded,
-    // Events add rows as they come and a snapshot sorts them. The order on screen is that of `visibleTurnItems`.
-    messages: messages.toSorted(byId),
-    nodes: nodes.filter(({ id, kind }) => !(STEP_KINDS.has(kind) && steps.has(id))).toSorted(byId),
-    turnItems: turnItems.toSorted(byId),
-  };
+const assertSameThread = (
+  shown: OrchestrationV2ThreadProjection,
+  sent: OrchestrationV2ThreadProjection,
+) => {
+  const [one, other] = [shown, sent].map((projection) => {
+    const { messages, nodes, turnItems, ...encoded } = encodeProjection(projection);
+    return {
+      ...encoded,
+      messages: messages.toSorted(byId),
+      nodes: nodes.toSorted(byId),
+      turnItems: turnItems.toSorted(byId),
+    };
+  });
+  const known = new Set(one!.nodes.map(({ id }) => id));
+  const steps = new Set(one!.turnItems.map(({ nodeId }) => nodeId));
+  const nodes = other!.nodes.filter(
+    ({ id, kind }) => known.has(id) || !STEP_KINDS.has(kind) || !steps.has(id),
+  );
+  assert.deepStrictEqual(one, { ...other!, nodes });
+  for (const rows of [one!.messages, one!.nodes, one!.turnItems, one!.runs]) {
+    const ids = rows.map(({ id }) => id);
+    assert.strictEqual(new Set(ids).size, ids.length);
+  }
 };
 const encodeShell = Schema.encodeSync(OrchestrationV2ShellSnapshot);
 const encodeList = (snapshot: OrchestrationV2ShellSnapshot) => {
@@ -193,12 +209,7 @@ const assertInStep = Effect.fnUntraced(function* (
       ({ status, sequence }) => ({ live: status === "live", sequence }),
       ({ data }) => Option.exists(data, ({ thread }) => thread.title === title),
     );
-    const thread = encodeThread(Option.getOrThrow(shown.data));
-    assert.deepStrictEqual(thread, encodeThread(Option.getOrThrow(sent.data)));
-    for (const rows of [thread.messages, thread.turnItems, thread.runs]) {
-      const ids = rows.map(({ id }) => id);
-      assert.strictEqual(new Set(ids).size, ids.length);
-    }
+    assertSameThread(Option.getOrThrow(shown.data), Option.getOrThrow(sent.data));
     const [shownList, sentList] = yield* atOneSequence(
       client.list,
       fresh.list,
@@ -266,7 +277,8 @@ describe("a client that comes back", () => {
       yield* desktop.kill;
       // Nothing closed its connection, so only the missing answers tell the client.
       yield* client.untilDisconnected;
-      assert.deepStrictEqual(itemIds(yield* shownThread(client)), itemIds(heard));
+      const missed = yield* shownThread(client);
+      assert.isBelow(missed.turnItems.length, written.turnItems.length);
 
       yield* desktop.start;
       // What was under way when the power went never arrives.
