@@ -20,3 +20,12 @@ MearCode supports running parallel agents—either spawned natively by a provide
 - **Permissions**: A delegated subagent can never exceed its parent thread's [permission mode](./permission-modes.md).
 - **PR watching**: Subagents cannot watch pull requests—the parent thread watches PRs instead.
 - **Linked machines**: Delegating to a linked machine runs a regular thread on that host and wakes the parent when done; you can watch it live (read-only) without pairing directly ([Read a linked machine's threads](./remote-access.md#read-a-linked-machines-threads)).
+
+## Questions from other threads
+
+When a thread is waiting on a question that only you can answer, the agent of another thread, such as one that launched or delegated the work, can show you that question in its own thread. You see the original text and options above the composer, with a link to the thread that asked. This works for any thread the agent can reach, also on a linked machine.
+
+- **Answer in either place.** Your answer goes straight to the thread that asked, and only the first one counts. The question leaves both threads once it is answered, dismissed or no longer needed.
+- **Attachments**: To attach files to an answer, open the thread that asked.
+- **Remove from this thread** hides the question where it was shown. It stays open in the thread that asked.
+- **Machines you are not connected to**: You see which thread asked and can open it, but need to connect to that machine to answer.
