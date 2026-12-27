@@ -331,6 +331,44 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
   );
 
   it.effect(
+    "shows a link with late pongs as slow, stays connected, and sends nothing extra",
+    () => {
+      const host = Rpc.box("rpc-slow-link");
+      const latePong = [
+        Story.advance("10 seconds"),
+        Story.advance("1500 millis"),
+        Rpc.sendPong(host),
+        Story.settle(),
+      ];
+      const promptPong = [Story.advance("10 seconds"), Rpc.sendPong(host), Story.settle()];
+
+      return Story.make({
+        name: "rpc-slow-link",
+        hosts: [host],
+        connection: { pingInterval: "10 seconds" },
+      })(
+        Story.Host.configure(host, "suppress automatic Pong", (h) => {
+          h.endpointBehavior(h.httpBaseUrl).suppressPong = true;
+        }),
+        Story.Client.registerBearer(host, { bearerToken: "wire-token" }),
+        Story.Client.awaitConnected(host, { minGeneration: 1 }),
+        ...latePong,
+        ...latePong,
+        Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: false }),
+        ...latePong,
+        Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: true }),
+        Rpc.expectPings(host, 3),
+        ...Array.from({ length: 6 }, () => promptPong).flat(),
+        Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: false }),
+        Rpc.expectPings(host, 9),
+        Rpc.expectSocket(host, "single socket used", (_socket, { socketCount }) => {
+          expect(socketCount).toBe(1);
+        }),
+      );
+    },
+  );
+
+  it.effect(
     "coalesces idle pings across staggered environments without losing suppression or timeout timing",
     () => {
       const hostA = Rpc.box("rpc-coalesce-a");

@@ -195,4 +195,22 @@ describe("connection subscriptions", () => {
       h.registry.dispose();
     }
   });
+
+  it("notifies connection readers when a connected link becomes slow and when it recovers", () => {
+    const h = harness();
+    const connected = { ...AVAILABLE_CONNECTION_STATE, phase: "connected" as const };
+    h.registry.set(h.state, AsyncResult.success(connected));
+    const slow = () => h.registry.get(h.full.connectionAtom(FIRST))?.slow;
+    const stop = h.registry.mount(h.full.connectionAtom(FIRST));
+    try {
+      expect(slow()).toBeUndefined();
+      h.registry.set(h.state, AsyncResult.success({ ...connected, slow: true as const }));
+      expect(slow()).toBe(true);
+      h.registry.set(h.state, AsyncResult.success(connected));
+      expect(slow()).toBeUndefined();
+    } finally {
+      stop();
+      h.registry.dispose();
+    }
+  });
 });
