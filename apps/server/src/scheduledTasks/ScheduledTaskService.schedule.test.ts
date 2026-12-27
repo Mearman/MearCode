@@ -68,6 +68,17 @@ const waitingRuns = (
     ),
   );
 
+/** A task's row settles just before the run that wrote it gives up its reservation. */
+const runNowOnceFree = (
+  service: ScheduledTaskService.ScheduledTaskService["Service"],
+  id: ScheduledTaskId,
+) =>
+  service
+    .runNow({ id })
+    .pipe(
+      Effect.retry({ while: ({ message }) => message === "Schedule task is already running." }),
+    );
+
 it.effect("a timed run takes the place of the one before it that has not started", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
@@ -177,7 +188,7 @@ it.effect("a timed run takes the place of the one before it that has not started
 
       const before = yield* nextInterval;
       expect(before.map(({ message }) => message.text).toSorted()).toEqual(["first", "second"]);
-      yield* service.runNow({ id: first!.id });
+      yield* runNowOnceFree(service, first!.id);
 
       // Each newer timed run keeps its task's place, and "Run now" keeps its own.
       const after = yield* nextInterval;
@@ -458,8 +469,8 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
           ),
         );
       const queuedOccurrences = queuedOccurrencesOf(task.id);
+      // Each interval sent a message, which took the place of the one before it.
       expect(yield* queuedOccurrences).toBe(1);
-      // Skipped intervals still move the schedule forward.
       const [listed] = (yield* service.list()).tasks;
       expect(Date.parse(listed?.nextRunAt ?? "")).toBeGreaterThan(
         Date.parse("2026-07-01T09:03:03.000Z"),
@@ -487,13 +498,14 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       const recordsAfterSteer = yield* threadManagement.getThreadRecords(threadId, ["messages"]);
       expect(
         recordsAfterSteer.messages.filter((message) => message.scheduledTaskId === task.id),
-      ).toHaveLength(1);
+      ).toHaveLength(3);
 
       // The provider declines the steer and its message returns to a held queue.
       yield* effectWorker.drain();
-      const declinedMessage = recordsAfterSteer.messages.find(
-        (message) => message.scheduledTaskId === task.id,
-      )!;
+      const declinedMessage = recordsAfterSteer.messages
+        .filter((message) => message.scheduledTaskId === task.id)
+        .toSorted((left, right) => DateTime.Order(left.createdAt, right.createdAt))
+        .at(-1)!;
       const heldRunId = RunId.make("run:held-requeued");
       yield* eventSink.write({
         events: [
@@ -503,7 +515,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
             threadId,
             occurredAt: yield* DateTime.now,
             payload: makeRun(threadId, heldRunId, yield* DateTime.now, {
-              ordinal: 3,
+              ordinal: 10,
               status: "queued",
               queuePosition: 1,
               queueHeld: true,
@@ -525,7 +537,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       expect(yield* queuedOccurrences).toBe(1);
 
       // Run now is an explicit request, so it still queues behind the waiting one.
-      yield* service.runNow({ id: task.id });
+      yield* runNowOnceFree(service, task.id);
       expect(yield* queuedOccurrences).toBe(2);
 
       // Once the queued copies start, the next interval sends again.
