@@ -130,6 +130,17 @@ export class ConnectionTransientError extends Schema.TaggedError<ConnectionTrans
   }
 }
 
+/** An address that is not among a saved environment's routes says it is that environment. */
+export const SavedEnvironmentClaim = Schema.Struct({
+  environmentId: EnvironmentId,
+  /** The name this device saved. */
+  label: Schema.String,
+  /** The name the address gives itself. */
+  claimedLabel: Schema.String,
+  address: Schema.String,
+});
+export type SavedEnvironmentClaim = typeof SavedEnvironmentClaim.Type;
+
 export class ConnectionBlockedError extends Schema.TaggedError<ConnectionBlockedError>()(
   "ConnectionBlockedError",
   {
@@ -140,6 +151,8 @@ export class ConnectionBlockedError extends Schema.TaggedError<ConnectionBlocked
     ...ConnectionFailureFields,
 
     serverUpdateRequired: Schema.optionalKey(Schema.Boolean),
+    /** Set when the person can answer the refusal; see `savedEnvironmentAnswer`. */
+    savedEnvironment: Schema.optionalKey(SavedEnvironmentClaim),
   },
 ) {
   override get message(): string {

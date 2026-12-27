@@ -64,6 +64,8 @@ export interface PairingConnectionInput {
   readonly host?: string;
   readonly pairingCode?: string;
   readonly expectedEnvironmentId?: EnvironmentId;
+  /** Pairs again: the routes whose host refused this device go as this one is added. */
+  readonly replaceRefusedRoutes?: boolean;
   /**
    * How the person gave the address. Defaults to a pairing link when `pairingUrl` is set, so a
    * form that builds that URL from typed fields says "typed".
@@ -75,6 +77,8 @@ export interface SshConnectionInput {
   readonly target: DesktopSshEnvironmentTarget;
   readonly label?: string;
   readonly expectedEnvironmentId?: EnvironmentId;
+  /** See `PairingConnectionInput.replaceRefusedRoutes`. */
+  readonly replaceRefusedRoutes?: boolean;
 }
 
 export interface DirectPairingInput {
@@ -245,7 +249,8 @@ const registerPairingConnection = Effect.fn(
   const registration = yield* preparePairingRegistration(input);
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
   const knownAddressOnly = input.expectedEnvironmentId === undefined;
-  if (!(yield* registry.register(registration, { knownAddressOnly }))) {
+  const replaceRefusedRoutes = input.replaceRefusedRoutes === true;
+  if (!(yield* registry.register(registration, { knownAddressOnly, replaceRefusedRoutes }))) {
     return registration.target.environmentId;
   }
   yield* registry.setCompatibility(registration.target.environmentId, null);
@@ -541,6 +546,7 @@ const registerSshConnection = Effect.fn(
         }
         return yield* registry.register(registration, {
           knownAddressOnly: input.expectedEnvironmentId === undefined,
+          replaceRefusedRoutes: input.replaceRefusedRoutes === true,
           ...(sshTunnelClaim === undefined ? {} : { sshTunnelClaim }),
         });
       }).pipe(
