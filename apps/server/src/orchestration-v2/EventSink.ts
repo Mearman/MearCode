@@ -1,3 +1,4 @@
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import {
   CommandId,
   ProviderThreadId,
@@ -24,6 +25,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { ThreadTokenUsageSnapshot } from "@t3tools/contracts/providerRuntime";
+import type * as Arr from "effect/Array";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as Context from "effect/Context";
@@ -47,6 +49,7 @@ import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventS
 import { projectStoredEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
+import { isProviderSignOutPrompt } from "./CommandPolicy.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
@@ -1609,7 +1612,10 @@ const layerBase: Layer.Layer<
         );
       // The command that carries the effect comes first. A launch into a thread that exists claims
       // the thread before it sends its message, so an accepted claim alone has run nothing.
-      const steps: ReadonlyArray<{ readonly commandId: CommandId; readonly commandType: string }> =
+      const steps: Arr.NonEmptyReadonlyArray<{
+        readonly commandId: CommandId;
+        readonly commandType: string;
+      }> =
         sent.type === "command"
           ? [{ commandId, commandType: sent.commandType }]
           : sent.reuseExistingThread === true
@@ -1624,16 +1630,23 @@ const layerBase: Layer.Layer<
       const heldScopes = OrchestrationV2CommandExtraScope.literals.filter((scope) =>
         caller.scopes.includes(scope),
       );
-      const lackedScopes = OrchestrationV2CommandExtraScope.literals.filter(
-        (scope) => !caller.scopes.includes(scope),
-      );
-      // Unknown to a caller that lacks the scope the command turned out to need.
-      const isHidden = (id: CommandId) =>
-        sql<{ readonly scope: string }>`
-          SELECT scope FROM fork_command_scopes WHERE command_id = ${id}
-        `.pipe(
-          Effect.map((rows) => rows[0] !== undefined && !caller.scopes.includes(rows[0].scope)),
+      const signsProviderOut = (id: CommandId) =>
+        eventStore.readByCommandId({ commandId: id }).pipe(
+          Stream.runFold(
+            () => false,
+            (found, { event }) =>
+              found || (event.type === "message.updated" && isProviderSignOutPrompt(event.payload)),
+          ),
         );
+      // Unknown to a caller that lacks the scope the command turned out to need. A sign-out accepted
+      // before scopes were stored shows only in its events.
+      const isHidden = Effect.fnUntraced(function* (id: CommandId) {
+        const [stored] = yield* sql<{ readonly scope: string }>`
+          SELECT scope FROM fork_command_scopes WHERE command_id = ${id}
+        `;
+        if (stored !== undefined) return !caller.scopes.includes(stored.scope);
+        return !caller.scopes.includes(AuthProvidersManageScope) && (yield* signsProviderOut(id));
+      });
       const wasWithdrawn = (step: (typeof steps)[number]) =>
         sql<{ readonly extra_scope: string; readonly holds: number }>`
           SELECT extra_scope, EXISTS (
@@ -1651,17 +1664,30 @@ const layerBase: Layer.Layer<
             ),
           ),
         );
-      // Withdrawn here, but it may have run in the history that was lost.
-      const withdrawn: OrchestrationV2CommandOutcome = historyHeld
-        ? {
-            outcome: "rejected",
-            reason: "withdrawn",
-            detail: WITHDRAWN_DETAIL,
-            ...(lackedScopes.length === 0 ? {} : { unlessNeeds: lackedScopes }),
-          }
-        : { outcome: "unknown-history" };
+      const withdrawnOutcome = Effect.gen(function* (): Effect.fn.Return<
+        OrchestrationV2CommandOutcome,
+        unknown
+      > {
+        // Withdrawn here, but it may have run in the history that was lost.
+        if (!historyHeld) return { outcome: "unknown-history" };
+        // Every withdrawal covers all steps, so the first one tells who withdrew.
+        const covered = new Set(
+          (yield* sql<{ readonly scope: string }>`
+            SELECT DISTINCT held.value AS scope
+            FROM fork_command_withdrawals, json_each(held_scopes) AS held
+            WHERE command_id = ${steps[0].commandId} AND thread_id = ${threadId}
+              AND command_type = ${steps[0].commandType}
+          `).map((row) => row.scope),
+        );
+        const needs = OrchestrationV2CommandExtraScope.literals.filter(
+          (scope) => !caller.scopes.includes(scope) || !covered.has(scope),
+        );
+        return needs.length === 0
+          ? { outcome: "rejected", reason: "withdrawn", detail: WITHDRAWN_DETAIL }
+          : { outcome: "withdrawn-unless", needs };
+      });
       const readOutcome = Effect.gen(function* (): Effect.fn.Return<
-        OrchestrationV2CommandOutcome | undefined,
+        OrchestrationV2CommandOutcome | "withdrawn" | undefined,
         unknown
       > {
         for (const [index, step] of steps.entries()) {
@@ -1676,7 +1702,7 @@ const layerBase: Layer.Layer<
             reason === "withdrawn" ||
             (yield* isHidden(step.commandId))
           ) {
-            if (yield* wasWithdrawn(step)) return withdrawn;
+            if (yield* wasWithdrawn(step)) return "withdrawn";
             continue;
           }
           if (receipt.status === "accepted") {
@@ -1694,11 +1720,10 @@ const layerBase: Layer.Layer<
       return yield* sql.withTransaction(
         Effect.gen(function* (): Effect.fn.Return<OrchestrationV2CommandOutcome, unknown> {
           const found = yield* readOutcome;
-          if (found !== undefined && found !== withdrawn) return found;
+          if (found !== undefined && found !== "withdrawn") return found;
           if (input.withdraw !== true) {
-            return (
-              found ?? (historyHeld ? { outcome: "not-seen" } : { outcome: "unknown-history" })
-            );
+            if (found === "withdrawn") return yield* withdrawnOutcome;
+            return historyHeld ? { outcome: "not-seen" } : { outcome: "unknown-history" };
           }
           // Recorded even where the receipt is another command's, or the answer would change from
           // the one for an id that nobody has used.
@@ -1720,7 +1745,7 @@ const layerBase: Layer.Layer<
               extraScope,
             });
           }
-          return withdrawn;
+          return yield* withdrawnOutcome;
         }),
       );
     });

@@ -28,6 +28,7 @@ import * as Fiber from "effect/Fiber";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -334,9 +335,9 @@ const withdrawn = {
   detail: "Withdrawn before it arrived.",
 } as const;
 const withdrawnForOperator = {
-  ...withdrawn,
-  unlessNeeds: [AuthProvidersManageScope, AuthSettingsWriteScope],
-};
+  outcome: "withdrawn-unless",
+  needs: [AuthProvidersManageScope, AuthSettingsWriteScope],
+} as const;
 
 it.effect("a withdrawal that commits while its command is planned leaves it without effect", () =>
   Effect.gen(function* () {
@@ -464,6 +465,7 @@ it.effect("answers a caller without the permission as if nobody had used the id"
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    const sql = yield* SqlClient.SqlClient;
     const threadId = ThreadId.make("thread:hidden");
     const elsewhere = ThreadId.make("thread:hidden-elsewhere");
     yield* createThread(threadId);
@@ -516,6 +518,14 @@ it.effect("answers a caller without the permission as if nobody had used the id"
       assert.deepEqual(yield* withdraw, withdrawnForOperator, id);
     }
 
+    // Accepted by a build that did not store which permission a command needs.
+    yield* sendTo(threadId, "older", "/logout");
+    yield* sql`DELETE FROM fork_command_scopes WHERE command_id = 'older'`;
+    assert.deepEqual(yield* messageOutcome(threadId, "older", {}, operator), {
+      outcome: "not-seen",
+    });
+    assert.equal((yield* messageOutcome(threadId, "older")).outcome, "accepted");
+
     // Who has the permission still learns what happened, and takes nothing back.
     const extraScope = AuthProvidersManageScope;
     for (const options of [{}, { extraScope }, { extraScope, withdraw: true }] as const) {
@@ -537,6 +547,7 @@ it.effect("only a withdrawal by who has the permission stops a command that need
 
     assert.deepEqual(yield* withdraw("by-operator", operator, {}), withdrawnForOperator);
     // The one who may sign out is not told that this can no longer run.
+    assert.deepEqual(yield* messageOutcome(threadId, "by-operator"), withdrawnForOperator);
     assert.deepEqual(yield* messageOutcome(threadId, "by-operator", { extraScope }), {
       outcome: "not-seen",
     });

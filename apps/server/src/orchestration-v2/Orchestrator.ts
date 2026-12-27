@@ -697,7 +697,10 @@ export interface OrchestratorV2Shape {
   readonly dispatch: (
     command: DispatchCommand,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
-  /** Whether a withdrawal, not the command itself, is what the id's receipt records. */
+  /**
+   * Whether a withdrawal, not the command itself, is what the id's receipt records. True if that
+   * cannot be read, so that the receipt then vouches for nothing.
+   */
   readonly wasWithdrawn: (commandId: CommandId) => Effect.Effect<boolean>;
   readonly resolveCommand: (
     ...args: Parameters<EventSinkV2Shape["resolveCommand"]>
@@ -22209,7 +22212,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     wasWithdrawn: Effect.fn("OrchestratorV2.wasWithdrawn")((commandId) =>
       eventSink.readRefusalReason(commandId).pipe(
         Effect.map((reason) => reason === "withdrawn"),
-        Effect.orElseSucceed(() => false),
+        Effect.orElseSucceed(() => true),
       ),
     ),
     resolveCommand: Effect.fn("OrchestratorV2.resolveCommand")((input, caller) =>
