@@ -865,7 +865,7 @@ describe("buildThreadFeed", () => {
     expect(fold).toMatchObject({ label: "Worked for 2s" });
   });
 
-  it("says a cancelled run was stopped when a Stop is on record", () => {
+  it("says the person stopped a run when a Stop is on record", () => {
     const feed = buildThreadFeed([
       projected(userMessage(), 0),
       projected(command(), 1),
@@ -880,11 +880,12 @@ describe("buildThreadFeed", () => {
     ]);
     const fold = deriveThreadFeedPresentation(
       feed,
+      // A stopped run stays itemised while it is the latest, so a newer one folds it.
       {
-        runId,
-        status: "cancelled",
-        startedAt: "2026-06-20T00:00:01.000Z",
-        completedAt: "2026-06-20T00:00:03.000Z",
+        runId: RunId.make("run-2"),
+        status: "completed",
+        startedAt: "2026-06-20T00:00:04.000Z",
+        completedAt: "2026-06-20T00:00:05.000Z",
       },
       new Set(),
     ).find((entry) => entry.type === "run-fold");
