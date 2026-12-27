@@ -5521,7 +5521,8 @@ export const OrchestrationV2CommandOutcome = Schema.Union([
   Schema.Struct({ outcome: Schema.Literal("not-seen") }),
   /**
    * The server does not know the command and does not hold all of the history the client saw, so it
-   * may have run before that history was lost. After a withdrawal it cannot run any more.
+   * may have run before that history was lost. After a withdrawal it cannot run any more, unless it
+   * needs one of the permissions that the caller or whoever withdrew it lacks.
    */
   Schema.Struct({ outcome: Schema.Literal("unknown-history") }),
 ]);

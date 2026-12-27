@@ -20771,9 +20771,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let existingReceipt = yield* readReceipt;
     if (Option.isNone(existingReceipt) || existingReceipt.value.status === "rejected") {
       const scope = yield* extraScopeOf(command);
-      if (scope !== undefined) {
+      if (scope !== undefined || Option.isSome(existingReceipt)) {
         yield* eventSink
-          .noteExtraScope({ commandId: command.commandId, scope })
+          .admitCommand({
+            commandId: command.commandId,
+            threadId: commandThreadId(command),
+            commandType: sentCommandType(command),
+            scope,
+          })
           .pipe(mapDispatchError(command));
         existingReceipt = yield* readReceipt;
       }

@@ -576,6 +576,77 @@ it.effect("only a withdrawal by who has the permission stops a command that need
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a withdrawal for another thread or type leaves the id to its command", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:withdraw-here");
+    const elsewhere = ThreadId.make("thread:withdraw-elsewhere");
+    yield* createThread(threadId);
+    const withdraw = { withdraw: true, extraScope: AuthProvidersManageScope } as const;
+    const otherType = {
+      ...withdraw,
+      sent: { type: "command", commandType: "queued-run.edit" },
+    } as const;
+
+    for (const [id, text] of [
+      ["ordinary", "Hello"],
+      ["sign-out", "/logout"],
+    ] as const) {
+      yield* messageOutcome(elsewhere, id, withdraw);
+      yield* messageOutcome(threadId, id, otherType);
+      assert.deepEqual(yield* messageOutcome(threadId, id), { outcome: "not-seen" }, id);
+      yield* sendTo(threadId, id, text);
+      assert.equal((yield* messageOutcome(threadId, id)).outcome, "accepted", id);
+      assert.deepEqual(yield* messageOutcome(elsewhere, id), withdrawn, id);
+    }
+    // Only what the command needs decides who may hear of it, not what a withdrawal named.
+    assert.equal((yield* messageOutcome(threadId, "ordinary", {}, operator)).outcome, "accepted");
+    assert.deepEqual(yield* messageOutcome(threadId, "sign-out", {}, operator), {
+      outcome: "not-seen",
+    });
+
+    // Someone without the permission named the command, and someone with it another thread.
+    yield* messageOutcome(threadId, "not-by-holder", { withdraw: true }, operator);
+    yield* messageOutcome(elsewhere, "not-by-holder", withdraw);
+    yield* sendTo(threadId, "not-by-holder", "/logout");
+    assert.equal((yield* messageOutcome(threadId, "not-by-holder")).outcome, "accepted");
+
+    // One that names it stops it, whichever came first.
+    yield* messageOutcome(elsewhere, "both", withdraw);
+    yield* messageOutcome(threadId, "both", withdraw);
+    const late = yield* Effect.flip(sendTo(threadId, "both", "/logout"));
+    assert.isTrue(
+      late._tag === "OrchestratorCommandPreviouslyRejectedError" && late.reason === "withdrawn",
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a withdrawal for another thread that commits meanwhile does not stop a command", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:withdraw-planned-here");
+    yield* createThread(threadId);
+    const canStartQueuedRun = projections.canStartQueuedRun;
+    const withdrawElsewhere = messageOutcome(ThreadId.make("thread:elsewhere"), "planned-here", {
+      withdraw: true,
+    }).pipe(
+      Effect.provideContext(
+        yield* Effect.context<
+          Orchestrator.OrchestratorV2 | OrchestrationEventStore.OrchestrationEventStore
+        >(),
+      ),
+      Effect.orDie,
+    );
+    using _gate = vi
+      .spyOn(projections, "canStartQueuedRun")
+      .mockImplementation((id) => Effect.andThen(withdrawElsewhere, canStartQueuedRun(id)));
+    yield* sendTo(threadId, "planned-here", "/logout");
+    assert.equal((yield* messageOutcome(threadId, "planned-here")).outcome, "accepted");
+    assert.deepEqual(yield* messageOutcome(threadId, "planned-here", {}, operator), {
+      outcome: "not-seen",
+    });
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a sign-out goes on when its id is withdrawn without the permission meanwhile", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;

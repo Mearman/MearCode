@@ -90,12 +90,21 @@ const storedCommands: ForkMigration = [
         stop_command_id TEXT
       )
     `;
-    // The permission a command needed beyond the one to operate threads.
+    // The permission a command needed beyond the one to operate threads, forgotten with its receipt.
     yield* sql`
       CREATE TABLE fork_command_scopes (command_id TEXT PRIMARY KEY, scope TEXT NOT NULL)
     `;
+    yield* sql`
+      CREATE TRIGGER fork_command_scopes_forget
+      AFTER DELETE ON orchestration_command_receipts
+      BEGIN
+        DELETE FROM fork_command_scopes WHERE command_id = OLD.command_id;
+      END
+    `;
     // Every withdrawal, also of an id whose receipt belongs to a command the caller may not know of.
-    // `extra_scope` is empty where none was named, and `held_scopes` lists those the caller had.
+    // `extra_scope` is empty where none was named, and `held_scopes` lists those the caller had. They
+    // go with the content of a deleted thread, and not with the receipt, which can give way to a
+    // command that the withdrawal was not about.
     yield* sql`
       CREATE TABLE fork_command_withdrawals (
         command_id TEXT NOT NULL,
@@ -105,6 +114,9 @@ const storedCommands: ForkMigration = [
         held_scopes TEXT NOT NULL,
         PRIMARY KEY (command_id, thread_id, command_type, extra_scope, held_scopes)
       )
+    `;
+    yield* sql`
+      CREATE INDEX fork_command_withdrawals_thread ON fork_command_withdrawals (thread_id)
     `;
   }),
 ];

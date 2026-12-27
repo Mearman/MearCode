@@ -1638,20 +1638,30 @@ const make = Effect.gen(function* () {
         )("Reusing an existing thread requires a thread id.");
       }
 
-      if (
+      // The claim does not show what the message needs.
+      const scope =
         input.initialMessage !== undefined &&
         isProviderSignOutPrompt({
           text: input.initialMessage.text,
           attachments: input.initialMessage.attachments,
         })
-      ) {
-        // The claim does not show what the message needs.
-        yield* Effect.forEach(
-          [input.commandId, CommandReceiptStore.initialMessageCommandId(input.commandId)],
-          (commandId) => eventSink.noteExtraScope({ commandId, scope: AuthProvidersManageScope }),
-          { discard: true },
-        ).pipe(Effect.mapError(mapError(input, "read-receipt", input.threadId)));
-      }
+          ? AuthProvidersManageScope
+          : undefined;
+      yield* Effect.forEach(
+        [
+          {
+            commandId: input.commandId,
+            commandType:
+              input.reuseExistingThread === true ? "thread.metadata.update" : "thread.create",
+          },
+          {
+            commandId: CommandReceiptStore.initialMessageCommandId(input.commandId),
+            commandType: "message.dispatch",
+          },
+        ],
+        (command) => eventSink.admitCommand({ ...command, threadId: input.threadId, scope }),
+        { discard: true },
+      ).pipe(Effect.mapError(mapError(input, "read-receipt", input.threadId)));
       const launchReceipt = yield* readReceipt(input, input.commandId);
       yield* threads.assertProviderInstanceEnabled({
         projectId: input.projectId,

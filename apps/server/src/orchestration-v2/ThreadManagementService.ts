@@ -535,7 +535,6 @@ export interface ThreadManagementServiceShape {
   }) => Effect.Effect<OrchestrationV2GetTurnItemResult, Orchestrator.OrchestratorV2Error>;
   readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
   readonly getDelegatedTaskState: Orchestrator.OrchestratorV2["Service"]["getDelegatedTaskState"];
-  readonly wasWithdrawn: Orchestrator.OrchestratorV2["Service"]["wasWithdrawn"];
   readonly resolveCommand: Orchestrator.OrchestratorV2["Service"]["resolveCommand"];
   readonly getPendingRequestRecords: Orchestrator.OrchestratorV2["Service"]["getPendingRequestRecords"];
   readonly getWorkspaceMoveBlocker: Orchestrator.OrchestratorV2["Service"]["getWorkspaceMoveBlocker"];
@@ -632,7 +631,11 @@ export interface ThreadManagementServiceShape {
     readonly projectId: ProjectId;
     readonly instanceId: ProviderInstanceId;
   }) => Effect.Effect<boolean>;
-  /** Receipt replays start no work; skip enablement checks with the same command id so settings cannot reject accepted retries. */
+  /**
+   * Receipt replays start no work; skip enablement checks with the same command id so settings cannot
+   * reject accepted retries. False for a withdrawn id: its receipt gives way to a command that the
+   * withdrawal was not about.
+   */
   readonly hasReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
   /** Only accepted commands made a message and a run; dispatch replays a rejected one. */
   readonly hasAcceptedReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
@@ -809,12 +812,23 @@ const make = Effect.gen(function* () {
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
 
+  const hasReceipt: ThreadManagementServiceShape["hasReceipt"] = (commandId) =>
+    receipts.getByCommandId(commandId).pipe(
+      Effect.orElseSucceed(() => Option.none()),
+      Effect.flatMap((receipt) =>
+        Option.isNone(receipt)
+          ? Effect.succeed(false)
+          : receipt.value.status === "accepted"
+            ? Effect.succeed(true)
+            : Effect.map(orchestrator.wasWithdrawn(commandId), (withdrawn) => !withdrawn),
+      ),
+    );
+
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
     (input) =>
-      receipts.getByCommandId(input.commandId).pipe(
-        Effect.orElseSucceed(() => Option.none()),
-        Effect.flatMap((receipt) =>
-          Option.isSome(receipt)
+      hasReceipt(input.commandId).pipe(
+        Effect.flatMap((replays) =>
+          replays
             ? Effect.void
             : serverSettings.getSettings.pipe(
                 Effect.orDie,
@@ -838,12 +852,6 @@ const make = Effect.gen(function* () {
           resolveProjectProviderInstanceEnabled(current, input.projectId, input.instanceId),
         ),
       );
-
-  const hasReceipt: ThreadManagementServiceShape["hasReceipt"] = (commandId) =>
-    receipts.getByCommandId(commandId).pipe(
-      Effect.orElseSucceed(() => Option.none()),
-      Effect.map(Option.isSome),
-    );
 
   const hasAcceptedReceipt: ThreadManagementServiceShape["hasAcceptedReceipt"] = (commandId) =>
     receipts.getByCommandId(commandId).pipe(
@@ -2778,7 +2786,6 @@ const make = Effect.gen(function* () {
       );
     }),
     dispatch,
-    wasWithdrawn: orchestrator.wasWithdrawn,
     resolveCommand: orchestrator.resolveCommand,
     getThreadHistoryPage: Effect.fn("ThreadManagementService.getThreadHistoryPage")(
       function* (threadId, cursor, throughEntryId, conversationOnly, workMode, throughStart) {

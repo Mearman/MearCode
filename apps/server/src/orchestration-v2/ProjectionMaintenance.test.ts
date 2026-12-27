@@ -783,6 +783,12 @@ it.effect("a deleted thread keeps only its tombstone", () =>
     const live = makeThread(ThreadId.make("thread:purge-live"), now);
     yield* writeThread(deleted, now);
     yield* writeThread(live, now);
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      INSERT INTO fork_command_withdrawals
+        (command_id, thread_id, command_type, extra_scope, held_scopes)
+      VALUES ('withdrawn', ${deleted.id}, 'message.dispatch', '', '[]')
+    `;
     const liveProjection = yield* projections.getThreadProjection(live.id);
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 1);
 
