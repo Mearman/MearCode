@@ -2269,6 +2269,101 @@ describe("AntigravityAdapter work after the prompt ends", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect.each(["a daemon", "a subagent's task"])(
+    "releases a lost command while %s still runs",
+    (kind) =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("t3-agy-wait-unheld-");
+        const done = `${SESSION_ID}/task-1`;
+        const worker = "11111111-1111-4000-8000-111111111111";
+        const daemon =
+          kind === "a daemon"
+            ? [
+                tStep(3, "PLANNER_RESPONSE", "Starting the server.", {
+                  tool_calls: [
+                    { name: "run_command", args: { CommandLine: '"vp dev"', IsDaemon: "true" } },
+                  ],
+                }),
+                tBackgrounded(4, `${SESSION_ID}/task-2`),
+              ]
+            : [];
+        if (kind !== "a daemon") {
+          yield* profile.writeJson(SESSION_ID, "subagents", `${worker}.json`, {
+            conversationId: worker,
+          });
+          yield* profile.writeTranscript(worker, [tBackgrounded(1, `${worker}/task-1`)]);
+        }
+        yield* profile.writeTranscript(SESSION_ID, [
+          tBackgrounded(1, done),
+          tTaskFinished(2, done),
+          ...daemon,
+          tStep(5, "PLANNER_RESPONSE", "The command finished."),
+        ]);
+        const agy = yield* openRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          { profileDirectory: profile.dir },
+        );
+        const turn = yield* agy.thread.startTurn("chart");
+        yield* agy.awaitPromptSettled();
+
+        assert.deepEqual(
+          yield* agy.harness.session.awaitBackgroundTasks!({
+            providerThread: agy.thread.currentProviderThread(),
+            taskIds: [done],
+            awaited: false,
+          }),
+          { matched: [], finished: [done] },
+        );
+        yield* TestClock.adjust("5 seconds");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("keeps the session for an expired command that is awaited again", () =>
+    Effect.gen(function* () {
+      const profile = yield* makeAgyProfile("t3-agy-wait-expired-");
+      const task = `${SESSION_ID}/task-1`;
+      yield* profile.writeTranscript(SESSION_ID, [tBackgrounded(1, task)]);
+      const prompted = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<void>();
+      const agy = yield* openRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        {
+          profileDirectory: profile.dir,
+          onFollowUpPrompt: ({ send }) =>
+            Deferred.succeed(prompted, undefined).pipe(
+              Effect.andThen(Deferred.await(answer)),
+              Effect.andThen(send(u.msg("Waiting on the render."))),
+              Effect.andThen(send(AGY_USAGE)),
+              Effect.as(END_TURN),
+            ),
+        },
+      );
+      const turn1 = yield* agy.thread.startTurn("turn 1");
+      yield* agy.awaitPromptSettled();
+      yield* TestClock.adjust("20 minutes");
+      yield* TestClock.adjust("11 minutes");
+      assert.equal((yield* turn1.awaitTerminal()).status, "completed");
+      assert.isFalse(yield* agy.harness.session.hasPendingBackgroundWork!);
+
+      const turn2 = yield* agy.thread.startTurn("turn 2");
+      yield* Deferred.await(prompted);
+      assert.deepEqual(
+        yield* agy.harness.session.awaitBackgroundTasks!({
+          providerThread: agy.thread.currentProviderThread(),
+          taskIds: [task],
+          awaited: true,
+        }),
+        { matched: [task] },
+      );
+      yield* Deferred.succeed(answer, undefined);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* turn2.awaitTerminal()).status, "completed");
+      // Recycling the session would kill the command the agent now waits on.
+      assert.isTrue(yield* agy.harness.session.hasPendingBackgroundWork!);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect("steers a running prompt with the next one and leaves its work running", () =>
     Effect.gen(function* () {
       const agy = yield* openRunningCommand({}, { agentVersion: "1.5.11", holdsFirstPrompt: true });
