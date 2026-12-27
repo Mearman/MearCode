@@ -578,12 +578,9 @@ const config: ExpoConfig = {
     relay: {
       url: repoEnv.T3CODE_RELAY_URL ?? null,
     },
-    // Clerk's native sign-in cannot leave out providers and passkeys, and both need upstream's app
-    // identity, so a fork has no T3 Connect sign-in.
     clerk: {
-      publishableKey:
-        fork === undefined ? (repoEnv.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY ?? null) : null,
-      jwtTemplate: fork === undefined ? (repoEnv.EXPO_PUBLIC_CLERK_JWT_TEMPLATE ?? null) : null,
+      publishableKey: repoEnv.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY ?? null,
+      jwtTemplate: repoEnv.EXPO_PUBLIC_CLERK_JWT_TEMPLATE ?? null,
     },
     // Clerk reads these exact names at prebuild. Omit unset values: manifest null becomes truthy {}.
     EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID: repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID,

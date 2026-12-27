@@ -7,6 +7,8 @@ import {
 import { useEffect, useState } from "react";
 import { View } from "react-native";
 
+import { FORK_PRODUCT_NAME } from "../../lib/productName";
+import { EmailSignInForm } from "./EmailSignInForm";
 import { T3ConnectProfilePage } from "./T3ConnectProfilePage";
 
 const USER_PROFILE_CUSTOM_PAGES = [
@@ -42,6 +44,8 @@ export function AccountView(props: { readonly onClose: () => void }) {
           isDismissible={false}
           onHostBack={onClose}
         />
+      ) : FORK_PRODUCT_NAME !== undefined ? (
+        <EmailSignInForm onClose={onClose} />
       ) : (
         <AuthView isDismissible={false} onHostBack={onClose} />
       )}

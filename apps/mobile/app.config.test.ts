@@ -53,8 +53,7 @@ it("names a fork build, gives it its own package and icons, and keeps it off ups
   expect(config.updates?.enabled).toBe(false);
   expect(config.extra?.productName).toBe("MearCode");
   expect(config.extra?.releaseRepository).toBe("example/fork");
-  // The native sign-in would offer providers and passkeys that a fork cannot finish.
-  expect(config.extra?.clerk).toEqual({ publishableKey: null, jwtTemplate: null });
+  expect(config.extra?.clerk).toEqual({ publishableKey: "pk_test_example", jwtTemplate: "relay" });
 });
 
 it("keeps T3 Code's name and update channel when no product name is set", async () => {
