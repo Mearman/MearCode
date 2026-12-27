@@ -46,7 +46,7 @@ export const record = Effect.fn("TimedOccurrences.record")(function* (input: {
     DELETE FROM fork_timed_occurrences
     WHERE task_id = ${input.taskId} AND message_id NOT IN (
       SELECT message_id FROM fork_timed_occurrences WHERE task_id = ${input.taskId}
-      ORDER BY sent_at DESC LIMIT ${KEPT_PER_TASK}
+      ORDER BY rowid DESC LIMIT ${KEPT_PER_TASK}
     )
   `;
 });
@@ -66,13 +66,14 @@ export const recordKeptWaiting = Effect.fn("TimedOccurrences.recordKeptWaiting")
   `;
 });
 
+// By row and not by time, which steps back when the machine's clock does.
 /** The message that a task's schedule sent last, if nobody edited it since. */
 export const latest = Effect.fn("TimedOccurrences.latest")(function* (taskId: ScheduledTaskId) {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<{ readonly message_id: MessageId }>`
     SELECT message_id FROM fork_timed_occurrences
     WHERE task_id = ${taskId} AND skipped_by IS NULL
-    ORDER BY sent_at DESC LIMIT 1
+    ORDER BY rowid DESC LIMIT 1
   `;
   return rows[0]?.message_id ?? null;
 });

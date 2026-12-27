@@ -643,6 +643,10 @@ export interface OrchestratorV2DispatchResult {
 
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
+  /** Starts the thread's next unheld run if nothing blocks it any more. Releases no hold. */
+  readonly startWaitingRun: (
+    threadId: ThreadId,
+  ) => Effect.Effect<void, OrchestratorProjectionError>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
     threadId: ThreadId,
@@ -22008,6 +22012,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   return OrchestratorV2.of({
     resumeQueuedRuns,
+    startWaitingRun: (threadId) =>
+      threadDispatch.withLock(threadId, startNextQueuedRun(threadId)).pipe(
+        Effect.asVoid,
+        Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+      ),
     recoverDelegatedTasks,
     recoverDelegatedTask,
     cancelDelegatedTask,

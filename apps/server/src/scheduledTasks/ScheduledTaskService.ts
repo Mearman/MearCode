@@ -760,7 +760,7 @@ export const layer = Layer.effect(
       WHERE task_id = ${id}
     `.pipe(NodeSqliteClient.readOnly);
 
-    const findTask = Effect.fn("ScheduledTaskService.findTask")(function* (
+    const findTaskWithOutcome = Effect.fn("ScheduledTaskService.findTask")(function* (
       id: ScheduledTaskId,
       origin?: WebhookOrigin | null,
     ) {
@@ -771,10 +771,16 @@ export const layer = Layer.effect(
       );
       const row = rows[0];
       if (row === undefined) return null;
-      return withPolicy(
-        yield* decodeRow(row, origin === undefined ? yield* readWebhookOrigin : origin),
-      );
+      return {
+        task: withPolicy(
+          yield* decodeRow(row, origin === undefined ? yield* readWebhookOrigin : origin),
+        ),
+        pendingMessageId: row.pending_outcome_message_id,
+      };
     });
+
+    const findTask = (id: ScheduledTaskId, origin?: WebhookOrigin | null) =>
+      findTaskWithOutcome(id, origin).pipe(Effect.map((found) => found?.task ?? null));
 
     // A run's turn can finish before runTask records it, so wait for the completion write.
     const findSettled = Effect.fn("ScheduledTaskService.findSettled")(function* (
@@ -1152,6 +1158,7 @@ export const layer = Layer.effect(
       const message = firstQueued && taskMessages.get(firstQueued.userMessageId);
       if (firstQueued === undefined || message === undefined) return null;
       const held = occurrences.some((run) => run.queueHeld === true);
+      const idle = liveRuns.length === queued.length;
       return {
         state: "queued" as const,
         run: firstQueued,
@@ -1160,10 +1167,24 @@ export const layer = Layer.effect(
         // A newer run would start, or at least be free of what holds this one.
         startsIfReplaced:
           held &&
-          liveRuns.length === queued.length &&
+          idle &&
           (firstQueued.queueHoldCause !== "worktree_missing" || thread.worktreePath !== null),
+        idle,
         alone: occurrences.length === 1,
       };
+    });
+
+    const isInActiveRun = Effect.fn("ScheduledTaskService.isInActiveRun")(function* (
+      threadId: ThreadId,
+      messageId: MessageId,
+    ) {
+      const { messages, runs } = yield* threadManagement.getThreadRecords(
+        threadId,
+        ["messages", "runs"],
+        { messageIds: [messageId], runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES },
+      );
+      const runId = messages.find((message) => message.id === messageId)?.runId;
+      return runs.some((run) => run.id === runId);
     });
 
     // The run already started the thread, so a failed write only costs the binding.
@@ -1614,8 +1635,8 @@ export const layer = Layer.effect(
       let persistedWebhook = false;
       const run = Effect.gen(function* () {
         // Re-read stale poll snapshots so deleted, paused or postponed tasks cannot fire.
-        const active = yield* findTask(task.id);
-        if (active === null) {
+        const found = yield* findTaskWithOutcome(task.id);
+        if (found === null) {
           if (webhook !== undefined) {
             return yield* new WebhookDeliverySkipped({
               reason: "The task was deleted before this delivery ran.",
@@ -1626,6 +1647,7 @@ export const layer = Layer.effect(
           }
           return { task, threadId: null, dispatchFailed: false };
         }
+        const { task: active, pendingMessageId } = found;
         if (
           webhook !== undefined &&
           (yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${webhook.deliveryId} AND state = 'completed'`.pipe(
@@ -1664,7 +1686,9 @@ export const layer = Layer.effect(
           active.threadId !== null;
         if (checksQueuedRun && active.threadId !== null) {
           const threadId = ThreadId.make(active.threadId);
-          // Not the task's last run: a "Run now" sent since does not settle an earlier timed steer.
+          // A "Run now" sent since does not settle an earlier timed steer, so that one blocks while
+          // its turn runs. One whose turn ended blocks only until its outcome is recorded: its item
+          // can stay unread for good.
           const latestTimed = yield* TimedOccurrences.latest(active.id).pipe(
             withSql,
             Effect.mapError((cause) =>
@@ -1676,6 +1700,10 @@ export const layer = Layer.effect(
           if (
             latestTimed !== null &&
             scheduledTaskEffectiveSendMode(active) === "auto" &&
+            (latestTimed === pendingMessageId ||
+              (yield* isInActiveRun(threadId, latestTimed).pipe(
+                Effect.orElseSucceed(() => false),
+              ))) &&
             (yield* threadManagement.hasUnreadSteer(threadId, latestTimed).pipe(
               Effect.mapError((cause) =>
                 taskError("Could not check scheduled steer delivery.", {
@@ -1742,6 +1770,17 @@ export const layer = Layer.effect(
                 undefined,
                 occurrence.message.id,
               );
+              // A limit or mode that no longer blocks the thread does not start its queue by itself.
+              if (occurrence.idle) {
+                yield* threadManagement.startWaitingRun(threadId).pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Could not start a waiting schedule task run", {
+                      taskId: active.id,
+                      cause,
+                    }),
+                  ),
+                );
+              }
               return { task: active, threadId: null, dispatchFailed: false };
             }
             // Otherwise this run is sent, and the orchestrator puts it in the waiting one's place.

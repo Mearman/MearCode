@@ -333,6 +333,40 @@ it.effect("a timed run takes the place of the one before it that has not started
       );
       expect((yield* taskNamed(second.id)).lastSkippedRun?.reason).toBe("next_run_due");
 
+      // The turn in the other thread ends without reading a steer, and its outcome is settled. The
+      // item stays unread for good and must not block the schedule.
+      const elsewhere = yield* threadManagement.getThreadRecords(otherThreadId, [
+        "runs",
+        "messages",
+        "turnItems",
+      ]);
+      const orphan = elsewhere.turnItems.find((item) => item.type === "user_message")!;
+      const orphanedAt = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("seed:replaced:orphan-run"),
+            type: "run.updated",
+            threadId: otherThreadId,
+            runId: elsewhere.runs[0]!.id,
+            occurredAt: orphanedAt,
+            payload: { ...elsewhere.runs[0]!, status: "interrupted", completedAt: orphanedAt },
+          },
+        ],
+      });
+      yield* addTask(
+        "second",
+        { type: "interval", everyMs: 60_000 },
+        { threadId: otherThreadId, sendMode: "auto" },
+      );
+      // Only the payload, which the scheduler reads. The status column would have it sent again.
+      yield* sql`UPDATE orchestration_v2_projection_turn_items
+        SET payload_json = json_set(payload_json, '$.inputIntent', 'steer', '$.status', 'pending')
+        WHERE turn_item_id = ${orphan.id}`;
+      yield* sql`UPDATE scheduled_tasks
+        SET pending_outcome_thread_id = NULL, pending_outcome_message_id = NULL
+        WHERE task_id = ${second.id}`;
+
       // Stop holds everything that waits. The schedule still runs at its next time.
       const stoppedAt = yield* DateTime.now;
       yield* eventSink.write({
@@ -368,6 +402,73 @@ it.effect("a timed run takes the place of the one before it that has not started
       expect(moved.map(({ message }) => message.id)).not.toContain(startedMessage?.id);
       expect((yield* taskNamed(startedMessage!.scheduledTaskId!)).lastSkippedRun?.reason).toBe(
         "next_run_due",
+      );
+      expect(
+        (yield* threadManagement.getThreadRecords(otherThreadId, ["messages"])).messages,
+      ).toHaveLength(elsewhere.messages.length + 1);
+
+      // A usage limit blocks the queue without holding it, and nothing starts it once that lifts.
+      const limitItem = (failure: "usage_limit" | "provider_error", at: DateTime.Utc) => ({
+        id: EventId.make(`seed:replaced:end:${failure}`),
+        type: "turn-item.updated" as const,
+        threadId,
+        runId: started[0]!.id,
+        occurredAt: at,
+        payload: {
+          id: TurnItemId.make("turn-item:replaced:end"),
+          threadId,
+          runId: started[0]!.id,
+          nodeId: started[0]!.rootNodeId!,
+          providerThreadId: started[0]!.providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1_000,
+          status: "failed" as const,
+          title: null,
+          startedAt: at,
+          completedAt: at,
+          updatedAt: at,
+          type: "error" as const,
+          failure: {
+            class: failure,
+            message: "Ended",
+            code: null,
+            retryable: null,
+            resetAt: null,
+          },
+        },
+      });
+      yield* nextInterval;
+      const blockedAt = yield* DateTime.now;
+      const queue = yield* waiting;
+      yield* eventSink.write({
+        events: [
+          limitItem("usage_limit", blockedAt),
+          {
+            id: EventId.make("seed:replaced:end:run"),
+            type: "run.updated",
+            threadId,
+            runId: started[0]!.id,
+            occurredAt: blockedAt,
+            payload: { ...started[0]!, status: "failed", completedAt: blockedAt },
+          },
+          ...queue.map(({ run }) => ({
+            id: EventId.make(`seed:replaced:end:released:${run.id}`),
+            type: "run.updated" as const,
+            threadId,
+            runId: run.id,
+            occurredAt: blockedAt,
+            payload: { ...run, queueHeld: false },
+          })),
+        ],
+      });
+      expect((yield* nextInterval).map(({ run }) => run.id)).toEqual(
+        queue.map(({ run }) => run.id),
+      );
+      yield* eventSink.write({ events: [limitItem("provider_error", yield* DateTime.now)] });
+      expect((yield* nextInterval).map(({ run }) => run.id)).toEqual(
+        queue.slice(1).map(({ run }) => run.id),
       );
     }).pipe(Effect.provide(serviceLayer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
