@@ -2332,24 +2332,26 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
       {showAssistantMeta ? (
         <View className="mt-1 flex-row items-center gap-1">
           {provisional ? null : (
+            <CopyTextButton
+              accessibilityLabel={m(msg("Copy message"))}
+              text={renderedText}
+              onBeforeCopy={props.onCancelPendingWorkRowCopy}
+              tintColor={iconSubtleColor}
+              buttonSize={props.replyActionSize.button}
+              iconSize={props.replyActionSize.icon}
+            />
+          )}
+          <MessageLinkButton
+            environmentId={props.environmentId}
+            threadId={props.threadId}
+            messageId={message.id}
+            onBeforeCopy={props.onCancelPendingWorkRowCopy}
+            tintColor={iconSubtleColor}
+            buttonSize={props.replyActionSize.button}
+            iconSize={props.replyActionSize.icon}
+          />
+          {provisional ? null : (
             <>
-              <CopyTextButton
-                accessibilityLabel={m(msg("Copy message"))}
-                text={renderedText}
-                onBeforeCopy={props.onCancelPendingWorkRowCopy}
-                tintColor={iconSubtleColor}
-                buttonSize={props.replyActionSize.button}
-                iconSize={props.replyActionSize.icon}
-              />
-              <MessageLinkButton
-                environmentId={props.environmentId}
-                threadId={props.threadId}
-                messageId={message.id}
-                onBeforeCopy={props.onCancelPendingWorkRowCopy}
-                tintColor={iconSubtleColor}
-                buttonSize={props.replyActionSize.button}
-                iconSize={props.replyActionSize.icon}
-              />
               <AssistantShareButton
                 text={renderedText}
                 iconColor={iconSubtleColor}

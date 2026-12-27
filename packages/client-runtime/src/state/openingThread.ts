@@ -79,16 +79,17 @@ function provisionalRows(source: EnvironmentThreadShell["source"]): OpeningThrea
 }
 
 /**
- * Null once the detail is there, and when there is nothing to wait for: the thread is empty, gone,
- * or its load failed, which the clients report in its place.
+ * Null once the detail is there, while a saved copy may still turn up, and when there is nothing to
+ * wait for: the thread is empty, gone, or its load failed, which the clients report in its place.
  */
 function deriveOpeningThread(
   shell: EnvironmentThreadShell | null,
-  state: Pick<EnvironmentThreadState, "data" | "status" | "error">,
+  state: Pick<EnvironmentThreadState, "data" | "status" | "savedCopyRead" | "error">,
 ): OpeningThread | null {
   if (
     shell === null ||
     shell.source.visibleItemCount === 0 ||
+    !state.savedCopyRead ||
     Option.isSome(state.data) ||
     Option.isSome(state.error) ||
     state.status === "deleted"

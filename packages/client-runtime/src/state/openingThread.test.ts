@@ -14,7 +14,11 @@ import {
   openingThreadRows,
 } from "./openingThread.ts";
 import { v2Now, v2Projection, v2ThreadId, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
-import { EMPTY_ENVIRONMENT_THREAD_STATE, ThreadSyncError } from "./threadState.ts";
+import {
+  EMPTY_ENVIRONMENT_THREAD_STATE,
+  type EnvironmentThreadState,
+  ThreadSyncError,
+} from "./threadState.ts";
 
 const environmentId = EnvironmentId.make("env");
 const ref = { environmentId, threadId: v2ThreadId };
@@ -31,8 +35,14 @@ const listed: OrchestrationV2ThreadShell = {
   },
 };
 
-function openThread(shell: OrchestrationV2ThreadShell) {
-  const state = Atom.make(EMPTY_ENVIRONMENT_THREAD_STATE);
+/** Nothing saved on this device, and no detail yet. */
+const NO_SAVED_COPY: EnvironmentThreadState = {
+  ...EMPTY_ENVIRONMENT_THREAD_STATE,
+  savedCopyRead: true,
+};
+
+function openThread(shell: OrchestrationV2ThreadShell, initial = NO_SAVED_COPY) {
+  const state = Atom.make(initial);
   const shellAtom = Atom.make(presentThreadShell(environmentId, shell));
   const atom = createOpeningThreadAtoms({
     threadShellAtom: () => shellAtom,
@@ -52,11 +62,18 @@ it("shows the listed message under its own id until the thread's detail arrives"
   expect(opening?.rows.every(({ item }) => isProvisionalTurnItem(item))).toBe(true);
 
   thread.registry.set(thread.state, {
-    ...EMPTY_ENVIRONMENT_THREAD_STATE,
+    ...NO_SAVED_COPY,
     status: "synchronizing",
     data: Option.some(v2Projection),
   });
   expect(thread.read()).toBeNull();
+});
+
+it("waits to learn whether this device has a saved copy", () => {
+  const thread = openThread(listed, EMPTY_ENVIRONMENT_THREAD_STATE);
+  expect(thread.read()).toBeNull();
+  thread.registry.set(thread.state, NO_SAVED_COPY);
+  expect(thread.read()?.rows).toHaveLength(1);
 });
 
 it("keeps the state of a thread whose server lists no message", () => {
@@ -67,7 +84,7 @@ it("keeps the state of a thread whose server lists no message", () => {
 it("gives way to a failed load and has nothing to say of an empty thread", () => {
   const thread = openThread(listed);
   thread.registry.set(thread.state, {
-    ...EMPTY_ENVIRONMENT_THREAD_STATE,
+    ...NO_SAVED_COPY,
     error: Option.some(new ThreadSyncError({})),
   });
   expect(thread.read()).toBeNull();

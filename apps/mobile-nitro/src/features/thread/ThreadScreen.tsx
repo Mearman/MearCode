@@ -1,4 +1,7 @@
-import { openingThreadLabel } from "@t3tools/client-runtime/state/opening-thread";
+import {
+  openingThreadLabel,
+  openingThreadRows,
+} from "@t3tools/client-runtime/state/opening-thread";
 import { savedCopyHeaderLabel } from "@t3tools/client-runtime/state/saved-copy";
 import { useNowMinuteMs } from "../usage/UsageLimits";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
@@ -1820,8 +1823,10 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
 
   // The native List owns its rows outside React; the feed builder reuses its unchanged prefix.
   useEffect(() => {
-    // The message this client is still showing as sent already stands in for the thread.
-    const feedItems = opening !== null && pendingEntry === null ? opening.rows : items;
+    const feedItems =
+      opening === null
+        ? items
+        : openingThreadRows(opening, pendingEntry === null ? [] : [{ messageId: pendingEntry.id }]);
     const feed = buildThreadFeed(feedItems, {
       ...(projection ? { attempts: projection.attempts, nodes: projection.nodes } : {}),
       cache: feedCache,
@@ -1926,7 +1931,8 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         data: { setup: worktreeSetupProps, chipCarried: setupFoldRowId !== undefined },
       });
     }
-    if (pendingEntry !== null && presented.length === 0) {
+    // A thread's first message, so it goes above a provisional reply to it.
+    if (pendingEntry !== null && (presented.length === 0 || feedItems !== items)) {
       listed.unshift({
         type: "user-message",
         key: pendingEntry.id,

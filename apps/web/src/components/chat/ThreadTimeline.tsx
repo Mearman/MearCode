@@ -1,4 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { openingThreadRows } from "@t3tools/client-runtime/state/opening-thread";
 import { type ComponentProps, useLayoutEffect } from "react";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
@@ -52,7 +53,16 @@ export function ThreadTimeline({
       ...entriesInput,
       nodes,
       // A timeline remembered from an earlier visit holds more than the thread list does.
-      visibleTurnItems: remembered === null && opening !== null ? opening.rows : visibleTurnItems,
+      visibleTurnItems:
+        remembered === null && opening !== null
+          ? openingThreadRows(
+              opening,
+              // The timeline leaves queued messages to the composer.
+              entriesInput.optimisticMessages.flatMap((message) =>
+                message.inputIntent === "queued_turn" ? [] : [{ messageId: message.id }],
+              ),
+            )
+          : visibleTurnItems,
     },
     remembered,
   );
