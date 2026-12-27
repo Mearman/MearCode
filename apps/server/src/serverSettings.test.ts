@@ -3813,6 +3813,10 @@ it.effect.each<{
     yield* file.save("kept");
     const before = yield* file.text;
 
+    if (patch !== undefined) {
+      const checked = yield* Effect.flip(file.service.checkUpdate(patch));
+      assert.deepEqual(checked.invalidEntries, [name]);
+    }
     const error = yield* Effect.flip(
       mutation === undefined
         ? file.service.updateSettings(patch ?? {})

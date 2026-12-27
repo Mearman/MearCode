@@ -452,6 +452,12 @@ export class ServerSettingsService extends Context.Service<
       },
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /**
+     * Fails where `updateSettings` would refuse `patch`, and changes nothing. For a caller that has
+     * to do something it can't undo before the save.
+     */
+    readonly checkUpdate: (patch: ServerSettingsPatch) => Effect.Effect<void, ServerSettingsError>;
+
     readonly updateProviderInstance: (
       mutation: ProviderInstanceMutation,
       patch?: ServerSettingsPatch,
@@ -536,6 +542,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
         (currentSettings) => Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
         guard,
       ),
+    checkUpdate: () => Effect.void,
     updateProviderInstance: (mutation, patch = {}) =>
       updateTestSettings((currentSettings) =>
         Effect.gen(function* () {
@@ -1785,6 +1792,96 @@ const make = Effect.gen(function* () {
     );
   };
 
+  const reloadForUpdate = Effect.gen(function* () {
+    const loaded = yield* reloadSettings;
+    if (Option.isSome(loaded.parseFailure)) {
+      return yield* new ServerSettingsError({
+        settingsPath,
+        operation: "read-file",
+        cause: loaded.parseFailure.value,
+      });
+    }
+    return loaded;
+  });
+
+  /** What a save would write, or why it is refused. Changes nothing itself. */
+  const planUpdate = Effect.fnUntraced(function* (
+    { settings: current, skipped, guarded }: Effect.Success<typeof reloadForUpdate>,
+    patch: ServerSettingsPatch,
+    update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    projectsDeleted: boolean,
+  ) {
+    // An older client echoes a reference as the redacted marker; restore it before vetting so
+    // a removed provider's reference is cleared below rather than restored by persistence.
+    const updated = withoutRedirectedSecrets(
+      current,
+      withEchoedObservabilityUrls(
+        current,
+        withEchoedSecretReferences(current, yield* update(current)),
+      ),
+    );
+    // Vet before secrets: a variable the policy hides from clients is not one they removed.
+    const vetted = managed.vetWrite(current, yield* normalizeServerSettings(updated), patch);
+    if (vetted._tag === "Locked") {
+      return yield* new ServerSettingsError({
+        settingsPath,
+        operation: "write-managed-setting",
+        managedSetting: vetted.path,
+        managedBy: managedPolicy?.organization,
+      });
+    }
+    const vettedProviders = managedProviders.vetWrite(current, vetted.settings);
+    if (vettedProviders._tag === "Locked") {
+      return yield* new ServerSettingsError({
+        settingsPath,
+        operation: "write-managed-setting",
+        managedSetting: vettedProviders.path,
+        managedBy: managedPolicy?.organization,
+      });
+    }
+    if (vettedProviders._tag === "Disallowed") {
+      return yield* new ServerSettingsError({
+        settingsPath,
+        operation: "use-disallowed-provider",
+        providerInstanceId: vettedProviders.instanceId,
+        providerLabel: vettedProviders.label,
+        managedBy: managedPolicy?.organization,
+      });
+    }
+    // After vetting, which can keep stored variables a policy hides from clients.
+    const persisted = yield* persistSettingsSecrets(
+      current,
+      withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
+    );
+    const next = yield* normalizeServerSettings(persisted.settings);
+    const keep = (entries: ReadonlyArray<SkippedEntry | WaitingEntry>) =>
+      projectsDeleted
+        ? withoutDeletedProjects(entries, patch.projectSettingsOverrides ?? {})
+        : entries;
+    const kept = keep(skipped);
+    // Compared with a save that changes nothing, settings derived from others are no edit.
+    const unedited = yield* normalizeServerSettings(applyServerSettingsPatch(current, {}));
+    if (guarded.length > 0) {
+      const [before, after] = yield* Effect.all([
+        encodeServerSettings(unedited),
+        encodeServerSettings(next),
+      ]).pipe(
+        Effect.mapError(
+          (cause) => new ServerSettingsError({ settingsPath, operation: "normalize", cause }),
+        ),
+      );
+      const invalidEntries = entriesLostByEdit(keep(guarded), before, after);
+      if (invalidEntries.length > 0) {
+        return yield* new ServerSettingsError({
+          settingsPath,
+          operation: "write-file",
+          invalidEntries,
+        });
+      }
+    }
+    return { next, kept, unedited, secretChanges: persisted.changes };
+  });
+
   const updateAndPersistSettings = (
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
@@ -1793,91 +1890,22 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        const { settings: current, parseFailure, skipped, guarded } = yield* reloadSettings;
-        if (Option.isSome(parseFailure)) {
-          return yield* new ServerSettingsError({
-            settingsPath,
-            operation: "read-file",
-            cause: parseFailure.value,
-          });
-        }
+        const loaded = yield* reloadForUpdate;
         if (guard) {
           // Stored settings contain redaction markers in place of the credentials being compared.
           const snapshot = yield* getMaterializedSettings;
           if (!guard(snapshot)) return snapshot;
         }
-        // An older client echoes a reference as the redacted marker; restore it before vetting so
-        // a removed provider's reference is cleared below rather than restored by persistence.
-        const updated = withoutRedirectedSecrets(
-          current,
-          withEchoedObservabilityUrls(
-            current,
-            withEchoedSecretReferences(current, yield* update(current)),
-          ),
+        const { next, kept, unedited, secretChanges } = yield* planUpdate(
+          loaded,
+          patch,
+          update,
+          projectsDeleted,
         );
-        // Vet before secrets: a variable the policy hides from clients is not one they removed.
-        const vetted = managed.vetWrite(current, yield* normalizeServerSettings(updated), patch);
-        if (vetted._tag === "Locked") {
-          return yield* new ServerSettingsError({
-            settingsPath,
-            operation: "write-managed-setting",
-            managedSetting: vetted.path,
-            managedBy: managedPolicy?.organization,
-          });
-        }
-        const vettedProviders = managedProviders.vetWrite(current, vetted.settings);
-        if (vettedProviders._tag === "Locked") {
-          return yield* new ServerSettingsError({
-            settingsPath,
-            operation: "write-managed-setting",
-            managedSetting: vettedProviders.path,
-            managedBy: managedPolicy?.organization,
-          });
-        }
-        if (vettedProviders._tag === "Disallowed") {
-          return yield* new ServerSettingsError({
-            settingsPath,
-            operation: "use-disallowed-provider",
-            providerInstanceId: vettedProviders.instanceId,
-            providerLabel: vettedProviders.label,
-            managedBy: managedPolicy?.organization,
-          });
-        }
-        // After vetting, which can keep stored variables a policy hides from clients.
-        const persisted = yield* persistSettingsSecrets(
-          current,
-          withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
-        );
-        const next = yield* normalizeServerSettings(persisted.settings);
-        const keep = (entries: ReadonlyArray<SkippedEntry | WaitingEntry>) =>
-          projectsDeleted
-            ? withoutDeletedProjects(entries, patch.projectSettingsOverrides ?? {})
-            : entries;
-        const kept = keep(skipped);
-        // Compared with a save that changes nothing, settings derived from others are no edit.
-        const unedited = yield* normalizeServerSettings(applyServerSettingsPatch(current, {}));
-        if (guarded.length > 0) {
-          const [before, after] = yield* Effect.all([
-            encodeServerSettings(unedited),
-            encodeServerSettings(next),
-          ]).pipe(
-            Effect.mapError(
-              (cause) => new ServerSettingsError({ settingsPath, operation: "normalize", cause }),
-            ),
-          );
-          const invalidEntries = entriesLostByEdit(keep(guarded), before, after);
-          if (invalidEntries.length > 0) {
-            return yield* new ServerSettingsError({
-              settingsPath,
-              operation: "write-file",
-              invalidEntries,
-            });
-          }
-        }
         const resolved = yield* Effect.uninterruptibleMask(() =>
           Effect.gen(function* () {
             yield* bumpSecretWriteGeneration;
-            const rollbackSecretChanges = yield* applySettingsSecretChanges(persisted.changes);
+            const rollbackSecretChanges = yield* applySettingsSecretChanges(secretChanges);
             const materializedExit = yield* Effect.exit(materializeSettingsSecrets(next));
             if (Exit.isFailure(materializedExit)) {
               yield* rollbackSecretChanges;
@@ -2062,6 +2090,11 @@ const make = Effect.gen(function* () {
     yield* Deferred.succeed(startedDeferred, undefined).pipe(Effect.orDie);
   });
 
+  const applyPatch = (patch: ServerSettingsPatch) => (current: ServerSettings) =>
+    ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
+      Effect.as(applyServerSettingsPatch(current, patch)),
+    );
+
   return {
     managedPolicy,
     start,
@@ -2069,14 +2102,13 @@ const make = Effect.gen(function* () {
     getSettings: getMaterializedSettings,
     getSettingsWithoutSecrets: getSettingsFromCache.pipe(Effect.map(toEffective)),
     updateSettings: (patch, guard, options) =>
-      updateAndPersistSettings(
-        patch,
-        (current) =>
-          ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-            Effect.as(applyServerSettingsPatch(current, patch)),
-          ),
-        guard,
-        options?.projectsDeleted,
+      updateAndPersistSettings(patch, applyPatch(patch), guard, options?.projectsDeleted),
+    checkUpdate: (patch) =>
+      writeSemaphore.withPermits(1)(
+        reloadForUpdate.pipe(
+          Effect.flatMap((loaded) => planUpdate(loaded, patch, applyPatch(patch), false)),
+          Effect.asVoid,
+        ),
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateAndPersistSettings(patch, (current) =>
