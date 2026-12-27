@@ -1161,6 +1161,53 @@ export interface ProviderAdapterSessionRuntime {
   ) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterError>;
 }
 
+/** Why a native session could not be exported or imported, in words a person can read. */
+export class ProviderSessionMoveError extends Schema.TaggedError<ProviderSessionMoveError>()(
+  "ProviderSessionMoveError",
+  { reason: Schema.String, cause: Schema.optional(Schema.Defect()) },
+) {
+  override get message(): string {
+    return this.reason;
+  }
+}
+
+/**
+ * Copies a native session to another machine. Both machines must name the same `format` and
+ * `version`. The file holds the session only: no sign-in, no settings, no copies of project files
+ * kept for going back, and no webhook address.
+ */
+export interface ProviderAdapterSessionMove {
+  readonly format: string;
+  readonly version: number;
+  /** Writes the session's file into `directory`. The session itself is left as it is. */
+  readonly exportSession: (input: {
+    readonly nativeThreadId: string;
+    /** The native id of the last turn, which the file must hold. */
+    readonly lastNativeTurnId?: string;
+    /** The entry the conversation was rewound to, which the file must hold. */
+    readonly headId?: string;
+    readonly directory: string;
+    readonly maxBytes: number;
+  }) => Effect.Effect<
+    { readonly path: string; readonly sizeBytes: number; readonly sha256: string },
+    ProviderSessionMoveError
+  >;
+  /**
+   * Puts an exported file where this machine's provider resumes it. The file is not trusted: a
+   * mode, folder or tool server it names has no effect here, and nothing unfinished in it runs.
+   */
+  readonly importSession: (input: {
+    /** The thread the session is for. One thread always gets the same native id. */
+    readonly threadId: ThreadId;
+    readonly path: string;
+    readonly sha256: string;
+    readonly cwd: string;
+  }) => Effect.Effect<
+    { readonly nativeThreadId: string; readonly undo: Effect.Effect<void> },
+    ProviderSessionMoveError
+  >;
+}
+
 export interface ViewedIdlePolicy {
   readonly timeoutMs: number;
   /** Completes when keeping this session warm would reuse stale state. */
@@ -1187,6 +1234,8 @@ export class ProviderAdapter extends Context.Service<
      * adapter opened finish their running turn, then are released so the next turn uses the new one.
      */
     readonly superseded?: Effect.Effect<void>;
+    /** Every built-in driver answers through `makeLazyProviderAdapter`, which requires it. */
+    readonly sessionMove?: ProviderAdapterSessionMove | "unsupported";
     /** The running process loads helpers from the installation that an update replaces. */
     readonly requiresInstallationWhileRunning?: boolean;
     /** Start importing code in the background without constructing a session or running the CLI. */

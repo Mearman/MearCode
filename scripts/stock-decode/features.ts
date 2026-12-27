@@ -134,6 +134,7 @@ export const FEATURES: Readonly<Record<string, Feature>> = {
   "capabilities.linkPairingForLink": flag,
   "capabilities.runScopedThreadWait": flag,
   "capabilities.threadImport": flag,
+  "capabilities.threadSessionImport": flag,
   "capabilities.mcpApprovalCodes": flag,
   "capabilities.peerLinkPairingCodes": flag,
   "capabilities.mcpHostedApproval": flag,
