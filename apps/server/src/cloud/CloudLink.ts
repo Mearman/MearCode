@@ -645,6 +645,11 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
     return origin;
   });
 
+  // The account does not vouch for a machine's key, so the relay is not given one to list.
+  const relayDescriptor = environment.getDescriptor.pipe(
+    Effect.map(({ identityKey: _identityKey, ...descriptor }) => descriptor),
+  );
+
   const makeCloudLinkProof = Effect.fn("environment.cloud.makeLinkProof")(function* (
     request: RelayLinkProofRequest,
   ) {
@@ -661,7 +666,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
       ),
       Effect.orElseSucceed(() => nowSeconds),
     );
-    const descriptor = yield* environment.getDescriptor;
+    const descriptor = yield* relayDescriptor;
     const payload = {
       iss: `t3-env:${descriptor.environmentId}`,
       aud: normalizeRelayIssuer(request.relayIssuer),
@@ -1738,7 +1743,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
         return yield* new CloudLinkProofReplayedError({ request: "health" });
       }
 
-      const descriptor = yield* environment.getDescriptor;
+      const descriptor = yield* relayDescriptor;
       const responseExpiresAt = DateTime.add(now, { minutes: 5 });
       const responsePayload = {
         iss: `t3-env:${environmentId}`,

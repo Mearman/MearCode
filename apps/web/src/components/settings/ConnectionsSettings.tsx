@@ -46,6 +46,7 @@ import {
   resolveTailscaleServeBaseUrl,
 } from "./ConnectionsSettings.logic";
 import { useAccessEnvironment } from "./useAccessEnvironment";
+import { MachineFingerprintRow } from "./MachineFingerprintRow";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { ManagedByOrganization } from "../ManagedPolicy";
 import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
@@ -1266,6 +1267,9 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                   ) : undefined
                 }
               />
+            ) : null}
+            {accessServerConfig ? (
+              <MachineFingerprintRow environment={accessServerConfig.environment} />
             ) : null}
             {canManageLocalBackend && desktopBridge ? (
               <>

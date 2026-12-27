@@ -1,4 +1,10 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  MACHINE_FINGERPRINT_HELP,
+  MACHINE_FINGERPRINT_TITLE,
+  machineFingerprint,
+  machineFingerprintText,
+} from "@t3tools/client-runtime/machine-fingerprint";
 import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
   refusedUpdateReason,
@@ -113,6 +119,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const busy = providerUpdateBlocked || providerBusy || updatingProviders.size > 0;
   const disabled = !allowed || busy;
   const version = config?.environment.serverVersion;
+  const fingerprint = config ? machineFingerprint(config.environment) : null;
   const checkedRelease = release?.fromVersion === version ? release : null;
   const capabilities = config?.environment.capabilities;
   const managedPolicy = config?.managedPolicy;
@@ -317,6 +324,20 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
             {notice ? <Text className="px-2 text-sm text-foreground-muted">{notice}</Text> : null}
             {config && !outdated ? (
               <>
+                {fingerprint ? (
+                  <SettingsSection title={messages(MACHINE_FINGERPRINT_TITLE)}>
+                    <View className="gap-1 p-4">
+                      <Text selectable className="text-base text-foreground">
+                        {machineFingerprintText(fingerprint, messages)}
+                      </Text>
+                      {fingerprint.kind === "known" ? (
+                        <Text className="text-sm text-foreground-muted">
+                          {messages(MACHINE_FINGERPRINT_HELP)}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </SettingsSection>
+                ) : null}
                 <SettingsSection title="T3 Code">
                   <View className="gap-1 p-4">
                     <Text className="text-base text-foreground">

@@ -551,6 +551,7 @@ const seedSource = Effect.fn("test.seedSource")(function* (home: string) {
     "mcp-project-repo-server-env-key",
     "issue-tracker-linear-token",
     "server-signing-key",
+    "machine-identity-ed25519-private-key",
     "mcp-oauth-signing-key",
     "cloud-link",
     "provider-auth-hash",

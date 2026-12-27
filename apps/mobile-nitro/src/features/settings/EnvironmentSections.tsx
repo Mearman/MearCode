@@ -15,6 +15,12 @@ import {
   signsInThroughConnect,
 } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  MACHINE_FINGERPRINT_HELP,
+  MACHINE_FINGERPRINT_TITLE,
+  machineFingerprint,
+  machineFingerprintText,
+} from "@t3tools/client-runtime/machine-fingerprint";
 import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
   runAtomCommand,
@@ -33,6 +39,7 @@ import {
   AuthProvidersManageScope,
 } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
 import { msg } from "gt-i18n";
@@ -58,6 +65,7 @@ import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { copyText } from "../../ui/uikit.ts";
 import { ActionRow, ConfirmRow, Note, TextBlock } from "./controls.tsx";
 import { checkEnvironmentUpdate } from "./environmentUpdate.ts";
 import { useNowMinuteMs } from "../usage/UsageLimits.tsx";
@@ -214,6 +222,30 @@ export function RoutesSection(props: { readonly environmentId: EnvironmentId }) 
           />
         );
       })}
+    </GroupedSection>
+  );
+}
+
+/** The fingerprint a person compares with the one the machine itself shows; a press copies it. */
+export function FingerprintSection(props: {
+  readonly environment: ExecutionEnvironmentDescriptor;
+}) {
+  const m = useMessages();
+  const fingerprint = machineFingerprint(props.environment);
+  if (fingerprint === null) return null;
+  const text = machineFingerprintText(fingerprint, m);
+  return (
+    <GroupedSection
+      title={m(MACHINE_FINGERPRINT_TITLE)}
+      {...(fingerprint.kind === "known" ? { footer: m(MACHINE_FINGERPRINT_HELP) } : {})}
+    >
+      {fingerprint.kind === "known" ? (
+        <Pressable onPress={() => copyText(text)}>
+          <TextBlock title={text} lines={[]} />
+        </Pressable>
+      ) : (
+        <TextBlock lines={[text]} />
+      )}
     </GroupedSection>
   );
 }

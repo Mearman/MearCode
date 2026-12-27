@@ -4,6 +4,7 @@ import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/uti
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { STATIC_KEYBINDING_COMMANDS, type KeybindingCommand } from "@t3tools/contracts/keybindings";
 import { languageSearchTerms } from "@t3tools/client-runtime/locales";
+import { MACHINE_FINGERPRINT_TITLE } from "@t3tools/client-runtime/machine-fingerprint";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import {
   sourceControlClients,
@@ -1761,6 +1762,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [
       msg("localhost loopback port forwarding open on this device browser tabs stream security"),
     ],
+  },
+  {
+    id: "machine-fingerprint",
+    title: MACHINE_FINGERPRINT_TITLE,
+    to: "/settings/access",
+    targetId: "connections-environment",
+    searchTerms: [msg("identity key verify compare same machine security")],
   },
   {
     id: "connections-environment",

@@ -307,6 +307,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   issueTrackerAccounts: Schema.optionalKey(Schema.Boolean),
   /** Follows the relay's signed mint key manifests; older servers trust only the key pinned at link. */
   cloudMintKeyManifests: Schema.optionalKey(Schema.Boolean),
+  /** Has an identity key. With no `identityKey` in the descriptor, the key could not be read. */
+  machineIdentity: Schema.optionalKey(Schema.Boolean),
   /** Max count-windowed stream chunks a single WebSocket Ack releases when `?ackWindow=<n>` is set. */
   wsAckWindow: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
 });
@@ -326,6 +328,12 @@ export const ExecutionEnvironmentDescriptor = Schema.Struct({
    * for it or report it as failing. Absent on older servers and until two days are measured.
    */
   alwaysOn: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The public half of this environment's identity key: raw Ed25519, base64url. Anyone can copy
+   * it from here, so it does not prove who answers. A plain string, so that a value this client
+   * cannot read costs the key and not the whole descriptor.
+   */
+  identityKey: Schema.optionalKey(Schema.String),
   capabilities: ExecutionEnvironmentCapabilities,
 });
 export type ExecutionEnvironmentDescriptor = typeof ExecutionEnvironmentDescriptor.Type;

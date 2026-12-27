@@ -90,6 +90,8 @@
     "./remote": "./src/remote.ts",
     "./relaySigning": "./src/relaySigning.ts",
     "./dpop": "./src/dpop.ts",
+    "./mesh/fingerprint": "./src/mesh/fingerprint.ts",
+    "./mesh/identity": "./src/mesh/identity.ts",
     "./desktopBootstrapToken": "./src/desktopBootstrapToken.ts",
     "./desktopReadinessProof": "./src/desktopReadinessProof.ts",
     "./dpopCommon": "./src/dpopCommon.ts",
