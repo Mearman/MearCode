@@ -103,9 +103,9 @@ export const make = (input: {
     instanceId,
     driver,
     getCapabilities: () => Effect.succeed(capabilities),
-    get retired() {
-      return input.config.retired?.();
-    },
+    ...(input.config.retired === undefined
+      ? {}
+      : { retired: Effect.suspend(input.config.retired) }),
     planSelectionTransition:
       input.config.planSelectionTransition ??
       (() => Effect.succeed({ type: "apply_on_next_turn" })),
