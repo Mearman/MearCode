@@ -13904,18 +13904,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       ? active
                       : null;
                   const held = context === null ? [] : [...context.tools.values()].filter(runs);
-                  const detachedRuns = [...(yield* Ref.get(detachedUnawaitedTools))].some(
-                    ([toolCallId, owner]) => {
-                      const tool = owner.tools.get(toolCallId);
-                      return owner.nativeThreadId === sessionId && tool !== undefined && runs(tool);
-                    },
-                  );
-                  // agy can lose a finish notice, so with no command left an announced task ended.
-                  const finished =
-                    held.length === 0 && !detachedRuns ? [...ended, ...running] : ended;
                   const report = (matched: ReadonlyArray<string>) => ({
                     matched,
-                    ...(finished.length === 0 ? {} : { finished }),
+                    ...(ended.length === 0 ? {} : { finished: ended }),
                     ...(running.length === 0 && ended.length === 0
                       ? { unmatchedKind: "never_listed" as const }
                       : {}),
