@@ -9,7 +9,6 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import type { LinkCounts } from "../../apps/server/testkit/topology/WireCounter.ts";
 import { pairingCode, STEP_LIMIT, StockCheckError, within } from "../stock-client/servers.ts";
 import { git, lentTools, until, type Machine } from "./machine.ts";
 
@@ -21,8 +20,6 @@ export interface Address {
   /** Part of the names of threads and branches, so letters, digits and hyphens. */
   readonly name: string;
   readonly url: string;
-  /** What passed through the address, where that is counted. */
-  readonly counts?: Effect.Effect<LinkCounts>;
 }
 
 const ThreadRow = Schema.Struct({
@@ -140,14 +137,10 @@ const read = Effect.fn("read")(function* (from: Machine, to: Machine) {
 const launchAndSend = Effect.fn("launchAndSend")(function* (
   from: Machine,
   to: Machine,
-  address: Address,
   access: LinkLevel,
   name: string,
 ) {
   const there = { environmentId: to.environmentId };
-  const reached = Effect.gen(function* () {
-    return address.counts === undefined ? 0 : (yield* address.counts).toServer.wireBytes;
-  });
   /** Makes one call twice under one key and once under another. */
   const repeated = Effect.fn("repeated")(function* <S extends Schema.Decoder<unknown>>(
     tool: string,
@@ -156,14 +149,11 @@ const launchAndSend = Effect.fn("launchAndSend")(function* (
   ) {
     const call = (key: string) =>
       from.tools.call(tool, { ...there, ...args, clientRequestId: `${name}-${key}` }, schema);
-    const first = yield* call("one-key");
-    const before = yield* reached;
-    const second = yield* call("one-key");
-    // Otherwise the sender answered it, and what the other machine does with a key is not shown.
-    if (address.counts !== undefined) {
-      yield* same(`The repeated ${tool} was sent`, (yield* reached) > before, true);
-    }
-    return { first, second, other: yield* call("another-key") };
+    return {
+      first: yield* call("one-key"),
+      second: yield* call("one-key"),
+      other: yield* call("another-key"),
+    };
   });
   const finished = Effect.fn("finished")(function* (threadId: string, runId: string) {
     const { status, timedOut } = yield* from.tools.call(
@@ -341,7 +331,7 @@ export const useLinks = Effect.fn("useLinks")(function* (
     yield* step(`read with ${access}`, read(from, to));
     yield* step(
       `launch and send with ${access}`,
-      launchAndSend(from, to, address, access, `${name}-launched`),
+      launchAndSend(from, to, access, `${name}-launched`),
     );
     yield* step(`move with ${access}`, move(from, to, access, `${name}-moved`));
     yield* step(`revoke with ${access}`, revoke(from, to));

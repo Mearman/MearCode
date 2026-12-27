@@ -4,6 +4,7 @@ import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -36,12 +37,13 @@ const ToolResult = Schema.Struct({
 const decodeToolResult = Schema.decodeUnknownEffect(ToolResult);
 
 /** Repeats `look` until it finds something. Give it a limit with `within`. */
-export const until = <A, E, R>(look: Effect.Effect<A | undefined, E, R>) =>
+export const until = <A, E, R>(look: Effect.Effect<A, E, R>) =>
   look.pipe(
     Effect.repeat({
-      until: (found): found is A => found !== undefined,
+      until: Predicate.isNotUndefined,
       schedule: Schedule.spaced("200 millis"),
     }),
+    Effect.filterOrElse(Predicate.isNotUndefined, () => Effect.never),
   );
 
 /** The T3 tools of the thread whose agent was sent `check:lend <word>`, as that agent has them. */

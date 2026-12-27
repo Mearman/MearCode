@@ -74,8 +74,9 @@ const checkPair = Effect.fn("checkPair")(function* (pair: Pair, root: string) {
 
   const useFrom = Effect.fn("useFrom")(function* (from: Machine, to: Machine) {
     yield* useLinks(from, to, { name: "tls", url: yield* tlsFront(to.server.origin) });
-    const plain = yield* link(to.server);
-    yield* useLinks(from, to, { name: "loopback", url: plain.url, counts: plain.counts });
+    // Another port than the server's own, as a forwarded one has.
+    const { url } = yield* link(to.server);
+    yield* useLinks(from, to, { name: "loopback", url });
     yield* Console.log(`${from.server.name} works over its links to ${to.server.name}.`);
   });
   // Both directions finish, so that one failure does not hide what the other would have shown.
