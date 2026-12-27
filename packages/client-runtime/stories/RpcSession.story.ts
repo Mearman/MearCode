@@ -461,6 +461,26 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
     );
   });
 
+  it.effect("starts judging a link over when the network changes under a live session", () => {
+    const host = Rpc.box("rpc-slow-network");
+    return Story.make({
+      name: "rpc-slow-network",
+      hosts: [host],
+      connection: { pingInterval: "10 seconds" },
+    })(
+      Story.Client.registerBearer(host, { bearerToken: "wire-token" }),
+      Story.Client.awaitConnected(host, { minGeneration: 1 }),
+      Story.Connection.setEndpoint(host, { suppressPong: true }),
+      ...(["offline", "online"] as const).flatMap((status) => [
+        ...repeat(4, pong(host, "1500 millis")),
+        Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: true }),
+        Story.Network.setStatus(status),
+        Story.settle(),
+        Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: false }),
+      ]),
+    );
+  });
+
   it.effect("does not call a server on this device a slow link", () => {
     const host = Rpc.box("rpc-slow-loopback", { httpBaseUrl: "http://127.0.0.1:3773" });
     return Story.make({
