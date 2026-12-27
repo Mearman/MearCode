@@ -9,7 +9,11 @@ import {
   ThreadEnvMode,
   WorktreeSubmodules,
 } from "@t3tools/contracts/environment";
-import { isProviderDriverKind, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import {
+  isProviderDriverKind,
+  ProviderDriverKind,
+  type ProviderInstanceId,
+} from "@t3tools/contracts/providerInstance";
 import {
   keepUnknownOverrideKeys,
   ProjectSettingsOverrides,
@@ -25,7 +29,7 @@ import * as Schema from "effect/Schema";
 import type * as SchemaAST from "effect/SchemaAST";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
-import { mixesSecretAndAddress } from "./settingsSecrets.ts";
+import { keepsSecretAddress } from "./settingsSecrets.ts";
 
 type EntryPath = ReadonlyArray<string | number>;
 
@@ -715,6 +719,61 @@ function isCorrection(raw: unknown, before: unknown, after: unknown): boolean {
 }
 
 /**
+ * Per provider driver, the config fields that together decide which account or endpoint it uses,
+ * each with the value that says nothing about it. Launch arguments can name a sign-in or a model
+ * provider. Drivers without such a field are left out.
+ */
+const PROVIDER_ACCOUNT_FIELDS: ReadonlyMap<string, Readonly<Record<string, unknown>>> = new Map<
+  string,
+  Readonly<Record<string, unknown>>
+>([
+  ["codex", { setupMode: "existing", homePath: "", shadowHomePath: "", launchArgs: "" }],
+  ["claudeAgent", { homePath: "", launchArgs: "" }],
+  ["antigravity", { authMethod: "oauth-personal", apiKey: "", gcpProject: "", gcpLocation: "" }],
+  ["cursor", { apiEndpoint: "" }],
+  ["opencode", { serverUrl: "", serverPassword: "" }],
+  ["pi", { launchArgs: "" }],
+  [
+    "acpRegistry",
+    {
+      source: "registry",
+      agentId: "",
+      commandPath: "",
+      commandArgs: [],
+      authMethodId: "",
+      distribution: "auto",
+    },
+  ],
+]);
+
+/**
+ * Whether an edit that gives `instance` chooses an account or endpoint while `old` holds a part of
+ * that choice the edit does not mention. Together they could run an account that neither names, or
+ * send a new credential to an old address.
+ */
+function mixesAccounts(
+  old: Readonly<Record<string, unknown>>,
+  { driver, environment = [] }: ServerSettings["providerInstances"][ProviderInstanceId],
+  config: Readonly<Record<string, unknown>>,
+): boolean {
+  const fields = Object.entries(PROVIDER_ACCOUNT_FIELDS.get(driver) ?? {});
+  const isLeftOut = fields.some(
+    ([field, unset]) =>
+      !(field in config) && !holdsNothing(old[field] ?? null) && old[field] !== unset,
+  );
+  if (!isLeftOut) return false;
+  // A variable can name an account folder, a key or an endpoint too, and an old config can outrank it.
+  if (environment.length > 0) return true;
+  return fields.some(
+    ([field]) =>
+      field in config &&
+      // Set up on the welcome page only leaves the managed sign-in, and names no folder.
+      !(field === "setupMode" && config[field] === "existing") &&
+      !keepsSecretAddress(driver, field, old, config),
+  );
+}
+
+/**
  * Puts the old settings that wait for a provider instance under what an edit gives it, since the
  * migration that would do so leaves an instance with a config alone. `lost` names those that do not
  * fit the edited instance. A config the invalid entry had itself outranks its old settings, as in a
@@ -750,17 +809,17 @@ export function mergeWaitingProviderSettings(
     }
     const { enabled, ...old } = raw;
     const config = instance.config ?? {};
-    if (
-      instance.driver !== id ||
-      !isPlainRecord(config) ||
-      mixesSecretAndAddress(id, old, config)
-    ) {
+    if (instance.driver !== id || !isPlainRecord(config) || mixesAccounts(old, instance, config)) {
       if (!holdsNothing(raw)) lost.push(entryName(path));
       continue;
     }
+    // A client sends back the switch that an invalid entry reads as, which is no choice of the user.
+    const isSwitchLeft =
+      instance.enabled === undefined ||
+      (instance.enabled === getPath(before, [id, "enabled"]) && !isIn(own, ["enabled"]));
     merged.set(id, {
       ...instance,
-      ...(instance.enabled === undefined && typeof enabled === "boolean" ? { enabled } : {}),
+      ...(isSwitchLeft && typeof enabled === "boolean" ? { enabled } : {}),
       ...(Object.keys(old).length > 0 ? { config: { ...old, ...config } } : {}),
     });
   }

@@ -49,9 +49,10 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import { deletedProjectOverridePatch } from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as ServerSettingsModule from "./serverSettings.ts";
-import { PersistedServerSettings } from "./settingsFileEntries.ts";
+import { mergeWaitingProviderSettings, PersistedServerSettings } from "./settingsFileEntries.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
+import { BUILT_IN_DRIVERS } from "./provider/builtInDrivers.ts";
 import { deriveProviderInstanceConfigMap } from "./provider/ProviderInstanceRegistryHydration.ts";
 
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
@@ -1339,6 +1340,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
             JSON.stringify(address),
           );
         }
+      }
+
+      const withoutAddress = (config: Readonly<Record<string, SettingsSecretValue>>) =>
+        service.updateSettings({
+          providerInstances: {
+            [openCode]: { driver: ProviderDriverKind.make("opencode"), config },
+          },
+        });
+      yield* withoutAddress({ serverPassword: "saved-fixture" });
+      for (const address of [{ serverUrl: "" }, {}]) {
+        const next = yield* withoutAddress({ ...address, serverPassword: SECRET_REDACTED });
+        assert.equal(secrets(next)[0], "saved-fixture");
       }
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
@@ -3824,6 +3837,23 @@ it.effect.each<{
       instance: { driver: ProviderDriverKind.make("claudeAgent"), config: {} },
     },
   },
+  ...[
+    { old: { shadowHomePath: "/personal" }, edit: { config: { homePath: "/work/codex" } } },
+    { old: { setupMode: "managed" }, edit: { config: { homePath: "/work/codex" } } },
+    {
+      old: { homePath: "/personal" },
+      edit: { environment: [{ name: "CODEX_HOME", value: "/work/codex", sensitive: false }] },
+    },
+  ].map(({ old, edit }) => ({
+    label: `choosing another account than the waiting ${Object.keys(old).join()} with ${Object.keys(edit).join()}`,
+    file: { providerInstances: { codex: null }, providers: { codex: old } },
+    name: "providerSettingsWaiting.codex",
+    mutation: {
+      operation: "upsert" as const,
+      instanceId: ProviderInstanceId.make("codex"),
+      instance: { driver: ProviderDriverKind.make("codex"), ...edit },
+    },
+  })),
   {
     label: "setting a source control host where its old settings wait",
     file: {
@@ -3978,6 +4008,91 @@ it.effect.each([
   }).pipe(Effect.provide(layerSettingsFile)),
 );
 
+it.effect("an edit that sends back the switch of an invalid entry keeps the old one", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    for (const [invalid, enabled] of [
+      [null, true],
+      [{ driver: "codex", enabled: false, accentColor: 5 }, false],
+    ] as const) {
+      yield* file.write({
+        providerInstances: { codex: invalid },
+        providers: { codex: { enabled: true, homePath: "/work/codex" } },
+      });
+      const shown = (yield* file.save("changed")).providerInstances[codexInstance];
+      assert.equal(shown?.enabled, false);
+      const saved = yield* file.service.updateProviderInstance(
+        upsertProvider("codex", { ...shown, accentColor: "#112233" }),
+      );
+      assert.deepEqual<unknown>(saved.providerInstances[codexInstance], {
+        driver: "codex",
+        enabled,
+        accentColor: "#112233",
+        config: { homePath: "/work/codex" },
+      });
+    }
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+/** Config fields that decide neither the account nor the endpoint. A new field counts as one that does until it is listed. */
+const FIELDS_WITHOUT_ACCOUNT = new Set([
+  "enabled",
+  "binaryPath",
+  "customModels",
+  "autoCompactWindow",
+  "idleCompaction",
+]);
+
+it.each(BUILT_IN_DRIVERS.map((driver) => [driver.driverKind, driver] as const))(
+  "old %s settings never decide the account of an edit that chooses one",
+  (kind, { configSchema }) => {
+    const id = ProviderInstanceId.make(kind);
+    const { ast } = Schema.toEncoded(configSchema);
+    assert.isTrue(SchemaAST.isObjects(ast));
+    const fields = SchemaAST.isObjects(ast)
+      ? ast.propertySignatures.map(({ name }) => String(name))
+      : [];
+    const defaults = new Map(Object.entries(Schema.decodeSync(configSchema)({})));
+    const merge = (old: Readonly<Record<string, unknown>>, edit: object) =>
+      mergeWaitingProviderSettings(
+        [{ path: ["providers", kind], raw: old, target: ["providerInstances", kind] }],
+        {},
+        { [id]: { driver: kind, ...edit } },
+      );
+    const account = fields.filter((field) => !FIELDS_WITHOUT_ACCOUNT.has(field));
+    const waiting = Object.fromEntries(account.map((field) => [field, "waiting"]));
+    const environment = [{ name: "SOME_ACCOUNT", value: "chosen", sensitive: false }];
+
+    for (const chosen of account) {
+      const config = { [chosen]: "chosen" };
+      for (const field of account.filter((other) => other !== chosen)) {
+        const label = `${chosen} over a waiting ${field}`;
+        assert.deepEqual(
+          merge({ [field]: "waiting" }, { config }).lost,
+          [`providers.${kind}`],
+          label,
+        );
+        const unset = { [field]: defaults.get(field) ?? "existing" };
+        assert.deepEqual(merge(unset, { config }).lost, [], `${chosen} over a default ${field}`);
+      }
+      assert.deepEqual(merge({ [chosen]: "waiting" }, { config }), {
+        providerInstances: { [id]: { driver: kind, config } },
+        lost: [],
+      });
+      assert.deepEqual(merge({ [chosen]: "waiting" }, { environment }).lost, [`providers.${kind}`]);
+    }
+    for (const field of fields.filter((name) => FIELDS_WITHOUT_ACCOUNT.has(name))) {
+      const config = { [field]: "chosen" };
+      assert.deepEqual(merge({ ...waiting, binaryPath: "waiting" }, { config }), {
+        providerInstances: {
+          [id]: { driver: kind, config: { ...waiting, binaryPath: "waiting", ...config } },
+        },
+        lost: [],
+      });
+    }
+  },
+);
+
 it.effect("old settings that an invalid entry's own config outranks stay out of an edit", () =>
   Effect.gen(function* () {
     const file = yield* settingsFile;
@@ -4012,6 +4127,18 @@ it.effect("an old password that waits is kept, but never for another address", (
     assert.deepEqual(refused.invalidEntries, ["providers.opencode"]);
     assert.equal(yield* file.text, before);
 
+    for (const [local, edit] of [
+      [{ serverPassword: "saved" }, { serverUrl: "" }],
+      [{ serverUrl: "" }, { serverPassword: "new" }],
+    ] as const) {
+      yield* file.write({ providerInstances: null, providers: { opencode: local } });
+      const merged = yield* file.service.updateProviderInstance(
+        upsertProvider("opencode", { config: edit }),
+      );
+      assert.deepEqual<unknown>(merged.providerInstances[opencode]?.config, { ...local, ...edit });
+    }
+
+    yield* file.write({ providerInstances: null, providers: { opencode: old } });
     const saved = yield* file.service.updateProviderInstance(
       upsertProvider("opencode", { config: { binaryPath: "/bin/opencode" } }),
     );

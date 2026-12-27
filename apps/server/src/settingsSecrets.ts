@@ -290,8 +290,11 @@ export function withoutRemovedSecretProviderReferences(
   };
 }
 
-/** A URL in the form two spellings of one address share: `URL` normalization, no trailing slash on the path. */
-const destination = (url: unknown) => {
+/**
+ * A URL in the form two spellings of one address share: `URL` normalization, no trailing slash on
+ * the path. A missing address is the empty one.
+ */
+const destination = (url: unknown = "") => {
   if (typeof url !== "string" || !URL.canParse(url)) return url;
   const parsed = new URL(url);
   parsed.pathname = parsed.pathname.replace(/\/+$/, "");
@@ -304,20 +307,19 @@ const providerSecretDestinations = new Map<string, readonly [secret: string, url
 ]);
 
 /**
- * Whether filling in a provider's `config` from the `saved` one would send the secret of either to
- * the address of the other.
+ * Whether `field` is where a provider's secret is sent, and `config` has the address `saved` has,
+ * so the secret of either may go with the other.
  */
-export function mixesSecretAndAddress(
+export function keepsSecretAddress(
   driver: string,
+  field: string,
   saved: Readonly<Record<string, unknown>>,
   config: Readonly<Record<string, unknown>>,
 ): boolean {
-  const fields = providerSecretDestinations.get(driver);
-  if (fields === undefined) return false;
-  const [secret, url] = fields;
-  const owner = secret in config ? config : saved;
-  const { [secret]: value, [url]: address } = { ...saved, ...config };
-  return Boolean(value) && destination(owner[url]) !== destination(address);
+  return (
+    providerSecretDestinations.get(driver)?.[1] === field &&
+    destination(saved[field]) === destination(config[field])
+  );
 }
 
 /**
