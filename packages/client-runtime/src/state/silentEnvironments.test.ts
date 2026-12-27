@@ -5,8 +5,11 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 
-import { BearerConnectionTarget, type SupervisorConnectionState } from "../connection/model.ts";
-import { AVAILABLE_CONNECTION_STATE } from "../connection/presentation.ts";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  BearerConnectionTarget,
+  type SupervisorConnectionState,
+} from "../connection/model.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
 import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "./environmentShells.ts";
 import { v2ShellSnapshot } from "./orchestrationV2TestFixtures.ts";
