@@ -6516,6 +6516,57 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
     }).pipe(Effect.scoped),
   );
 
+  it.effect("choosing a project that could not be read again keeps the messages that wait", () =>
+    Effect.gen(function* () {
+      const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projects = yield* ProjectService.ProjectService;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("move-held-project");
+      yield* projects.create({
+        commandId: CommandId.make("move-held-project"),
+        projectId,
+        title: "Held",
+        workspaceRoot: yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-move-held-" }),
+      });
+      const { folder, createThread } = yield* setup("move-held");
+      const threadId = yield* createThread("main", folder);
+      const target = { type: "project", projectId } as const;
+      const now = yield* DateTime.now;
+      const waiting = [true, false].map((queueHeld, index) =>
+        makeRun(threadId, RunId.make(`move-held-${index}`), now, {
+          ordinal: index + 1,
+          status: "queued",
+          queuePosition: index + 1,
+          queueHeld,
+        }),
+      );
+      yield* eventSink.write({
+        events: waiting.map((run) => runEvent(`event:${run.id}`, "run.created", run)),
+      });
+      // Messages that can run still keep the thread where it is.
+      const refused = yield* workspace.moveWorkspace({ threadId, target }).pipe(Effect.flip);
+      assert.match(refused.message, /Finish or stop/);
+
+      yield* sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.projectId', 7), project_id = ''
+        WHERE thread_id = ${threadId}
+      `;
+      assert.include((yield* shellOf(threadId))?.unreadableFields, "projectId");
+      yield* workspace.moveWorkspace({ threadId, target });
+      const { thread, runs } = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(thread.projectId, projectId);
+      assert.isUndefined(thread.unreadableFields?.[0]);
+      assert.deepEqual(
+        runs.map((run) => [run.id, run.status, run.queueHeld]),
+        waiting.map((run) => [run.id, "queued", true]),
+      );
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("a move sets a folder and branch that could not be read, within known limits", () =>
     Effect.gen(function* () {
       const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;

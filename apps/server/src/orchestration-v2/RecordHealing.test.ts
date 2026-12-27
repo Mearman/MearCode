@@ -1402,6 +1402,75 @@ const loseField = Effect.fnUntraced(function* (threadId: ThreadId, field: string
     WHERE thread_id = ${threadId}`;
 });
 
+const REPAIRS: ReadonlyArray<{
+  readonly field: string;
+  readonly set: (base: {
+    readonly commandId: CommandId;
+    readonly threadId: ThreadId;
+  }) => OrchestrationV2Command;
+}> = [
+  {
+    field: "worktreePath",
+    set: (base) => ({ ...base, type: "thread.metadata.update", worktreePath: null }),
+  },
+  { field: "branch", set: (base) => ({ ...base, type: "thread.metadata.update", branch: null }) },
+  {
+    field: "modelSelection",
+    set: (base) => ({
+      ...base,
+      type: "thread.model-selection.set",
+      modelSelection: TEST_MODEL_SELECTION,
+    }),
+  },
+  {
+    field: "interactionMode",
+    set: (base) => ({ ...base, type: "thread.interaction-mode.set", interactionMode: "default" }),
+  },
+  {
+    field: "toolOverrides",
+    set: (base) => ({ ...base, type: "thread.tool-overrides.set", toolOverrides: {} }),
+  },
+  {
+    field: "toolOverrides",
+    set: (base) => ({ ...base, type: "thread.tool-overrides.set", toolOverrides: TOOLS }),
+  },
+];
+
+it.effect.each(REPAIRS)(
+  "a queued message does not block setting $field, and waits after it",
+  ({ field, set }) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread:repair");
+      const state = Effect.map(orchestrator.getThreadProjection(threadId), (projection) => ({
+        blocking: blockingUnreadableFields(projection.thread),
+        queued: projection.runs.find((run) => run.userMessageId === `message:queued:${threadId}`),
+      }));
+      yield* createThread(threadId);
+      yield* storeTurn(threadId, 1, "running");
+      yield* send(threadId, "queued", { type: "queue_after_active" });
+      yield* damageThread(threadId, field);
+      // The column otherwise stands in for the mode.
+      yield* sql`UPDATE orchestration_v2_projection_threads SET interaction_mode = 'unknown'
+      WHERE thread_id = ${threadId} AND ${field} = 'interactionMode'`;
+      yield* sink.write({ events: [turnEnded(threadId, yield* DateTime.now, "completed")] });
+      assert.deepEqual((yield* state).blocking, [field]);
+
+      yield* orchestrator.dispatch(set({ commandId: CommandId.make("repair"), threadId }));
+      const repaired = yield* state;
+      assert.deepEqual(repaired.blocking, []);
+      assert.deepInclude(repaired.queued, { status: "queued", queueHeld: true });
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make("resume"),
+        threadId,
+      });
+      assert.notEqual((yield* state).queued?.status, "queued");
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a write to a thread leaves the column of a field that it cannot read as it is", () =>
   Effect.gen(function* () {
     const sink = yield* EventSink.EventSinkV2;
