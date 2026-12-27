@@ -59,6 +59,11 @@ const makeHarness = (
   const download = vi.fn<SpeechModelStore.SpeechModelStore["Service"]["download"]>(() =>
     Effect.succeed("test.gguf"),
   );
+  const remove = vi.fn<SpeechModelStore.SpeechModelStore["Service"]["remove"]>((model) =>
+    Effect.sync(() => {
+      readyModels.delete(model.id);
+    }),
+  );
   const store = Layer.succeed(
     SpeechModelStore.SpeechModelStore,
     SpeechModelStore.SpeechModelStore.of({
@@ -68,10 +73,7 @@ const makeHarness = (
       download,
       link: () => Effect.succeed([]),
       linkedFrom: () => Effect.undefined,
-      remove: (model) =>
-        Effect.sync(() => {
-          readyModels.delete(model.id);
-        }),
+      remove,
     }),
   );
   // The cleanup tagger downloads a model; these tests cover the word-list fallback.
@@ -102,7 +104,7 @@ const makeHarness = (
     ),
     Layer.provide(NodeServices.layer),
   );
-  return { native, loadNative, download, readyModels, layer };
+  return { native, loadNative, download, remove, readyModels, layer };
 };
 
 const pcm = () => new Uint8Array(new Float32Array([0.25]).buffer);
@@ -375,6 +377,31 @@ it.effect("keeps a model's files when settings refuse to select another one", ()
     const speech = yield* SpeechService.SpeechService;
     yield* Effect.flip(speech.removeModel(PRIMARY_MODEL_ID));
     expect(readyModels.has(PRIMARY_MODEL_ID)).toBe(true);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect.each([
+  { left: "its files", filesRemain: true, selected: PRIMARY_MODEL_ID },
+  { left: "only a leftover", filesRemain: false, selected: MULTILINGUAL_STREAMING_MODEL_ID },
+])("a failed removal that leaves $left selects $selected", ({ filesRemain, selected }) => {
+  const { remove, readyModels, layer } = makeHarness();
+  remove.mockImplementationOnce((model) =>
+    Effect.suspend(() => {
+      if (!filesRemain) readyModels.delete(model.id);
+      return Effect.fail(
+        PlatformError.systemError({
+          _tag: "PermissionDenied",
+          module: "FileSystem",
+          method: "remove",
+        }),
+      );
+    }),
+  );
+  return Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    const settings = yield* ServerSettings.ServerSettingsService;
+    yield* Effect.flip(speech.removeModel(PRIMARY_MODEL_ID));
+    expect((yield* settings.getSettings).speechModelId).toBe(selected);
   }).pipe(Effect.provide(layer));
 });
 
