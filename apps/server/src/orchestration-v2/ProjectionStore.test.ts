@@ -10166,6 +10166,151 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect("a shell carries the thread's newest finished message, clipped", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:shell-latest-message");
+      const oldRunId = RunId.make("run:shell-latest-message:old");
+      const newRunId = RunId.make("run:shell-latest-message:new");
+      const queuedRunId = RunId.make("run:shell-latest-message:queued");
+      const applyRun = (
+        runId: RunId,
+        ordinal: number,
+        status: "completed" | "running" | "queued" | "rolled_back",
+      ) =>
+        projectionStore.apply(
+          runEvent(
+            `event:${runId}:${status}`,
+            "run.updated",
+            makeRun(threadId, runId, now, {
+              ordinal,
+              userMessageId: MessageId.make(`message:${runId}`),
+              rootNodeId: NodeId.make(`node:${runId}`),
+              status,
+              startedAt: status === "queued" ? null : now,
+              completedAt: status === "queued" || status === "running" ? null : now,
+            }),
+          ),
+        );
+      const applyItem = (
+        name: string,
+        ordinal: number,
+        runId: RunId,
+        fields:
+          | {
+              readonly type: "assistant_message";
+              readonly text: string;
+              readonly streaming: boolean;
+            }
+          | {
+              readonly type: "user_message";
+              readonly text: string;
+              readonly createdBy: "user" | "agent";
+              readonly inputIntent: "turn_start" | "queued_turn";
+              readonly idleCompaction?: "beforeCacheExpires";
+            },
+      ) => {
+        const base = { runId, ordinal, messageId: MessageId.make(`message:${name}`) };
+        return projectionStore.apply({
+          id: EventId.make(`event:shell-latest-message:${name}:${ordinal}`),
+          type: "turn-item.updated",
+          threadId,
+          runId,
+          occurredAt: now,
+          payload: makeTurnItem(
+            threadId,
+            TurnItemId.make(`turn-item:${name}`),
+            now,
+            fields.type === "assistant_message"
+              ? { ...base, ...fields }
+              : { ...base, ...fields, creationSource: "web", attachments: [] },
+          ),
+        });
+      };
+      /** The row both builders give, which have to agree. */
+      const latest = Effect.gen(function* () {
+        const shell = yield* projectionStore.getThreadShell(threadId);
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        assert.deepEqual(
+          ProjectionStore.threadShellFromProjection(projection).latestVisibleMessage,
+          shell?.latestVisibleMessage,
+        );
+        const message = shell?.latestVisibleMessage;
+        return message == null ? null : { id: message.id, role: message.role, text: message.text };
+      });
+
+      yield* projectionStore.apply(
+        threadCreatedEvent("event:shell-latest-message", makeThread(threadId, now, {})),
+      );
+      assert.isNull(yield* latest);
+
+      yield* applyRun(oldRunId, 1, "completed");
+      yield* applyItem("prompt", 1, oldRunId, {
+        type: "user_message",
+        text: "Fix the build",
+        createdBy: "user",
+        inputIntent: "turn_start",
+      });
+      assert.deepEqual(yield* latest, {
+        id: MessageId.make("message:prompt"),
+        role: "user",
+        text: "Fix the build",
+      });
+
+      const limit = ProjectionStore.SHELL_LATEST_MESSAGE_MAX_CHARS;
+      yield* applyRun(newRunId, 2, "running");
+      yield* applyItem("reply", 2, newRunId, {
+        type: "assistant_message",
+        text: "🙂".repeat(limit + 1),
+        streaming: false,
+      });
+      const reply = {
+        id: MessageId.make("message:reply"),
+        role: "assistant" as const,
+        text: `${"🙂".repeat(limit)}…`,
+      };
+      assert.deepEqual(yield* latest, reply);
+
+      yield* applyItem("compaction", 3, newRunId, {
+        type: "user_message",
+        text: "/compact",
+        createdBy: "user",
+        inputIntent: "turn_start",
+        idleCompaction: "beforeCacheExpires",
+      });
+      yield* applyItem("agent", 4, newRunId, {
+        type: "user_message",
+        text: "From another agent",
+        createdBy: "agent",
+        inputIntent: "turn_start",
+      });
+      yield* applyItem("streaming", 5, newRunId, {
+        type: "assistant_message",
+        text: "Half a sen",
+        streaming: true,
+      });
+      yield* applyRun(queuedRunId, 3, "queued");
+      yield* applyItem("queued", 6, queuedRunId, {
+        type: "user_message",
+        text: "Next, please",
+        createdBy: "user",
+        inputIntent: "queued_turn",
+      });
+      assert.deepEqual(yield* latest, reply);
+
+      yield* applyItem("streaming", 5, newRunId, {
+        type: "assistant_message",
+        text: "Half a sentence, finished.",
+        streaming: false,
+      });
+      assert.equal((yield* latest)?.text, "Half a sentence, finished.");
+
+      yield* applyRun(newRunId, 2, "rolled_back");
+      assert.equal((yield* latest)?.text, "Fix the build");
+    }),
+  );
+
   it.effect("counts history inherited by fork shells, but not by side chats", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;

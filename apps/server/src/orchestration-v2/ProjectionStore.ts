@@ -1995,6 +1995,7 @@ type ShellThreadRow = {
   readonly waiting_link_rows_json: string;
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
+  readonly latest_visible_message_json: string | null;
   readonly has_actionable_proposed_plan: number;
 };
 
@@ -2609,6 +2610,59 @@ const decodeWaitingLinks = Schema.decodeSync(
   Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, askedAt: Schema.String }))),
 );
 
+/** Longest message text a shell row carries, in code points. The thread's detail holds the rest. */
+export const SHELL_LATEST_MESSAGE_MAX_CHARS = 280;
+
+/** `text` may be cut already, as long as it keeps one code point past the limit to show it was. */
+function clipShellMessageText(text: string): string {
+  // A code point is at most two UTF-16 units, so a huge body is never spread whole.
+  const points = Array.from(text.slice(0, 2 * (SHELL_LATEST_MESSAGE_MAX_CHARS + 1)));
+  return points.length <= SHELL_LATEST_MESSAGE_MAX_CHARS
+    ? text
+    : `${points.slice(0, SHELL_LATEST_MESSAGE_MAX_CHARS).join("").trimEnd()}…`;
+}
+
+/**
+ * The newest finished message of the thread's own timeline that the user wrote or the agent
+ * replied. Streaming text is left out, or every delta would change the shell row of every client;
+ * messages from agents, automations and other machines need attribution a shell row does not carry.
+ */
+function latestVisibleMessageForShell(
+  projection: Pick<OrchestrationV2ThreadProjection, "visibleTurnItems">,
+): OrchestrationV2ThreadShell["latestVisibleMessage"] {
+  const row = projection.visibleTurnItems.findLast(({ item, visibility }) => {
+    if (visibility !== "local") return false;
+    if (item.type === "assistant_message") return !item.streaming && item.text.trim() !== "";
+    return (
+      item.type === "user_message" &&
+      item.createdBy === "user" &&
+      item.scheduledTaskId === undefined &&
+      item.linkedSender === undefined &&
+      item.workflowScript !== true &&
+      item.text.trim() !== "" &&
+      idleCompactionOf({ ...item, role: "user" }) === undefined
+    );
+  })?.item;
+  if (row?.type !== "assistant_message" && row?.type !== "user_message") return null;
+  return {
+    id: row.messageId,
+    role: row.type === "user_message" ? "user" : "assistant",
+    text: clipShellMessageText(row.text),
+    updatedAt: row.updatedAt,
+  };
+}
+
+const decodeShellLatestMessage = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      id: MessageId,
+      role: Schema.Literals(["user", "assistant"]),
+      text: Schema.String,
+      updatedAt: Schema.String,
+    }),
+  ),
+);
+
 const withOpenIds = (
   summary: OrchestrationV2PendingRuntimeRequestSummary | null,
   openIds: ReadonlyArray<string>,
@@ -2828,9 +2882,9 @@ export function threadShellFromProjection(
     ),
     pendingRuntimeRequest,
     pendingGuestMessageCount: pendingGuestMessageCount(projection.thread.guestShare),
-    // Thread detail owns message bodies. Keeping them out of shell rows makes
-    // initial hydration and streaming updates independent of transcript size.
-    latestVisibleMessage: null,
+    // Thread detail owns message bodies. A shell row carries one clipped, finished message, so
+    // hydration and streaming updates stay independent of transcript size.
+    latestVisibleMessage: latestVisibleMessageForShell(projection),
     latestUserMessageAt: latestUserMessage?.updatedAt ?? null,
     latestUserAuthoredMessageAt: userAuthoredAt,
     hasActionableProposedPlan: projection.plans.some(
@@ -3012,6 +3066,7 @@ type ShellThreadState = {
   readonly pendingRuntimeRequest: OrchestrationV2PendingRuntimeRequestSummary | null;
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
+  readonly latestVisibleMessage: OrchestrationV2ThreadShell["latestVisibleMessage"];
   readonly hasActionableProposedPlan: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   readonly runningSubagentCount: number;
@@ -3106,7 +3161,7 @@ function shellFromState(input: {
     usageLimitResetAt: input.state.usageLimitResetAt,
     pendingRuntimeRequest: input.state.pendingRuntimeRequest,
     pendingGuestMessageCount: pendingGuestMessageCount(input.state.thread.guestShare),
-    latestVisibleMessage: null,
+    latestVisibleMessage: input.state.latestVisibleMessage,
     latestUserMessageAt: input.state.latestUserMessageAt,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
@@ -14234,6 +14289,48 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     )`;
     const latestUserMessageAt = latestUserMessage(false);
     const latestUserAuthoredMessageAt = latestUserMessage(true);
+    // Mirrors latestVisibleMessageForShell. The conversation index finds the row without walking
+    // the tool calls after it.
+    const latestVisibleMessage = sql`(
+      SELECT json_object(
+        'id', json_extract(shown.payload_json, '$.messageId'),
+        'role', CASE shown.type WHEN 'user_message' THEN 'user' ELSE 'assistant' END,
+        'text', substr(
+          json_extract(shown.payload_json, '$.text'), 1, ${SHELL_LATEST_MESSAGE_MAX_CHARS + 1}
+        ),
+        'updatedAt', shown.updated_at
+      )
+      FROM orchestration_v2_projection_turn_items shown
+        INDEXED BY orchestration_v2_projection_turn_items_conversation_idx
+      LEFT JOIN orchestration_v2_projection_runs shown_run ON shown_run.run_id = shown.run_id
+      WHERE shown.thread_id = t.thread_id
+        AND shown.type NOT IN ${CONVERSATION_INDEX_EXCLUDED_TYPES}
+        AND shown.type IN ('user_message', 'assistant_message')
+        AND shown_run.status IS NOT 'rolled_back'
+        AND CASE WHEN shown.type = 'assistant_message'
+          THEN json_extract(shown.payload_json, '$.streaming') IS NOT 1
+          ELSE json_extract(shown.payload_json, '$.createdBy') = 'user'
+            AND json_extract(shown.payload_json, '$.scheduledTaskId') IS NULL
+            AND json_type(shown.payload_json, '$.linkedSender') IS NULL
+            AND json_extract(shown.payload_json, '$.workflowScript') IS NOT 1
+            AND NOT (
+              json_extract(shown.payload_json, '$.inputIntent') = 'queued_turn'
+              AND COALESCE(
+                shown_run.status = 'queued' OR (
+                  shown_run.status = 'cancelled'
+                  AND json_extract(shown_run.payload_json, '$.startedAt') IS NULL
+                ), 0)
+            )
+            AND NOT (
+              json_extract(shown.payload_json, '$.idleCompaction') IS NOT NULL
+              AND lower(${trimmedMessageText("shown")}) = ${IDLE_COMPACTION_TEXT}
+              AND coalesce(json_array_length(shown.payload_json, '$.attachments'), 0) = 0
+            )
+        END
+        AND ${trimmedMessageText("shown")} <> ''
+      ORDER BY shown.ordinal DESC
+      LIMIT 1
+    )`;
     const linkReplyAt = sql`CASE WHEN EXISTS (
       SELECT 1 FROM orchestration_v2_projection_turn_items link
         INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
@@ -14530,6 +14627,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ) AS waiting_link_rows_json,
               ${awarenessOnly ? sql`NULL` : latestUserMessageAt} AS latest_user_message_at,
               ${awarenessOnly ? linkReplyAt : latestUserAuthoredMessageAt} AS latest_user_authored_message_at,
+              ${awarenessOnly ? sql`NULL` : latestVisibleMessage} AS latest_visible_message_json,
               EXISTS (
                 SELECT 1
                 FROM orchestration_v2_projection_plans plan
@@ -15187,6 +15285,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           row.latest_user_authored_message_at === null
             ? null
             : DateTime.makeUnsafe(row.latest_user_authored_message_at);
+        const latestMessage =
+          row.latest_visible_message_json === null
+            ? null
+            : yield* decodeShellLatestMessage(row.latest_visible_message_json);
         const waitingCards = [
           row.pending_secret_request_payload_json === null
             ? null
@@ -15348,6 +15450,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ? null
               : DateTime.makeUnsafe(row.latest_user_message_at),
           latestUserAuthoredMessageAt,
+          latestVisibleMessage:
+            latestMessage === null
+              ? null
+              : {
+                  ...latestMessage,
+                  text: clipShellMessageText(latestMessage.text),
+                  updatedAt: DateTime.makeUnsafe(latestMessage.updatedAt),
+                },
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
           pendingBackgroundTasks,
           runningSubagentCount,
