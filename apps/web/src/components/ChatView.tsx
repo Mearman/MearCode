@@ -328,6 +328,7 @@ import { type TerminalContextDraft } from "../lib/terminalContext";
 import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/terminalSessions";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/unreadable-thread";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { filesystemEnvironment } from "../state/filesystem";
 import { useEnvironmentScope } from "~/state/session";
@@ -2180,6 +2181,17 @@ export default function ChatView(props: ChatViewProps) {
   }, [environmentId, gitStatusCwd, liveIsGitRepo]);
   const knownIsGitRepo = liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd);
   const isGitRepo = knownIsGitRepo ?? true;
+  // The branch picker lists the project's branches while the thread's own folder cannot be read.
+  const isFolderReadable =
+    !activeThread || readableThreadPlace(activeThread).worktreePath === activeThread.worktreePath;
+  const projectStatusQuery = useEnvironmentQuery(
+    isFolderReadable || activeProjectCwd === null
+      ? null
+      : vcsEnvironment.status({ environmentId, input: { cwd: activeProjectCwd } }),
+  );
+  const branchesOffered =
+    !activeProjectIsScratch &&
+    (isFolderReadable ? isGitRepo : projectStatusQuery.data?.isRepo !== false);
   // A plain folder holding tracked repositories has turn diffs without being a Git repository.
   const diffAvailable =
     isGitRepo ||
@@ -2751,7 +2763,7 @@ export default function ChatView(props: ChatViewProps) {
   });
   const workspaceModesOffered = offersWorkspaceModes({
     isScratchProject: activeProjectIsScratch,
-    isGitRepo,
+    isGitRepo: isFolderReadable && isGitRepo,
     tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
   });
   const showComposerContextStrip =
@@ -2760,7 +2772,7 @@ export default function ChatView(props: ChatViewProps) {
       isDraftHeroState,
       persistInActiveThreads: settings.persistComposerContextStrip,
       hasActiveProject: activeProject !== null && !showProviderSubagentBar,
-      workspaceModesOffered,
+      branchControlsOffered: workspaceModesOffered || branchesOffered,
       showEnvironmentIndicator: showComposerEnvironmentIndicator,
     });
   const rememberedWorktreeRepositories = useRememberedWorktreeRepositories(activeProject ?? null);
@@ -4754,7 +4766,7 @@ export default function ChatView(props: ChatViewProps) {
                                   worktreePath={activeThread.worktreePath}
                                   isServerThread={isServerThread}
                                   showGitControls={workspaceModesOffered}
-                                  showBranchControls={isGitRepo}
+                                  showBranchControls={branchesOffered}
                                   {...(routeKind === "draft" && draftId ? { draftId } : {})}
                                   onEnvModeChange={onEnvModeChangeStable}
                                   startFromOrigin={startFromOrigin}
@@ -4879,6 +4891,7 @@ export default function ChatView(props: ChatViewProps) {
                   gitCwd={gitCwd}
                   workspace={threadWorkspace}
                   isGitRepo={isGitRepo}
+                  offersBranches={branchesOffered}
                   offersWorkspaceModes={workspaceModesOffered}
                   envLocked={workspaceLocked}
                   machineLocked={machineLocked}

@@ -28,6 +28,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import type { VcsStatusStreamEvent } from "@t3tools/contracts/git";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ProviderThread,
@@ -53,7 +54,7 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
 import stylesheet from "~/index.css?inline";
-import { deriveTimelineWorking } from "~/components/ChatView.logic";
+import { deriveTimelineWorking, recallCheckoutIsRepo } from "~/components/ChatView.logic";
 import { environmentCatalog } from "~/connection/catalog";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -1959,4 +1960,68 @@ it("Edit from here after a turn that the server set aside rewinds the open page"
   await expect
     .element(page.getByTestId("composer-editor"))
     .toHaveTextContent(`${thread.id}: question 1`);
+});
+
+it("keeps the branch picker while the thread's folder cannot be read", async () => {
+  const standIn = "/dev/null/unreadable-folder";
+  const projectFolder = "/workspace/render";
+  const thread: FakeThread = {
+    ...threadWithHistory("thread-lost-folder", 1),
+    worktreePath: standIn,
+    unreadableFields: ["worktreePath"],
+  };
+  using _stylesheet = applyStylesheet();
+  using _environment = installFakeEnvironment([thread]);
+  using _status = answerRpc(WS_METHODS.subscribeVcsStatus, ({ cwd }: { readonly cwd: string }) =>
+    Stream.concat(
+      Stream.make({
+        _tag: "snapshot",
+        local: {
+          isRepo: cwd === projectFolder,
+          hasPrimaryRemote: false,
+          isDefaultRef: true,
+          refName: cwd === projectFolder ? "main" : null,
+          hasWorkingTreeChanges: false,
+          workingTree: { files: [], insertions: 0, deletions: 0 },
+        },
+        remote: null,
+      } satisfies VcsStatusStreamEvent),
+      Stream.never,
+    ),
+  );
+  using _refs = answerRpc(WS_METHODS.vcsListRefs, ({ cwd }: { readonly cwd: string }) => {
+    const refs =
+      cwd === projectFolder
+        ? ["main", "project-branch"].map((name) => ({
+            name,
+            current: name === "main",
+            isDefault: name === "main",
+            worktreePath: null,
+          }))
+        : [];
+    return Effect.succeed({
+      refs,
+      isRepo: cwd === projectFolder,
+      hasPrimaryRemote: false,
+      nextCursor: null,
+      totalCount: refs.length,
+    });
+  });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`, () =>
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+      persistComposerContextStrip: true,
+    }),
+  );
+  // Until the answer for the folder that does not exist arrives, any thread shows the picker.
+  await vi.waitFor(() => expect(recallCheckoutIsRepo(ENVIRONMENT_ID, standIn)).toBe(false));
+  const strip = await vi.waitFor(() => {
+    const element = document.querySelector<HTMLElement>("[data-slot=composer-context-strip]");
+    if (element === null) throw new Error("The composer shows no context row");
+    return page.elementLocator(element);
+  });
+  await strip.getByRole("combobox", { name: /^Branch:/ }).click();
+  await expect.element(page.getByRole("option", { name: /project-branch/ })).toBeVisible();
+  expect(strip.getByText("unreadable-folder").query()).toBeNull();
 });
