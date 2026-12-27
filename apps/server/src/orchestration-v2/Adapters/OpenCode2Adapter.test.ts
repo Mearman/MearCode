@@ -3303,6 +3303,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           { type: "runtime_exit", status: "success" },
           out("event.subscribe"),
           ...goalRead(),
+          ...emptyShells,
           ...activeSeq(),
           ...msgList(
             [
@@ -3335,13 +3336,15 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         "provider_thread.updated",
         (e) => e.providerThread.goal?.status === "paused",
       );
+      const ended = yield* turn.awaitTerminal().pipe(Effect.forkChild);
       for (let attempt = 1; attempt < 5; attempt += 1) {
         yield* TestClock.adjust("10 seconds");
         yield* TestClock.adjust("2 seconds");
-        yield* Queue.take(interrupts);
+        // A turn that ended early asks no more, and must fail on its status, not hang.
+        yield* Effect.raceFirst(Queue.take(interrupts), Fiber.join(ended));
       }
       yield* TestClock.adjust("10 seconds");
-      assert.equal((yield* turn.awaitTerminal()).status, "failed");
+      assert.equal((yield* Fiber.join(ended)).status, "failed");
     }),
   );
 
