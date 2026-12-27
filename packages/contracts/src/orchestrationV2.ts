@@ -2852,6 +2852,42 @@ export const OrchestrationV2LatestVisibleMessageSummary = Schema.Struct({
 export type OrchestrationV2LatestVisibleMessageSummary =
   typeof OrchestrationV2LatestVisibleMessageSummary.Type;
 
+/**
+ * Who last changed what a stored message is compared with when it arrives late, as command ids that
+ * a client only hands back. An id is absent while nobody has changed that since the thread began.
+ */
+const OrchestrationV2ThreadChangeIds = {
+  /** Last changed the permission mode, also back to an earlier value. */
+  runtimeModeCommandId: Schema.optional(CommandId),
+  interactionModeCommandId: Schema.optional(CommandId),
+  /** The last Stop that anyone made. */
+  stopCommandId: Schema.optional(CommandId),
+};
+
+export const OrchestrationV2ThreadSendState = Schema.Struct({
+  ...OrchestrationV2ThreadChangeIds,
+  /** Some queued message is held until a person releases it. */
+  held: Schema.optional(Schema.Literal(true)),
+});
+export type OrchestrationV2ThreadSendState = typeof OrchestrationV2ThreadSendState.Type;
+
+/**
+ * What the person saw of a thread when they wrote a message or an answer, sent with one that waited
+ * on the device and never with one sent at once on a live link. If anyone else has changed a mode or
+ * stopped the thread since, or the server holds it and that was not shown, it is refused.
+ */
+export const OrchestrationV2SeenThread = Schema.Struct({
+  ...OrchestrationV2ThreadChangeIds,
+  runtimeMode: RuntimeMode,
+  interactionMode: ProviderInteractionMode,
+  /** The last run that had started, never one still queued. An answer steers no other. */
+  latestRunId: Schema.NullOr(RunId),
+  held: Schema.Boolean,
+  /** Commands for this thread that this client had stored or sent by then; their changes count as seen. */
+  ownCommandIds: Schema.Array(CommandId),
+});
+export type OrchestrationV2SeenThread = typeof OrchestrationV2SeenThread.Type;
+
 export const OrchestrationV2ThreadShell = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -2898,6 +2934,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   /** Set only while some run blocks a user-started move, a queued one held after Stop included. */
   handoffBlocked: Schema.optional(Schema.Literal(true)),
+  /** Absent while there is nothing to tell, and from servers without `storedCommands`. */
+  sendState: Schema.optional(OrchestrationV2ThreadSendState),
   status: OrchestrationV2ShellThreadStatus,
   lastError: Schema.optional(Schema.NullOr(Schema.String)),
   lastErrorClass: Schema.optional(Schema.NullOr(OrchestrationV2ProviderFailureClass)),
@@ -3004,6 +3042,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   activityRunStatus: OrchestrationV2ThreadShell.fields.activityRunStatus,
   blockedOnThreadWait: OrchestrationV2ThreadShell.fields.blockedOnThreadWait,
   handoffBlocked: OrchestrationV2ThreadShell.fields.handoffBlocked,
+  sendState: OrchestrationV2ThreadShell.fields.sendState,
   linkLimited: OrchestrationV2ThreadShell.fields.linkLimited,
   status: Schema.optionalKey(OrchestrationV2ThreadShell.fields.status),
   lastError: OrchestrationV2ThreadShell.fields.lastError,
@@ -4074,6 +4113,10 @@ export const OrchestrationV2Command = Schema.Union([
     attachments: Schema.Array(ChatAttachment),
     titleSeed: Schema.optional(TrimmedNonEmptyString),
     modelSelection: Schema.optional(ModelSelection),
+    /** Modes the thread takes on with this message, or not at all if the message is refused. */
+    runtimeMode: Schema.optional(RuntimeMode),
+    interactionMode: Schema.optional(ProviderInteractionMode),
+    seen: Schema.optional(OrchestrationV2SeenThread),
     sourcePlanRef: Schema.optional(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
@@ -4204,6 +4247,8 @@ export const OrchestrationV2Command = Schema.Union([
     /** Applies only when a message-mode answer starts a turn on an idle thread. */
     modelSelection: Schema.optional(ModelSelection),
     attachmentsByQuestionId: Schema.optional(UserInputAttachments),
+    /** Counts only where no provider waits for the answer when it arrives: it then goes as a message. */
+    seen: Schema.optional(OrchestrationV2SeenThread),
     /** Who answered, stamped by the server. Absent when the responder is unknown. */
     createdBy: Schema.optional(OrchestrationV2Actor),
     creationSource: Schema.optional(OrchestrationV2CreationSource),
@@ -5163,6 +5208,10 @@ export type OrchestrationV2RefusalReason =
   | "run-not-known"
   | "moved"
   | "not-allowed"
+  /** Someone changed the thread's permission or interaction mode since `seen`. */
+  | "mode-changed"
+  /** Someone stopped the thread since `seen`, or the server holds it. */
+  | "stopped-or-held"
   | "withdrawn";
 
 export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<OrchestrationV2DispatchCommandError>()(

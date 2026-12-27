@@ -72,10 +72,28 @@ const peerSendUploads: ForkMigration = [
   ),
 ];
 
+// Who last changed a thread's modes and who last stopped it. No trigger clears it with the thread's
+// projection, which maintenance deletes and builds again from the events.
+const threadChanges: ForkMigration = [
+  8,
+  "ThreadChanges",
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql`
+      CREATE TABLE fork_thread_changes (
+        thread_id TEXT PRIMARY KEY,
+        runtime_mode_command_id TEXT,
+        interaction_mode_command_id TEXT,
+        stop_command_id TEXT
+      )
+    `,
+  ),
+];
+
 /** The fork's own migrations, in id order. A reference so that tests can supply their own. */
 export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
   "t3/persistence/ForkMigrations",
-  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads] },
+  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads, threadChanges] },
 );
 
 /**

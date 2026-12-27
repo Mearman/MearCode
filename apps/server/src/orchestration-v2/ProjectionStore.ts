@@ -199,6 +199,7 @@ import {
   type TurnFoldCandidateRun,
 } from "./threadHistoryPaging.ts";
 import { resumingMessageCondition } from "./resumingMessage.ts";
+import { readThreadChanges } from "./ThreadChanges.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
 export class ProjectionStoreApplyEventError extends Schema.TaggedError<ProjectionStoreApplyEventError>()(
@@ -1974,6 +1975,7 @@ type ShellThreadRow = {
   readonly active_run_id: string | null;
   readonly active_run_status: string | null;
   readonly handoff_blocked: number;
+  readonly queue_held: number;
   readonly activity_run_status: string | null;
   readonly activity_run_started_at: string | null;
   readonly runless_work_status: string | null;
@@ -14398,6 +14400,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE r.thread_id = t.thread_id
                   AND r.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
               ) AS handoff_blocked,
+              EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runs r
+                  INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+                WHERE r.thread_id = t.thread_id AND r.status = 'queued'
+                  AND json_extract(r.payload_json, '$.queueHeld') IS 1
+              ) AS queue_held,
               activity.status AS activity_run_status,
               -- Mirrors orchestrationV2RunWorkStartedAt.
               COALESCE(
@@ -15425,6 +15433,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         shellItemCountRows: yield* selectShellItemCounts(threadIds),
         providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
         pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
+        changes: yield* readThreadChanges(sql, threadIds).pipe(
+          Effect.mapError(shellSnapshotReadError),
+        ),
       };
     });
 
@@ -15471,7 +15482,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             id = fork.sourceId;
           }
         }
-        shells.push(shellFromState({ state, visibleItemCount }));
+        const changes = rows.changes.get(state.thread.id);
+        const held = row.queue_held === 1;
+        shells.push({
+          ...shellFromState({ state, visibleItemCount }),
+          ...(changes === undefined && !held
+            ? {}
+            : { sendState: { ...changes, ...(held ? { held: true as const } : {}) } }),
+        });
       }
       return shells;
     });

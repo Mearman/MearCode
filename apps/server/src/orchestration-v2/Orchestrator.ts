@@ -230,6 +230,7 @@ import {
   isUnreadSteer,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
+import { staleSeenReason } from "./ThreadChanges.ts";
 import { EventSinkV2, type EventSinkV2Shape, type ReactorEventStream } from "./EventSink.ts";
 import {
   decideGuestMessageSend,
@@ -14305,6 +14306,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           })
           .pipe(mapDispatchError(command));
         yield* refuseMovedThread(command, thread.handoff);
+        yield* refuseStaleSeen(command);
         if (runs.length === 0) answerModel = command.modelSelection;
         const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
         if (
@@ -14563,7 +14565,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         } = yield* projectionStore
           .getRunningTurnContext(command.threadId)
           .pipe(mapDispatchError(command));
-        if (activeRun && activeProviderTurn && activeProviderThread?.providerSessionId) {
+        if (
+          activeRun &&
+          activeProviderTurn &&
+          activeProviderThread?.providerSessionId &&
+          // One that waited on the device steers the run its writer saw, and otherwise queues.
+          (command.seen === undefined || command.seen.latestRunId === activeRun.id)
+        ) {
           const activeSession = yield* providerSessions
             .get(activeProviderThread.providerSessionId)
             .pipe(
@@ -14595,6 +14603,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           creationSource:
             command.createdBy === "user" ? (command.creationSource ?? "server") : "server",
           ...(answerModel === undefined ? {} : { modelSelection: answerModel }),
+          ...(command.seen === undefined ? {} : { seen: command.seen }),
           dispatchMode,
         };
         yield* dispatchMessage(answer, events, effects, {
@@ -19668,6 +19677,70 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   type PendingRestartStop = Pick<Parameters<typeof markStoppedRun>[0], "thread" | "run">;
 
+  const refuseStaleSeen = Effect.fnUntraced(function* (
+    command: Extract<
+      OrchestrationV2Command,
+      { readonly type: "message.dispatch" | "runtime-request.respond" }
+    >,
+  ) {
+    if (command.seen === undefined) return;
+    const { thread, runs } = yield* loadProjectionForCommand(command, ["runs"], {
+      runStatuses: ["queued"],
+    });
+    const reason = staleSeenReason(command.seen, {
+      thread,
+      changes: yield* eventSink.readThreadChanges(command.threadId).pipe(mapDispatchError(command)),
+      heldByServer: runs.some(
+        (run) => run.queueHeld === true && queueHoldCauseOf(run) !== "stopped",
+      ),
+    });
+    if (reason === undefined) return;
+    return yield* new OrchestratorDispatchError({
+      commandId: command.commandId,
+      commandType: command.type,
+      cause:
+        reason === "mode-changed"
+          ? "The thread's mode was changed after this was written."
+          : "The thread was stopped or held after this was written.",
+      reason,
+    });
+  });
+
+  /** Puts the modes a message carries in its own commit, and returns the thread with them. */
+  const applyMessageModes = Effect.fnUntraced(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    stored: OrchestrationV2AppThread,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+  ) {
+    const { commandId, threadId, runtimeMode, interactionMode } = command;
+    let thread = stored;
+    if (runtimeMode !== undefined && runtimeMode !== thread.runtimeMode) {
+      yield* dispatchThreadMutation(
+        { type: "thread.runtime-mode.set", commandId, threadId, runtimeMode },
+        events,
+        effects,
+      );
+      thread = { ...thread, runtimeMode };
+    }
+    if (interactionMode !== undefined && interactionMode !== thread.interactionMode) {
+      const now = yield* DateTime.now;
+      // The mutation above reads the stored thread, so a second one would undo the first.
+      thread = { ...thread, interactionMode, updatedAt: now };
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.interaction-mode-updated",
+        threadId,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt: now,
+        payload: thread,
+      });
+    }
+    return thread;
+  });
+
   const dispatchOnce = Effect.fn("orchestrationV2.dispatch.once")(function* (
     command: DispatchCommand,
     cascadeIds: ReadonlyArray<ThreadId>,
@@ -20054,8 +20127,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchThreadProjectAdoptFolder(command, events);
         break;
       case "message.dispatch": {
-        const thread = yield* refuseNativeSubagentMessage(command);
-        yield* refuseMovedThread(command, thread.handoff);
+        const stored = yield* refuseNativeSubagentMessage(command);
+        yield* refuseMovedThread(command, stored.handoff);
+        yield* refuseStaleSeen(command);
+        const thread = yield* applyMessageModes(command, stored, events, effects);
         const guestSend =
           command.guestMessageId === undefined
             ? undefined
@@ -20509,7 +20584,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const shell = yield* projectionStore
         .getThreadShell(threadId)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
-      if (shell !== null) yield* refuseAboveDispatchModeLimit(command, threadId, shell);
+      if (shell !== null) {
+        yield* refuseAboveDispatchModeLimit(command, threadId, shell);
+        if (command.type === "message.dispatch") {
+          yield* refuseAboveDispatchModeLimit(command, threadId, {
+            runtimeMode: command.runtimeMode ?? shell.runtimeMode,
+            interactionMode: command.interactionMode ?? shell.interactionMode,
+          });
+        }
+      }
     }
 
     // The run-end release can lag behind a new send; start the queue first so the send waits behind it.

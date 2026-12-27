@@ -53,6 +53,7 @@ import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isImportedHome } from "../homeImport/importedHome.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as ThreadChanges from "./ThreadChanges.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>()(
@@ -276,6 +277,10 @@ export interface EventSinkV2Shape {
     readonly error: string;
     readonly reason?: string;
   }) => Effect.Effect<CommandReceiptStore.CommandReceiptV2, EventSinkV2Error>;
+  /** Who last changed the thread's modes and last stopped it. */
+  readonly readThreadChanges: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ThreadChanges.ThreadChanges, EventSinkV2Error>;
   /** The reason stored with a rejected receipt, if it had one. */
   readonly readRefusalReason: (
     commandId: CommandId,
@@ -759,6 +764,7 @@ const layerBase: Layer.Layer<
     const applyStoredEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
+        yield* ThreadChanges.recordModeChanges(sql, storedEvents);
         yield* projectionStore.applyStoredEvents(storedEvents);
         // Read lineage here, on the connection this transaction holds; see makeRunOutcomeRecorder.
         return yield* runOutcomes.prepare(storedEvents);
@@ -1468,6 +1474,7 @@ const layerBase: Layer.Layer<
             );
           }
           const outcomes = yield* applyStoredEvents(storedEvents);
+          yield* ThreadChanges.recordStop(sql, { ...input, storedEvents });
           const cancelledEffectIds = yield* cancelUnsettledEffects(
             input.threadId,
             input.cancelUnsettledEffects,
@@ -2047,6 +2054,11 @@ const layerBase: Layer.Layer<
                 cause,
               }),
           ),
+        ),
+      readThreadChanges: (threadId) =>
+        ThreadChanges.readThreadChanges(sql, [threadId]).pipe(
+          Effect.map((changes) => changes.get(threadId) ?? {}),
+          Effect.mapError((cause) => new EventSinkStreamError({ threadId, cause })),
         ),
       readRefusalReason: (commandId) =>
         refusalReasonOf(commandId).pipe(

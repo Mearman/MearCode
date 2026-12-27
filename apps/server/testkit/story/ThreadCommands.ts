@@ -290,6 +290,24 @@ export const Thread = {
     } as CommandBuilder;
   },
 
+  /** Sends a message or an answer as one that waited on a device, with what `fields` holds by then. */
+  stored: (
+    command: CommandBuilder,
+    fields: () => Pick<
+      Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+      "seen" | "runtimeMode" | "interactionMode"
+    >,
+  ): CommandBuilder => {
+    const build: (ctx: CommandContext, threadId: ThreadId, peerId: ThreadId) => Built =
+      command.build;
+    return {
+      ...command,
+      label: `${command.label} (stored)`,
+      build: (ctx: CommandContext, threadId: ThreadId, peerId: ThreadId) =>
+        build(ctx, threadId, peerId).pipe(Effect.map((built) => ({ ...built, ...fields() }))),
+    } as CommandBuilder;
+  },
+
   /** Steers or restarts a named run, or the run at `run` in `runs`, in any state. */
   steerRun: (
     threadId: ThreadId,
@@ -310,6 +328,22 @@ export const Thread = {
           : run;
       return dispatchMessage(ctx, tid, "steer", text, { type, targetRunId: runId }, {});
     }),
+  }),
+
+  setInteractionMode: (
+    threadId: ThreadId,
+    interactionMode: ProviderInteractionMode,
+  ): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `setInteractionMode (${interactionMode})`,
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.interaction-mode.set",
+        commandId: ctx.nextCommandId("set-interaction-mode"),
+        threadId: tid,
+        interactionMode,
+      }),
   }),
 
   /** Marks the thread as leaving for a linked environment. */

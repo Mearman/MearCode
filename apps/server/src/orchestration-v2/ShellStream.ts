@@ -707,7 +707,10 @@ export function isSubagentTranscriptEvent(event: OrchestrationV2StoredEvent["eve
   if (isNonShellThreadEvent(event)) return true;
   switch (event.type) {
     case "turn-item.updated":
-      return !turnItemCanChangeUserWait(event.payload);
+      // A Stop changes `sendState`, and one of a run that had ended writes nothing else.
+      return (
+        event.payload.type !== "run_interrupt_request" && !turnItemCanChangeUserWait(event.payload)
+      );
     case "message.updated":
       return true;
     default:
