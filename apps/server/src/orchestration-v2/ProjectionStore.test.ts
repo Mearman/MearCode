@@ -10268,7 +10268,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const reply = {
         id: MessageId.make("message:reply"),
         role: "assistant" as const,
-        text: `${"🙂".repeat(limit)}…`,
+        text: `…${"🙂".repeat(limit)}`,
       };
       assert.deepEqual(yield* latest, reply);
 
@@ -10305,6 +10305,26 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         streaming: false,
       });
       assert.equal((yield* latest)?.text, "Half a sentence, finished.");
+
+      const opening = "Opening line. ".repeat(limit);
+      for (const [text, shown] of [
+        [`${opening}\n\n- one\n- two`, "- one\n- two"],
+        [`${opening}\n${"x".repeat(200)}\n\n- one`, `…\n\n${"x".repeat(200)}\n\n- one`],
+        [
+          `\`\`\`ts\n${opening}\n${"y".repeat(200)}\n\`\`\`\nThat is it.`,
+          `…\n\n\`\`\`\n${"y".repeat(200)}\n\`\`\`\nThat is it.`,
+        ],
+      ] as const) {
+        yield* applyItem("streaming", 5, newRunId, {
+          type: "assistant_message",
+          text,
+          streaming: false,
+        });
+        const clipped = (yield* latest)?.text ?? "";
+        if (shown.startsWith("…")) assert.equal(clipped, shown);
+        // The last lines are too short to stand alone, so the cut falls on a word before them.
+        else assert.match(clipped, /^…(Opening )?line\. (.|\n)*- one\n- two$/);
+      }
 
       yield* applyRun(newRunId, 2, "rolled_back");
       assert.equal((yield* latest)?.text, "Fix the build");

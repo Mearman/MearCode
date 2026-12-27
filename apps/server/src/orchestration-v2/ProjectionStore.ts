@@ -2613,13 +2613,27 @@ const decodeWaitingLinks = Schema.decodeSync(
 /** Longest message text a shell row carries, in code points. The thread's detail holds the rest. */
 export const SHELL_LATEST_MESSAGE_MAX_CHARS = 280;
 
-/** `text` may be cut already, as long as it keeps one code point past the limit to show it was. */
+/**
+ * The end of a message, since a thread opens at its end: the loaded message then fills in above
+ * the text already on screen. `text` may be cut already, as long as it keeps one code point past
+ * the limit to show it was.
+ */
 function clipShellMessageText(text: string): string {
+  const trimmed = text.trim();
   // A code point is at most two UTF-16 units, so a huge body is never spread whole.
-  const points = Array.from(text.slice(0, 2 * (SHELL_LATEST_MESSAGE_MAX_CHARS + 1)));
-  return points.length <= SHELL_LATEST_MESSAGE_MAX_CHARS
-    ? text
-    : `${points.slice(0, SHELL_LATEST_MESSAGE_MAX_CHARS).join("").trimEnd()}…`;
+  const points = Array.from(trimmed.slice(-2 * (SHELL_LATEST_MESSAGE_MAX_CHARS + 1)));
+  if (points.length <= SHELL_LATEST_MESSAGE_MAX_CHARS) return trimmed;
+  const tail = points.slice(-SHELL_LATEST_MESSAGE_MAX_CHARS).join("");
+  // From a whole line, so Markdown keeps its shape, unless that drops most of the text.
+  const line = tail.indexOf("\n");
+  if (line < 0 || line > tail.length / 2) {
+    const word = tail.indexOf(" ");
+    return `…${word < 0 || word > tail.length / 2 ? tail : tail.slice(word + 1)}`;
+  }
+  const lines = tail.slice(line + 1).trimStart();
+  // An odd fence closes a code block whose opening was cut.
+  const openedBefore = (lines.match(/^\s*```/gm)?.length ?? 0) % 2 === 1;
+  return `…\n\n${openedBefore ? "```\n" : ""}${lines}`;
 }
 
 /**
@@ -14296,7 +14310,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         'id', json_extract(shown.payload_json, '$.messageId'),
         'role', CASE shown.type WHEN 'user_message' THEN 'user' ELSE 'assistant' END,
         'text', substr(
-          json_extract(shown.payload_json, '$.text'), 1, ${SHELL_LATEST_MESSAGE_MAX_CHARS + 1}
+          ${trimmedMessageText("shown")}, ${-(SHELL_LATEST_MESSAGE_MAX_CHARS + 1)}
         ),
         'updatedAt', shown.updated_at
       )

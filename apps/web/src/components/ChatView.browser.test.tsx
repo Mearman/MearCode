@@ -715,37 +715,50 @@ it("a message sends in browsers without Promise.withResolvers, such as Safari be
   await expect.element(editor).not.toHaveTextContent("Hi?");
 });
 
-it("a thread with no saved copy opens on its listed state and message, which its detail replaces in place", async () => {
-  const history = threadWithHistory("no-copy", 8);
-  const newest = history.items.at(-1);
-  if (newest?.type !== "assistant_message") throw new Error("The thread ends with a reply.");
-  const thread = {
-    ...history,
-    latestVisibleMessage: {
-      id: newest.messageId,
-      role: "assistant" as const,
-      text: newest.text,
-      updatedAt: newest.updatedAt,
-    },
-  };
-  using _environment = installFakeEnvironment([thread]);
-  using frames = holdThreadFrames();
-  using _style = appStyle();
-  await using _viewport = await desktopViewport();
-  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+it.for([
+  { reply: "short", paragraphs: 1 },
+  { reply: "longer than the list carries", paragraphs: 30 },
+])(
+  "a thread with no saved copy opens on its listed state and message, and a $reply reply stays put as its detail loads",
+  async ({ paragraphs }) => {
+    const history = threadWithHistory(`no-copy-${paragraphs}`, 8);
+    const newest = history.items.at(-1);
+    if (newest?.type !== "assistant_message") throw new Error("The thread ends with a reply.");
+    const ending = "The last check passed.";
+    const text = [
+      ...Array.from({ length: paragraphs }, (_, index) => `Step ${index} changed a file.`),
+      ending,
+    ].join("\n\n");
+    const thread = {
+      ...history,
+      items: [...history.items.slice(0, -1), { ...newest, text }],
+      latestVisibleMessage: {
+        id: newest.messageId,
+        role: "assistant" as const,
+        // As the server cuts it.
+        text: paragraphs === 1 ? text : `…\n\n${text.slice(text.indexOf("Step 25"))}`,
+        updatedAt: newest.updatedAt,
+      },
+    };
+    using _environment = installFakeEnvironment([thread]);
+    using frames = holdThreadFrames();
+    using _style = appStyle();
+    await using _viewport = await desktopViewport();
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
 
-  const message = page.getByText(`Answer 7 for ${thread.id}.`);
-  await expect.element(message).toBeVisible();
-  await expect.element(page.getByText("Done · Loading messages...")).toBeVisible();
-  await expect.element(page.getByText(thread.title).first()).toBeVisible();
-  const top = message.element().getBoundingClientRect().top;
+    const message = page.getByText(ending);
+    await expect.element(message).toBeVisible();
+    await expect.element(page.getByText("Done · Loading messages...")).toBeVisible();
+    await expect.element(page.getByText(thread.title).first()).toBeVisible();
+    const top = message.element().getBoundingClientRect().top;
 
-  frames.release();
-  await expect.element(page.getByText(`${thread.id}: question 7`)).toBeVisible();
-  expect(message.elements()).toHaveLength(1);
-  await expect.element(page.getByText("Done · Loading messages...")).not.toBeInTheDocument();
-  expect(Math.abs(message.element().getBoundingClientRect().top - top)).toBeLessThan(2);
-});
+    frames.release();
+    await expect.element(page.getByText("Step 0 changed a file.")).toBeInTheDocument();
+    await expect.element(page.getByText("Done · Loading messages...")).not.toBeInTheDocument();
+    expect(message.elements()).toHaveLength(1);
+    expect(Math.abs(message.element().getBoundingClientRect().top - top)).toBeLessThan(2);
+  },
+);
 
 it("a rejected send leaves the timeline when a new draft was typed meanwhile", async () => {
   const thread = threadWithHistory("rejected-send", 1);
