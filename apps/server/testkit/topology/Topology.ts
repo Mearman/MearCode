@@ -82,7 +82,7 @@ export interface EnvironmentOptions {
   /** Its `T3CODE_FEATURE_FLAGS`. Every flag is off without it. */
   readonly featureFlags?: string;
   /** Fails a start that takes longer. Without it a start waits as long as its caller does. */
-  readonly startLimit?: Duration.Input;
+  readonly startLimit?: Duration.Duration;
 }
 
 /** A copy of an environment's database at one moment. */

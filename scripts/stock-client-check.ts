@@ -54,7 +54,7 @@ class StockClientCheckError extends Schema.TaggedError<StockClientCheckError>()(
 ) {}
 
 const within =
-  (limit: Duration.Input, what: string) =>
+  (limit: Duration.Duration, what: string) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.timeoutOrElse(effect, {
       duration: limit,
@@ -104,7 +104,7 @@ const pairingCode = (server: Topology.TopologyEnvironment) =>
   server.cli(["auth", "pairing", "create", "--json"]).pipe(
     Effect.flatMap(decodePairing),
     Effect.map(({ credential }) => credential),
-    within(STEP_TIMEOUT_MS, `making a pairing code for ${server.name}`),
+    within(Duration.millis(STEP_TIMEOUT_MS), `making a pairing code for ${server.name}`),
   );
 
 const threadTitle = (product: Product) => `Thread on ${product}`;
@@ -244,7 +244,7 @@ const checkWith = Effect.fn("checkWith")(function* (options: {
     stock: environment("stock"),
   });
   yield* requireFeatures(servers.mearcode, features).pipe(
-    within(STEP_TIMEOUT_MS, "reading the MearCode server's config"),
+    within(Duration.millis(STEP_TIMEOUT_MS), "reading the MearCode server's config"),
   );
 
   yield* Effect.forEach(
