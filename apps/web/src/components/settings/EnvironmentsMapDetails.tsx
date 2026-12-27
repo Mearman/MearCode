@@ -23,6 +23,7 @@ import { retryClerkLoad } from "../clerk/clerkLoadFailure";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { formatAccessTimestamp } from "./ConnectionsSettings.logic";
+import { BlockedPathNotices } from "./BlockedPathNotices";
 import { EnvironmentRow, EnvironmentTransportLabel } from "./EnvironmentRow";
 import {
   type FleetEnvironmentNode,
@@ -805,6 +806,14 @@ function NodeDetails({
                   ? ` · ${environment.serverConfig.environment.serverVersion}`
                   : ""}
               </>
+            }
+            below={
+              environment.connection.phase === "connected" ? (
+                <BlockedPathNotices
+                  hostLabel={environment.label}
+                  serverConfig={environment.serverConfig}
+                />
+              ) : null
             }
           />
         ) : null)}
