@@ -1,5 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { type McpServerConfig, McpServerName } from "@t3tools/contracts/agentTools";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { SimlockDeviceHostConfig } from "@t3tools/contracts/device";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
@@ -3838,6 +3839,55 @@ it.effect("what an invalid project setting read as is not left behind once it is
     });
     const { projectSettingsOverrides } = yield* file.save("corrected");
     assert.deepEqual<unknown>(projectSettingsOverrides, { whole: {}, setting: {} });
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+const addWorkProvider: ProviderInstanceMutation = {
+  operation: "create",
+  instanceId: ProviderInstanceId.make("work"),
+  instance: { driver: ProviderDriverKind.make("codex") },
+};
+const docsServer: McpServerConfig = {
+  enabled: true,
+  transport: { type: "stdio", command: "docs", args: [], env: [] },
+};
+const addDocsServer = { mcpServers: { [McpServerName.make("docs")]: docsServer } };
+
+it.effect.each<{
+  readonly invalid: Readonly<Record<string, unknown>>;
+  readonly edit: ProviderInstanceMutation | ServerSettingsPatch;
+}>([
+  { invalid: { providerInstances: null }, edit: addWorkProvider },
+  { invalid: { providerInstances: [] }, edit: addWorkProvider },
+  { invalid: { providerInstances: "" }, edit: addWorkProvider },
+  { invalid: { mcpServers: { docs: null } }, edit: addDocsServer },
+  { invalid: { mcpServers: { docs: {} } }, edit: addDocsServer },
+  { invalid: { mcpServers: { docs: { httpAddress: null, headers: [] } } }, edit: addDocsServer },
+  {
+    invalid: { projectSettingsOverrides: { project: { defaultProjectScripts: [null] } } },
+    edit: { projectSettingsOverrides: { [ProjectId.make("project")]: null } },
+  },
+])("an edit may replace an invalid entry that holds nothing, $invalid", ({ invalid, edit }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    yield* file.write(invalid);
+    assert.lengthOf(yield* skippedSettingsEntries, 1);
+    if ("operation" in edit) yield* file.service.updateProviderInstance(edit);
+    else yield* file.service.updateSettings(edit);
+    assert.deepEqual(yield* skippedSettingsEntries, []);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("old provider settings survive an edit over an empty list of instances", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const codex = ProviderInstanceId.make("codex");
+    const config = { homePath: "/some/folder" };
+    yield* file.write({ providerInstances: null, providers: { codex: config } });
+    yield* file.service.updateProviderInstance(addWorkProvider);
+    const { providerInstances } = yield* file.save("changed");
+    assert.property(providerInstances, "work");
+    assert.deepEqual<unknown>(providerInstances[codex]?.config, config);
   }).pipe(Effect.provide(layerSettingsFile)),
 );
 

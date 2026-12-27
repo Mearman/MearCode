@@ -680,19 +680,29 @@ export function restoreSkippedEntries(
     }, withEntries);
 }
 
+/** Whether there is no value anywhere in `raw` that a save could lose. */
+const holdsNothing = (raw: unknown): boolean =>
+  raw === null ||
+  raw === "" ||
+  (Array.isArray(raw)
+    ? raw.every(holdsNothing)
+    : isPlainRecord(raw) && Object.values(raw).every(holdsNothing));
+
 /**
  * Whether the edit from `before` to `after` gives a value for all that `raw` holds. A client is not
  * told what a skipped entry holds, so an edit that says nothing about a part of it was made unaware
  * of that part, and a value the edit did not change is only what the entry read as.
  */
 function isCorrection(raw: unknown, before: unknown, after: unknown): boolean {
-  if (Equal.equals(raw, after)) return true;
+  if (holdsNothing(raw) || Equal.equals(raw, after)) return true;
   if (isPlainRecord(raw)) {
     return (
       isPlainRecord(after) &&
       Object.entries(raw).every(
         ([key, value]) =>
-          isIn(after, [key]) && isCorrection(value, getPath(before, [key]), getPath(after, [key])),
+          holdsNothing(value) ||
+          (isIn(after, [key]) &&
+            isCorrection(value, getPath(before, [key]), getPath(after, [key]))),
       )
     );
   }
@@ -713,7 +723,9 @@ export const entriesLostByEdit = (
       const { path, raw } = entry;
       if (SERVER_OWNED_SETTINGS.has(path[0])) return false;
       if ("target" in entry) return isIn(before, entry.target) && !isIn(after, entry.target);
-      if (isListItem(path)) return !Array.isArray(getPath(after, path.slice(0, -1)));
+      if (isListItem(path)) {
+        return !holdsNothing(raw) && !Array.isArray(getPath(after, path.slice(0, -1)));
+      }
       const [was, is] = [getPath(before, path), getPath(after, path)];
       return !Equal.equals(was, is) && !isCorrection(raw, was, is);
     })
