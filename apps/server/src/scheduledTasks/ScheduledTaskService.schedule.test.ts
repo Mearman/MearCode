@@ -68,16 +68,27 @@ const waitingRuns = (
     ),
   );
 
-/** A task's row settles just before the run that wrote it gives up its reservation. */
-const runNowOnceFree = (
-  service: ScheduledTaskService.ScheduledTaskService["Service"],
-  id: ScheduledTaskId,
-) =>
-  service
-    .runNow({ id })
-    .pipe(
-      Effect.retry({ while: ({ message }) => message === "Schedule task is already running." }),
-    );
+/** Runs `work` and waits until this many task runs it started have ended and freed their tasks. */
+const untilRunsEnd = <A, E, R>(work: Effect.Effect<A, E, R>, count: number) =>
+  Effect.gen(function* () {
+    const ended = yield* Deferred.make<void>();
+    let remaining = count;
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        const end = span.end.bind(span);
+        span.end = (...args) => {
+          end(...args);
+          if (span.name === "ScheduledTaskService.runTask" && --remaining === 0) {
+            Deferred.doneUnsafe(ended, Effect.void);
+          }
+        };
+        return span;
+      },
+    });
+    yield* work.pipe(Effect.withTracer(tracer));
+    yield* Deferred.await(ended);
+  });
 
 it.effect("a timed run takes the place of the one before it that has not started", () =>
   Effect.gen(function* () {
@@ -146,13 +157,13 @@ it.effect("a timed run takes the place of the one before it that has not started
           },
         ],
       });
-      const [first, second] = yield* Effect.forEach(["first", "second"], (name) =>
+      const addTask = (name: string, schedule: Record<string, unknown>) =>
         decodeUpsertInput({
           id: `scheduled-task:${name}`,
           title: name,
           prompt: name,
           enabled: true,
-          schedule: { type: "interval", everyMs: 60_000 },
+          schedule,
           projectId,
           threadId,
           workspaceStrategy: { type: "root" },
@@ -162,44 +173,54 @@ it.effect("a timed run takes the place of the one before it that has not started
         }).pipe(
           Effect.flatMap(service.upsert),
           Effect.map(({ task }) => task),
-        ),
-      );
+        );
+      const first = yield* addTask("first", { type: "interval", everyMs: 60_000 });
+      const second = yield* addTask("second", { type: "interval", everyMs: 60_000 });
+      const hook = yield* addTask("hook", { type: "webhook" });
       const waiting = waitingRuns(threadManagement, threadId);
       const taskNamed = (id: ScheduledTaskId) =>
         service.list().pipe(Effect.map(({ tasks }) => tasks.find((task) => task.id === id)!));
-      /** Lets both tasks fall due once and waits until each has been sent. */
-      const nextInterval = Effect.gen(function* () {
-        yield* TestClock.adjust("60 seconds");
-        const now = DateTime.toEpochMillis(yield* DateTime.now);
-        yield* Effect.flatten(Ref.get(runDueWork));
-        yield* service.subscribeList().pipe(
-          Stream.filter(({ tasks }) =>
-            tasks.every(
-              (task) =>
-                task.lastRunStatus !== "running" &&
-                task.nextRunAt !== null &&
-                Date.parse(task.nextRunAt) > now,
-            ),
-          ),
-          Stream.runHead,
-        );
-        return yield* waiting;
-      });
+      /** Lets both tasks fall due once. */
+      const nextInterval = TestClock.adjust("60 seconds").pipe(
+        Effect.andThen(untilRunsEnd(Effect.flatten(Ref.get(runDueWork)), 2)),
+        Effect.andThen(waiting),
+      );
 
       const before = yield* nextInterval;
       expect(before.map(({ message }) => message.text).toSorted()).toEqual(["first", "second"]);
-      yield* runNowOnceFree(service, first!.id);
+      yield* service.runNow({ id: first.id });
+      yield* untilRunsEnd(
+        Effect.forEach(["a", "b"], (body) =>
+          service.triggerWebhook({
+            hookId: hook.id,
+            token: hook.webhook?.path.split("/").at(-1) ?? "",
+            method: "POST",
+            path: `/api/hooks/${hook.id}`,
+            query: "",
+            headers: {},
+            body: new TextEncoder().encode(body),
+            bodyText: body,
+          }),
+        ),
+        2,
+      );
 
-      // Each newer timed run keeps its task's place, and "Run now" keeps its own.
+      // Each newer timed run keeps its task's place and the time it has waited since. "Run now" and
+      // each webhook delivery keep their own.
       const after = yield* nextInterval;
       expect(after.map(({ message }) => message.text)).toEqual([
         ...before.map(({ message }) => message.text),
         "first",
+        "hook",
+        "hook",
       ]);
+      expect(after.slice(0, 2).map(({ run }) => DateTime.formatIso(run.requestedAt))).toEqual(
+        before.map(({ run }) => DateTime.formatIso(run.requestedAt)),
+      );
       for (const { message } of before) {
         expect(after.map((entry) => entry.message.id)).not.toContain(message.id);
       }
-      const replaced = yield* taskNamed(first!.id);
+      const replaced = yield* taskNamed(first.id);
       expect(replaced.lastSkippedRun).toEqual({
         at: "2026-07-01T09:01:00.000Z",
         reason: "next_run_due",
@@ -208,7 +229,7 @@ it.effect("a timed run takes the place of the one before it that has not started
       expect(replaced.runCount).toBe(2);
 
       // A waiting run that a person edited is that person's request from then on.
-      const edited = after.find(({ message }) => message.scheduledTaskId === second!.id)!;
+      const edited = after.find(({ message }) => message.scheduledTaskId === second.id)!;
       yield* threadManagement.dispatch({
         type: "queued-run.edit",
         commandId: CommandId.make("command:replaced:edit"),
@@ -219,10 +240,10 @@ it.effect("a timed run takes the place of the one before it that has not started
       const afterEdit = yield* nextInterval;
       expect(
         afterEdit
-          .filter(({ message }) => message.scheduledTaskId === second!.id)
+          .filter(({ message }) => message.scheduledTaskId === second.id)
           .map(({ message }) => message.text),
       ).toEqual(["edited by a person", "second"]);
-      expect((yield* taskNamed(second!.id)).lastSkippedRun).toBeUndefined();
+      expect((yield* taskNamed(second.id)).lastSkippedRun).toBeUndefined();
 
       // The thread's turn reaches a usage limit. Nothing holds the queue, but nothing can start.
       const limitedAt = yield* DateTime.now;
@@ -526,7 +547,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       });
       yield* service.upsert({ ...input, sendMode: "queue" });
       yield* TestClock.adjust("61 seconds");
-      yield* runPoll();
+      yield* untilRunsEnd(Effect.flatten(Ref.get(runDueWork)), 1);
       const [blocked] = (yield* service.list()).tasks;
       // The newer run took the held one's place, and what held that one no longer applies.
       expect(blocked?.lastRunStatus).toBe("succeeded");
@@ -537,7 +558,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       expect(yield* queuedOccurrences).toBe(1);
 
       // Run now is an explicit request, so it still queues behind the waiting one.
-      yield* runNowOnceFree(service, task.id);
+      yield* service.runNow({ id: task.id });
       expect(yield* queuedOccurrences).toBe(2);
 
       // Once the queued copies start, the next interval sends again.

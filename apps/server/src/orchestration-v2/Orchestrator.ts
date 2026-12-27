@@ -10395,7 +10395,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   .filter((candidate) => candidate.status === "queued")
                   .map((candidate) => candidate.queuePosition ?? candidate.ordinal),
               ) + 1),
-        requestedAt: now,
+        // The task has waited since then. Lanes interleave by this time, and later auto sends give
+        // way to a run that has waited long, so a fresh time each interval could starve the task.
+        requestedAt: replacedFirst?.requestedAt ?? now,
         startedAt: null,
         completedAt: null,
         checkpointId: null,
