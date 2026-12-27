@@ -1605,7 +1605,7 @@ function hasLiveBackgroundTask(steps: ReadonlyArray<TranscriptStep>, agentStarte
 /**
  * Sorts the task ids an agent names into those its transcripts still show running and those that
  * ended; the rest were never announced. A bare `task-N` names the root conversation's task. Reads
- * the root's transcript and its subagents', and fails if one cannot be read.
+ * the root's transcript and inbox and its subagents', and fails if a transcript cannot be read.
  */
 export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgroundTasks")(
   function* (input: {
@@ -1617,6 +1617,7 @@ export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgrou
     const read = async () => {
       const running = new Set<string>();
       const ended = new Set<string>();
+      const finishedByMessage = new Set<string>();
       const profileRoot = NATIVE_ID.test(input.rootSessionId)
         ? await antigravityProfileRoot(input.profileDirectory)
         : undefined;
@@ -1652,12 +1653,22 @@ export const readAntigravityBackgroundTasks = Effect.fn("readAntigravityBackgrou
               ended.add(taskId);
             },
           );
+          // A finish message reaches the inbox before the transcript records its delivery. It only
+          // adds ends, so an inbox that cannot be read leaves the transcript's answer standing.
+          await forEachInboxMessage(profileRoot, conversationId, (message) => {
+            const taskId = BACKGROUND_TASK_FINISHED.exec(message.content ?? "")?.[1];
+            if (taskId !== undefined && taskId === message.sender) finishedByMessage.add(taskId);
+          }).catch(() => undefined);
           // The whole file: a task announced long ago is still a finished one, not an unknown one.
           for (const line of (await NodeFSP.readFile(transcript.path, "utf8")).split("\n")) {
             const step = decodeTranscriptLine(line);
             if (Option.isSome(step)) readStep(step.value);
           }
         }
+      }
+      for (const taskId of finishedByMessage) {
+        running.delete(taskId);
+        ended.add(taskId);
       }
       const named = (tasks: ReadonlySet<string>) =>
         input.taskIds.filter(
