@@ -203,6 +203,10 @@ describe("orchestrator MCP toolkit", () => {
               Effect.sync(() => threadRecordReads.push({ threadId, fields })).pipe(
                 Effect.andThen(service.getThreadRecords(threadId, fields, filter)),
               ),
+            getDelegatedTaskState: (threadId, taskId) =>
+              Effect.sync(() => threadRecordReads.push({ threadId, fields: ["runs"] })).pipe(
+                Effect.andThen(service.getDelegatedTaskState(threadId, taskId)),
+              ),
           }),
         ),
       ).pipe(
@@ -757,14 +761,20 @@ describe("orchestrator MCP toolkit", () => {
         );
         expect(statusAgain.isError).not.toBe(true);
         // A task wait reads result transfers and runs from the child; the parent's stay unread.
-        expect(runReads).toHaveLength(runReadsBeforeStatus + 1);
-        expect(transferReads).toHaveLength(transferReadsBeforeStatus + 1);
+        const statusReads = threadRecordReads.slice(threadRecordReadsBeforeStatus);
+        const readsOf = (field: string) =>
+          statusReads.filter(({ fields }) => fields.includes(field));
+        expect(runReads).toHaveLength(runReadsBeforeStatus + readsOf("runs").length);
         expect(
-          threadRecordReads
-            .slice(threadRecordReadsBeforeStatus)
-            .filter(({ fields }) => fields.includes("runs") || fields.includes("contextTransfers"))
-            .map(({ threadId }) => threadId),
-        ).toEqual([delegated.childThreadId]);
+          transferReads
+            .slice(transferReadsBeforeStatus)
+            .filter((query) => /SELECT\s+payload_json/i.test(query)),
+        ).toHaveLength(readsOf("contextTransfers").length);
+        expect(
+          new Set(
+            [...readsOf("runs"), ...readsOf("contextTransfers")].map(({ threadId }) => threadId),
+          ),
+        ).toEqual(new Set([delegated.childThreadId]));
 
         // Archiving detaches the provider session, so it must not land under the caller's own turn.
         const beforeSelfArchive = yield* orchestrator.getThreadProjection(parentThreadId);

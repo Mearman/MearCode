@@ -65,7 +65,12 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
-import { makeThread, runEvent, threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
+import {
+  makeThread,
+  messageUpdatedEvent,
+  runEvent,
+  threadCreatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -90,6 +95,7 @@ import {
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { delegatedTaskRuns } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -414,6 +420,27 @@ interface McpServiceOverrides {
   ) => ScheduledTaskService.ScheduledTaskService["Service"];
 }
 
+/** Writes a thread, its runs, messages and tasks to the store, or their changes when written again. */
+const seedThread = Effect.fnUntraced(function* (projection: OrchestrationV2ThreadProjection) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const { thread, runs, messages, subagents } = projection;
+  const id = EventId.make(`seed:${thread.id}`);
+  yield* store.apply(threadCreatedEvent(id, thread));
+  for (const run of runs) yield* store.apply(runEvent(id, "run.created", run));
+  for (const message of messages) {
+    yield* store.apply(messageUpdatedEvent(id, message));
+  }
+  for (const payload of subagents) {
+    yield* store.apply({
+      id,
+      type: "subagent.updated",
+      threadId: thread.id,
+      occurredAt: payload.updatedAt,
+      payload,
+    });
+  }
+});
+
 const layerOrchestratorMcp = (
   overrides: McpServiceOverrides = {},
 ): Layer.Layer<OrchestratorMcpService.OrchestratorMcpService, never, McpSupportBase> => {
@@ -450,7 +477,37 @@ const layerOrchestratorMcp = (
       Layer.provide(
         Layer.effect(
           ThreadManagementService.ThreadManagementService,
-          Effect.map(ThreadManagementService.ThreadManagementService, wrap),
+          Effect.map(ThreadManagementService.ThreadManagementService, (real) => {
+            const threads = wrap(real);
+            // A test that stubs a thread's records means its delegated work too.
+            return threads.getThreadRecords === real.getThreadRecords ||
+              threads.getDelegatedTaskState !== real.getDelegatedTaskState
+              ? threads
+              : ThreadManagementService.ThreadManagementService.of({
+                  ...threads,
+                  getDelegatedTaskState: (threadId, taskId) =>
+                    threads
+                      .getThreadRecords(
+                        threadId,
+                        [
+                          "runs",
+                          "messages",
+                          "subagents",
+                          "providerThreads",
+                          "turnItems",
+                          "runtimeRequests",
+                          "nodes",
+                        ],
+                        { omitSettledSubagents: true },
+                      )
+                      .pipe(
+                        Effect.map((child) => ({
+                          ...child,
+                          taskRuns: taskId === undefined ? [] : delegatedTaskRuns(child, taskId),
+                        })),
+                      ),
+                });
+          }),
         ),
       ),
     );
@@ -805,7 +862,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         thread: { title: "Child" },
         runs: baseChildRuns,
       });
-      let childRuns: ReadonlyArray<OrchestrationV2Run> = baseChildRuns;
+      const seedRuns = (...runs: ReadonlyArray<OrchestrationV2Run>) =>
+        seedThread({ ...childProjection, runs });
       const scope: McpInvocationScope = {
         environmentId: EnvironmentId.make("environment:mcp-restart"),
         requestNamespace: "provider-session:mcp-restart",
@@ -821,6 +879,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
 
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* seedThread(parentProjection);
+        yield* seedThread(childProjection);
         const failed = yield* service.taskStatus(scope, taskId).pipe(Effect.flip);
         assert.equal(failed.code, "orchestration_error");
         assert.equal(yield* Ref.get(dispatched), 0);
@@ -842,21 +902,18 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
           startedAt: DateTime.makeUnsafe("2026-10-03T10:06:00Z"),
           restartContinuationOfRunId: cutRunId,
         });
-        childRuns = [...baseChildRuns, continuationRun];
+        yield* seedRuns(continuationRun);
         const continuing = yield* service.taskStatus(scope, taskId);
         assert.equal(continuing.status, "running");
         assert.isNull(continuing.latestTerminalRunId);
         assert.isNull(continuing.latestTerminalStatus);
 
         // A second restart cut the continuation, and its own continuation declined.
-        childRuns = [
-          ...baseChildRuns,
-          {
-            ...continuationRun,
-            status: "cancelled",
-            completedAt: DateTime.makeUnsafe("2026-10-03T10:10:00Z"),
-          },
-        ];
+        yield* seedRuns({
+          ...continuationRun,
+          status: "cancelled",
+          completedAt: DateTime.makeUnsafe("2026-10-03T10:10:00Z"),
+        });
         awaitsRestart = false;
         const settled = yield* service.taskStatus(scope, taskId);
         assert.equal(settled.status, "cancelled");
@@ -865,25 +922,18 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         assert.equal(yield* Ref.get(dispatched), 1);
 
         // A continuation cancelled before it started leaves the cut run as the result.
-        childRuns = [
-          ...baseChildRuns,
-          { ...continuationRun, status: "cancelled", startedAt: null },
-        ];
+        yield* seedRuns({ ...continuationRun, status: "cancelled", startedAt: null });
         const unstarted = yield* service.taskStatus(scope, taskId);
         assert.equal(unstarted.latestTerminalRunId, cutRunId);
         assert.equal(unstarted.latestTerminalStatus, "cancelled");
 
         // That unstarted continuation was itself continued, so the whole chain is still live.
-        childRuns = [
-          ...baseChildRuns,
-          { ...continuationRun, status: "cancelled", startedAt: null },
-          {
-            ...continuationRun,
-            id: RunId.make("run:mcp-restart-continuation-2"),
-            ordinal: 4,
-            restartContinuationOfRunId: continuationRunId,
-          },
-        ];
+        yield* seedRuns({
+          ...continuationRun,
+          id: RunId.make("run:mcp-restart-continuation-2"),
+          ordinal: 4,
+          restartContinuationOfRunId: continuationRunId,
+        });
         const chained = yield* service.taskStatus(scope, taskId);
         assert.isNull(chained.latestTerminalRunId);
         assert.isNull(chained.latestTerminalStatus);
@@ -893,12 +943,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
             wrapThreads: (real) =>
               ThreadManagementService.ThreadManagementService.of({
                 ...real,
-                getThreadRecords: (threadId) =>
-                  Effect.succeed(
-                    threadId === parentThreadId
-                      ? parentProjection
-                      : { ...childProjection, runs: childRuns },
-                  ),
                 delegatedTaskResultPending: () =>
                   readFails
                     ? Effect.fail(new OrchestratorProjectionError({ threadId: childThreadId }))
@@ -941,9 +985,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
           completedAt: DateTime.makeUnsafe(`2026-10-24T10:0${ordinal}:30Z`),
         });
       const runs = [run(1, taskA), run(2, taskA), run(3, taskB)];
-      let reports: ReadonlyArray<readonly [number, string]> = [];
-      // The wrapper ignores run filters, so every report is loaded whichever runs are asked for.
-      const childProjection = () =>
+      const childProjection = (reports: ReadonlyArray<readonly [number, string]>) =>
         makeThreadProjection(childThreadId, {
           thread: { title: "Child task" },
           runs,
@@ -974,8 +1016,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
 
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* seedThread(parentProjection);
         // Task A reported, then a run queued behind the report ended without text.
-        reports = [[1, "REPORT-A"]];
+        yield* seedThread(childProjection([[1, "REPORT-A"]]));
         const reported = yield* service.taskStatus(scope, taskA);
         assert.equal(reported.status, "completed");
         assert.equal(reported.summary, "REPORT-A");
@@ -984,7 +1027,12 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         assert.equal((yield* service.taskStatus(scope, taskB)).summary, silent);
 
         // A later task's report is not the result of a task that said nothing.
-        reports = [[3, "REPORT-B"]];
+        yield* seedThread(
+          childProjection([
+            [1, ""],
+            [3, "REPORT-B"],
+          ]),
+        );
         const quiet = yield* service.taskStatus(scope, taskA);
         assert.equal(quiet.summary, silent);
         assert.equal(quiet.latestTerminalSummary, "REPORT-B");
@@ -995,10 +1043,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
             wrapThreads: (real) =>
               ThreadManagementService.ThreadManagementService.of({
                 ...real,
-                getThreadRecords: (threadId) =>
-                  Effect.succeed(
-                    threadId === parentThreadId ? parentProjection : childProjection(),
-                  ),
                 delegatedTaskResultPending: () => Effect.succeed(false),
                 dispatch: () => Effect.succeed(emptyDispatchResult),
               }),
