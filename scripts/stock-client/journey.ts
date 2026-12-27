@@ -81,7 +81,9 @@ export async function drive(journey: Journey): Promise<void> {
   await page.getByRole("button", { name: /^Stop(ping| generation)$/ }).waitFor({ state: "hidden" });
 
   step("recover from a dropped connection");
-  await send("check:wait");
+  // With the key: after a clicked Stop, both clients ignore clicks on Send for a moment.
+  await composer.fill("check:wait");
+  await composer.press("Enter");
   await said("waiting");
   const before = await journey.connections();
   await journey.cut();
