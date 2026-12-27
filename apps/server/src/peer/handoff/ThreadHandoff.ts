@@ -41,6 +41,7 @@ import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
 import { type ProjectListRow, ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { openRelayedQuestions } from "../../orchestration-v2/relayedQuestions.ts";
 import { importedThreadId } from "../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -158,9 +159,12 @@ const movedBranch = (handoffId: string, index: number, from: string | null) => {
   return `${HandoffGit.MOVED_BRANCH_PREFIX}${handoffId.slice(0, 8)}/${index + 1}-${slug || "subagent"}`;
 };
 
-// An older peer can omit the group or pin, but must not silently lose the branches.
+// An older peer can omit the placement, but must not silently lose the branches.
 const importRefuses = (failure: OrchestratorMcpFailure, name: string) =>
   failure.code === "invalid_request" && refusesArgument(failure.message, "t3_thread_import", name);
+
+/** What a moved thread keeps when its new environment knows how. */
+type Placement = Pick<OrchestratorMcpThreadImportInput, "group" | "pin" | "relayedQuestions">;
 
 // Older peers returned invalid_request for conflicts that prove the thread already landed.
 const ALREADY_IMPORTED_REFUSAL = /^This handoff was already imported /;
@@ -869,13 +873,28 @@ const make = Effect.gen(function* () {
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
         ...(bundle === undefined ? {} : { bundle }),
       };
-      const placement: Pick<OrchestratorMcpThreadImportInput, "group" | "pin"> = {
+      // Read now, as the user may have removed one, or answered one here, since the move began.
+      const relayedQuestions = yield* projections.getThread(threadId).pipe(
+        Effect.flatMap((current) =>
+          openRelayedQuestions(projections, current.relayedQuestions ?? []),
+        ),
+        Effect.mapError(
+          (cause) =>
+            new ThreadHandoffError({
+              reason: "failed",
+              message: "The thread could not be read.",
+              cause,
+            }),
+        ),
+      );
+      const placement: Placement = {
         ...(thread.group ? { group: thread.group } : {}),
         ...(thread.pinnedAt
           ? { pin: { pinnedAt: thread.pinnedAt, orderKey: thread.pinOrderKey ?? null } }
           : {}),
+        ...(relayedQuestions.length === 0 ? {} : { relayedQuestions }),
       };
-      const importWith = (args: typeof importArgs & typeof placement) =>
+      const importWith = (args: typeof importArgs & Placement) =>
         Effect.suspend(() =>
           forwarding.call(
             scope,
@@ -884,21 +903,27 @@ const make = Effect.gen(function* () {
             scratch === undefined ? args : { ...args, scratch },
           ),
         );
-      const sendImport = importWith({ ...importArgs, ...placement }).pipe(
-        Effect.catchIf(
-          (error) =>
-            (importRefuses(error, "group") || importRefuses(error, "pin")) &&
-            !importRefuses(error, "subagentBranches"),
-          (error) => {
-            const { group, pin } = placement;
-            return importWith({
-              ...importArgs,
-              ...(group && !importRefuses(error, "group") ? { group } : {}),
-              ...(pin && !importRefuses(error, "pin") ? { pin } : {}),
-            });
-          },
-        ),
-      );
+      // Some older peers name only the first argument they do not know, so each refusal drops what
+      // it names and asks again.
+      const importPlaced = (kept: Placement): ReturnType<typeof importWith> =>
+        importWith({ ...importArgs, ...kept }).pipe(
+          Effect.catchIf(
+            (error) =>
+              Object.keys(kept).some((name) => importRefuses(error, name)) &&
+              !importRefuses(error, "subagentBranches"),
+            (error) => {
+              const { group, pin, relayedQuestions } = kept;
+              return importPlaced({
+                ...(group && !importRefuses(error, "group") ? { group } : {}),
+                ...(pin && !importRefuses(error, "pin") ? { pin } : {}),
+                ...(relayedQuestions && !importRefuses(error, "relayedQuestions")
+                  ? { relayedQuestions }
+                  : {}),
+              });
+            },
+          ),
+        );
+      const sendImport = importPlaced(placement);
       // Older importers treated a failed shell lookup as absence. Their workspace
       // refusals need an independent read of this exact move before releasing the source.
       const importThere = sendImport.pipe(
