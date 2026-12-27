@@ -2096,6 +2096,14 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       assert.lengthOf(agy.offers, 1);
       // Nothing left running is no proof: a daemon, for one, is never held. agy's notice is.
       assert.deepEqual(yield* wait(taskIds, true), { matched: [] });
+      // The inbox holds agy's finish message before the transcript records its delivery.
+      yield* profile.writeJson(SESSION_ID, "messages", "msg-2.json", {
+        id: "msg-2",
+        priority: "MESSAGE_PRIORITY_HIGH",
+        sender: `${SESSION_ID}/task-2`,
+        content: `Task id "${SESSION_ID}/task-2" finished with result:\nok`,
+      });
+      assert.deepEqual(yield* wait(taskIds, true), { matched: [], finished: taskIds });
       yield* profile.writeTranscript(SESSION_ID, [
         tBackgrounded(1, done),
         tBackgrounded(2, `${SESSION_ID}/task-2`),
