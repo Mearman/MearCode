@@ -8146,7 +8146,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             if (adoptedId === fromId) clearedNativeSessions.set(originId, toId);
           }
           clearedNativeSessions.set(fromId, toId);
-          for (const key of [...listedBackgroundTaskIds]) {
+          // Keys added here are visited too and skipped: they carry the new id.
+          for (const key of listedBackgroundTaskIds) {
             if (!key.startsWith(`${fromId}\0`)) continue;
             listedBackgroundTaskIds.delete(key);
             listedBackgroundTaskIds.add(`${toId}${key.slice(fromId.length)}`);
