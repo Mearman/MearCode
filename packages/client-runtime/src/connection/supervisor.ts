@@ -2188,15 +2188,12 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         // make a previously refused route ready again.
         (reason === "network-changed" ||
         reason === "credentials-changed" ||
-        reason === "application-active-probe" ||
-        reason === "application-active-long"
+        ConnectionWakeups.followsSuspension(reason)
           ? forgetSilentRoutes
           : Effect.void
         ).pipe(
           // Ahead of the signal, whose probe is the first round trip after the suspension.
-          Effect.andThen(
-            ConnectionWakeups.isApplicationActiveWakeup(reason) ? linkResumed : Effect.void,
-          ),
+          Effect.andThen(ConnectionWakeups.followsSuspension(reason) ? linkResumed : Effect.void),
           Effect.andThen(signal({ _tag: "Wakeup", reason })),
         ),
       ),

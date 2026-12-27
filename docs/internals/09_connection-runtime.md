@@ -54,8 +54,10 @@ active connections stay manageable without extending the credential's lifetime.
   round trips that happen anyway, so nothing may be sent to measure it. Pings stop while frames
   arrive, so a link busy with one long stream is judged only by its few timed requests. Time only a
   request whose handler does no work, or slow work on the host reads as a slow link. TCP hides loss
-  as a resend that adds a few hundred milliseconds, so replies are compared with their neighbours
-  and not only with a fixed limit. A server on this device is never judged: it has no link.
+  as a resend that adds a few hundred milliseconds, and healthy Wi-Fi delays some replies by as
+  much, so loss shows only in the share of late replies over many rounds. Change that rule only
+  against the modelled links in its tests, which hold it to both sides. A server reached at a
+  loopback address is not judged, because it has no link.
 - Cached projections stay readable offline, but must never imply a live connection or overwrite
   newer live data on reconnect.
 - When a saved copy was last in step is stored beside it, not in it, so that a server with no
