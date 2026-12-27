@@ -306,6 +306,13 @@ export interface EffectOutboxV2Shape {
   readonly hasPendingRestartContinuation: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
+  /** The unsettled continuations of the thread's cut turns, oldest first. */
+  readonly listPendingRestartContinuations: (
+    threadId: ThreadId,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly effectId: string; readonly sourceRunId: RunId }>,
+    EffectOutboxError
+  >;
   /** With a message id, only the steers that deliver that message. */
   readonly listUnsettledSteerEffectIds: (
     threadId: ThreadId,
@@ -689,6 +696,30 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             Effect.mapError(
               (cause) =>
                 new EffectOutboxError({ operation: "has-pending-restart-continuation", cause }),
+            ),
+          ),
+      ),
+      listPendingRestartContinuations: Effect.fn("EffectOutbox.listPendingRestartContinuations")(
+        (threadId) =>
+          sql<{ readonly effect_id: string; readonly source_run_id: string }>`
+            SELECT effect_id, json_extract(payload_json, '$.sourceRunId') AS source_run_id
+            FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId}
+              AND status IN ('pending', 'running')
+              AND effect_type = 'provider-runtime.continue'
+            ORDER BY created_at, effect_id
+          `,
+        (effect) =>
+          effect.pipe(
+            Effect.map((rows) =>
+              rows.map((row) => ({
+                effectId: row.effect_id,
+                sourceRunId: RunId.make(row.source_run_id),
+              })),
+            ),
+            Effect.mapError(
+              (cause) =>
+                new EffectOutboxError({ operation: "list-pending-restart-continuations", cause }),
             ),
           ),
       ),

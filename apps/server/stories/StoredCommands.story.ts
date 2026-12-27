@@ -282,3 +282,145 @@ describe("Spec: What a stored message was written against", () => {
     );
   });
 });
+
+describe("Spec: A stored command between a restart and the turn it cut", () => {
+  const codex = { driver: "codex" };
+  const story = Story.make({
+    name: "stored-restart",
+    continueThreadsAfterServerUpdate: true,
+    providers: { codex, other: codex },
+  });
+  const continuesThen = (t: ThreadId, text: string | RegExp) => [
+    Story.turnStarts(t, /Continue where you left off/),
+    Story.emit(Provider.turnCompleted(t)),
+    Story.turnStarts(t, text),
+    Story.emit(Provider.turnCompleted(t)),
+  ];
+
+  for (const [kind, command] of [
+    ["message", (t: ThreadId) => Thread.send(t, "stored")],
+    ["steer of the cut run", (t: ThreadId) => Thread.steerRun(t, 0, "stored")],
+    ["restart of the cut run", (t: ThreadId) => Thread.steerRun(t, 0, "stored", "restart_active")],
+  ] as const) {
+    it.effect(`lets the turn go on before a ${kind}, which then runs once`, () => {
+      const t = Thread.ref("stored-after-cut");
+      const device = deviceOn(t);
+      let waited = false;
+      return story(
+        Story.runningTurn(t, "first"),
+        device.looks,
+        Story.reconcile("startup", { beforeEffects: [device.stored(command(t))] }),
+        Story.events(t, (events) => {
+          waited = events.some(
+            (event) => event.type === "run.updated" && event.payload.queueAwaitsContinuation,
+          );
+        }),
+        ...continuesThen(t, "stored"),
+        Story.projection(t, ({ runs }) => {
+          assert.isTrue(waited);
+          assert.deepEqual(
+            runs.map((run) => run.status),
+            ["cancelled", "completed", "completed"],
+          );
+          assert.isTrue(runs.every((run) => run.queueAwaitsContinuation === undefined));
+        }),
+      );
+    });
+  }
+
+  it.effect("lets the turn go on before the answer to a question it had asked", () => {
+    const t = Thread.ref("stored-answer-after-cut");
+    const device = deviceOn(t);
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.emit(asksQuestion(t, "message")),
+      device.looks,
+      Story.reconcile("startup", { beforeEffects: [device.stored(answers(t))] }),
+      ...continuesThen(t, answerText),
+      Story.runs(t, ["cancelled", "completed", "completed"]),
+    );
+  });
+
+  it.effect("starts the answer at once when the turn had waited for nothing else", () => {
+    const t = Thread.ref("stored-answer-kept");
+    const device = deviceOn(t);
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.emit(asksQuestion(t, "live")),
+      device.looks,
+      Story.reconcile("startup", { beforeEffects: [device.stored(answers(t))] }),
+      Story.turnStarts(t, answerText),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["cancelled", "completed"]),
+    );
+  });
+
+  it.effect("releases a queue held since the restart only for a message that saw it held", () => {
+    const t = Thread.ref("stored-held");
+    const before = deviceOn(t);
+    const after = deviceOn(t);
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.when(Thread.queue(t, "waiting")),
+      before.looks,
+      Story.reconcile("startup"),
+      Story.turnStarts(t, /Continue where you left off/),
+      Story.when(before.stored(Thread.send(t, "too early"))),
+      refused("stopped-or-held"),
+      Story.runs(t, ["cancelled", "queued:held", "running"]),
+
+      // Cut again, now with the hold on screen.
+      after.looks,
+      Story.advance("1 second"),
+      Story.reconcile("startup", { beforeEffects: [after.stored(Thread.send(t, "stored"))] }),
+      ...continuesThen(t, "waiting"),
+      Story.turnStarts(t, "stored"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.projection(t, ({ runs }) =>
+        assert.isTrue(
+          runs.every((run) => run.status === "completed" || run.status === "cancelled"),
+        ),
+      ),
+    );
+  });
+
+  it.effect("starts the message when the turn is not continued after all", () => {
+    const t = Thread.ref("stored-declined");
+    const device = deviceOn(t);
+    return story(
+      Story.runningTurn(t, "first"),
+      device.looks,
+      Story.reconcile("startup", {
+        beforeEffects: [
+          device.stored(Thread.send(t, "stored")),
+          // A turn is not continued by another provider than the one it was cut on.
+          Thread.setModel(t, { instanceId: ProviderInstanceId.make("other"), model: "other" }),
+        ],
+      }),
+      Story.turnStarts(t, /stored$/),
+      Story.runs(t, ["cancelled", "running"]),
+    );
+  });
+
+  it.effect("refuses a settle, and the turn goes on", () => {
+    const t = Thread.ref("stored-settle");
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.reconcile("startup", { beforeEffects: [Thread.settle(t)] }),
+      Story.rejected("OrchestratorDispatchError", /is still running/),
+      Story.turnStarts(t, /Continue where you left off/),
+      Story.runs(t, ["cancelled", "running"]),
+    );
+  });
+
+  it.effect("lets a message sent on a live link take the turn's place", () => {
+    const t = Thread.ref("live-after-cut");
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.reconcile("startup", { beforeEffects: [Thread.send(t, "live")] }),
+      Story.turnStarts(t, "live"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["cancelled", "completed"]),
+    );
+  });
+});

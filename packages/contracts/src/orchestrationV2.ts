@@ -1010,6 +1010,8 @@ export const OrchestrationV2Run = Schema.Struct({
   queueHoldCause: Schema.optional(Schema.String),
   /** The queued run waits for a rewind of the thread to finish. */
   queueRewinding: Schema.optional(Schema.Literal(true)),
+  /** The queued run waits for the turn that a restart cut, which is about to continue. */
+  queueAwaitsContinuation: Schema.optional(Schema.Literal(true)),
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),
