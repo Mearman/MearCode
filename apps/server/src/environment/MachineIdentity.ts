@@ -2,10 +2,12 @@ import { MESH_IDENTITY_KEY_BYTES } from "@t3tools/shared/mesh/fingerprint";
 import { meshIdentityKeyPairFromPrivateKey } from "@t3tools/shared/mesh/identity";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 
@@ -37,13 +39,73 @@ export const read = Effect.fn("MachineIdentity.read")(function* (
   });
 });
 
-const make = Effect.gen(function* () {
+const readExisting = Effect.fn("MachineIdentity.readExisting")(function* (
+  secrets: ServerSecretStore.ServerSecretStore["Service"],
+) {
+  const key = yield* read(secrets);
+  if (Option.isSome(key)) return key.value;
+  return yield* new ServerSecretStore.SecretStoreConcurrentReadError({ resource: RESOURCE });
+});
+
+// Not `getOrCreateRandom`, which replaces an empty file: a damaged key is a fault to report, and
+// only a file that is not there may lead to a new one.
+const readOrCreate = Effect.fn("MachineIdentity.readOrCreate")(function* (
+  secrets: ServerSecretStore.ServerSecretStore["Service"],
+) {
+  const existing = yield* read(secrets);
+  if (Option.isSome(existing)) return existing.value;
   const random = yield* SecureRandom.SecureRandom;
-  const privateKey = yield* random.randomBytes(MESH_IDENTITY_KEY_BYTES);
-  const publicKey = Base64Url.encode(meshIdentityKeyPairFromPrivateKey(privateKey).publicKey);
+  const created = yield* random
+    .randomBytes(MESH_IDENTITY_KEY_BYTES)
+    .pipe(
+      Effect.mapError(
+        (cause) =>
+          new ServerSecretStore.SecretStoreRandomGenerationError({ resource: RESOURCE, cause }),
+      ),
+    );
+  // Another process may have created one first, and then that one is the identity.
+  yield* secrets
+    .create(PRIVATE_KEY_SECRET, created)
+    .pipe(Effect.catchIf(ServerSecretStore.isSecretAlreadyExistsError, () => Effect.void));
+  return yield* readExisting(secrets);
+});
+
+const make = Effect.gen(function* () {
+  const secrets = yield* ServerSecretStore.ServerSecretStore;
+  const firstRead = yield* Deferred.make<void>();
+  let publicKey: string | undefined;
+
+  // In the background, because everything that needs no key has to work without it.
+  yield* readOrCreate(secrets).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning(
+        "The machine identity key could not be read, so this environment shows none. Restore the file or its permissions; the read is repeated.",
+        { error },
+      ).pipe(
+        Effect.andThen(Deferred.succeed(firstRead, undefined)),
+        // Only reads from here on: after a fault, a file that is not there may be a store that
+        // has gone away, and a new key would be a new machine.
+        Effect.andThen(
+          readExisting(secrets).pipe(
+            // oxlint-disable-next-line t3code/no-unbounded-retry -- one small read a minute, until the key is back or the server stops.
+            Effect.retry({ schedule: Schedule.spaced("1 minute") }),
+          ),
+        ),
+        Effect.tap(() => Effect.logInfo("The machine identity key was read again.")),
+      ),
+    ),
+    Effect.tap((key) =>
+      Effect.sync(() => {
+        publicKey = key;
+      }),
+    ),
+    Effect.ensuring(Deferred.succeed(firstRead, undefined)),
+    Effect.forkScoped({ startImmediately: true }),
+  );
+
   return MachineIdentity.of({
-    publicKey: Effect.succeed(publicKey),
-    firstRead: Effect.void,
+    publicKey: Effect.sync(() => publicKey),
+    firstRead: Deferred.await(firstRead),
   });
 });
 

@@ -5,8 +5,8 @@ const utf8 = new TextEncoder();
 // Part of every signature, so changing one invalidates what was signed. The NUL ends each, so no
 // context is the start of another.
 const CONTEXTS = {
-  "static-key-certificate": "mearcode-identity/v1 statement\u0000",
-  "initiator-hello": "mearcode-identity/v1 statement\u0000",
+  "static-key-certificate": "mearcode-identity/v1 static-key-certificate\u0000",
+  "initiator-hello": "mearcode-identity/v1 initiator-hello\u0000",
 } as const;
 
 /** What an identity key signs for. A signature for one purpose never verifies for another. */
