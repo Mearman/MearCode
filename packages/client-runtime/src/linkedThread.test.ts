@@ -12,7 +12,7 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import type { PeerLinkClientPairingResult } from "@t3tools/contracts/peerLink";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, onTestFinished, vi } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -26,6 +26,7 @@ import {
   connectLinkedEnvironment,
   followLinkedThread,
   LINKED_THREAD_RETRY_MS,
+  PREFERRED_ADDRESS_GRACE_MS,
   type LinkedThreadView,
 } from "./linkedThread.ts";
 import { v2Now, v2Projection } from "./state/orchestrationV2TestFixtures.ts";
@@ -363,6 +364,20 @@ describe("connectLinkedEnvironment", () => {
       pairs: [{ host: tailnet, pairingCode: "ONE-TIME" }],
     });
     expect((await connect(credential, [tailnet, lan])).pairs[0]?.host).toBe(lan);
+  });
+
+  it("does not wait out a silent preferred address once another one answers", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const relayed = "https://vm.example.test";
+    const urls = [lan, tailnet, relayed];
+    const connected = connect({ ...credential, urls }, (host) =>
+      host === lan
+        ? new Promise(() => {})
+        : new Promise((resolve) => setTimeout(resolve, host === tailnet ? 200 : 100, true)),
+    );
+    await vi.advanceTimersByTimeAsync(PREFERRED_ADDRESS_GRACE_MS + 200);
+    expect((await connected).pairs).toEqual([{ host: tailnet, pairingCode: "ONE-TIME" }]);
   });
 
   it("says the machine is out of reach, and spends nothing, when no address answers", async () => {

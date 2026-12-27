@@ -10,6 +10,8 @@ import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
@@ -78,6 +80,40 @@ export type LinkedEnvironmentConnection =
   /** The user pairs with a code of their own, in the add-environment flow, with this filled in. */
   | { readonly type: "manual"; readonly label: string; readonly host: string | null };
 
+/** How long an address is preferred for once another one has answered. */
+export const PREFERRED_ADDRESS_GRACE_MS = 2_500;
+
+/** The most preferred of `urls` that answers, or null when none does. A silent one is not waited out. */
+const reachableAddress = Effect.fnUntraced(function* (
+  urls: ReadonlyArray<string>,
+  reaches: (host: string) => Promise<boolean>,
+) {
+  // A race over no addresses never settles.
+  if (urls.length === 0) return null;
+  const probes = yield* Effect.forEach(urls, (url) =>
+    Effect.tryPromise({ try: () => reaches(url), catch: () => "unreachable" as const }).pipe(
+      Effect.filterOrFail(
+        (reached) => reached,
+        () => "unreachable" as const,
+      ),
+      Effect.as(url),
+      Effect.forkChild,
+    ),
+  );
+  const answers = probes.map((probe) => Fiber.join(probe));
+  const quickest = yield* Effect.raceAll(answers).pipe(Effect.option);
+  if (Option.isNone(quickest)) return null;
+  yield* Effect.firstSuccessOf(answers).pipe(
+    Effect.timeoutOption(PREFERRED_ADDRESS_GRACE_MS),
+    Effect.ignore,
+  );
+  const answered = urls.find((_url, index) => {
+    const exit = probes[index]?.pollUnsafe();
+    return exit !== undefined && Exit.isSuccess(exit);
+  });
+  return answered ?? quickest.value;
+});
+
 /**
  * Connects this client to a linked environment. The linking environment asks it for a one-time
  * pairing over a full-access link, and the client redeems that at an address it can reach itself.
@@ -99,17 +135,7 @@ export async function connectLinkedEnvironment(options: {
   if (pairing === null) return { type: "manual", label: options.label, host: null };
   const { label, urls } = pairing;
   // Asked together, taken in the linking environment's order of preference.
-  const probes = urls.map((url) =>
-    options.reaches(url).then(
-      (reached) => (reached ? url : null),
-      () => null,
-    ),
-  );
-  let host: string | null = null;
-  for (const probe of probes) {
-    host = await probe;
-    if (host !== null) break;
-  }
+  const host = await Effect.runPromise(reachableAddress(urls, options.reaches));
   if (pairing.type === "unsupported") {
     return { type: "manual", label, host: host ?? urls[0] ?? null };
   }
