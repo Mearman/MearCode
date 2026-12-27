@@ -430,15 +430,15 @@ export function createPendingRequestAtoms<R, E>(input: {
     },
   });
 
+  const queryFor = (ref: ScopedThreadRef) =>
+    query({ environmentId: ref.environmentId, input: { threadId: ref.threadId } });
+
   /** The last answer for a waiting thread, which may be older than what the shell now says. */
   const answerAtomFamily = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
     return Atom.make((get): LoadedRequests | null => {
       if (get(waitingKey(key)) === null) return null;
-      const result = get(
-        query({ environmentId: ref.environmentId, input: { threadId: ref.threadId } }),
-      );
-      return Option.getOrNull(AsyncResult.value(result));
+      return Option.getOrNull(AsyncResult.value(get(queryFor(ref))));
     });
   });
 
@@ -448,29 +448,31 @@ export function createPendingRequestAtoms<R, E>(input: {
     return Atom.make((get): OrchestrationV2PendingRequests | null => {
       const read = get(answerAtomFamily(key));
       if (read === null) return null;
-      // The previous answer stays while the next loads. Without the request the shell now names it is out of date.
-      const named = get(input.threadShellAtom(ref))?.waitingRequestId;
+      const shell = get(input.threadShellAtom(ref));
+      const named = shell?.waitingRequestId;
+      const listed = shell?.waitingRequestIds;
+      const holdsNamed =
+        read.runtimeRequests.some((request) => request.id === named) ||
+        read.turnItems.some((item) => item.id === named);
+      // An answer without the request the shell names is out of date, unless loading has ended and what it holds is known to be open: the shell lists it, or the page is new and need not hold the named card.
       if (
-        !read.runtimeRequests.some((request) => request.id === named) &&
-        !read.turnItems.some((item) => item.id === named)
+        !holdsNamed &&
+        (get(queryFor(ref)).waiting || (listed === undefined && (!read.paged || read.unread)))
       )
         return null;
       // Settled here, or no longer listed by the shell: gone before the next read lands.
       const answered = get(answeredRequestsAtom);
-      const listed = get(input.threadShellAtom(ref))?.waitingRequestIds;
       const open = (requestId: string) =>
         !answeredSince(answered, ref, requestId, read.snapshotSequence) &&
         (listed === undefined || listed.includes(requestId));
-      if (
-        read.runtimeRequests.every((request) => open(request.id)) &&
-        read.turnItems.every((item) => open(requestIdOf(item)))
-      )
-        return read;
-      return {
-        ...read,
-        runtimeRequests: read.runtimeRequests.filter((request) => open(request.id)),
-        turnItems: read.turnItems.filter((item) => open(requestIdOf(item))),
-      };
+      const runtimeRequests = read.runtimeRequests.filter((request) => open(request.id));
+      const turnItems = read.turnItems.filter((item) => open(requestIdOf(item)));
+      // Empty would say that all is answered, though the named request is still to load.
+      if (!holdsNamed && runtimeRequests.length + turnItems.length === 0) return null;
+      return runtimeRequests.length === read.runtimeRequests.length &&
+        turnItems.length === read.turnItems.length
+        ? read
+        : { ...read, runtimeRequests, turnItems };
     }).pipe(Atom.withLabel(`environment-thread-pending-read:${key}`));
   });
 
@@ -520,9 +522,6 @@ export function createPendingRequestAtoms<R, E>(input: {
       return cards.length === 0 ? NO_CARDS : cards;
     });
   });
-
-  const queryFor = (ref: ScopedThreadRef) =>
-    query({ environmentId: ref.environmentId, input: { threadId: ref.threadId } });
 
   /** The requests that could not be loaded; a plain disconnect loses none. */
   const lostAtomFamily = Atom.family((key: string) => {

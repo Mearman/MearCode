@@ -899,6 +899,91 @@ describe("pending requests without their thread", () => {
     }),
   );
 
+  it.effect("shows the question a page holds when it lacks the card the shell names", () =>
+    Effect.gen(function* () {
+      const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };
+      const supervisor = yield* makeSupervisor({ reads: [], commands: [], capability: false });
+      const page = read("rm -r build", false);
+      const { atoms, registry } = yield* mountAtoms(
+        supervisor,
+        waiting("item-secret", 1),
+        Layer.succeed(
+          ThreadSnapshotLoader.ThreadSnapshotLoader,
+          pagesInTurn([
+            {
+              ...page,
+              runtimeRequests: page.runtimeRequests.filter((entry) => entry.id === "question"),
+              turnItems: [question],
+            },
+          ]),
+        ),
+      );
+      yield* AtomRegistry.toStream(registry, atoms.loadFailedAtom(ref)).pipe(
+        Stream.filter((value) => value),
+        Stream.runHead,
+      );
+
+      expect(registry.get(atoms.pendingRequestsAtom(ref))?.userInputs).toMatchObject([
+        { requestId: "question" },
+      ]);
+    }),
+  );
+
+  it.effect("keeps a loaded question the server still lists when reading a second one fails", () =>
+    Effect.gen(function* () {
+      const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };
+      const both = read("rm -r build", false);
+      let lost = false;
+      const supervisor = yield* makeSupervisor({
+        reads: [],
+        commands: [],
+        capability: true,
+        serve: () =>
+          lost
+            ? Effect.fail({ _tag: "Lost" })
+            : {
+                ...both,
+                runtimeRequests: both.runtimeRequests.filter((entry) => entry.id === "question"),
+                turnItems: [question],
+              },
+      });
+      const listing = (named: string, ids: ReadonlyArray<string>) => ({
+        ...waiting(named, 1),
+        waitingRequestIds: ids,
+        waitingRequestKey: ids.join(" "),
+      });
+      const { atoms, registry, shell } = yield* mountAtoms(
+        supervisor,
+        listing("question", ["question"]),
+      );
+      const shown = () =>
+        registry.get(atoms.pendingRequestsAtom(ref))?.userInputs.map((entry) => entry.requestId);
+      yield* AtomRegistry.toStream(registry, atoms.pendingRequestsAtom(ref)).pipe(
+        Stream.filter((value) => value !== null),
+        Stream.runHead,
+      );
+
+      lost = true;
+      const namesAnother = Effect.fnUntraced(function* (ids: ReadonlyArray<string>) {
+        registry.set(shell, listing("approval", ids));
+        const failed = yield* Effect.forkChild(
+          AtomRegistry.toStream(registry, atoms.loadFailedAtom(ref)).pipe(
+            Stream.filter((value) => value),
+            Stream.runHead,
+          ),
+        );
+        yield* TestClock.adjust("1 minute");
+        yield* Fiber.join(failed);
+      });
+      yield* namesAnother(["question", "approval"]);
+      expect(shown()).toEqual(["question"]);
+
+      // Answered on another device since, so nothing that did load is still open.
+      yield* namesAnother(["approval"]);
+      expect(shown()).toBeUndefined();
+    }),
+  );
+
   it.effect("shows a request again when a read made after the answer still lists it", () =>
     Effect.gen(function* () {
       const ref = { environmentId: EnvironmentId.make("environment-1"), threadId };
