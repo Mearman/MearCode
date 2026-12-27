@@ -16,13 +16,25 @@ const EVERY_METHOD = {
   },
 };
 
+// What decides which methods Clerk's dialog and profile offer.
+const FORK_ELEMENTS = [
+  "socialButtonsRoot",
+  "dividerRow",
+  "alternativeMethods",
+  "alternativeMethodsBlockButton",
+  "footerAction",
+  "footerAction__alternativeMethods",
+  "menuButton__connectedAccounts",
+  "profileSectionPrimaryButton__passkeys",
+];
+
 const PASSKEYS = {
   isSupported: () => true,
   isAutoFillSupported: async () => true,
   isPlatformAuthenticatorSupported: async () => true,
 };
 
-// What the clients take from Clerk that shows or starts no sign-in of its own.
+// What the clients take from Clerk that neither starts a sign-in nor adds a way to sign in.
 const HARMLESS_EXPORTS = new Set([
   "clerkJSScriptUrl",
   "clerkUIScriptUrl",
@@ -33,7 +45,6 @@ const HARMLESS_EXPORTS = new Set([
   "useAuth",
   "useClerk",
   "UserButton",
-  "UserProfileView",
   "useUser",
 ]);
 
@@ -41,7 +52,7 @@ const HARMLESS_EXPORTS = new Set([
 function signInStarts(source: string): string[] {
   const taken = [
     ...source.matchAll(
-      /\b(?:import|export)\s+(?!type\b)([^;"']*?)\s+from\s+["']@clerk\/[^"']+["']/g,
+      /\b(?:import|export)\s+(?!type\b)([^;"']*?)\s+from\s+["'](?:@clerk\/[^"']+|app-t3clerk)["']/g,
     ),
   ].flatMap(([, clause = ""]) =>
     clause
@@ -84,11 +95,7 @@ async function surfacesOf(productName: string | undefined) {
     firstRun: availableMethods(EVERY_METHOD, true),
     firstRunLoading: likelyMethods(true),
     dialog: {
-      hidden: ["socialButtonsRoot", "dividerRow", "alternativeMethods"].filter(
-        (element) => elements[element] === "hidden",
-      ),
-      // The email code card alone: the second factor's link leads to the backup codes.
-      linksToOtherMethods: elements.footerAction__alternativeMethods ?? "everywhere",
+      elements: Object.fromEntries(FORK_ELEMENTS.map((element) => [element, elements[element]])),
       passkeys: [
         passkeys.isSupported(),
         await passkeys.isAutoFillSupported(),
@@ -112,9 +119,21 @@ describe("sign-in surfaces", () => {
       firstRun: ["email"],
       firstRunLoading: ["email"],
       dialog: {
-        hidden: ["socialButtonsRoot", "dividerRow", "alternativeMethods"],
-        linksToOtherMethods: {
-          ".cl-signIn-emailCode &, .cl-userVerification-emailCode &": { display: "none" },
+        elements: {
+          socialButtonsRoot: "hidden",
+          dividerRow: "hidden",
+          // Never the list or every link to it: an account with a password starts on that, and
+          // reaches the email code only through them.
+          alternativeMethods: undefined,
+          alternativeMethodsBlockButton: {
+            '&:has([data-localization-key$="blockButton__passkey"])': { display: "none" },
+          },
+          footerAction: undefined,
+          footerAction__alternativeMethods: {
+            ".cl-signIn-emailCode &, .cl-userVerification-emailCode &": { display: "none" },
+          },
+          menuButton__connectedAccounts: "hidden",
+          profileSectionPrimaryButton__passkeys: "hidden",
         },
         passkeys: [false, false, false],
       },
@@ -127,7 +146,10 @@ describe("sign-in surfaces", () => {
     expect(await surfacesOf(undefined)).toEqual({
       firstRun: ["github", "google", "email", "passkey"],
       firstRunLoading: ["github", "google", "email", "passkey"],
-      dialog: { hidden: [], linksToOtherMethods: "everywhere", passkeys: [true, true, true] },
+      dialog: {
+        elements: Object.fromEntries(FORK_ELEMENTS.map((element) => [element, undefined])),
+        passkeys: [true, true, true],
+      },
       desktop: true,
       browser: true,
     });
@@ -136,7 +158,7 @@ describe("sign-in surfaces", () => {
   // The cases above cover every surface only while nothing else starts a sign-in.
   it("are the only places in the clients that start one", () => {
     const apps = NodePath.resolve(import.meta.dirname, "../../../..");
-    const starts = ["web/src", "mobile/src"].flatMap((root) =>
+    const starts = ["web/src", "mobile/src", "mobile-nitro/src"].flatMap((root) =>
       NodeFS.readdirSync(NodePath.join(apps, root), { recursive: true })
         .map((file) => `${root}/${String(file).replaceAll("\\", "/")}`)
         .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file))
@@ -149,9 +171,11 @@ describe("sign-in surfaces", () => {
       "web/src/components/clerk/BrowserManagedAuthShell.tsx": ["ClerkProvider"],
       "web/src/components/clerk/ElectronManagedAuthShell.tsx": ["ClerkProvider"],
       "web/src/components/onboarding/DesktopSignInStep.tsx": ["client.signIn", "client.signIn"],
-      "mobile/src/features/cloud/AccountView.tsx": ["AuthView"],
+      "mobile/src/features/cloud/AccountView.tsx": ["AuthView", "UserProfileView"],
       "mobile/src/features/cloud/CloudAuthProvider.tsx": ["ClerkProvider"],
       "mobile/src/features/cloud/EmailSignInForm.tsx": ["useSignIn", "useSignUp"],
+      // Clerk's native sheet with every method: this client has no build of its own for a fork.
+      "mobile-nitro/src/state/cloud.ts": ["T3Clerk"],
     });
 
     const source = (file: string) => NodeFS.readFileSync(NodePath.join(apps, file), "utf8");
@@ -163,9 +187,9 @@ describe("sign-in surfaces", () => {
     expect(source("web/src/components/clerk/ElectronManagedAuthShell.tsx")).toMatch(
       /<ClerkProvider\b[^>]*\spasskeys=\{offeredPasskeys\(passkeys\)\}/,
     );
-    // Clerk's native screen offers every method, so a fork shows its own form in its place.
+    // Clerk's native screens offer every method, so a fork shows its own in their place.
     expect(source("mobile/src/features/cloud/AccountView.tsx")).toMatch(
-      /FORK_PRODUCT_NAME !== undefined \? \(\s*<EmailSignInForm\b[^>]*\/>\s*\) : \(\s*<AuthView\b/,
+      /FORK_PRODUCT_NAME !== undefined \? \(\s*shownSignedIn \? \(\s*<ForkAccountPage\b[^>]*\/>\s*\) : \(\s*<EmailSignInForm\b[^>]*\/>\s*\)\s*\) : shownSignedIn \? \(\s*<UserProfileView\b/,
     );
   });
 
