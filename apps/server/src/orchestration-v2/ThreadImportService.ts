@@ -180,6 +180,9 @@ const make = Effect.gen(function* () {
             snoozedAt: null,
             pinnedAt: input.pin?.pinnedAt ?? null,
             pinOrderKey: input.pin?.orderKey ?? null,
+            ...(input.relayedQuestions === undefined
+              ? {}
+              : { relayedQuestions: input.relayedQuestions }),
             activeOrderKey: null,
             lastVisitedAt: null,
             deletedAt: null,
