@@ -1,5 +1,6 @@
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ServerConfig } from "@t3tools/contracts/server";
+import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
   describeQueueHold,
   heldRunsReleasedBySend,
@@ -120,7 +121,9 @@ export function queueHoldNotice(
           isProviderDisabled: (instanceId) =>
             instanceDisabledForProject(config.settings, projection.thread.projectId, instanceId),
         }),
-    hasBackgroundWork: () => deriveThreadPendingBackgroundTasks(projection).length > 0,
+    // A watched pull request keeps no provider session busy, so it does not hold the queue.
+    hasBackgroundWork: () =>
+      deriveThreadPendingBackgroundTasks(projection).some((task) => !isPullRequestWatchTask(task)),
   });
   if (hold === null) return null;
   const reason = holdReason(

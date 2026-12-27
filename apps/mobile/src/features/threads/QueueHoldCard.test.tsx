@@ -56,6 +56,7 @@ vi.mock("../../state/use-atom-command", () => ({
     return AsyncResult.success(undefined);
   },
 }));
+vi.mock("../../state/use-composer-drafts", () => ({ useComposerDraftSettings: () => ({}) }));
 vi.mock("../agent-awareness/remoteRegistration", () => ({
   armAgentAwarenessLiveActivityForLocalWork: vi.fn(),
 }));

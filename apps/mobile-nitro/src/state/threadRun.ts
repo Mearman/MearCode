@@ -83,6 +83,7 @@ import {
 } from "./reviewComments.ts";
 import { shownRunStop } from "./shownRunStop.ts";
 import {
+  composerSettingsAtom,
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
@@ -233,7 +234,12 @@ export async function releaseHold(
     resumeQueue: () => resumeQueue(ref),
     retryWorkspacePreparation: (request) =>
       runAtomCommand(appAtomRegistry, threadEnvironment.retryWorkspacePreparation, request),
-    continueThread: async () => (await resumeThreadRun(ref, null)) ?? undefined,
+    // As the composer's Resume: with the model picked there.
+    continueThread: async () =>
+      (await resumeThreadRun(
+        ref,
+        appAtomRegistry.get(composerSettingsAtom(ref)).modelSelection ?? null,
+      )) ?? undefined,
   });
 }
 

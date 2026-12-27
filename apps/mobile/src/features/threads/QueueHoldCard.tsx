@@ -15,6 +15,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { type EnvironmentId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
@@ -22,6 +23,7 @@ import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useEnvironmentServerConfig, useQuietThreadShell } from "../../state/entities";
@@ -29,6 +31,7 @@ import { environmentServerConfigsAtom } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useComposerDraftSettings } from "../../state/use-composer-drafts";
 import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/remoteRegistration";
 import { useMissingWorkspace } from "./useThreadWorkspace";
 
@@ -55,6 +58,7 @@ export function QueueHoldCard(props: { readonly target: HoldTarget }) {
     reportFailure: false,
   });
   const startTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const draftSettings = useComposerDraftSettings(scopedThreadKey(environmentId, threadId));
   const [busy, setBusy] = useState(false);
   const notice = projection ? queueHoldNotice(projection, serverConfig, workspaceMissing, m) : null;
   if (notice === null || projection === undefined) return null;
@@ -67,7 +71,6 @@ export function QueueHoldCard(props: { readonly target: HoldTarget }) {
       return;
     }
     setBusy(true);
-    const { runtimeMode, interactionMode } = projection.thread;
     const result = await releaseQueueHold({
       environmentId,
       threadId,
@@ -76,12 +79,20 @@ export function QueueHoldCard(props: { readonly target: HoldTarget }) {
       retryWorkspacePreparation,
       continueThread: () =>
         resumeThread({
-          thread: { environmentId, id: threadId, runtimeMode, interactionMode },
+          thread: {
+            environmentId,
+            id: threadId,
+            runtimeMode: projection.thread.runtimeMode,
+            interactionMode: projection.thread.interactionMode,
+          },
           resumableRunId: action.kind === "continue_limited_run" ? action.runId : null,
-          queueHeld: true,
-          runtimeMode,
-          interactionMode,
-          modelSelection: null,
+          queueHeld: projection.runs.some(
+            (run) => run.status === "queued" && run.queueHeld === true,
+          ),
+          // As the composer's Resume: with what is picked there.
+          runtimeMode: draftSettings.runtimeMode ?? projection.thread.runtimeMode,
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          modelSelection: draftSettings.modelSelection ?? null,
           messageId: MessageId.make(uuidv4()),
           createdAt: new Date().toISOString(),
           setRuntimeMode,

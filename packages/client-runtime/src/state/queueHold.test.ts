@@ -23,7 +23,7 @@ import {
   queueHoldNotice,
   releaseQueueHold,
 } from "./queueHold.ts";
-import { canResumeThread } from "./threadExecution.ts";
+import { canResumeThread, deriveThreadPendingBackgroundTasks } from "./threadExecution.ts";
 
 const now = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
 const { providerInstanceId, modelSelection, id: threadId } = v2Projection.thread;
@@ -167,6 +167,9 @@ describe("the step that has to come before the queue can go on", () => {
     expect(queueHoldNotice(input, config(), false)?.action).toMatchObject({ runId: "run:1" });
     // Continuing that run would only queue behind it.
     expect(canResumeThread(input, failedSetup.id, true)).toBe(false);
+    // A later run had its workspace, so that one can still be continued.
+    const later = run(3, { status: "interrupted", startedAt: now, completedAt: now });
+    expect(canResumeThread(projection([failedSetup, held(2), later]), later.id, true)).toBe(true);
     const bound = { ...input, thread: { ...input.thread, worktreePath: "/worktree" } };
     expect(notice(bound)?.action).toBe("resume");
   });
@@ -210,6 +213,36 @@ describe("the step that has to come before the queue can go on", () => {
       action: "open_provider_settings",
     });
     expect(notice(input)).toMatchObject({ hint: null, action: "resume" });
+  });
+
+  it("does not wait for a pull request watch to end", () => {
+    const watching = {
+      ...v2Projection.thread,
+      pullRequests: [
+        {
+          host: "example.com",
+          repository: "owner/repo",
+          number: 1,
+          url: "https://example.com/owner/repo/pull/1",
+          source: "manual",
+          linkedAt: "2026-01-01T00:00:00.000Z",
+          snapshot: null,
+          stack: null,
+          watch: {
+            startedAt: "2026-01-01T00:00:00.000Z",
+            headSha: "a",
+            failedChecks: [],
+            passed: false,
+            passedChecks: [],
+          },
+        },
+      ],
+    } as unknown as OrchestrationV2ThreadProjection["thread"];
+    const input = projection([ended("completed"), held(2, "background_work")], {
+      thread: watching,
+    });
+    expect(deriveThreadPendingBackgroundTasks(input)).toHaveLength(1);
+    expect(notice(input)?.action).toBe("resume");
   });
 
   it("offers no button while the workspace folder is missing", () => {

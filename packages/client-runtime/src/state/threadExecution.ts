@@ -502,14 +502,21 @@ function runProviderSession(
 /**
  * Whether Resume can start: the run's continuation, else the held queue. The server refuses that
  * continuation while any request is pending, so the queue must not be released in its place. It
- * refuses both while a worktree setup has to be retried first.
+ * refuses the queue while a worktree setup has to be retried, and holds a continuation of that setup
+ * behind it; one of a later run still starts.
  */
 export function canResumeThread(
   projection: Pick<ThreadStructure, "thread" | "runs" | "runtimeRequests">,
   resumableRunId: RunId | null,
   queueHeld: boolean,
 ): boolean {
-  if (pendingWorktreeSetupRun(projection) !== undefined) return false;
+  const pendingSetup = pendingWorktreeSetupRun(projection);
+  if (
+    pendingSetup !== undefined &&
+    (resumableRunId === null || resumableRunId === pendingSetup.id)
+  ) {
+    return false;
+  }
   if (resumableRunId === null) return queueHeld;
   return !projection.runtimeRequests.some((request) => request.status === "pending");
 }
