@@ -189,6 +189,7 @@ import { CheckpointServiceV2 } from "./CheckpointService.ts";
 import { CUT_DURING_SETUP_SUFFIX, isCommandDecision, refusalReason } from "./CommandRefusal.ts";
 import {
   CanRememberProjectApproval,
+  canJoinRunningTurn,
   CommandPolicyV2,
   followUpOwnerRun,
   goalCommandStopsActiveRun,
@@ -9615,11 +9616,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     // An explicit restart that Stop reached has only its start left, so it
     // queues behind the stopping run like any other start.
+    let startQueuesBecause: QueuedSendReason = "turn_ending";
     if (
       dispatchMode.type === "restart_active" &&
       (yield* stopReachedRun(command, command.threadId, dispatchMode.targetRunId))
     ) {
       dispatchMode = { type: "start_immediately" };
+      startQueuesBecause = "turn_stopping";
     }
     // A scheduled steer-or-start send never stops, restarts or skips the turn it would join.
     // Decided under the thread lock, so a request or model switch since the scheduler's read counts.
@@ -10056,18 +10059,45 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       dispatchMode.type === "queue_after_active";
     const shouldQueue = queueBehindRun !== undefined && startsOrQueuesRun;
     // A start that finds the thread busy after all queues too, and records why.
-    const queuedBecause: QueuedSendReason | null =
+    const askedToJoinTurn =
+      command.deliveryIntent !== undefined ||
+      command.dispatchMode.type === "steer_active" ||
+      command.dispatchMode.type === "restart_active";
+    let queuedBecause: QueuedSendReason | null =
       dispatchMode.type === "queue_after_active"
-        ? dispatchMode.because
-        : command.deliveryIntent === undefined
+        ? (dispatchMode.because ??
+          (command.steerFollowUpOfRunId === undefined ? null : "steer_unread"))
+        : !askedToJoinTurn
           ? null
           : activeRun !== undefined
-            ? "turn_ending"
+            ? startQueuesBecause
             : worktreeMissingRun !== undefined
               ? "worktree_missing"
               : deferredRun !== undefined
                 ? "rewinding"
                 : null;
+    // A reason that holds for the whole turn outranks what the turn was doing at the send.
+    if (queuedBecause !== null && activeRun !== undefined) {
+      if (freshContext || command.outputSchema !== undefined) {
+        queuedBecause = "needs_own_turn";
+      } else if (
+        (queuedBecause === "turn_starting" || queuedBecause === "turn_ending") &&
+        (command.deliveryIntent === "auto" || command.deliveryIntent === "steer")
+      ) {
+        // Before the provider session starts, the adapter's capabilities stand in for its own.
+        const turns =
+          providerTurnCapabilities(projection, activeRun) ??
+          (yield* providerAdapters.get(activeRun.providerInstanceId).pipe(
+            Effect.flatMap((adapter) => adapter.getCapabilities()),
+            Effect.map((capabilities) => capabilities.turns),
+            // The message queues either way, so an unavailable provider must not refuse it.
+            Effect.orElseSucceed(() => undefined),
+          ));
+        if (turns !== undefined && !canJoinRunningTurn(turns, command.deliveryIntent)) {
+          queuedBecause = "provider_cannot_steer";
+        }
+      }
+    }
     // An explicit pick queued ahead reaches the thread only when its run starts. A goal or
     // restart command that stops the active run goes first, so nothing queued applies before it.
     // Buffered provider wakes drain output their own provider already produced.

@@ -826,7 +826,7 @@ export const orchestratorMcpQueuedSendFields = {
   /** Why it has not started, and what holds it, as `t3_queue` lists them. */
   waitReason: Schema.optional(Schema.String),
   holdCause: Schema.optional(Schema.String),
-  /** Why it queued instead of joining the running turn. Absent when it was sent to queue: by `mode`, or as a steer that `freshContext` or `outputSchema` turned into one. */
+  /** Why it queued instead of joining the running turn. Absent when it was sent to queue: by `mode`, or as a steer or restart that `freshContext` or `outputSchema` turned into one. */
   queuedBecause: Schema.optional(Schema.String),
 };
 

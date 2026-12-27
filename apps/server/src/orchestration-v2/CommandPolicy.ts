@@ -201,6 +201,19 @@ export function providerSwitchWaitsForTurn(
   );
 }
 
+/** Whether a provider can take a message sent with this intent while its turn runs, whatever the turn is doing now. */
+export function canJoinRunningTurn(
+  turns: OrchestrationV2ProviderCapabilities["turns"],
+  deliveryIntent: "auto" | "steer",
+): boolean {
+  return (
+    turns.supportsActiveSteering ||
+    (deliveryIntent === "steer"
+      ? !providerSwitchWaitsForTurn(turns)
+      : !turns.supportsQueuedMessages && turns.supportsSteeringByInterruptRestart)
+  );
+}
+
 export function providerTurnCapabilities(
   projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "providerSessions">,
   run: OrchestrationV2Run,
