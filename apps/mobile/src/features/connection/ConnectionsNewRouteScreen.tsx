@@ -217,7 +217,7 @@ function PairingForm({
     if (!mountedRef.current) return;
     setIsSubmitting(false);
     setSubmitError(outcome.error);
-    if (!navigation.isFocused()) return;
+    if (outcome.cancelled === true || !navigation.isFocused()) return;
     void Haptics.notificationAsync(
       outcome.ok
         ? Haptics.NotificationFeedbackType.Success

@@ -61,6 +61,8 @@ export interface PairingOutcome {
   readonly ok: boolean;
   /** Shown beside the pairing form; null when the failure got its own dialog. */
   readonly error: string | null;
+  /** The person chose not to pair, which is not a failure to report. */
+  readonly cancelled?: true;
 }
 
 /** Resolves null when the person cancels, or another dialog replaces this one. */
@@ -105,7 +107,7 @@ export async function pairEnvironment(
     : savedEnvironmentClaim(Cause.squash(result.cause));
   if (claim !== null) {
     const choice = await askAboutSavedEnvironment(claim, m);
-    if (choice === null) return { ok: false, error: null };
+    if (choice === null) return { ok: false, error: null, cancelled: true };
     result = await runAtomCommand(
       appAtomRegistry,
       connectPairingUrlCommand,
