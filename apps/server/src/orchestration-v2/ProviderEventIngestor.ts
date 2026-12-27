@@ -47,6 +47,7 @@ import { isLaunchNoticeItem } from "./NotificationMailbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failure";
+import type { RestorableRun } from "./RecordHealing.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
 import { capToolItemForStorage } from "./toolItemStorage.ts";
@@ -169,7 +170,11 @@ function runsOffNativeBranch(input: {
   readonly providerThreadId: ProviderThreadId;
   readonly retainedNativeTurnIds: ReadonlySet<string>;
   readonly reportingRunId: RunId | undefined;
-}): ReadonlyArray<OrchestrationV2Run> {
+  readonly setAsideRuns: ReadonlyArray<RestorableRun>;
+}): {
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly setAsideRunIds: ReadonlyArray<string>;
+} {
   const { attempts, providerTurns, runs } = input.projection;
   const attemptById = new Map<string, (typeof attempts)[number]>();
   for (const attempt of attempts) {
@@ -200,23 +205,27 @@ function runsOffNativeBranch(input: {
     run.providerThreadId === input.providerThreadId &&
     run.id !== input.reportingRunId &&
     CONVERSATION_RUN_STATUSES.has(run.status)
-      ? [{ run, nativeTurnId: nativeTurnId(run) }]
+      ? [{ run, ordinal: run.ordinal, nativeTurnId: nativeTurnId(run) }]
       : [],
   );
-  const lastRetainedOrdinal = settled.reduce(
-    (last, { run, nativeTurnId }) =>
+  const setAside = input.setAsideRuns.filter(
+    (run) => run.providerThreadId === input.providerThreadId,
+  );
+  const lastRetainedOrdinal = [...settled, ...setAside].reduce(
+    (last, { ordinal, nativeTurnId }) =>
       nativeTurnId !== null && input.retainedNativeTurnIds.has(nativeTurnId)
-        ? Math.max(last, run.ordinal)
+        ? Math.max(last, ordinal)
         : last,
     0,
   );
-  return settled
-    .filter(({ run, nativeTurnId }) =>
-      nativeTurnId === null
-        ? run.ordinal > lastRetainedOrdinal
-        : !input.retainedNativeTurnIds.has(nativeTurnId),
-    )
-    .map(({ run }) => run);
+  const isOffBranch = (turn: { readonly ordinal: number; readonly nativeTurnId: string | null }) =>
+    turn.nativeTurnId === null
+      ? turn.ordinal > lastRetainedOrdinal
+      : !input.retainedNativeTurnIds.has(turn.nativeTurnId);
+  return {
+    runs: settled.filter(isOffBranch).map(({ run }) => run),
+    setAsideRunIds: setAside.filter(isOffBranch).map((run) => run.id),
+  };
 }
 
 export interface ProviderEventIngestInput {
@@ -598,6 +607,9 @@ export const layer: Layer.Layer<
       );
     });
 
+    /** The turns that a native rewind discards, shown or set aside, by the event that reports it. */
+    const discardedRunIdsByEvent = new WeakMap<OrchestrationV2DomainEvent, ReadonlyArray<string>>();
+
     /** Retire rewound runs like CheckpointRollbackService; retain the reporting run and its lastRunOrdinal. */
     const rollBackRewoundRuns = Effect.fn("ProviderEventIngestor.rollBackRewoundRuns")(function* (
       input: ProviderEventIngestInput,
@@ -614,13 +626,15 @@ export const layer: Layer.Layer<
         "nodes",
         "checkpoints",
       ]);
-      const runs = runsOffNativeBranch({
+      const { runs, setAsideRunIds } = runsOffNativeBranch({
         projection,
         providerThreadId: rewind.providerThreadId,
         retainedNativeTurnIds: rewind.retainedNativeTurnIds,
         reportingRunId: input.runId,
+        setAsideRuns: yield* projections.getRestorableRuns(rewind.threadId),
       });
-      if (runs.length === 0) return [];
+      const discardedRunIds = [...runs.map((run) => run.id), ...setAsideRunIds];
+      if (runs.length === 0) return { events: [], discardedRunIds };
       const now = yield* DateTime.now;
       const eventId = () =>
         idAllocator.allocate.event({
@@ -668,7 +682,7 @@ export const layer: Layer.Layer<
           });
         }
       }
-      return events;
+      return { events, discardedRunIds };
     });
 
     const normalize: (
@@ -755,16 +769,16 @@ export const layer: Layer.Layer<
                 threadId,
                 payload: input.event.providerThread,
               });
-              return input.event.retainedNativeTurnIds === undefined
-                ? [updated]
-                : [
-                    updated,
-                    ...(yield* rollBackRewoundRuns(input, {
-                      threadId,
-                      providerThreadId: input.event.providerThread.id,
-                      retainedNativeTurnIds: new Set(input.event.retainedNativeTurnIds),
-                    })),
-                  ];
+              if (input.event.retainedNativeTurnIds === undefined) return [updated];
+              const rewound = yield* rollBackRewoundRuns(input, {
+                threadId,
+                providerThreadId: input.event.providerThread.id,
+                retainedNativeTurnIds: new Set(input.event.retainedNativeTurnIds),
+              });
+              if (rewound.discardedRunIds.length > 0) {
+                discardedRunIdsByEvent.set(updated, rewound.discardedRunIds);
+              }
+              return [updated, ...rewound.events];
             }
             case "provider_turn.updated":
               if (yield* repeatsEndedRootTurn(input, input.event)) return [];
@@ -1029,6 +1043,71 @@ export const layer: Layer.Layer<
           ),
       );
 
+    /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
+    const writeNormalized = Effect.fnUntraced(function* (
+      input: Parameters<ProviderEventIngestorV2Shape["ingestNormalized"]>[0],
+      events: ReadonlyArray<OrchestrationV2DomainEvent>,
+      compareAtCommit: boolean,
+    ) {
+      const guardPendingRequestCancellations =
+        input.event.type === "turn.terminal" ||
+        input.event.type === "provider_turn.updated" ||
+        (input.event.type === "runtime_request.updated" &&
+          input.event.runtimeRequest.kind === "user_input");
+      const mapWriteError = (cause: unknown) =>
+        new ProviderEventPublishError({
+          providerSessionId: input.providerSessionId,
+          eventCount: events.length,
+          cause,
+        });
+      if (input.writeIfProviderThreadOwner !== undefined) {
+        const ownerResult = yield* eventSink
+          .writeIfProviderThreadOwner({
+            guardPendingRequestCancellations,
+            ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
+            ...input.writeIfProviderThreadOwner,
+            events,
+          })
+          .pipe(retryLockTimeout, Effect.mapError(mapWriteError));
+        return ownerResult.storedEvents;
+      }
+      if (input.writeIfRunCurrent === undefined) {
+        const update = events[0];
+        return yield* eventSink
+          .write({
+            ...(compareAtCommit && { skipUnchangedNode: true }),
+            ...(input.keepLaterEnd === true && {
+              onlyIf: endedAfterSnapshot(input).pipe(
+                Effect.map((ended) => !ended),
+                Effect.orDie,
+              ),
+            }),
+            ...(events.every((event) => decodedEvents.has(event)) && { decoded: true }),
+            guardPendingRequestCancellations,
+            ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
+            ...(input.event.type === "steer.updated" &&
+            input.event.status === "completed" &&
+            input.event.atPromptStart &&
+            update?.type === "turn-item.updated" &&
+            update.payload.type === "user_message"
+              ? { moveTurnItemToEnd: update.payload.id }
+              : {}),
+            events,
+          })
+          .pipe(retryLockTimeout, Effect.mapError(mapWriteError));
+      }
+      const result = yield* eventSink
+        .writeIfRunCurrent({
+          guardPendingRequestCancellations,
+          ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
+          threadId: input.threadId,
+          ...input.writeIfRunCurrent,
+          events,
+        })
+        .pipe(retryLockTimeout, Effect.mapError(mapWriteError));
+      return result.storedEvents;
+    });
+
     return ProviderEventIngestorV2.of({
       normalize,
       ingestNormalized:
@@ -1042,66 +1121,34 @@ export const layer: Layer.Layer<
               input.writeIfRunCurrent === undefined &&
               input.writeIfProviderThreadOwner === undefined;
             const events = yield* normalize(input, compareAtCommit);
-            if (events.length === 0) {
+            const [first] = events;
+            if (first === undefined) {
               return [];
             }
-            const guardPendingRequestCancellations =
-              input.event.type === "turn.terminal" ||
-              input.event.type === "provider_turn.updated" ||
-              (input.event.type === "runtime_request.updated" &&
-                input.event.runtimeRequest.kind === "user_input");
-            const mapWriteError = (cause: unknown) =>
-              new ProviderEventPublishError({
-                providerSessionId: input.providerSessionId,
-                eventCount: events.length,
-                cause,
-              });
-            if (input.writeIfProviderThreadOwner !== undefined) {
-              const ownerResult = yield* eventSink
-                .writeIfProviderThreadOwner({
-                  guardPendingRequestCancellations,
-                  ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
-                  ...input.writeIfProviderThreadOwner,
-                  events,
-                })
-                .pipe(retryLockTimeout, Effect.mapError(mapWriteError));
-              return ownerResult.storedEvents;
+            const discardedRunIds = discardedRunIdsByEvent.get(first);
+            if (discardedRunIds === undefined) {
+              return yield* writeNormalized(input, events, compareAtCommit);
             }
-            if (input.writeIfRunCurrent === undefined) {
-              const update = events[0];
-              return yield* eventSink
-                .write({
-                  ...(compareAtCommit && { skipUnchangedNode: true }),
-                  ...(input.keepLaterEnd === true && {
-                    onlyIf: endedAfterSnapshot(input).pipe(
-                      Effect.map((ended) => !ended),
-                      Effect.orDie,
-                    ),
-                  }),
-                  ...(events.every((event) => decodedEvents.has(event)) && { decoded: true }),
-                  guardPendingRequestCancellations,
-                  ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
-                  ...(input.event.type === "steer.updated" &&
-                  input.event.status === "completed" &&
-                  input.event.atPromptStart &&
-                  update?.type === "turn-item.updated" &&
-                  update.payload.type === "user_message"
-                    ? { moveTurnItemToEnd: update.payload.id }
-                    : {}),
-                  events,
-                })
-                .pipe(retryLockTimeout, Effect.mapError(mapWriteError));
-            }
-            const result = yield* eventSink
-              .writeIfRunCurrent({
-                guardPendingRequestCancellations,
-                ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
-                threadId: input.threadId,
-                ...input.writeIfRunCurrent,
-                events,
-              })
-              .pipe(retryLockTimeout, Effect.mapError(mapWriteError));
-            return result.storedEvents;
+            return yield* eventSink
+              .withProviderBatch(
+                writeNormalized(input, events, compareAtCommit).pipe(
+                  Effect.tap((storedEvents) =>
+                    storedEvents.length === 0
+                      ? Effect.void
+                      : projections.discardSetAsideRuns(first.threadId, discardedRunIds),
+                  ),
+                ),
+              )
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderEventPublishError({
+                      providerSessionId: input.providerSessionId,
+                      eventCount: events.length,
+                      cause,
+                    }),
+                ),
+              );
           },
           (effect, input) =>
             effect.pipe(

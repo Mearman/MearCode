@@ -700,7 +700,15 @@ export const layer: Layer.Layer<
               );
             }
           }
-          yield* eventSink.write({ events });
+          const setAsideRuns = yield* projections.getRestorableRuns(input.threadId);
+          yield* eventSink.withProviderBatch(
+            projections
+              .discardSetAsideRuns(input.threadId, [
+                ...freshContext.runsToRollback.map((run) => run.id),
+                ...setAsideRuns.flatMap((run) => (run.ordinal > targetOrdinal ? [run.id] : [])),
+              ])
+              .pipe(Effect.andThen(eventSink.write({ events }))),
+          );
           return freshContext;
         }),
       );

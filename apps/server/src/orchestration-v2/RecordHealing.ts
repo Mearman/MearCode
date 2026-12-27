@@ -1152,6 +1152,57 @@ export const healThread = Effect.fn("RecordHealing.healThread")(function* (
   } satisfies ThreadHeal;
 });
 
+/** A turn that was set aside whole, and that a build which reads it could put back. */
+export interface RestorableRun {
+  readonly id: string;
+  readonly ordinal: number;
+  readonly providerThreadId: string | null;
+  /** The provider's own lasting name of the turn, where its record tells it. */
+  readonly nativeTurnId: string | null;
+}
+
+export const readRestorableRuns = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+  sql<RestorableRun>`
+    SELECT record_id AS id, json_extract(columns_json, '$.ordinal') AS ordinal,
+      json_extract(columns_json, '$.provider_thread_id') AS "providerThreadId", (
+        SELECT CASE WHEN json_valid(turn.payload_json)
+          THEN CASE json_extract(turn.payload_json, '$.nativeTurnRef.strength') WHEN 'strong'
+            THEN json_extract(turn.payload_json, '$.nativeTurnRef.nativeId') END END
+        FROM fork_healed_records AS turn
+        WHERE turn.thread_id = ${threadId} AND turn.record_kind = 'provider_turns'
+          AND turn.unit = run.unit
+        ORDER BY turn.healed_id LIMIT 1
+      ) AS "nativeTurnId"
+    FROM fork_healed_records AS run
+    WHERE thread_id = ${threadId} AND record_kind = 'runs' AND restorable = 1
+      AND replacement_json IS NULL
+    ORDER BY ordinal
+  `;
+
+/** Keeps every record that was set aside from the turns, whole or alone, from coming back. */
+export const discardSetAsideRuns = (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  runIds: ReadonlyArray<string>,
+) => sql`
+  WITH discarded(run_id) AS (SELECT value FROM json_each(${JSON.stringify(runIds)}))
+  UPDATE fork_healed_records SET restorable = 0
+  WHERE thread_id = ${threadId} AND restorable = 1 AND (
+    unit IN (
+      SELECT unit FROM fork_healed_records
+      WHERE thread_id = ${threadId} AND record_kind = 'runs' AND record_id IN discarded
+    )
+    OR json_extract(columns_json, '$.run_id') IN discarded
+    OR json_extract(columns_json, '$.target_run_id') IN discarded
+    OR json_extract(columns_json, '$.run_attempt_id') IN (
+      SELECT attempt_id FROM orchestration_v2_projection_run_attempts WHERE run_id IN discarded
+    )
+    OR (record_kind = 'runtime_requests' AND json_extract(columns_json, '$.node_id') IN (
+      SELECT node_id FROM orchestration_v2_projection_nodes WHERE run_id IN discarded
+    ))
+  )
+`;
+
 /** The highest number a set-aside record of the thread holds, so that no new one repeats it. */
 export const readSetAsideOrdinals = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
   Effect.map(

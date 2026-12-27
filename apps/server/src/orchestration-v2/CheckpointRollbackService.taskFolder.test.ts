@@ -24,6 +24,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -166,6 +167,7 @@ const layerFor = (state: State) => {
     Layer.provide(layerNode),
   );
   return Layer.mergeAll(
+    layerDatabase,
     layerGit,
     layerTaskFolders,
     layerRuntime,
@@ -534,6 +536,51 @@ it.live("rewinds the project folder and every repository a discarded turn change
         shop: [],
         api: ["a.txt"],
       });
+    }),
+  ),
+);
+
+it.live("a turn that was set aside does not come back once the thread is rewound past it", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, write } = thread;
+      const sql = yield* SqlClient.SqlClient;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      for (const ordinal of [1, 2, 3, 4]) {
+        yield* thread.turn(ordinal, write(path.join(folders.shop, "a.txt"), String(ordinal)));
+      }
+      const asideIds = [2, 4].map((ordinal) => `attempt:rewind:${ordinal}`);
+      const attempts = yield* sql<{ readonly attempt_id: string; readonly payload_json: string }>`
+        SELECT attempt_id, payload_json FROM orchestration_v2_projection_run_attempts
+        WHERE attempt_id IN ${sql.in(asideIds)}
+      `;
+      yield* sql`UPDATE orchestration_v2_projection_run_attempts SET payload_json = '{}'
+        WHERE attempt_id IN ${sql.in(asideIds)}`;
+      yield* projections.healThread(threadId, yield* DateTime.now);
+      assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed"]);
+
+      yield* thread.rewind(3);
+
+      // As if a later build read what this one refused.
+      for (const { attempt_id, payload_json } of attempts) {
+        yield* sql`UPDATE fork_healed_records SET payload_json = ${payload_json}
+          WHERE record_id = ${attempt_id}`;
+      }
+      yield* sql`UPDATE fork_healed_records SET tried_build = 'earlier'`;
+      yield* projections.healThread(threadId, yield* DateTime.now);
+      assert.deepEqual(
+        (yield* thread.records).runs.map((run) => [run.ordinal, run.status]).toSorted(),
+        [
+          [1, "completed"],
+          [2, "completed"],
+          [3, "completed"],
+        ],
+      );
+      // The original is kept, though it no longer returns.
+      assert.deepEqual(
+        yield* sql`SELECT record_id FROM fork_healed_records WHERE record_kind = 'runs'`,
+        [{ record_id: "run:rewind:4" }],
+      );
     }),
   ),
 );

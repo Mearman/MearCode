@@ -85,7 +85,7 @@ The original goes into a fork table (#155) in the same transaction as the change
 
 - The copy holds conversation text, so it is removed when its thread is purged, and never appears in a log or a diagnostic report. A home import does not carry these copies. The home it was copied from still has them.
 - **An original may be good.** A newer build may have written it, or a faulty release may refuse valid rows. When a different build opens the thread and can decode an original, it puts it back. This applies to set-aside and to repaired rows, and only if nothing else has changed the row or taken its key since.
-- **Only finished records come back.** An original that is running, queued, pending or open stays a copy to read, and so do provider sessions, provider threads and anything that SR2 renumbered. A run comes back with its finished records, or not at all. So putting back starts and resumes nothing.
+- **Only finished records come back.** An original that is running, queued, pending or open stays a copy to read, and so do provider sessions, provider threads and anything that SR2 renumbered. A run comes back with its finished records, or not at all. So putting back starts and resumes nothing. A turn that was set aside does not come back once the thread is rewound past it, by a person or by the agent, since only the turns still in the thread are marked as rolled back.
 - Each build tries an original once. The try counts only after it is saved.
 
 ### Report

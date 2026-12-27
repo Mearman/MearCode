@@ -1510,6 +1510,18 @@ export interface ProjectionStoreV2Shape {
     },
     ProjectionStoreV2Error
   >;
+  /** The finished turns set aside from the thread that a later build could put back. */
+  readonly getRestorableRuns: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<RecordHealing.RestorableRun>, ProjectionStoreV2Error>;
+  /**
+   * Keeps what was set aside from the turns out of the thread for good. Runs in the write
+   * transaction of the rewind that discards them.
+   */
+  readonly discardSetAsideRuns: (
+    threadId: ThreadId,
+    runIds: ReadonlyArray<string>,
+  ) => Effect.Effect<void, ProjectionStoreV2Error>;
   readonly getThreadSnapshot: (threadId: ThreadId) => Effect.Effect<
     {
       readonly schemaVersion: number;
@@ -16525,6 +16537,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getSetAsideOrdinals: (threadId) =>
         RecordHealing.readSetAsideOrdinals(sql, threadId).pipe(
           Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+        ),
+      getRestorableRuns: (threadId) =>
+        RecordHealing.readRestorableRuns(sql, threadId).pipe(
+          Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+        ),
+      discardSetAsideRuns: (threadId, runIds) =>
+        RecordHealing.discardSetAsideRuns(sql, threadId, runIds).pipe(
+          Effect.asVoid,
+          Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
         ),
       getThreadSnapshot: readOnReader(getThreadSnapshot),
       getThreadSnapshotWindow: readOnReader(getThreadSnapshotWindow),
