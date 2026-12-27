@@ -188,7 +188,7 @@ describe("all environment shells bootstrapped", () => {
     ).toBe(true);
   });
 
-  /** Both machines connected as the fake clock started. */
+  /** Both machines connected at `CONNECTED_AT`. */
   function connectedRegistry(shells: Record<EnvironmentId, EnvironmentShellState["status"]>) {
     const connected: SupervisorConnectionState = {
       ...connectionState("connected"),
@@ -232,12 +232,11 @@ describe("all environment shells bootstrapped", () => {
   });
 
   it("counts the grace from the connection, and goes on with saved lists alone", () => {
-    vi.useFakeTimers({ now: CONNECTED_AT });
+    // Both connected long before anything reads the atoms.
+    vi.useFakeTimers({ now: CONNECTED_AT + SILENT_ENVIRONMENT_GRACE_MS });
     const saved = connectedRegistry({ [LOCAL]: "cached", [REMOTE]: "synchronizing" });
     const nothing = connectedRegistry({ [LOCAL]: "empty", [REMOTE]: "empty" });
     try {
-      // Nothing read the atoms meanwhile.
-      vi.advanceTimersByTime(SILENT_ENVIRONMENT_GRACE_MS);
       expect(saved.get(allReachableShellsLiveAtom)).toBe(true);
       expect(nothing.get(allReachableShellsLiveAtom)).toBe(false);
     } finally {
