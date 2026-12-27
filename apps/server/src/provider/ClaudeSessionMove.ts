@@ -115,6 +115,7 @@ export const makeClaudeSessionMove = ({
                 if (portable === undefined) continue;
                 conversation ||= portable.conversation;
                 missing.delete(portable.uuid);
+                if (typeof portable.copyOf === "string") missing.delete(portable.copyOf);
                 text += `${portable.line}\n`;
               }
               const bytes = Buffer.from(text);

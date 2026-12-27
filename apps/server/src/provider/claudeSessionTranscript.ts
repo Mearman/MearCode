@@ -71,7 +71,7 @@ const portableBlock = (block: Json, finished: ReadonlySet<string>): ReadonlyArra
 
 const portableMessage = (record: Json, finished: ReadonlySet<string>) => {
   if (record.type !== "user" && record.type !== "assistant") return undefined;
-  if (record.isSidechain === true || !isObject(record.message)) return undefined;
+  if (!isObject(record.message)) return undefined;
   const { message } = record;
   if (message.role !== record.type) return undefined;
   const content = Array.isArray(message.content)
@@ -114,6 +114,8 @@ const portableEntry = (record: Json, finished: ReadonlySet<string>): Json => {
 export interface PortableClaudeLine {
   readonly line: string;
   readonly uuid: string;
+  /** The id the entry had in the session that this one was copied from. */
+  readonly copyOf: unknown;
   /** Whether it holds part of the conversation, not only a place in the chain. */
   readonly conversation: boolean;
 }
@@ -131,12 +133,15 @@ export const portableClaudeLine = (
 ): PortableClaudeLine | undefined => {
   const record = parseRecord(line);
   if (record === undefined || typeof record.uuid !== "string") return undefined;
+  // A subagent's own chain. As the newest entry it could be taken for the end of the conversation.
+  if (record.isSidechain === true) return undefined;
   const entry = portableEntry(record, finished);
   return {
     line: withoutWebhookUrlToken(
       encodeLine({ ...pick(record, LINK_FIELDS), isSidechain: false, ...entry, ...target }),
     ),
     uuid: record.uuid,
+    copyOf: isObject(record.forkedFrom) ? record.forkedFrom.messageUuid : undefined,
     conversation: entry.type === "user" || entry.type === "assistant",
   };
 };

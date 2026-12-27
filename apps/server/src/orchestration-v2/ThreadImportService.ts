@@ -100,8 +100,10 @@ type NativeSessionImport =
       readonly type: "adopted";
       readonly providerThread: OrchestrationV2ProviderThread;
       readonly undo: Effect.Effect<void>;
+      /** Throws the upload away, once the thread is written and no retry needs it. */
+      readonly commit: Effect.Effect<void>;
     }
-  | { readonly type: "left"; readonly reason: string };
+  | { readonly type: "left"; readonly reason: string; readonly commit?: Effect.Effect<void> };
 
 /**
  * Creates a thread here from another environment's conversation. Its history is run-less and
@@ -212,8 +214,14 @@ const make = Effect.gen(function* () {
         createdAt: now,
         updatedAt: now,
       };
-      return { type: "adopted", providerThread, undo } satisfies NativeSessionImport;
-    }).pipe(Effect.ensuring(file.discard));
+      return { type: "adopted", providerThread, undo, commit: file.discard } as const;
+    }).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("thread-import.session-refused", { threadId, cause }).pipe(
+          Effect.as({ type: "left", reason: cause.message, commit: file.discard } as const),
+        ),
+      ),
+    );
   });
 
   /** A session that cannot be read never fails the import: the transcript came with it. */
@@ -287,9 +295,10 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })));
         let landed = existing;
         let workspace: ImportedWorkspace | undefined;
+        let session: NativeSessionImport | undefined;
         if (existing === null) {
           workspace = input.workspace === undefined ? undefined : yield* input.workspace(threadId);
-          const session = yield* nativeSessionFor(
+          session = yield* nativeSessionFor(
             threadId,
             input,
             workspace?.worktreePath ?? input.worktreePath,
@@ -386,7 +395,12 @@ const make = Effect.gen(function* () {
               Effect.onInterrupt(() =>
                 threads.getThreadShell(threadId).pipe(
                   Effect.flatMap((written) =>
-                    written === null ? undo : (workspace?.commit ?? Effect.void),
+                    written === null
+                      ? undo
+                      : Effect.andThen(
+                          workspace?.commit ?? Effect.void,
+                          session?.commit ?? Effect.void,
+                        ),
                   ),
                   // A lookup that fails says nothing about the write: keep the checkout.
                   Effect.ignore,
@@ -409,6 +423,9 @@ const make = Effect.gen(function* () {
         }
         if (workspace?.commit !== undefined) {
           yield* workspace.commit;
+        }
+        if (session?.commit !== undefined) {
+          yield* session.commit;
         }
         return landed === null;
       }),

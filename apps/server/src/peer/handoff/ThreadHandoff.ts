@@ -9,6 +9,7 @@ import {
 import {
   isDeliveredProviderTurn,
   isMovedThreadId,
+  latestProviderTurnForAttempt,
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   type OrchestrationV2AppThread,
   type OrchestrationV2ThreadHandoff,
@@ -684,18 +685,19 @@ const make = Effect.gen(function* () {
       if (sessionMove === "unsupported") {
         return { left: "This agent's sessions cannot move to another machine." };
       }
-      const lastRun = runs.findLast((run) => run.status !== "rolled_back");
-      const lastTurn = providerTurns
-        .filter((turn) => turn.providerThreadId === native.id)
-        .toSorted((left, right) => left.ordinal - right.ordinal)
-        .at(-1);
+      // A queued message that was cancelled leaves a run that never started, and nothing to miss.
+      const lastRun = runs.findLast(
+        (run) =>
+          run.status !== "rolled_back" && !(run.status === "cancelled" && run.startedAt === null),
+      );
+      const lastTurn = latestProviderTurnForAttempt(providerTurns, lastRun?.activeAttemptId);
       // A failed or stopped start, or a change of agent, leaves the session behind the thread.
       const complete =
         native.status !== "error" &&
         native.providerInstanceId === instanceId &&
         (lastRun === undefined ||
-          (lastTurn !== undefined &&
-            lastTurn.runAttemptId === lastRun.activeAttemptId &&
+          (lastRun.providerThreadId === native.id &&
+            lastTurn !== undefined &&
             isDeliveredProviderTurn(lastTurn)));
       if (!complete) return { left: "It does not hold the latest messages of this thread." };
       const headId = native.nativeConversationHeadRef?.nativeId ?? undefined;
@@ -723,7 +725,7 @@ const make = Effect.gen(function* () {
     }).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Could not move the agent's own session.", { threadId, cause }).pipe(
-          Effect.as({ left: cause.message.slice(0, 500) || "It could not be read." }),
+          Effect.as({ left: cause.message.trim().slice(0, 500).trim() || "It could not be read." }),
         ),
       ),
     );
@@ -949,7 +951,7 @@ const make = Effect.gen(function* () {
       // An agent that goes on from its own session does not read the imported messages.
       const carried =
         nativeSession !== undefined && "attachmentId" in nativeSession && reports[0] !== undefined
-          ? `\n\n${reports[0].slice(0, MAX_CARRIED_REPORT_CHARS)}`
+          ? `\n\n${reports[0].slice(0, MAX_CARRIED_REPORT_CHARS)}\n\nRead the imported conversation with t3_thread_read on this thread.`
           : "";
       const notes = lfsNotice + carried;
       const importArgs = {
