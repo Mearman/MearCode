@@ -34,9 +34,13 @@ import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Scope from "effect/Scope";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Option from "effect/Option";
@@ -51,6 +55,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -128,8 +133,8 @@ interface BoxThread {
   readonly delegatedFrom: Ref.Ref<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>;
   /** The model and modes it was launched with. */
   readonly launchedWith: Ref.Ref<LaunchedWith | null>;
-  /** The first message the thread there was launched with. */
-  readonly message: Ref.Ref<string | null>;
+  /** The first message of each launch there, in order. */
+  readonly messages: Ref.Ref<ReadonlyArray<string | undefined>>;
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
   readonly reply: Ref.Ref<string | null>;
   readonly error: Ref.Ref<string | null>;
@@ -188,7 +193,7 @@ const makeBoxThread = Effect.gen(function* () {
     ),
     delegatedFrom: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>(null),
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
-    message: yield* Ref.make<string | null>(null),
+    messages: yield* Ref.make<ReadonlyArray<string | undefined>>([]),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
     reply: yield* Ref.make<string | null>("Working…"),
     error: yield* Ref.make<string | null>(null),
@@ -775,7 +780,9 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
               Ref.set(thread.launched, input.threadId!).pipe(
                 Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
                 Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
-                Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
+                Effect.andThen(
+                  Ref.update(thread.messages, (seen) => [...seen, input.initialMessage?.text]),
+                ),
                 Effect.andThen(
                   Ref.set(thread.launchedWith, {
                     modelSelection: input.modelSelection,
@@ -1661,7 +1668,7 @@ it.effect("a task's result is its own run's whole last reply, not a later run's"
       expect(result.isError, JSON.stringify(result.content)).toBe(false);
       const { taskId } = result.structuredContent as { taskId: NodeId };
       // The role reaches the thread there, as it does a child here.
-      expect(yield* Ref.get(thread.message)).toBe(
+      expect((yield* Ref.get(thread.messages)).at(-1)).toBe(
         "Act as the review sub-agent for this task.\n\nReview the diff.",
       );
 
@@ -1883,6 +1890,280 @@ it.effect("a delegation repeated after the parent was renamed records one task",
       }),
     ).pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch));
   }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a task there is told only of its siblings there, and a repeat ignores later ones", () =>
+  Effect.gen(function* () {
+    const wire = lossyFetch(yield* FetchHttpClient.Fetch);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { a, thread } = yield* setupDelegation();
+        yield* a.threads.dispatch({
+          type: "delegated_task.request",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make("command:delegate:here"),
+          parentThreadId,
+          parentRunId,
+          parentNodeId: parentRootNode,
+          task: "Private brief of a task here",
+          title: "Task here",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        const siblingOn = (environmentId: EnvironmentId, name: string, title?: string) =>
+          a.threads.dispatch({
+            type: "delegated_task.remote.request",
+            commandId: CommandId.make(`command:delegate:${name}`),
+            parentThreadId,
+            parentRunId,
+            parentNodeId: parentRootNode,
+            task: `Private brief of ${name}`,
+            ...(title === undefined ? {} : { title }),
+            driver: ProviderDriverKind.make("remote"),
+            modelSelection,
+            remoteChild: { environmentId, threadId: ThreadId.make(`thread:${name}`), label: name },
+          });
+        yield* siblingOn(EnvironmentId.make("environment-attic"), "attic", "Task in the attic");
+        yield* siblingOn(box.environmentId, "titled", "Build the API");
+        yield* siblingOn(box.environmentId, "untitled");
+        wire.loseReplies("t3_thread_launch", 2);
+        failureMessage(yield* a.call("delegate_task", delegation("Run it.", "suite-on-box")));
+        const message = (yield* Ref.get(thread.messages)).at(-1);
+        expect(message).toMatch(/^Run it\.\n\n\[T3 Code: .* on your own machine, so leave /);
+        expect(message?.split("\n").slice(3)).toEqual([
+          '- {"title":"Build the API","threadId":"thread:titled"}',
+          '- {"threadId":"thread:untitled"}',
+        ]);
+
+        yield* siblingOn(box.environmentId, "later", "Build the page");
+        const repeated = yield* a.call("delegate_task", delegation("Run it.", "suite-on-box"));
+        expect(repeated.isError, JSON.stringify(repeated.content)).toBe(false);
+        const { subagents } = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        expect(subagents.filter((task) => task.prompt === "Run it.")).toHaveLength(1);
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a brief with a one-part path is told of siblings unless its driver there is unknown",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, thread } = yield* setupDelegation();
+        const targets = {
+          instance: { providerInstanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+          driver: { driverKind: "claudeAgent", model: "claude-sonnet-4-6" },
+          // Inherits the parent's instance, which the box does not list.
+          unknown: {},
+          // The box cannot confirm the driver the call names for an instance it does not list.
+          unlisted: {
+            driverKind: "claudeAgent",
+            providerInstanceId: "claude-elsewhere",
+            model: "claude-sonnet-4-6",
+          },
+        };
+        yield* a.call("delegate_task", delegation("Build the API.", "first"));
+        for (const [key, target] of Object.entries(targets)) {
+          const result = yield* a.call("delegate_task", {
+            ...delegation("Fix GET /health there.", key),
+            target: { environmentId: box.environmentId, ...target },
+          });
+          expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        }
+        const [, byInstance, byDriver, unknown, unlisted] = yield* Ref.get(thread.messages);
+        expect(byInstance).toContain("[T3 Code: ");
+        expect(byDriver).toContain("[T3 Code: ");
+        expect(unknown).toBe("Fix GET /health there.");
+        expect(unlisted).toBe("Fix GET /health there.");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a driver look-up there that does not answer keeps its task's place, for a while", () =>
+  Effect.gen(function* () {
+    const native = yield* FetchHttpClient.Fetch;
+    const asked = yield* Deferred.make<void>();
+    /** The later task has the last answer it needs before its launch. */
+    const laterReady = yield* Deferred.make<void>();
+    const silent: typeof globalThis.fetch = (input, init) => {
+      const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+      if (!body.includes('"orchestrator_capabilities"')) {
+        const answer = native(input, init);
+        return Deferred.isDoneUnsafe(asked) && body.includes('"cursor":100')
+          ? answer.finally(() => Deferred.doneUnsafe(laterReady, Effect.void))
+          : answer;
+      }
+      Deferred.doneUnsafe(asked, Effect.void);
+      return new Promise((_, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      });
+    };
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { a, thread } = yield* setupDelegation();
+        yield* a.call("delegate_task", delegation("Build the API.", "api"));
+        const asking = yield* a
+          .call("delegate_task", delegation("Fix GET /health there.", "health"))
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(asked);
+        const later = yield* a
+          .call("delegate_task", delegation("Build the page.", "page"))
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(laterReady);
+        yield* TestClock.adjust(RemoteDelegation.DRIVER_LOOKUP_TIMEOUT);
+        for (const result of [yield* Fiber.join(asking), yield* Fiber.join(later)])
+          expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        const [, health, page] = yield* Ref.get(thread.messages);
+        expect(health).toBe("Fix GET /health there.");
+        expect(page).toMatch(/^Build the page\.\n\n\[T3 Code: /);
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, silent));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("of two tasks sent there at once, the second is told of the first", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, thread } = yield* setupDelegation();
+      const results = yield* Effect.forEach(
+        ["API", "Page"],
+        (title) => a.call("delegate_task", { ...delegation(`Build it: ${title}.`, title), title }),
+        { concurrency: "unbounded" },
+      );
+      for (const result of results)
+        expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      const [first, second] = yield* Ref.get(thread.messages);
+      const { subagents } = yield* a.orchestrator.getThreadProjection(parentThreadId);
+      const sibling = subagents.find((task) => task.prompt === first);
+      expect(sibling?.remoteChild?.threadId).toBeDefined();
+      expect(second?.split("\n").at(-1)).toBe(
+        `- ${JSON.stringify({ title: sibling?.title, threadId: sibling?.remoteChild?.threadId })}`,
+      );
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a task waiting behind another's launch is not sent once the parent is stopped", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, thread } = yield* setupDelegation();
+      yield* Ref.set(
+        thread.afterLaunch,
+        a.threads
+          .dispatch({
+            type: "thread.stop",
+            commandId: CommandId.make("command:stop:during-launch"),
+            threadId: parentThreadId,
+          })
+          .pipe(Effect.orDie, Effect.asVoid),
+      );
+      const results = yield* Effect.forEach(
+        ["API", "Page"],
+        (title) => a.call("delegate_task", { ...delegation(`Build it: ${title}.`, title), title }),
+        { concurrency: "unbounded" },
+      );
+      expect(results.map((result) => result.isError)).toEqual([true, true]);
+      expect(yield* Ref.get(thread.messages)).toHaveLength(1);
+      // The one that was already there when the parent stopped.
+      expect(yield* Ref.get(thread.stops)).toEqual(["thread.stop", "delegated-tasks"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a launch there that does not answer holds up the next one only for a while", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, thread } = yield* setupDelegation();
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* Ref.set(
+        thread.afterLaunch,
+        Ref.set(thread.afterLaunch, Effect.void).pipe(
+          Effect.andThen(Deferred.succeed(entered, undefined)),
+          Effect.andThen(Deferred.await(release)),
+        ),
+      );
+      const slow = yield* a
+        .call("delegate_task", delegation("Build the API.", "api"))
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(entered);
+      const next = yield* a.call("delegate_task", delegation("Build the page.", "page"));
+      expect(next.isError, JSON.stringify(next.content)).toBe(false);
+      expect(yield* Ref.get(thread.messages)).toEqual(["Build the API.", "Build the page."]);
+      yield* Deferred.succeed(release, undefined);
+      const answered = yield* Fiber.join(slow);
+      expect(answered.isError, JSON.stringify(answered.content)).toBe(false);
+    }),
+  ).pipe(
+    Effect.provideService(RemoteDelegation.LaunchTurnWait, Duration.zero),
+    Effect.provide(NodeHttpServer.layerTest),
+  ),
+);
+
+it.effect("a launch cancelled in the queue does not let the next one past the one before it", () =>
+  Effect.gen(function* () {
+    const inLaunchTurn = yield* RemoteDelegation.makeLaunchTurns(Duration.seconds(20));
+    const started: Array<string> = [];
+    const launch = (name: string, ends: Effect.Effect<void>) =>
+      inLaunchTurn("box", Effect.sync(() => started.push(name)).pipe(Effect.andThen(ends))).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+    const release = yield* Deferred.make<void>();
+    const first = yield* launch("first", Deferred.await(release));
+    const cancelled = yield* launch("cancelled", Effect.void);
+    const queued = yield* launch("queued", Effect.void);
+    // Returns although the first launch is still running.
+    yield* Fiber.interrupt(cancelled);
+    const later = yield* launch("later", Effect.void);
+    yield* TestClock.adjust(Duration.seconds(19));
+    expect(started).toEqual(["first"]);
+    yield* Deferred.succeed(release, undefined);
+    yield* Effect.forEach([first, queued, later], Fiber.join);
+    expect(started).toEqual(["first", "queued", "later"]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a launch cancelled in the queue holds up the next one no longer than its own wait", () =>
+  Effect.gen(function* () {
+    const inLaunchTurn = yield* RemoteDelegation.makeLaunchTurns(Duration.seconds(20));
+    yield* inLaunchTurn("box", Effect.never).pipe(Effect.forkChild({ startImmediately: true }));
+    const cancelled = yield* inLaunchTurn("box", Effect.void).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    yield* TestClock.adjust(Duration.seconds(15));
+    yield* Fiber.interrupt(cancelled);
+    const next = yield* inLaunchTurn("box", Effect.void).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    yield* TestClock.adjust(Duration.seconds(4));
+    expect(next.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust(Duration.seconds(1));
+    yield* Fiber.join(next);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a launch still queued when the server shuts down is not sent", () =>
+  Effect.gen(function* () {
+    const server = yield* Scope.make();
+    const inLaunchTurn = yield* RemoteDelegation.makeLaunchTurns(Duration.seconds(20)).pipe(
+      Effect.provideService(Scope.Scope, server),
+    );
+    yield* inLaunchTurn("box", Effect.never).pipe(Effect.forkChild({ startImmediately: true }));
+    let sent = false;
+    const queued = yield* inLaunchTurn(
+      "box",
+      Effect.sync(() => {
+        sent = true;
+      }),
+    ).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Scope.close(server, Exit.void);
+    const exit = yield* Fiber.await(queued);
+    expect(sent).toBe(false);
+    expect(Exit.hasInterrupts(exit)).toBe(true);
+  }),
 );
 
 it.effect("a delegation repeated after the laptop restarts is still one task", () =>
@@ -3163,6 +3444,11 @@ it.effect("delegations stay in the peer project root unless worktree isolation i
         type: "worktree",
         startFromOrigin: true,
       });
+      // The peer may name the branch from this message, so only a task without a branch of its own
+      // is told of its siblings in it.
+      const [, besideSibling, inWorktree] = yield* Ref.get(thread.messages);
+      expect(besideSibling).toContain("[T3 Code: ");
+      expect(inWorktree).toBe("Edit in a separate worktree.");
     }),
   ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
 );

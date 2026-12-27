@@ -1,0 +1,54 @@
+name: Stock clients, newest upstream build
+
+# Early warning of what the next upstream release changes. It is a workflow of its own because it
+# must not block: CI's `Check` job requires every job beside it. It runs on a schedule because
+# upstream moves without a change here.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+  # A change to the check itself is tried here before it reaches main.
+  pull_request:
+    paths:
+      - .github/workflows/stock-newest.yml
+      - .github/actions/stock-clients/**
+      - scripts/stock-client/**
+      - scripts/stock-client-check.ts
+      - scripts/stock-decode/**
+      - apps/server/testkit/topology/**
+
+permissions:
+  contents: read
+
+# This runs builds that nobody here has pinned. On `main` it could otherwise write the caches that
+# release jobs restore.
+cache-mode: read
+
+concurrency:
+  group: stock-newest-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  newest:
+    name: Newest upstream build (features ${{ matrix.features }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["off", "on"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Drive each web client against the other server
+        uses: ./.github/actions/stock-clients
+        with:
+          release: newest
+          features: ${{ matrix.features }}

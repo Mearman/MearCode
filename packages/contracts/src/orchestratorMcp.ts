@@ -40,7 +40,9 @@ import { secretRequestPageUrl } from "./secretRequest.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
+  MAX_THREAD_RELAYED_QUESTIONS,
   ThreadGroup,
+  ThreadRelayedQuestion,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
@@ -979,6 +981,10 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
       pinnedAt: Schema.DateTimeUtcFromString,
       orderKey: Schema.NullOr(TrimmedNonEmptyString),
     }),
+  ),
+  /** Other threads' questions it shows. Each names its environment, so it holds here too. */
+  relayedQuestions: Schema.optional(
+    Schema.Array(ThreadRelayedQuestion).check(Schema.isMaxLength(MAX_THREAD_RELAYED_QUESTIONS)),
   ),
   /** Where the conversation comes from; with `handoffId`, this names the import. */
   source: Schema.Struct({

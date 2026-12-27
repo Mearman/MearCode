@@ -331,6 +331,7 @@ import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { openRelayedQuestions } from "./relayedQuestions.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -6528,15 +6529,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     // Clients hide a closed question by themselves, so the list is only tidied as it is written.
-    // One on another environment has no record here and stays until removed or replaced.
-    const openRelayedQuestions =
+    const relayedQuestions =
       command.type === "thread.question-relay.set"
-        ? yield* Effect.filter(thread.relayedQuestions ?? [], ({ threadId, requestId }) =>
-            projectionStore.getRuntimeRequest(threadId, requestId).pipe(
-              Effect.map((request) => request === undefined || request.status === "pending"),
-              Effect.orElseSucceed(() => true),
-            ),
-          )
+        ? yield* openRelayedQuestions(projectionStore, thread.relayedQuestions ?? [])
         : [];
 
     const now = yield* DateTime.now;
@@ -6830,7 +6825,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.tool-overrides.set":
           return { ...thread, toolOverrides: command.toolOverrides };
         case "thread.question-relay.set": {
-          const others = openRelayedQuestions.filter(
+          const others = relayedQuestions.filter(
             (relayed) => !sameRelayedQuestion(relayed, command.question),
           );
           return {
