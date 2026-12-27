@@ -1192,6 +1192,30 @@ describe("Spec: Environment Shell Synchronization", () => {
     );
   });
 
+  it.effect("names the run of replayed changes only once the server has", () => {
+    const box = Shell.box("env-shell-cursor-run");
+    const settled = { eventLogId: "one", sequence: 9 };
+
+    return Story.make({ name: "shell-cursor-run", hosts: [box] })(
+      Shell.setClock(),
+      Shell.open(box),
+      Shell.acceptSub(box),
+      Shell.push(box, Shell.snapshot(9, { eventLogId: "one" }), Shell.synced()),
+      Shell.expectLive(box, { sequence: 9 }),
+      Connection.storeAttemptedSettle(box, settled),
+
+      // The server started again, so the change it replays is of a run that it names at the end.
+      Shell.reconnect(box, { minGeneration: 2 }),
+      Shell.acceptSub(box),
+      Shell.push(box, Shell.threadUpdated(10, { title: "Replayed" })),
+      Shell.awaitSequence(box, 10),
+      Connection.expectStoredCursors(box, [[settled]]),
+      Shell.push(box, { kind: "synchronized", throughSequence: 10, eventLogId: "two" }),
+      Shell.expectLive(box, { sequence: 10 }),
+      Connection.expectStoredCursors(box, [[settled, { eventLogId: "two", sequence: 10 }]]),
+    );
+  });
+
   it.effect("keeps the sync time on rows saved by an interrupted catch-up", () => {
     const box = Shell.box("env-shell-interrupted-catch-up");
 

@@ -21,9 +21,9 @@ export interface OutboxNotice {
 
 const REASONS: Record<Exclude<OutboxFailureReason, "refused">, Marked> = {
   "thread-changed": msg("The thread changed in the meantime, so this was not applied."),
-  "thread-gone": msg("The thread is no longer there."),
+  "thread-gone": msg("The thread is no longer in the list."),
   "history-lost": msg(
-    "The environment may have been restored from a backup, so this was not sent again.",
+    "It may already have been applied, so it was not sent again.",
   ),
   ended: msg("The snooze ended before it could be sent."),
 };

@@ -206,11 +206,12 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
   /** The newest point the device has reached, which can be ahead of the shell in an open thread. */
   const reachedCursor = (
     environmentId: EnvironmentId,
-    { snapshot }: Pick<EnvironmentShellState, "snapshot">,
+    { snapshot, status }: Pick<EnvironmentShellState, "snapshot" | "status">,
   ): HistoryCursor | undefined => {
     const newest = store.newestReached(environmentId);
     const shell = Option.getOrUndefined(snapshot);
-    if (shell?.eventLogId === undefined) return newest;
+    // While it catches up, a shell can hold a sequence of one run with the id of another.
+    if (status !== "live" || shell?.eventLogId === undefined) return newest;
     const eventLogId = serverRunOf(shell.eventLogId);
     return newest?.eventLogId === eventLogId && newest.sequence > shell.snapshotSequence
       ? newest
@@ -232,7 +233,8 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     );
     if (!storedCommands) {
       // A stock server cannot be asked. Within one run it has the receipt, and answers a repeat
-      // from that; a later run may be of a restored history.
+      // from that. A later run may be of a restored history, and a release that does not name its
+      // runs cannot tell.
       return cursors.length > 0 && cursors.every((c) => c.eventLogId === reached?.eventLogId)
         ? true
         : yield* lost;
@@ -336,15 +338,13 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     const [call] = storedCalls(entry, { storedCommands, latestRun });
     if (call?.type !== "command") return;
 
-    const stored = yield* revise(commandId, (current) => ({
-      ...current,
-      state: "attempted",
-      // Kept from the first attempt on: what is reached later is added as it is synced.
-      cursors:
-        reached === undefined || current.state === "attempted"
-          ? current.cursors
-          : withCursor(current.cursors, reached),
-    }));
+    let isFirstAttempt = false;
+    const stored = yield* revise(commandId, (current) => {
+      if (current.state !== "waiting") return current;
+      isFirstAttempt = true;
+      // What is reached later is added as it is synced.
+      return { ...current, state: "attempted", cursors: reached === undefined ? [] : [reached] };
+    });
     if (!stored) return;
     const sent = yield* Effect.exit(
       input.show(
@@ -356,7 +356,9 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     if (Exit.isSuccess(sent)) return yield* forget([commandId]);
     // A connection that may only read: the server looked at the permission and at nothing else.
     if (isAuthorizationFailure(sent.cause)) {
-      if (entry.state === "waiting") yield* revise(commandId, () => entry);
+      if (isFirstAttempt) {
+        yield* revise(commandId, (current) => ({ ...current, state: "waiting", cursors: [] }));
+      }
       return;
     }
     const error = Option.getOrUndefined(Cause.findErrorOption(sent.cause));

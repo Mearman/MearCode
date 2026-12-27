@@ -831,7 +831,8 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           : new Set(next.snapshot.value.threads.filter((thread) => pendingLinkIds.has(thread.id)));
     }
     if (Option.isSome(next.snapshot)) {
-      if (next.snapshot !== initial.snapshot) {
+      // Until the completion marker, replayed deltas still carry the id of the run before.
+      if (next.snapshot !== initial.snapshot && (receivedAuthoritativeSnapshot || !waiting)) {
         yield* outbox.recordReached(environmentId, next.snapshot.value);
       }
       yield* Ref.set(

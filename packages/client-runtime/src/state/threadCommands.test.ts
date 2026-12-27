@@ -892,6 +892,49 @@ describe("settle and snooze while the environment is offline", () => {
     }),
   );
 
+  it.effect("does not repeat it on a stock release that does not name its runs", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ storedCommands: false });
+      const settle = yield* Effect.forkChild(
+        Effect.exit(h.commands.settle.run(h.registry, target)),
+        { startImmediately: true },
+      );
+      const { reply } = yield* Queue.take(h.requests);
+      yield* h.disconnect;
+      yield* Deferred.interrupt(reply);
+      yield* Fiber.join(settle);
+      yield* h.reconnect();
+      yield* nothingPending(h);
+      expect(yield* failures(h)).toEqual(["history-lost"]);
+      yield* expectNothingSent(h);
+    }),
+  );
+
+  it.effect("sends a settle once when the app died between storing the attempt and sending it", () =>
+    Effect.gen(function* () {
+      const storage = { value: null as string | null };
+      const before = yield* makeHarness({ connected: false, storage });
+      yield* Effect.exit(before.commands.settle.run(before.registry, target));
+      yield* before.store.update((stored) =>
+        stored.map((entry) => ({ ...entry, state: "attempted" as const })),
+      );
+
+      const h = yield* makeHarness({
+        connected: false,
+        storage,
+        outcome: () => Effect.succeed({ outcome: "not-seen" }),
+      });
+      const [entry] = yield* queued(h);
+      yield* h.reconnect();
+      const { command, reply } = yield* Queue.take(h.requests);
+      expect(command.commandId).toBe(entry!.commandId);
+      yield* Deferred.succeed(reply, { sequence: 2 });
+      yield* nothingPending(h);
+      expect(yield* queued(h)).toEqual([]);
+      yield* expectNothingSent(h);
+    }),
+  );
+
   it.effect("keeps a settle for later on a connection that may only read", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness({ connected: false });
