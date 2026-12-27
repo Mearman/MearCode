@@ -1017,11 +1017,12 @@ export const QUEUE_HOLD_CAUSES = [
 ] as const;
 export type QueueHoldCause = (typeof QUEUE_HOLD_CAUSES)[number];
 
-/** Why a send that could have joined the running turn queued instead. */
+/** Why a message sent to join or restart the running turn queued instead. */
 export type QueuedSendReason =
   | "turn_starting"
   | "turn_ending"
   | "turn_stopping"
+  | "steer_unread"
   | "provider_cannot_steer"
   | "provider_switch"
   | "maintenance_turn"
