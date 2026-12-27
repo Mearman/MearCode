@@ -3399,6 +3399,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
+        platform: process.platform,
         blockedPaths: BlockedPaths.makeBlockedPaths(),
       });
       yield* Effect.addFinalizer(() => Effect.sync(client.close));
@@ -3455,6 +3456,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
+        platform: process.platform,
         blockedPaths,
       });
       yield* Effect.addFinalizer(() => Effect.sync(client.close));
@@ -3490,6 +3492,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
+        platform: process.platform,
         blockedPaths: BlockedPaths.makeBlockedPaths(),
       });
       yield* Effect.addFinalizer(() => Effect.sync(client.close));

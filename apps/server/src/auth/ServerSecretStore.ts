@@ -1,8 +1,10 @@
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -15,7 +17,13 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
-import { BlockedPaths, denialCause, watchDenied } from "../process/blockedPaths.ts";
+import {
+  afterCall,
+  type BlockedListing,
+  BlockedPaths,
+  type PlaceState,
+  stateOfExit,
+} from "../process/blockedPaths.ts";
 import { acquireProbeSlot, ProbeSlots } from "../process/probeSlots.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { routineSpan } from "@t3tools/shared/observability";
@@ -247,27 +255,15 @@ export const make = Effect.gen(function* () {
   const readDeadline = yield* ReadDeadline;
   const blockedPaths = yield* BlockedPaths;
   const platform = yield* HostProcess.Platform;
-  const scope = yield* Effect.scope;
 
-  const listIfDenied = (name: string, secretPath: string, error: PlatformError.PlatformError) => {
-    const cause = denialCause(error, platform);
-    return cause === undefined
-      ? Effect.void
-      : watchDenied(
-          { path: secretPath, operation: "read-secret", cause },
-          sharedRead(name, secretPath).pipe(
-            Effect.as(false),
-            Effect.catch((failure) =>
-              Effect.succeed(
-                // No answer says nothing about access, so the refusal stands.
-                isSecretStoreReadTimeoutError(failure) ||
-                  (isPlatformError(failure.cause) &&
-                    denialCause(failure.cause, platform) !== undefined),
-              ),
-            ),
-          ),
-          scope,
-        ).pipe(Effect.provideService(BlockedPaths, blockedPaths));
+  const stateOfRead = (
+    exit: Exit.Exit<unknown, SecretStoreReadError | SecretStoreReadTimeoutError>,
+  ): PlaceState => {
+    if (Exit.isSuccess(exit)) return "usable";
+    const failure = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+    return isPlatformError(failure) || !(failure instanceof SecretStoreReadError)
+      ? "unknown"
+      : stateOfExit(Exit.fail(failure.cause), platform);
   };
 
   const readFileAt = (name: string, secretPath: string) =>
@@ -276,15 +272,11 @@ export const make = Effect.gen(function* () {
       Effect.catch((cause) =>
         cause.reason._tag === "NotFound"
           ? Effect.succeedNone
-          : listIfDenied(name, secretPath, cause).pipe(
-              Effect.andThen(
-                Effect.fail(
-                  new SecretStoreReadError({
-                    resource: `secret ${name}`,
-                    cause,
-                  }),
-                ),
-              ),
+          : Effect.fail(
+              new SecretStoreReadError({
+                resource: `secret ${name}`,
+                cause,
+              }),
             ),
       ),
     );
@@ -321,19 +313,13 @@ export const make = Effect.gen(function* () {
           if (Deferred.isDoneUnsafe(entry.result)) return release();
           let settled = false;
           let clearOverdue: (() => void) | undefined;
+          let listed: BlockedListing | undefined;
+          const place = { path: secretPath, operation: "read-secret" as const };
           // Other probes stop waiting for a slot while this read is unlikely to give its one back.
           const deadline = yield* armDeadline(() => {
             if (settled) return;
-            const clearSlot = slots.overdue("secret");
-            const clearPath = blockedPaths.report({
-              path: secretPath,
-              operation: "read-secret",
-              cause: "stalled",
-            });
-            clearOverdue = () => {
-              clearSlot();
-              clearPath();
-            };
+            clearOverdue = slots.overdue("secret");
+            listed = blockedPaths.report({ ...place, cause: "stalled" });
           });
           const exit = yield* Effect.exit(readFileAt(name, secretPath));
           settled = true;
@@ -341,6 +327,13 @@ export const make = Effect.gen(function* () {
           release();
           yield* Deferred.done(entry.result, exit);
           yield* Fiber.interrupt(deadline);
+          yield* afterCall({
+            place,
+            state: stateOfRead(exit),
+            listed,
+            listsRefusals: true,
+            recheck: Effect.map(Effect.exit(sharedRead(name, secretPath)), stateOfRead),
+          });
         });
         yield* acquireProbeSlot(slots, "secret").pipe(
           Effect.flatMap((release) => read.pipe(Effect.ensuring(Effect.sync(release)))),

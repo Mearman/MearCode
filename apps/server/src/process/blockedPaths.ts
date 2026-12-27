@@ -1,81 +1,134 @@
 import type { ServerBlockedPath } from "@t3tools/contracts/server";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import type * as PlatformError from "effect/PlatformError";
+import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
+import * as PlatformError from "effect/PlatformError";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
-import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-export type BlockedPath = ServerBlockedPath & { readonly path: string };
-export type BlockedPathReport = Omit<BlockedPath, "since">;
+type Defined<K extends keyof ServerBlockedPath> = NonNullable<ServerBlockedPath[K]>;
+export type BlockedCause = Defined<"cause">;
+export interface BlockedPlace {
+  readonly path: string;
+  readonly operation: Defined<"operation">;
+}
+export interface BlockedPath extends BlockedPlace, ServerStart {
+  readonly cause: BlockedCause;
+  readonly since: string;
+}
+/** How this server was started, which decides what macOS has to allow. */
+export type ServerStart = Pick<ServerBlockedPath, "startedBy" | "program">;
+
+/** One reason for a place to be listed. The place goes when every reason is cleared. */
+export interface BlockedListing {
+  readonly update: (cause: BlockedCause) => void;
+  readonly clear: () => void;
+  /** False once cleared, or once the place was forgotten. */
+  readonly active: () => boolean;
+}
 
 export interface BlockedPaths {
-  /** Lists a place until the returned function is called. Reports of one place count as one. */
-  readonly report: (blocked: BlockedPathReport) => () => void;
-  readonly isReported: (blocked: BlockedPathReport) => boolean;
+  readonly report: (blocked: BlockedPlace & { readonly cause: BlockedCause }) => BlockedListing;
+  /** Claims the rechecks of a place, or returns undefined while another caller has them. */
+  readonly claimRechecks: (key: string) => (() => void) | undefined;
+  /** Drops the folders that `matches` accepts, for folders nothing works in any more. */
+  readonly forgetFolders: (matches: (path: string) => boolean) => void;
+  readonly setServerStart: (start: ServerStart) => void;
   /** Oldest first, and the same array until something changes. */
   readonly current: () => ReadonlyArray<BlockedPath>;
   /** Calls `listener` after each change, until the returned function is called. */
   readonly listen: (listener: () => void) => () => void;
 }
 
-// Every connected client gets the list, and one dead mount can hold any number of places.
-const MAX_LISTED = 20;
-
 export const isAtOrBelow = (path: string, parent: string) =>
   path === parent || path.startsWith(`${parent}/`) || path.startsWith(`${parent}\\`);
 
 export const makeBlockedPaths = (): BlockedPaths => {
   const clock = Clock.Clock.defaultValue();
-  const reported = new Map<string, { readonly blocked: BlockedPath; count: number }>();
+  const places = new Map<
+    string,
+    {
+      readonly place: BlockedPlace;
+      readonly since: string;
+      readonly causes: Map<symbol, BlockedCause>;
+    }
+  >();
+  const rechecked = new Set<string>();
   const listeners = new Set<() => void>();
+  let serverStart: ServerStart = {};
   let listed: ReadonlyArray<BlockedPath> = [];
-  const keyOf = ({ path, operation, cause }: BlockedPathReport) =>
-    `${operation}\0${cause}\0${path}`;
 
   const changed = () => {
-    const all = [...reported.values()].map(({ blocked }) => blocked);
+    const all = [...places.values()].map(({ place, since, causes }): BlockedPath => {
+      // A refusal is an answer, so it says more than a call that is still waiting.
+      const cause = [...causes.values()].find((entry) => entry !== "stalled") ?? "stalled";
+      return { ...place, cause, since, ...(cause === "privacy" ? serverStart : {}) };
+    });
     // A place inside another that is blocked for the same reason has the same fix.
-    listed = all
-      .filter(
-        (blocked, index) =>
-          !all.some(
-            (other, otherIndex) =>
-              other.cause === blocked.cause &&
-              (other.path === blocked.path
-                ? otherIndex < index
-                : isAtOrBelow(blocked.path, other.path)),
-          ),
-      )
-      .slice(0, MAX_LISTED);
+    listed = all.filter(
+      (blocked, index) =>
+        !all.some(
+          (other, otherIndex) =>
+            other.cause === blocked.cause &&
+            (other.path === blocked.path
+              ? otherIndex < index
+              : isAtOrBelow(blocked.path, other.path)),
+        ),
+    );
     for (const listener of listeners) listener();
   };
 
   return {
-    report: (blocked) => {
-      const key = keyOf(blocked);
-      const known = reported.get(key);
-      if (known !== undefined) known.count += 1;
-      else {
+    report: ({ path, operation, cause }) => {
+      const key = `${operation}\0${path}`;
+      const id = Symbol();
+      let entry = places.get(key);
+      if (entry === undefined) {
         const since = DateTime.formatIso(DateTime.makeUnsafe(clock.currentTimeMillisUnsafe()));
-        reported.set(key, { blocked: { ...blocked, since }, count: 1 });
-        changed();
+        entry = { place: { path, operation }, since, causes: new Map() };
+        places.set(key, entry);
       }
-      let cleared = false;
-      return () => {
-        const entry = reported.get(key);
-        if (cleared || entry === undefined) return;
-        cleared = true;
-        entry.count -= 1;
-        if (entry.count > 0) return;
-        reported.delete(key);
-        changed();
+      const { causes } = entry;
+      causes.set(id, cause);
+      changed();
+      return {
+        update: (next) => {
+          if (!causes.has(id) || causes.get(id) === next) return;
+          causes.set(id, next);
+          changed();
+        },
+        clear: () => {
+          if (!causes.delete(id)) return;
+          if (causes.size === 0) places.delete(key);
+          changed();
+        },
+        active: () => causes.has(id),
       };
     },
-    isReported: (blocked) => reported.has(keyOf(blocked)),
+    claimRechecks: (key) => {
+      if (rechecked.has(key)) return undefined;
+      rechecked.add(key);
+      return () => void rechecked.delete(key);
+    },
+    forgetFolders: (matches) => {
+      let forgot = false;
+      for (const [key, { place, causes }] of places) {
+        if (place.operation !== "read-folder" || !matches(place.path)) continue;
+        causes.clear();
+        places.delete(key);
+        forgot = true;
+      }
+      if (forgot) changed();
+    },
+    setServerStart: (start) => {
+      serverStart = start;
+      if (places.size > 0) changed();
+    },
     current: () => listed,
     listen: (listener) => {
       listeners.add(listener);
@@ -107,23 +160,78 @@ export const changes = (blocked: BlockedPaths) =>
     { bufferSize: 1, strategy: "sliding" },
   );
 
-/** The list as a client sees it: only one that may maintain the environment gets the paths. */
+// Every connected client gets the list, and one dead mount can hold any number of places.
+const MAX_LISTED = 20;
+
+/**
+ * The list as a client sees it. Only one that may maintain the environment gets more than that
+ * something is blocked, and since when.
+ */
 export const visibleTo = (
   canMaintain: boolean,
   blocked: ReadonlyArray<BlockedPath>,
-): ReadonlyArray<ServerBlockedPath> =>
-  canMaintain ? blocked : blocked.map(({ path: _path, ...rest }) => rest);
+): ReadonlyArray<ServerBlockedPath> => {
+  const [oldest] = blocked;
+  if (oldest === undefined) return [];
+  if (!canMaintain) return [{ since: oldest.since }];
+  const omitted = blocked.slice(MAX_LISTED);
+  return omitted[0] === undefined
+    ? blocked
+    : [...blocked.slice(0, MAX_LISTED), { since: omitted[0].since, more: omitted.length }];
+};
 
-/** Why the file system refused, or undefined when `error` is not a refusal. */
-export const denialCause = (
-  error: PlatformError.PlatformError,
-  platform: NodeJS.Platform,
-): "permission" | "privacy" | undefined => {
-  const cause = error.reason.cause;
-  const code = Predicate.hasProperty(cause, "code") ? cause.code : undefined;
+/**
+ * What an answer from the file system says about a place: the cause it is blocked for, `usable`,
+ * which includes a place that does not exist, or `unknown` for an error that is not about the
+ * place, such as too many open files.
+ */
+export type PlaceState = BlockedCause | "usable" | "unknown";
+
+// How a mount whose device or server is gone answers, where it answers at all.
+const DEVICE_GONE = new Set([
+  "ECONNABORTED",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EHOSTDOWN",
+  "EHOSTUNREACH",
+  "EIO",
+  "ENETDOWN",
+  "ENETUNREACH",
+  "ENODEV",
+  "ENOTCONN",
+  "ENXIO",
+  "ESTALE",
+  "ETIMEDOUT",
+]);
+const NOT_THERE = new Set(["ELOOP", "ENOENT", "ENOTDIR"]);
+
+export const stateOfCode = (code: unknown, platform: NodeJS.Platform): PlaceState => {
+  if (typeof code !== "string") return "unknown";
+  if (NOT_THERE.has(code)) return "usable";
+  if (DEVICE_GONE.has(code)) return "stalled";
   // macOS privacy protection answers EPERM, which Effect does not tag as a permission error.
   if (code === "EPERM") return platform === "darwin" ? "privacy" : "permission";
-  return code === "EACCES" || error.reason._tag === "PermissionDenied" ? "permission" : undefined;
+  return code === "EACCES" ? "permission" : "unknown";
+};
+
+const isPlatformError = (error: unknown): error is PlatformError.PlatformError =>
+  error instanceof PlatformError.PlatformError;
+
+/** The state that the end of a file system call shows. `error` finds the platform error in it. */
+export const stateOfExit = <A, E>(exit: Exit.Exit<A, E>, platform: NodeJS.Platform): PlaceState => {
+  if (Exit.isSuccess(exit)) return "usable";
+  const failure = Cause.findErrorOption(exit.cause);
+  if (Option.isNone(failure)) return Cause.hasInterruptsOnly(exit.cause) ? "usable" : "unknown";
+  // Any other error is the caller's own check of what the file system answered.
+  if (!isPlatformError(failure.value)) return "usable";
+  const { reason } = failure.value;
+  if (reason._tag === "NotFound") return "usable";
+  const cause = reason.cause;
+  const state = stateOfCode(
+    Predicate.hasProperty(cause, "code") ? cause.code : undefined,
+    platform,
+  );
+  return state === "unknown" && reason._tag === "PermissionDenied" ? "permission" : state;
 };
 
 const RECHECK_INTERVAL_MS = 15_000;
@@ -143,21 +251,48 @@ export const RecheckDelay = Context.Reference<Effect.Effect<void>>(
 );
 
 /**
- * Lists a refused place until `stillDenied` answers false. Nothing tells the server that access was
- * granted, so it asks again. Does nothing while the same refusal is already listed.
+ * Lists a place after a call to it ended in `state`, and asks again with `recheck` until it is
+ * usable or gone. Nothing else tells the server that a mount is back or that access was granted.
+ *
+ * `listed` is the listing the call already had, when it outlived its deadline. A refusal of a call
+ * that had none is listed only with `listsRefusals`: a folder may be unreadable on purpose.
  */
-export const watchDenied = Effect.fnUntraced(function* (
-  denied: BlockedPathReport,
-  stillDenied: Effect.Effect<boolean>,
-  scope: Scope.Scope,
-) {
+export const afterCall = Effect.fnUntraced(function* (call: {
+  readonly place: BlockedPlace;
+  readonly state: PlaceState;
+  readonly listed: BlockedListing | undefined;
+  readonly listsRefusals: boolean;
+  readonly recheck: Effect.Effect<PlaceState>;
+}) {
+  const { place, state, listed, listsRefusals, recheck } = call;
+  if (state === "usable") return listed?.clear();
+  const lists = state === "stalled" || (listsRefusals && state !== "unknown");
+  if (listed === undefined && !lists) return;
   const blocked = yield* BlockedPaths;
-  const recheckDelay = yield* RecheckDelay;
-  if (blocked.isReported(denied)) return;
-  yield* Effect.acquireUseRelease(
-    Effect.sync(() => blocked.report(denied)),
-    () =>
-      recheckDelay.pipe(Effect.andThen(stillDenied), Effect.repeat({ while: (still) => still })),
-    (clear) => Effect.sync(clear),
-  ).pipe(Effect.forkIn(scope, { startImmediately: true }));
+  const release = blocked.claimRechecks(`${place.operation}\0${listsRefusals}\0${place.path}`);
+  // Whoever rechecks the place already keeps it listed.
+  if (release === undefined) return listed?.clear();
+  const listing =
+    listed ?? blocked.report({ ...place, cause: state === "unknown" ? "stalled" : state });
+  if (state !== "unknown") listing.update(state);
+  const delay = yield* RecheckDelay;
+  const again = Effect.gen(function* () {
+    yield* delay;
+    if (!listing.active()) return false;
+    const next = yield* recheck;
+    if (next === "usable") return false;
+    if (next !== "unknown") listing.update(next);
+    return true;
+  });
+  yield* again.pipe(
+    Effect.repeat({ while: (blockedStill) => blockedStill }),
+    Effect.ensuring(
+      Effect.sync(() => {
+        listing.clear();
+        release();
+      }),
+    ),
+    Effect.interruptible,
+    Effect.forkDetach({ startImmediately: true }),
+  );
 });

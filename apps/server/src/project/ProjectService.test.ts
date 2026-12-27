@@ -3,7 +3,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Queue from "effect/Queue";
 import * as Tracer from "effect/Tracer";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -119,42 +119,44 @@ const layerTest = layerTestFor(layerMetadata);
 
 const deniesAccess = HostProcess.Platform.defaultValue() !== "win32" && process.getuid?.() !== 0;
 
-it.effect.skipIf(!deniesAccess).each([
-  { may: "read", mode: 0o000 },
-  { may: "enter, though it may list it,", mode: 0o400 },
-])("lists a project folder it may not $may until it may", ({ mode }) => {
-  const blockedPaths = BlockedPaths.makeBlockedPaths();
-  const listed = (count: number) =>
-    BlockedPaths.changes(blockedPaths).pipe(
-      Stream.filter((blocked) => blocked.length === count),
-      Stream.runHead,
-      Effect.map(Option.getOrThrow),
+describe.skipIf(!deniesAccess)("a folder with other permissions", () => {
+  it.effect.each([
+    { may: "read", mode: 0o000 },
+    { may: "enter, though it may list it,", mode: 0o400 },
+  ])("lists a project folder it may not $may until it may", ({ mode }) => {
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
+    const listed = (count: number) =>
+      BlockedPaths.changes(blockedPaths).pipe(
+        Stream.filter((blocked) => blocked.length === count),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const service = yield* ProjectService.ProjectService;
+      const workspaceRoot = yield* fileSystem.makeTempDirectoryScoped();
+      yield* fileSystem.chmod(workspaceRoot, mode);
+      yield* service.create({
+        commandId: CommandId.make("command:denied"),
+        projectId: ProjectId.make("project:denied"),
+        title: "Denied",
+        workspaceRoot,
+      });
+      const [denied] = yield* listed(1);
+      assert.include(denied, {
+        path: workspaceRoot,
+        operation: "read-folder",
+        cause: "permission",
+      });
+      yield* fileSystem.chmod(workspaceRoot, 0o700);
+      yield* TestClock.adjust("15 seconds");
+      yield* listed(0);
+    }).pipe(
+      Effect.provide(Layer.merge(layerTest, NodeServices.layer)),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+      Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
     );
-  return Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const service = yield* ProjectService.ProjectService;
-    const workspaceRoot = yield* fileSystem.makeTempDirectoryScoped();
-    yield* fileSystem.chmod(workspaceRoot, mode);
-    yield* service.create({
-      commandId: CommandId.make("command:denied"),
-      projectId: ProjectId.make("project:denied"),
-      title: "Denied",
-      workspaceRoot,
-    });
-    const [denied] = yield* listed(1);
-    assert.include(denied, {
-      path: workspaceRoot,
-      operation: "read-folder",
-      cause: "permission",
-    });
-    yield* fileSystem.chmod(workspaceRoot, 0o700);
-    yield* TestClock.adjust("15 seconds");
-    yield* listed(0);
-  }).pipe(
-    Effect.provide(Layer.merge(layerTest, NodeServices.layer)),
-    Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
-    Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
-  );
+  });
 });
 
 it.effect.skipIf(!deniesAccess)("lists a refused folder while any project works in it", () => {

@@ -1,9 +1,18 @@
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import type * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
-import { BlockedPaths, isAtOrBelow } from "./blockedPaths.ts";
+import {
+  afterCall,
+  type BlockedListing,
+  BlockedPaths,
+  isAtOrBelow,
+  type PlaceState,
+  stateOfExit,
+} from "./blockedPaths.ts";
 
 /**
  * A native call that can block for good keeps its libuv thread, which WebSocket compression also
@@ -119,17 +128,24 @@ export const acquireProbeSlot = (slots: ProbeSlots, kind: ProbeKind) =>
  * Runs `call` in a slot that it holds until it settles. The caller fails with `onStall` when the
  * call outlives the deadline, or when no slot has been released for that long while it waits.
  * It fails at once while overdue calls hold every slot it could get, or a path at or above `path`.
- * Past the deadline, `path` is listed as a blocked folder until the call settles.
+ *
+ * `listOverdue` lists the place once the call outlives its deadline. `onEnd` then runs when the
+ * call ends, even long after its caller stopped waiting, with that listing if there is one.
  */
-export const probeWithDeadline = Effect.fn("probeSlots.probeWithDeadline")(function* <A, E, R, E2>(
-  kind: ProbeKind,
-  call: Effect.Effect<A, E, R>,
-  onStall: Effect.Effect<never, E2>,
-  path?: string,
-): Effect.fn.Return<A, E | E2, R> {
+const callInSlot = Effect.fn("probeSlots.callInSlot")(function* <A, E, R, E2>(call: {
+  readonly kind: ProbeKind;
+  readonly call: Effect.Effect<A, E, R>;
+  readonly onStall: Effect.Effect<never, E2>;
+  readonly path: string | undefined;
+  readonly listOverdue: () => BlockedListing | undefined;
+  readonly onEnd: (
+    exit: Exit.Exit<A, E>,
+    listed: BlockedListing | undefined,
+  ) => Effect.Effect<void>;
+}): Effect.fn.Return<A, E | E2, R> {
+  const { kind, onStall, path } = call;
   const slots = yield* ProbeSlots;
   const deadline = yield* ProbeDeadline;
-  const blockedPaths = yield* BlockedPaths;
   if (slots.blocked(kind, path)) return yield* onStall;
   const noRoom: Effect.Effect<never, E2> = Effect.suspend(() => {
     const before = slots.releases(kind);
@@ -138,18 +154,8 @@ export const probeWithDeadline = Effect.fn("probeSlots.probeWithDeadline")(funct
     );
   });
   let settled = false;
-  let clearOverdue: (() => void) | undefined;
-  const markOverdue = () => {
-    const clearSlot = slots.overdue(kind, path);
-    const clearPath =
-      path === undefined
-        ? undefined
-        : blockedPaths.report({ path, operation: "read-folder", cause: "stalled" });
-    return () => {
-      clearSlot();
-      clearPath?.();
-    };
-  };
+  let clearSlot: (() => void) | undefined;
+  let listed: BlockedListing | undefined;
   const fiber = yield* Effect.uninterruptibleMask((restore) =>
     restore(
       Effect.raceFirst(
@@ -158,12 +164,13 @@ export const probeWithDeadline = Effect.fn("probeSlots.probeWithDeadline")(funct
       ),
     ).pipe(
       Effect.flatMap((release) =>
-        call.pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
+        call.call.pipe(
+          Effect.onExit((exit) =>
+            Effect.suspend(() => {
               settled = true;
-              clearOverdue?.();
+              clearSlot?.();
               release();
+              return call.onEnd(exit, listed);
             }),
           ),
           Effect.interruptible,
@@ -177,10 +184,86 @@ export const probeWithDeadline = Effect.fn("probeSlots.probeWithDeadline")(funct
     Effect.interruptible(deadline).pipe(
       Effect.andThen(
         Effect.suspend(() => {
-          if (!settled) clearOverdue ??= markOverdue();
+          if (!settled && clearSlot === undefined) {
+            clearSlot = slots.overdue(kind, path);
+            listed = call.listOverdue();
+          }
           return onStall;
         }),
       ),
     ),
   );
+});
+
+/** Asks about a blocked place again in a slot; an answer that does not come leaves it as it was. */
+export const recheckInSlot = (
+  kind: ProbeKind,
+  recheck: Effect.Effect<PlaceState>,
+  path?: string,
+): Effect.Effect<PlaceState> =>
+  callInSlot({
+    kind,
+    call: recheck,
+    onStall: Effect.fail("unanswered" as const),
+    path,
+    listOverdue: () => undefined,
+    onEnd: () => Effect.void,
+  }).pipe(Effect.catch(() => Effect.succeed("unknown" as const)));
+
+/**
+ * Runs `call` in a slot, as `callInSlot` says. With `path`, a call that outlives the deadline or
+ * finds the device gone lists the folder as blocked, until a repeat of the call gets an answer.
+ */
+export const probeWithDeadline = Effect.fnUntraced(function* <A, E, R, E2>(
+  kind: ProbeKind,
+  call: Effect.Effect<A, E, R>,
+  onStall: Effect.Effect<never, E2>,
+  path?: string,
+  options?: {
+    /** Also lists a refusal, for a folder the server has to read. */
+    readonly listsRefusals: true;
+    /** Asked before each repeat; false ends the listing. */
+    readonly inUse: Effect.Effect<boolean>;
+  },
+): Effect.fn.Return<A, E | E2, R> {
+  const blockedPaths = yield* BlockedPaths;
+  const platform = yield* HostProcess.Platform;
+  const context = yield* Effect.context<R>();
+  if (path === undefined) {
+    return yield* callInSlot({
+      kind,
+      call,
+      onStall,
+      path,
+      listOverdue: () => undefined,
+      onEnd: () => Effect.void,
+    });
+  }
+  const place = { path, operation: "read-folder" as const };
+  const ask = call.pipe(
+    Effect.exit,
+    Effect.map((exit) => stateOfExit(exit, platform)),
+    Effect.provide(context),
+  );
+  const recheck = recheckInSlot(kind, ask, path);
+  return yield* callInSlot({
+    kind,
+    call,
+    onStall,
+    path,
+    listOverdue: () => blockedPaths.report({ ...place, cause: "stalled" }),
+    onEnd: (exit, listed) =>
+      afterCall({
+        place,
+        state: stateOfExit(exit, platform),
+        listed,
+        listsRefusals: options !== undefined,
+        recheck:
+          options === undefined
+            ? recheck
+            : Effect.flatMap(options.inUse, (used) =>
+                used ? recheck : Effect.succeed("usable" as const),
+              ),
+      }),
+  });
 });

@@ -45,6 +45,7 @@ import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
+import { BlockedPaths, isAtOrBelow } from "../process/blockedPaths.ts";
 import { checkFolderAccess } from "../workspace/folderAccess.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import {
@@ -262,28 +263,34 @@ export const make = Effect.gen(function* () {
     row.workspaceRoot,
     ...row.trackedFolders.map((folder) => folder.path),
   ];
+  const workedIn = Effect.map(projects.list(), (rows) => new Set(rows.flatMap(worksIn)));
+  /** Lists a folder of the project that the server may not read, and returns what is in its root. */
   const checkFolders = Effect.fn("ProjectService.checkFolders")(function* (
     row: ProjectStore.ProjectRow,
   ) {
-    yield* Effect.forEach(
-      worksIn(row),
-      (folder) =>
-        checkFolderAccess(
-          folder,
-          projects.get(row.projectId).pipe(
-            Effect.map(
-              (current) =>
-                Option.isSome(current) &&
-                current.value.deletedAt === null &&
-                worksIn(current.value).includes(folder),
-            ),
-            Effect.orElseSucceed(() => true),
-          ),
-          scope,
+    const [rootEntries] = yield* Effect.forEach(worksIn(row), (folder) =>
+      checkFolderAccess(
+        folder,
+        workedIn.pipe(
+          Effect.map((folders) => folders.has(folder)),
+          Effect.orElseSucceed(() => true),
         ),
-      { discard: true },
+      ),
     ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+    return rootEntries;
   });
+  /** Drops from the blocked paths what `row` named and no project works in now. */
+  const forgetFolders = Effect.fn("ProjectService.forgetFolders")(
+    function* (row: ProjectStore.ProjectRow) {
+      const blockedPaths = yield* BlockedPaths;
+      if (blockedPaths.current().length === 0) return;
+      const kept = [...(yield* workedIn)];
+      const within = (path: string, folders: ReadonlyArray<string>) =>
+        folders.some((folder) => isAtOrBelow(path, folder));
+      blockedPaths.forgetFolders((path) => within(path, worksIn(row)) && !within(path, kept));
+    },
+    Effect.ignore({ log: true }),
+  );
   const syncFolders = Effect.fn("ProjectService.syncFolders")(function* (
     row: ProjectStore.ProjectRow,
   ) {
@@ -294,7 +301,7 @@ export const make = Effect.gen(function* () {
     scanningRoots.add(row.workspaceRoot);
     folderSyncDue.set(row.projectId, now + FOLDER_SYNC_INTERVAL_MS);
     const discovered = yield* checkFolders(row).pipe(
-      Effect.andThen(discoverFolders(row.workspaceRoot)),
+      Effect.flatMap((rootEntries) => discoverFolders(row.workspaceRoot, rootEntries)),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       folderScans.withPermits(1),
@@ -873,8 +880,10 @@ export const make = Effect.gen(function* () {
       if (
         workspaceRoot !== previousRoot ||
         input.trackedFolders !== undefined ||
-        input.trackFolders !== undefined
+        input.trackFolders !== undefined ||
+        input.untrackFolders !== undefined
       ) {
+        yield* forgetFolders(existing.value);
         // The read below checks the new folders without waiting for the next sync.
         folderSyncDue.delete(input.projectId);
       }
@@ -1064,6 +1073,7 @@ export const make = Effect.gen(function* () {
       yield* commit({ type: "project.delete", commandId: input.commandId, projectId });
       if (isFirstDelete) {
         yield* clearProjectSettingsOverrides(projectId);
+        yield* forgetFolders(existing.value);
       }
       yield* projectEnrichment.invalidate([existing.value.workspaceRoot]);
       return yield* readCommitted(projectId);

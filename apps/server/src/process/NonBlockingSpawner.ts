@@ -14,8 +14,8 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as CommandLine from "effect/process/CommandLine";
 
-import { BlockedPaths } from "./blockedPaths.ts";
-import { ProbeDeadline, ProbeSlots } from "./probeSlots.ts";
+import { afterCall, type BlockedListing, BlockedPaths, stateOfCode } from "./blockedPaths.ts";
+import { ProbeDeadline, ProbeSlots, recheckInSlot } from "./probeSlots.ts";
 
 // libuv's _PATH_DEFPATH, searched when the child environment has no PATH.
 const DEFAULT_PATH = "/usr/bin:/bin";
@@ -45,6 +45,10 @@ interface PendingCheck {
   readonly slots: ProbeSlots;
   /** Clears the mark of a call that outlived its caller's deadline. */
   clearOverdue?: () => void;
+  /** The entry of a path that outlived a deadline in the list of blocked paths. */
+  listed?: BlockedListing;
+  /** Keeps a blocked path listed until it answers. Runs once, when the call has ended. */
+  readonly ended: (error: CheckResult) => void;
   settled?: boolean;
   /** Set once the check holds a slot and has called the file system. */
   running?: boolean;
@@ -168,6 +172,7 @@ const enqueue = (entry: PendingCheck) => {
       entry.clearOverdue?.();
       releaseDirectory(entry.directory);
       release();
+      entry.ended(error);
       for (const resume of entry.callers) resume(error);
     });
   });
@@ -192,8 +197,22 @@ const cancelCheck = (entry: PendingCheck) => {
  */
 const check = (directory: string, path: string, mode: number, cwd?: string) =>
   Effect.flatMap(
-    Effect.all([AccessProbe, ProbeSlots, ProbeDeadline, BlockedPaths]),
-    ([probeAccess, slots, deadline, blockedPaths]) => {
+    Effect.all([
+      AccessProbe,
+      ProbeSlots,
+      ProbeDeadline,
+      BlockedPaths,
+      HostProcess.Platform,
+      Effect.context<never>(),
+    ]),
+    ([probeAccess, slots, deadline, blockedPaths, platform, context]) => {
+      // The check of whether a folder can be entered names it as `folder/.`.
+      const place = {
+        path: path.replace(/(?<=.)\/\.$/, ""),
+        operation: "start-process" as const,
+      };
+      const stateOf = (error: CheckResult) =>
+        error === undefined ? ("usable" as const) : stateOfCode(error.code, platform);
       let current: PendingCheck | undefined;
       const probed = Effect.callback<CheckResult>((resume) => {
         const key = `${mode}\0${path}\0${cwd ?? ""}`;
@@ -206,6 +225,24 @@ const check = (directory: string, path: string, mode: number, cwd?: string) =>
           run: (signal) => access(path, mode, cwd, probeAccess, signal),
           abort: new AbortController(),
           callers: new Set(),
+          ended: (error) => {
+            const state = stateOf(error);
+            if (state === "usable") return entry.listed?.clear();
+            Effect.runForkWith(context)(
+              afterCall({
+                place,
+                state,
+                listed: entry.listed,
+                listsRefusals: false,
+                recheck: recheckInSlot(
+                  "spawn",
+                  Effect.promise((signal) => access(path, mode, cwd, probeAccess, signal)).pipe(
+                    Effect.map(stateOf),
+                  ),
+                ),
+              }),
+            );
+          },
         };
         entry.callers.add(caller);
         current = entry;
@@ -236,19 +273,8 @@ const check = (directory: string, path: string, mode: number, cwd?: string) =>
             Effect.suspend(() => {
               if (running) {
                 if (current !== undefined && current.settled !== true) {
-                  if (current.clearOverdue === undefined) {
-                    const clearSlot = slots.overdue("spawn");
-                    const clearPath = blockedPaths.report({
-                      // The check of whether a folder can be entered names it as `folder/.`.
-                      path: path.replace(/(?<=.)\/\.$/, ""),
-                      operation: "start-process",
-                      cause: "stalled",
-                    });
-                    current.clearOverdue = () => {
-                      clearSlot();
-                      clearPath();
-                    };
-                  }
+                  current.clearOverdue ??= slots.overdue("spawn");
+                  current.listed ??= blockedPaths.report({ ...place, cause: "stalled" });
                 }
                 return Effect.succeed(
                   Object.assign(new Error(`access '${path}' timed out`), { code: "ETIMEDOUT" }),

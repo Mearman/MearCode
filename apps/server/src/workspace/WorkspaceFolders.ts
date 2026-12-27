@@ -218,6 +218,18 @@ const folderNames = (
     )
     .toSorted();
 
+// Node may lstat an entry of unknown type. If it vanished, retry by name so siblings survive.
+export const listEntries = (fileSystem: FileSystem.FileSystem, folder: string) =>
+  fileSystem
+    .readDirectoryEntries(folder)
+    .pipe(
+      Effect.catchReason("PlatformError", "NotFound", () =>
+        fileSystem
+          .readDirectory(folder)
+          .pipe(Effect.map((names) => names.map((name) => ({ name, type: "Unknown" as const })))),
+      ),
+    );
+
 // Built once per operation: the probes share the caller's file system and path services.
 const folderProbes = Effect.fnUntraced(function* (declaredSubmodules?: DeclaredSubmodules) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -286,22 +298,7 @@ const folderProbes = Effect.fnUntraced(function* (declaredSubmodules?: DeclaredS
     );
   });
 
-  // Node may lstat an entry of unknown type. If it vanished, retry by name so siblings survive.
-  const readEntries = (folder: string) =>
-    probe(
-      folder,
-      fileSystem
-        .readDirectoryEntries(folder)
-        .pipe(
-          Effect.catchReason("PlatformError", "NotFound", () =>
-            fileSystem
-              .readDirectory(folder)
-              .pipe(
-                Effect.map((names) => names.map((name) => ({ name, type: "Unknown" as const }))),
-              ),
-          ),
-        ),
-    );
+  const readEntries = (folder: string) => probe(folder, listEntries(fileSystem, folder));
 
   return { exists, realPath, classify, stat, gitEntry, ownsHistory, readEntries, declared };
 });
@@ -340,6 +337,8 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   // Discovery only: folders it drops anyway, and its shared `.gitmodules` reads.
   discovery?: {
     readonly ignored: ReadonlyArray<string>;
+    /** What the caller just read from the project folder, so that it is not read twice. */
+    readonly rootEntries: ReadonlyArray<FileSystem.DirectoryEntry> | undefined;
     readonly declaredSubmodules: DeclaredSubmodules;
   },
 ): Effect.fn.Return<
@@ -354,7 +353,9 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   const root = path.resolve(
     expandHomePath(input.workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
   );
-  const entries = yield* readEntries(root).pipe(
+  const entries = yield* (
+    discovery?.rootEntries === undefined ? readEntries(root) : Effect.succeed(discovery.rootEntries)
+  ).pipe(
     Effect.mapError(
       // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
       () => new WorkspaceFoldersError({ operation: "scan", detail: `Could not read ${root}.` }),
@@ -505,6 +506,7 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
  */
 const discover = Effect.fn("WorkspaceFolders.discover")(function* (
   workspaceRoot: string,
+  rootEntries: ReadonlyArray<FileSystem.DirectoryEntry> | undefined,
 ): Effect.fn.Return<ReadonlyArray<ProjectTrackedFolder>, never, FileSystem.FileSystem | Path.Path> {
   const path = yield* Path.Path;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -528,6 +530,7 @@ const discover = Effect.fn("WorkspaceFolders.discover")(function* (
   // Uncapped: the folders outside the project are dropped below, and must not use up the room.
   const scan = yield* scanFolders({ workspaceRoot }, Number.POSITIVE_INFINITY, {
     ignored,
+    rootEntries,
     declaredSubmodules,
   }).pipe(Effect.option);
   if (Option.isNone(scan)) return [];
@@ -551,9 +554,14 @@ const discover = Effect.fn("WorkspaceFolders.discover")(function* (
   return inside.map((folder) => ({ path: folder.path, name: folder.name, discovered: true }));
 });
 
-/** `discover`, failing when a folder could not be read in time. */
-export const discoverFolders = (workspaceRoot: string) =>
-  discover(workspaceRoot).pipe(failStalled("scan"));
+/**
+ * `discover`, failing when a folder could not be read in time. `rootEntries` is what the caller
+ * just read from the project folder, if it did.
+ */
+export const discoverFolders = (
+  workspaceRoot: string,
+  rootEntries?: ReadonlyArray<FileSystem.DirectoryEntry>,
+) => discover(workspaceRoot, rootEntries).pipe(failStalled("scan"));
 
 /**
  * The found repositories, then the folders someone added. Someone chose the added ones, so the

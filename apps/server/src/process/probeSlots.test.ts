@@ -15,6 +15,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Rpc from "effect/rpc/Rpc";
@@ -36,6 +37,9 @@ import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 import { makeProbeSlots, ProbeDeadline, ProbeSlots, probeWithDeadline } from "./probeSlots.ts";
 
 const stalled = Effect.fail("stalled" as const);
+
+// Only that there is an answer matters.
+const folderInfo = {} as FileSystem.File.Info;
 
 /** A file system error as Effect gives it for a Node error it has no tag for. */
 const nodeError = (code: string) =>
@@ -198,7 +202,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         readFile: (target) => whenMounted(fileSystem.readFile(target)),
       };
 
-      yield* checkFolderAccess(share, Effect.succeed(true), yield* Effect.scope).pipe(
+      yield* checkFolderAccess(share, Effect.succeed(true)).pipe(
         Effect.provideService(FileSystem.FileSystem, onShare),
       );
       yield* listed(["read-folder"]);
@@ -253,6 +257,8 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       Effect.provideService(ProbeSlots, makeProbeSlots()),
       Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
       Effect.provideService(BlockedPaths.RecheckDelay, Deferred.await(due)),
+      // Only there does the spawner check paths itself.
+      Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provide(
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-mount-errors-" }).pipe(
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -269,18 +275,16 @@ it.effect("lists a folder whose macOS prompt is refused, until access is given",
   const answered = Deferred.makeUnsafe<void>();
   // What Node reports for a privacy refusal, which Effect does not tag as a permission error.
   const refused = nodeError("EPERM");
-  const readDirectory = () =>
+  const readDirectoryEntries = () =>
     (access === "asking" ? Deferred.await(answered) : Effect.void).pipe(
       Effect.andThen(
         Effect.suspend(() => (access === "given" ? Effect.succeed([]) : Effect.fail(refused))),
       ),
     );
   return Effect.gen(function* () {
-    const check = yield* checkFolderAccess(
-      "/Users/me/Documents/app",
-      Effect.succeed(true),
-      yield* Effect.scope,
-    ).pipe(Effect.forkChild({ startImmediately: true }));
+    const check = yield* checkFolderAccess("/Users/me/Documents/app", Effect.succeed(true)).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
     yield* TestClock.adjust("1 second");
     yield* Fiber.join(check);
     expect(listed()).toEqual(["stalled /Users/me/Documents/app"]);
@@ -300,7 +304,9 @@ it.effect("lists a folder whose macOS prompt is refused, until access is given",
     Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
     Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
     Effect.provideService(HostProcess.Platform, "darwin"),
-    Effect.provide(FileSystem.layerNoop({ readDirectory })),
+    Effect.provide(
+      FileSystem.layerNoop({ readDirectoryEntries, stat: () => Effect.succeed(folderInfo) }),
+    ),
   );
 });
 
@@ -430,6 +436,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
+        platform: process.platform,
         blockedPaths,
       });
       yield* Effect.addFinalizer(() => Effect.sync(helper.close));
@@ -447,10 +454,14 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       yield* Fiber.join(deadLaunch);
       yield* Fiber.join(disks);
       yield* Fiber.join(scannerRead);
-      // One for each of the three slots and one for the helper. Folders, secrets and disks that only
-      // waited for a slot are not listed.
-      const operations = blockedPaths.current().map(({ operation }) => operation);
-      expect(operations).toHaveLength(4);
+      // One for each of the three slots and one for the scanner, once its path was asked for too.
+      // Folders, secrets and disks that only waited for a slot are not listed.
+      const operations = (yield* BlockedPaths.changes(blockedPaths).pipe(
+        Stream.filter((blocked) => blocked.length === 4),
+        Stream.runHead,
+        Effect.timeout("20 seconds"),
+        Effect.map(Option.getOrThrow),
+      )).map(({ operation }) => operation);
       expect(operations).toEqual(expect.arrayContaining(["start-process", "find-sessions"]));
       // Dead calls hold every slot, so this launch skips its check rather than queueing.
       expect(yield* launch(directory)).toBe(0);
