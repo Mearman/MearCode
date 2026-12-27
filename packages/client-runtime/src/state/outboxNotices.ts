@@ -22,17 +22,13 @@ export interface OutboxNotice {
 const REASONS: Record<Exclude<OutboxFailureReason, "refused">, Marked> = {
   "thread-changed": msg("The thread changed in the meantime, so this was not applied."),
   "thread-gone": msg("The thread is no longer in the list."),
-  "history-lost": msg(
-    "It may already have been applied, so it was not sent again.",
-  ),
+  "history-lost": msg("It may already have been applied, so it was not sent again."),
   ended: msg("The snooze ended before it could be sent."),
 };
 const REFUSED = msg("The environment refused it.");
 
 const reasonText = ({ reason, detail }: CommandOutboxFailure): Marked =>
-  detail ??
-  Object.entries(REASONS).find(([known]) => known === reason)?.[1] ??
-  REFUSED;
+  detail ?? Object.entries(REASONS).find(([known]) => known === reason)?.[1] ?? REFUSED;
 
 const titleOf = ({ action, shown }: CommandOutboxEntry): Marked => {
   const thread = shown.title;

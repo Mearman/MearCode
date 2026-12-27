@@ -114,9 +114,7 @@ const LegacyTriage = Schema.Struct({
   attempted: Schema.optionalKey(Schema.Boolean),
 });
 const decodeLegacyTriage = Schema.decodeUnknownOption(LegacyTriage);
-const decodeSeen = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Array(Schema.Unknown)),
-);
+const decodeSeen = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.Unknown)));
 
 /** An entry of the store before this one, or its stored form when that cannot be decoded. */
 const importedEntry = (raw: unknown): unknown =>

@@ -4122,24 +4122,7 @@
   "d6a1aa0fc131f430": ["”", ["thread"], "” snoozades inte"],
   "e5b2930581e7109b": "En sparad åtgärd skickades inte",
   "45a7caa9e7f712d9": "Vissa sparade ändringar kan inte läsas",
-  "f036897ef7caa9bb": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [
-          "Den här versionen kan inte läsa ",
-          ["count"],
-          " ändring som sparats på enheten. Den finns kvar och har inte skickats."
-        ],
-        "other": [
-          "Den här versionen kan inte läsa ",
-          ["count"],
-          " ändringar som sparats på enheten. De finns kvar och har inte skickats."
-        ]
-      }
-    ]
-  ],
+  "f036897ef7caa9bb": [["count", "plural", { "one": ["Den här versionen kan inte läsa ", ["count"], " ändring som sparats på enheten. Den finns kvar och har inte skickats."], "other": ["Den här versionen kan inte läsa ", ["count"], " ändringar som sparats på enheten. De finns kvar och har inte skickats."] }]],
   "62f63baa5c1beb19": "Väntar på synkronisering med sin miljö",
   "48827272758b9af4": "Väntar på att synkroniseras med sin miljö. Enheten kan ta bort ändringen innan dess, och ett privat fönster gör det när det stängs.",
   "6624612c3a2fadc3": "Inte sparad",

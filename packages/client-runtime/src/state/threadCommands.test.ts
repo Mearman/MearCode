@@ -146,9 +146,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
           Effect.andThen(options?.outcome?.(input) ?? Effect.die("unused")),
         ),
       [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: () =>
-        options?.runs === undefined
-          ? Effect.die("unused")
-          : Effect.succeed({ runs: options.runs }),
+        options?.runs === undefined ? Effect.die("unused") : Effect.succeed({ runs: options.runs }),
       [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
         Effect.gen(function* () {
           const reply = yield* Deferred.make<{ sequence: number }, Error>();
@@ -803,10 +801,9 @@ describe("settle and snooze while the environment is offline", () => {
   /** Settles on a live link and cuts it before the reply, with the device at `one:5`. */
   const settleWithoutReply = Effect.fn("settleWithoutReply")(function* (h: Harness) {
     h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), inRun("one", 5));
-    const settle = yield* Effect.forkChild(
-      Effect.exit(h.commands.settle.run(h.registry, target)),
-      { startImmediately: true },
-    );
+    const settle = yield* Effect.forkChild(Effect.exit(h.commands.settle.run(h.registry, target)), {
+      startImmediately: true,
+    });
     const { command, reply } = yield* Queue.take(h.requests);
     yield* h.disconnect;
     yield* Deferred.interrupt(reply);
@@ -910,29 +907,31 @@ describe("settle and snooze while the environment is offline", () => {
     }),
   );
 
-  it.effect("sends a settle once when the app died between storing the attempt and sending it", () =>
-    Effect.gen(function* () {
-      const storage = { value: null as string | null };
-      const before = yield* makeHarness({ connected: false, storage });
-      yield* Effect.exit(before.commands.settle.run(before.registry, target));
-      yield* before.store.update((stored) =>
-        stored.map((entry) => ({ ...entry, state: "attempted" as const })),
-      );
+  it.effect(
+    "sends a settle once when the app died between storing the attempt and sending it",
+    () =>
+      Effect.gen(function* () {
+        const storage = { value: null as string | null };
+        const before = yield* makeHarness({ connected: false, storage });
+        yield* Effect.exit(before.commands.settle.run(before.registry, target));
+        yield* before.store.update((stored) =>
+          stored.map((entry) => ({ ...entry, state: "attempted" as const })),
+        );
 
-      const h = yield* makeHarness({
-        connected: false,
-        storage,
-        outcome: () => Effect.succeed({ outcome: "not-seen" }),
-      });
-      const [entry] = yield* queued(h);
-      yield* h.reconnect();
-      const { command, reply } = yield* Queue.take(h.requests);
-      expect(command.commandId).toBe(entry!.commandId);
-      yield* Deferred.succeed(reply, { sequence: 2 });
-      yield* nothingPending(h);
-      expect(yield* queued(h)).toEqual([]);
-      yield* expectNothingSent(h);
-    }),
+        const h = yield* makeHarness({
+          connected: false,
+          storage,
+          outcome: () => Effect.succeed({ outcome: "not-seen" }),
+        });
+        const [entry] = yield* queued(h);
+        yield* h.reconnect();
+        const { command, reply } = yield* Queue.take(h.requests);
+        expect(command.commandId).toBe(entry!.commandId);
+        yield* Deferred.succeed(reply, { sequence: 2 });
+        yield* nothingPending(h);
+        expect(yield* queued(h)).toEqual([]);
+        yield* expectNothingSent(h);
+      }),
   );
 
   it.effect("keeps a settle for later on a connection that may only read", () =>

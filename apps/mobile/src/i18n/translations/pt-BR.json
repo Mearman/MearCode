@@ -4128,21 +4128,9 @@
       "count",
       "plural",
       {
-        "one": [
-          "Esta versão não consegue ler ",
-          ["count"],
-          " alteração salva neste dispositivo. Ela foi mantida e não foi enviada."
-        ],
-        "many": [
-          "Esta versão não consegue ler ",
-          ["count"],
-          " alterações salvas neste dispositivo. Elas foram mantidas e não foram enviadas."
-        ],
-        "other": [
-          "Esta versão não consegue ler ",
-          ["count"],
-          " alterações salvas neste dispositivo. Elas foram mantidas e não foram enviadas."
-        ]
+        "one": ["Esta versão não consegue ler ", ["count"], " alteração salva neste dispositivo. Ela foi mantida e não foi enviada."],
+        "many": ["Esta versão não consegue ler ", ["count"], " alterações salvas neste dispositivo. Elas foram mantidas e não foram enviadas."],
+        "other": ["Esta versão não consegue ler ", ["count"], " alterações salvas neste dispositivo. Elas foram mantidas e não foram enviadas."]
       }
     ]
   ],

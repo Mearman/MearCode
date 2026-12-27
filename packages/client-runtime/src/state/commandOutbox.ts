@@ -428,7 +428,9 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
             ),
           );
           if (Exit.isFailure(exit) && !isLostTransportCause(exit.cause)) {
-            yield* Effect.logDebug("A stored change could not be sent and stays on the device.").pipe(
+            yield* Effect.logDebug(
+              "A stored change could not be sent and stays on the device.",
+            ).pipe(
               Effect.annotateLogs({ environmentId, threadId, cause: Cause.pretty(exit.cause) }),
             );
           }

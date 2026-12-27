@@ -552,11 +552,13 @@ function preloadRowIcons(theme: Theme, tone: ThreadRowTone) {
   preloadedTones.add(tone);
   const attention = tone.status ?? theme.warningForeground;
   preloadIcons([
-    ...[...Object.values(STATUS_BY_STATUS), GOAL_STATUS, PENDING_SYNC_STATUS, DONE_STATUS].map((entry) => ({
-      name: entry.icon,
-      size: 13,
-      color: tone.status ?? entry.color(theme),
-    })),
+    ...[...Object.values(STATUS_BY_STATUS), GOAL_STATUS, PENDING_SYNC_STATUS, DONE_STATUS].map(
+      (entry) => ({
+        name: entry.icon,
+        size: 13,
+        color: tone.status ?? entry.color(theme),
+      }),
+    ),
     { name: "alarm.fill", size: 13, color: tone.status ?? theme.working },
     { name: "alarm", size: 12, color: tone.status === null ? theme.working : tone.muted },
     { name: "exclamationmark.triangle", size: 11, color: attention },

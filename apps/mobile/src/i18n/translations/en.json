@@ -4090,24 +4090,7 @@
   "d6a1aa0fc131f430": ["“", ["thread"], "” was not snoozed"],
   "e5b2930581e7109b": "A stored action was not sent",
   "45a7caa9e7f712d9": "Some stored changes cannot be read",
-  "f036897ef7caa9bb": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [
-          "This version cannot read ",
-          ["count"],
-          " change stored on this device. It is kept and was not sent."
-        ],
-        "other": [
-          "This version cannot read ",
-          ["count"],
-          " changes stored on this device. They are kept and were not sent."
-        ]
-      }
-    ]
-  ],
+  "f036897ef7caa9bb": [["count", "plural", { "one": ["This version cannot read ", ["count"], " change stored on this device. It is kept and was not sent."], "other": ["This version cannot read ", ["count"], " changes stored on this device. They are kept and were not sent."] }]],
   "62f63baa5c1beb19": "Waiting to sync with its environment",
   "48827272758b9af4": "Waiting to sync with its environment. This device may delete the change before that, and a private window does when it closes.",
   "6624612c3a2fadc3": "Not saved",

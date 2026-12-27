@@ -4117,21 +4117,9 @@
       "count",
       "plural",
       {
-        "one": [
-          "Cette version ne peut pas lire ",
-          ["count"],
-          " modification enregistrée sur cet appareil. Elle est conservée et n’a pas été envoyée."
-        ],
-        "many": [
-          "Cette version ne peut pas lire ",
-          ["count"],
-          " modifications enregistrées sur cet appareil. Elles sont conservées et n’ont pas été envoyées."
-        ],
-        "other": [
-          "Cette version ne peut pas lire ",
-          ["count"],
-          " modifications enregistrées sur cet appareil. Elles sont conservées et n’ont pas été envoyées."
-        ]
+        "one": ["Cette version ne peut pas lire ", ["count"], " modification enregistrée sur cet appareil. Elle est conservée et n’a pas été envoyée."],
+        "many": ["Cette version ne peut pas lire ", ["count"], " modifications enregistrées sur cet appareil. Elles sont conservées et n’ont pas été envoyées."],
+        "other": ["Cette version ne peut pas lire ", ["count"], " modifications enregistrées sur cet appareil. Elles sont conservées et n’ont pas été envoyées."]
       }
     ]
   ],

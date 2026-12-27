@@ -8,11 +8,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
-import type {
-  CommandOutboxEntry,
-  StoredAction,
-  StoredActionOf,
-} from "../platform/storedAction.ts";
+import type { CommandOutboxEntry, StoredAction, StoredActionOf } from "../platform/storedAction.ts";
 import type { ThreadShellUpdate } from "./threadCommandQueue.ts";
 import * as ThreadShellUpdates from "./threadShellUpdates.ts";
 
@@ -130,11 +126,7 @@ const KINDS: StoredActionKinds = {
   steer: {
     startsWork: true,
     calls: (entry, context) =>
-      messageCalls(
-        entry,
-        { type: "steer_active", targetRunId: entry.action.targetRunId },
-        context,
-      ),
+      messageCalls(entry, { type: "steer_active", targetRunId: entry.action.targetRunId }, context),
   },
   restart: {
     startsWork: true,
@@ -205,7 +197,9 @@ const KINDS: StoredActionKinds = {
       if (storedCommands) return [interrupt];
       // A stock server refuses a run that ended, and its other command names none.
       if (latestRun?.id !== runId) return [];
-      return [latestRun.working ? interrupt : command({ type: "thread.stop", commandId, threadId })];
+      return [
+        latestRun.working ? interrupt : command({ type: "thread.stop", commandId, threadId }),
+      ];
     },
   },
   settle: {

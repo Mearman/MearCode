@@ -108,9 +108,7 @@ const TABLE: {
   },
   answer: {
     action: { type: "answer", requestId, answers: { q: "yes" }, seen },
-    mearcode: [
-      { ...ids, type: "runtime-request.respond", requestId, answers: { q: "yes" }, seen },
-    ],
+    mearcode: [{ ...ids, type: "runtime-request.respond", requestId, answers: { q: "yes" }, seen }],
     stock: [{ ...ids, type: "runtime-request.respond", requestId, answers: { q: "yes" } }],
   },
   dismiss: {

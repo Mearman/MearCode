@@ -1059,18 +1059,7 @@
     [
       "count",
       "plural",
-      {
-        "one": [
-          "Diese Version kann ",
-          ["count"],
-          " auf diesem Gerät gespeicherte Änderung nicht lesen. Sie bleibt erhalten und wurde nicht gesendet."
-        ],
-        "other": [
-          "Diese Version kann ",
-          ["count"],
-          " auf diesem Gerät gespeicherte Änderungen nicht lesen. Sie bleiben erhalten und wurden nicht gesendet."
-        ]
-      }
+      { "one": ["Diese Version kann ", ["count"], " auf diesem Gerät gespeicherte Änderung nicht lesen. Sie bleibt erhalten und wurde nicht gesendet."], "other": ["Diese Version kann ", ["count"], " auf diesem Gerät gespeicherte Änderungen nicht lesen. Sie bleiben erhalten und wurden nicht gesendet."] }
     ]
   ],
   "acc03b4574ee55a1": "Ausstehend",

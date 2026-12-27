@@ -153,10 +153,7 @@ export function createOptimisticThreadLifecycle<R, E>(
     Atom.make((get) => queuedThreadIds(get(queuedAtom(environmentId)))),
   );
 
-  const storedAtom = streamAtom<CommandOutboxContents>(
-    (queue) => queue.stored,
-    EMPTY_STORED,
-  );
+  const storedAtom = streamAtom<CommandOutboxContents>((queue) => queue.stored, EMPTY_STORED);
   /** What is stored on the device and will not be sent, for every environment. */
   const outboxNoticesAtom = Atom.make((get) => outboxNotices(get(storedAtom)));
   /** How long the device keeps the changes that wait. */

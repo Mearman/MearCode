@@ -4160,18 +4160,7 @@
     [
       "count",
       "plural",
-      {
-        "one": [
-          "Diese Version kann ",
-          ["count"],
-          " auf diesem Gerät gespeicherte Änderung nicht lesen. Sie bleibt erhalten und wurde nicht gesendet."
-        ],
-        "other": [
-          "Diese Version kann ",
-          ["count"],
-          " auf diesem Gerät gespeicherte Änderungen nicht lesen. Sie bleiben erhalten und wurden nicht gesendet."
-        ]
-      }
+      { "one": ["Diese Version kann ", ["count"], " auf diesem Gerät gespeicherte Änderung nicht lesen. Sie bleibt erhalten und wurde nicht gesendet."], "other": ["Diese Version kann ", ["count"], " auf diesem Gerät gespeicherte Änderungen nicht lesen. Sie bleiben erhalten und wurden nicht gesendet."] }
     ]
   ],
   "62f63baa5c1beb19": "Wartet auf die Synchronisierung mit seiner Umgebung",

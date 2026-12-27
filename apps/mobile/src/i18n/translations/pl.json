@@ -4418,26 +4418,10 @@
       "count",
       "plural",
       {
-        "one": [
-          "Ta wersja nie może odczytać ",
-          ["count"],
-          " zmiany zapisanej na tym urządzeniu. Zmiana została zachowana i nie została wysłana."
-        ],
-        "few": [
-          "Ta wersja nie może odczytać ",
-          ["count"],
-          " zmian zapisanych na tym urządzeniu. Zmiany zostały zachowane i nie zostały wysłane."
-        ],
-        "many": [
-          "Ta wersja nie może odczytać ",
-          ["count"],
-          " zmian zapisanych na tym urządzeniu. Zmiany zostały zachowane i nie zostały wysłane."
-        ],
-        "other": [
-          "Ta wersja nie może odczytać ",
-          ["count"],
-          " zmiany zapisanych na tym urządzeniu. Zmiany zostały zachowane i nie zostały wysłane."
-        ]
+        "one": ["Ta wersja nie może odczytać ", ["count"], " zmiany zapisanej na tym urządzeniu. Zmiana została zachowana i nie została wysłana."],
+        "few": ["Ta wersja nie może odczytać ", ["count"], " zmian zapisanych na tym urządzeniu. Zmiany zostały zachowane i nie zostały wysłane."],
+        "many": ["Ta wersja nie może odczytać ", ["count"], " zmian zapisanych na tym urządzeniu. Zmiany zostały zachowane i nie zostały wysłane."],
+        "other": ["Ta wersja nie może odczytać ", ["count"], " zmiany zapisanych na tym urządzeniu. Zmiany zostały zachowane i nie zostały wysłane."]
       }
     ]
   ],

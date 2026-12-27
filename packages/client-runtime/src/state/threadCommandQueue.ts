@@ -133,9 +133,7 @@ export class ThreadCommandQueue extends Context.Service<
      * Takes back an entry that was never attempted, whatever its kind, or dismisses one that
      * failed. False, with the entry kept, for one that the server may have.
      */
-    readonly discard: (
-      commandId: CommandId,
-    ) => Effect.Effect<boolean, CommandOutboxStorageError>;
+    readonly discard: (commandId: CommandId) => Effect.Effect<boolean, CommandOutboxStorageError>;
     /** How long the device keeps what is stored, then each change. */
     readonly keeping: Stream.Stream<OutboxKeeping>;
     /** The environment's updates its shell may not reflect yet, then each change. */

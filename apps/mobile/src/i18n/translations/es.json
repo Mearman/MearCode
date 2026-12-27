@@ -4114,21 +4114,9 @@
       "count",
       "plural",
       {
-        "one": [
-          "Esta versión no puede leer ",
-          ["count"],
-          " cambio guardado en este dispositivo. Se conserva y no se envió."
-        ],
-        "many": [
-          "Esta versión no puede leer ",
-          ["count"],
-          " cambios guardados en este dispositivo. Se conservan y no se enviaron."
-        ],
-        "other": [
-          "Esta versión no puede leer ",
-          ["count"],
-          " cambios guardados en este dispositivo. Se conservan y no se enviaron."
-        ]
+        "one": ["Esta versión no puede leer ", ["count"], " cambio guardado en este dispositivo. Se conserva y no se envió."],
+        "many": ["Esta versión no puede leer ", ["count"], " cambios guardados en este dispositivo. Se conservan y no se enviaron."],
+        "other": ["Esta versión no puede leer ", ["count"], " cambios guardados en este dispositivo. Se conservan y no se enviaron."]
       }
     ]
   ],

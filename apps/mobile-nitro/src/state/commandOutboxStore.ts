@@ -1,7 +1,4 @@
-import {
-  fileCommandOutboxStorage,
-  makeCommandOutboxStore,
-} from "@t3tools/client-runtime/platform";
+import { fileCommandOutboxStorage, makeCommandOutboxStore } from "@t3tools/client-runtime/platform";
 
 import { t3Platform } from "../platform/native.ts";
 
