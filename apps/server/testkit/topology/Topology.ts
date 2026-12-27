@@ -6,6 +6,7 @@ import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -78,6 +79,10 @@ export interface EnvironmentOptions {
   readonly settings?: Readonly<Record<string, unknown>> & {
     readonly providerInstances?: Readonly<Record<string, unknown>>;
   };
+  /** Its `T3CODE_FEATURE_FLAGS`. Every flag is off without it. */
+  readonly featureFlags?: string;
+  /** Fails a start that takes longer. Without it a start waits as long as its caller does. */
+  readonly startLimit?: Duration.Input;
 }
 
 /** A copy of an environment's database at one moment. */
@@ -133,7 +138,14 @@ const requireTemporaryTree = Effect.fn("Topology.requireTemporaryTree")(function
 const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
   name: string,
   baseDir: string,
-  { holdStartup = false, program, servesClient = false, settings }: EnvironmentOptions,
+  {
+    holdStartup = false,
+    program,
+    servesClient = false,
+    settings,
+    featureFlags = "",
+    startLimit = Duration.infinity,
+  }: EnvironmentOptions,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -199,6 +211,8 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
         T3CODE_TELEMETRY_ENABLED: "false",
         T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "0",
         T3CODE_ENVIRONMENT_LABEL: name,
+        // Always set: a server without it takes the one that the login shell exports.
+        T3CODE_FEATURE_FLAGS: featureFlags,
       },
       stdin: "ignore",
       stdout: "pipe",
@@ -290,6 +304,11 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
       Effect.flatMap(() => Effect.fail(problem("exited while starting", output))),
     );
     yield* Effect.raceFirst(Deferred.await(listening), exited).pipe(
+      Effect.timeoutOrElse({
+        duration: startLimit,
+        orElse: () =>
+          Effect.fail(problem(`did not start within ${Duration.format(startLimit)}`, output)),
+      }),
       Effect.onError(() => Effect.ignore(end)),
     );
   });
