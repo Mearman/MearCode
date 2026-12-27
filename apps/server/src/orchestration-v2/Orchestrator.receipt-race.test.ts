@@ -1,9 +1,26 @@
 import { vi } from "vite-plus/test";
 import { assert, it } from "@effect/vitest";
-import { CommandId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  AuthOrchestrationOperateScope,
+  AuthProvidersManageScope,
+  AuthSettingsWriteScope,
+} from "@t3tools/contracts/auth";
+import {
+  CommandId,
+  EventId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderSessionId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ResolveCommandInput } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -13,9 +30,12 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import { makeTurnItem } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
@@ -34,6 +54,7 @@ const adapter = {
 const layerDatabase = SqlitePersistence.layerMemory;
 const layerTest = Layer.mergeAll(
   layerDatabase,
+  CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase)),
   OrchestrationEventStore.layer.pipe(Layer.provide(layerDatabase)),
   ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
   ProviderReplayHarness.layerWithRegistry(
@@ -269,7 +290,12 @@ const cursorHere = Effect.gen(function* () {
   const { eventLogId } = yield* OrchestrationEventStore.OrchestrationEventStore;
   return { eventLogId, sequence: 0 };
 });
-const anyone = { managesProviders: true };
+interface Caller {
+  readonly scopes: ReadonlyArray<string>;
+}
+const anyone: Caller = { scopes: [AuthProvidersManageScope, AuthSettingsWriteScope] };
+// Operates threads, and may neither sign a provider out nor change settings.
+const operator: Caller = { scopes: [AuthOrchestrationOperateScope] };
 const sendTo = (threadId: ThreadId, id: string, text = "Hello") =>
   Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
     orchestrator.dispatch({
@@ -287,7 +313,7 @@ const sendTo = (threadId: ThreadId, id: string, text = "Hello") =>
 const messageOutcome = Effect.fnUntraced(function* (
   threadId: ThreadId,
   id: string,
-  options: Partial<Pick<OrchestrationV2ResolveCommandInput, "withdraw" | "cursors">> = {},
+  options: Partial<Omit<OrchestrationV2ResolveCommandInput, "commandId" | "threadId">> = {},
   caller = anyone,
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -406,12 +432,6 @@ it.effect("tells accepted, refused, withdrawn, unseen and lost commands apart", 
     assert.deepEqual(yield* messageOutcome(elsewhere, "outcome"), { outcome: "not-seen" });
     assert.deepEqual(yield* messageOutcome(elsewhere, "outcome", { withdraw: true }), withdrawn);
     assert.deepEqual(yield* messageOutcome(threadId, "outcome"), accepted);
-    yield* sendTo(threadId, "sign-out", "/logout");
-    const outsider = { managesProviders: false };
-    assert.deepEqual(yield* messageOutcome(threadId, "sign-out", {}, outsider), {
-      outcome: "not-seen",
-    });
-    assert.equal((yield* messageOutcome(threadId, "sign-out")).outcome, "accepted");
 
     yield* Effect.flip(
       orchestrator.dispatch({
@@ -433,6 +453,212 @@ it.effect("tells accepted, refused, withdrawn, unseen and lost commands apart", 
       anyone,
     );
     assert.isTrue(refused.outcome === "rejected" && refused.reason === "run-not-known");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("answers a caller without the permission as if nobody had used the id", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    const threadId = ThreadId.make("thread:hidden");
+    const elsewhere = ThreadId.make("thread:hidden-elsewhere");
+    yield* createThread(threadId);
+    yield* createThread(elsewhere);
+
+    yield* sendTo(threadId, "accepted", "/logout");
+    yield* Effect.flip(
+      orchestrator.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make("refused"),
+        threadId,
+        runId: RunId.make("run:unknown"),
+        text: "/logout",
+      }),
+    );
+    yield* sendTo(elsewhere, "other-thread");
+    yield* orchestrator.dispatch({
+      type: "thread.interaction-mode.set",
+      commandId: CommandId.make("other-type"),
+      threadId,
+      interactionMode: "plan",
+    });
+    yield* receipts.insertIfAbsent({
+      commandId: CommandId.make("project"),
+      projectId: ProjectId.make("project:receipt-race"),
+      commandType: "project.create",
+      acceptedAt: yield* DateTime.now,
+      resultSequence: 1,
+      status: "accepted",
+      error: null,
+    });
+
+    const edit = { sent: { type: "command", commandType: "queued-run.edit" } } as const;
+    for (const [id, options] of [
+      ["unused", {}],
+      ["accepted", {}],
+      ["refused", edit],
+      ["other-thread", {}],
+      ["other-type", {}],
+      ["project", {}],
+    ] as const) {
+      const ask = messageOutcome(threadId, id, options, operator);
+      const askWithoutHistory = messageOutcome(threadId, id, { ...options, cursors: [] }, operator);
+      const withdraw = messageOutcome(threadId, id, { ...options, withdraw: true }, operator);
+      assert.deepEqual(yield* ask, { outcome: "not-seen" }, id);
+      assert.deepEqual(yield* askWithoutHistory, { outcome: "unknown-history" }, id);
+      assert.deepEqual(yield* withdraw, withdrawn, id);
+      assert.deepEqual(yield* ask, withdrawn, id);
+      assert.deepEqual(yield* askWithoutHistory, { outcome: "unknown-history" }, id);
+      assert.deepEqual(yield* withdraw, withdrawn, id);
+    }
+
+    // Who has the permission still learns what happened, and takes nothing back.
+    const extraScope = AuthProvidersManageScope;
+    for (const options of [{}, { extraScope }, { extraScope, withdraw: true }] as const) {
+      assert.equal((yield* messageOutcome(threadId, "accepted", options)).outcome, "accepted");
+      const refused = yield* messageOutcome(threadId, "refused", { ...edit, ...options });
+      assert.isTrue(refused.outcome === "rejected" && refused.reason !== "withdrawn");
+    }
+    assert.equal((yield* messageOutcome(elsewhere, "other-thread")).outcome, "accepted");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("only a withdrawal by who has the permission stops a command that needs it", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:withdraw-scope");
+    yield* createThread(threadId);
+    const extraScope = AuthProvidersManageScope;
+    const withdraw = (id: string, caller: Caller, options: { extraScope?: typeof extraScope }) =>
+      messageOutcome(threadId, id, { ...options, withdraw: true }, caller);
+
+    assert.deepEqual(yield* withdraw("by-operator", operator, {}), withdrawn);
+    // The one who may sign out is not told that this can no longer run.
+    assert.deepEqual(yield* messageOutcome(threadId, "by-operator", { extraScope }), {
+      outcome: "not-seen",
+    });
+    yield* sendTo(threadId, "by-operator", "/logout");
+    assert.equal((yield* messageOutcome(threadId, "by-operator")).outcome, "accepted");
+    assert.deepEqual(yield* messageOutcome(threadId, "by-operator", {}, operator), withdrawn);
+
+    yield* withdraw("ordinary", operator, {});
+    yield* withdraw("by-holder", anyone, { extraScope });
+    // Forgetting to name the permission does not let the command run for who has it.
+    yield* withdraw("not-named", anyone, {});
+    yield* withdraw("by-both", operator, {});
+    yield* withdraw("by-both", anyone, { extraScope });
+    for (const [id, text] of [
+      ["ordinary", "Hello"],
+      ["by-holder", "/logout"],
+      ["not-named", "/logout"],
+      ["by-both", "/logout"],
+    ] as const) {
+      const late = yield* Effect.flip(sendTo(threadId, id, text));
+      assert.equal(late._tag, "OrchestratorCommandPreviouslyRejectedError", id);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a sign-out goes on when its id is withdrawn without the permission meanwhile", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:withdraw-planned");
+    yield* createThread(threadId);
+    const planning = yield* Deferred.make<void>();
+    const go = yield* Deferred.make<void>();
+    const canStartQueuedRun = projections.canStartQueuedRun;
+    using _gate = vi
+      .spyOn(projections, "canStartQueuedRun")
+      .mockImplementation((id) =>
+        Deferred.succeed(planning, undefined).pipe(
+          Effect.andThen(Deferred.await(go)),
+          Effect.andThen(canStartQueuedRun(id)),
+        ),
+      );
+    const sending = yield* Effect.forkChild(sendTo(threadId, "planned", "/logout"));
+    yield* Deferred.await(planning);
+    assert.deepEqual(
+      yield* messageOutcome(threadId, "planned", { withdraw: true }, operator),
+      withdrawn,
+    );
+    yield* Deferred.succeed(go, undefined);
+    yield* Fiber.join(sending);
+    assert.equal((yield* messageOutcome(threadId, "planned")).outcome, "accepted");
+    assert.deepEqual(yield* messageOutcome(threadId, "planned", {}, operator), withdrawn);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("tells of an approval the project remembers only who may change settings", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threadId = ThreadId.make("thread:lasting-approval");
+    yield* createThread(threadId);
+    const now = yield* DateTime.now;
+    for (const scope of ["project", "session"] as const) {
+      const requestId = RuntimeRequestId.make(scope);
+      const nodeId = NodeId.make(`node:${scope}`);
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`request:${scope}`),
+            type: "runtime-request.updated",
+            threadId,
+            nodeId,
+            occurredAt: now,
+            payload: {
+              id: requestId,
+              nodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("session:gone"),
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+          {
+            id: EventId.make(`item:${scope}`),
+            type: "turn-item.updated",
+            threadId,
+            nodeId,
+            occurredAt: now,
+            payload: makeTurnItem(threadId, TurnItemId.make(`item:${scope}`), now, {
+              type: "approval_request",
+              nodeId,
+              status: "waiting",
+              completedAt: null,
+              requestId,
+              requestKind: "command",
+              options: [{ decision: "acceptAlways", scope, label: "Always" }],
+            }),
+          },
+        ],
+      });
+      // The session that asked is gone, so the answer is refused whoever sends it.
+      yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make(`answer:${scope}`),
+          threadId,
+          requestId,
+          decision: "acceptAlways",
+        }),
+      );
+    }
+    const sent = { type: "command", commandType: "runtime-request.respond" } as const;
+    assert.deepEqual(yield* messageOutcome(threadId, "answer:project", { sent }, operator), {
+      outcome: "not-seen",
+    });
+    for (const [id, caller] of [
+      ["answer:project", anyone],
+      ["answer:session", operator],
+    ] as const) {
+      assert.equal((yield* messageOutcome(threadId, id, { sent }, caller)).outcome, "rejected", id);
+    }
   }).pipe(Effect.provide(layerTest)),
 );
 

@@ -17,13 +17,13 @@ const deviceOn = (threadId: ThreadId) => {
   let seen: OrchestrationV2SeenThread | undefined;
   return {
     looks: Story.shell(threadId, ({ sendState, ...shell }) => {
-      const { held, ...changes } = sendState ?? {};
+      const { holdCauses = [], ...changes } = sendState ?? {};
       seen = {
         ...changes,
         runtimeMode: shell.runtimeMode,
         interactionMode: shell.interactionMode,
         latestRunId: shell.activeRunId ?? shell.latestRunId,
-        held: held === true,
+        holdCauses,
         ownCommandIds: [],
       };
     }),
@@ -188,6 +188,27 @@ describe("Spec: What a stored message was written against", () => {
       Story.when(Thread.setRuntimeMode(t, ask)),
       Story.when(device.stored(Thread.send(t, "two"), { runtimeMode: full, own: ["one"] })),
       refused("mode-changed"),
+      modeIs(t, ask),
+    );
+  });
+
+  it.effect("refuses one when a build that records nothing changed the mode after its own", () => {
+    const t = Thread.ref("stored-mode-unrecorded");
+    const device = deviceOn(t);
+    return story(
+      ...start(t),
+      device.looks,
+      Story.when(Thread.withId(device.stored(Thread.send(t, "one"), { runtimeMode: full }), "one")),
+      Story.turnStarts(t, "one"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.changeModeUnrecorded(t, ask),
+      Story.when(device.stored(Thread.send(t, "two"), { own: ["one"] })),
+      refused("mode-changed"),
+
+      // Once that is on screen, the last recorded change is still the device's own.
+      device.looks,
+      Story.when(device.stored(Thread.send(t, "two"), { own: ["one"] })),
+      Story.turnStarts(t, "two"),
       modeIs(t, ask),
     );
   });
@@ -400,6 +421,29 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     );
   });
 
+  it.effect("tells a queue held since the restart from one that a Stop held", () => {
+    const t = Thread.ref("stored-held-anew");
+    const device = deviceOn(t);
+    const other = deviceOn(t);
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.when(Thread.queue(t, "waiting")),
+      Story.when(Thread.withId(Thread.interrupt(t, { holdQueue: true }), "own-stop")),
+      Story.turnInterrupts(t),
+      Story.shell(t, (shell) => assert.deepEqual(shell.sendState?.holdCauses, ["stopped"])),
+      device.looks,
+      other.looks,
+      Story.when(other.stored(Thread.send(t, "go on"), { own: ["own-stop"] })),
+      Story.turnStarts(t, "waiting"),
+      Story.reconcile("startup", {
+        beforeEffects: [device.stored(Thread.send(t, "too early"), { own: ["own-stop"] })],
+      }),
+      refused("stopped-or-held"),
+      Story.shell(t, (shell) => assert.deepEqual(shell.sendState?.holdCauses, ["restart"])),
+      Story.turnStarts(t, /Continue where you left off/),
+    );
+  });
+
   it.effect("starts the message when the turn is not continued after all", () => {
     const t = Thread.ref("stored-declined");
     const device = deviceOn(t);
@@ -426,6 +470,68 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
       Story.rejected("OrchestratorDispatchError", /is still running/),
       Story.turnStarts(t, /Continue where you left off/),
       Story.runs(t, ["cancelled", "running"]),
+    );
+  });
+
+  it.effect("settles at once when a Stop reached the cut turn", () => {
+    const t = Thread.ref("stored-stopped-settle");
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.reconcile("startup", { beforeEffects: [Thread.stop(t), Thread.settle(t)] }),
+      Story.runs(t, ["cancelled"]),
+      Story.shell(t, (shell) => assert.isNotNull(shell.settledAt)),
+    );
+  });
+
+  // The start of the continuation failed, so the next try is a minute away.
+  const continuationRetries = (t: ThreadId) => [
+    Story.turnStarts(t, /Continue where you left off/),
+    Story.emit(
+      Provider.turnFailed(t, {
+        message: "The provider timed out.",
+        class: "transport_error",
+        promptDropped: true,
+      }),
+    ),
+  ];
+  for (const [kind, command] of [
+    ["Resume", (t: ThreadId) => Thread.resumeQueue(t)],
+    ["Send now", (t: ThreadId) => Thread.startQueued(t)],
+    [
+      "a stored message",
+      (t: ThreadId, device: ReturnType<typeof deviceOn>) => device.stored(Thread.send(t, "stored")),
+    ],
+  ] as const) {
+    it.effect(`starts the queue at once for ${kind} after a Stop ended the retries`, () => {
+      const t = Thread.ref("stored-stopped-retry");
+      const device = deviceOn(t);
+      return story(
+        Story.runningTurn(t, "first"),
+        Story.when(Thread.queue(t, "waiting")),
+        Story.reconcile("startup"),
+        ...continuationRetries(t),
+        Story.when(Thread.stop(t)),
+        Story.runs(t, ["cancelled", "queued:held", "failed"]),
+        device.looks,
+        Story.when(command(t, device)),
+        Story.turnStarts(t, "waiting"),
+      );
+    });
+  }
+
+  it.effect("starts the queue when the retry of a continuation could not be stored", () => {
+    const t = Thread.ref("stored-retry-lost");
+    const device = deviceOn(t);
+    return story(
+      Story.runningTurn(t, "first"),
+      device.looks,
+      Story.reconcile("startup", { beforeEffects: [device.stored(Thread.send(t, "stored"))] }),
+      Story.failWrites(true, "provider-runtime.continue"),
+      ...continuationRetries(t),
+      Story.failWrites(false, "provider-runtime.continue"),
+      Story.runs(t, ["cancelled", "queued", "failed"]),
+      Story.advance("2 minutes"),
+      Story.turnStarts(t, "stored"),
     );
   });
 

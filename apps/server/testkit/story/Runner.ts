@@ -537,7 +537,15 @@ const run = Effect.fn("Story.run")(function* (
         return yield* restoreDatabase.pipe(Effect.orDie);
       }
       case "FailWrites": {
-        if (step.failing) {
+        if (step.effectType !== undefined) {
+          yield* (
+            step.failing
+              ? sql`CREATE TRIGGER story_fail_effect BEFORE INSERT ON orchestration_v2_effect_outbox
+                  WHEN NEW.effect_type = '${sql.literal(step.effectType)}'
+                  BEGIN SELECT RAISE(ABORT, 'refused by the story'); END`
+              : sql`DROP TRIGGER story_fail_effect`
+          ).pipe(Effect.orDie);
+        } else if (step.failing) {
           // The page cap is clamped to the current size, so the trigger's blob cannot fit.
           yield* sql`CREATE TABLE story_disk (bytes BLOB)`.pipe(Effect.orDie);
           yield* sql`CREATE TRIGGER story_fail_writes BEFORE INSERT ON orchestration_events
@@ -548,6 +556,15 @@ const run = Effect.fn("Story.run")(function* (
           yield* sql`DROP TRIGGER story_fail_writes`.pipe(Effect.orDie);
           yield* sql`DROP TABLE story_disk`.pipe(Effect.orDie);
         }
+        return;
+      }
+      case "ChangeMode": {
+        const threadId = resolve(step.threadId);
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, '$.runtimeMode', ${step.runtimeMode})
+          WHERE thread_id = ${threadId}
+        `.pipe(Effect.orDie);
         return;
       }
       case "Advance": {

@@ -5,12 +5,14 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as Duration from "effect/Duration";
 import type * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import type * as PlatformError from "effect/PlatformError";
 
+import type { OrchestrationEffectRequestV2 } from "../../src/orchestration-v2/EffectOutbox.ts";
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import type { CallMatcher, CallOutcome, Calls } from "./Calls.ts";
 import { summarize } from "./Match.ts";
@@ -91,7 +93,12 @@ export type Step =
       readonly expected: boolean;
     }
   | { readonly _tag: "ResumeQueuedRuns" }
-  | { readonly _tag: "FailWrites"; readonly failing: boolean }
+  | {
+      readonly _tag: "FailWrites";
+      readonly failing: boolean;
+      readonly effectType?: OrchestrationEffectRequestV2["type"];
+    }
+  | { readonly _tag: "ChangeMode"; readonly threadId: ThreadId; readonly runtimeMode: RuntimeMode }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
       readonly _tag: "Reconcile";
@@ -235,8 +242,21 @@ export const backUpDatabase = (): Step => ({ _tag: "BackUpDatabase" });
 /** Puts the orchestration tables back as `backUpDatabase` kept them, as a restored backup does. */
 export const restoreDatabase = (): Step => ({ _tag: "RestoreDatabase" });
 
-/** While `failing`, every event write fails with SQLITE_FULL. */
-export const failWrites = (failing: boolean): Step => ({ _tag: "FailWrites", failing });
+/**
+ * While `failing`, every event write fails with SQLITE_FULL or, with `effectType`, every attempt to
+ * queue an effect of that type is refused.
+ */
+export const failWrites = (
+  failing: boolean,
+  effectType?: OrchestrationEffectRequestV2["type"],
+): Step => ({ _tag: "FailWrites", failing, ...(effectType === undefined ? {} : { effectType }) });
+
+/** Another build opens the database and changes the mode, without a record of who did. */
+export const changeModeUnrecorded = (threadId: ThreadId, runtimeMode: RuntimeMode): Step => ({
+  _tag: "ChangeMode",
+  threadId,
+  runtimeMode,
+});
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 
