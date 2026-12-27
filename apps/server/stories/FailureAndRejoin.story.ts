@@ -133,15 +133,23 @@ const userTexts = ({ messages }: OrchestrationV2ThreadProjection) =>
 const shownThread = (client: SyncingClient) =>
   Effect.map(SubscriptionRef.get(client.thread), ({ data }) => Option.getOrThrow(data));
 
-/** A client keeps `turnItems` as they arrived and a snapshot has them by ordinal. The order on screen is that of `visibleTurnItems`. */
-const byOrdinal = Order.mapInput(
-  Order.Tuple([Order.Number, Order.String]),
-  ({ ordinal, id }: { readonly ordinal: number; readonly id: string }) => [ordinal, id] as const,
-);
+const STEP_KINDS: ReadonlySet<string> = new Set(["assistant_message", "reasoning", "tool_call"]);
+const byId = Order.mapInput(Order.String, ({ id }: { readonly id: string }) => id);
 const encodeProjection = Schema.encodeSync(OrchestrationV2ThreadProjection);
+/**
+ * What a client shows of a thread, without two differences between events and snapshots that a client which never lost its connection has too.
+ */
 const encodeThread = (projection: OrchestrationV2ThreadProjection) => {
-  const encoded = encodeProjection(projection);
-  return { ...encoded, turnItems: encoded.turnItems.toSorted(byOrdinal) };
+  const { messages, nodes, turnItems, ...encoded } = encodeProjection(projection);
+  // A snapshot has a node for every finished step, made from the step's item where the log has none.
+  const steps = new Set(turnItems.map(({ nodeId }) => nodeId));
+  return {
+    ...encoded,
+    // Events add rows as they come and a snapshot sorts them. The order on screen is that of `visibleTurnItems`.
+    messages: messages.toSorted(byId),
+    nodes: nodes.filter(({ id, kind }) => !(STEP_KINDS.has(kind) && steps.has(id))).toSorted(byId),
+    turnItems: turnItems.toSorted(byId),
+  };
 };
 const encodeShell = Schema.encodeSync(OrchestrationV2ShellSnapshot);
 const encodeList = (snapshot: OrchestrationV2ShellSnapshot) => {
