@@ -12,8 +12,9 @@ import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { relayedQuestionsAtom } from "../../state/relayedQuestions.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
-import { relayedQuestionsAtom, threadEnvironment } from "../../state/threads.ts";
+import { threadEnvironment } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { MessageMarkdown } from "./MessageMarkdown.tsx";
