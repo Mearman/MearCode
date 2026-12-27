@@ -3,7 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import { RequestBlockProbe } from "../src/rpc/requestBlock.ts";
+import { RequestBlockProbe, type RequestBlockTarget } from "../src/rpc/requestBlock.ts";
 import * as Story from "../testkit/story/Story.ts";
 
 const { Auth, Connection } = Story;
@@ -1161,7 +1161,9 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       initialNetworkStatus: "offline",
       hosts: [box],
       extraLayer: Layer.succeed(RequestBlockProbe, {
-        read: ({ address }) => Effect.succeed(address === lan ? "local_network_ios" : null),
+        read: Effect.fn("RequestBlockProbe.read")(({ address }: RequestBlockTarget) =>
+          Effect.succeed(address === lan ? ("local_network_ios" as const) : null),
+        ),
       }),
     })(
       Connection.setEndpoint(box, { origin: lan, httpNetworkError: true }),

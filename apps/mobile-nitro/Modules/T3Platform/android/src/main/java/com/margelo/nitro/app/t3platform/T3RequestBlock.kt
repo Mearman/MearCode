@@ -35,6 +35,8 @@ internal object T3RequestBlock {
 
   private fun isCertificateFailure(error: Throwable): Boolean =
     generateSequence(error) { it.cause }.any {
-      it is CertificateException || it is CertPathValidatorException || it is SSLPeerUnverifiedException
+      it is CertificateException ||
+        it is CertPathValidatorException ||
+        it is SSLPeerUnverifiedException
     }
 }

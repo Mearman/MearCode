@@ -1,8 +1,6 @@
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it } from "vite-plus/test";
 
-vi.mock("electron", () => ({}));
-
-import { requestBlockFromError } from "./requestBlock.ts";
+import { requestBlockFromError } from "./requestBlockError.ts";
 
 it("tells a refused certificate and a likely local network refusal from other failures", () => {
   const read = (error: string, input: { elapsedMs?: number; platform?: string } = {}) =>
