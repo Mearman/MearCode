@@ -368,6 +368,7 @@ import {
   useThreadLastVisitedAt,
   useQuietThreadVisibleTurnItems,
   useThreadError,
+  useOpeningThread,
   useThreadLastConfirmedAt,
   useThreadStatus,
   useThreadHistory,
@@ -491,7 +492,12 @@ import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
-import { ThreadNow, ThreadSyncStatus, SavedCopyStatus } from "./chat/ThreadNow";
+import {
+  OpeningThreadStatus,
+  SavedCopyStatus,
+  ThreadNow,
+  ThreadSyncStatus,
+} from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import { useDelayedStatus } from "../hooks/useDelayedStatus";
@@ -758,6 +764,7 @@ export default function ChatView(props: ChatViewProps) {
   const threadStatus = useThreadStatus(routeThreadDetailRef);
   const threadSyncError = useThreadError(routeThreadDetailRef);
   const threadLastConfirmedAt = useThreadLastConfirmedAt(routeThreadDetailRef);
+  const openingThread = useOpeningThread(routeThreadDetailRef);
   const threadSyncPhase = resolveThreadSyncPhase({
     detailExists: serverProjection !== null,
     shellExists: serverThread !== null,
@@ -4413,7 +4420,13 @@ export default function ChatView(props: ChatViewProps) {
                   footer={timelineFooter}
                   footerStatus={
                     shownThreadSyncPhase !== null ? (
-                      <ThreadSyncStatus phase={shownThreadSyncPhase} loadError={threadLoadError} />
+                      <ThreadSyncStatus
+                        phase={shownThreadSyncPhase}
+                        loadError={threadLoadError}
+                        opening={openingThread}
+                      />
+                    ) : openingThread !== null && activeEnvironmentUnavailable ? (
+                      <OpeningThreadStatus opening={openingThread} />
                     ) : showsSavedCopy ? (
                       <SavedCopyStatus lastConfirmedAt={threadLastConfirmedAt} />
                     ) : null

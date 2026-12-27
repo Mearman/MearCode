@@ -1,3 +1,4 @@
+import { isProvisionalTurnItem } from "@t3tools/client-runtime/state/opening-thread";
 import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
@@ -2279,6 +2280,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
   const parentGallery = useContext(FilePreviewGallery);
   const { message, detailRef, attachments, showAssistantMeta, failedRun, iconSubtleColor } = props;
   const itemId = message.projectedItem?.item.id;
+  const provisional = isProvisionalTurnItem(message.projectedItem?.item);
   const liveText = useAtomValue(
     message.streaming && detailRef !== null && itemId !== undefined
       ? environmentThreadDetails.assistantMessageTextAtom(detailRef, itemId)
@@ -2329,46 +2331,50 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
       />
       {showAssistantMeta ? (
         <View className="mt-1 flex-row items-center gap-1">
-          <CopyTextButton
-            accessibilityLabel={m(msg("Copy message"))}
-            text={renderedText}
-            onBeforeCopy={props.onCancelPendingWorkRowCopy}
-            tintColor={iconSubtleColor}
-            buttonSize={props.replyActionSize.button}
-            iconSize={props.replyActionSize.icon}
-          />
-          <MessageLinkButton
-            environmentId={props.environmentId}
-            threadId={props.threadId}
-            messageId={message.id}
-            onBeforeCopy={props.onCancelPendingWorkRowCopy}
-            tintColor={iconSubtleColor}
-            buttonSize={props.replyActionSize.button}
-            iconSize={props.replyActionSize.icon}
-          />
-          <AssistantShareButton
-            text={renderedText}
-            iconColor={iconSubtleColor}
-            buttonSize={props.replyActionSize.button}
-            iconSize={props.replyActionSize.icon}
-          />
-          {message.projectedItem ? (
-            <AssistantForkButton
-              environmentId={props.environmentId}
-              iconColor={iconSubtleColor}
-              buttonSize={props.replyActionSize.button}
-              iconSize={props.replyActionSize.icon}
-              projectedItem={message.projectedItem}
-              sourceTitle={props.threadTitle}
-            />
-          ) : null}
-          <ReadAloudButton
-            id={readAloudId}
-            text={renderedText}
-            buttonSize={props.replyActionSize.button}
-            iconSize={props.replyActionSize.icon}
-            windowsDrivePaths={props.markdownLinkHandlers.windowsDrivePaths}
-          />
+          {provisional ? null : (
+            <>
+              <CopyTextButton
+                accessibilityLabel={m(msg("Copy message"))}
+                text={renderedText}
+                onBeforeCopy={props.onCancelPendingWorkRowCopy}
+                tintColor={iconSubtleColor}
+                buttonSize={props.replyActionSize.button}
+                iconSize={props.replyActionSize.icon}
+              />
+              <MessageLinkButton
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+                messageId={message.id}
+                onBeforeCopy={props.onCancelPendingWorkRowCopy}
+                tintColor={iconSubtleColor}
+                buttonSize={props.replyActionSize.button}
+                iconSize={props.replyActionSize.icon}
+              />
+              <AssistantShareButton
+                text={renderedText}
+                iconColor={iconSubtleColor}
+                buttonSize={props.replyActionSize.button}
+                iconSize={props.replyActionSize.icon}
+              />
+              {message.projectedItem ? (
+                <AssistantForkButton
+                  environmentId={props.environmentId}
+                  iconColor={iconSubtleColor}
+                  buttonSize={props.replyActionSize.button}
+                  iconSize={props.replyActionSize.icon}
+                  projectedItem={message.projectedItem}
+                  sourceTitle={props.threadTitle}
+                />
+              ) : null}
+              <ReadAloudButton
+                id={readAloudId}
+                text={renderedText}
+                buttonSize={props.replyActionSize.button}
+                iconSize={props.replyActionSize.icon}
+                windowsDrivePaths={props.markdownLinkHandlers.windowsDrivePaths}
+              />
+            </>
+          )}
           <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
             {props.formatMessageTime(message.updatedAt)}
           </Text>
@@ -3238,7 +3244,8 @@ function renderFeedEntry(
                   <SymbolView name="pencil" size={14} tintColor={iconSubtleColor} />
                 </Pressable>
               ) : null}
-              {renderedText.trim().length > 0 ? (
+              {renderedText.trim().length > 0 &&
+              !isProvisionalTurnItem(message.projectedItem?.item) ? (
                 <UserMessageCopyButton
                   text={renderedText}
                   onBeforeCopy={props.onCancelPendingWorkRowCopy}
@@ -4794,7 +4801,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // the committed list holds the target row with end maintenance off.
   // Opening at the last user message rides the same path once, from the first rows the feed shows.
   const [openAnchorMessageId, setOpenAnchorMessageId] = useState<MessageId | null | undefined>();
-  if (openAnchorMessageId === undefined && props.feed.length > 0) {
+  // The provisional row is not one of them: the message to open at arrives with the detail.
+  const showsProvisionalRow = props.feed.some(
+    (entry) => entry.type === "message" && isProvisionalTurnItem(entry.message.projectedItem?.item),
+  );
+  if (openAnchorMessageId === undefined && props.feed.length > 0 && !showsProvisionalRow) {
     const lastUserMessage =
       props.openAtLastUserMessage && !props.jumpToMessageId
         ? props.feed.findLast((entry) => entry.type === "message" && entry.message.role === "user")
@@ -5658,7 +5669,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     </DisclosureRow>
   );
 
-  if (props.contentPresentation.kind === "unavailable" && props.queuedMessages.length === 0) {
+  if (
+    props.contentPresentation.kind === "unavailable" &&
+    props.queuedMessages.length === 0 &&
+    !showsProvisionalRow
+  ) {
     return (
       <View style={{ flex: 1, marginLeft: contentLeftInset, marginRight: contentRightInset }}>
         <ThreadFeedPlaceholder

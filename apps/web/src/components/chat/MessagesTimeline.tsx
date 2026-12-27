@@ -1,3 +1,4 @@
+import { isProvisionalTurnItem } from "@t3tools/client-runtime/state/opening-thread";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
@@ -928,9 +929,20 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const runs = useStableHandoffRuns(runsProp);
   const minimapItems = deriveTimelineMinimapItems(rows);
   const minimapRowIndices = minimapItems.map((item) => item.rowIndex);
-  const restoreRowIndex = restoringThreadPosition
-    ? (resolveTimelineOpeningTarget(rows, rememberedPosition, anchorLastUserMessage)?.index ?? -1)
-    : -1;
+  // The row to open at arrives with the thread's detail, not with the provisional row.
+  const showsProvisionalRow = rows.some(
+    (row) => row.kind === "message" && isProvisionalTurnItem(row.projectedItem?.item),
+  );
+  // A lone row otherwise sits at the top while the loaded thread opens at its end. The alignment
+  // outlives the provisional row, or a thread too short to scroll would jump up as it loads.
+  const [endAlignedIdentity, setEndAlignedIdentity] = useState<string | null>(null);
+  if (showsProvisionalRow && !opensAwayFromEnd && endAlignedIdentity !== listIdentityKey) {
+    setEndAlignedIdentity(listIdentityKey);
+  }
+  const restoreRowIndex =
+    restoringThreadPosition && !showsProvisionalRow
+      ? (resolveTimelineOpeningTarget(rows, rememberedPosition, anchorLastUserMessage)?.index ?? -1)
+      : -1;
   const restoringAlwaysRender =
     restoringThreadPosition && restoreRowIndex >= 0 ? { indices: [restoreRowIndex] } : undefined;
   const empty =
@@ -955,7 +967,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // release follow where nothing listens.
   const [attachedViewport, setAttachedViewport] = useState<TimelineViewport | null>(null);
   const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
-  const restoreReady = restoringThreadPosition && rows.length > 0;
+  const restoreReady = restoringThreadPosition && rows.length > 0 && !showsProvisionalRow;
   const reportLeftEnd = useStableCallback(() => onIsAtEndChange(false));
   const [heldOpeningTarget, setHeldOpeningTarget] = useState<{
     readonly identity: string;
@@ -2029,6 +2041,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               getItemType={getItemType}
               renderItem={renderItem}
               estimatedItemSize={90}
+              alignItemsAtEnd={endAlignedIdentity === listIdentityKey}
               initialScrollAtEnd={!findActive && citationRequest === null && !opensAwayFromEnd}
               // Legend needs a data refresh to mount new pins without a scroll event.
               dataVersion={`${readyCitationRequest?.key ?? listIdentityKey}:${alwaysRenderKeys.join(",")}`}

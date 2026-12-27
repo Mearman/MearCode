@@ -1,3 +1,4 @@
+import appCss from "../index.css?inline";
 import { recordServerClock } from "@t3tools/client-runtime/clock";
 import {
   scopeProjectRef,
@@ -77,6 +78,7 @@ import {
   PROJECT_ID,
   answerRpc,
   dispatchedCommands,
+  holdThreadFrames,
   installFakeEnvironment,
   pushThreadEvent,
   rejectPendingCommand,
@@ -121,6 +123,20 @@ function acceptAttachmentUploads(): Disposable {
 
 // One input event, where typing a key at a time takes seconds on a loaded CI runner.
 const insertText = (text: string) => cdp().send("Input.insertText", { text });
+
+/** The app's own stylesheet, which a test that measures positions needs, until disposed. */
+function appStyle(): Disposable {
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  return { [Symbol.dispose]: () => style.remove() };
+}
+
+async function desktopViewport(): Promise<AsyncDisposable> {
+  const { innerWidth, innerHeight } = window;
+  await page.viewport(1280, 800);
+  return { [Symbol.asyncDispose]: () => page.viewport(innerWidth, innerHeight) };
+}
 
 /** Holds every call to `method` until `release`, then ends it with `end`, until disposed. */
 class LaunchRefused extends Schema.TaggedError<LaunchRefused>()("LaunchRefused", {}) {}
@@ -697,6 +713,38 @@ it("a message sends in browsers without Promise.withResolvers, such as Safari be
     expect(dispatchedCommands().map((command) => command.type)).toContain("message.dispatch"),
   );
   await expect.element(editor).not.toHaveTextContent("Hi?");
+});
+
+it("a thread with no saved copy opens on its listed state and message, which its detail replaces in place", async () => {
+  const history = threadWithHistory("no-copy", 8);
+  const newest = history.items.at(-1);
+  if (newest?.type !== "assistant_message") throw new Error("The thread ends with a reply.");
+  const thread = {
+    ...history,
+    latestVisibleMessage: {
+      id: newest.messageId,
+      role: "assistant" as const,
+      text: newest.text,
+      updatedAt: newest.updatedAt,
+    },
+  };
+  using _environment = installFakeEnvironment([thread]);
+  using frames = holdThreadFrames();
+  using _style = appStyle();
+  await using _viewport = await desktopViewport();
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+
+  const message = page.getByText(`Answer 7 for ${thread.id}.`);
+  await expect.element(message).toBeVisible();
+  await expect.element(page.getByText("Done · Loading messages...")).toBeVisible();
+  await expect.element(page.getByText(thread.title).first()).toBeVisible();
+  const top = message.element().getBoundingClientRect().top;
+
+  frames.release();
+  await expect.element(page.getByText(`${thread.id}: question 7`)).toBeVisible();
+  expect(message.elements()).toHaveLength(1);
+  await expect.element(page.getByText("Done · Loading messages...")).not.toBeInTheDocument();
+  expect(Math.abs(message.element().getBoundingClientRect().top - top)).toBeLessThan(2);
 });
 
 it("a rejected send leaves the timeline when a new draft was typed meanwhile", async () => {

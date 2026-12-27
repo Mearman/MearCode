@@ -213,6 +213,7 @@
     "./state/thread-list-environments": "./src/state/threadListEnvironments.ts",
     "./state/saved-drafts": "./src/state/savedDrafts.ts",
     "./state/thread-outbox": "./src/state/threadOutbox.ts",
+    "./state/opening-thread": "./src/state/openingThread.ts",
     "./state/home-project-scopes": "./src/state/homeProjectScopes.ts",
     "./state/thread-order-hold": "./src/state/threadOrderHold.ts",
     "./state/thread-provider-instance": "./src/state/threadProviderInstance.ts",

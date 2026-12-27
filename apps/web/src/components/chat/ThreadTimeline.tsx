@@ -2,7 +2,11 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { type ComponentProps, useLayoutEffect } from "react";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
-import { useThreadNodes, useTimelineVisibleTurnItems } from "../../state/entities";
+import {
+  useOpeningThread,
+  useThreadNodes,
+  useTimelineVisibleTurnItems,
+} from "../../state/entities";
 import {
   peekRememberedThreadTimeline,
   rememberReadyThreadTimeline,
@@ -40,13 +44,15 @@ export function ThreadTimeline({
 }) {
   const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
   const nodes = useThreadNodes(threadDetailRef);
+  const opening = useOpeningThread(threadDetailRef);
   const remembered = peekRememberedThreadTimeline<ReadonlyArray<TimelineEntry>>(activeThreadKey);
   const serverEntries = useIncrementalTimelineEntries(
     activeThreadKey,
     {
       ...entriesInput,
       nodes,
-      visibleTurnItems,
+      // A timeline remembered from an earlier visit holds more than the thread list does.
+      visibleTurnItems: remembered === null && opening !== null ? opening.rows : visibleTurnItems,
     },
     remembered,
   );

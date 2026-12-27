@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { isProvisionalTurnItem } from "@t3tools/client-runtime/state/opening-thread";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -901,6 +902,7 @@ const UserMessage = memo(function UserMessage(props: {
     body.text,
     (reference) => reference.label || reference.kind,
   );
+  const provisional = isProvisionalTurnItem(message.projectedItem?.item);
   // Copy takes the quoted text along; the bubble shows it as a chip instead.
   const copied = citations.length > 0 ? assistantCitationsToPlainText(withoutRefs) : withoutRefs;
   const shown = citations.length > 0 ? withoutAssistantCitations(withoutRefs) : withoutRefs;
@@ -1031,9 +1033,9 @@ const UserMessage = memo(function UserMessage(props: {
           <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
             {formatMessageTime(message.createdAt)}
           </Text>
-          {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
+          {copied.trim().length > 0 && !provisional ? <CopyButton text={copied} /> : null}
           <MessageLinkButton messageId={message.id} />
-          {citation && citableText.trim() ? (
+          {citation && citableText.trim() && !provisional ? (
             <QuoteUserMessageButton source={citation.source} text={citableText} />
           ) : null}
         </View>
@@ -1056,6 +1058,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
   const { message } = props.entry;
   const embedWidth = useTimelineEmbedWidth();
   const views = useState(() => new Map<string, NativeView>())[0];
+  const provisional = isProvisionalTurnItem(message.projectedItem?.item);
   const itemId = message.projectedItem?.item.id;
   const liveText = useAtomValue(
     message.streaming && itemId !== undefined
@@ -1104,9 +1107,9 @@ const AssistantMessage = memo(function AssistantMessage(props: {
       )}
       {props.showMeta ? (
         <View layout={ASSISTANT_META_LAYOUT}>
-          <CopyButton text={text} size={30} />
+          {provisional ? null : <CopyButton text={text} size={30} />}
           <MessageLinkButton messageId={message.id} size={30} />
-          {canQuote && hasText ? (
+          {canQuote && hasText && !provisional ? (
             <Pressable
               onPress={() =>
                 openQuoteAssistantMessageSheet({

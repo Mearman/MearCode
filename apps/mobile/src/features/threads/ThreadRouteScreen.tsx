@@ -1,4 +1,5 @@
 import * as Dialog from "../../components/ui/Dialog";
+import { openingThreadLabel } from "@t3tools/client-runtime/state/opening-thread";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -89,6 +90,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import {
+  useOpeningThread,
   useQuietVisibleTurnItemsValue,
   useSelectedThreadOutline,
   useThreadStructureValue,
@@ -1567,9 +1569,13 @@ function ThreadRouteContent(
     connectionRetrying ? undefined : 0,
   );
   const transientStatusLabel = delayedConnectionLabel ?? delayedSyncLabel;
+  const openingThread = useOpeningThread(creationState === null ? selectedThreadDetailRef : null);
+  const delayedOpening = useDelayedStatus(statusKey, openingThread, SYNCING_SHOW_DELAY_MS);
   const threadStatusLabel =
     delayedSavedCopy === null
-      ? transientStatusLabel
+      ? delayedOpening === null
+        ? transientStatusLabel
+        : openingThreadLabel(delayedOpening, transientStatusLabel, m)
       : [delayedSavedCopy, transientStatusLabel].filter((label) => label !== null).join(" · ");
   const syncingMessages =
     delayedConnectionLabel === null &&

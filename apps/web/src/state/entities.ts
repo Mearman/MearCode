@@ -2,6 +2,7 @@ import type * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import { msg } from "gt-react";
+import type { OpeningThread } from "@t3tools/client-runtime/state/opening-thread";
 import { delegatedChildIsWorking } from "@t3tools/client-runtime/state/models";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import type {
@@ -447,6 +448,15 @@ export function useTimelineVisibleTurnItems(
     ref === null
       ? EMPTY_VISIBLE_TURN_ITEMS_ATOM
       : environmentThreadDetails.timelineVisibleTurnItemsAtom(ref),
+  );
+}
+
+const NO_OPENING_THREAD_ATOM = Atom.make<OpeningThread | null>(null);
+
+/** What the thread shows from its list row until its detail arrives; null once it has. */
+export function useOpeningThread(ref: ScopedThreadRef | null): OpeningThread | null {
+  return useAtomValue(
+    ref === null ? NO_OPENING_THREAD_ATOM : environmentThreadDetails.openingThreadAtom(ref),
   );
 }
 

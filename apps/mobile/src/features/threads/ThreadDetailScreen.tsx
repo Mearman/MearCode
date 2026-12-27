@@ -1,3 +1,4 @@
+import { openingThreadRows } from "@t3tools/client-runtime/state/opening-thread";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { WaitingRequestCards } from "./WaitingRequestCards";
@@ -220,6 +221,7 @@ import {
 import { acknowledgedThreadMessagesAtom } from "../../state/acknowledged-thread-messages";
 import { pendingThreadCreationMessage } from "../../state/pending-thread-creation";
 import {
+  useOpeningThread,
   useQuietThreadStructure,
   useQuietVisibleTurnItemsValue,
   useTimelineVisibleTurnItems,
@@ -499,7 +501,8 @@ function ThreadTimelineFeed(
   const { pendingCreationMessage, ...feedProps } = props;
   const resolve = useMessages();
   const locale = useLocale();
-  const timelineVisibleTurnItems = useTimelineVisibleTurnItems(feedProps.detailRef);
+  const detailVisibleTurnItems = useTimelineVisibleTurnItems(feedProps.detailRef);
+  const opening = useOpeningThread(feedProps.detailRef);
   const structure = useQuietThreadStructure(feedProps.detailRef);
   const acknowledgedMessages = useAtomValue(acknowledgedThreadMessagesAtom);
   const threadKey = scopedThreadKey(feedProps.environmentId, feedProps.threadId);
@@ -519,6 +522,14 @@ function ThreadTimelineFeed(
     !projectedMessages?.some((message) => message.id === pendingCreationMessage.messageId)
       ? [pendingThreadCreationMessage(pendingCreationMessage)]
       : [];
+  const timelineVisibleTurnItems =
+    opening === null
+      ? detailVisibleTurnItems
+      : openingThreadRows(opening, [
+          ...feedProps.queuedMessages,
+          ...acknowledgedMessages,
+          ...(pendingCreationMessage === null ? [] : [pendingCreationMessage]),
+        ]);
   const baseFeed = buildThreadFeed(timelineVisibleTurnItems, {
     anchoredMessages: pendingCreation,
     attempts: structure?.projection.attempts,

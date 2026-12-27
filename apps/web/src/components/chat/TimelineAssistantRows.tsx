@@ -1,3 +1,4 @@
+import { isProvisionalTurnItem } from "@t3tools/client-runtime/state/opening-thread";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import {
@@ -280,6 +281,7 @@ function AssistantMessageMeta({
 }) {
   const ctx = use(TimelineRowCtx);
   const m = useMessages();
+  const provisional = isProvisionalTurnItem(projectedItem?.item);
 
   return (
     <div
@@ -296,21 +298,21 @@ function AssistantMessageMeta({
       ) : null}
       <AssistantCopyButton
         message={message}
-        showCopyButton={showCopyButton}
+        showCopyButton={showCopyButton && !provisional}
         streaming={copyStreaming}
       />
       <MessageLinkButton messageId={message.id} />
       {projectedItem?.item.type === "assistant_message" ? (
         <AssistantForkButton projectedItem={projectedItem} />
       ) : null}
-      {!message.streaming && projectedItem ? (
+      {!message.streaming && projectedItem && !provisional ? (
         <MessageReplyButton
           messageId={message.id}
           text={message.text}
           itemId={projectedItem.sourceItemId}
         />
       ) : null}
-      {!copyStreaming && message.text?.trim() && (
+      {!copyStreaming && !provisional && message.text?.trim() && (
         <ReadAloudButton
           id={`${ctx.routeThreadKey}:${message.id}`}
           text={message.text}
