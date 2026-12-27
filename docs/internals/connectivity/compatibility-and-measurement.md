@@ -6,6 +6,8 @@ These pages promise that nothing changes for a stock release beyond a [short lis
 
 The check uses a published upstream release, pinned by version and checksum, because that is what people run. The pin moves in a change of its own. A second run against upstream's newest build gives early warning and does not block.
 
+`vp run stock:clients` does the first two rows below in Chromium. Each client is served by its own server and pairs with the other one, as a person adds a machine, and a [scripted agent](../../../scripts/stock-client/agent.ts) says in its reply which answer reached it. Build the web client first (`vp run --filter @t3tools/web build`), or name a built executable with `--mearcode`. What it switches are the features that are server settings. A capability is there or not in a given build, so its off case is left to `stock:check`.
+
 | Direction                       | Exercised                                                                               |
 | ------------------------------- | --------------------------------------------------------------------------------------- |
 | Stock client to MearCode server | Pair, list, open a thread, send, answer, approve, stop                                  |

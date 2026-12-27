@@ -1,5 +1,10 @@
 {
   "repository": "https://github.com/pingdotgg/t3code.git",
   "tag": "v0.1.17",
-  "commit": "7d83e0cad934e53da313b1e4e410695d9706669d"
+  "commit": "7d83e0cad934e53da313b1e4e410695d9706669d",
+  "archives": {
+    "darwin-arm64": "602fd5e77515e30f04c9f1b08b7e2ea6f4a1cd8a32b4f375d0d669dd030f8cec",
+    "linux-arm64": "16e3f22dcad0a3263d8c8908961ab085a7ccdfcbc69abd9400f262a7def0f931",
+    "linux-x64": "bf4f5fb427ccc44d980f67884252febc8f34f5902ac07734c1cac2b2b33f332e"
+  }
 }
