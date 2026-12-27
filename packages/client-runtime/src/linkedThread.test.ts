@@ -371,12 +371,13 @@ describe("connectLinkedEnvironment", () => {
     onTestFinished(() => void vi.useRealTimers());
     const relayed = "https://vm.example.test";
     const urls = [lan, tailnet, relayed];
-    const connected = connect({ ...credential, urls }, (host) =>
-      host === lan
-        ? new Promise(() => {})
-        : new Promise((resolve) => setTimeout(resolve, host === tailnet ? 200 : 100, true)),
-    );
-    await vi.advanceTimersByTimeAsync(PREFERRED_ADDRESS_GRACE_MS + 200);
+    const answers = new Map(urls.map((url) => [url, Promise.withResolvers<boolean>()]));
+    const connected = connect({ ...credential, urls }, (host) => answers.get(host)!.promise);
+    answers.get(relayed)!.resolve(true);
+    await vi.advanceTimersByTimeAsync(PREFERRED_ADDRESS_GRACE_MS / 2);
+    // Preferred to the one that answered first, though the LAN address stays silent.
+    answers.get(tailnet)!.resolve(true);
+    await vi.advanceTimersByTimeAsync(PREFERRED_ADDRESS_GRACE_MS / 2);
     expect((await connected).pairs).toEqual([{ host: tailnet, pairingCode: "ONE-TIME" }]);
   });
 
