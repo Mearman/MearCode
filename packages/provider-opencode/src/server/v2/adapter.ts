@@ -5217,6 +5217,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         // Asked off the reconcile, whose deadline a few hanging interrupts would use up.
         if (forgotten) {
           unconfirmed.add(state);
+          // An end held before the drop must not complete the turn while its stop is asked about.
+          yield* lock.withPermit(
+            Effect.suspend(() => (state.active === turn ? clearHeldEnd(turn) : Effect.void)),
+          );
           const confirmer = Symbol();
           turn.confirmingStop = confirmer;
           // Confirmed means none of these runs any more, whatever the earlier snapshot listed.

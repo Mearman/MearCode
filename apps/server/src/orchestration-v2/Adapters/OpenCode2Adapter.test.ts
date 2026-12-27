@@ -3289,6 +3289,62 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("does not complete a turn past its marker when its goal pauses mid-stop", () =>
+    Effect.gen(function* () {
+      const interrupts = yield* Queue.unbounded<void>();
+      const goalRead = () => req("rpc.call", "<any>", { output: nativeGoal("active") });
+      const { harness, thread } = yield* openResumed(
+        [
+          ...commandSeq("goal", "Write proof.txt"),
+          ...activeSeq({ [SESSION]: { type: "running" } }),
+          goalEv(nativeGoal("active")),
+          execOk(),
+          ...goalRead(),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...goalRead(),
+          ...activeSeq(),
+          ...msgList(
+            [
+              userMsg("msg_later", "more", 4),
+              idleMsg("msg_idle_gap", "succeeded", 3),
+              userMsg(PROMPT_ID, "Write proof.txt"),
+            ],
+            { limit: "50" },
+          ),
+          ...interruptSeq(SESSION, false),
+          goalEv(nativeGoal("paused")),
+          ...Array.from({ length: 4 }, (_, round) => [
+            ev("server.heartbeat", {}, `round ${round}`),
+            ...interruptSeq(SESSION, false),
+          ]).flat(),
+        ],
+        {
+          version: "2.2.5",
+          external: true,
+          continueLostTurns: true,
+          beforeResponse: (path) =>
+            path.endsWith("/interrupt")
+              ? Queue.offer(interrupts, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.void,
+        },
+      );
+      const turn = yield* thread.startTurn("/goal Write proof.txt");
+      yield* Queue.take(interrupts);
+      yield* harness.awaitEventOf(
+        "provider_thread.updated",
+        (e) => e.providerThread.goal?.status === "paused",
+      );
+      for (let attempt = 1; attempt < 5; attempt += 1) {
+        yield* TestClock.adjust("10 seconds");
+        yield* TestClock.adjust("2 seconds");
+        yield* Queue.take(interrupts);
+      }
+      yield* TestClock.adjust("10 seconds");
+      assert.equal((yield* turn.awaitTerminal()).status, "failed");
+    }),
+  );
+
   it.effect("ends a turn the user stops while its stop is unconfirmed", () =>
     Effect.gen(function* () {
       const reads = yield* Queue.unbounded<void>();
