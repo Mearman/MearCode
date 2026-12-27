@@ -1,0 +1,245 @@
+// What a client's start costs over a direct connection, counted in requests, round trips and bytes.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Writes the optional report in Node.
+import * as NodeFS from "node:fs";
+
+import { assert, describe, it } from "@effect/vitest";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+
+import type { LinkConditions } from "../../../apps/server/testkit/topology/Link.ts";
+import { layerServices } from "../../../apps/server/testkit/topology/node.ts";
+import {
+  clockOf,
+  makeSkippableTime,
+  TIME_SKIP,
+} from "../../../apps/server/testkit/topology/skippableTime.ts";
+import * as Topology from "../../../apps/server/testkit/topology/Topology.ts";
+import * as FirstScreens from "./directConnection/firstScreens.ts";
+import { startMeasuredClient } from "./directConnection/measuredClient.ts";
+import {
+  type ConnectBudget,
+  countsOf,
+  formatConnect,
+  formatIdle,
+  type MeasuredConnect,
+} from "./directConnection/report.ts";
+import { seed } from "./directConnection/seed.ts";
+
+/** A phone on a mobile network. */
+const MOBILE_NETWORK: LinkConditions = { delay: "50 millis", bytesPerSecond: 1_000_000 };
+/** A desktop on a link that is slow and loses one segment in ten. */
+const POOR_LINK: LinkConditions = { delay: "100 millis", bytesPerSecond: 64_000, loss: 0.1 };
+
+/** Asked of the open thread's machine once its config is in, before the thread itself. */
+const AFTER_CONFIG = ["subscribeAuthAccess", "subscribeTerminalMetadata", "subscribePreviewEvents"];
+
+/**
+ * Exact, so that a saving is recorded like a cost: change these with the code that moves them.
+ */
+const CLIENTS: ReadonlyArray<{
+  readonly name: string;
+  readonly screen: FirstScreens.FirstScreen;
+  readonly conditions: LinkConditions;
+  readonly budget: ConnectBudget;
+}> = [
+  {
+    name: "Desktop, poor link",
+    screen: FirstScreens.WEB,
+    conditions: POOR_LINK,
+    budget: {
+      connections: 3,
+      rounds: { list: 6, openThread: 7, waitingRequest: 7 },
+      aheadOfOpenThread: [
+        "OPTIONS /.well-known/t3/environment",
+        "GET /.well-known/t3/environment",
+        "OPTIONS /api/auth/websocket-ticket/rpc",
+        "POST /api/auth/websocket-ticket/rpc",
+        "WebSocket",
+        "orchestration.subscribeShell",
+        "subscribeServerConfig",
+        ...AFTER_CONFIG,
+      ],
+    },
+  },
+  {
+    name: "Phone, mobile network",
+    screen: FirstScreens.MOBILE,
+    conditions: MOBILE_NETWORK,
+    budget: {
+      connections: 2,
+      rounds: { list: 4, openThread: 5, waitingRequest: 5 },
+      aheadOfOpenThread: [
+        "GET /.well-known/t3/environment",
+        "POST /api/auth/websocket-ticket/rpc",
+        "WebSocket",
+        "orchestration.subscribeShell",
+        "subscribeServerConfig",
+        ...AFTER_CONFIG,
+        "vcs.listRefs",
+      ],
+    },
+  },
+  {
+    name: "Nitro phone, mobile network",
+    screen: FirstScreens.MOBILE_NITRO,
+    conditions: MOBILE_NETWORK,
+    budget: {
+      connections: 2,
+      rounds: { list: 3, openThread: 4, waitingRequest: 4 },
+      aheadOfOpenThread: [
+        "GET /.well-known/t3/environment",
+        "WebSocket",
+        "orchestration.subscribeShell",
+        "subscribeServerConfig",
+        ...AFTER_CONFIG,
+      ],
+    },
+  },
+];
+
+/** Five minutes. */
+const IDLE_SKIPS = 30;
+/** Shorter than a client waits for the answer to a ping, which takes real time to arrive. */
+const CLIENT_STEP = 1_000;
+const REPORT_PATH = process.env.T3CODE_DIRECT_CONNECTION_REPORT_PATH;
+
+function publish(sections: ReadonlyArray<string>): void {
+  const report = `${sections.join("\n")}\n`;
+  // oxlint-disable-next-line effecttsgo/global-console -- Benchmark output prints directly to test stdout.
+  console.log(report);
+  if (REPORT_PATH) NodeFS.appendFileSync(REPORT_PATH, report);
+}
+
+/** Three machines: one holds the thread the client opens, one a thread that waits for an answer. */
+const seededTopology = Effect.gen(function* () {
+  const { environments, link } = yield* Topology.make({
+    laptop: { skippableTime: true },
+    desktop: { skippableTime: true },
+    server: { skippableTime: true },
+  });
+  const seeded = yield* Effect.all(
+    [
+      seed(environments.laptop, [
+        { id: "finished-1", recording: "multi-turn", turns: 1 },
+        { id: "finished-2", recording: "multi-turn", turns: 1 },
+      ]),
+      seed(environments.desktop, [
+        { id: "open", recording: "bench-heavy", turns: 3 },
+        { id: "finished-3", recording: "multi-turn", turns: 1 },
+      ]),
+      seed(environments.server, [{ id: "waiting", recording: "approval", turns: 1 }]),
+    ],
+    { concurrency: "unbounded" },
+  );
+  const openThread = {
+    environmentId: seeded[1].environmentId,
+    threadId: ThreadId.make("open"),
+    cwd: environments.desktop.workspace,
+  };
+  /** Connects a fresh client, each machine over a new link. */
+  const connect = Effect.fnUntraced(function* (
+    conditions: LinkConditions,
+    options: Pick<Parameters<typeof startMeasuredClient>[0], "screen" | "before">,
+  ) {
+    const saved = yield* Effect.forEach(seeded, ({ environment, ...rest }) =>
+      Effect.gen(function* () {
+        const toEnvironment = yield* link(environment);
+        yield* toEnvironment.setConditions(conditions);
+        return { ...rest, link: toEnvironment };
+      }),
+    );
+    const client = yield* startMeasuredClient({ ...options, environments: saved, openThread });
+    const shown = yield* Effect.all(client.shown, { concurrency: "unbounded" }).pipe(
+      Effect.timeoutOrElse({
+        duration: "60 seconds",
+        orElse: () =>
+          Effect.die(
+            `Something never showed. Asked for: ${JSON.stringify(client.log.requests(), null, 1)}`,
+          ),
+      }),
+    );
+    return { client, shown };
+  });
+  return { environments, connect };
+});
+
+// Moving a server's time on needs signals that Windows does not have.
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct connection", () => {
+  // oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- Starts three servers, plays nine agent turns and connects seven clients over links with real delays.
+  it.live(
+    "asks for the list, the open thread and the waiting request in the recorded rounds",
+    () =>
+      Effect.gen(function* () {
+        const { environments, connect } = yield* seededTopology;
+        const measure = Effect.fnUntraced(function* (
+          { name, screen, conditions }: (typeof CLIENTS)[number],
+          before?: Parameters<typeof startMeasuredClient>[0]["before"],
+        ) {
+          const { shown } = yield* connect(conditions, {
+            screen,
+            ...(before === undefined ? {} : { before }),
+          });
+          return {
+            client: name,
+            openEnvironment: "desktop",
+            waitingEnvironment: "server",
+            shown,
+          } satisfies MeasuredConnect;
+        }, Effect.scoped);
+
+        const measured = yield* Effect.forEach(CLIENTS, (client) => measure(client));
+        publish(measured.map(formatConnect));
+
+        yield* Effect.gen(function* () {
+          const time = makeSkippableTime();
+          const idle = yield* Effect.forEach(CLIENTS, ({ name, screen }) =>
+            connect({}, { screen }).pipe(
+              Effect.provideService(Clock.Clock, clockOf(time)),
+              Effect.map(({ client }) => ({ name, client })),
+            ),
+          );
+          const skipTime = Effect.gen(function* () {
+            yield* Effect.forEach(Object.values(environments), (server) => server.skipTime, {
+              concurrency: "unbounded",
+              discard: true,
+            });
+            for (let skipped = 0; skipped < Duration.toMillis(TIME_SKIP); skipped += CLIENT_STEP) {
+              yield* Effect.promise(() => time.skip(CLIENT_STEP));
+              yield* Effect.promise(() =>
+                Promise.all(idle.map(({ client }) => client.log.heartbeatsAnswered())),
+              );
+            }
+          });
+          yield* skipTime;
+          const before = idle.map(({ client }) => client.wire());
+          for (let skipped = 0; skipped < IDLE_SKIPS; skipped += 1) yield* skipTime;
+          publish(
+            idle.map(({ name, client }, index) =>
+              formatIdle({
+                client: name,
+                minutes: Duration.toMinutes(Duration.times(TIME_SKIP, IDLE_SKIPS)),
+                before: before[index]!,
+                after: client.wire(),
+              }),
+            ),
+          );
+        }).pipe(Effect.scoped);
+
+        for (const [index, { name, budget }] of CLIENTS.entries()) {
+          assert.deepStrictEqual(countsOf(measured[index]!), budget, name);
+        }
+
+        // One more request ahead of the thread has to show, or the budget guards nothing.
+        const [desktop] = CLIENTS;
+        const crowded = yield* measure(desktop!, (atoms, { environmentId }) => [
+          atoms.sourceControl.discovery({ environmentId, input: {} }),
+        ]);
+        assert.notDeepEqual(countsOf(crowded).aheadOfOpenThread, desktop!.budget.aheadOfOpenThread);
+      }).pipe(Effect.scoped, Effect.provide([layerServices, FetchHttpClient.layer])),
+    400_000,
+  );
+});
