@@ -65,6 +65,8 @@ export async function drive(journey: Journey): Promise<void> {
     .getByRole("dialog", { name: "Settings", exact: true })
     .getByRole("button", { name: "Close", exact: true })
     .click();
+  // The client then opens a new thread, which replaces whatever was clicked before it is open.
+  await page.waitForURL("**/draft/*");
 
   step("list");
   const row = page.locator("li[data-thread-item]", { hasText: journey.thread });
