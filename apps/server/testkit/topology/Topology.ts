@@ -11,6 +11,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -20,6 +21,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { makeLink, type Link } from "./Link.ts";
+import { SKIP_SIGNAL, TIME_SKIPPED } from "./skippableTime.ts";
 
 /** What a client may hold that only looks. */
 export const READ_ONLY_SCOPES = AuthGrantScope.literals.filter((scope) => scope.endsWith(":read"));
@@ -70,6 +72,8 @@ export interface EnvironmentOptions {
    * take commands until `releaseStartup`. POSIX only.
    */
   readonly holdStartup?: boolean;
+  /** Lets `skipTime` move the server's clock and timers on. POSIX only. */
+  readonly skippableTime?: boolean;
 }
 
 /** A copy of an environment's database at one moment. */
@@ -125,7 +129,7 @@ const requireTemporaryTree = Effect.fn("Topology.requireTemporaryTree")(function
 const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
   name: string,
   baseDir: string,
-  { holdStartup = false }: EnvironmentOptions,
+  { holdStartup = false, skippableTime = false }: EnvironmentOptions,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -170,8 +174,9 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
   }
   const releaseStartup = fs.writeFileString(keybindings, "[]", { flag: "r+" });
 
-  const command = (args: ReadonlyArray<string>) =>
-    ChildProcess.make(node, [entry, ...args, "--base-dir", baseDir], {
+  const timeSkipped = yield* Queue.unbounded<void>();
+  const command = (args: ReadonlyArray<string>, nodeOptions: ReadonlyArray<string> = []) =>
+    ChildProcess.make(node, [...nodeOptions, entry, ...args, "--base-dir", baseDir], {
       cwd: workspace,
       extendEnv: false,
       env: {
@@ -241,7 +246,10 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
     let output = "";
     const child = yield* spawner
       .spawn(
-        command(["serve", "--host", "127.0.0.1", "--port", String(port), "--dev-url", DEV_URL]),
+        command(
+          ["serve", "--host", "127.0.0.1", "--port", String(port), "--dev-url", DEV_URL],
+          skippableTime ? ["--import", new URL("./skipTimeOnSignal.ts", import.meta.url).href] : [],
+        ),
       )
       .pipe(Scope.provide(scope));
     const pid = Number(child.pid);
@@ -254,6 +262,7 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
       Stream.decodeText(),
       Stream.splitLines,
       Stream.runForEach((line) => {
+        if (line === TIME_SKIPPED) return Queue.offer(timeSkipped, undefined);
         output = `${output}\n${line}`.slice(-LOG_TAIL_CHARACTERS);
         // The token is printed once the server takes commands, which a held one does not.
         const up = holdStartup ? line.includes("Listening on") : line.startsWith("Token:");
@@ -354,6 +363,16 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
       yield* signal(pid, "SIGSTOP");
     }),
     wake,
+    /**
+     * Moves the time of a server started with `skippableTime` on by `TIME_SKIP`, and returns once
+     * every timer due by then has fired. `new Date()` alone keeps real time.
+     */
+    skipTime: Effect.gen(function* () {
+      if (!skippableTime) return yield* problem("was started without `skippableTime`");
+      const { pid } = yield* whileRunning;
+      yield* signal(pid, SKIP_SIGNAL);
+      yield* Queue.take(timeSkipped);
+    }),
     /** Runs `t3` on its data. The server need not be running. Returns what was printed. */
     cli,
     /** Signs in to a session of its own. */
