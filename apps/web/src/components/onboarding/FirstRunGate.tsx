@@ -26,6 +26,7 @@ import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../../state/s
 import {
   allEnvironmentShellsAnsweredAtom,
   allEnvironmentShellsBootstrappedAtom,
+  awaitingShellWithinGraceAtom,
   environmentShell,
 } from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
@@ -65,6 +66,7 @@ const threadCountAtom = Atom.make(
 ).pipe(Atom.withLabel("web-onboarding-thread-count"));
 
 const SETTLED_TRUE_ATOM = Atom.make(true);
+const SETTLED_FALSE_ATOM = Atom.make(false);
 const SETTLED_ZERO_ATOM = Atom.make(0);
 const SETTLED_NULL_ATOM = Atom.make(null);
 const SETTLED_PROJECTS_ATOM = Atom.make<ReadonlyArray<EnvironmentProject>>(Object.freeze([]));
@@ -136,6 +138,9 @@ export function FirstRunGate({
   const bootstrapped = useAtomValue(
     settled ? SETTLED_TRUE_ATOM : allEnvironmentShellsBootstrappedAtom,
   );
+  const awaitingShellWithinGrace = useAtomValue(
+    settled ? SETTLED_FALSE_ATOM : awaitingShellWithinGraceAtom,
+  );
   const environmentCatalogReady = useAtomValue(
     settled ? SETTLED_TRUE_ATOM : environmentCatalogReadyAtom,
   );
@@ -152,6 +157,7 @@ export function FirstRunGate({
     decision: settled ? "app" : "pending",
     stalled: false,
   }));
+  const [timedOut, setTimedOut] = useState(false);
   const { decision, stalled } = gateState;
   const settingsReadFailed = hydrationStatus === "failed" || hydrationStatus === "retrying";
   // The server's sole cwd-bootstrap project/thread still counts as fresh so npx t3 users see onboarding.
@@ -191,6 +197,13 @@ export function FirstRunGate({
         threadCount,
       });
 
+  // The timeout counts from hydration and a machine's grace from its connection, so a machine that
+  // connected late still gets its grace before the recovery screen replaces the wait.
+  if (timedOut && !awaitingShellWithinGrace) {
+    const transitioned = transitionFirstRunGateState(gateState, { type: "timeout" });
+    if (transitioned !== gateState) setGateState(transitioned);
+  }
+
   if (hydrated) {
     const transitioned = transitionFirstRunGateState(gateState, {
       type: "evidence",
@@ -210,10 +223,7 @@ export function FirstRunGate({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- timer gives up on a pending first-run decision after the timeout
   useEffect(() => {
     if (!enabled || decision !== "pending" || !hydrated) return;
-    const timer = window.setTimeout(
-      () => setGateState((state) => transitionFirstRunGateState(state, { type: "timeout" })),
-      FIRST_RUN_DECISION_TIMEOUT_MS,
-    );
+    const timer = window.setTimeout(() => setTimedOut(true), FIRST_RUN_DECISION_TIMEOUT_MS);
     return () => window.clearTimeout(timer);
   }, [decision, enabled, hydrated]);
 

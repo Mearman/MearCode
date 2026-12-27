@@ -3,7 +3,7 @@ import {
   pullRequestProjectRefKey,
   type EnvironmentPullRequestEntry,
   type MergedPullRequestList,
-  pullRequestProjectQueries,
+  pullRequestQueriesWhileListing,
   type PullRequestHostAvailability,
 } from "@t3tools/client-runtime/pull-request-list-merge";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
@@ -25,6 +25,7 @@ import {
   useAllEnvironmentShellsAnswered,
   useListedEnvironmentIds,
   useProjects,
+  useSilentEnvironmentIds,
 } from "~/state/entities";
 import { useEnvironments } from "~/state/environments";
 import {
@@ -80,6 +81,7 @@ export function usePullRequestScope(
   const allProjects = useProjects();
   const projectsKnown = useAllEnvironmentShellsAnswered();
   const listedEnvironmentIds = useListedEnvironmentIds();
+  const silentEnvironmentIds = useSilentEnvironmentIds();
   const capableEnvironments = environments
     .filter((environment) => environment.serverConfig !== null)
     .toSorted((left, right) => left.environmentId.localeCompare(right.environmentId));
@@ -151,18 +153,14 @@ export function usePullRequestScope(
     if (scopedProjectId !== undefined) {
       return queryEnvironmentIds.map((environmentId) => ({ environmentId }));
     }
-    // A machine whose projects are not here yet is asked for all of them, and holds up no other.
-    return [
-      ...pullRequestProjectQueries(
-        projects,
-        queryEnvironmentIds.filter((id) => listedEnvironmentIds.has(id)),
-        availability,
-        unreachable,
-      ),
-      ...queryEnvironmentIds
-        .filter((id) => !listedEnvironmentIds.has(id))
-        .map((environmentId) => ({ environmentId })),
-    ];
+    return pullRequestQueriesWhileListing({
+      projects,
+      environmentIds: queryEnvironmentIds,
+      listedEnvironmentIds,
+      silentEnvironmentIds,
+      unreachableEnvironmentIds: unreachable,
+      hostAvailability: availability,
+    });
   };
   const environmentQueries = queriesFor(hostAvailability);
   // What the page reads once a refresh forgets host reads; refresh must refetch these too.

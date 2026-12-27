@@ -22,6 +22,7 @@ import {
   allEnvironmentShellsAnsweredAtom,
   allEnvironmentShellsBootstrappedAtom,
   allReachableShellsLiveAtom,
+  awaitingShellWithinGraceAtom,
   createAllEnvironmentProjectSnapshotsReadyAtom,
   environmentShell,
   listedEnvironmentIdsAtom,
@@ -186,39 +187,61 @@ describe("all environment shells bootstrapped", () => {
     ).toBe(true);
   });
 
-  it("goes on without a connected machine that never sends its list, and says so", () => {
-    vi.useFakeTimers();
-    const catalog = catalogState([LOCAL, REMOTE]);
-    const registry = AtomRegistry.make({
+  /** Both machines connected as the fake clock started. */
+  function connectedRegistry(shells: Record<EnvironmentId, EnvironmentShellState["status"]>) {
+    const connected: SupervisorConnectionState = {
+      ...connectionState("connected"),
+      routeHealth: { failures: new Map(), lastConnected: { routeId: "route", at: Date.now() } },
+    };
+    return AtomRegistry.make({
       initialValues: [
-        [environmentCatalog.catalogAtom, AsyncResult.success(catalog)],
+        [environmentCatalog.catalogAtom, AsyncResult.success(catalogState([LOCAL, REMOTE]))],
         ...[LOCAL, REMOTE].flatMap((environmentId) => [
-          [
-            environmentCatalog.stateAtom(environmentId),
-            AsyncResult.success(connectionState("connected")),
-          ] as const,
+          [environmentCatalog.stateAtom(environmentId), AsyncResult.success(connected)] as const,
           [
             environmentShell.stateValueAtom(environmentId),
-            shellState(environmentId === LOCAL ? "live" : "empty"),
+            shellState(shells[environmentId]!),
           ] as const,
         ]),
       ],
     });
+  }
+
+  it("goes on without a connected machine that never sends its list, and says so", () => {
+    vi.useFakeTimers();
+    const registry = connectedRegistry({ [LOCAL]: "live", [REMOTE]: "empty" });
     try {
       const mounted = [
         allEnvironmentShellsBootstrappedAtom,
         allEnvironmentShellsAnsweredAtom,
         allReachableShellsLiveAtom,
+        awaitingShellWithinGraceAtom,
       ];
       for (const atom of mounted) registry.mount(atom);
       const read = () => mounted.map((atom) => registry.get(atom));
-      expect(read()).toEqual([false, false, false]);
+      expect(read()).toEqual([false, false, false, true]);
 
       vi.advanceTimersByTime(SILENT_ENVIRONMENT_GRACE_MS);
-      expect(read()).toEqual([true, false, true]);
+      expect(read()).toEqual([true, false, true, false]);
       expect([...registry.get(listedEnvironmentIdsAtom)]).toEqual([LOCAL]);
     } finally {
       registry.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts the grace from the connection, and goes on with saved lists alone", () => {
+    vi.useFakeTimers();
+    const saved = connectedRegistry({ [LOCAL]: "cached", [REMOTE]: "synchronizing" });
+    const nothing = connectedRegistry({ [LOCAL]: "empty", [REMOTE]: "empty" });
+    try {
+      // Nothing read the atoms meanwhile.
+      vi.advanceTimersByTime(SILENT_ENVIRONMENT_GRACE_MS);
+      expect(saved.get(allReachableShellsLiveAtom)).toBe(true);
+      expect(nothing.get(allReachableShellsLiveAtom)).toBe(false);
+    } finally {
+      saved.dispose();
+      nothing.dispose();
       vi.useRealTimers();
     }
   });

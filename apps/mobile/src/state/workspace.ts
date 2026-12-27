@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   createEnvironmentShellSummaryAtom,
-  createSilentEnvironmentIdsAtom,
+  createSilentEnvironmentAtoms,
 } from "@t3tools/client-runtime/state/shell";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -21,11 +21,11 @@ const environmentShellSummaryAtom = createEnvironmentShellSummaryAtom({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   shellStateValueAtom: environmentShell.stateValueAtom,
   leftOutEnvironmentIdsAtom: workspaceConnections.leftOutEnvironmentIdsAtom,
-  silentEnvironmentIdsAtom: createSilentEnvironmentIdsAtom({
+  silentEnvironmentIdsAtom: createSilentEnvironmentAtoms({
     catalogValueAtom: environmentCatalog.catalogValueAtom,
     connectionStateAtom: environmentCatalog.stateAtom,
     shellStateValueAtom: environmentShell.stateValueAtom,
-  }),
+  }).silentEnvironmentIdsAtom,
 });
 
 // A disconnected environment's retries also leave its shell synchronizing.

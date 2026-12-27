@@ -13,43 +13,53 @@ export const SILENT_ENVIRONMENT_GRACE_MS = 4_000;
 const NONE_SILENT: ReadonlySet<EnvironmentId> = new Set();
 
 /**
- * Machines that are connected but have not sent their thread list within the grace time, while
- * another machine's list is here. A view that waits for every machine leaves these out, and must
- * not conclude from them that something does not exist. One leaves the set as its list arrives.
+ * Tells machines that are slow to send their thread list from ones that views stop waiting for.
+ * The grace time counts from the moment a machine connected, not from the first read.
  */
-export function createSilentEnvironmentIdsAtom(input: {
+export function createSilentEnvironmentAtoms(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
   readonly connectionStateAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<AsyncResult.AsyncResult<SupervisorConnectionState, unknown>>;
   readonly shellStateValueAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellState>;
-}): Atom.Atom<ReadonlySet<EnvironmentId>> {
-  const owesListAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make(
-      (get) =>
-        get(input.shellStateValueAtom(environmentId)).status !== "live" &&
-        Option.exists(
-          AsyncResult.value(get(input.connectionStateAtom(environmentId))),
-          (connection) => connection.phase === "connected",
-        ),
-    ),
+}) {
+  /** When a machine that owes a live list connected; null for any other. */
+  const owesSinceAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get): number | null => {
+      if (get(input.shellStateValueAtom(environmentId)).status === "live") return null;
+      const connection = Option.getOrNull(
+        AsyncResult.value(get(input.connectionStateAtom(environmentId))),
+      );
+      if (connection?.phase !== "connected") return null;
+      return connection.routeHealth?.lastConnected?.at ?? null;
+    }),
   );
-  const silentAtom = Atom.family((environmentId: EnvironmentId) =>
+  const overdueAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get): boolean => {
-      if (!get(owesListAtom(environmentId))) return false;
-      // oxlint-disable-next-line effecttsgo/global-timers -- An atom's own timer, outside an Effect runtime.
-      const timer = setTimeout(() => get.setSelf(true), SILENT_ENVIRONMENT_GRACE_MS);
+      const since = get(owesSinceAtom(environmentId));
+      if (since === null) return false;
+      // oxlint-disable-next-line effecttsgo/global-date -- An atom's own timer, outside an Effect runtime.
+      const left = since + SILENT_ENVIRONMENT_GRACE_MS - Date.now();
+      if (left <= 0) return true;
+      // oxlint-disable-next-line effecttsgo/global-timers -- As above.
+      const timer = setTimeout(() => get.setSelf(true), left);
       get.addFinalizer(() => clearTimeout(timer));
       return false;
     }),
   );
-  return Atom.make((get): ReadonlySet<EnvironmentId> => {
+  /**
+   * Machines that are connected and overdue with their list, as long as any machine's list is
+   * held, live or saved, their own included: with none there is nothing to go on with. A view that
+   * waits for every machine leaves these out, and must not conclude from them that something does
+   * not exist. One leaves the set as its live list arrives.
+   */
+  const silentEnvironmentIdsAtom = Atom.make((get): ReadonlySet<EnvironmentId> => {
     const environmentIds = [...enabledEnvironmentIds(get(input.catalogValueAtom))];
-    const silent = new Set(environmentIds.filter((id) => get(silentAtom(id))));
-    const answered = environmentIds.some(
-      (id) => !silent.has(id) && Option.isSome(get(input.shellStateValueAtom(id)).snapshot),
+    const silent = new Set(environmentIds.filter((id) => get(overdueAtom(id))));
+    const holdsList = environmentIds.some((id) =>
+      Option.isSome(get(input.shellStateValueAtom(id)).snapshot),
     );
-    const next = answered && silent.size > 0 ? silent : NONE_SILENT;
+    const next = holdsList && silent.size > 0 ? silent : NONE_SILENT;
     const previous = Option.getOrUndefined(get.self<ReadonlySet<EnvironmentId>>());
     return previous !== undefined &&
       previous.size === next.size &&
@@ -57,4 +67,11 @@ export function createSilentEnvironmentIdsAtom(input: {
       ? previous
       : next;
   }).pipe(Atom.withLabel("silent-environment-ids"));
+  /** Whether a connected machine owes its list and still has time for it. */
+  const isWithinGraceAtom = Atom.make((get) =>
+    [...enabledEnvironmentIds(get(input.catalogValueAtom))].some(
+      (id) => get(owesSinceAtom(id)) !== null && !get(overdueAtom(id)),
+    ),
+  ).pipe(Atom.withLabel("silent-environment-within-grace"));
+  return { silentEnvironmentIdsAtom, isWithinGraceAtom };
 }

@@ -316,11 +316,43 @@ export function assignProjectsToEnvironments(
 }
 
 /**
+ * `pullRequestProjectQueries` while some machines' projects are not here yet. Such a machine is
+ * asked for all its projects at the start, when there is nothing else to show, and again once it is
+ * overdue. In between it is not, because a repository it shares with a listed machine would be read
+ * twice. One that cannot answer is not asked.
+ */
+export function pullRequestQueriesWhileListing(input: {
+  readonly projects: ReadonlyArray<AssignableProject>;
+  readonly environmentIds: ReadonlyArray<EnvironmentId>;
+  readonly listedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly silentEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly unreachableEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly hostAvailability?: PullRequestHostAvailability | undefined;
+}): ReturnType<typeof pullRequestProjectQueries> {
+  const listed = input.environmentIds.filter((id) => input.listedEnvironmentIds.has(id));
+  const unlisted = input.environmentIds.filter(
+    (id) =>
+      !input.listedEnvironmentIds.has(id) &&
+      !input.unreachableEnvironmentIds.has(id) &&
+      (listed.length === 0 || input.silentEnvironmentIds.has(id)),
+  );
+  return [
+    ...pullRequestProjectQueries(
+      input.projects,
+      listed,
+      input.hostAvailability,
+      input.unreachableEnvironmentIds,
+    ),
+    ...unlisted.map((environmentId) => ({ environmentId })),
+  ];
+}
+
+/**
  * The reads a list across environments makes, each project
  * on its one environment. An environment that reads all its projects asks for all of them; one
  * that reads some names them, at most a hundred per read; one that reads none is not asked.
  */
-export function pullRequestProjectQueries(
+function pullRequestProjectQueries(
   projects: ReadonlyArray<AssignableProject>,
   environmentIds: ReadonlyArray<EnvironmentId>,
   hostAvailability?: PullRequestHostAvailability,

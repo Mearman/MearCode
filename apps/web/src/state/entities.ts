@@ -45,6 +45,7 @@ import {
   allEnvironmentShellsAnsweredAtom,
   allEnvironmentShellsBootstrappedAtom,
   listedEnvironmentIdsAtom,
+  silentEnvironmentIdsAtom,
 } from "./shell";
 import { environmentThreadDetails, environmentThreadShells, threadFamilies } from "./threads";
 import { waitForAtomValue } from "./waitForAtomValue";
@@ -218,6 +219,10 @@ export function useAllEnvironmentShellsBootstrapped(): boolean {
 
 export function useAllEnvironmentShellsAnswered(): boolean {
   return useAtomValue(allEnvironmentShellsAnsweredAtom);
+}
+
+export function useSilentEnvironmentIds(): ReadonlySet<EnvironmentId> {
+  return useAtomValue(silentEnvironmentIdsAtom);
 }
 
 export function useListedEnvironmentIds(): ReadonlySet<EnvironmentId> {

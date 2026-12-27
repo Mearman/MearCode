@@ -5,7 +5,7 @@ import {
 import {
   createEnvironmentShellAtoms,
   createEnvironmentSnapshotAtom,
-  createSilentEnvironmentIdsAtom,
+  createSilentEnvironmentAtoms,
   createShellEnvironmentAtoms,
   type EnvironmentShellState,
   type EnvironmentShellStatus,
@@ -69,7 +69,11 @@ export const liveShellEnvironmentIdsAtom = Atom.make((get) => {
   return next;
 }).pipe(Atom.withLabel("web-live-shell-environment-ids"));
 
-const silentEnvironmentIdsAtom = createSilentEnvironmentIdsAtom({
+export const {
+  silentEnvironmentIdsAtom,
+  /** A connected machine still has time to send its list. */
+  isWithinGraceAtom: awaitingShellWithinGraceAtom,
+} = createSilentEnvironmentAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   connectionStateAtom: environmentCatalog.stateAtom,
   shellStateValueAtom: environmentShell.stateValueAtom,

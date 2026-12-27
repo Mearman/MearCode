@@ -52,7 +52,7 @@ export function createEnvironmentShellSummaryAtom(input: {
   readonly shellStateValueAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellState>;
   /** `createWorkspaceConnectionAtoms`'s machines that the workspace does not wait for. */
   readonly leftOutEnvironmentIdsAtom: Atom.Atom<ReadonlySet<EnvironmentId>>;
-  /** `createSilentEnvironmentIdsAtom`'s machines, whose errors still show. */
+  /** `createSilentEnvironmentAtoms`'s machines, whose errors still show. */
   readonly silentEnvironmentIdsAtom: Atom.Atom<ReadonlySet<EnvironmentId>>;
 }) {
   let previousSummary = EMPTY_ENVIRONMENT_SHELL_SUMMARY;

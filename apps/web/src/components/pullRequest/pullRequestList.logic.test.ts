@@ -1,9 +1,10 @@
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestAction, PullRequestListEntry } from "@t3tools/contracts/pullRequest";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import {
   comparePullRequestsByRecency,
   mergePullRequestLists,
+  pullRequestQueriesWhileListing,
   type EnvironmentPullRequestEntry,
 } from "@t3tools/client-runtime/pull-request-list-merge";
 import { toSortableTimestamp } from "@t3tools/client-runtime/state/thread-sort";
@@ -64,6 +65,26 @@ function entry(
     ...overrides,
   } as EnvironmentPullRequestEntry;
 }
+
+describe("pull request reads while machines are still listing", () => {
+  const [listed, slow, offline] = ["listed", "slow", "offline"].map((id) => EnvironmentId.make(id));
+  const queried = (known: ReadonlyArray<EnvironmentId>, silent: ReadonlyArray<EnvironmentId>) =>
+    pullRequestQueriesWhileListing({
+      projects: [
+        { id: ProjectId.make("project"), environmentId: listed!, repositoryIdentity: null },
+      ].filter(({ environmentId }) => known.includes(environmentId)),
+      environmentIds: [listed!, slow!, offline!],
+      listedEnvironmentIds: new Set(known),
+      silentEnvironmentIds: new Set(silent),
+      unreachableEnvironmentIds: new Set([offline!]),
+    }).map(({ environmentId }) => environmentId);
+
+  it("asks a machine without a list at the start and once overdue, never an offline one", () => {
+    expect(queried([], [])).toEqual([listed, slow]);
+    expect(queried([listed!], [])).toEqual([listed]);
+    expect(queried([listed!], [slow!])).toEqual([listed, slow]);
+  });
+});
 
 describe("visible pull request line-count targets", () => {
   it("does not request a row again after its received batch is pruned", () => {
