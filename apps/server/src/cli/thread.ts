@@ -12,6 +12,7 @@ import {
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   OrchestratorMcpFailure,
+  OrchestratorMcpRowCursor,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadPullRequest,
   OrchestratorMcpThreadReadResult,
@@ -1458,8 +1459,11 @@ const QueuedMessage = Schema.Struct({
 });
 const QueuedMessagePage = Schema.Struct({
   moved: OrchestratorMcpThreadMoved,
-  items: Schema.Array(QueuedMessage),
-  nextCursor: Schema.NullOr(Schema.Int),
+  // A list leaves a field out when it has its usual value.
+  items: Schema.Array(
+    QueuedMessage.mapFields(Struct.mapPick(["text", "truncated"], Schema.optional)),
+  ),
+  nextCursor: Schema.NullOr(OrchestratorMcpRowCursor),
 });
 const QueueChanged = Schema.Struct({ sequence: NonNegativeInt });
 const QueueSteered = Schema.Struct({ delivery: Schema.Literal("steered") });
@@ -1483,8 +1487,8 @@ const queueListCommand = Command.make("list", {
       yield* withThreadTools(
         flags,
         Effect.fn("cli.thread.queue.list")(function* (tools) {
-          const queued: Array<typeof QueuedMessage.Type> = [];
-          let cursor: number | null = 0;
+          const queued: Array<(typeof QueuedMessagePage.Type)["items"][number]> = [];
+          let cursor: (typeof QueuedMessagePage.Type)["nextCursor"] = 0;
           while (cursor !== null) {
             const page: typeof QueuedMessagePage.Type = yield* tools.call(
               "t3_queue",
@@ -1499,7 +1503,7 @@ const queueListCommand = Command.make("list", {
           for (const [index, entry] of queued.entries()) {
             const sender = entry.sender === undefined ? "" : `  ${entry.sender.kind}`;
             yield* Console.log(
-              `${entry.position ?? index + 1}  ${entry.queuedRunId}  ${waitLabel(entry)}${sender}  ${titleFromMessage(entry.text)}`,
+              `${entry.position ?? index + 1}  ${entry.queuedRunId}  ${waitLabel(entry)}${sender}  ${titleFromMessage(entry.text ?? "")}`,
             );
           }
         }),

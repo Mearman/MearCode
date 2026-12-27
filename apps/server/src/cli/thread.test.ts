@@ -509,12 +509,14 @@ it.effect("a script can choose the send mode and list, cancel and move queued me
                   ? {
                       // An older server's entry has none of the wait fields.
                       items: [entry("run-a")],
-                      nextCursor: 1,
+                      nextCursor: "1:run-a",
                     }
                   : {
                       items: [
                         {
-                          ...entry("run-b"),
+                          // A list leaves out what has its usual value.
+                          queuedRunId: "run-b",
+                          text: "Text of run-b",
                           position: 2,
                           waitReason: "held",
                           holdCause: "stopped",
