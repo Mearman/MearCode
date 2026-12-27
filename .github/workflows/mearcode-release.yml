@@ -428,7 +428,7 @@ jobs:
           node scripts/merge-release-update-manifests.ts release-assets
           rm -f release-assets/*-mac.yml release-assets/*.dmg.blockmap release-assets/*-{arm64,x64}.zip.blockmap release-assets/builder-debug.yml
 
-      # The installer attached to a release defaults to this repository and the nightly channel.
+      # The installer attached to a release defaults to this repository.
       - name: Attach the installer
         run: |
           python3 - "$GITHUB_REPOSITORY" <<'EOF'

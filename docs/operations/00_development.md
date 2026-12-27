@@ -5,15 +5,20 @@
 Install [Vite+](https://viteplus.dev/guide/) (`vp` provides the pinned Node version from `package.json`):
 
 ```sh
-curl -fsSL https://vite.plus | bash
-# Windows PowerShell: irm https://vite.plus/ps1 | iex
+curl -fsSL https://vite.plus | VP_VERSION=<version> bash
+# Windows PowerShell: $env:VP_VERSION="<version>"; irm https://vite.plus/ps1 | iex
 ```
 
-On Windows, clone with long paths enabled so `.repos/` checks out cleanly:
+For `<version>`, use the `vite-plus` entry under `catalog` in [`pnpm-workspace.yaml`](../../pnpm-workspace.yaml), the version this repository is developed against. Without `VP_VERSION` the installer takes the newest release.
 
-```powershell
-git clone -c core.longpaths=true https://github.com/pingdotgg/t3code.git
+Open a new terminal, so that `vp` is on your `PATH`, then clone:
+
+```sh
+git clone https://github.com/Mearman/MearCode
+# Windows, so that `.repos/` checks out cleanly: git clone -c core.longpaths=true https://github.com/Mearman/MearCode
 ```
+
+If `T3CODE_HOME` is set (for example in a shell that an agent in T3 Code runs), run `unset T3CODE_HOME` (PowerShell: `Remove-Item Env:T3CODE_HOME`) before going on: it overrides MearCode's data folder. <!-- product-name: keep -->
 
 From the repository root:
 
@@ -21,6 +26,8 @@ From the repository root:
 vp i
 vp run dev
 ```
+
+The lockfile can hold releases newer than a `minimumReleaseAge` set in your own pnpm configuration, and `vp i` then stops with `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION`. Do not regenerate the lockfile, which does not belong in your pull request: wait until the listed releases are older than your limit.
 
 Open the pairing URL printed by the dev runner (the bare origin does not authenticate a new browser). Prefer a container? See [Dev container](./01_devcontainer.md).
 
