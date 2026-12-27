@@ -44,6 +44,8 @@ interface FakeRoute {
   readonly refusal?: ConnectionAttemptError;
   /** Has no address to check, so it is dialled unasked. */
   readonly ssh?: boolean;
+  /** Milliseconds that preparing its connection takes. */
+  readonly preparesFor?: number;
   /** Another machine that answers at a saved address. */
   readonly answersAs?: string;
 }
@@ -110,6 +112,7 @@ const setup = Effect.fnUntraced(function* (fakes: ReadonlyArray<FakeRoute>) {
           yield* Effect.sleep("10 seconds");
           return yield* new ConnectionTransientError({ reason: "timeout", detail: "silent" });
         }
+        if (fake.preparesFor !== undefined) yield* Effect.sleep(fake.preparesFor);
         if (fake.refusal !== undefined) return yield* fake.refusal;
         return {
           environmentId,
@@ -238,6 +241,40 @@ describe("ConnectionDriver", () => {
       expect(new Set(published)).toEqual(new Set([stuck[0]!.host]));
       yield* Scope.close(attemptScope, Exit.void);
       expect([...open]).toEqual([]);
+    }),
+  );
+
+  it.effect("opens no more sockets than the limit while further routes wait their turn", () =>
+    Effect.gen(function* () {
+      const stuck = silentHosts.slice(0, 2 * MAX_DIALS).map((route) => ({
+        ...route,
+        answersAfter: 0,
+      }));
+      const { attempt, open, mostOpen } = yield* setup(stuck);
+      expect(yield* attempt(stuck.map(() => 2_500))).toBe("still trying");
+      expect([open.size, mostOpen()]).toEqual([MAX_DIALS, MAX_DIALS]);
+    }),
+  );
+
+  it.effect("prepares SSH alone, and then dials the next route beside it", () =>
+    Effect.gen(function* () {
+      const ssh = { host: "devbox", ssh: true, answersAfter: 0, preparesFor: 6_000 };
+      const lan = { host: "192.168.1.10", answersAfter: 0, readyAfter: 100 };
+      const { attempt, dialled } = yield* setup([ssh, lan]);
+      expect(yield* attempt([5_900])).toBe("still trying");
+      expect(dialled).toEqual([ssh.host]);
+      yield* TestClock.adjust(100);
+      expect(dialled).toEqual([ssh.host, lan.host]);
+    }),
+  );
+
+  it.effect("does not prepare SSH beside another dial", () =>
+    Effect.gen(function* () {
+      const lan = { host: "192.168.1.10", answersAfter: 0 };
+      const ssh = { host: "devbox", ssh: true, answersAfter: 0 };
+      const { attempt, dialled } = yield* setup([lan, ssh]);
+      expect(yield* attempt([2_500, 2_500, 2_500])).toBe("still trying");
+      expect(dialled).toEqual([lan.host]);
     }),
   );
 

@@ -41,7 +41,6 @@ import type { ConnectionPersistenceError } from "../platform/persistence.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import { NETWORK_BLOCKING_HINT } from "../errors/network.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
-import { isHostReply } from "./errors.ts";
 import { explainingFailure } from "./routeHealth.ts";
 import {
   connectionRouteId,
@@ -985,7 +984,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     );
   });
 
-  // Attempts in a row in which the machine stayed silent. A busy one is only slow, so the next
+  // Attempts in a row in which a route stayed silent. A busy machine is only slow, so the next
   // attempt waits longer. A retry or a wake starts the backoff again but not this: it says nothing
   // about how busy the machine is, and waiting longer delays no route that answers.
   let silentAttempts = 0;
@@ -2026,12 +2025,12 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       const attemptSpan: Option.Option<Tracer.Span> = outcome.failure.attemptSpan;
       const error: ConnectionAttemptError = outcome.failure.error;
       if (!outcome.established) {
-        const failures = [...attemptFailures.values()];
-        const machineAnswered = failures.some(
-          (failure) => failure.answered || isHostReply(failure.error),
-        );
+        // A route that stayed silent may be the slow one that works, also when the machine answered on
+        // another. Waiting for approval is asked for again at a steady pace instead.
         const endedInSilence =
-          isSilence(error) || (!machineAnswered && failures.some(({ error }) => isSilence(error)));
+          error.reason !== "approval-pending" &&
+          (isSilence(error) ||
+            [...attemptFailures.values()].some((failed) => isSilence(failed.error)));
         silentAttempts = endedInSilence ? silentAttempts + 1 : 0;
         latestFailure = error;
         explained = {

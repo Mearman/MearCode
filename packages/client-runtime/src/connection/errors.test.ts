@@ -256,8 +256,8 @@ describe("isHostReply", () => {
   it.each([
     // The tunnel answered and T3 Code behind it did not, though the relay adds a trace ID of its own.
     ["origin_unreachable", false],
-    // Only something on the machine itself answers past the tunnel.
-    ["invalid_response", true],
+    // Any web server behind the tunnel can send one, such as a plain 404.
+    ["invalid_response", false],
     ["tunnel_down", false],
   ] as const)("reads the relay's %s", (endpointFailure, fromHost) => {
     const relayError = new RelayEnvironmentEndpointUnavailableError({

@@ -270,7 +270,10 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
     routeOrder,
     options,
   );
-  const answerWindowMs = ROUTE_CHECK_LIMIT_MS * (options.patience ?? 1);
+  // A route given up in the first attempt may have been a slow one, so a more patient attempt gives
+  // each its whole limit.
+  const answerWindowMs =
+    (options.patience ?? 1) === 1 ? ROUTE_CHECK_LIMIT_MS : Number.POSITIVE_INFINITY;
   const attemptScope = yield* Scope.Scope;
   // Holds the checks and dials under way. The winner's own scope outlives it.
   const workScope = yield* Scope.fork(attemptScope);
@@ -383,7 +386,7 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
     while (true) {
       const now = yield* elapsedMs;
       // Every route leads to one machine. Once it has answered on one, a route that stays silent
-      // for longer than a slow answer takes is dead, and not waiting on a busy machine.
+      // for longer than that is most likely dead, and not waiting on a busy machine.
       if (!refused && now >= hostAnsweredAt + answerWindowMs) {
         for (const candidate of candidates) {
           if (candidate.state === "checking") yield* fail(candidate, silentRouteError(entry), true);

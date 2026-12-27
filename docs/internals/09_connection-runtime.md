@@ -14,10 +14,12 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   which sends no credential, and a few at a time of those that answer are signed in to. Silence
   only costs a route its place in the order, because a busy machine is silent too: patience grows
   while attempts end in silence. Do not add a short limit for one kind of address. Once the machine
-  has answered on one route, a longer silence on another does mean that the route is dead. After a
+  has answered on one route, the first attempt soon gives up the silent ones. Later attempts give
+  each its whole limit, because the route that answers may never connect. After a
   refusal the others still get their full time, because a refusal ends the retries.
-- Only a reply from its own server shows that the machine is awake. A refused connection, a timeout
-  and another web server's answer do not, though their failures name the server as the hop too.
+- Only a reply from its own server shows that the machine is awake. A refused connection, a timeout,
+  another web server's answer and the relay's reports about the tunnel do not, though their failures
+  name the server as the hop too.
 - The route that worked last leads every attempt, with two exceptions. A T3 Connect or SSH route
   saved above it stays first: nothing checks those beside a live session, so they would never be
   moved back to. A route cooling down after it connected and soon dropped goes behind all others.
