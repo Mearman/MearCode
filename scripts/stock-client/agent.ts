@@ -182,7 +182,10 @@ async function handle({ method, params = {} }: Message): Promise<unknown> {
   }
 }
 
-NodeReadline.createInterface({ input: process.stdin }).on("line", (line) => {
+const input = NodeReadline.createInterface({ input: process.stdin });
+// The server is gone. A turn that still waits for the check would keep this process alive.
+input.on("close", () => process.exit());
+input.on("line", (line) => {
   if (line.trim() === "") return;
   const message = JSON.parse(line) as Message;
   const { id, method, params, result } = message;
