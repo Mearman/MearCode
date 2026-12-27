@@ -816,16 +816,34 @@ describe("importHome", () => {
       const invalid = { providerInstances: { work: { driver: "codex", displayName: 7 } } };
       yield* fs.writeFileString(
         path.join(state, "settings.json"),
-        JSON.stringify({ ...valid, ...invalid, defaultAutoPull: true }),
+        JSON.stringify({
+          ...valid,
+          ...invalid,
+          defaultAutoPull: true,
+          projectSettingsOverrides: { project: 7 },
+          projectSettingsWaiting: {
+            project: {
+              defaultAutoPull: true,
+              defaultProjectScripts: [{ id: "tidy", runOnSettle: true }],
+            },
+          },
+        }),
       );
 
       const report = yield* run;
 
-      expect(report.invalidSettings).toEqual(["providerInstances.work"]);
+      expect(report.invalidSettings).toEqual(
+        expect.arrayContaining(["providerInstances.work", "projectSettingsOverrides.project"]),
+      );
       expect(report.skippedFiles).toEqual([]);
-      expect(
-        JSON.parse(yield* fs.readFileString(path.join(destinationState, "settings.json"))),
-      ).toMatchObject({ ...valid, ...invalid, defaultAutoPull: false });
+      const copied = JSON.parse(
+        yield* fs.readFileString(path.join(destinationState, "settings.json")),
+      );
+      expect(copied).toMatchObject({ ...valid, ...invalid, defaultAutoPull: false });
+      // Used once the project's entry is corrected, so nothing in it may act by itself either.
+      expect(copied.projectSettingsWaiting).toEqual({
+        project: { defaultProjectScripts: [{ id: "tidy" }] },
+      });
     }).pipe(Effect.scoped, Effect.provide(layerFiles)),
   );
 

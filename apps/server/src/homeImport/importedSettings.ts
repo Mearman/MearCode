@@ -1,6 +1,8 @@
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Predicate from "effect/Predicate";
 
+import { WAITING_PROJECT_SETTINGS } from "../settingsFileEntries.ts";
+
 type Json = Readonly<Record<string, unknown>>;
 
 const isRecord = (value: unknown): value is Json =>
@@ -40,6 +42,9 @@ const DROPPED_SETTINGS: ReadonlySet<string> = new Set([
   "previousWorktreesDirectories",
   "projectAutoPullOverrides",
 ]);
+
+/** The settings that hold a record of overrides for each project. */
+const PROJECT_OVERRIDES = ["projectSettingsOverrides", WAITING_PROJECT_SETTINGS];
 
 const withoutSettleTrigger = (scripts: unknown): unknown =>
   Array.isArray(scripts)
@@ -91,7 +96,7 @@ export function withoutHomeReferences(
     } else if (Array.isArray(value)) {
       kept[key] = value.filter((entry) => !contains(entry, mentionsHome));
       dropped.push(name);
-    } else if (isRecord(value) && key === "projectSettingsOverrides") {
+    } else if (isRecord(value) && PROJECT_OVERRIDES.includes(key)) {
       const projects: Record<string, unknown> = {};
       for (const [projectId, overrides] of Object.entries(value)) {
         if (!isRecord(overrides)) continue;
@@ -134,11 +139,9 @@ export function rewriteImportedSettings(
       withoutSettleTrigger,
     );
   }
-  if (isRecord(rewritten.projectSettingsOverrides)) {
-    rewritten.projectSettingsOverrides = mapEntries(
-      rewritten.projectSettingsOverrides,
-      projectOverrides,
-    );
+  for (const key of PROJECT_OVERRIDES) {
+    const projects = rewritten[key];
+    if (isRecord(projects)) rewritten[key] = mapEntries(projects, projectOverrides);
   }
   return { settings: { ...rewritten, ...NEUTRAL_SETTINGS }, dropped };
 }
