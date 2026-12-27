@@ -2223,18 +2223,15 @@ it.effect.each([
     });
     const since = blockedPaths.current()[0]!.since;
     const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
-    const server = yield* RpcServer.makeNoSerialization(
-      RpcGroup.make(WsSubscribeServerConfigRpc),
-      {
-        ...WS_RPC_SERVER_OPTIONS,
-        onFromServer: (response) =>
-          response._tag === "Chunk"
-            ? Effect.forEach(response.values, (event) => Queue.offer(responses, event), {
-                discard: true,
-              })
-            : Effect.void,
-      },
-    ).pipe(
+    const server = yield* RpcServer.makeNoSerialization(RpcGroup.make(WsSubscribeServerConfigRpc), {
+      ...WS_RPC_SERVER_OPTIONS,
+      onFromServer: (response) =>
+        response._tag === "Chunk"
+          ? Effect.forEach(response.values, (event) => Queue.offer(responses, event), {
+              discard: true,
+            })
+          : Effect.void,
+    }).pipe(
       Effect.provide(
         makeServerConfigRpcLayer("blocked-paths-test", [
           maintains ? AuthEnvironmentMaintainScope : AuthOrchestrationReadScope,
