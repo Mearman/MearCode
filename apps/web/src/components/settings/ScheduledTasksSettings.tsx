@@ -989,7 +989,6 @@ function ScheduledTaskRow({
   const [deliveriesOpen, setDeliveriesOpen] = useState(false);
   const isWebhook = task.schedule.type === "webhook";
   const runStatus = reportedScheduledRunStatus(task);
-  const skippedRunNote = scheduledTaskSkippedRunNote(task, messages);
   const toggle = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
     label: "scheduled task enabled",
   });
@@ -1087,7 +1086,9 @@ function ScheduledTaskRow({
             </span>
           ) : null}
           {task.lastRunError ? <span className="text-destructive">{task.lastRunError}</span> : null}
-          {skippedRunNote === null ? null : <span>{skippedRunNote}</span>}
+          {task.lastSkippedRun ? (
+            <span>{scheduledTaskSkippedRunNote(task.lastSkippedRun, messages)}</span>
+          ) : null}
         </div>
       }
       control={

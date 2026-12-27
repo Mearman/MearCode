@@ -1745,7 +1745,7 @@ function EnvironmentTasks({
               ) : null}
               {task.lastSkippedRun ? (
                 <Text className="text-sm text-foreground-muted" numberOfLines={3}>
-                  {scheduledTaskSkippedRunNote(task, m)}
+                  {scheduledTaskSkippedRunNote(task.lastSkippedRun, m)}
                 </Text>
               ) : null}
             </Pressable>

@@ -7,6 +7,7 @@ import {
   RuntimeRequestId,
   NodeId,
   ThreadId,
+  type MessageId,
   type ProjectId,
 } from "@t3tools/contracts/baseSchemas";
 import {

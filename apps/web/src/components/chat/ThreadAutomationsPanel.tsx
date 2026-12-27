@@ -207,7 +207,9 @@ export function ThreadAutomationsPanel(props: {
                     {taskScheduleLine(task, timestampFormat, tasksQuery.data?.timeZone, m)}
                   </p>
                   {task.lastSkippedRun === undefined ? null : (
-                    <p className="text-muted-foreground">{scheduledTaskSkippedRunNote(task, m)}</p>
+                    <p className="text-muted-foreground">
+                      {scheduledTaskSkippedRunNote(task.lastSkippedRun, m)}
+                    </p>
                   )}
                 </>
               }

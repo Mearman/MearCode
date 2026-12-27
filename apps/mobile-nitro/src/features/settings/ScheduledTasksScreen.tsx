@@ -259,7 +259,7 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
             ) : null}
             {task.lastSkippedRun ? (
               <Text fontSize={14} color={theme.secondary} numberOfLines={3}>
-                {scheduledTaskSkippedRunNote(task, m)}
+                {scheduledTaskSkippedRunNote(task.lastSkippedRun, m)}
               </Text>
             ) : null}
           </Pressable>
