@@ -34,6 +34,7 @@ import {
 } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import { instanceDisabledForProject } from "@t3tools/shared/queueWait";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import * as Cause from "effect/Cause";
@@ -119,6 +120,7 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
+  continuationRefusedNotice,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
   stoppedRunIdsOnProviderThread,
@@ -737,13 +739,17 @@ export const layer: Layer.Layer<
         readonly attempt: OrchestrationV2RunAttempt;
         readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
         readonly signal: string;
-        readonly status: "completed" | "failed" | "starting";
+        readonly status: "cancelled" | "completed" | "failed" | "starting";
         readonly now: DateTime.Utc;
         readonly startedAt?: DateTime.Utc;
         readonly providerInstanceId: OrchestrationV2Run["providerInstanceId"];
         readonly itemProviderThreadId: OrchestrationV2ProviderThread["id"] | null;
         readonly item:
           | Pick<Extract<OrchestrationV2TurnItem, { type: "error" }>, "type" | "title" | "failure">
+          | Pick<
+              Extract<OrchestrationV2TurnItem, { type: "system_notice" }>,
+              "type" | "title" | "level" | "message"
+            >
           | Pick<
               Extract<OrchestrationV2TurnItem, { type: "compaction" }>,
               "type" | "title" | "driver" | "summary" | "beforeTokenCount" | "afterTokenCount"
@@ -1370,6 +1376,33 @@ export const layer: Layer.Layer<
           });
         },
       );
+      // A provider can be turned off after a continuation is dispatched, and a disabled instance
+      // still opens a session.
+      const refuseDisabledContinuation = Effect.fn(
+        "ProviderTurnStartService.refuseDisabledContinuation",
+      )(function* () {
+        if (run.restartContinuationOfRunId === undefined) return false;
+        const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+        const message = continuationRefusedNotice("instance-disabled");
+        if (
+          message === undefined ||
+          !instanceDisabledForProject(settings, projection.thread.projectId, run.providerInstanceId)
+        )
+          return false;
+        yield* writeBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: "continuation-refused",
+          status: "cancelled",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: { type: "system_notice", title: "Not continued", level: "warning", message },
+        });
+        return true;
+      });
       if (
         expandAssistantCitationsForProvider(providerMessage.text).length >
         PROVIDER_SEND_TURN_MAX_INPUT_CHARS
@@ -1799,6 +1832,7 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
+      if (yield* refuseDisabledContinuation()) return;
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
@@ -3497,6 +3531,7 @@ export const layer: Layer.Layer<
           }
         }
       }
+      if (yield* refuseDisabledContinuation()) return;
       const runningWrite = yield* eventSink.writeIfRunCurrent({
         threadId: projection.thread.id,
         runId: run.id,

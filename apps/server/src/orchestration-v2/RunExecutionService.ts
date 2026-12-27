@@ -75,6 +75,7 @@ import {
   knownProviderFailureMessage,
   makeProviderFailure,
   makeProviderFailureTurnItem,
+  withoutRetryAdvice,
 } from "@t3tools/provider-core/server/failure";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
@@ -1215,7 +1216,11 @@ export const layer: Layer.Layer<
                   },
                 ]
               : []),
-            ...(input.terminal.status === "failed" && !input.failureItemPersisted
+            // A cut turn is continued, so a row the provider already wrote is rewritten too.
+            ...(input.terminal.status === "failed" &&
+            (!input.failureItemPersisted ||
+              (input.cut !== undefined &&
+                withoutRetryAdvice(input.terminal.failure) !== input.terminal.failure))
               ? [
                   {
                     id: yield* allocateEventId(),
@@ -1236,7 +1241,10 @@ export const layer: Layer.Layer<
                       providerThreadId: input.terminal.providerThreadId,
                       providerTurnId: input.terminal.providerTurnId,
                       itemOrdinal: input.terminal.failureItemOrdinal,
-                      failure: input.terminal.failure,
+                      failure:
+                        input.cut === undefined
+                          ? input.terminal.failure
+                          : withoutRetryAdvice(input.terminal.failure),
                       occurredAt: completedAt,
                     }),
                   },

@@ -2125,7 +2125,9 @@ export const layerWithOptions = (
         readonly gracefulSubscribers?: boolean;
         readonly eventStreamCause?: Cause.Cause<ProviderAdapter.ProviderAdapterError>;
       }) {
-        const closed = input.reason === "runtime_error" ? yield* Deferred.make<void>() : undefined;
+        // The turns under the session are lost, so whatever continues them waits for its process.
+        const lost = input.reason === "runtime_error" || input.eventStreamCause !== undefined;
+        const closed = lost ? yield* Deferred.make<void>() : undefined;
         const finishClosing = Effect.suspend(() => {
           if (closed === undefined) return Effect.void;
           const key = sessionKey(input.providerSessionId);
@@ -2157,7 +2159,7 @@ export const layerWithOptions = (
                   }
                   // A turn still running is cut once subscribers fail, and its continuation
                   // names only the work already recorded on the run.
-                  if (input.reason === "runtime_error") {
+                  if (lost) {
                     yield* Effect.forEach(
                       releasedProviderThreads,
                       (thread) =>
@@ -4086,6 +4088,16 @@ export const layerWithOptions = (
                   providerSessionId,
                   reason: "manual_shutdown",
                   detail: `Provider instance ${entry.runtime.instanceId} was reconfigured.`,
+                  // Nobody stopped these turns: they are continued, or say why they are not.
+                  eventStreamCause: Cause.fail(
+                    new ProviderAdapter.ProviderAdapterEventStreamError({
+                      driver: entry.runtime.driver,
+                      providerSessionId,
+                      raisedByT3: true,
+                      sessionEnded: true,
+                      cause: "The provider instance was reconfigured.",
+                    }),
+                  ),
                   // A replacement opened under the same id belongs to the new instance.
                   keepIf: Ref.get(sessions).pipe(
                     Effect.map((current) => current.get(key)?.runtime !== entry.runtime),

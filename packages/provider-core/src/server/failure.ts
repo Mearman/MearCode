@@ -421,6 +421,19 @@ export function makeProviderFailure(input: {
   };
 }
 
+/**
+ * The failure of a turn that is continued, without T3's own "retry the turn". Returns the same
+ * object when it gives no such advice.
+ */
+export function withoutRetryAdvice(
+  failure: OrchestrationV2ProviderFailure,
+): OrchestrationV2ProviderFailure {
+  const message = failure.message
+    .replace(/,? then retry the turn\./gu, ".")
+    .replace(/Retry the turn; if/gu, "If");
+  return message === failure.message ? failure : { ...failure, message };
+}
+
 export function makeProviderFailureTurnItem(input: {
   // Defaults to the turn's single failure row.
   readonly id?: TurnItemId;

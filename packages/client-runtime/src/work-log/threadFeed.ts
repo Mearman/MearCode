@@ -365,7 +365,8 @@ export function workEntryRowLabel(
   expanded = false,
   resolve: M = mSource,
 ): string {
-  if (entry.itemType === "fork") return entry.label;
+  // A notice's label is what it has to say; its title is only a heading.
+  if (entry.itemType === "fork" || entry.itemType === "system_notice") return entry.label;
   // A retry's message outlives its outcome, so the collapsed row shows its lifecycle instead.
   if (entry.structuredPayload?.type === "error" && entry.structuredPayload.retry !== undefined) {
     return expanded ? entry.detail || entry.label : entry.label;
@@ -989,6 +990,7 @@ export function formatItemFullDetail(
       .filter(Boolean)
       .join("\n\n");
   }
+  if (item.type === "system_notice") return item.message;
   return JSON.stringify(
     {
       visibility: row.visibility,
@@ -1880,10 +1882,11 @@ function deriveThreadFeedRunFolds(
       return total === null || spanMs === null ? null : total + spanMs;
     }, 0);
     const duration = elapsedMs === null ? null : formatWholeSecondsDuration(elapsedMs, resolve);
+    // A cancelled run may have been cut by a lost provider, so only a Stop says the person did.
     const interrupted =
       stopped ||
-      (latestRunMatches &&
-        (latestRun.status === "interrupted" || latestRun.status === "cancelled"));
+      hasItem((item) => item.type === "run_interrupt_request") ||
+      (latestRunMatches && latestRun.status === "interrupted");
     const label = interrupted
       ? duration
         ? resolve(msg`You stopped after ${{ duration }}`)
