@@ -39,14 +39,26 @@ export const updateBearerConnection = createRuntimeCommand(connectionAtomRuntime
     ),
 });
 
+interface PairingUrlInput {
+  readonly pairingUrl: string;
+  readonly source?: "typed" | "pairing-link";
+  /** Set, with `replaceRefusedRoutes`, by the answer for a machine that is already saved. */
+  readonly expectedEnvironmentId?: EnvironmentId;
+  readonly replaceRefusedRoutes?: boolean;
+}
+
 export const connectPairingUrl = createRuntimeCommand(connectionAtomRuntime, {
   label: "nitro:connection:connect-pairing-url",
   concurrency: {
     mode: "singleFlight",
-    key: (input: { readonly pairingUrl: string; readonly source?: "typed" | "pairing-link" }) =>
-      input.pairingUrl,
+    key: (input: PairingUrlInput) =>
+      JSON.stringify([
+        input.pairingUrl,
+        input.expectedEnvironmentId ?? null,
+        input.replaceRefusedRoutes ?? false,
+      ]),
   },
-  execute: (input: { readonly pairingUrl: string; readonly source?: "typed" | "pairing-link" }) =>
+  execute: (input: PairingUrlInput) =>
     ConnectionOnboarding.ConnectionOnboarding.pipe(
       Effect.flatMap((onboarding) => onboarding.registerPairing(input)),
     ),

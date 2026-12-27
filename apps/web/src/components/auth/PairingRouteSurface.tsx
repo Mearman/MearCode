@@ -2,6 +2,14 @@ import { Alert, AlertDescription } from "../ui/alert";
 import type { AuthSessionState } from "@t3tools/contracts/auth";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  type SavedEnvironmentChoice,
+  type SavedEnvironmentClaim,
+  savedEnvironmentAnswer,
+  savedEnvironmentClaim,
+  savedEnvironmentDoneText,
+  savedEnvironmentOfferText,
+} from "@t3tools/client-runtime/connection";
 import { type M, msg, T, useGT, useMessages, Var } from "gt-react";
 import React, { startTransition, useEffect, useEffectEvent, useRef, useState } from "react";
 
@@ -13,6 +21,7 @@ import {
 } from "../../environments/primary";
 import { readHostedPairingRequest } from "../../hostedPairing";
 import { resolveRemotePairingTarget } from "@t3tools/shared/remote";
+import { SavedEnvironmentChoices } from "../SavedEnvironmentChoices";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { StandalonePage, StandalonePageHeader } from "../ui/standalone-page";
@@ -173,11 +182,15 @@ export function HostedPairingRouteSurface() {
         : m(msg("This pairing link is missing its backend host or token.")),
   );
   const [canRetry, setCanRetry] = useState(false);
+  const [savedClaim, setSavedClaim] = useState<SavedEnvironmentClaim | null>(null);
   // Nothing is sent to the link's host until the user confirms.
   // The token stays in the URL until then: the root route picks this page from it.
   const tokenSubmittedRef = useRef(false);
 
-  const submitHostedPairingRequest = async () => {
+  const submitHostedPairingRequest = async (answer?: {
+    readonly claim: SavedEnvironmentClaim;
+    readonly choice: SavedEnvironmentChoice;
+  }) => {
     if (!request) {
       setStatus("error");
       setMessage(gt`This pairing link is missing its backend host or token.`);
@@ -197,6 +210,7 @@ export function HostedPairingRouteSurface() {
     setStatus("pairing");
     setMessage(gt`Connecting to this backend.`);
     setCanRetry(false);
+    setSavedClaim(null);
     tokenSubmittedRef.current = true;
     stripPairingTokenFromUrl();
 
@@ -204,11 +218,14 @@ export function HostedPairingRouteSurface() {
       host: request.host,
       pairingCode: request.token,
       source: "pairing-link",
+      ...(answer ? savedEnvironmentAnswer(answer.claim, answer.choice) : {}),
     });
     if (result._tag === "Success") {
       setStatus("paired");
       setMessage(
-        request.label
+        answer
+          ? savedEnvironmentDoneText(answer.claim, answer.choice, m).description
+          : request.label
           ? gt`${{ environment: request.label }} is saved in this browser.`
           : gt`The environment is saved in this browser.`,
       );
@@ -216,12 +233,37 @@ export function HostedPairingRouteSurface() {
     }
 
     tokenSubmittedRef.current = false;
+    const error = squashAtomCommandFailure(result);
+    const claim = savedEnvironmentClaim(error);
+    if (claim) {
+      setSavedClaim(claim);
+      return;
+    }
     setStatus("error");
     setCanRetry(true);
     setMessage(
-      gt`${{ error: errorMessageFromUnknown(squashAtomCommandFailure(result), m) }} If the backend accepted this one-time token, request a new pairing link before retrying.`,
+      gt`${{ error: errorMessageFromUnknown(error, m) }} If the backend accepted this one-time token, request a new pairing link before retrying.`,
     );
   };
+
+  if (savedClaim) {
+    const offer = savedEnvironmentOfferText(savedClaim, m);
+    return (
+      <StandalonePage>
+        <StandalonePageHeader title={offer.title} description={offer.claim} />
+        <p className="mt-5 text-sm leading-relaxed text-muted-foreground">{offer.choices}</p>
+        <div className="mt-6 flex flex-wrap gap-2">
+          <SavedEnvironmentChoices
+            claim={savedClaim}
+            onChoose={(choice) => void submitHostedPairingRequest({ claim: savedClaim, choice })}
+          />
+          <Button size="sm" variant="ghost" onClick={() => (window.location.href = "/")}>
+            <T>Cancel</T>
+          </Button>
+        </div>
+      </StandalonePage>
+    );
+  }
 
   return (
     <StandalonePage>

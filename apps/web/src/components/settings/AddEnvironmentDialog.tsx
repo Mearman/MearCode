@@ -6,8 +6,15 @@ import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 
 import { T, useGT, useMessages, Var } from "gt-react";
 import type { DesktopDiscoveredSshHost, DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
 import {
+  type ConnectionOnboarding,
   RelayConnectionRegistration,
   RelayConnectionTarget,
+  type SavedEnvironmentChoice,
+  type SavedEnvironmentClaim,
+  savedEnvironmentAnswer,
+  savedEnvironmentClaim,
+  savedEnvironmentDoneText,
+  savedEnvironmentOfferText,
 } from "@t3tools/client-runtime/connection";
 import {
   isAtomCommandInterrupted,
@@ -64,6 +71,7 @@ import {
   formatDesktopSshConnectionError,
 } from "./ConnectionsSettings.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { SavedEnvironmentChoices } from "../SavedEnvironmentChoices";
 
 const SSH_PROTOCOL_NAME = "SSH";
 const EMPTY_DISCOVERED_SSH_HOSTS: ReadonlyArray<DesktopDiscoveredSshHost> = [];
@@ -71,6 +79,17 @@ const EMPTY_DISCOVERED_SSH_HOSTS: ReadonlyArray<DesktopDiscoveredSshHost> = [];
 // host's port separate from the address; no portless known_hosts entry has that form.
 const sshHostSuggestionValue = (target: DesktopDiscoveredSshHost) =>
   target.port === null ? target.alias : `[${target.alias}]:${target.port}`;
+
+interface SavedEnvironmentAnswer {
+  readonly claim: SavedEnvironmentClaim;
+  readonly choice: SavedEnvironmentChoice;
+}
+
+/** A refused pairing, kept as it was sent so the answer covers the address shown. */
+type SavedEnvironmentOffer = { readonly claim: SavedEnvironmentClaim } & (
+  | { readonly pairing: ConnectionOnboarding.PairingConnectionInput }
+  | { readonly ssh: DesktopSshEnvironmentTarget }
+);
 
 export function AddEnvironmentDialog({
   open,
@@ -131,6 +150,7 @@ export function AddEnvironmentDialog({
   const highlightedSshHostRef = useRef<DesktopDiscoveredSshHost | undefined>(undefined);
   const [isAddingSavedBackend, setIsAddingSavedBackend] = useState(false);
   const savedBackendSessionRef = useRef(0);
+  const [savedOffer, setSavedOffer] = useState<SavedEnvironmentOffer | null>(null);
   const isSshDiscoveryActive = desktopBridge !== undefined && open && savedBackendMode === "ssh";
   const desktopSshHosts = useEnvironmentQuery(
     isSshDiscoveryActive ? desktopSshHostsStateAtom : null,
@@ -170,10 +190,14 @@ export function AddEnvironmentDialog({
       setSavedBackendSshHost("");
       setSavedBackendSshUsername("");
       setSavedBackendSshPort("");
+      setSavedOffer(null);
     }
     onOpenChange(nextOpen);
   };
-  const connectSavedBackendSshTarget = async (target: DesktopSshEnvironmentTarget) => {
+  const connectSavedBackendSshTarget = async (
+    target: DesktopSshEnvironmentTarget,
+    answer?: SavedEnvironmentAnswer,
+  ) => {
     const session = savedBackendSessionRef.current;
     setIsAddingSavedBackend(true);
     onErrorChange(null);
@@ -182,10 +206,17 @@ export function AddEnvironmentDialog({
       target,
       label: "",
       ...(expected ? { expectedEnvironmentId: expected.environmentId } : {}),
+      ...(answer ? savedEnvironmentAnswer(answer.claim, answer.choice) : {}),
     });
     if (result._tag === "Failure") {
       if (session === savedBackendSessionRef.current && !isAtomCommandInterrupted(result)) {
-        onErrorChange(formatDesktopSshConnectionError(squashAtomCommandFailure(result), m));
+        const error = squashAtomCommandFailure(result);
+        const claim = savedEnvironmentClaim(error);
+        if (claim) {
+          setSavedOffer({ claim, ssh: target });
+        } else {
+          onErrorChange(formatDesktopSshConnectionError(error, m));
+        }
       }
       setIsAddingSavedBackend(false);
       return;
@@ -196,13 +227,79 @@ export function AddEnvironmentDialog({
       return;
     }
     handleOpenChange(false);
-    toastManager.add({
-      type: "success",
-      title: routeTarget ? gt`Route added` : gt`Environment connected`,
-      description: routeTarget
-        ? gt`${{ environment: routeTarget.label }} can now be reached over SSH ${{ host: target.alias }}.`
-        : gt`${{ host: target.alias }} is ready over an SSH-managed tunnel.`,
+    toastManager.add(
+      answer
+        ? { type: "success", ...savedEnvironmentDoneText(answer.claim, answer.choice, m) }
+        : {
+            type: "success",
+            title: routeTarget ? gt`Route added` : gt`Environment connected`,
+            description: routeTarget
+              ? gt`${{ environment: routeTarget.label }} can now be reached over SSH ${{ host: target.alias }}.`
+              : gt`${{ host: target.alias }} is ready over an SSH-managed tunnel.`,
+          },
+    );
+    setIsAddingSavedBackend(false);
+  };
+
+  const connectSavedBackendPairing = async (
+    input: ConnectionOnboarding.PairingConnectionInput,
+    answer?: SavedEnvironmentAnswer,
+  ) => {
+    const session = savedBackendSessionRef.current;
+    setIsAddingSavedBackend(true);
+    onErrorChange(null);
+    const result = await connectPairing({
+      ...input,
+      ...(answer ? savedEnvironmentAnswer(answer.claim, answer.choice) : {}),
     });
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        const claim = savedEnvironmentClaim(error);
+        if (claim) {
+          if (session === savedBackendSessionRef.current) {
+            setSavedOffer({ claim, pairing: input });
+          }
+          setIsAddingSavedBackend(false);
+          return;
+        }
+        const message =
+          error instanceof Error
+            ? (thrownErrorMessage(error, m) ?? error.message)
+            : gt`Failed to add backend.`;
+        onErrorChange(message);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Could not add backend`,
+            description: message,
+          }),
+        );
+      }
+      setIsAddingSavedBackend(false);
+      return;
+    }
+
+    if (session !== savedBackendSessionRef.current) {
+      setIsAddingSavedBackend(false);
+      return;
+    }
+    handleOpenChange(false);
+    toastManager.add(
+      answer
+        ? { type: "success", ...savedEnvironmentDoneText(answer.claim, answer.choice, m) }
+        : routeTarget
+          ? {
+              type: "success",
+              title: gt`Route added`,
+              description: gt`${{ environment: routeTarget.label }} now has another way to connect.`,
+            }
+          : {
+              type: "success",
+              title: gt`Backend added`,
+              description: gt`The environment is saved and will reconnect on app startup.`,
+            },
+    );
     setIsAddingSavedBackend(false);
   };
 
@@ -227,9 +324,7 @@ export function AddEnvironmentDialog({
       return;
     }
 
-    setIsAddingSavedBackend(true);
     onErrorChange(null);
-    const session = savedBackendSessionRef.current;
     let remotePairingInput: ReturnType<typeof parseRemotePairingFields>;
     try {
       remotePairingInput = parseRemotePairingFields(
@@ -252,55 +347,15 @@ export function AddEnvironmentDialog({
           description: message,
         }),
       );
-      setIsAddingSavedBackend(false);
       return;
     }
 
     const expected = routeTarget ?? prefill;
-    const result = await connectPairing({
+    await connectSavedBackendPairing({
       ...remotePairingInput,
       ...(savedBackendSource === undefined ? {} : { source: savedBackendSource }),
       ...(expected ? { expectedEnvironmentId: expected.environmentId } : {}),
     });
-    if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        const message =
-          error instanceof Error
-            ? (thrownErrorMessage(error, m) ?? error.message)
-            : gt`Failed to add backend.`;
-        onErrorChange(message);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt`Could not add backend`,
-            description: message,
-          }),
-        );
-      }
-      setIsAddingSavedBackend(false);
-      return;
-    }
-
-    if (session !== savedBackendSessionRef.current) {
-      setIsAddingSavedBackend(false);
-      return;
-    }
-    handleOpenChange(false);
-    toastManager.add(
-      routeTarget
-        ? {
-            type: "success",
-            title: gt`Route added`,
-            description: gt`${{ environment: routeTarget.label }} now has another way to connect.`,
-          }
-        : {
-            type: "success",
-            title: gt`Backend added`,
-            description: gt`The environment is saved and will reconnect on app startup.`,
-          },
-    );
-    setIsAddingSavedBackend(false);
   };
 
   const handleSavedBackendSshFieldKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -669,6 +724,41 @@ export function AddEnvironmentDialog({
     </div>
   );
 
+  const answerSavedOffer = async (offer: SavedEnvironmentOffer, choice: SavedEnvironmentChoice) => {
+    const answer = { claim: offer.claim, choice };
+    if ("ssh" in offer) await connectSavedBackendSshTarget(offer.ssh, answer);
+    else await connectSavedBackendPairing(offer.pairing, answer);
+    // A failure shows beside the fields, which still hold what was entered.
+    setSavedOffer((current) => (current === offer ? null : current));
+  };
+  const renderSavedOffer = (offer: SavedEnvironmentOffer) => {
+    const text = savedEnvironmentOfferText(offer.claim, m);
+    return (
+      <div className="space-y-4">
+        <div role="status" className="space-y-2 text-sm wrap-anywhere">
+          <p className="font-medium text-foreground">{text.title}</p>
+          <p className="text-foreground">{text.claim}</p>
+          <p className="text-muted-foreground">{text.choices}</p>
+        </div>
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={isAddingSavedBackend}
+            onClick={() => setSavedOffer(null)}
+          >
+            <T>Back</T>
+          </Button>
+          <SavedEnvironmentChoices
+            claim={offer.claim}
+            disabled={isAddingSavedBackend}
+            onChoose={(choice) => void answerSavedOffer(offer, choice)}
+          />
+        </div>
+      </div>
+    );
+  };
+
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <SharedTooltipTrigger
@@ -708,6 +798,9 @@ export function AddEnvironmentDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
+          {savedOffer ? (
+            renderSavedOffer(savedOffer)
+          ) : (
           <div className="space-y-4">
             <div className="grid gap-3 sm:grid-cols-2">
               {renderConnectionModeCard({
@@ -729,6 +822,7 @@ export function AddEnvironmentDialog({
               {savedBackendMode === "ssh" ? renderSshFields() : renderRemoteModeBody()}
             </AnimatedHeight>
           </div>
+          )}
         </DialogPanel>
       </DialogPopup>
     </Dialog>

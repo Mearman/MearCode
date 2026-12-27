@@ -1,5 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import { hasRelayRoute } from "@t3tools/client-runtime/connection";
+import {
+  hasRelayRoute,
+  savedEnvironmentAnswer,
+  savedEnvironmentClaim,
+  savedEnvironmentOfferText,
+} from "@t3tools/client-runtime/connection";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 import { msg } from "gt-i18n";
@@ -36,6 +41,31 @@ const SCAN_RETICLE_RADIUS = 28;
 function firstError(cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause);
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Pairs, asking first when the address says it is a machine saved already. Null when the person
+ * cancels; the one-time code is then still unused.
+ */
+async function pair(input: {
+  readonly pairingUrl: string;
+  readonly source?: "typed" | "pairing-link";
+}) {
+  const result = await runAtomCommand(appAtomRegistry, connectPairingUrl, input);
+  if (result._tag === "Success") return result;
+  const claim = savedEnvironmentClaim(Cause.squash(result.cause));
+  if (claim === null) return result;
+  const text = savedEnvironmentOfferText(claim, mNow);
+  const chosen = await showAlert(text.title, `${text.claim}\n\n${text.choices}`, [
+    { title: mNow(msg("Cancel")), style: "cancel" },
+    { title: text.pairAgain },
+    { title: text.addRoute },
+  ]);
+  if (chosen !== 1 && chosen !== 2) return null;
+  return runAtomCommand(appAtomRegistry, connectPairingUrl, {
+    ...input,
+    ...savedEnvironmentAnswer(claim, chosen === 1 ? "pair-again" : "add-route"),
+  });
 }
 
 export function AddEnvironmentScreen() {
@@ -136,12 +166,13 @@ export function AddEnvironmentScreen() {
     dismissKeyboard();
     setConnecting(true);
     setError(null);
-    void runAtomCommand(appAtomRegistry, connectPairingUrl, {
+    void pair({
       pairingUrl: buildPairingUrl(host, code),
       ...(source === undefined ? {} : { source }),
     }).then((result) => {
       if (!mountedRef.current) return;
       setConnecting(false);
+      if (result === null) return;
       if (result._tag !== "Success") {
         setError(firstError(result.cause));
         return;

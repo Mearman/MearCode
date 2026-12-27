@@ -15,13 +15,23 @@ export const connectPairingUrl = createRuntimeCommand(connectionAtomRuntime, {
   scheduler: onboardingScheduler,
   concurrency: {
     mode: "singleFlight",
-    // The same link used for another machine needs its own expected-machine check.
-    key: (input: { readonly pairingUrl: string; readonly expectedEnvironmentId?: EnvironmentId }) =>
-      JSON.stringify([input.pairingUrl, input.expectedEnvironmentId ?? null]),
+    // The same link used for another machine needs its own expected-machine check, and pairing
+    // again also removes routes.
+    key: (input: {
+      readonly pairingUrl: string;
+      readonly expectedEnvironmentId?: EnvironmentId;
+      readonly replaceRefusedRoutes?: boolean;
+    }) =>
+      JSON.stringify([
+        input.pairingUrl,
+        input.expectedEnvironmentId ?? null,
+        input.replaceRefusedRoutes ?? false,
+      ]),
   },
   execute: (input: {
     readonly pairingUrl: string;
     readonly expectedEnvironmentId?: EnvironmentId;
+    readonly replaceRefusedRoutes?: boolean;
     readonly source?: "typed" | "pairing-link";
   }) =>
     ConnectionOnboarding.ConnectionOnboarding.pipe(
