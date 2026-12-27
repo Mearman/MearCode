@@ -87,9 +87,9 @@ export class ServerRuntimeStartup extends Context.Service<
     /** False once startup has finished, whether or not it succeeded. */
     readonly isStarting: Effect.Effect<boolean>;
     /**
-     * Returns once the server may describe itself: at once while it starts, but only when it takes
-     * commands during an update trial, which clients must not mistake for a finished update. Fails
-     * if startup failed.
+     * Returns once the server may describe itself or refuse a token it never signed: at once while
+     * it starts, but only when it takes commands during an update trial, which clients must not
+     * mistake for a finished update. Fails if startup failed.
      */
     readonly awaitDescribable: Effect.Effect<void, ServerRuntimeStartupError>;
     readonly markHttpListening: Effect.Effect<void>;
