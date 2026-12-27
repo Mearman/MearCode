@@ -127,21 +127,21 @@ const run = Effect.fn("Story.run")(function* (
           Effect.map(ProviderAdapterRegistry.ProviderAdapterRegistryV2, (registry) =>
             ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
               ...registry,
-              awaitReconciled: quiescence.tracker.waiting(
-                Effect.forEach(providers, ([, config]) => config.reconciled?.() ?? Effect.void, {
-                  discard: true,
-                }),
-              ),
-              get: (instanceId) =>
-                providers.some(
-                  ([key, config]) => key === instanceId && config.registered?.() === false,
-                )
-                  ? Effect.fail(
-                      new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({
-                        instanceId,
-                      }),
-                    )
-                  : registry.get(instanceId),
+              awaitInstance: (instanceId) =>
+                quiescence.tracker.waiting(
+                  providers.find(([key]) => key === instanceId)?.[1].reconciled?.() ?? Effect.void,
+                ),
+              get: Effect.fnUntraced(function* (instanceId) {
+                const config = providers.find(([key]) => key === instanceId)?.[1];
+                const held = config?.lookupHeld?.();
+                if (held !== undefined) yield* quiescence.tracker.waiting(held);
+                if (config?.registered?.() === false) {
+                  return yield* new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({
+                    instanceId,
+                  });
+                }
+                return yield* registry.get(instanceId);
+              }),
             }),
           ),
         ).pipe(

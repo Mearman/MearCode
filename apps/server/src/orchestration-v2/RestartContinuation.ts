@@ -5,8 +5,10 @@ import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
+import { SECRET_READ_LIMIT } from "@t3tools/secret-provider-core/server/driver";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -45,6 +47,12 @@ const CONTINUE_PROMPT =
 const isProviderAdapterRegistryError = Schema.is(
   ProviderAdapterRegistry.ProviderAdapterRegistryV2Error,
 );
+
+/**
+ * How long one attempt waits for a missing provider: a secret read, then the build that uses it. The
+ * wait holds back the thread's other effects.
+ */
+const PROVIDER_WAIT_LIMIT = Duration.sum(SECRET_READ_LIMIT, Duration.seconds(15));
 
 const CONTINUATION_LOOP_WINDOW_MS = 5 * 60 * 1_000;
 
@@ -321,13 +329,31 @@ const explainFailedContinuation = Effect.fn("RestartContinuation.explainFailedCo
   },
 );
 
+/**
+ * A Stop, archive, settle or snooze can come between the read and the dispatch, which then accepts
+ * the command without a run. That receipt answers every later attempt, so the turn stays cut.
+ */
+const explainUncreatedRun = Effect.fn("RestartContinuation.explainUncreatedRun")(function* (
+  input: RestartContinuationInput,
+) {
+  const continuation = yield* readContinuation(input);
+  if (continuation !== undefined) yield* continuation.refuse("start-failed");
+});
+
 /** Fails when an attempt should be retried. The last one says in the thread why it gave up, and fails only if it cannot. */
 export const continueRestartedRun = Effect.fn("RestartContinuation.continueRestartedRun")(
   function* (input: RestartContinuationInput) {
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
-    // Before the reads, so that a Stop or a change made meanwhile still counts.
-    yield* providerAdapters.awaitReconciled;
+    const awaited = (yield* threads.getThreadRecords(input.threadId, ["runs"], {
+      runIds: [input.sourceRunId],
+    })).runs.find((run) => run.id === input.sourceRunId);
+    // Before the reads below, so that a Stop or a change made meanwhile still counts.
+    if (awaited !== undefined) {
+      yield* providerAdapters
+        .awaitInstance(awaited.modelSelection.instanceId)
+        .pipe(Effect.timeoutOption(PROVIDER_WAIT_LIMIT));
+    }
     const continuation = yield* readContinuation(input);
     if (continuation === undefined) return;
     const { source, projection, messageId, refuse, skip } = continuation;
@@ -386,14 +412,13 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       })
       .pipe(
         Effect.flatMap(({ storedEvents, replayed }) => {
-          if (replayed) return skip("command-replayed");
-          // A stale command can be accepted with only a metadata update.
           const created = storedEvents.find(
             ({ event }) =>
               event.type === "run.created" &&
               event.payload.restartContinuationOfRunId === source.id,
           );
-          if (!created) return skip("no-run-created");
+          if (!created) return explainUncreatedRun(input);
+          if (replayed) return skip("command-replayed");
           return Effect.logInfo("orchestration-v2.restart-continuation.dispatched", {
             threadId: input.threadId,
             sourceRunId: input.sourceRunId,

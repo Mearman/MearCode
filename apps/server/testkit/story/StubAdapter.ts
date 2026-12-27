@@ -48,7 +48,9 @@ export interface StoryProviderConfig {
   readonly retired?: () => Effect.Effect<void>;
   /** Read at each lookup: false while a settings change rebuilds the instance, or left it without one. */
   readonly registered?: () => boolean;
-  /** Read at each wait for a settings change in progress to end. */
+  /** Read at each lookup, which waits for the effect it returns. */
+  readonly lookupHeld?: () => Effect.Effect<void> | undefined;
+  /** Read at each wait for the missing instance. */
   readonly reconciled?: () => Effect.Effect<void>;
   readonly continuationKey?: string;
   readonly planSelectionTransition?: ProviderAdapter.ProviderAdapter["Service"]["planSelectionTransition"];

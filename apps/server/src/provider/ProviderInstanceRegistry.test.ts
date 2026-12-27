@@ -490,7 +490,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       });
       const previous = (yield* registry.getInstance(instanceId))!;
       const replacement = yield* previous.orchestrationAdapter.retired!.pipe(
-        Effect.andThen(registry.awaitReconciled!),
+        Effect.andThen(registry.awaitInstance!(instanceId)),
         Effect.andThen(registry.getInstance(instanceId)),
         Effect.forkChild({ startImmediately: true }),
       );
@@ -1180,6 +1180,61 @@ describe("ProviderInstanceRegistry secret environment", () => {
       yield* PubSub.take(changes);
       expect(yield* registry.getInstance(instanceId)).toBeDefined();
       expect(yield* registry.listUnavailable).toEqual([]);
+    });
+  });
+
+  it.effect.each([
+    ["read", { [secret.reference]: "sk-live" }, true],
+    ["unreadable", {}, false],
+  ] as const)("waits for an instance until its startup secret is %s", ([, vault, available]) => {
+    const fixture = setup(vault);
+    return Effect.gen(function* () {
+      const { registry } = yield* fixture.makeGated;
+      const waiting = yield* registry.awaitInstance!(instanceId).pipe(
+        Effect.andThen(registry.getInstance(instanceId)),
+        Effect.forkChild({ startImmediately: true }),
+      );
+      for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow;
+      expect(waiting.pollUnsafe()).toBeUndefined();
+
+      yield* Deferred.succeed(fixture.gate, undefined);
+      expect((yield* Fiber.join(waiting)) !== undefined).toBe(available);
+    });
+  });
+
+  it.effect("ends the wait when a save no longer needs the secret still being read", () => {
+    const fixture = setup({ [secret.reference]: "sk-live" });
+    return Effect.gen(function* () {
+      const { registry, mutator } = yield* fixture.makeGated;
+      const waiting = yield* registry.awaitInstance!(instanceId).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* mutator.reconcile({ [instanceId]: { driver: driverKind, config: {} } });
+      yield* Fiber.join(waiting);
+      expect(yield* registry.getInstance(instanceId)).toBeDefined();
+      expect(fixture.reads).toEqual([]);
+    });
+  });
+
+  it.effect("does not hold other instances for a startup secret or a settings change", () => {
+    const fixture = setup({ [secret.reference]: "sk-live" });
+    const plainId = ProviderInstanceId.make("fake_plain");
+    const plain = { driver: driverKind, config: {} };
+    return Effect.gen(function* () {
+      const { registry, mutator } = yield* fixture.makeGated;
+      yield* registry.awaitInstance!(plainId);
+
+      yield* mutator.reconcile({ [plainId]: plain });
+      // Reads the secret with the configuration locked.
+      const reconciling = yield* mutator
+        .reconcile({ [plainId]: plain, ...fixture.configMap })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* registry.awaitInstance!(plainId);
+      yield* registry.awaitInstance!(ProviderInstanceId.make("gone"));
+      expect(reconciling.pollUnsafe()).toBeUndefined();
+
+      yield* Deferred.succeed(fixture.gate, undefined);
+      yield* Fiber.join(reconciling);
     });
   });
 });

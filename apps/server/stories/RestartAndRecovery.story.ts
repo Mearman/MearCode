@@ -916,6 +916,94 @@ describe("Spec: Turns cut by a lost provider", () => {
     );
   });
 
+  it.effect("gives up on a cut turn whose provider's replacement never ends", () => {
+    const { replaced, retire } = replacedProvider("cut-replacement-hangs");
+    const t1 = Thread.ref("cut-replacement-hangs");
+    return replaced(
+      Story.runningTurn(t1, "work"),
+      retire,
+      released(t1),
+      Array.from({ length: 5 }, () => [
+        Story.advance("2 minutes"),
+        Story.advance("1 second"),
+      ]).flat(),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => {
+        assert.lengthOf(notices(p), 1);
+        assert.include(notices(p)[0], "not available with its current settings");
+      }),
+    );
+  });
+
+  it.effect.each([
+    {
+      name: "stopped",
+      command: (thread: ThreadId) => Thread.stop(thread),
+      unloads: false,
+    },
+    {
+      name: "settled",
+      command: (thread: ThreadId) => Thread.settle(thread),
+      unloads: true,
+    },
+    {
+      name: "snoozed",
+      command: (thread: ThreadId) => Thread.snooze(thread, "2100-01-01T00:00:00.000Z"),
+      unloads: false,
+    },
+    {
+      name: "archived",
+      command: (thread: ThreadId) => Thread.archive(thread),
+      unloads: true,
+    },
+  ])("says why a cut turn $name as its continuation is sent is not continued", (blocked) => {
+    const { name, command, unloads } = blocked;
+    const release = Deferred.makeUnsafe<void>();
+    let holdNext = false;
+    let held = false;
+    // The continuation looks its adapter up between reading the thread and dispatching.
+    const racing = Story.make({
+      name: `cut-race-${name}`,
+      continueThreadsAfterServerUpdate: true,
+      providers: {
+        codex: {
+          driver: "codex",
+          lookupHeld: () => {
+            if (!holdNext) return undefined;
+            holdNext = false;
+            held = true;
+            return Deferred.await(release);
+          },
+        },
+      },
+    });
+    const t1 = Thread.ref(`cut-race-${name}`);
+    return racing(
+      Story.runningTurn(t1, "work"),
+      Story.emitBeforeEffects(lost(t1)),
+      Story.run(
+        "hold the continuation at its adapter lookup",
+        Effect.sync(() => {
+          holdNext = true;
+        }),
+      ),
+      Story.when(command(t1)),
+      Story.run(
+        "let the continuation dispatch",
+        Effect.suspend(() => {
+          assert.isTrue(held);
+          return Deferred.succeed(release, undefined);
+        }),
+      ),
+      ...(unloads ? [Story.call(Provider.unloadThread), Story.succeed(Provider.unloadThread)] : []),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => {
+        assert.lengthOf(notices(p), 1);
+        assert.include(notices(p)[0], name);
+      }),
+    );
+  });
+
   it.effect("names a Stop over an unavailable provider", () => {
     const { replaced, retire, finish } = replacedProvider("cut-stopped-while-replaced");
     const t1 = Thread.ref("cut-stopped-while-replaced");

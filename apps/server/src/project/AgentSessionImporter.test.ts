@@ -357,7 +357,7 @@ const makeImporter = Effect.fn(function* (
       : Layer.succeed(
           ProviderAdapterRegistry.ProviderAdapterRegistryV2,
           ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
-            awaitReconciled: Effect.void,
+            awaitInstance: () => Effect.void,
             get: getAdapter,
             list: () => Effect.succeed([]),
           }),
