@@ -793,6 +793,7 @@ it.effect("a deleted thread keeps only its tombstone", () =>
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 1);
 
     yield* deleteThread(deleted, now);
+    assert.deepEqual(yield* sql`SELECT thread_id FROM fork_command_withdrawals`, []);
     assert.isAbove(yield* maintenance.purgeDeletedThread(deleted.id), 0);
 
     assert.equal(yield* contentRowCount(deleted.id), 0);

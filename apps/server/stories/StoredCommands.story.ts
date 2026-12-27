@@ -618,6 +618,24 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     });
   }
 
+  it.effect("holds a message that waited for a retry when a Force stop ended the retries", () => {
+    const t = Thread.ref("stored-force-stop-held");
+    const device = deviceOn(t);
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.reconcile("startup"),
+      ...continuationRetries(t),
+      device.looks,
+      Story.when(device.stored(Thread.send(t, "stored"))),
+      Story.runs(t, ["cancelled", "failed", "queued"]),
+      Story.when(Thread.forceStop(t)),
+      processEnds(t),
+      // As after the last retry: it says why it waits, and Resume starts it.
+      Story.runs(t, ["cancelled", "failed", "queued:held"]),
+      Story.shell(t, (shell) => assert.deepEqual(shell.sendState?.holdCauses, ["provider_failed"])),
+    );
+  });
+
   it.effect("starts a message that waited for the cut turn once a Force stop ended that", () => {
     const t = Thread.ref("stored-force-stop-waiting");
     const device = deviceOn(t);

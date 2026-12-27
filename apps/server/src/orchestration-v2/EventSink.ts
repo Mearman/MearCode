@@ -303,7 +303,7 @@ export interface EventSinkV2Shape {
    */
   readonly admitCommand: (input: {
     readonly commandId: CommandId;
-    /** Absent for a launch that leaves the thread's id to the server, which no withdrawal can name. */
+    /** Absent for a launch that leaves the id to the server and for a project's command, which no withdrawal can name. */
     readonly threadId: ThreadId | undefined;
     readonly commandType: string;
     readonly scope: OrchestrationV2CommandExtraScope | undefined;
@@ -1634,9 +1634,10 @@ const layerBase: Layer.Layer<
 
     const commitRejectedCommandEffect = Effect.fn(
       "orchestrationV2.EventSink.commitRejectedCommand",
-    )(function (input: Parameters<EventSinkV2Shape["commitRejectedCommand"]>[0]) {
-      return sql.withTransaction(storeRejectedReceipt(input));
-    });
+    )(function* (input: Parameters<EventSinkV2Shape["commitRejectedCommand"]>[0]) {
+      yield* withdrawalGivesWay({ ...input, scope: yield* extraScopeOf(input.commandId) });
+      return yield* storeRejectedReceipt(input);
+    }, sql.withTransaction);
 
     const admitCommandEffect = Effect.fn("orchestrationV2.EventSink.admitCommand")(function* (
       input: Parameters<EventSinkV2Shape["admitCommand"]>[0],
@@ -1801,6 +1802,14 @@ const layerBase: Layer.Layer<
 
     const usedByThreadCommand = (commandId: CommandId) =>
       Effect.fail(`Command ${commandId} was already used by a thread command.` as const);
+    // A withdrawal names a thread, so it is never about a project's command.
+    const withdrawalLeavesProject = ({
+      commandId,
+      commandType,
+    }: {
+      readonly commandId: CommandId;
+      readonly commandType: string;
+    }) => withdrawalGivesWay({ commandId, commandType, threadId: undefined, scope: undefined });
     const existingProjectReceipt = (commandId: CommandId) =>
       commandReceipts.getProjectByCommandId(commandId).pipe(
         Effect.flatMap(
@@ -1826,7 +1835,8 @@ const layerBase: Layer.Layer<
             status: "accepted",
             error: null,
           };
-          if (!(yield* commandReceipts.insertIfAbsent(reserved))) {
+          const reserve = commandReceipts.insertIfAbsent(reserved);
+          if (!(yield* reserve) && !((yield* withdrawalLeavesProject(input)) && (yield* reserve))) {
             return { receipt: yield* existingProjectReceipt(input.commandId), event: undefined };
           }
           const event = yield* eventStore.appendProjectEvent(input.event);
@@ -1854,7 +1864,10 @@ const layerBase: Layer.Layer<
           Effect.gen(function* () {
             const existing = yield* commandReceipts.getProjectByCommandId(input.commandId);
             if (Option.isSome(existing)) return { receipt: existing.value, committed: false };
-            if (Option.isSome(yield* commandReceipts.getByCommandId(input.commandId))) {
+            if (
+              Option.isSome(yield* commandReceipts.getByCommandId(input.commandId)) &&
+              !(yield* withdrawalLeavesProject(input).pipe(sql.withTransaction))
+            ) {
               return yield* usedByThreadCommand(input.commandId);
             }
             yield* beforeCommit;
@@ -1878,7 +1891,8 @@ const layerBase: Layer.Layer<
             status: "rejected",
             error: input.error,
           };
-          return (yield* commandReceipts.insertIfAbsent(receipt))
+          const reserve = commandReceipts.insertIfAbsent(receipt);
+          return (yield* reserve) || ((yield* withdrawalLeavesProject(input)) && (yield* reserve))
             ? receipt
             : yield* existingProjectReceipt(input.commandId);
         }),

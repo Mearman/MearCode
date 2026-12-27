@@ -678,7 +678,8 @@ export interface OrchestratorV2Shape {
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
   /**
    * Stops every turn that a restart cut and that is about to continue, as a Stop does, whether or not
-   * another run is active. Queued messages stop waiting for it and are not held.
+   * another run is active. Queued messages stop waiting for it: they start, or are held for the
+   * failure if the start of a continuation had failed.
    */
   readonly stopDueContinuations: (
     command: Omit<RunInterruptCommand, "runId">,

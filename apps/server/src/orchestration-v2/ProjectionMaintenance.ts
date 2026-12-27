@@ -85,9 +85,7 @@ export const DELETED_THREAD_TITLE = "Deleted thread";
 // Every thread_id table that holds conversation text. The thread row stays as the tombstone, and
 // the metadata that storage cleanup and usage history still read (checkpoints, provider sessions,
 // provider turns, run attempts, context transfers) stays with it. Storage cleanup removes the
-// checkpoint rows itself, once the refs they name are gone. What stored commands were compared with
-// or withdrawn by goes too, since a deleted thread takes no command any more. The permission that a
-// command needed stays with its receipt, or anyone could learn that one signed a provider out.
+// checkpoint rows itself, once the refs they name are gone.
 export const DELETED_THREAD_CONTENT_TABLES = [
   "orchestration_v2_turn_item_positions",
   "orchestration_v2_projection_turn_items",
@@ -101,8 +99,6 @@ export const DELETED_THREAD_CONTENT_TABLES = [
   "mcp_app_model_context",
   // A legacy thread's transcript source; deleting it means the importer has nothing to restore.
   "projection_thread_messages",
-  "fork_thread_changes",
-  "fork_command_withdrawals",
 ] as const;
 
 type MetadataRow = {

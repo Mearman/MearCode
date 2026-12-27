@@ -78,8 +78,8 @@ const storedCommands: ForkMigration = [
   "StoredCommands",
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    // Who last changed a thread's modes, to what, and who last stopped it. No trigger clears it with
-    // the thread's projection, which maintenance deletes and builds again from the events.
+    // Who last changed a thread's modes, to what, and who last stopped it. It is not cleared
+    // with the row of the thread's projection, which maintenance deletes and builds again from the events.
     yield* sql`
       CREATE TABLE fork_thread_changes (
         thread_id TEXT PRIMARY KEY,
@@ -103,8 +103,7 @@ const storedCommands: ForkMigration = [
     `;
     // Every withdrawal, also of an id whose receipt belongs to a command the caller may not know of.
     // `extra_scope` is empty where none was named, and `held_scopes` lists those the caller had. They
-    // go with the content of a deleted thread, and not with the receipt, which can give way to a
-    // command that the withdrawal was not about.
+    // do not go with the receipt, which can give way to a command the withdrawal was not about.
     yield* sql`
       CREATE TABLE fork_command_withdrawals (
         command_id TEXT NOT NULL,
@@ -117,6 +116,17 @@ const storedCommands: ForkMigration = [
     `;
     yield* sql`
       CREATE INDEX fork_command_withdrawals_thread ON fork_command_withdrawals (thread_id)
+    `;
+    // A deleted thread takes no command any more. The scopes stay with their receipts, or anyone who
+    // knows an id could learn that it signed a provider out.
+    yield* sql`
+      CREATE TRIGGER fork_thread_deleted_forget
+      AFTER UPDATE OF deleted_at ON orchestration_v2_projection_threads
+      WHEN NEW.deleted_at IS NOT NULL
+      BEGIN
+        DELETE FROM fork_thread_changes WHERE thread_id = NEW.thread_id;
+        DELETE FROM fork_command_withdrawals WHERE thread_id = NEW.thread_id;
+      END
     `;
   }),
 ];
