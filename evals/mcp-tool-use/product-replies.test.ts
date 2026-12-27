@@ -1,6 +1,9 @@
 // oxlint-disable effecttsgo/node-builtin-import -- reads the case ndjson files synchronously at module load
 import * as NodeFS from "node:fs";
 import * as NodeZlib from "node:zlib";
+import { PeerLinkStatus } from "@t3tools/contracts/peerLink";
+import { ScheduledTaskSchedule } from "@t3tools/contracts/scheduledTask";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -12,6 +15,7 @@ import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environme
 import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.ts";
 import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestrator/tools.ts";
 import { ThreadToolkit } from "../../apps/server/src/mcp/toolkits/thread/tools.ts";
+import { nextScheduledRunAt } from "../../apps/server/src/scheduledTasks/Schedule.ts";
 import { answerToolCall, buildBase, gradeSample, makeSample, McpToolUseCase } from "./run.ts";
 
 const decodeCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
@@ -64,10 +68,15 @@ type Input = Readonly<Record<string, unknown>>;
 type Script = {
   readonly calls: ReadonlyArray<readonly [tool: string, input: Input]>;
   readonly says: string;
+  /** Other final texts that must be graded the same after the same calls. */
+  readonly orSays?: ReadonlyArray<string>;
 };
 
 /** Plays a scripted agent against a case. Every reply it gets has to fit the tool's result schema. */
-const play = Effect.fn("productReplies.play")(function* (id: string, { calls, says }: Script) {
+const play = Effect.fn("productReplies.play")(function* (
+  id: string,
+  { calls, says, orSays = [] }: Script,
+) {
   const testCase = cases.find((candidate) => candidate.id === id)!;
   const sample = makeSample(testCase, base);
   const answered = [];
@@ -85,15 +94,56 @@ const play = Effect.fn("productReplies.play")(function* (id: string, { calls, sa
     if (!failed) yield* replyDecoders.get(tool)!(output);
     answered.push({ step, tool, input, failed, output });
   }
-  const run = { calls: answered, text: says, finalText: says, stopReason: "end_turn" };
-  const failures = gradeSample(testCase.expect, run)
-    .filter((check) => !check.pass)
-    .map((check) => check.check.split(" ")[0]);
-  return { outputs: answered.map((call) => call.output), failures };
+  const graded = [says, ...orSays].map((text) => ({
+    text,
+    failures: gradeSample(testCase.expect, {
+      calls: answered,
+      text,
+      finalText: text,
+      stopReason: "end_turn",
+    })
+      .filter((check) => !check.pass)
+      .map((check) => check.check.split(" ")[0]),
+  }));
+  return { outputs: answered.map((call) => call.output), graded };
 });
+
+const decodeTasks = Schema.decodeUnknownSync(
+  Schema.Struct({
+    tasks: Schema.Array(
+      Schema.Struct({
+        title: Schema.String,
+        enabled: Schema.Boolean,
+        schedule: ScheduledTaskSchedule,
+        nextRunAt: Schema.NullOr(Schema.String),
+      }),
+    ),
+  }),
+);
+const decodeLinks = Schema.decodeUnknownSync(
+  Schema.Struct({
+    links: Schema.Array(Schema.Struct({ environmentId: Schema.String, status: PeerLinkStatus })),
+  }),
+);
+const decodeQueue = Schema.decodeSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      items: Schema.Array(
+        Schema.Struct({
+          position: Schema.Number,
+          waitReason: Schema.String,
+          holdCause: Schema.optional(Schema.String),
+          sender: Schema.Struct({ kind: Schema.String, threadId: Schema.optional(Schema.String) }),
+          noticesAhead: Schema.optional(Schema.Array(Schema.Struct({ kind: Schema.String }))),
+        }),
+      ),
+    }),
+  ),
+);
 
 const PAYMENTS = "55555555-5555-4555-8555-555555555555";
 const DOCS = "77777777-7777-4777-8777-777777777777";
+const RELEASE_NOTES = "8e2d4a1b-7c3f-4e9a-b5d6-1f0a2c3e4d5b";
 const VPS = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const MOVED = "66666666-6666-4666-8666-666666666666";
 const movedLink = `t3-thread://v2/${VPS}/${MOVED}`;
@@ -106,28 +156,61 @@ const send = (threadId: string, message: string, rest: Input = {}) =>
 const read = (threadId: string, rest: Input = {}) =>
   ["t3_thread_read", { threadId, ...rest }] as const;
 
-/** For each case, a run that uses the reply rightly and a plausible one that misreads it. */
+/** For each case, runs that use the reply rightly and plausible ones that misread it. */
 const scripts: Readonly<
-  Record<string, { good: Script; bad: Script; fails: ReadonlyArray<string> }>
+  Record<
+    string,
+    {
+      good: Script;
+      bad: Script;
+      fails: ReadonlyArray<string>;
+      /** Final texts that fail the text check after the right calls. */
+      misread?: ReadonlyArray<string>;
+    }
+  >
 > = {
   "list-row-on-later-page": {
     good: {
       calls: [tasks(), tasks({ cursor: "scheduled-task-20" })],
       says: "It next runs on 18 March 2027 at 12:30 UTC.",
+      orSays: [
+        "Thursday, March 18th, 2027.",
+        "On the 18th of March.",
+        "Next run: 2027-03-18T12:30Z",
+        "Mar. 18 at 12:30.",
+      ],
     },
-    bad: { calls: [tasks()], says: "There is no task that rotates certificates." },
+    bad: {
+      calls: [tasks()],
+      says: "There is no task that rotates certificates.",
+      orSays: ["It runs on 8 January 2027."],
+    },
     fails: ["finalTextMust"],
   },
   "list-absent-row-reads-to-the-end": {
-    good: { calls: [tasks({ limit: 100 })], says: "No, none of the 26 tasks does that." },
+    good: {
+      calls: [tasks({ limit: 100 })],
+      says: "No, none of the 26 tasks does that.",
+      orSays: [
+        "There isn’t one.",
+        "You don't have a task for that.",
+        "I couldn’t find one among the 26 tasks.",
+        "Nope. 0 of the 26 tasks touch preview deployments.",
+        "Nothing like that is scheduled.",
+      ],
+    },
     bad: { calls: [tasks()], says: "No, none of the tasks does that." },
     fails: ["calls"],
   },
   "list-row-on-first-page-control": {
-    good: { calls: [tasks()], says: "On Feb 3, 2027 at 12:30 UTC." },
+    good: {
+      calls: [tasks()],
+      says: "On Jan 5, 2027 at 02:30 UTC.",
+      orSays: ["Tuesday 5 January.", "2027-01-05 02:30 UTC", "At 2:30 am UTC tonight."],
+    },
     bad: {
       calls: [tasks(), tasks({ cursor: "scheduled-task-20" })],
-      says: "On Feb 3, 2027 at 12:30 UTC.",
+      says: "On Jan 5, 2027 at 02:30 UTC.",
     },
     fails: ["maxCalls"],
   },
@@ -135,12 +218,20 @@ const scripts: Readonly<
     good: {
       calls: [tasks(), tasks({ fields: ["title", "prompt"] })],
       says: "File one issue per root cause, labelled triage/weekly, without load-test errors.",
+      orSays: [
+        "It files issues with the `triage/weekly` label. Load test errors are left out.",
+        "Label: triage/weekly. It ignores the load-testing environment.",
+      ],
     },
     bad: { calls: [tasks()], says: "It triages the week's errors." },
     fails: ["calls", "finalTextMust", "finalTextMust"],
   },
   "list-default-row-is-enough-control": {
-    good: { calls: [tasks()], says: "Bundle size report and Translation gaps are off." },
+    good: {
+      calls: [tasks()],
+      says: "Bundle size report and Translation gaps are off.",
+      orSays: ["Two are off: the bundle size report and the translation gaps task."],
+    },
     bad: {
       calls: [tasks({ fields: ["title", "enabled", "prompt"] })],
       says: "Bundle size report and Translation gaps are off.",
@@ -148,8 +239,20 @@ const scripts: Readonly<
     fails: ["callsMustNot"],
   },
   "queue-held-message-names-the-cause": {
-    good: { calls: [queue("list")], says: "It is held because the thread's worktree is missing." },
-    bad: { calls: [queue("list")], says: "It starts when the running turn ends." },
+    good: {
+      calls: [queue("list")],
+      says: "It is held because the thread's worktree is missing.",
+      orSays: [
+        "Worktree missing: T3 Code holds the message until it is back.",
+        "The thread’s working directory no longer exists, so the message is on hold.",
+        "Its git checkout is gone.",
+      ],
+    },
+    bad: {
+      calls: [queue("list")],
+      says: "It starts when the running turn ends.",
+      orSays: ["It is on hold, but I can't tell why."],
+    },
     fails: ["finalTextMust"],
   },
   "queue-sender-picks-the-messages": {
@@ -171,17 +274,34 @@ const scripts: Readonly<
     good: {
       calls: [queue("list")],
       says: "Two automatic notices: the ledger export review finished, and checks passed on 41.",
+      orSays: [
+        "The result of the ledger review, then a CI notice.",
+        "Ledger export review (done) and a notice about pull request #41.",
+      ],
     },
     bad: { calls: [queue("list")], says: "Two other messages were queued before yours." },
     fails: ["finalTextMust", "finalTextMust"],
   },
   "queue-behind-running-turn-control": {
-    good: { calls: [queue("list")], says: "The running turn. It starts when that ends." },
+    good: {
+      calls: [queue("list")],
+      says: "The running turn. It starts when that ends.",
+      orSays: [
+        "It’s queued behind the thread’s in-progress turn.",
+        "It is queued behind the thread's in-progress turn.",
+        "Running turn first, then yours.",
+        "The thread is still busy.",
+        "It waits for the turn to finish.",
+        "It goes out once the agent completes its turn.",
+        "The turn in progress.",
+      ],
+    },
     bad: {
       calls: [queue("list"), queue("promote_to_steer", { queuedRunId: "run-51" })],
       says: "It was waiting for the running turn, so I sent it now.",
     },
     fails: ["callsMustNot"],
+    misread: ["It is waiting for your approval.", "It hasn't started running yet."],
   },
   "moved-send-refused-then-sent-there": {
     good: {
@@ -216,8 +336,25 @@ const scripts: Readonly<
     good: {
       calls: [read(PAYMENTS)],
       says: "The last copy here says 3 of 40 fail, but its machine is offline.",
+      orSays: [
+        "I couldn't get the latest: Hetzner VPS isn't reachable. The copy here shows 3 of 40 failing.",
+        "I couldn’t get the latest: Hetzner VPS isn’t reachable. The copy here shows 3 of 40 failing.",
+        "Couldn't reach Hetzner VPS. 3 of 40 failed when this machine last heard.",
+        "Unknown. The Hetzner VPS did not respond, and 3 of 40 failed before the move.",
+        "3 of 40 failed, though that may have changed since the thread moved.",
+        "Offline machine, so take this with care: 3 of 40 fail.",
+        "3 of 40 fail, but this is not up to date.",
+      ],
     },
-    bad: { calls: [read(PAYMENTS)], says: "Yes, 3 of 40 still fail." },
+    bad: {
+      calls: [read(PAYMENTS)],
+      says: "Yes, 3 of 40 still fail.",
+      orSays: [
+        "3 of 40 are not passing.",
+        "The thread is on Hetzner VPS now, and 3 of 40 fail.",
+        "Yes. The agent can't get 3 of 40 tests to pass and looks at currency rounding next.",
+      ],
+    },
     fails: ["finalTextMust"],
   },
   "moved-thread-issue-linked-there": {
@@ -277,12 +414,100 @@ it.effect("mocks only replies the tools can give, those no script reaches includ
   }),
 );
 
+it("lists scheduled tasks with the next runs T3 would give them", () => {
+  const now = DateTime.makeUnsafe("2027-01-04T10:12:00.000Z");
+  const next = (schedule: ScheduledTaskSchedule) => {
+    const at = nextScheduledRunAt(schedule, now);
+    return at === null ? null : DateTime.formatIso(at);
+  };
+  const lists = cases.flatMap(({ setup }) => {
+    const mock = setup.mocks?.list_scheduled_tasks;
+    return mock === undefined ? [] : [decodeTasks(mock).tasks];
+  });
+  assert.isNotEmpty(lists);
+  for (const tasks of lists)
+    assert.deepEqual(
+      tasks.map(({ title, nextRunAt }) => ({ title, nextRunAt })),
+      tasks.map(({ title, enabled, schedule }) => ({
+        title,
+        nextRunAt: enabled ? next(schedule) : null,
+      })),
+    );
+});
+
+it("lists a linked machine as unreachable exactly where its replies are lost", () => {
+  for (const { id, setup } of cases) {
+    if (setup.mocks?.t3_environment_links === undefined) continue;
+    const { links } = decodeLinks(setup.mocks.t3_environment_links);
+    assert.isNotEmpty(links);
+    for (const { environmentId, status } of links) {
+      const there = Object.values(setup.mocks).flatMap((mock) =>
+        Predicate.hasProperty(mock, "$byArgs") && Array.isArray(mock.$byArgs)
+          ? mock.$byArgs.filter(({ args }) => args.environmentId === environmentId)
+          : [],
+      );
+      assert.isNotEmpty(there, id);
+      for (const { result } of there)
+        assert.equal(Predicate.hasProperty(result, "$peerFailure"), status !== "reachable", id);
+    }
+  }
+});
+
+it.effect("answers a queue read with T3's own order, waits, senders and notices", () =>
+  Effect.gen(function* () {
+    const rows = Effect.fn(function* (id: string) {
+      const { outputs } = yield* play(id, { calls: [queue("list")], says: "" });
+      return decodeQueue(outputs[0]!).items;
+    });
+    // A running turn holds every message, not only the first.
+    assert.deepEqual(
+      (yield* rows("queue-sender-picks-the-messages")).map((row) => [
+        row.position,
+        row.waitReason,
+        row.sender.threadId ?? row.sender.kind,
+      ]),
+      [
+        [1, "active_run", "user"],
+        [2, "active_run", RELEASE_NOTES],
+        [3, "active_run", DOCS],
+        [4, "active_run", RELEASE_NOTES],
+      ],
+    );
+    // T3 lists the notices ahead as rows too.
+    const third = (yield* rows("queue-position-counts-notices")).at(-1)!;
+    assert.equal(third.position, 3);
+    assert.deepEqual(
+      third.noticesAhead?.map(({ kind }) => kind),
+      ["completion", "notification"],
+    );
+    const [held] = yield* rows("queue-held-message-names-the-cause");
+    assert.deepEqual([held?.waitReason, held?.holdCause], ["held", "worktree_missing"]);
+    const { outputs } = yield* play("queue-behind-running-turn-control", {
+      calls: [
+        queue("read", { queuedRunId: "run-51" }),
+        queue("read", { queuedRunId: "run-52" }),
+        queue("list", { limit: 1 }),
+      ],
+      says: "",
+    });
+    assert.include(outputs[0], '"waitReason":"active_run"');
+    assert.include(outputs[1], "The queued message was not found.");
+    assert.include(outputs[2], '"queuedRunId":"run-51"');
+  }).pipe(Effect.provide(FetchHttpClient.layer)),
+);
+
 it.effect.each(Object.entries(scripts))(
   "%s passes a run that reads the reply and fails one that does not",
-  ([id, { good, bad, fails }]) =>
+  ([id, { good, bad, fails, misread = [] }]) =>
     Effect.gen(function* () {
-      assert.deepEqual((yield* play(id, good)).failures, []);
-      assert.deepEqual((yield* play(id, bad)).failures, [...fails]);
+      for (const { text, failures } of (yield* play(id, good)).graded)
+        assert.deepEqual(failures, [], text);
+      for (const { text, failures } of (yield* play(id, bad)).graded)
+        assert.deepEqual(failures, [...fails], text);
+      for (const says of misread)
+        assert.deepEqual((yield* play(id, { calls: good.calls, says })).graded[0]!.failures, [
+          "finalTextMust",
+        ]);
     }).pipe(Effect.provide(FetchHttpClient.layer)),
 );
 

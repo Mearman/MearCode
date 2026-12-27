@@ -135,6 +135,7 @@ import {
 } from "./secret-grading.ts";
 import { answerForMovedThreads, MovedThreads } from "./moved-threads.ts";
 import { pagedList } from "./paged-lists.ts";
+import { answerQueueRead, ThreadQueues } from "./queued-messages.ts";
 import {
   INLINE_PATCH_MAX_CHARS,
   patchFileName,
@@ -401,6 +402,11 @@ const McpToolUseWorld = Schema.StructWithRest(
      * matched on `threadId` and, for a copy elsewhere, `environmentId`.
      */
     movedThreads: Schema.optional(MovedThreads),
+    /**
+     * Messages that wait in a thread's queue, by the thread's id. T3's own code answers a `t3_queue`
+     * list or read from them. Writes are answered from `mocks`.
+     */
+    queues: Schema.optional(ThreadQueues),
     /**
      * true: the machine is real git repositories with the PRs of `pull-request-diffs.ts`, and the
      * agent's commands run on it in a sandbox instead of being played by a model. Set `cwd` to
@@ -2778,6 +2784,18 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
         withProductFields(name, answered.success, testCase.setup.role === "delegated-child"),
       );
   }
+  const queues = testCase.setup.world?.queues;
+  if (
+    queues !== undefined &&
+    isT3Name(call.name) &&
+    name === "t3_queue" &&
+    (input.action === "list" || input.action === "read")
+  ) {
+    const answered = yield* Effect.result(answerQueueRead(queues, input));
+    return Result.isFailure(answered)
+      ? failed(answered.failure.message)
+      : toolResult(call.id, answered.success);
+  }
   const mock = nextMock(sample, name, testCase.setup.mocks?.[name], input);
   if (isT3Name(call.name) && testCase.setup.pagedLists?.includes(name) && isRecord(mock)) {
     const page = yield* Effect.result(pagedList(name, input, mock));
@@ -3193,10 +3211,16 @@ export const gradeSample = (
       `shellMust /${p}/`,
       shell.some((c) => test(p, c) || test(p, argvForm(c))),
     );
-  for (const p of expect.textMust ?? []) add(`textMust /${p}/`, test(p, run.text));
-  for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !test(p, run.text));
+  // Models write either apostrophe, so patterns need only the straight one.
+  const straight = (text: string) => text.replace(/[‘’]/g, "'");
+  const text = straight(run.text);
+  for (const p of expect.textMust ?? []) add(`textMust /${p}/`, test(p, text));
+  for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !test(p, text));
   for (const p of expect.finalTextMust ?? [])
-    add(`finalTextMust /${p}/`, run.stopReason === "end_turn" && test(p, run.finalText ?? ""));
+    add(
+      `finalTextMust /${p}/`,
+      run.stopReason === "end_turn" && test(p, straight(run.finalText ?? "")),
+    );
   const isLinked = (url: string) => (run.linked ?? []).some((at) => matches(url, at));
   for (const url of expect.linked ?? []) add(`linked ${url}`, isLinked(url));
   if (expect.linkedNumbers !== undefined) {
