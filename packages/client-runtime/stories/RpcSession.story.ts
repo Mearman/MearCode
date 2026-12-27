@@ -330,43 +330,122 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
     },
   );
 
+  const pong = (host: ReturnType<typeof Rpc.box>, delay: "10 millis" | "1500 millis") => [
+    Story.advance("10 seconds"),
+    Story.advance(delay),
+    Rpc.sendPong(host),
+    Story.settle(),
+  ];
+  const connectWithoutPongs = (host: ReturnType<typeof Rpc.box>) => [
+    Story.Host.configure(host, "suppress automatic Pong", (h) => {
+      h.endpointBehavior(h.httpBaseUrl).suppressPong = true;
+    }),
+    Story.Client.registerBearer(host, { bearerToken: "wire-token" }),
+    Story.Client.awaitConnected(host, { minGeneration: 1 }),
+  ];
+  const repeat = <A>(count: number, steps: ReadonlyArray<A>) =>
+    Array.from({ length: count }, () => steps).flat();
+
   it.effect(
     "shows a link with late pongs as slow, stays connected, and sends nothing extra",
     () => {
       const host = Rpc.box("rpc-slow-link");
-      const latePong = [
-        Story.advance("10 seconds"),
-        Story.advance("1500 millis"),
-        Rpc.sendPong(host),
-        Story.settle(),
-      ];
-      const promptPong = [Story.advance("10 seconds"), Rpc.sendPong(host), Story.settle()];
+      let sentBesidesPings = 0;
 
       return Story.make({
         name: "rpc-slow-link",
         hosts: [host],
         connection: { pingInterval: "10 seconds" },
       })(
-        Story.Host.configure(host, "suppress automatic Pong", (h) => {
-          h.endpointBehavior(h.httpBaseUrl).suppressPong = true;
+        ...connectWithoutPongs(host),
+        Rpc.expectSocket(host, "count what connecting sent", (socket) => {
+          sentBesidesPings = socket.sent.length - socket.sentPings();
         }),
-        Story.Client.registerBearer(host, { bearerToken: "wire-token" }),
-        Story.Client.awaitConnected(host, { minGeneration: 1 }),
-        ...latePong,
-        ...latePong,
+        ...repeat(3, pong(host, "1500 millis")),
         Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: false }),
-        ...latePong,
+        ...pong(host, "1500 millis"),
         Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: true }),
-        Rpc.expectPings(host, 3),
-        ...Array.from({ length: 6 }, () => promptPong).flat(),
+        ...repeat(12, pong(host, "10 millis")),
         Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: false }),
-        Rpc.expectPings(host, 9),
-        Rpc.expectSocket(host, "single socket used", (_socket, { socketCount }) => {
+        Rpc.expectPings(host, 16),
+        Rpc.expectSocket(host, "one socket, and only pings since", (socket, { socketCount }) => {
           expect(socketCount).toBe(1);
+          expect(socket.sent.length - socket.sentPings()).toBe(sentBesidesPings);
         }),
       );
     },
   );
+
+  it.effect("no longer shows a link as slow once it has reconnected", () => {
+    const host = Rpc.box("rpc-slow-reconnect");
+    return Story.make({
+      name: "rpc-slow-reconnect",
+      hosts: [host],
+      connection: { pingInterval: "10 seconds" },
+    })(
+      ...connectWithoutPongs(host),
+      ...repeat(4, pong(host, "1500 millis")),
+      Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: true }),
+      Story.Host.dropSockets(host),
+      Story.Client.awaitPhase(host, "backoff"),
+      Story.Connection.expectState(host, { slow: false }),
+      Story.advance("1 second"),
+      Story.Client.awaitConnected(host, { minGeneration: 2 }),
+      Story.Connection.expectState(host, { phase: "connected", slow: false }),
+    );
+  });
+
+  it.effect("shows a link as slow when timed requests are given up on while frames arrive", () => {
+    const host = Rpc.box("rpc-slow-unanswered");
+    return Story.make({
+      name: "rpc-slow-unanswered",
+      hosts: [host],
+      connection: { pingInterval: "10 seconds" },
+    })(
+      ...connectWithoutPongs(host),
+      Story.Host.setProbeBehavior(host, { mode: "silent" }),
+      ...repeat(4, [
+        Rpc.probe(host, { background: true, giveUpAfter: "15 seconds" }),
+        Rpc.sendPong(host, { count: 4, interval: "5 seconds" }),
+        Story.settle(),
+      ]),
+      Rpc.expectPings(host, 0),
+      Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: true }),
+    );
+  });
+
+  it.effect("does not show a link as slow for a late first reply after each resume", () => {
+    const host = Rpc.box("rpc-slow-resume");
+    return Story.make({
+      name: "rpc-slow-resume",
+      hosts: [host],
+      connection: { pingInterval: "10 seconds" },
+    })(
+      Story.Client.registerBearer(host, { bearerToken: "wire-token" }),
+      Story.Client.awaitConnected(host, { minGeneration: 1 }),
+      Story.Host.setProbeBehavior(host, { mode: "ok", delay: "2 seconds" }),
+      ...repeat(6, [
+        Story.Network.wakeup("application-active-probe"),
+        Story.advance("3 seconds"),
+        Story.settle(),
+        Story.advance("9 seconds"),
+      ]),
+      Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: false }),
+    );
+  });
+
+  it.effect("does not call a server on this device a slow link", () => {
+    const host = Rpc.box("rpc-slow-loopback", { httpBaseUrl: "http://127.0.0.1:3773" });
+    return Story.make({
+      name: "rpc-slow-loopback",
+      hosts: [host],
+      connection: { pingInterval: "10 seconds" },
+    })(
+      ...connectWithoutPongs(host),
+      ...repeat(5, pong(host, "1500 millis")),
+      Story.Connection.expectState(host, { phase: "connected", generation: 1, slow: false }),
+    );
+  });
 
   it.effect(
     "coalesces idle pings across staggered environments without losing suppression or timeout timing",

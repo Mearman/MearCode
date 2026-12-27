@@ -553,6 +553,8 @@ export const Rpc = {
       readonly spanName?: string;
       readonly background?: boolean;
       readonly expectFailure?: boolean;
+      /** Interrupts a background probe that has not been answered by then. */
+      readonly giveUpAfter?: Duration.Input;
     },
   ): StoryStep {
     return doStep(
@@ -565,7 +567,11 @@ export const Rpc = {
               ? session.probe
               : session.probe.pipe(Effect.withSpan(options.spanName));
           if (options?.background === true) {
-            getBox(state, box).probeFiber = yield* Effect.forkScoped(effect);
+            getBox(state, box).probeFiber = yield* Effect.forkScoped(
+              options.giveUpAfter === undefined
+                ? effect
+                : effect.pipe(Effect.timeoutOption(options.giveUpAfter), Effect.asVoid),
+            );
           } else if (options?.expectFailure === true) {
             expect(Exit.isFailure(yield* Effect.exit(effect))).toBe(true);
           } else {
