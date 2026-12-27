@@ -38,7 +38,7 @@ import {
   pinnedArchive,
   unpackedRelease,
 } from "./stock-client/release.ts";
-import { featureRuns, valueAt, type FeatureRun } from "./stock-client/settings.ts";
+import { featureRuns, flagsLeftOff, valueAt, type FeatureRun } from "./stock-client/settings.ts";
 
 const PRODUCTS = ["mearcode", "stock"] as const;
 type Product = (typeof PRODUCTS)[number];
@@ -65,6 +65,18 @@ const within =
           }),
         ),
     });
+
+/** Fails unless each of `runs` turns on every flag that this build's server knows. */
+const requireEveryFlag = Effect.fn("requireEveryFlag")(function* (runs: ReadonlyArray<FeatureRun>) {
+  for (const { name, featureFlags } of runs) {
+    const missing = yield* flagsLeftOff(featureFlags);
+    if (missing.length > 0) {
+      return yield* new StockClientCheckError({
+        message: `The run with every feature ${name} leaves these server flags off: ${missing.join(", ")}. Each needs an entry in FLAGS_ON in scripts/stock-client/settings.ts.`,
+      });
+    }
+  }
+});
 
 /**
  * A server that cannot read its settings file or its flags starts with the defaults, and the run would then say nothing about the features, so the values are read back from the server's config.
@@ -319,6 +331,8 @@ const check = Effect.fn("stockClientCheck")(function* (input: {
     onNone: () => [...featureRuns("off"), ...featureRuns("on")],
     onSome: featureRuns,
   });
+  // Also when only the runs with the features off are asked for: it needs no server.
+  yield* requireEveryFlag(featureRuns("on"));
   const repository = yield* path.fromFileUrl(new URL("..", import.meta.url));
   const target = yield* hostTarget;
   const archive = yield* input.release === "pinned" ? pinnedArchive(target) : newestArchive(target);
