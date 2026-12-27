@@ -2121,7 +2121,42 @@ describe("AntigravityAdapter work after the prompt ends", () => {
     Effect.gen(function* () {
       const profile = yield* makeAgyProfile("t3-agy-wait-lost-");
       const done = `${SESSION_ID}/task-1`;
-      yield* profile.writeTranscript(SESSION_ID, [tBackgrounded(1, done), tTaskFinished(2, done)]);
+      const finished = [
+        tBackgrounded(1, done),
+        tTaskFinished(2, done),
+        tStep(3, "PLANNER_RESPONSE", "The command finished."),
+      ];
+      yield* profile.writeTranscript(SESSION_ID, finished);
+      const agy = yield* openRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        { profileDirectory: profile.dir },
+      );
+      const turn = yield* agy.thread.startTurn("chart");
+      yield* agy.awaitPromptSettled();
+
+      assert.deepEqual(
+        yield* agy.harness.session.awaitBackgroundTasks!({
+          providerThread: agy.thread.currentProviderThread(),
+          taskIds: [done],
+          awaited: false,
+        }),
+        { matched: [], finished: [done] },
+      );
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("does not await a lost command again in a later turn", () =>
+    Effect.gen(function* () {
+      const profile = yield* makeAgyProfile("t3-agy-wait-again-");
+      const done = `${SESSION_ID}/task-1`;
+      const finished = [
+        tBackgrounded(1, done),
+        tTaskFinished(2, done),
+        tStep(3, "PLANNER_RESPONSE", "The command finished."),
+      ];
+      yield* profile.writeTranscript(SESSION_ID, finished);
       const prompted = yield* Deferred.make<void>();
       const answer = yield* Deferred.make<void>();
       const agy = yield* openRunningCommand(
@@ -2150,19 +2185,20 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       yield* TestClock.adjust("5 seconds");
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
 
-      // The released command is known to be over, so a later wait must not list it again.
       const other = `${SESSION_ID}/task-2`;
       yield* profile.writeTranscript(SESSION_ID, [
-        tBackgrounded(1, done),
-        tTaskFinished(2, done),
-        tBackgrounded(3, other),
+        ...finished,
+        tBackgrounded(4, other),
+        tStep(5, "PLANNER_RESPONSE", "Waiting."),
       ]);
       const turn2 = yield* agy.thread.startTurn("turn 2");
       yield* Deferred.await(prompted);
-      assert.deepEqual(yield* wait([other], true), { matched: [] });
+      // The released command is known to be over, so this wait must not list it again.
+      const again = yield* wait([other], true);
       yield* Deferred.succeed(answer, undefined);
       yield* TestClock.adjust("5 seconds");
       assert.equal((yield* turn2.awaitTerminal()).status, "completed");
+      assert.deepEqual(again, { matched: [] });
     }).pipe(Effect.provide(layerSession)),
   );
 
