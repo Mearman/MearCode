@@ -53,6 +53,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -2021,6 +2022,48 @@ it.effect("a launch there that does not answer holds up the next one only for a 
     Effect.provideService(RemoteDelegation.LaunchTurnWait, Duration.zero),
     Effect.provide(NodeHttpServer.layerTest),
   ),
+);
+
+it.effect("a launch cancelled in the queue does not let the next one past the one before it", () =>
+  Effect.gen(function* () {
+    const inLaunchTurn = yield* RemoteDelegation.makeLaunchTurns(Duration.seconds(20));
+    const started: Array<string> = [];
+    const launch = (name: string, ends: Effect.Effect<void>) =>
+      inLaunchTurn("box", Effect.sync(() => started.push(name)).pipe(Effect.andThen(ends))).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+    const release = yield* Deferred.make<void>();
+    const first = yield* launch("first", Deferred.await(release));
+    const cancelled = yield* launch("cancelled", Effect.void);
+    const queued = yield* launch("queued", Effect.void);
+    // Returns although the first launch is still running.
+    yield* Fiber.interrupt(cancelled);
+    const later = yield* launch("later", Effect.void);
+    yield* TestClock.adjust(Duration.seconds(19));
+    expect(started).toEqual(["first"]);
+    yield* Deferred.succeed(release, undefined);
+    yield* Effect.forEach([first, queued, later], Fiber.join);
+    expect(started).toEqual(["first", "queued", "later"]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a launch cancelled in the queue holds up the next one no longer than its own wait", () =>
+  Effect.gen(function* () {
+    const inLaunchTurn = yield* RemoteDelegation.makeLaunchTurns(Duration.seconds(20));
+    yield* inLaunchTurn("box", Effect.never).pipe(Effect.forkChild({ startImmediately: true }));
+    const cancelled = yield* inLaunchTurn("box", Effect.void).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    yield* TestClock.adjust(Duration.seconds(15));
+    yield* Fiber.interrupt(cancelled);
+    const next = yield* inLaunchTurn("box", Effect.void).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    yield* TestClock.adjust(Duration.seconds(4));
+    expect(next.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust(Duration.seconds(1));
+    yield* Fiber.join(next);
+  }).pipe(Effect.scoped),
 );
 
 it.effect("a delegation repeated after the laptop restarts is still one task", () =>

@@ -32,6 +32,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -187,9 +188,53 @@ const isFinal = (error: OrchestratorMcpFailure) =>
   error.code === "thread_not_found" ||
   error.code === "run_not_found";
 
+/**
+ * Runs a launch once the one before it under `key` ends, or after waiting `launchTurnWait` for it,
+ * which includes any time that one spent waiting itself. A launch cancelled while it waits keeps its
+ * place until that wait is over, so those behind it do not pass the one it waited for.
+ */
+export const makeLaunchTurns = Effect.fn("RemoteDelegation.makeLaunchTurns")(function* (
+  launchTurnWait: Duration.Duration,
+) {
+  // The waits outlive the calls that started them.
+  const waits = yield* Scope.Scope;
+  /** The newest launch under each key, done once it ends. */
+  const launches = new Map<string, Deferred.Deferred<void>>();
+
+  return <A, E, R>(key: string, launch: Effect.Effect<A, E, R>) =>
+    Effect.acquireUseRelease(
+      Effect.gen(function* () {
+        const done = yield* Deferred.make<void>();
+        const previous = launches.get(key);
+        launches.set(key, done);
+        const turn =
+          previous === undefined
+            ? Effect.void
+            : Fiber.await(
+                yield* Deferred.await(previous).pipe(
+                  Effect.timeoutOption(launchTurnWait),
+                  Effect.forkIn(waits, { startImmediately: true }),
+                ),
+              );
+        return { done, turn };
+      }),
+      ({ turn }) => Effect.andThen(turn, launch),
+      ({ done, turn }) =>
+        turn.pipe(
+          Effect.andThen(
+            Effect.suspend(() => {
+              if (launches.get(key) === done) launches.delete(key);
+              return Deferred.succeed(done, undefined);
+            }),
+          ),
+          // Not awaited: a cancelled call returns at once.
+          Effect.forkIn(waits, { startImmediately: true }),
+        ),
+    );
+});
+
 const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
-  const launchTurnWait = yield* LaunchTurnWait;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -204,31 +249,7 @@ const make = Effect.gen(function* () {
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
   const resultLocks = yield* KeyedLock.make<string>();
-  /** The newest launch under each key, done once it ends. */
-  const launches = new Map<string, Deferred.Deferred<void>>();
-
-  /**
-   * Runs `launch` once the one before it under `key` ends, or after waiting `launchTurnWait` for it,
-   * which includes any time that one spent waiting itself.
-   */
-  const inLaunchTurn = <A, E, R>(key: string, launch: Effect.Effect<A, E, R>) =>
-    Effect.acquireUseRelease(
-      Effect.map(Deferred.make<void>(), (done) => {
-        const previous = launches.get(key);
-        launches.set(key, done);
-        return { done, previous };
-      }),
-      ({ previous }) =>
-        (previous === undefined
-          ? Effect.void
-          : Deferred.await(previous).pipe(Effect.timeoutOption(launchTurnWait))
-        ).pipe(Effect.andThen(launch)),
-      ({ done }) =>
-        Effect.suspend(() => {
-          if (launches.get(key) === done) launches.delete(key);
-          return Deferred.succeed(done, undefined);
-        }),
-    );
+  const inLaunchTurn = yield* makeLaunchTurns(yield* LaunchTurnWait);
 
   // One follower runs per open task and holds what it read across a wait of
   // up to FOLLOW_WAIT_MS, so it reads its own task, never the parent's whole
