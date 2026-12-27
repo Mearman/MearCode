@@ -14,9 +14,15 @@ on:
       - .github/actions/stock-clients/**
       - scripts/stock-client/**
       - scripts/stock-client-check.ts
+      - scripts/stock-decode/**
+      - apps/server/testkit/topology/**
 
 permissions:
   contents: read
+
+# This runs builds that nobody here has pinned. On `main` it could otherwise write the caches that
+# release jobs restore.
+cache-mode: read
 
 concurrency:
   group: stock-newest-${{ github.event.pull_request.number || github.ref }}
@@ -24,9 +30,6 @@ concurrency:
 
 jobs:
   newest:
-    permissions:
-      contents: read
-      id-token: write
     name: Newest upstream build (features ${{ matrix.features }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -49,4 +52,3 @@ jobs:
         with:
           release: newest
           features: ${{ matrix.features }}
-          task-cache-read-token: ${{ secrets.T3_TASK_CACHE_READ_TOKEN }}

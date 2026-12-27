@@ -7,17 +7,12 @@ inputs:
   features:
     description: MearCode's optional features, `off` or `on`
     required: true
-  task-cache-read-token:
-    description: Read-only credential for the private maintainer task cache
-    required: false
-    default: ""
 runs:
   using: composite
   steps:
     - name: Setup Vite+
       uses: ./.github/actions/setup-ci-deps
       with:
-        task-cache-read-token: ${{ inputs.task-cache-read-token }}
         install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts... --filter=@t3tools/monorepo
         # Lint saves the full store, and this install restores that one.
         save-pnpm-store: "false"
@@ -53,18 +48,32 @@ runs:
       shell: bash
       run: vp run --filter @t3tools/web build
 
+    - name: Resolve the pinned release
+      id: pin
+      if: inputs.release == 'pinned'
+      shell: bash
+      run: echo "sha256=$(node -p "require('./scripts/stock-decode/pin.json').archives[process.platform + '-' + process.arch]")" >> "$GITHUB_OUTPUT"
+
+    # The check compares the archive with its checksum on every run, restored or downloaded.
+    - name: Cache the pinned release
+      if: inputs.release == 'pinned'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .stock-release/${{ steps.pin.outputs.sha256 }}.tar.gz
+        key: stock-release-${{ steps.pin.outputs.sha256 }}
+
     # GH_TOKEN only lists upstream's releases: without it the runner shares an hourly limit.
     - name: Drive each web client against the other server
       shell: bash
       env:
-        GH_TOKEN: ${{ github.token }}
+        GH_TOKEN: ${{ inputs.release == 'newest' && github.token || '' }}
         RELEASE: ${{ inputs.release }}
         FEATURES: ${{ inputs.features }}
       run: |
         node scripts/stock-client-check.ts --release "$RELEASE" --features "$FEATURES" \
           --artifacts-dir "$RUNNER_TEMP/stock-clients"
 
-    - name: Keep the screenshot and server logs of a failed run
+    - name: Keep the screenshots and server logs of a failed run
       if: failure()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
