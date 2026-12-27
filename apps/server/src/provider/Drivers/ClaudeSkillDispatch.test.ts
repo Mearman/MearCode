@@ -1,4 +1,5 @@
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
@@ -193,4 +194,71 @@ describe("planClaudeSkillDispatch", () => {
     for (const driver of [...RUNS_ANY_COMMAND, ...RUNS_FIRST_COMMAND])
       expect(withSibling(brief, driver)).toContain("thread:sibling");
   });
+
+  const HERE = EnvironmentId.make("environment-parent");
+  const BOX = EnvironmentId.make("environment-box");
+  const ATTIC = EnvironmentId.make("environment-attic");
+  // Where the parent runs is `HERE`, so a child on either side of it is covered.
+  it.each([
+    { child: HERE, siblings: [HERE], ownMachine: [HERE], elsewhere: [] },
+    { child: HERE, siblings: [BOX], ownMachine: [], elsewhere: [BOX] },
+    { child: HERE, siblings: [BOX, ATTIC], ownMachine: [], elsewhere: [BOX, ATTIC] },
+    { child: HERE, siblings: [HERE, BOX], ownMachine: [HERE], elsewhere: [BOX] },
+    { child: BOX, siblings: [BOX], ownMachine: [BOX], elsewhere: [] },
+    // Whether a task there can reach any other machine depends on links the parent cannot see.
+    { child: BOX, siblings: [HERE], ownMachine: [], elsewhere: [] },
+    { child: BOX, siblings: [ATTIC], ownMachine: [], elsewhere: [] },
+    { child: BOX, siblings: [HERE, BOX, ATTIC], ownMachine: [BOX], elsewhere: [] },
+  ])(
+    "a task on $child is told where to message its siblings on $siblings",
+    ({ child, siblings, ownMachine, elsewhere }) => {
+      const list = withSiblingTasks(
+        "Build the page",
+        siblings.map((environmentId) => {
+          const threadId = ThreadId.make(`thread:on-${environmentId}`);
+          return {
+            origin: "app_owned",
+            title: "Build the API",
+            prompt: "Build the API",
+            ...(environmentId === HERE
+              ? { childThreadId: threadId }
+              : { childThreadId: null, remoteChild: { environmentId, threadId, label: "Box" } }),
+          };
+        }),
+        child === HERE ? { threadId: ThreadId.make("thread:reader") } : { environmentId: child },
+        CLAUDE,
+      );
+      // What the child's own machine puts before it.
+      const prompt = withMessageSenderNote(
+        {
+          createdBy: "agent",
+          creationSource: "mcp",
+          ...(child === HERE
+            ? { senderThreadId: ThreadId.make("thread:parent") }
+            : {
+                linkedSender: {
+                  environmentId: HERE,
+                  threadId: ThreadId.make("thread:parent"),
+                  title: "Parent",
+                },
+              }),
+        },
+        list,
+      );
+      const entries = [...prompt.matchAll(/^- (.*)$/gmu)].map(([, entry]) => JSON.parse(entry!));
+      expect(entries).toEqual(
+        [...ownMachine, ...elsewhere].map((environmentId) => ({
+          title: "Build the API",
+          threadId: `thread:on-${environmentId}`,
+          ...(environmentId === child ? {} : { environmentId }),
+        })),
+      );
+      expect(prompt.includes("on your own machine")).toBe(ownMachine.length > 0);
+      expect(prompt.includes("pass the environmentId listed with it")).toBe(elsewhere.length > 0);
+      // The note above the list names the parent's machine, which is not where the siblings are.
+      expect(prompt.includes("The linked environment named above is only")).toBe(
+        child !== HERE && ownMachine.length > 0,
+      );
+    },
+  );
 });

@@ -331,7 +331,7 @@ describe("Spec: Delegated Completion Delivery", () => {
       Story.when(Thread.delegate(parent, "Build the /settings page", { as: second })),
       Story.turnStarts(
         second,
-        /Build the \/settings page\n\n\[T3 Code: .*\]\n- \{"title":"Build the API","threadId":"[^"]*delegated-task[^"]*"\}\n- \{"title":"Run the suite","threadId":"thread:remote","environmentId":"box"\}$/,
+        /Build the \/settings page\n\n\[T3 Code: .* pass the environmentId listed with it\. .* leave environmentId out\. .*\]\n- \{"title":"Build the API","threadId":"[^"]*delegated-task[^"]*"\}\n- \{"title":"Run the suite","threadId":"thread:remote","environmentId":"box"\}$/,
       ),
       // The brief a person reads is the parent's own.
       Story.projection(second, (p) => {

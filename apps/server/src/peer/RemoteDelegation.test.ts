@@ -1931,7 +1931,7 @@ it.effect("a task there is told only of its siblings there, and a repeat ignores
         wire.loseReplies("t3_thread_launch", 2);
         failureMessage(yield* a.call("delegate_task", delegation("Run it.", "suite-on-box")));
         const message = (yield* Ref.get(thread.messages)).at(-1);
-        expect(message).toMatch(/^Run it\.\n\n\[T3 Code: /);
+        expect(message).toMatch(/^Run it\.\n\n\[T3 Code: .* on your own machine, so leave /);
         expect(message?.split("\n").slice(3)).toEqual([
           '- {"title":"Build the API","threadId":"thread:titled"}',
           '- {"threadId":"thread:untitled"}',

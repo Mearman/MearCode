@@ -21,6 +21,7 @@ import {
   OrchestrationV2AppThreadLineage,
   OrchestrationV2CreationSource,
   OrchestrationV2UserInputQuestion,
+  withMessageSenderNote,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpTaskRole,
@@ -430,6 +431,10 @@ export const McpToolUseCase = Schema.Struct({
     /** A delegated child's siblings, which T3 names after its first message. */
     siblings: Schema.optional(
       Schema.Array(Schema.Struct({ title: Schema.String, threadId: ThreadId })),
+    ),
+    /** The linked thread that delegated this child, which then runs beside its siblings there. */
+    delegatedFrom: Schema.optional(
+      Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId }),
     ),
     context: Schema.optional(Schema.String),
     precedingScheduledResponse: Schema.optional(Schema.String),
@@ -1396,7 +1401,14 @@ export const buildMessages = (sample: Sample) => {
     if (last?.role !== role) messages.push({ role, content: blocks });
     else messages[messages.length - 1] = { role, content: [...last.content, ...blocks] };
   };
-  const { role, context, delegateRole, siblings = [], priorTurns = [] } = testCase.setup;
+  const {
+    role,
+    context,
+    delegateRole,
+    siblings = [],
+    delegatedFrom,
+    priorTurns = [],
+  } = testCase.setup;
   const sideChat = testCase.setup.sideChat;
   if (testCase.prompt === "" && (role !== "top" || sideChat !== undefined)) {
     throw new Error(
@@ -1472,18 +1484,36 @@ export const buildMessages = (sample: Sample) => {
     sideChatContext ?? (scheduled === undefined ? "" : scheduledResponseContext(scheduled)),
     userText,
   );
-  const childPrompt = () =>
-    withSiblingTasks(
+  const childPrompt = () => {
+    const told = withSiblingTasks(
       taskPrompt({ task: prompt, role: delegateRole }),
       siblings.map(({ title, threadId }) => ({
         origin: "app_owned" as const,
-        childThreadId: threadId,
+        ...(delegatedFrom === undefined
+          ? { childThreadId: threadId }
+          : {
+              childThreadId: null,
+              remoteChild: { environmentId: EVAL_ENVIRONMENT_ID, threadId, label: "Eval" },
+            }),
         title,
         prompt: title,
       })),
-      { threadId: ThreadId.make("thread:eval-child") },
+      delegatedFrom === undefined
+        ? { threadId: ThreadId.make("thread:eval-child") }
+        : { environmentId: EVAL_ENVIRONMENT_ID },
       ProviderDriverKind.make(base.codex ? "codex" : "claudeAgent"),
     );
+    return delegatedFrom === undefined
+      ? told
+      : withMessageSenderNote(
+          {
+            createdBy: "agent",
+            creationSource: "mcp",
+            linkedSender: { ...delegatedFrom, title: "Parent" },
+          },
+          told,
+        );
+  };
   if (testCase.prompt !== "")
     push("user", text(role === "delegated-child" ? childPrompt() : prompt));
   // Claude Code gives a subagent its SubagentStart hooks' context as a reminder after the task.

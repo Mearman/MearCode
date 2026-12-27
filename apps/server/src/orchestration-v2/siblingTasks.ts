@@ -45,6 +45,23 @@ const inertTitle = (title: string) =>
   graphemePrefix(title, MAX_TITLE_CHARS).replace(INVOCATION, "$&\u2060");
 
 /**
+ * The list is the only place a child learns which machine a sibling is on. On a linked machine the
+ * note above the prompt names the parent's environment, which a child otherwise passes for them.
+ */
+const whereToSend = (
+  listed: ReadonlyArray<{ readonly elsewhere: boolean }>,
+  parentElsewhere: boolean,
+): string => {
+  if (parentElsewhere)
+    return "They all run on your own machine, so leave environmentId out. The linked environment named above is only where the thread that delegated this task runs.";
+  if (!listed.some(({ elsewhere }) => elsewhere))
+    return "They all run on your own machine, so leave environmentId out.";
+  if (listed.every(({ elsewhere }) => elsewhere))
+    return "Each runs on another machine, so pass the environmentId listed with it.";
+  return "For one on another machine, pass the environmentId listed with it. One listed without an environmentId runs on your own machine, so leave environmentId out.";
+};
+
+/**
  * Names the parent's other open tasks after a delegated task's first prompt, if any and they fit.
  * `reader` is the child here, or the linked environment a child is about to start in: told only of
  * tasks there, the only ones it is sure to reach, and never of the prompt of a task without a title.
@@ -66,7 +83,7 @@ export const withSiblingTasks = (
   )
     return prompt;
   // A follow-up to a task's thread is another task with the same thread.
-  const siblings = new Map<ThreadId, string>();
+  const siblings = new Map<ThreadId, { readonly entry: string; readonly elsewhere: boolean }>();
   for (const task of tasks) {
     const threadId = task.childThreadId ?? task.remoteChild?.threadId;
     // A provider's internal subagents take no messages.
@@ -81,22 +98,22 @@ export const withSiblingTasks = (
     const named = firstLineTitle(task.title ?? undefined);
     const title = "threadId" in reader ? (named ?? firstLineTitle(task.prompt)) : named;
     const environmentId = "threadId" in reader ? task.remoteChild?.environmentId : undefined;
-    siblings.set(
-      threadId,
-      `- ${JSON.stringify({
+    siblings.set(threadId, {
+      entry: `- ${JSON.stringify({
         ...(title === undefined ? {} : { title: inertTitle(title) }),
         threadId,
         ...(environmentId === undefined ? {} : { environmentId }),
       })}`,
-    );
+      elsewhere: environmentId !== undefined,
+    });
   }
   if (siblings.size === 0) return prompt;
   const listed = [...siblings.values()].slice(-MAX_LISTED_SIBLINGS);
   const more = siblings.size - listed.length;
   const text = [
     `${prompt}\n`,
-    "[T3 Code: the thread that delegated this task is also running the tasks below. Message one with t3_thread_send only when your work or its work needs it. Your message tells it your thread id, so it can answer. If a send is refused, put what you wanted to say in your result.]",
-    ...listed,
+    `[T3 Code: the thread that delegated this task is also running the tasks below. Message one with t3_thread_send only when your work or its work needs it. ${whereToSend(listed, "environmentId" in reader)} Your message tells it your thread id, so it can answer. If a send is refused, put what you wanted to say in your result.]`,
+    ...listed.map(({ entry }) => entry),
     ...(more === 0 ? [] : [`- and ${more} more`]),
   ].join("\n");
   return text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS ? prompt : text;
