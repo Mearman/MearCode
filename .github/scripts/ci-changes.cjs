@@ -49,6 +49,8 @@ const RUST = /^native\/(resource-monitor|kde-snap-shot|hyprland-snap-shot)\//;
 const TEST_ONLY_DEPS = {
   // Server stories connect the clients' own runtime to a real server.
   t3: ["@t3tools/client-runtime"],
+  // benchmarks/directConnection.benchmark.ts runs the client against real servers.
+  "@t3tools/client-runtime": ["t3"],
   // Evals import the server's source to test its real model-facing text, and each client's search
   // order to test where results land.
   "@t3tools/evals": [
@@ -59,9 +61,12 @@ const TEST_ONLY_DEPS = {
     "@t3tools/web",
   ],
   "@t3tools/provider-pi": ["@t3tools/client-runtime"],
+  // first-screen-reads.test.ts compares the clients' sources with client-runtime's benchmark.
   "@t3tools/scripts": [
+    "@t3tools/client-runtime",
     "@t3tools/desktop",
     "@t3tools/mobile",
+    "@t3tools/mobile-nitro",
     "@t3tools/web",
     "t3",
     "@t3tools/provider-cursor",
