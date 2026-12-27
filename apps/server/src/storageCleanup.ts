@@ -5,6 +5,7 @@ import {
   trimAsciiWhitespace,
   type ProjectId,
   type ThreadId,
+  type ProviderSessionId,
 } from "@t3tools/contracts/baseSchemas";
 import { GitCommandError } from "@t3tools/contracts/git";
 import {
@@ -2019,15 +2020,20 @@ const make = Effect.gen(function* () {
       return false;
     });
     const readActiveSessions = Effect.fn("StorageCleanup.readActiveSessions")(function* () {
-      const sessionRows = yield* sql<{ payload_json: string }>`
-        SELECT payload_json FROM orchestration_v2_projection_provider_sessions
+      const sessionRows = yield* sql<{ id: ProviderSessionId; payload_json: string }>`
+        SELECT provider_session_id AS id, payload_json FROM orchestration_v2_projection_provider_sessions
         WHERE rowid IN (
           SELECT rowid FROM orchestration_v2_projection_provider_sessions
             INDEXED BY orchestration_v2_projection_provider_sessions_instance_status_idx
           WHERE status <> 'stopped'
         )
       `.pipe(NodeSqliteClient.readOnly);
-      return yield* Effect.forEach(sessionRows, (row) => decodeCleanupSession(row.payload_json));
+      return yield* Effect.forEach(sessionRows, (row) =>
+        decodeCleanupSession(row.payload_json).pipe(
+          Effect.map(({ cwd }) => ({ id: row.id, cwd })),
+          Effect.orElseSucceed(() => ({ id: row.id, cwd: null })),
+        ),
+      );
     });
     let sweepSessions: Effect.Success<ReturnType<typeof readActiveSessions>> | undefined;
     const liveThreads = snapshot.threads.filter((thread) => thread.worktreePath !== null);
@@ -2306,8 +2312,15 @@ const make = Effect.gen(function* () {
             : (sweepSessions ??= yield* readActiveSessions());
           // Ready persisted sessions may have released their runtime; only live sessions protect the path.
           for (const session of sessions) {
+            // A record that cannot be read does not say where its session works, but the session does.
+            const cwd =
+              session.cwd ??
+              Option.getOrUndefined(
+                yield* providerSessions.get(session.id, { touchActivity: false }),
+              )?.providerSession.cwd;
             if (
-              (yield* occupies(guardedPaths, session.cwd)) &&
+              cwd !== undefined &&
+              (yield* occupies(guardedPaths, cwd)) &&
               (yield* providerSessions.isLive(session.id))
             )
               return waitForStop("provider session is still open");

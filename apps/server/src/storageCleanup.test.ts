@@ -390,6 +390,7 @@ const cleanupFixture = (
     let editBeforeRemoval = false;
     let pendingSettleThreadIds: ReadonlyArray<string> = [];
     let openSessionCwd: string | null = null;
+    let sessionPayload: string | null = null;
     let sessionLive = true;
     let onLiveCheck: Effect.Effect<void> = Effect.void;
     let scheduledThreadIds: string[] = [];
@@ -500,6 +501,10 @@ const cleanupFixture = (
           ),
       } as unknown as GitWorkflowService.GitWorkflowService["Service"]),
       Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, {
+        get: () =>
+          Effect.sync(() =>
+            sessionLive ? Option.some({ providerSession: { cwd: openSessionCwd } }) : Option.none(),
+          ),
         isLive: () =>
           Effect.sync(() => sessionLive).pipe(Effect.tap(() => Effect.suspend(() => onLiveCheck))),
       } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
@@ -529,18 +534,21 @@ const cleanupFixture = (
                       strings.join("").includes("projection_provider_sessions")
                     ? [
                         {
-                          payload_json: JSON.stringify({
-                            id: "session-1",
-                            driver: "codex",
-                            providerInstanceId: "codex",
-                            status: "ready",
-                            cwd: openSessionCwd,
-                            model: null,
-                            capabilities: CodexProviderCapabilities,
-                            createdAt: "2026-06-01T12:00:00.000Z",
-                            updatedAt: "2026-06-01T12:00:00.000Z",
-                            lastError: null,
-                          }),
+                          id: "session-1",
+                          payload_json:
+                            sessionPayload ??
+                            JSON.stringify({
+                              id: "session-1",
+                              driver: "codex",
+                              providerInstanceId: "codex",
+                              status: "ready",
+                              cwd: openSessionCwd,
+                              model: null,
+                              capabilities: CodexProviderCapabilities,
+                              createdAt: "2026-06-01T12:00:00.000Z",
+                              updatedAt: "2026-06-01T12:00:00.000Z",
+                              lastError: null,
+                            }),
                         },
                       ]
                     : strings.join("").includes("deleted_at IS NOT NULL")
@@ -673,6 +681,9 @@ const cleanupFixture = (
       },
       setSessionLive: (live: boolean) => {
         sessionLive = live;
+      },
+      setSessionPayload: (payload: string | null) => {
+        sessionPayload = payload;
       },
       setOpenSessionCwd: (cwd: string | null) => {
         openSessionCwd = cwd;
@@ -3616,6 +3627,25 @@ describe("storage cleanup reports and local file policies", () => {
         expect(walked).toContain(root);
       }),
     ),
+  );
+  it.live.each([{ payload: "{}" }, { payload: "{broken" }])(
+    "a session stored as $payload keeps the folder it works in, and no other",
+    ({ payload }) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const fixture = yield* cleanupFixture();
+          fixture.setSessionPayload(payload);
+          fixture.setOpenSessionCwd(fixture.worktree);
+          expect((yield* fixture.service.runNow).entries[0]).toMatchObject({
+            outcome: "kept",
+            reason: "Provider session is still open",
+          });
+          expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+
+          fixture.setOpenSessionCwd(fixture.repo);
+          expect((yield* fixture.service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
+        }),
+      ),
   );
   it.live("keeps a branch's merge autostash when git status is clean", () =>
     runCleanupTest(
