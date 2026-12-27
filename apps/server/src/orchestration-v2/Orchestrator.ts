@@ -967,14 +967,21 @@ export const UNFINISHED_WORK_RECORD_FILTER = {
   runtimeRequestStatuses: ["pending"],
 } as const satisfies ProjectionRecordFilter;
 
-/** Unfinished runs (including queued) or open requests block moving a thread to another project. */
+/**
+ * Unfinished runs (including queued) or open requests block moving a thread to another project.
+ * A thread with settings that cannot be read starts nothing it queued until they are set, so what
+ * waits there must not block the command that sets them. That command leaves it held.
+ */
 export function threadHasUnfinishedWork(records: {
+  readonly thread: Pick<OrchestrationV2AppThread, "unreadableFields">;
   readonly runs: ReadonlyArray<{ readonly status: string }>;
   readonly runtimeRequests: ReadonlyArray<{ readonly status: string }>;
 }): boolean {
+  const queueCanStart = blockingUnreadableFields(records.thread).length === 0;
   return (
     records.runs.some(
       (run) =>
+        (run.status !== "queued" || queueCanStart) &&
         run.status !== "completed" &&
         run.status !== "failed" &&
         run.status !== "cancelled" &&
