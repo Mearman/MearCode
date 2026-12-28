@@ -536,11 +536,13 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
   override fun alert(title: String, message: String, buttons: Array<AlertButton>): Promise<Double> =
     Promise.async {
       suspendCancellableCoroutine { cont ->
-        mainHandler.post {
+        var dialog: AlertDialog? = null
+        fun show() {
+          if (!cont.isActive) return
           val activity = runCatching { AndroidHost.activity }.getOrNull()
           if (activity == null) {
-            if (cont.isActive) cont.resume(-1.0)
-            return@post
+            cont.resume(-1.0)
+            return
           }
           var resolved = false
           val builder = MaterialAlertDialogBuilder(activity).setTitle(title)
@@ -578,11 +580,14 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
             }
           }
           builder.setOnDismissListener {
-            if (!resolved && cont.isActive) cont.resume(-1.0)
+            if (resolved || !cont.isActive) return@setOnDismissListener
+            // Posted, so it opens over a sheet that the new Activity presents again.
+            if (!reopenIfRecreated(activity) { mainHandler.post { show() } }) cont.resume(-1.0)
           }
-          val dialog = builder.showThemed(activity, destructive)
-          cont.invokeOnCancellation { mainHandler.post { dialog.dismiss() } }
+          dialog = builder.showThemed(activity, destructive)
         }
+        mainHandler.post { show() }
+        cont.invokeOnCancellation { mainHandler.post { dialog?.dismiss() } }
       }
     }
 
