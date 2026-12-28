@@ -8,7 +8,7 @@ import {
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { msg, useMessages } from "gt-react";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 
 import { useServerConfigs, useThreadStructureValue } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
@@ -29,11 +29,8 @@ export function useHeldRunsBanner(input: {
   const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun, { reportFailure: false });
   const [cancelling, setCancelling] = useState(false);
   const serverConfig = useServerConfigs().get(environmentId) ?? null;
-  const select = useMemo(
-    () => (structure: ThreadStructure | null) =>
-      structure === null ? NO_RUNS : heldRunIdsStartedBySend(structure, serverConfig),
-    [serverConfig],
-  );
+  const select = (structure: ThreadStructure | null) =>
+    structure === null ? NO_RUNS : heldRunIdsStartedBySend(structure, serverConfig);
   const runIds = useThreadStructureValue(
     threadId === null ? null : scopeThreadRef(environmentId, threadId),
     select,
