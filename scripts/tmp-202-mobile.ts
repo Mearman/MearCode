@@ -132,25 +132,25 @@ const same = (a: string[], b: string[]) => a.join() === b.join();
 const ends = (key: string, runs: string[], requests: string[]) => () => same(runLine(T[key]), runs) && same(pending(T[key]), requests);
 const ALLOW = /^Allow once$/, RESUME = /^Resume thread$/, ASKED = /Which option should I use/;
 const answer = async (key: string, done: () => boolean) => { await tap(/^First\b/); return done() ? 1 : press(/^Submit answer$/, done); };
-await section("approval", async () => {
-  const ok = await until(ends("approval", ["cancelled", "running"], ["approval pending live"]));
-  await show("approval"); check("approval: the turn continued and asks again, once", ok && has(await cap("approval-asked-again"), ALLOW), state(T.approval));
-  const presses = await press(ALLOW, ends("approval", ["cancelled", "completed"], [])); await cap("approval-done");
-  check("approval: approving the new request finishes the turn", presses > 0, { presses, ...state(T.approval) }); });
 await section("question", async () => {
   const ok = await until(ends("question", ["cancelled"], ["question pending message"]));
   await show("question"); const seen = await cap("question-kept"); check("question: open once, and nothing runs, without Resume beside it", ok && has(seen, ASKED) && !has(seen, RESUME), state(T.question));
   check("question: the thread says that it waits for the answer", has(seen, /waits for your answer/));
   const presses = await answer("question", ends("question", ["cancelled", "completed"], [])); await cap("question-answered");
   check("question: the answer starts one run that finishes", presses > 0, { presses, ...state(T.question) }); });
-await section("both", async () => {
-  const ok = await until(ends("both", ["cancelled", "running"], ["approval pending live", "question pending message"]));
-  await show("both"); await cap("both-asked-again"); check("both: the turn continued, asks for the approval, and the question is open once", ok, state(T.both)); });
 await section("continuing off", async () => {
   await show("offApproval"); const seen = await cap("off-approval");
   check("off: nothing continued, the thread says it was cut and offers Resume", same(runLine(T.offApproval), ["cancelled"]) && has(seen, /server (shut down|restarted)/i) && has(seen, RESUME), state(T.offApproval));
   const presses = await press(RESUME, ends("offApproval", ["cancelled", "running"], ["approval pending live"])); await sleep(2000); const after = await cap("off-resumed");
   check("off: Resume goes on with the turn, which asks again", presses > 0 && !has(after, RESUME), { presses, ...state(T.offApproval) }); });
+await section("both", async () => {
+  const ok = await until(ends("both", ["cancelled", "running"], ["approval pending live", "question pending message"]));
+  await show("both"); await cap("both-asked-again"); check("both: the turn continued, asks for the approval, and the question is open once", ok, state(T.both)); });
+await section("approval", async () => {
+  const ok = await until(ends("approval", ["cancelled", "running"], ["approval pending live"]));
+  await show("approval"); check("approval: the turn continued and asks again, once", ok && has(await cap("approval-asked-again"), ALLOW), state(T.approval));
+  const presses = await press(ALLOW, ends("approval", ["cancelled", "completed"], [])); await cap("approval-done");
+  check("approval: approving the new request finishes the turn", presses > 0, { presses, ...state(T.approval) }); });
 await stopServer();
 console.log("\n===== RESULTS"); for (const one of results) console.log(`${one.ok ? "PASS" : "FAIL"} ${one.name}`);
 process.exit(0);

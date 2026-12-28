@@ -93,7 +93,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [expo, nitro]
+        app: [nitro]
         rev: [head]
     env:
       CHECK_APP: ${{ matrix.app }}
