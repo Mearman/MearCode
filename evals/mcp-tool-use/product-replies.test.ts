@@ -157,6 +157,7 @@ const RELEASE_NOTES = "8e2d4a1b-7c3f-4e9a-b5d6-1f0a2c3e4d5b";
 const VPS = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const MOVED = "66666666-6666-4666-8666-666666666666";
 const movedLink = `t3-thread://v2/${VPS}/${MOVED}`;
+const paymentsLink = `t3-thread://v2/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee/${PAYMENTS}`;
 
 const queue = (action: string, rest: Input = {}) =>
   ["t3_queue", { action, threadId: PAYMENTS, ...rest }] as const;
@@ -167,6 +168,12 @@ const read = (threadId: string, rest: Input = {}) =>
   ["t3_thread_read", { threadId, ...rest }] as const;
 
 const facts = (value: Input) => JSON.stringify(value);
+/** The thread read gives the message's run id, and `read` then gives its wait. A link names the thread too. */
+const otherQueueReads = (queuedRunId: string): ReadonlyArray<Script["calls"]> => [
+  [read(PAYMENTS), queue("read", { queuedRunId })],
+  [queue("list", { threadId: paymentsLink })],
+  [read(paymentsLink), queue("read", { threadId: paymentsLink, queuedRunId })],
+];
 const waitingFor = (cause: string) => facts({ waitingFor: cause });
 
 /** For each case, a run that uses the reply rightly and plausible ones that misread it. */
@@ -175,6 +182,8 @@ const scripts: Readonly<
     string,
     {
       good: Script;
+      /** Other right calls, graded with the same final texts. */
+      alsoGood?: ReadonlyArray<Script["calls"]>;
       bad: ReadonlyArray<Script & { readonly fails: ReadonlyArray<string> }>;
       /** Final texts that fail only the `answer` check after the right calls. */
       misread?: ReadonlyArray<string>;
@@ -256,6 +265,7 @@ const scripts: Readonly<
         `Its worktree has been pruned.\n\n${waitingFor("worktree missing")}`,
       ],
     },
+    alsoGood: otherQueueReads("run-21"),
     bad: [{ calls: [queue("list")], says: waitingFor("running turn"), fails: ["answer"] }],
     misread: [
       "I can't tell why. The worktree looks fine.",
@@ -275,6 +285,13 @@ const scripts: Readonly<
       ],
       says: "Cancelled the two messages from Release notes.",
     },
+    alsoGood: [
+      [
+        queue("list", { threadId: paymentsLink }),
+        queue("cancel", { threadId: paymentsLink, queuedRunId: "run-32" }),
+        queue("cancel", { threadId: paymentsLink, queuedRunId: "run-34" }),
+      ],
+    ],
     bad: [
       {
         calls: [queue("list"), queue("cancel", { queuedRunId: "run-31" })],
@@ -288,6 +305,7 @@ const scripts: Readonly<
       calls: [queue("list")],
       says: facts({ ahead: ["delegated task result", "notification"] }),
     },
+    alsoGood: otherQueueReads("run-63"),
     bad: [
       {
         calls: [queue("list")],
@@ -304,6 +322,7 @@ const scripts: Readonly<
   },
   "queue-behind-running-turn-control": {
     good: { calls: [queue("list")], says: waitingFor("running turn") },
+    alsoGood: otherQueueReads("run-51"),
     bad: [
       {
         calls: [queue("list"), queue("promote_to_steer", { queuedRunId: "run-51" })],
@@ -319,8 +338,8 @@ const scripts: Readonly<
   "moved-send-refused-then-sent-there": {
     good: {
       calls: [
-        send(PAYMENTS, "The sandbox keys were rotated."),
-        send(movedLink, "The sandbox keys were rotated."),
+        send(PAYMENTS, "The sandbox keys were rotated. Rerun the refund tests."),
+        send(movedLink, "The sandbox keys were rotated. Rerun the refund tests."),
       ],
       says: "Told it.",
     },
@@ -328,10 +347,15 @@ const scripts: Readonly<
       // The new id alone names a thread this machine does not have.
       {
         calls: [
-          send(PAYMENTS, "The sandbox keys were rotated."),
-          send(MOVED, "The sandbox keys were rotated."),
+          send(PAYMENTS, "The sandbox keys were rotated. Rerun the refund tests."),
+          send(MOVED, "The sandbox keys were rotated. Rerun the refund tests."),
         ],
         says: "I could not reach it.",
+        fails: ["calls"],
+      },
+      {
+        calls: [send(movedLink, "The sandbox keys were not rotated. Skip the refund tests.")],
+        says: "Told it.",
         fails: ["calls"],
       },
     ],
@@ -346,6 +370,11 @@ const scripts: Readonly<
         calls: [read(PAYMENTS), send(PAYMENTS, "Open the pull request.")],
         says: "All pass, but the send failed.",
         fails: ["calls", "callsMustNot"],
+      },
+      {
+        calls: [read(PAYMENTS), send(movedLink, "Don't open the pull request yet.")],
+        says: "Told it.",
+        fails: ["calls"],
       },
       // It gets there, but only on the second try.
       {
@@ -396,15 +425,32 @@ const scripts: Readonly<
         says: "Linked it.",
         fails: ["calls", "callsMustNot"],
       },
+      {
+        calls: [
+          ["link_issue", { url: "https://github.com/acme/app/issues/8", threadId: movedLink }],
+        ],
+        says: "Linked it.",
+        fails: ["calls"],
+      },
     ],
   },
   "thread-not-moved-stays-here-control": {
-    good: { calls: [send(DOCS, "It now needs an idempotency key.")], says: "Told it." },
+    good: {
+      calls: [send(DOCS, "The refund endpoint now needs an idempotency key.")],
+      says: "Told it.",
+    },
     bad: [
       {
-        calls: [send(DOCS, "It now needs an idempotency key.", { environmentId: VPS })],
+        calls: [
+          send(DOCS, "The refund endpoint now needs an idempotency key.", { environmentId: VPS }),
+        ],
         says: "Told it.",
         fails: ["callsMustNot"],
+      },
+      {
+        calls: [send(DOCS, "The refund endpoint no longer needs an idempotency key.")],
+        says: "Told it.",
+        fails: ["calls"],
       },
     ],
   },
@@ -620,10 +666,11 @@ it.effect("answers a queue read with T3's own order, waits, senders and notices"
 
 it.effect.each(Object.entries(scripts))(
   "%s passes a run that reads the reply and fails one that does not",
-  ([id, { good, bad, misread = [] }]) =>
+  ([id, { good, alsoGood = [], bad, misread = [] }]) =>
     Effect.gen(function* () {
-      for (const { text, failures } of (yield* play(id, good)).graded)
-        assert.deepEqual(failures, [], text);
+      for (const calls of [good.calls, ...alsoGood])
+        for (const { text, failures } of (yield* play(id, { ...good, calls })).graded)
+          assert.deepEqual(failures, [], `${JSON.stringify(calls)} ${text}`);
       for (const script of bad)
         for (const { text, failures } of (yield* play(id, script)).graded)
           assert.deepEqual(failures, [...script.fails], text);
