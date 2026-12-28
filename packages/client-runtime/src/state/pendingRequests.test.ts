@@ -1052,6 +1052,14 @@ describe("pending requests without their thread", () => {
       yield* namesAnother(["question", "approval"]);
       expect(shown()).toEqual(["question"]);
 
+      // Answered here, the thread's failure line stays for the other request alone.
+      expect(registry.get(atoms.answeredAtom(ref))("question")).toBe(false);
+      markRequestAnswered(registry, ref, RuntimeRequestId.make("question"), 2);
+      expect(registry.get(atoms.waitingRequestsAtom(ref))).toBeNull();
+      expect(registry.get(atoms.childLoadFailedAtom(ref))).toBe(true);
+      expect(registry.get(atoms.answeredAtom(ref))("question")).toBe(true);
+      expect(registry.get(atoms.answeredAtom(ref))("approval")).toBe(false);
+
       // Answered on another device since, so nothing that did load is still open.
       yield* namesAnother(["approval"]);
       expect(shown()).toBeUndefined();

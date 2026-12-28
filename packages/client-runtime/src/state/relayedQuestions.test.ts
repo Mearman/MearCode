@@ -72,12 +72,14 @@ function setup() {
   const shells = Atom.family((_key: string) => Atom.make<EnvironmentThreadShell | null>(null));
   const pending = Atom.make<PendingThreadRequests | null>({ approvals: [], userInputs: [request] });
   const failed = Atom.make(false);
+  const answered = Atom.make<ReadonlyArray<string>>([]);
   const questionsAtom = createRelayedQuestionsAtom({
     catalogValueAtom: catalog,
     snapshotAtom: () => snapshot,
     threadShellAtom: (ref) => shells(threadKey(ref)),
     pendingRequestsAtom: () => pending,
     loadFailedAtom: () => failed,
+    answeredAtom: () => Atom.make((get) => (id: string) => get(answered).includes(id)),
   })(orchestrator);
   registry.set(
     shells(threadKey(orchestrator)),
@@ -95,6 +97,7 @@ function setup() {
     snapshot,
     pending,
     failed,
+    answered,
     askerShell: shells(threadKey(asker)),
     states: () => registry.get(questionsAtom).map(({ state }) => state.type),
     read: () => registry.get(questionsAtom),
@@ -118,8 +121,14 @@ it("shows the asking thread's own question until that thread stops waiting on it
 });
 
 it("drops a question this device answered before its thread's shell says so", () => {
-  const { registry, pending, states } = setup();
+  const { registry, pending, failed, answered, states } = setup();
   registry.set(pending, { approvals: [], userInputs: [] });
+  expect(states()).toEqual([]);
+
+  // Another question there failed to load, so nothing that did load is still open.
+  registry.set(pending, null);
+  registry.set(failed, true);
+  registry.set(answered, [requestId]);
   expect(states()).toEqual([]);
   registry.dispose();
 });
