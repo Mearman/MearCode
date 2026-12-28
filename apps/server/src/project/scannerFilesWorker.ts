@@ -4,6 +4,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
+import * as Predicate from "effect/Predicate";
 import * as Scope from "effect/Scope";
 import * as Cause from "effect/Cause";
 import * as ByteSize from "effect/ByteSize";
@@ -15,6 +16,8 @@ export type ScannerFileRequest =
   | { readonly op: "readDirectory" | "readFileString" | "open"; readonly path: string }
   | { readonly op: "fstat" | "close"; readonly handle: number }
   | { readonly op: "read"; readonly handle: number; readonly offset: bigint; readonly size: number }
+  /** Answers once the path can be read at all: lists a folder, reads a byte of a file. */
+  | { readonly op: "touch"; readonly path: string }
   | {
       readonly op: "rows";
       readonly path: string;
@@ -26,6 +29,7 @@ export interface ScannerFileError {
   readonly tag: PlatformError.SystemErrorTag;
   readonly method: string;
   readonly message: string;
+  readonly code?: string;
 }
 
 export type ScannerFileReply =
@@ -75,6 +79,10 @@ const encodeError = (cause: Cause.Cause<unknown>): ScannerFileError => {
         tag: error.reason._tag as PlatformError.SystemErrorTag,
         method: error.reason.method,
         message: error.message,
+        ...(Predicate.hasProperty(error.reason.cause, "code") &&
+        typeof error.reason.cause.code === "string"
+          ? { code: error.reason.cause.code }
+          : {}),
       }
     : { tag: "Unknown", method: "scannerFiles", message: String(error) };
 };
@@ -112,6 +120,17 @@ export function runScannerFilesWorker(): void {
         return yield* fileSystem.readDirectory(request.path);
       case "readFileString":
         return yield* fileSystem.readFileString(request.path);
+      case "touch":
+        if ((yield* fileSystem.stat(request.path)).type === "Directory") {
+          yield* fileSystem.readDirectory(request.path);
+        } else {
+          yield* Effect.scoped(
+            Effect.flatMap(fileSystem.open(request.path, { flag: "r" }), (file) =>
+              file.readAlloc(1),
+            ),
+          );
+        }
+        return null;
       case "open": {
         const scope = yield* Scope.make();
         const file = yield* fileSystem.open(request.path, { flag: "r" }).pipe(Scope.provide(scope));

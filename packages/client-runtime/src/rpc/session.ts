@@ -483,6 +483,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     ...input,
     discoveryDeltas: input.discoveryDeltas ?? true,
     checkStampDeltas: input.checkStampDeltas ?? true,
+    blockedPaths: input.blockedPaths ?? true,
   });
   const withWireSubscriptionDefaults = (input: ServerConfigSubscriptionInput) => ({
     ...input,

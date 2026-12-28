@@ -392,6 +392,27 @@ describe("applyServerConfigProjection discoveryUpdated", () => {
       payload: { refusedUpdates },
     });
     expect(Option.getOrThrow(withRefusal).config).toEqual({ ...afterEndpoints, refusedUpdates });
+
+    const blockedPaths = [
+      {
+        path: "/srv/share/project",
+        operation: "read-folder" as const,
+        cause: "stalled" as const,
+        since: "2026-10-25T00:00:00.000Z",
+      },
+    ];
+    const blocked = applyServerConfigProjection(withEndpoints, {
+      version: 1,
+      type: "discoveryUpdated",
+      payload: { blockedPaths },
+    });
+    expect(Option.getOrThrow(blocked).config).toEqual({ ...afterEndpoints, blockedPaths });
+    const recovered = applyServerConfigProjection(blocked, {
+      version: 1,
+      type: "discoveryUpdated",
+      payload: { blockedPaths: [] },
+    });
+    expect(Option.getOrThrow(recovered).config).not.toHaveProperty("blockedPaths");
   });
 });
 

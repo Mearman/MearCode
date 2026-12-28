@@ -15,11 +15,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -27,11 +30,26 @@ import * as ServerConfig from "../config.ts";
 import * as ScannerFiles from "../project/ScannerFiles.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
+import { checkFolderAccess } from "../workspace/folderAccess.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import * as BlockedPaths from "./blockedPaths.ts";
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 import { makeProbeSlots, ProbeDeadline, ProbeSlots, probeWithDeadline } from "./probeSlots.ts";
 
 const stalled = Effect.fail("stalled" as const);
+
+// Only that there is an answer matters.
+const folderInfo = {} as FileSystem.File.Info;
+
+/** A file system error as Effect gives it for a Node error it has no tag for. */
+const nodeError = (code: string) =>
+  PlatformError.systemError({
+    _tag: "Unknown",
+    module: "FileSystem",
+    method: "readDirectory",
+    pathOrDescriptor: "/srv/share",
+    cause: Object.assign(new Error(code), { code }),
+  });
 
 it.effect("never starts more calls than leave a thread free, however their callers give up", () => {
   let started = 0;
@@ -82,6 +100,451 @@ it.effect("gives up on a stuck kind while the other kind keeps releasing", () =>
   ),
 );
 
+it.effect("lists a stalled folder from its deadline until it answers", () => {
+  const blockedPaths = BlockedPaths.makeBlockedPaths();
+  const listed = () => blockedPaths.current().map(({ path, cause }) => `${cause} ${path}`);
+  return Effect.gen(function* () {
+    const answered = yield* Deferred.make<void>();
+    const probe = yield* probeWithDeadline(
+      "path",
+      Deferred.await(answered),
+      stalled,
+      "/srv/share/project",
+    ).pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust(0);
+    expect(listed()).toEqual([]);
+    yield* TestClock.adjust("1 second");
+    yield* Fiber.join(probe);
+    expect(listed()).toEqual(["stalled /srv/share/project"]);
+    // The same dead mount stops a wider read: one fix, so one entry.
+    const recovered = blockedPaths.report({
+      path: "/srv/share",
+      operation: "check-disk",
+      cause: "stalled",
+    });
+    expect(listed()).toEqual(["stalled /srv/share"]);
+    recovered.clear();
+    yield* Deferred.succeed(answered, undefined);
+    yield* TestClock.adjust(0);
+    expect(listed()).toEqual([]);
+  }).pipe(
+    Effect.provideService(ProbeSlots, makeProbeSlots()),
+    Effect.provideService(ProbeDeadline, Effect.sleep("1 second")),
+    Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+  );
+});
+
+it.effect.each([
+  { ending: "it can be read", recover: Effect.void },
+  { ending: "it is gone", recover: Effect.fail(nodeError("ENOENT")) },
+])("keeps a stalled folder listed through a mount's errors until $ending", ({ recover }) => {
+  const blockedPaths = BlockedPaths.makeBlockedPaths();
+  const causes = () => blockedPaths.current().map(({ cause }) => cause);
+  let answer: Effect.Effect<void, PlatformError.PlatformError> = Effect.fail(nodeError("EIO"));
+  const answered = Deferred.makeUnsafe<void>();
+  return Effect.gen(function* () {
+    const probe = yield* probeWithDeadline(
+      "path",
+      Deferred.await(answered).pipe(Effect.andThen(Effect.suspend(() => answer))),
+      stalled,
+      "/srv/share",
+    ).pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust("1 second");
+    yield* Fiber.join(probe);
+    expect(causes()).toEqual(["stalled"]);
+    const { since } = blockedPaths.current()[0]!;
+    yield* Deferred.succeed(answered, undefined);
+    yield* TestClock.adjust(0);
+    expect(causes()).toEqual(["stalled"]);
+    answer = Effect.fail(nodeError("ETIMEDOUT"));
+    yield* TestClock.adjust("15 seconds");
+    expect(causes()).toEqual(["stalled"]);
+    expect(blockedPaths.current()[0]!.since).toBe(since);
+    answer = recover;
+    yield* TestClock.adjust("15 seconds");
+    expect(causes()).toEqual([]);
+  }).pipe(
+    Effect.provideService(ProbeSlots, makeProbeSlots()),
+    Effect.provideService(ProbeDeadline, Effect.sleep("1 second")),
+    Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+    Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
+  );
+});
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "lists what a mount answers with an error, for every kind of probe, until it is back",
+  () => {
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
+    const listed = (operations: ReadonlyArray<string>) =>
+      BlockedPaths.changes(blockedPaths).pipe(
+        Stream.filter(
+          (blocked) =>
+            blocked.length === operations.length &&
+            blocked.every(({ operation }) => operations.includes(operation)),
+        ),
+        Stream.runHead,
+        Effect.timeout("20 seconds"),
+      );
+    let mounted = false;
+    const due = Deferred.makeUnsafe<void>();
+    const whenMounted = <A, R>(call: Effect.Effect<A, PlatformError.PlatformError, R>) =>
+      Effect.suspend(() => (mounted ? call : Effect.fail(nodeError("EIO"))));
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      const share = path.join(directory, "share");
+      yield* fileSystem.makeDirectory(share);
+      const onShare: FileSystem.FileSystem = {
+        ...fileSystem,
+        readDirectory: (target, options) => whenMounted(fileSystem.readDirectory(target, options)),
+        readDirectoryEntries: (target) => whenMounted(fileSystem.readDirectoryEntries(target)),
+        readFile: (target) => whenMounted(fileSystem.readFile(target)),
+      };
+
+      yield* checkFolderAccess(share, Effect.succeed(true)).pipe(
+        Effect.provideService(FileSystem.FileSystem, onShare),
+      );
+      yield* listed(["read-folder"]);
+
+      const secrets = yield* ServerSecretStore.make.pipe(
+        Effect.provideService(FileSystem.FileSystem, onShare),
+      );
+      yield* Effect.flip(secrets.get("token"));
+      yield* listed(["read-folder", "read-secret"]);
+
+      const work = path.join(directory, "work");
+      yield* fileSystem.makeDirectory(work);
+      const access = NonBlockingSpawner.AccessProbe.defaultValue();
+      yield* ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+        spawner.exitCode(ChildProcess.make("true", [], { cwd: work })),
+      ).pipe(
+        Effect.provide(NonBlockingSpawner.layer),
+        Effect.provideService(NonBlockingSpawner.AccessProbe, (target, mode) =>
+          !mounted && target.toString() === work
+            ? Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" }))
+            : access(target, mode),
+        ),
+        Effect.flip,
+      );
+      yield* listed(["read-folder", "read-secret", "start-process"]);
+
+      const probes = HostResources.HostSystemProbes.defaultValue();
+      const hostResources = yield* HostResources.HostResources.pipe(
+        Effect.provide(
+          HostResources.layer.pipe(
+            Layer.provide(NativeTelemetryClient.layerTest()),
+            Layer.provide(
+              Layer.succeed(HostResources.HostSystemProbes, {
+                ...probes,
+                statfs: (target) =>
+                  mounted
+                    ? probes.statfs(target)
+                    : Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" })),
+              }),
+            ),
+          ),
+        ),
+      );
+      yield* hostResources.read;
+      yield* listed(["read-folder", "read-secret", "start-process", "check-disk"]);
+
+      mounted = true;
+      yield* Deferred.succeed(due, undefined);
+      yield* listed([]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(ProbeSlots, makeProbeSlots()),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+      Effect.provideService(BlockedPaths.RecheckDelay, Deferred.await(due)),
+      // Only there does the spawner check paths itself.
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-mount-errors-" }).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    );
+  },
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "leaves room for healthy folders and secrets when the rechecks of a dead mount hang",
+  () => {
+    let hanging = 0;
+    const asked = new Set<string>();
+    const hung = Deferred.makeUnsafe<void>();
+    // Answers with an error once, and never again: a mount whose server went away for good.
+    const errorThenHang = (target: string): Promise<never> => {
+      if (!asked.has(target)) {
+        asked.add(target);
+        return Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" }));
+      }
+      hanging += 1;
+      Deferred.doneUnsafe(hung, Effect.void);
+      return new Promise(() => {});
+    };
+    let rounds = 0;
+    const manyRounds = Deferred.makeUnsafe<void>();
+    const recheckDelay = Effect.suspend(() => {
+      rounds += 1;
+      if (rounds === 100) Deferred.doneUnsafe(manyRounds, Effect.void);
+      return rounds < 100 ? Effect.yieldNow : Effect.never;
+    });
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      const work = path.join(directory, "work");
+      const healthy = path.join(directory, "healthy");
+      yield* fileSystem.makeDirectory(work);
+      yield* fileSystem.makeDirectory(healthy);
+      const access = NonBlockingSpawner.AccessProbe.defaultValue();
+      yield* ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+        spawner.exitCode(ChildProcess.make("true", [], { cwd: work })),
+      ).pipe(
+        Effect.provide(NonBlockingSpawner.layer),
+        Effect.provideService(NonBlockingSpawner.AccessProbe, (target, mode) =>
+          target.toString() === work ? errorThenHang(work) : access(target, mode),
+        ),
+        Effect.flip,
+      );
+      const hostResources = yield* HostResources.HostResources.pipe(
+        Effect.provide(
+          HostResources.layer.pipe(
+            Layer.provide(NativeTelemetryClient.layerTest()),
+            Layer.provide(
+              Layer.succeed(HostResources.HostSystemProbes, {
+                ...HostResources.HostSystemProbes.defaultValue(),
+                statfs: (target) => errorThenHang(target),
+              }),
+            ),
+          ),
+        ),
+      );
+      yield* hostResources.read;
+      yield* Deferred.await(manyRounds);
+
+      expect(hanging).toBe(1);
+      expect(
+        yield* probeWithDeadline("path", fileSystem.exists(healthy), stalled, healthy).pipe(
+          Effect.provideService(ProbeDeadline, Effect.never),
+        ),
+      ).toBe(true);
+      const secrets = yield* ServerSecretStore.make;
+      expect(Option.isNone(yield* secrets.get("absent"))).toBe(true);
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(ProbeSlots, makeProbeSlots()),
+      Effect.provideService(ProbeDeadline, Deferred.await(hung)),
+      Effect.provideService(BlockedPaths.BlockedPaths, BlockedPaths.makeBlockedPaths()),
+      Effect.provideService(BlockedPaths.RecheckDelay, recheckDelay),
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-dead-rechecks-" }).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    );
+  },
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "lists a broken PATH folder once, however many commands are looked up in it",
+  () => {
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
+    let loops = 0;
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const commands = path.join(yield* fileSystem.makeTempDirectoryScoped(), "bin");
+      yield* fileSystem.makeDirectory(commands);
+      for (const name of ["first", "second"]) {
+        const command = path.join(commands, name);
+        yield* fileSystem.writeFileString(command, "#!/bin/sh\n");
+        yield* fileSystem.chmod(command, 0o755);
+        yield* ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+          spawner.exitCode(
+            ChildProcess.make(name, [], { env: { PATH: `${commands}/:/usr/bin:/bin` } }),
+          ),
+        ).pipe(
+          Effect.provide(NonBlockingSpawner.layer),
+          Effect.provideService(NonBlockingSpawner.AccessProbe, (target) =>
+            target.toString().startsWith(commands)
+              ? Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" }))
+              : Promise.resolve(),
+          ),
+          Effect.exit,
+        );
+      }
+      expect(blockedPaths.current().map((blocked) => blocked.path)).toEqual([commands]);
+      expect(loops).toBe(1);
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(ProbeSlots, makeProbeSlots()),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+      Effect.provideService(
+        BlockedPaths.RecheckDelay,
+        Effect.suspend(() => {
+          loops += 1;
+          return Effect.never;
+        }),
+      ),
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provide(NodeServices.layer),
+    );
+  },
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "names each broken command of a healthy PATH folder until that command works",
+  () => {
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
+    const broken = new Set(["first", "second"]);
+    const due = Deferred.makeUnsafe<void>();
+    let rounds = 0;
+    const listed = (count: number) =>
+      BlockedPaths.changes(blockedPaths).pipe(
+        Stream.filter((blocked) => blocked.length === count),
+        Stream.runHead,
+        Effect.timeout("20 seconds"),
+        Effect.map((blocked) => Option.getOrThrow(blocked).map((entry) => entry.path)),
+      );
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const commands = path.join(yield* fileSystem.makeTempDirectoryScoped(), "bin");
+      yield* fileSystem.makeDirectory(commands);
+      for (const name of ["first", "second"]) {
+        const command = path.join(commands, name);
+        yield* fileSystem.writeFileString(command, "#!/bin/sh\n");
+        yield* fileSystem.chmod(command, 0o755);
+        yield* ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+          spawner.exitCode(ChildProcess.make(name, [], { env: { PATH: commands } })),
+        ).pipe(
+          Effect.provide(NonBlockingSpawner.layer),
+          Effect.provideService(NonBlockingSpawner.AccessProbe, (target) =>
+            broken.has(path.basename(target.toString()))
+              ? Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" }))
+              : Promise.resolve(),
+          ),
+          Effect.exit,
+        );
+      }
+      expect(yield* listed(2)).toEqual([
+        path.join(commands, "first"),
+        path.join(commands, "second"),
+      ]);
+      broken.delete("first");
+      yield* Deferred.succeed(due, undefined);
+      expect(yield* listed(1)).toEqual([path.join(commands, "second")]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(ProbeSlots, makeProbeSlots()),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+      Effect.provideService(
+        BlockedPaths.RecheckDelay,
+        // One recheck for each command.
+        Effect.suspend(() => (++rounds <= 2 ? Deferred.await(due) : Effect.never)),
+      ),
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provide(NodeServices.layer),
+    );
+  },
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "names the PATH folder or the command, whichever one hangs",
+  () => {
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
+    const listed = (paths: ReadonlyArray<string>) =>
+      BlockedPaths.changes(blockedPaths).pipe(
+        Stream.filter((blocked) => blocked.map(({ path }) => path).join() === paths.join()),
+        Stream.runHead,
+        Effect.timeout("20 seconds"),
+      );
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const commands = path.join(yield* fileSystem.makeTempDirectoryScoped(), "bin");
+      const command = path.join(commands, "tool");
+      yield* fileSystem.makeDirectory(commands);
+      yield* fileSystem.writeFileString(command, "#!/bin/sh\n");
+      yield* fileSystem.chmod(command, 0o755);
+      for (const hanging of [commands, command]) {
+        const asked = yield* Deferred.make<void>();
+        const answer = Promise.withResolvers<void>();
+        yield* Effect.addFinalizer(() => Effect.sync(() => answer.resolve()));
+        yield* ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+          spawner.exitCode(ChildProcess.make("tool", [], { env: { PATH: commands } })),
+        ).pipe(
+          Effect.provide(NonBlockingSpawner.layer),
+          Effect.provideService(NonBlockingSpawner.AccessProbe, async (target) => {
+            if (path.resolve(target.toString()) !== hanging) return;
+            Deferred.doneUnsafe(asked, Effect.void);
+            await answer.promise;
+          }),
+          // It passes once the call that hangs is under way.
+          Effect.provideService(ProbeDeadline, Deferred.await(asked)),
+          Effect.exit,
+          Effect.timeout("20 seconds"),
+        );
+        yield* listed([hanging]);
+        answer.resolve();
+        yield* listed([]);
+      }
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(ProbeSlots, makeProbeSlots()),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provide(NodeServices.layer),
+    );
+  },
+);
+
+it.effect("lists a folder whose macOS prompt is refused, until access is given", () => {
+  const blockedPaths = BlockedPaths.makeBlockedPaths();
+  const listed = () => blockedPaths.current().map(({ path, cause }) => `${cause} ${path}`);
+  let access: "asking" | "refused" | "given" = "asking";
+  const answered = Deferred.makeUnsafe<void>();
+  // What Node reports for a privacy refusal, which Effect does not tag as a permission error.
+  const refused = nodeError("EPERM");
+  const readDirectoryEntries = () =>
+    (access === "asking" ? Deferred.await(answered) : Effect.void).pipe(
+      Effect.andThen(
+        Effect.suspend(() => (access === "given" ? Effect.succeed([]) : Effect.fail(refused))),
+      ),
+    );
+  return Effect.gen(function* () {
+    const check = yield* checkFolderAccess("/Users/me/Documents/app", Effect.succeed(true)).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    yield* TestClock.adjust("1 second");
+    yield* Fiber.join(check);
+    expect(listed()).toEqual(["stalled /Users/me/Documents/app"]);
+    access = "refused";
+    yield* Deferred.succeed(answered, undefined);
+    yield* TestClock.adjust(0);
+    expect(listed()).toEqual(["privacy /Users/me/Documents/app"]);
+    yield* TestClock.adjust("15 seconds");
+    expect(listed()).toEqual(["privacy /Users/me/Documents/app"]);
+    access = "given";
+    yield* TestClock.adjust("15 seconds");
+    expect(listed()).toEqual([]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(ProbeSlots, makeProbeSlots()),
+    Effect.provideService(ProbeDeadline, Effect.sleep("1 second")),
+    Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+    Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
+    Effect.provideService(HostProcess.Platform, "darwin"),
+    Effect.provide(
+      FileSystem.layerNoop({ readDirectoryEntries, stat: () => Effect.succeed(folderInfo) }),
+    ),
+  );
+});
+
 const Ping = Rpc.make("ping", { success: Schema.String });
 const PingGroup = RpcGroup.make(Ping);
 
@@ -91,6 +554,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     // Every deadline: completed by the test once the probes are under way.
     const expired = Deferred.makeUnsafe<void>();
     const deadline = Deferred.await(expired);
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
     return Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -207,6 +671,9 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
+        startDeadlineMs: 30_000,
+        platform: HostProcess.Platform.defaultValue(),
+        blockedPaths,
       });
       yield* Effect.addFinalizer(() => Effect.sync(helper.close));
       const scannerRead = yield* ScannerFiles.makeFileSystem(helper, fileSystem)
@@ -223,6 +690,15 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       yield* Fiber.join(deadLaunch);
       yield* Fiber.join(disks);
       yield* Fiber.join(scannerRead);
+      // One for each of the three slots and one for the scanner, once its path was asked for too.
+      // Folders, secrets and disks that only waited for a slot are not listed.
+      const operations = (yield* BlockedPaths.changes(blockedPaths).pipe(
+        Stream.filter((blocked) => blocked.length === 4),
+        Stream.runHead,
+        Effect.timeout("20 seconds"),
+        Effect.map(Option.getOrThrow),
+      )).map(({ operation }) => operation);
+      expect(operations).toEqual(expect.arrayContaining(["start-process", "find-sessions"]));
       // Dead calls hold every slot, so this launch skips its check rather than queueing.
       expect(yield* launch(directory)).toBe(0);
 
@@ -240,6 +716,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     }).pipe(
       Effect.scoped,
       Effect.provideService(ProbeSlots, makeProbeSlots()),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
       Effect.provideService(ProbeDeadline, deadline),
       Effect.provideService(ServerSecretStore.ReadDeadline, deadline),
       Effect.provide(

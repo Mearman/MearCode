@@ -51,6 +51,7 @@ export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
             relayStatus: relayOnly ? Option.getOrNull(relayStatus ?? Option.none()) : null,
             clientVersion: APP_VERSION,
             serverVersion: environment.serverConfig?.environment.serverVersion,
+            blockedPaths: environment.serverConfig?.blockedPaths,
           },
           m,
         )

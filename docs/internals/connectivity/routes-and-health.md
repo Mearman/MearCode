@@ -77,7 +77,12 @@ A read behind a privacy prompt or a stalled network mount may never return, and 
 - Reads of the server's own secrets are shared by everyone who asks for the same one and fail after a limit. A place known to be stuck is not tried again while the first attempt is still stuck.
 - However many places are stuck, enough capacity stays free to answer unrelated requests.
 - **A secret that cannot be read is an error, never an absent secret.** Treating it as absent would create a new signing or identity key.
-- What is blocked is reported by path, operation and duration, to people allowed to manage the machine, and clears when it recovers.
+- What is blocked is reported by path, operation and duration, to people allowed to manage the machine, and clears when it recovers. Others see that something is blocked and not what. A place inside another that is blocked for the same reason is not listed apart, since one fix clears both.
+- A device that is gone may hang a call or answer it with an error, depending on the mount, so both count as blocked. A blocked place is asked again until it answers or no longer exists; a call that merely ends does not clear it. These repeats run one at a time, and none runs while any call hangs, so that a dead mount cannot take the threads that healthy folders and secrets need. While one hangs, another place that has recovered stays listed. A mount that never answers therefore keeps such places listed until the server restarts.
+- A project's folders are looked into when a client that shows blocked places connects, not only when work starts there: a share that died since is what the person needs to see. The round stops at a call that hangs, because each hanging call keeps one of the few threads that a turn elsewhere needs.
+- A session scan that times out may have met a slow query and not a dead path. The path alone is then asked for in a process of its own, and only a path that does not answer there is reported.
+- What macOS has to allow is the program that started the server, so a privacy refusal carries how that was.
+- A refusal is reported only for a project's own folders and the server's secrets. Any other folder may be unreadable on purpose. macOS lets a folder it protects be inspected and refuses only its listing, so the check lists it, and then enters it, since a folder may allow one without the other.
 
 ## Keeping a link's addresses current
 

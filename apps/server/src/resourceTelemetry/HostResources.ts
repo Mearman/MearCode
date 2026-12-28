@@ -27,6 +27,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
@@ -35,7 +36,13 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as Config from "../config.ts";
-import { ProbeSlots } from "../process/probeSlots.ts";
+import {
+  afterCall,
+  type BlockedListing,
+  BlockedPaths,
+  stateOfCode,
+} from "../process/blockedPaths.ts";
+import { ProbeSlots, recheckInSlot } from "../process/probeSlots.ts";
 import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import { readWindowsFixedDrivesNative, type WindowsFixedDrive } from "./windowsFixedDrives.ts";
@@ -714,6 +721,8 @@ const make = Effect.fn("makeHostResources")(function* () {
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
   const probes = yield* HostSystemProbes;
   const slots = yield* ProbeSlots;
+  const blockedPaths = yield* BlockedPaths;
+  const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const config = yield* Config.ServerConfig;
   const scope = yield* Scope.Scope;
   const levels = yield* Ref.make(CALM);
@@ -791,18 +800,48 @@ const make = Effect.fn("makeHostResources")(function* () {
     } satisfies CpuReading;
   });
 
-  // Tells other probes not to wait for a slot this call is unlikely to give back. Returns the
-  // undo, for when the call settles.
-  const markIfOverdue = () => {
-    let clear: (() => void) | undefined;
+  // Runs `call` in its slot. Once it is overdue, other probes no longer wait for the slot and the
+  // directory is listed as blocked, until a repeat of the call gets an answer. An error is null.
+  const callInDiskSlot = <A>(directory: string, call: () => Promise<A>, release: () => void) => {
+    const place = { path: directory, operation: "check-disk" as const };
+    const stateOf = (error: unknown) =>
+      stateOfCode(Predicate.hasProperty(error, "code") ? error.code : undefined, platform);
+    let clearSlot: (() => void) | undefined;
+    let listed: BlockedListing | undefined;
     const timer = setTimeout(() => {
-      clear = slots.overdue("disk");
+      clearSlot = slots.overdue("disk");
+      listed = blockedPaths.report({ ...place, cause: "stalled" });
     }, PROBE_OVERDUE_MS);
     timer.unref();
-    return () => {
+    const ended = () => {
       clearTimeout(timer);
-      clear?.();
+      clearSlot?.();
+      release();
     };
+    return call().then(
+      (value): A | null => {
+        ended();
+        listed?.clear();
+        return value;
+      },
+      (error: unknown): A | null => {
+        ended();
+        runFork(
+          afterCall({
+            place,
+            state: stateOf(error),
+            listed,
+            listsRefusals: false,
+            recheck: recheckInSlot(
+              "disk",
+              directory,
+              Effect.promise(() => call().then(() => "usable" as const, stateOf)),
+            ),
+          }),
+        );
+        return null;
+      },
+    );
   };
 
   // libuv cannot cancel started `statfs`/`realpath` calls. Each takes a process-wide probe slot, and
@@ -851,15 +890,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       };
       const entry = { promise: settled.promise, timedOut: false };
       const leave = slots.acquire("disk", (release) => {
-        const clearLater = markIfOverdue();
-        void probes
-          .statfs(directory)
-          .catch(() => null)
-          .then((stats) => {
-            clearLater();
-            release();
-            finish(stats);
-          });
+        void callInDiskSlot(directory, () => probes.statfs(directory), release).then(finish);
       });
       // A probe still waiting for a slot when its reader gives up never starts.
       const giveUp = () => {
@@ -942,15 +973,7 @@ const make = Effect.fn("makeHostResources")(function* () {
         settled.resolve(resolved);
       };
       const leave = slots.acquire("disk", (release) => {
-        const clearLater = markIfOverdue();
-        void probes
-          .realpath(directory)
-          .catch(() => null)
-          .then((resolved) => {
-            clearLater();
-            release();
-            finish(resolved);
-          });
+        void callInDiskSlot(directory, () => probes.realpath(directory), release).then(finish);
       });
       const giveUp = Effect.sync(() => {
         if (leave()) finish(null);

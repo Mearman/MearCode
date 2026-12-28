@@ -37,6 +37,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentPresentations } from "../../state/presentation";
 import { relayEnvironmentDiscovery } from "../../state/relay";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironments } from "../../state/environments";
 import { environmentSession } from "../../state/session";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { textDirection } from "../../textDirection";
@@ -54,6 +55,7 @@ import { Switch } from "../ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { accessEnvironmentsAtom } from "./accessEnvironments";
+import { BlockedPathNotices } from "./BlockedPathNotices";
 import { useDelayedStatus } from "../../hooks/useDelayedStatus";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
@@ -110,6 +112,7 @@ export function AccessSettingsSection() {
   const [showsPermissions, setShowsPermissions] = useState(false);
   useLiveRefresh(refreshLinks, { key: "access-settings", intervalMs: null, refreshOnShow: true });
   const environments = settings.map(({ environment }) => environment);
+  const { environments: presentations } = useEnvironments();
   const summary = permissionsSummary(environments);
   const descriptions: Record<AccessSettingId, string> = {
     approval: gt`Devices that sign in to your T3 Connect account wait until someone already connected approves them.`,
@@ -127,6 +130,17 @@ export function AccessSettingsSection() {
           title={gt`Settings`}
           description={gt`A change applies to every environment that is connected and allows it.`}
         >
+          {presentations.map((environment) =>
+            environment.connection.phase !== "connected" ||
+            environment.serverConfig?.blockedPaths === undefined ? null : (
+              <div key={environment.environmentId} className="px-3 py-2 sm:px-4">
+                <BlockedPathNotices
+                  hostLabel={environment.label}
+                  serverConfig={environment.serverConfig}
+                />
+              </div>
+            ),
+          )}
           {ACCESS_SETTINGS.map(({ id }) => {
             const { title } = setting(SEARCH_IDS[id]);
             const presence = accessSettingPresence(id, settings);
