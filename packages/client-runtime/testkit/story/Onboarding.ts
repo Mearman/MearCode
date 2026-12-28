@@ -23,6 +23,7 @@ import {
   type PairingConnectionInput,
   prepareBearerConnectionUpdate,
 } from "../../src/connection/onboarding.ts";
+import { credentialConnectionId } from "../../src/connection/routes.ts";
 import { doStep, expectStep } from "./Actors.ts";
 import { createStoryStore, type ClientStoryState, type HostRef, type StoryStep } from "./Runner.ts";
 
@@ -535,6 +536,23 @@ export const Onboarding = {
     });
   },
 
+  /** The token that the route learned at `origin` signs in with, borrowed from a saved route. */
+  expectLearnedRouteToken(ref: HostRef, origin: string, token: string): StoryStep {
+    return expectStep(`${ref.environmentId} learned route at ${origin}`, (state) => {
+      const learned = [...state.storage.profiles.values()].find(
+        (profile) =>
+          profile._tag === "BearerConnectionProfile" &&
+          profile.environmentId === ref.environmentId &&
+          profile.learned === true &&
+          new URL(profile.httpBaseUrl).origin === origin,
+      );
+      expect(learned).toBeDefined();
+      expect(
+        state.storage.credentials.get(credentialConnectionId(learned!.connectionId)),
+      ).toMatchObject({ token });
+    });
+  },
+
   /** `code` was redeemed once, at `origin`, and `origin` never saw any of `savedTokens`. */
   expectRedeemedOnce(
     ref: HostRef,
@@ -630,6 +648,7 @@ export const Onboarding = {
     readonly tunnelClaims?: ReadonlyArray<boolean>;
     readonly issuedTokens?: ReadonlyArray<string>;
     readonly disconnects?: number;
+    readonly serverStops?: number;
     readonly prepareOffer?: readonly [attemptIndex: number, expectedBearerToken: string];
   }): StoryStep {
     return expectStep("verify SSH platform calls", (state) => {
@@ -639,6 +658,8 @@ export const Onboarding = {
         expect(state.platform.ssh.issuedTokens).toEqual(expected.issuedTokens);
       if (expected.disconnects !== undefined)
         expect(state.platform.ssh.disconnectCalls).toHaveLength(expected.disconnects);
+      if (expected.serverStops !== undefined)
+        expect(state.platform.ssh.serverStops).toHaveLength(expected.serverStops);
       if (expected.prepareOffer !== undefined) {
         const [attemptIndex, expectedToken] = expected.prepareOffer;
         expect(state.platform.ssh.prepareCalls[attemptIndex]?.bearerToken).toBe(expectedToken);

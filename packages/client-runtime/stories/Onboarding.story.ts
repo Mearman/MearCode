@@ -632,6 +632,52 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
     });
   }
 
+  // The learned route signs in with the token of the route it was learned over.
+  for (const again of ["first", "current"] as const) {
+    it.effect(`pairing again at an edited route's ${again} address keeps its learned route`, () => {
+      const first = "http://192.168.1.95:3773";
+      const second = "http://192.168.1.96:3773";
+      const learned = "http://192.168.1.97:3773";
+      const pairedAgain = again === "first" ? first : second;
+      const box = Story.Host.define(`env-edited-learned-${again}`, {
+        label: "Study Box",
+        httpBaseUrl: first,
+        aliasOrigins: [second, learned],
+      });
+      const pairAgain = (pairingCode: string) =>
+        Story.Client.pair(box, {
+          host: pairedAgain,
+          pairingCode,
+          expectedEnvironmentId: box.environmentId,
+        });
+
+      return Story.make({ name: `pair-again-keeps-learned-${again}`, hosts: [box] })(
+        Story.Client.pair(box, { host: first, pairingCode: "first-code" }),
+        Onboarding.editAddress(box, second),
+        again === "first" && pairAgain("second-code"),
+        Story.settle(),
+        Story.advance("1 second"),
+        Story.Client.awaitConnected(box),
+        Connection.pushDiscovery(box, {
+          directEndpoints: [{ httpBaseUrl: learned, kind: "lan" }],
+        }),
+        Story.settle(2),
+        Onboarding.expectLearnedRouteToken(
+          box,
+          learned,
+          `access-${again === "first" ? 2 : 1}-${box.environmentId}`,
+        ),
+
+        pairAgain("last-code"),
+        Onboarding.expectLearnedRouteToken(
+          box,
+          learned,
+          `access-${again === "first" ? 3 : 2}-${box.environmentId}`,
+        ),
+      );
+    });
+  }
+
   it.effect("a silent saved route holds up the question to it, never a code already sent", () => {
     const silent = "http://192.168.1.94:3773";
     const paired = "https://past-the-silent.example.test";
@@ -717,7 +763,7 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
     );
   });
 
-  it.effect("pairing again removes a refused SSH route and closes its tunnel", () => {
+  it.effect("pairing again removes a refused SSH route and closes only its tunnel", () => {
     const tunnel = "http://127.0.0.1:4310";
     const paired = "https://replaces-ssh.example.test";
     const box = Story.Host.define("env-refused-ssh", {
@@ -752,7 +798,7 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
         replaceRefusedRoutes: true,
       }),
       Onboarding.expectRouteTokens(box, { [paired]: `access-1-${box.environmentId}` }),
-      Onboarding.expectSsh({ disconnects: 1 }),
+      Onboarding.expectSsh({ disconnects: 1, serverStops: 0 }),
     );
   });
 
