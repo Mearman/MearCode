@@ -120,6 +120,7 @@ const config = (
       { instanceId: providerInstanceId, driver: "codex", continuation: { groupKey: "home" } },
       { instanceId: "same-history", driver: "codex", continuation: { groupKey: "home" } },
       { instanceId: "own-history", driver: "codex", continuation: { groupKey: "own" } },
+      { instanceId: "own-history-too", driver: "codex", continuation: { groupKey: "own" } },
       { instanceId: "other-driver", driver: "claudeAgent", continuation: { groupKey: "home" } },
       { instanceId: "unknown-history", driver: "codex" },
     ],
@@ -320,6 +321,54 @@ describe("the step that has to come before the queue can go on", () => {
     ])("resumes once the message is on %s", (_, selection) => {
       expect(notice(working(selection))).toMatchObject({ hint: null, button: "Resume queue" });
       expect(startedBySend(working(selection))).toEqual(["run:2", "run:3"]);
+    });
+
+    // Each message moves the thread, so the next one is judged from there. The work stays behind.
+    it.each([
+      ["leave for another history", ["own-history", "same-history"], ["run:2", "run:3"]],
+      [
+        "switch within the history they moved to",
+        ["own-history", "own-history-too"],
+        ["run:2", "run:3"],
+      ],
+      [
+        "come back to the busy session",
+        ["own-history", providerInstanceId, "same-history"],
+        ["run:2", "run:3"],
+      ],
+      ["start on the busy session", [providerInstanceId, "same-history"], ["run:2"]],
+    ])("sends the held messages that %s", (_, instanceIds, started) => {
+      const runs = instanceIds.map((instanceId, index) => ({
+        ...held(index + 2, "background_work"),
+        providerInstanceId: ProviderInstanceId.make(instanceId),
+        modelSelection: onInstance(instanceId),
+      }));
+      const { thread, providerThreads } = working(modelSelection);
+      const input = projection([ended("completed"), ...runs], { thread, providerThreads });
+      expect(startedBySend(input)).toEqual(started);
+    });
+
+    it("moves a message that follows the thread along with it", () => {
+      const own = ProviderInstanceId.make("own-history");
+      const input = working(modelSelection);
+      const runs = input.runs.map((entry) =>
+        entry.ordinal === 2 ? { ...entry, modelSelection: onInstance("own-history") } : entry,
+      );
+      const messages = input.messages.map((message) =>
+        message.id === "message:3"
+          ? { ...message, followsThreadSelection: true as const }
+          : message,
+      );
+      const started = (disabled: typeof own) =>
+        heldRunIdsStartedBySend({ ...input, runs, messages }, {
+          ...config(),
+          settings: {
+            providerInstances: { [disabled]: { enabled: false } },
+            projectSettingsOverrides: {},
+          },
+        } as unknown as ServerConfig);
+      expect(started(providerInstanceId)).toEqual(["run:2", "run:3"]);
+      expect(started(own)).toEqual([]);
     });
 
     it("resumes once the work has ended", () => {

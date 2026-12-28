@@ -575,15 +575,33 @@ it.effect("a script can choose the send mode, and list, read and change queued m
       yield* run("queue", "list", threadId, ...flags);
       assert.strictEqual(
         (yield* TestConsole.errorLines).at(-1),
-        "Queue held (stopped), 2 waiting. A person must do this in the app: resume",
+        "Queue held after Stop, 2 messages waiting. A person must resume the queue in the app.",
       );
     }
-    hold = { reason: "usage_limit", messageCount: 1, personMust: "continue_limited_run" };
-    yield* run("queue", "list", threadId);
-    assert.strictEqual(
-      (yield* TestConsole.errorLines).at(-1),
-      "Queue held (usage_limit), 1 waiting. A person must do this in the app: continue_limited_run",
-    );
+    for (const [next, line] of [
+      [
+        { reason: "usage_limit", messageCount: 1, personMust: "continue_limited_run" },
+        "Queue waiting for the usage limit, 1 message waiting. A person must continue the thread in the app.",
+      ],
+      [
+        {
+          reason: "held",
+          cause: "background_work",
+          messageCount: 0,
+          personMust: "end_background_work",
+        },
+        "Queue held because background work was running. A person must stop the background work or wait for it to finish, then resume the queue in the app.",
+      ],
+      // A newer server can name what this build does not know.
+      [
+        { reason: "held", cause: "new_cause", messageCount: 1, personMust: "new_step" },
+        'Queue held for a reason this version does not know ("new_cause"), 1 message waiting. A person must take a step this version does not know ("new_step") in the app.',
+      ],
+    ] as const) {
+      hold = next;
+      yield* run("queue", "list", threadId);
+      assert.strictEqual((yield* TestConsole.errorLines).at(-1), line);
+    }
 
     yield* run("queue", "read", threadId, "run-a");
     assert.deepStrictEqual(calls.at(-1)?.args, { threadId, queuedRunId: "run-a", action: "read" });
