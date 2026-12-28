@@ -21,47 +21,66 @@ import { onTestFinished, vi } from "vite-plus/test";
 const outboxFiles = vi.hoisted(() => new Map<string, string | Error>());
 
 vi.mock("expo-file-system", () => {
+  // Records of the queue before the shared outbox are keyed by their bare name, any other file by
+  // its path.
+  const QUEUE_DIRECTORY = "/documents/thread-outbox";
+
   class Directory {
+    readonly path: string;
+    readonly exists = true;
+
+    constructor(...parts: ReadonlyArray<string | Directory>) {
+      this.path = parts.map((part) => (typeof part === "string" ? part : part.path)).join("/");
+    }
+
     create() {}
 
     list() {
-      return Array.from(outboxFiles.keys(), (name) => new File(name));
+      return this.path === QUEUE_DIRECTORY
+        ? Array.from(outboxFiles.keys())
+            .filter((key) => !key.startsWith("/"))
+            .map((name) => new File(this, name))
+        : [];
     }
   }
 
   class File {
+    readonly key: string;
     readonly name: string;
-    readonly parentDirectory = new Directory();
+    readonly parentDirectory: Directory;
 
-    constructor(...parts: [string] | [Directory, string]) {
-      this.name = parts.length === 1 ? parts[0] : parts[1];
+    constructor(directory: string | Directory, name: string) {
+      this.name = name;
+      this.parentDirectory = new Directory(directory);
+      const { path } = this.parentDirectory;
+      this.key = path === QUEUE_DIRECTORY ? name : `${path}/${name}`;
     }
 
     get exists() {
-      return outboxFiles.has(this.name);
+      return outboxFiles.has(this.key);
     }
 
     create() {
-      outboxFiles.set(this.name, "");
+      outboxFiles.set(this.key, "");
     }
 
     write(contents: string) {
-      outboxFiles.set(this.name, contents);
+      outboxFiles.set(this.key, contents);
     }
 
     moveSync(file: File) {
-      const contents = outboxFiles.get(this.name);
+      const contents = outboxFiles.get(this.key);
       if (contents === undefined) throw new Error("Missing file");
-      outboxFiles.set(file.name, contents);
-      outboxFiles.delete(this.name);
+      outboxFiles.set(file.key, contents);
+      outboxFiles.delete(this.key);
     }
 
     delete() {
-      outboxFiles.delete(this.name);
+      outboxFiles.delete(this.key);
     }
 
     async text(): Promise<string> {
-      const contents = outboxFiles.get(this.name);
+      const contents = outboxFiles.get(this.key);
       if (contents instanceof Error) throw contents;
       if (contents === undefined) throw new Error("Missing file");
       return contents;
@@ -106,7 +125,143 @@ function queuedMessage(input: {
   };
 }
 
+/** Records as each released version of the app wrote them. */
+const storedByOldVersions = () => {
+  const record = (schemaVersion: number, id: string, more: object) => ({
+    schemaVersion,
+    environmentId: "environment-1",
+    threadId: `thread-${id}`,
+    messageId: id,
+    commandId: `command-${id}`,
+    text: `Text of ${id}`,
+    attachments: [],
+    createdAt: "2026-06-08T10:00:01.000Z",
+    ...more,
+  });
+  const settings = {
+    modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+    runtimeMode: "approval-required",
+    interactionMode: "plan",
+  };
+  return {
+    v1: record(1, "v1", {
+      attachments: [
+        {
+          id: "photo",
+          previewUri: "data:image/png;base64,AAAA",
+          type: "image",
+          name: "photo.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+          dataUrl: "data:image/png;base64,AAAA",
+        },
+      ],
+    }),
+    v2: record(2, "v2", settings),
+    v3: record(3, "v3", {
+      ...settings,
+      creation: {
+        projectId: "project-1",
+        projectTitle: "Project",
+        projectCwd: "/repo",
+        workspaceMode: "worktree",
+        branch: "main",
+        worktreePath: null,
+      },
+    }),
+    v4: record(4, "v4", {
+      ...settings,
+      attachments: [
+        {
+          id: "report",
+          type: "file",
+          name: "report.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 42,
+          fileUri: "file:///documents/t3-composer-attachments/report.pdf",
+          uploadedAttachmentId: "uploaded-report",
+          uploadEnvironmentId: "environment-1",
+        },
+      ],
+      dispatchMode: "queue",
+      compactBeforeSend: true,
+      freshContext: true,
+      restoreToDraft: false,
+    }),
+    task: record(4, "task", {
+      ...settings,
+      creation: {
+        projectId: "project-1",
+        workspaceMode: "worktree",
+        branch: null,
+        worktreePath: null,
+        startFromOrigin: true,
+        pullRequestReference: "https://example.com/pull/123",
+        repositories: ["/repo/api"],
+        startsFromRepositoryDefaults: true,
+        group: { id: "group", name: "Group" },
+      },
+      sourceDraftKey: "new-task:draft",
+    }),
+    auto: record(4, "auto", { dispatchMode: "auto" }),
+    steer: record(4, "steer", { dispatchMode: "steer" }),
+    restart: record(4, "restart", { dispatchMode: "restart" }),
+  };
+};
+
 describe("thread outbox", () => {
+  it("keeps what every released version stored, and lets none of it steer or restart a run", async () => {
+    onTestFinished(() => outboxFiles.clear());
+    const stored = storedByOldVersions();
+    for (const [name, record] of Object.entries(stored)) {
+      outboxFiles.set(`${name}.json`, JSON.stringify(record));
+    }
+
+    const { messages, errors } = await expoThreadOutboxStorage.load();
+    expect(errors).toEqual([]);
+    expect(
+      messages
+        .toSorted((a, b) => a.messageId.localeCompare(b.messageId))
+        .map(({ dispatchMode: _, ...content }) => content),
+    ).toEqual(
+      Object.values(stored)
+        .toSorted((a, b) => a.messageId.localeCompare(b.messageId))
+        .map((record) => {
+          const {
+            schemaVersion: _version,
+            dispatchMode: _mode,
+            ...content
+          } = {
+            dispatchMode: undefined,
+            ...record,
+          };
+          return content;
+        }),
+    );
+    // The old records name no run, and one that is active on arrival may never have been seen here.
+    expect(
+      Object.fromEntries(messages.map((message) => [message.messageId, message.dispatchMode])),
+    ).toEqual({
+      v1: undefined,
+      v2: undefined,
+      v3: undefined,
+      v4: "queue",
+      task: undefined,
+      auto: undefined,
+      steer: "queue",
+      restart: "queue",
+    });
+
+    // They are now in the shared outbox alone, and are still there after a restart.
+    expect([...outboxFiles.keys()]).toEqual(["/documents/command-outbox.json"]);
+    vi.resetModules();
+    const restarted = await import("./thread-outbox-storage");
+    await expect(restarted.expoThreadOutboxStorage.load()).resolves.toEqual({
+      messages,
+      errors: [],
+    });
+  });
+
   it.each(["read", "json", "schema"] as const)(
     "recovers usable messages without permitting cleanup after a record %s failure",
     async (failure) => {
