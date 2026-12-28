@@ -116,6 +116,13 @@ const config = (
             ? { "another-project": off }
             : {},
     },
+    providers: [
+      { instanceId: providerInstanceId, driver: "codex", continuation: { groupKey: "home" } },
+      { instanceId: "same-history", driver: "codex", continuation: { groupKey: "home" } },
+      { instanceId: "own-history", driver: "codex", continuation: { groupKey: "own" } },
+      { instanceId: "other-driver", driver: "claudeAgent", continuation: { groupKey: "home" } },
+      { instanceId: "unknown-history", driver: "codex" },
+    ],
   } as unknown as ServerConfig;
 };
 
@@ -268,7 +275,12 @@ describe("the step that has to come before the queue can go on", () => {
   });
 
   describe("while background work that keeps the session still runs", () => {
-    const otherModel = { ...modelSelection, model: "another-model" };
+    const onInstance = (instanceId: string) => ({
+      ...modelSelection,
+      instanceId: ProviderInstanceId.make(instanceId),
+    });
+    // The server resumes the native thread there, which needs the busy session to end first.
+    const sameHistory = onInstance("same-history");
     const build = { taskId: "build", kind: "command" };
     const working = (
       model: typeof modelSelection,
@@ -290,28 +302,34 @@ describe("the step that has to come before the queue can go on", () => {
       );
     };
 
-    it("says to end it before a message that needs a new session", () => {
-      expect(notice(working(otherModel))).toEqual({
+    it("says to end it before a message that restarts the session", () => {
+      expect(notice(working(sameHistory))).toEqual({
         title: "Held because background work was running · 2 messages waiting",
         hint: "Stop the background work or wait for it to finish",
         button: null,
       });
-      expect(startedBySend(working(otherModel))).toEqual([]);
+      expect(startedBySend(working(sameHistory))).toEqual([]);
     });
 
-    it("resumes once the message is back on the session's model", () => {
-      expect(notice(working(modelSelection))).toMatchObject({ hint: null, button: "Resume queue" });
-      expect(startedBySend(working(modelSelection))).toEqual(["run:2", "run:3"]);
+    it.each([
+      ["the session's model", modelSelection],
+      ["a model the session switches to in place", { ...modelSelection, model: "another-model" }],
+      ["an account with its own history", onInstance("own-history")],
+      ["another driver", onInstance("other-driver")],
+      ["an account of unknown history", onInstance("unknown-history")],
+    ])("resumes once the message is on %s", (_, selection) => {
+      expect(notice(working(selection))).toMatchObject({ hint: null, button: "Resume queue" });
+      expect(startedBySend(working(selection))).toEqual(["run:2", "run:3"]);
     });
 
     it("resumes once the work has ended", () => {
-      const done = { ...working(otherModel), providerThreads: [] };
+      const done = { ...working(sameHistory), providerThreads: [] };
       expect(notice(done)).toMatchObject({ hint: null, button: "Resume queue" });
     });
 
     it("does not wait for a pull request watch", () => {
       const watch = { taskId: "pull-request-watch:1", kind: "monitor" };
-      const watching = working(otherModel, watch);
+      const watching = working(sameHistory, watch);
       expect(deriveThreadPendingBackgroundTasks(watching)).toHaveLength(1);
       expect(notice(watching)?.button).toBe("Resume queue");
     });

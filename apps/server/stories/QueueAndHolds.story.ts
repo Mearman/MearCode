@@ -197,43 +197,56 @@ describe("Spec: Queue and Holds", () => {
     );
   });
 
-  it.effect("holds a message for a new session until it is back on the busy one's model", () => {
-    const story = Story.make({
-      name: "queue-background-work",
-      defaultModel: codexModel,
-      providers: {
-        codex: {
-          driver: "codex",
-          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
-          hasPendingBackgroundWork: Effect.succeed(true),
-          planSelectionTransition: () => Effect.succeed({ type: "restart_session" }),
-        },
-      },
-    });
-    const t1 = Thread.ref("background-work");
-    const facts = { hasBackgroundWork: () => true };
-    return story(
-      Story.runningTurn(t1, "active"),
-      Story.when(
-        Thread.queue(t1, "other model", { modelSelection: { ...codexModel, model: "gpt-5.5" } }),
-      ),
-      Story.emit(Provider.turnCompleted(t1)),
-      Story.runs(t1, ["completed", "queued:held"]),
-      holdShows(
-        t1,
-        { cause: "background_work", messageCount: 1, step: "end_background_work" },
-        facts,
-      ),
+  it.effect.each([
+    { target: "the busy account's model", modelSelection: codexModel },
+    {
+      target: "another model of the busy account",
+      modelSelection: { ...codexModel, model: "gpt-5.5" },
+    },
+    { target: "a provider with its own history", modelSelection: claudeModel },
+  ])(
+    "holds a message that restarts a busy session until it is for $target",
+    ({ modelSelection }) => {
+      // Two accounts over one native history: the other one resumes the busy session's thread.
+      const account = {
+        driver: "codex",
+        continuationKey: "codex:home:/shared",
+        capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+        hasPendingBackgroundWork: Effect.succeed(true),
+      } as const;
+      const story = Story.make({
+        name: "queue-background-work",
+        defaultModel: codexModel,
+        providers: { codex: account, codex_alt: account, claude: { driver: "claudeAgent" } },
+      });
+      const t1 = Thread.ref("background-work");
+      const codexAccounts: ReadonlyArray<string> = [codexModel.instanceId, altModel.instanceId];
+      const facts = {
+        hasBackgroundWork: () => true,
+        sharesNativeThread: (from: ProviderInstanceId, to: ProviderInstanceId) =>
+          codexAccounts.includes(from) && codexAccounts.includes(to),
+      };
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.queue(t1, "other account", { modelSelection: altModel })),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed", "queued:held"]),
+        holdShows(
+          t1,
+          { cause: "background_work", messageCount: 1, step: "end_background_work" },
+          facts,
+        ),
 
-      // The work still runs, but the session it keeps can take this message.
-      Story.when(Thread.editQueued(t1, 0, { text: "same model", modelSelection: codexModel })),
-      holdShows(t1, { cause: "background_work", messageCount: 1, step: "resume" }, facts),
-      Story.when(Thread.resumeQueue(t1)),
-      Story.turnStarts(t1, "same model"),
-      Story.emit(Provider.turnCompleted(t1)),
-      Story.runs(t1, ["completed", "completed"]),
-    );
-  });
+        // The work still runs, but it does not have to end for this message.
+        Story.when(Thread.editQueued(t1, 0, { text: "elsewhere", modelSelection })),
+        holdShows(t1, { cause: "background_work", messageCount: 1, step: "resume" }, facts),
+        Story.when(Thread.resumeQueue(t1)),
+        Story.turnStarts(t1, /elsewhere/),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed", "completed"]),
+      );
+    },
+  );
 
   it.effect("holds a message sent after a restart cut the worktree setup until Retry", () => {
     const story = Story.make({

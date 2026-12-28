@@ -22,6 +22,7 @@ import {
 import { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
@@ -64,6 +65,8 @@ import * as ThreadManagement from "../../orchestration-v2/ThreadManagementServic
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
+import type * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
+import * as ProviderRegistryMock from "../../provider/testUtils/providerRegistryMock.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as McpHttpServer from "../McpHttpServer.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
@@ -126,6 +129,7 @@ const client = McpSchema.McpServerClient.of({
 
 interface CoreSupportOptions {
   readonly adapterRegistry?: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2>;
+  readonly providerRegistry?: Layer.Layer<ProviderRegistry.ProviderRegistry>;
   readonly prefix?: string;
   readonly seedThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
   readonly wrapThreads?: (
@@ -163,6 +167,7 @@ const seedThreadsLayer = (shells: ReadonlyArray<OrchestrationV2ThreadShell>) =>
 const layerCoreSupport = (options: CoreSupportOptions = {}) => {
   const layerBase = McpToolkitSupport.makeMcpTestBaseLayer({
     ...(options.adapterRegistry ? { adapterRegistry: options.adapterRegistry } : {}),
+    ...(options.providerRegistry ? { providerRegistry: options.providerRegistry } : {}),
     prefix: options.prefix ?? "t3-mcp-core-",
     name: "mcp-core",
     environmentDescriptor: {
@@ -1386,14 +1391,21 @@ it.effect.each([
   {
     name: "background work that still runs",
     cause: "background_work",
-    model: "another-model",
+    account: "same-history",
     shell: { pendingBackgroundTasks: [{ taskId: "build", kind: "command" }] },
     personMust: "end_background_work",
   },
   {
+    name: "background work, for an account with its own history",
+    cause: "background_work",
+    account: "own-history",
+    shell: { pendingBackgroundTasks: [{ taskId: "build", kind: "command" }] },
+    personMust: "resume",
+  },
+  {
     name: "background work, and only a pull request watch left",
     cause: "background_work",
-    model: "another-model",
+    account: "same-history",
     shell: { pendingBackgroundTasks: [{ taskId: "pull-request-watch:1", kind: "monitor" }] },
     personMust: "resume",
   },
@@ -1408,15 +1420,19 @@ it.effect.each([
   },
 ])(
   "t3_queue says what a person must do about a queue held by $name",
-  ({ cause, personMust, model, shell: shown }) => {
+  ({ cause, personMust, account, shell: shown }) => {
     const target = ThreadId.make("mcp-core-queue-hold-thread");
     const shell = McpToolAccessTestkit.liveThreadShell(target, {});
     const messageId = MessageId.make("message:held");
+    const provider = (instanceId: string, groupKey: string) =>
+      ({ instanceId, driver: "codex", continuation: { groupKey } }) as unknown as ServerProvider;
     const heldRun = {
       ...makeRun(target, RunId.make("run:held"), shell.createdAt, {
         providerInstanceId: shell.providerInstanceId,
         modelSelection:
-          model === undefined ? shell.modelSelection : { ...shell.modelSelection, model },
+          account === undefined
+            ? shell.modelSelection
+            : { ...shell.modelSelection, instanceId: ProviderInstanceId.make(account) },
         userMessageId: messageId,
         status: "queued",
         queuePosition: 1,
@@ -1460,6 +1476,11 @@ it.effect.each([
       Effect.provide(
         layerThreadServer({
           seedThreads: [shell],
+          providerRegistry: ProviderRegistryMock.layer([
+            provider(shell.providerInstanceId, "home"),
+            provider("same-history", "home"),
+            provider("own-history", "own"),
+          ]),
           wrapThreads: () => ({
             getThreadShell: () => Effect.succeed({ ...shell, ...shown } as never),
             getProjectThreadRecords: () => Effect.succeed(records as never),

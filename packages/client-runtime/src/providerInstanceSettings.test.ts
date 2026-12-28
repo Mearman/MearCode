@@ -112,6 +112,12 @@ describe("the project of a provider page", () => {
     expect(providerPageProjectKey(groups, "group-a", { environmentId, projectId })).toBe("group-b");
   });
 
+  it("shows the machine's settings when asked to, whatever Settings has selected", () => {
+    expect(
+      providerPageProjectKey(groups, "group-a", { environmentId, projectId: null }),
+    ).toBeNull();
+  });
+
   it("never falls back to the machine for a project that is not known here", () => {
     const key = providerPageProjectKey([], null, { environmentId, projectId });
     expect(selectedProjectIds([], key, environmentId)).toEqual([]);

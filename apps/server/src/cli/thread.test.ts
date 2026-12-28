@@ -480,6 +480,7 @@ it.effect("a script can choose the send mode, and list, read and change queued m
     });
     const calls: Array<{ readonly tool: string; readonly args: Record<string, unknown> }> = [];
     let details: Record<string, unknown> = {};
+    let hold: Record<string, unknown> | undefined;
     const moved = {
       environmentId: "environment-2",
       label: "Other machine",
@@ -523,6 +524,7 @@ it.effect("a script can choose the send mode, and list, read and change queued m
                       // An older server's entry has none of the wait fields.
                       items: [entry("run-a")],
                       nextCursor: "1:run-a",
+                      ...(hold === undefined ? {} : { hold }),
                     }
                   : {
                       items: [
@@ -564,6 +566,24 @@ it.effect("a script can choose the send mode, and list, read and change queued m
     assert.deepStrictEqual(listed[1]?.sender, { kind: "agent", threadId: "thread-2" });
     yield* run("queue", "list", threadId);
     assert.match(String((yield* TestConsole.logLines).at(-1)), /^2 {2}run-b {2}held \(stopped\)/);
+    const unheld = (yield* TestConsole.errorLines).length;
+    yield* run("queue", "list", threadId);
+    assert.lengthOf(yield* TestConsole.errorLines, unheld);
+    // A script reads the messages from stdout, so what a person must do goes beside them.
+    hold = { reason: "held", cause: "stopped", messageCount: 2, personMust: "resume" };
+    for (const flags of [[], ["--json"]]) {
+      yield* run("queue", "list", threadId, ...flags);
+      assert.strictEqual(
+        (yield* TestConsole.errorLines).at(-1),
+        "Queue held (stopped), 2 waiting. A person must do this in the app: resume",
+      );
+    }
+    hold = { reason: "usage_limit", messageCount: 1, personMust: "continue_limited_run" };
+    yield* run("queue", "list", threadId);
+    assert.strictEqual(
+      (yield* TestConsole.errorLines).at(-1),
+      "Queue held (usage_limit), 1 waiting. A person must do this in the app: continue_limited_run",
+    );
 
     yield* run("queue", "read", threadId, "run-a");
     assert.deepStrictEqual(calls.at(-1)?.args, { threadId, queuedRunId: "run-a", action: "read" });
