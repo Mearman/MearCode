@@ -11,7 +11,6 @@ import { expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
-import { environmentPresentations } from "../../state/presentation";
 import { environmentThreadDetails } from "../../state/threads";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { QueueHoldLine } from "./QueueHoldLine";
@@ -39,7 +38,7 @@ const environmentId = EnvironmentId.make("environment:test");
 const fixture = makeThreadProjectionFixture();
 const threadId = fixture.thread.id;
 
-/** The client's own atoms, holding a thread with these runs and its server's config. */
+/** The client's own thread state, holding a thread with these runs, and its server's config. */
 function heldThread(runs: ReadonlyArray<object>) {
   const projection = { ...fixture, runs } as unknown as OrchestrationV2ThreadProjection;
   const config = {
@@ -54,21 +53,16 @@ function heldThread(runs: ReadonlyArray<object>) {
   const threadAtom = environmentThreadDetails.quietThreadAtom(
     scopeThreadRef(environmentId, threadId),
   );
-  const { serverConfigsAtom } = environmentPresentations;
   const registry = AtomRegistry.make({
-    initialValues: [
-      Atom.initialValue(threadAtom, { environmentId, projection }),
-      Atom.initialValue(serverConfigsAtom, new Map([[environmentId, config]])),
-    ],
+    initialValues: [Atom.initialValue(threadAtom, { environmentId, projection })],
   });
   // An atom that nothing has mounted drops its seeded value.
   registry.mount(threadAtom);
-  registry.mount(serverConfigsAtom);
-  return { registry, [Symbol.dispose]: () => registry.dispose() };
+  return { registry, config, [Symbol.dispose]: () => registry.dispose() };
 }
 
 function renderHold(
-  { registry }: ReturnType<typeof heldThread>,
+  { registry, config }: ReturnType<typeof heldThread>,
   onOpenProviderSettings: (settings: HeldProviderSettings) => void = () => undefined,
 ) {
   return render(
@@ -76,6 +70,7 @@ function renderHold(
       <QueueHoldLine
         environmentId={environmentId}
         threadId={threadId}
+        serverConfig={config}
         canOperateThread
         disabled={false}
         workspaceMissing={false}

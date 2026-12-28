@@ -6,11 +6,12 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { msg, useMessages } from "gt-react";
 import { CirclePauseIcon } from "lucide-react";
 import { useState } from "react";
 
-import { useQuietThreadProjection, useServerConfigs } from "../../state/entities";
+import { useQuietThreadProjection } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { InlineButton } from "../ui/button";
@@ -21,6 +22,7 @@ import { ThreadNowLine } from "./ThreadNow";
 export function QueueHoldLine(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly serverConfig: Pick<ServerConfig, "environment" | "settings"> | null;
   readonly canOperateThread: boolean;
   readonly disabled: boolean;
   readonly workspaceMissing: boolean;
@@ -31,7 +33,6 @@ export function QueueHoldLine(props: {
   const { environmentId, threadId } = props;
   const messages = useMessages();
   const projection = useQuietThreadProjection(scopeThreadRef(environmentId, threadId))?.projection;
-  const serverConfig = useServerConfigs().get(environmentId) ?? null;
   const resumeQueue = useAtomCommand(threadEnvironment.resumeThreadQueue, {
     reportFailure: false,
   });
@@ -45,7 +46,7 @@ export function QueueHoldLine(props: {
       : queueHoldCard({
           environmentId,
           projection,
-          config: serverConfig,
+          config: props.serverConfig,
           workspaceMissing: props.workspaceMissing,
           canOperate: props.canOperateThread,
           commands: {

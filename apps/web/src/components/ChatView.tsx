@@ -4062,6 +4062,7 @@ export default function ChatView(props: ChatViewProps) {
             key={`queue-hold:${routeThreadKey}`}
             environmentId={activeThread.environmentId}
             threadId={activeThread.id}
+            serverConfig={serverConfig}
             canOperateThread={canOperateThread}
             disabled={isSendBusy || isResuming || activeEnvironmentUnavailable}
             workspaceMissing={missingWorkspace !== null}
