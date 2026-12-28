@@ -495,12 +495,21 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
 
         // Explicit removal of non-platform entry clears targets, cache, and owned data.
         Connection.seedServerConfigCache(removable),
+        Connection.storeAttemptedSettle(box),
+        Connection.storeAttemptedSettle(removable),
         Story.Client.remove(removable),
         Connection.expectStorage(removable, {
           hasTargets: false,
           hasServerConfigCache: false,
           ownedDataCleared: true,
         }),
+        Connection.expectStoredCursors(removable, []),
+
+        // A backend that one scan misses is a disconnected machine and gets its commands later.
+        Connection.unpublishPlatform(),
+        Story.settle(4),
+        Connection.expectStorage(box, { ownedDataCleared: true }),
+        Connection.expectStoredCursors(box, [[]]),
       );
     },
   );

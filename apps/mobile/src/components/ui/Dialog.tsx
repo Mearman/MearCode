@@ -9,6 +9,9 @@ export function alert(...args: Parameters<typeof Alert.alert>): void {
   Alert.alert(...args);
 }
 
+/** iOS shows each alert after the one on screen by itself. */
+export const alertWhenFree = alert;
+
 export async function choose(title: string, choices: readonly AlertButton[]): Promise<void> {
   const m = await getMessages();
   Alert.alert(title, undefined, [...choices, { text: m(msg("Cancel")), style: "cancel" }]);
