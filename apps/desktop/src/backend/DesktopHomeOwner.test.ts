@@ -80,21 +80,37 @@ describe("DesktopHomeOwner.awaitHomeOwnershipRelease", () => {
   );
 });
 
-// A process holding the ownership lock with the command line the SSH launch script starts, or a
-// host wrapper whose child does.
-const spawnSshLaunchedOwner = (userdata: string, wrapped = false) =>
+type OwnerTopology = "on its own" | "below a wrapper" | "left by its wrapper";
+
+// A process holding the ownership lock with the command line the SSH launch script starts. A host
+// wrapper passes no signal on to the server below it, and may have ended.
+const spawnSshLaunchedOwner = (userdata: string, topology: OwnerTopology = "on its own") =>
   Effect.acquireRelease(
     Effect.promise(async () => {
       const hold = `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(`${userdata}/server-owner.sqlite`)}); db.exec("BEGIN EXCLUSIVE"); console.log(process.pid); setInterval(() => {}, 1000);`;
       const wrap = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(hold)}, ...process.argv.slice(1)], { stdio: "inherit" }); setInterval(() => {}, 1000);`;
       const child = NodeChildProcess.spawn(
         process.execPath,
-        ["-e", wrapped ? wrap : hold, "serve", "--host", "127.0.0.1", "--port", "3999"],
+        [
+          "-e",
+          topology === "on its own" ? hold : wrap,
+          "serve",
+          "--host",
+          "127.0.0.1",
+          "--port",
+          "3999",
+          "--base-dir",
+          userdata.slice(0, -"/userdata".length),
+        ],
         { stdio: ["ignore", "pipe", "inherit"] },
       );
       const holder = await new Promise<number>((resolve) =>
         child.stdout.once("data", (data) => resolve(Number(String(data)))),
       );
+      if (topology === "left by its wrapper") {
+        child.kill("SIGKILL");
+        await new Promise((resolve) => child.once("exit", resolve));
+      }
       return { child, holder };
     }),
     ({ child, holder }) =>
@@ -104,7 +120,7 @@ const spawnSshLaunchedOwner = (userdata: string, wrapped = false) =>
           process.kill(holder, "SIGKILL");
         } catch {}
       }),
-  ).pipe(Effect.map(({ child }) => child));
+  );
 
 describe("DesktopHomeOwner.reclaimHomeFromSshServer", () => {
   it.live("stops only a same-or-older server launched over SSH and holds the launch lock", () =>
@@ -112,7 +128,7 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer", () => {
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const home = userdata.slice(0, -"/userdata".length);
-        const owner = yield* spawnSshLaunchedOwner(userdata);
+        const { child: owner } = yield* spawnSshLaunchedOwner(userdata);
         const writeRuntime = (serverVersion: string) =>
           fs.writeFileString(
             `${userdata}/server-runtime.json`,
@@ -167,7 +183,7 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer without a runtime record", (
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const launchDir = `${userdata.slice(0, -"/userdata".length)}/ssh-launch/key`;
-        const owner = yield* spawnSshLaunchedOwner(userdata);
+        const { child: owner } = yield* spawnSshLaunchedOwner(userdata);
         yield* fs.makeDirectory(launchDir, { recursive: true });
         yield* fs.writeFileString(`${launchDir}/managed`, "managed\n");
         yield* fs.writeFileString(`${launchDir}/pid`, `${owner.pid}\n`);
@@ -204,7 +220,7 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer without a runtime record", (
         const fs = yield* FileSystem.FileSystem;
         const home = userdata.slice(0, -"/userdata".length);
         const launchDir = `${home}/ssh-launch/key`;
-        const owner = yield* spawnSshLaunchedOwner(userdata);
+        const { child: owner } = yield* spawnSshLaunchedOwner(userdata);
         yield* fs.makeDirectory(launchDir, { recursive: true });
         yield* fs.writeFileString(`${launchDir}/managed`, "managed\n");
         yield* fs.writeFileString(`${launchDir}/pid`, `${owner.pid}\n`);
@@ -234,20 +250,65 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer without a runtime record", (
     ),
   );
 
-  it.live("stops the server that a recorded host wrapper started", () =>
-    withTempHome((userdata) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const launchDir = `${userdata.slice(0, -"/userdata".length)}/ssh-launch/key`;
-        const wrapper = yield* spawnSshLaunchedOwner(userdata, true);
-        yield* fs.makeDirectory(launchDir, { recursive: true });
-        yield* fs.writeFileString(`${launchDir}/managed`, "managed\n");
-        yield* fs.writeFileString(`${launchDir}/pid`, `${wrapper.pid}\n`);
-        yield* fs.writeFileString(`${launchDir}/starting`, `${wrapper.pid} 0.0.0 0 timed-out\n`);
-        // Only the wrapper's child holds the home, so it is free only once that is gone too.
-        assert.isTrue(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
-      }).pipe(Effect.scoped),
+  // The states of a recorded server in docs/internals/05_remote.md.
+  const recordedStates: ReadonlyArray<{
+    readonly state: string;
+    readonly start?: string;
+    readonly published?: string;
+    readonly upgrading?: boolean;
+    readonly reclaims: boolean;
+  }> = [
+    { state: "starting", start: "0.0.0 0", reclaims: false },
+    { state: "out of time", start: "0.0.0 0 timed-out", reclaims: true },
+    { state: "out of time and newer", start: "0.0.1 0 timed-out", reclaims: false },
+    { state: "upgrading", start: "0.0.0 0 timed-out", upgrading: true, reclaims: false },
+    { state: "answered", published: "0.0.0", reclaims: true },
+    {
+      state: "answered late",
+      start: "0.0.0 0 timed-out",
+      published: "0.0.0",
+      reclaims: true,
+    },
+    { state: "answered and newer", published: "0.0.1", reclaims: false },
+  ];
+  it.live.each(
+    recordedStates.flatMap((row) =>
+      (["on its own", "below a wrapper", "left by its wrapper"] as const).map((topology) => ({
+        ...row,
+        topology,
+      })),
     ),
+  )(
+    "takes the home from a server that is $state, $topology: $reclaims",
+    ({ start, published, upgrading = false, reclaims, topology }) =>
+      withTempHome((userdata) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const launchDir = `${userdata.slice(0, -"/userdata".length)}/ssh-launch/key`;
+          const { child, holder } = yield* spawnSshLaunchedOwner(userdata, topology);
+          yield* fs.makeDirectory(launchDir, { recursive: true });
+          yield* fs.writeFileString(`${launchDir}/managed`, "managed\n");
+          yield* fs.writeFileString(`${launchDir}/pid`, `${child.pid}\n`);
+          yield* fs.writeFileString(`${launchDir}/port`, "3999\n");
+          if (start !== undefined) {
+            yield* fs.writeFileString(`${launchDir}/starting`, `${child.pid} ${start}\n`);
+          }
+          if (upgrading) {
+            yield* fs.writeFileString(
+              `${launchDir}/server.log`,
+              `${DATABASE_MIGRATIONS_STARTED_MESSAGE}\n`,
+            );
+          }
+          if (published !== undefined) {
+            yield* fs.writeFileString(
+              `${userdata}/server-runtime.json`,
+              JSON.stringify({ version: 1, pid: holder, port: 3999, serverVersion: published }),
+            );
+          }
+          // The home is free only once the server is gone, whatever happened to its wrapper.
+          assert.equal(yield* DesktopHomeOwner.reclaimHomeFromSshServer(), reclaims);
+        }).pipe(Effect.scoped),
+      ),
   );
 });
 
@@ -258,7 +319,7 @@ describe("DesktopHomeOwner.awaitHomeAvailable", () => {
         const fs = yield* FileSystem.FileSystem;
         const home = userdata.slice(0, -"/userdata".length);
         const runtimePath = `${userdata}/server-runtime.json`;
-        const owner = yield* spawnSshLaunchedOwner(userdata);
+        const { child: owner } = yield* spawnSshLaunchedOwner(userdata);
         yield* fs.makeDirectory(`${home}/ssh-launch/key`, { recursive: true });
         yield* fs.writeFileString(`${home}/ssh-launch/key/managed`, "managed\n");
         yield* fs.writeFileString(`${home}/ssh-launch/key/pid`, `${owner.pid}\n`);

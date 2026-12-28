@@ -1106,6 +1106,16 @@ const announceLockWait = (spawner: ChildProcessSpawner.ChildProcessSpawner["Serv
     );
   });
 
+const freeLoopbackPort = Effect.callback<number>((resume) => {
+  const server = NodeNet.createServer();
+  server.listen(0, "127.0.0.1", () => {
+    const address = server.address();
+    server.close(() =>
+      resume(Effect.succeed(typeof address === "object" && address ? address.port : 0)),
+    );
+  });
+});
+
 const killAfterTest = (pid: number) =>
   Effect.addFinalizer(() =>
     Effect.sync(() => {
@@ -1121,8 +1131,16 @@ const http = require("node:http");
 const path = require("node:path");
 const args = process.argv.slice(2);
 const flag = (name) => args[args.indexOf(name) + 1];
+// What the state tests set for this one process: "stubborn" ignores SIGTERM, "silent" never answers.
+const is = (behaviour) =>
+  fs.existsSync(path.join(process.env.HOME ?? "", behaviour + "-" + process.pid));
+let closing = false;
+process.on("SIGTERM", () => {
+  if (!closing && !is("stubborn")) process.exit(0);
+});
 let asked = false;
 const server = http.createServer((request, response) => {
+  if (is("silent")) return;
   // Tells a test that reads this pipe that the launch now waits for an answer.
   const pipe = path.join(process.env.HOME ?? "", "asked");
   const again = path.join(process.env.HOME ?? "", "ask-again");
@@ -1136,7 +1154,7 @@ const server = http.createServer((request, response) => {
   if (request.url === "/stop") {
     server.close();
     // A server in its teardown has already acted on SIGTERM; another one changes nothing.
-    process.on("SIGTERM", () => {});
+    closing = true;
     setInterval(() => {}, 1 << 30);
     response.setHeader("connection", "close");
   }
@@ -1150,9 +1168,17 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
   const base = flag("--base-dir");
   if (base) {
     const origin = "http://" + (host.includes(":") ? "[" + host + "]" : host) + ":" + port;
-    fs.mkdirSync(path.join(base, "userdata"), { recursive: true });
+    const userdata = path.join(base, "userdata");
+    fs.mkdirSync(userdata, { recursive: true });
+    const started = path.join(process.env.HOME ?? "", "server-pid");
+    if (fs.existsSync(started)) {
+      const { DatabaseSync } = require("node:sqlite");
+      globalThis.owner = new DatabaseSync(path.join(userdata, "server-owner.sqlite"));
+      globalThis.owner.exec("PRAGMA busy_timeout = 2000; BEGIN EXCLUSIVE;");
+      fs.writeFileSync(started, String(process.pid));
+    }
     fs.writeFileSync(
-      path.join(base, "userdata", "server-runtime.json"),
+      path.join(userdata, "server-runtime.json"),
       JSON.stringify({ version: 1, pid: process.pid, port, origin }),
     );
   }
@@ -1311,11 +1337,15 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
         yield* run("cat", `${home}/asked`);
         const pid = Number(yield* fs.readFileString(`${stateDir}/pid`));
         yield* killAfterTest(pid);
-        yield* fs.writeFileString(`${home}/.t3/ssh-launch/.start-budget`, "3600 -\n");
+        const otherConnection = `${home}/.t3/ssh-launch/other-state`;
+        yield* fs.makeDirectory(otherConnection, { recursive: true });
+        yield* fs.writeFileString(`${otherConnection}/start-budget`, "3600 -\n");
+        yield* fs.writeFileString(`${stateDir}/start-budget`, "3600 -\n");
         yield* manager.disconnectEnvironment(target);
         assert.isTrue(Result.isFailure(yield* Fiber.join(connecting)));
         assert.isFalse(yield* isRunning(pid));
-        assert.isFalse(yield* fs.exists(`${home}/.t3/ssh-launch/.start-budget`));
+        assert.isFalse(yield* fs.exists(`${stateDir}/start-budget`));
+        assert.isTrue(yield* fs.exists(`${otherConnection}/start-budget`));
         // The launch itself gives up the lock instead of starting another server.
         const launchLock = `${home}/.t3/ssh-launch/.launch.lock`;
         yield* run("flock", `${launchLock}.guard`, "true");
@@ -1421,6 +1451,37 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
         // An attempt that is still there has to reach the user as a failure.
         assert.equal(Result.isFailure(disconnected), ignoresSigterm);
         assert.equal(yield* isRunning(download), ignoresSigterm);
+      }).pipe(Effect.provide(managerLayer(sshAsLocalShell, ARCHIVE)));
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("disconnecting lets an installation it ended clean up, however long that takes", () =>
+    Effect.gen(function* () {
+      const { fs, home, sshAsLocalShell } = yield* prepare("an unrelated process");
+      yield* fs.makeDirectory(`${home}/bin`);
+      yield* fs.writeFileString(
+        `${home}/bin/curl`,
+        `#!/bin/sh\necho $$ >"$HOME/downloading"\nexec sleep 600\n`,
+      );
+      yield* fs.writeFileString(
+        `${home}/bin/rm`,
+        `#!/bin/sh\ncase "$*" in *.staging*) sleep 3 ;; esac\nPATH=/usr/bin:/bin exec rm "$@"\n`,
+      );
+      yield* fs.chmod(`${home}/bin/curl`, 0o755);
+      yield* fs.chmod(`${home}/bin/rm`, 0o755);
+      yield* runTool("mkfifo", `${home}/downloading`);
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const connecting = yield* Effect.forkChild(
+          Effect.result(manager.ensureEnvironment(target)),
+        );
+        yield* killAfterTest(Number(yield* fs.readFileString(`${home}/downloading`)));
+        yield* manager.disconnectEnvironment(target);
+        assert.isTrue(Result.isFailure(yield* Fiber.join(connecting)));
+        const left = (yield* fs.readDirectory(`${home}/.t3/runtime/versions`)).filter(
+          (name) => name.startsWith(".staging") || name.endsWith(".install.lock"),
+        );
+        assert.deepEqual(left, []);
       }).pipe(Effect.provide(managerLayer(sshAsLocalShell, ARCHIVE)));
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
@@ -1626,6 +1687,324 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
       assert.isFalse(yield* isRunning(serverPid), "the wrapper's server was left running");
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  // The states of a recorded server in docs/internals/05_remote.md, each with the server on its own,
+  // below a host wrapper that passes no signal on, and left behind by such a wrapper.
+  const topologies = ["on its own", "below a wrapper", "left by its wrapper"] as const;
+  const serverStates = {
+    starting: { start: "fresh", published: "no", silent: true, log: "" },
+    "out of time": { start: "timed-out", published: "no", silent: true, log: "" },
+    upgrading: {
+      start: "timed-out",
+      published: "no",
+      silent: true,
+      log: DATABASE_MIGRATION_PROGRESS_MESSAGE,
+    },
+    answered: { start: "none", published: "yes", silent: false, log: "" },
+    "answered late": { start: "timed-out", published: "yes", silent: false, log: "" },
+    "answered late with a Connect tunnel": {
+      start: "timed-out",
+      published: "tunnel",
+      silent: false,
+      log: "",
+    },
+    "answered and now silent": { start: "timed-out", published: "yes", silent: true, log: "" },
+    closing: { start: "none", published: "yes", silent: false, log: "" },
+  } as const;
+  type ServerState = keyof typeof serverStates;
+
+  const recordServer = (state: ServerState, topology: (typeof topologies)[number]) =>
+    Effect.gen(function* () {
+      const prepared = yield* prepare("an unrelated process");
+      const { fs, home, fakeServer, stateDir } = prepared;
+      const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const { start, published, silent, log } = serverStates[state];
+      const wrapper = `${home}/wrapper.cjs`;
+      yield* fs.writeFileString(
+        wrapper,
+        `require("node:child_process").spawn(process.execPath, [${JSON.stringify(fakeServer)}, ...process.argv.slice(2)], { stdio: "inherit" });`,
+      );
+      yield* fs.writeFileString(`${home}/server-pid`, "");
+      const port = yield* freeLoopbackPort;
+      const root = yield* realSpawner.spawn(
+        ChildProcess.make(
+          process.execPath,
+          [
+            topology === "on its own" ? fakeServer : wrapper,
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            `${port}`,
+            "--base-dir",
+            `${home}/.t3`,
+          ],
+          { env: { HOME: home }, extendEnv: true, detached: false },
+        ),
+      );
+      yield* root.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead);
+      const serverPid = Number(yield* fs.readFileString(`${home}/server-pid`));
+      yield* killAfterTest(serverPid);
+      const recordedPid = Number(root.pid);
+      if (topology === "left by its wrapper") {
+        process.kill(recordedPid, "SIGKILL");
+        yield* Effect.exit(root.exitCode);
+      }
+
+      const runtimeFile = `${home}/.t3/userdata/server-runtime.json`;
+      if (published === "no") yield* fs.remove(runtimeFile);
+      if (published === "tunnel") {
+        // As the server writes it: the tunnel's own process comes last.
+        const runtime = JSON.parse(yield* fs.readFileString(runtimeFile)) as object;
+        yield* fs.writeFileString(
+          runtimeFile,
+          `${JSON.stringify({
+            ...runtime,
+            connectTunnel: { pid: 1, hostname: "host.example.com", unreachable: false },
+          })}\n`,
+        );
+      }
+      if (state === "closing") {
+        yield* HttpClient.get(`http://127.0.0.1:${port}/stop`).pipe(
+          Effect.flatMap((response) => response.text),
+          Effect.provide(FetchHttpClient.layer),
+        );
+      }
+      if (silent) yield* fs.writeFileString(`${home}/silent-${serverPid}`, "");
+      yield* fs.makeDirectory(stateDir, { recursive: true });
+      yield* fs.writeFileString(`${stateDir}/pid`, `${recordedPid}\n`);
+      yield* fs.writeFileString(`${stateDir}/port`, `${port}\n`);
+      yield* fs.writeFileString(`${stateDir}/managed`, "managed\n");
+      yield* fs.writeFileString(`${stateDir}/server.log`, `${log}\n`);
+      if (start !== "none") {
+        const startedAt =
+          start === "fresh" ? Math.floor((yield* Clock.currentTimeMillis) / 1000) : 0;
+        yield* fs.writeFileString(
+          `${stateDir}/starting`,
+          `${recordedPid} - ${startedAt}${start === "fresh" ? "" : " timed-out"}\n`,
+        );
+      }
+      return { ...prepared, port, serverPid, recordedPid };
+    });
+
+  const eachTopology = <Row extends object>(rows: ReadonlyArray<Row>) =>
+    rows.flatMap((row) => topologies.map((topology) => ({ ...row, topology })));
+
+  describe("disconnecting", () => {
+    it.live.each(
+      eachTopology((Object.keys(serverStates) as Array<ServerState>).map((state) => ({ state }))),
+    )("stops a server that is $state, $topology", ({ state, topology }) =>
+      Effect.gen(function* () {
+        const server = yield* recordServer(state, topology);
+        const disconnected = yield* Effect.flatMap(SshTunnel.SshEnvironmentManager, (manager) =>
+          Effect.result(manager.disconnectEnvironment(target)),
+        ).pipe(Effect.provide(managerLayer(server.sshAsLocalShell, server.fakeServer)));
+        // A closing server does not act on another SIGTERM, so it is still there and reported.
+        const closing = state === "closing";
+        assert.equal(Result.isFailure(disconnected), closing);
+        assert.equal(yield* isRunning(server.serverPid), closing);
+        assert.equal(yield* server.fs.exists(`${server.stateDir}/pid`), closing);
+        assert.isFalse(topology !== "on its own" && (yield* isRunning(server.recordedPid)));
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live.each([
+      { state: "starting", killed: true },
+      { state: "out of time", killed: true },
+      { state: "upgrading", killed: false },
+      { state: "answered", killed: false },
+      { state: "answered late", killed: false },
+      { state: "answered late with a Connect tunnel", killed: false },
+      { state: "answered and now silent", killed: false },
+    ] as const)("kills a server that is $state and ignores SIGTERM: $killed", ({ state, killed }) =>
+      Effect.gen(function* () {
+        const server = yield* recordServer(state, "below a wrapper");
+        yield* server.fs.writeFileString(`${server.home}/stubborn-${server.serverPid}`, "");
+        const disconnected = yield* Effect.flatMap(SshTunnel.SshEnvironmentManager, (manager) =>
+          Effect.result(manager.disconnectEnvironment(target)),
+        ).pipe(Effect.provide(managerLayer(server.sshAsLocalShell, server.fakeServer)));
+        // Never "stopped" while the server runs, or a later launch adopts it as someone else's.
+        assert.equal(Result.isSuccess(disconnected), killed);
+        assert.equal(yield* isRunning(server.serverPid), !killed);
+        assert.equal(yield* server.fs.exists(`${server.stateDir}/pid`), !killed);
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live("leaves a server for another home alone, also below the recorded one's port", () =>
+      Effect.gen(function* () {
+        const server = yield* recordServer("answered", "below a wrapper");
+        const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const other = yield* realSpawner.spawn(
+          ChildProcess.make(
+            process.execPath,
+            ["-e", "setInterval(() => {}, 1000)", "serve", "--host", "127.0.0.1"].concat([
+              "--port",
+              `${server.port}`,
+              "--base-dir",
+              `${server.home}/.t3-dev`,
+            ]),
+          ),
+        );
+        yield* Effect.flatMap(SshTunnel.SshEnvironmentManager, (manager) =>
+          manager.disconnectEnvironment(target),
+        ).pipe(Effect.provide(managerLayer(server.sshAsLocalShell, server.fakeServer)));
+        assert.isFalse(yield* isRunning(server.serverPid));
+        assert.isTrue(yield* isRunning(Number(other.pid)));
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+  });
+
+  describe("launching", () => {
+    // The real script with its waits cut short, so that a server that never answers is given up.
+    const launchWith = (
+      server: Effect.Success<ReturnType<typeof recordServer>>,
+      options: {
+        readonly key: string;
+        readonly launcherId?: string;
+        readonly runnerChanged?: boolean;
+      },
+    ) =>
+      Effect.gen(function* () {
+        const { fs, home, fakeServer } = server;
+        const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const script = SshTunnel.buildRemoteLaunchScript({ nodeScriptPath: fakeServer })
+          .replaceAll(/"(?:60000|120000)"/gu, '"1500"')
+          .replaceAll('"2000"', '"400"')
+          .replaceAll('"$OWNER_WAITED" -ge 60', () => '"$OWNER_WAITED" -ge 1');
+        const dir = `${home}/.t3/ssh-launch/${options.key}`;
+        yield* fs.makeDirectory(dir, { recursive: true });
+        const runner = script.split("cat >\"$RUNNER_NEXT\" <<'SH'\n")[1]?.split("\nSH\n")[0];
+        assert.isDefined(runner);
+        yield* fs.writeFileString(
+          `${dir}/run-t3.sh`,
+          options.runnerChanged === true ? "another runner\n" : `${runner}\n`,
+        );
+        // The server was launched by the same app, unless the case says otherwise.
+        if (dir !== server.stateDir) {
+          yield* fs.writeFileString(`${server.stateDir}/run-t3.sh`, `${runner}\n`);
+        }
+        yield* fs.writeFileString(`${home}/launch.sh`, script);
+        const launch = yield* realSpawner.spawn(
+          ChildProcess.make("sh", [`${home}/launch.sh`, options.key, options.launcherId ?? ""], {
+            env: remoteEnv(home),
+            extendEnv: false,
+            detached: false,
+          }),
+        );
+        const read = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
+          stream.pipe(Stream.decodeText(), Stream.mkString);
+        const [stdout, stderr, exitCode] = yield* Effect.all(
+          [read(launch.stdout), read(launch.stderr), launch.exitCode.pipe(Effect.map(Number))],
+          { concurrency: "unbounded" },
+        );
+        const pid = yield* fs.readFileString(`${dir}/pid`).pipe(
+          Effect.map(Number),
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (pid !== undefined) yield* killAfterTest(pid);
+        return { dir, stdout, stderr, exitCode, pid };
+      });
+
+    it.live.each(
+      eachTopology([
+        { state: "starting", outcome: "leaves" },
+        { state: "out of time", outcome: "replaces" },
+        { state: "upgrading", outcome: "leaves" },
+        { state: "answered", outcome: "reuses" },
+        { state: "answered late", outcome: "reuses" },
+        { state: "answered late with a Connect tunnel", outcome: "reuses" },
+        { state: "answered and now silent", outcome: "leaves" },
+        { state: "closing", outcome: "replaces" },
+      ] as const),
+    )("$outcome a server that is $state, $topology", ({ state, outcome, topology }) =>
+      Effect.gen(function* () {
+        const server = yield* recordServer(state, topology);
+        const key = server.stateDir.slice(server.stateDir.lastIndexOf("/") + 1);
+        const launch = yield* launchWith(server, { key });
+        assert.equal(launch.exitCode, outcome === "leaves" ? 1 : 0, launch.stderr);
+        assert.equal(yield* isRunning(server.serverPid), outcome !== "replaces");
+        if (outcome === "leaves") {
+          assert.include(launch.stderr, `PID ${launch.pid}`);
+          assert.include([server.serverPid, server.recordedPid], launch.pid);
+        }
+        if (outcome === "reuses") assert.equal(launch.pid, server.serverPid);
+        if (outcome === "replaces") {
+          assert.isFalse(yield* isRunning(server.recordedPid));
+          assert.isTrue(launch.pid !== undefined && (yield* isRunning(launch.pid)));
+        }
+        const start = yield* server.fs
+          .readFileString(`${launch.dir}/starting`)
+          .pipe(Effect.orElseSucceed(() => ""));
+        // Only a server that has never answered is left marked as out of time.
+        assert.equal(
+          start.includes("timed-out"),
+          state === "starting" || state === "upgrading",
+          start,
+        );
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live.each([
+      { state: "starting", outcome: "leaves" },
+      { state: "out of time", outcome: "replaces" },
+      { state: "upgrading", outcome: "leaves" },
+      { state: "answered", outcome: "adopts" },
+      { state: "answered late", outcome: "adopts" },
+      { state: "answered and now silent", outcome: "leaves" },
+      { state: "closing", outcome: "leaves" },
+    ] as const)("over another connection $outcome a server that is $state", ({ state, outcome }) =>
+      Effect.gen(function* () {
+        const server = yield* recordServer(state, "below a wrapper");
+        const launch = yield* launchWith(server, { key: "other-state" });
+        assert.equal(launch.exitCode, outcome === "leaves" ? 1 : 0, launch.stderr);
+        assert.equal(yield* isRunning(server.serverPid), outcome !== "replaces");
+        assert.equal(launch.stdout.includes('"serverKind":"external"'), outcome === "adopts");
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live("a newer app replaces all of a server that answered, not only its wrapper", () =>
+      Effect.gen(function* () {
+        const server = yield* recordServer("answered late", "below a wrapper");
+        const key = server.stateDir.slice(server.stateDir.lastIndexOf("/") + 1);
+        const launch = yield* launchWith(server, { key, runnerChanged: true });
+        assert.equal(launch.exitCode, 0, launch.stderr);
+        assert.isFalse(yield* isRunning(server.serverPid));
+        assert.isFalse(yield* isRunning(server.recordedPid));
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live("an edited connection keeps the server it launched, whichever PID is on record", () =>
+      Effect.gen(function* () {
+        const server = yield* recordServer("answered late", "below a wrapper");
+        const launcherId = "a".repeat(32);
+        yield* server.fs.writeFileString(`${server.stateDir}/launcher`, `${launcherId}\n`);
+        const launch = yield* launchWith(server, { key: "edited-state", launcherId });
+        assert.equal(launch.exitCode, 0, launch.stderr);
+        assert.include(launch.stdout, '"serverKind":"managed"');
+        assert.equal(launch.pid, server.serverPid);
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live("records a server whose host wrapper ends before it answers", () =>
+      Effect.gen(function* () {
+        const { fs, home, fakeServer, sshAsLocalShell, stateDir } =
+          yield* prepare("an unrelated process");
+        const wrapper = `${home}/wrapper.cjs`;
+        yield* fs.writeFileString(`${home}/answer-delay-ms`, "1500");
+        yield* fs.writeFileString(`${home}/server-pid`, "");
+        yield* fs.writeFileString(
+          wrapper,
+          `require("node:child_process").spawn(process.execPath, [${JSON.stringify(fakeServer)}, ...process.argv.slice(2)], { stdio: "inherit", detached: true }).unref();`,
+        );
+        yield* SshTunnel.launchOrReuseRemoteServer(target, undefined, {
+          nodeScriptPath: wrapper,
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
+        const serverPid = Number(yield* fs.readFileString(`${home}/server-pid`));
+        yield* killAfterTest(serverPid);
+        assert.equal(Number(yield* fs.readFileString(`${stateDir}/pid`)), serverPid);
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+  });
 
   it.live("adopts a slow server started elsewhere instead of starting a second one", () =>
     Effect.gen(function* () {
@@ -1949,16 +2328,6 @@ const canBind = (port) =>
       return false;
     }
   };
-
-  const freeLoopbackPort = Effect.callback<number>((resume) => {
-    const server = NodeNet.createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() =>
-        resume(Effect.succeed(typeof address === "object" && address ? address.port : 0)),
-      );
-    });
-  });
 
   const runScript = (home: string, args: ReadonlyArray<string>) =>
     Effect.gen(function* () {
