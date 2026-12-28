@@ -206,7 +206,8 @@ import {
   movedThreadRefusal,
   validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
-import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
+import { withoutToolInputSecrets } from "./toolInputSecrets.ts";
+import { withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
@@ -1433,19 +1434,6 @@ function jsonText(value: unknown): string {
   }
 }
 
-// Thread reads show a webhook's signing secret as withheld.
-
-const asRecord = (value: unknown) =>
-  typeof value === "object" && value !== null ? (value as Readonly<Record<string, unknown>>) : null;
-
-function withoutWebhookSigningSecret(toolInput: unknown): unknown {
-  const input = asRecord(toolInput);
-  const schedule = asRecord(input?.schedule);
-  const signature = asRecord(schedule?.signature);
-  if (typeof signature?.secret !== "string") return toolInput;
-  return { ...input, schedule: { ...schedule, signature: { ...signature, secret: WITHHELD } } };
-}
-
 const COMMAND_PREFIX = "$ ";
 
 function turnItemText(item: OrchestrationV2TurnItem): string | null {
@@ -1547,7 +1535,7 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
     case "dynamic_tool":
       return jsonText({
         toolName: item.toolName,
-        input: withoutWebhookSigningSecret(item.input),
+        input: withoutToolInputSecrets(item.toolName, item.input),
         output: item.output,
         outputExpired: item.outputExpired,
       });

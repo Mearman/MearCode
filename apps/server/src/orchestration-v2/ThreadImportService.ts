@@ -443,9 +443,29 @@ const make = Effect.gen(function* () {
         return landed === null;
       }),
     );
-    const runId = yield* startContinuation(threadId, input);
+    const runId = yield* startContinuation(threadId, {
+      ...input,
+      ...(input.continuationPrompt === undefined || input.nativeSession === undefined
+        ? {}
+        : { continuationPrompt: input.continuationPrompt + (yield* folderNote(threadId, input)) }),
+    });
     return { threadId, projectId: input.projectId, created, runId };
   });
+
+  /** The history that came along names the folders of the machine it was written on. */
+  const folderNote = (
+    threadId: ThreadId,
+    input: Parameters<ThreadImportService["Service"]["importThread"]>[0],
+  ) =>
+    threads.getThreadShell(threadId).pipe(
+      Effect.map((thread) => thread?.worktreePath ?? input.sessions?.cwd),
+      Effect.orElseSucceed(() => undefined),
+      Effect.map((folder) =>
+        folder === undefined
+          ? ""
+          : `\n\nThis thread now works in ${folder}. Paths from before this message are from the other machine: find the same files here.`,
+      ),
+    );
 
   /** Sends the continuation prompt once; a retry replays the same command. */
   const startContinuation = (
