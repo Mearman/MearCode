@@ -768,6 +768,22 @@ it.live("keeps a worktree while another project's folder lies inside it", () =>
       assert.include((yield* remove(plain).pipe(Effect.flip)).message, "still used");
       assert.isTrue(yield* fileSystem.exists(plain));
 
+      // One without an id that can be read is in no list, but its folder is still a person's.
+      state.otherProjectRoots = [];
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO projection_projects ${sql.insert({
+        project_id: "",
+        title: "Lost",
+        workspace_root: path.join(plain, "nested"),
+        scripts_json: "[]",
+        created_at: "2026-03-24T00:00:00.000Z",
+        updated_at: "2026-03-24T00:00:00.000Z",
+      })}`;
+      const refused = yield* Effect.exit(remove(plain));
+      assert.isTrue(yield* fileSystem.exists(plain));
+      assert.include((yield* Effect.flip(refused)).message, 'still used by the project "Lost"');
+      yield* sql`DELETE FROM projection_projects`;
+
       // Removing a task folder's project folder takes its repositories' worktrees with it.
       const { taskFolder } = yield* create("feature", [{ path: api }]);
       state.otherProjectRoots = [taskFolder.repositories[0]!.worktreePath];

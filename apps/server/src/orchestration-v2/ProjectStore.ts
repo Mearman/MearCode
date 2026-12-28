@@ -18,7 +18,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { UNREADABLE_WORKTREE_PATH } from "./ThreadRow.ts";
+import { UNREADABLE_PROJECT_ID, UNREADABLE_WORKTREE_PATH } from "./ThreadRow.ts";
 
 export class ProjectStoreV2Error extends Schema.TaggedError<ProjectStoreV2Error>()(
   "ProjectStoreV2Error",
@@ -90,7 +90,8 @@ const PROJECT_FIELDS = Object.keys(COLUMNS).filter(isProjectField);
 
 const EPOCH = "1970-01-01T00:00:00.000Z";
 /** What a row holds, as stored, in place of a column that did not decode. */
-const STAND_INS: Omit<typeof ProjectDbRow.Encoded, "projectId"> = {
+const STAND_INS: typeof ProjectDbRow.Encoded = {
+  projectId: UNREADABLE_PROJECT_ID,
   title: "Unreadable title",
   hasCustomTitle: 0,
   workspaceRoot: UNREADABLE_WORKTREE_PATH,
@@ -117,7 +118,10 @@ const decodeColumn = new Map(
   ]),
 );
 
-/** Reads a project, column by column when its row does not decode as a whole. */
+/**
+ * Reads a project, column by column when its row does not decode as a whole. A project is nothing
+ * without its id, so `selectRows` leaves out a row that names it as unreadable.
+ */
 const readProjectRow = Effect.fnUntraced(function* (row: Record<string, unknown>) {
   const whole = yield* Effect.result(decodeRow(row));
   if (whole._tag === "Success") return whole.success satisfies ProjectRow;
@@ -126,12 +130,21 @@ const readProjectRow = Effect.fnUntraced(function* (row: Record<string, unknown>
     return decode === undefined || Exit.isFailure(decode({ [field]: row[field] }));
   });
   const readable = { ...row };
-  for (const field of unreadableFields) {
-    // A project is nothing without its id.
-    if (field === "projectId") return yield* whole.failure;
-    readable[field] = STAND_INS[field];
-  }
+  for (const field of unreadableFields) readable[field] = STAND_INS[field];
   return { ...(yield* decodeRow(readable)), unreadableFields } satisfies ProjectRow;
+});
+
+const hasLostId = (row: ProjectRow) => row.unreadableFields?.includes("projectId") === true;
+
+const decodeId = Schema.decodeUnknownExit(ProjectId);
+/** How many live projects no list shows, because their id cannot be read. */
+export const countProjectsWithoutId = Effect.fn("ProjectStore.countProjectsWithoutId")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  const rows = yield* sql<{ readonly project_id: unknown }>`
+    SELECT project_id FROM projection_projects WHERE deleted_at IS NULL
+  `;
+  return rows.filter((row) => Exit.isFailure(decodeId(row.project_id))).length;
 });
 
 function toShell(row: ProjectRow): OrchestrationProjectShell {
@@ -181,6 +194,14 @@ export class ProjectStoreV2 extends Context.Service<
       readonly projectIds?: ReadonlyArray<ProjectId>;
       readonly workspaceRoots?: ReadonlyArray<string>;
     }) => Effect.Effect<ReadonlyArray<OrchestrationProjectShell>, ProjectStoreV2Error>;
+    /**
+     * The folders of live projects that no list shows, because their id cannot be read. A person's
+     * work is still in them, so whatever deletes a folder has to look at them too.
+     */
+    readonly listFoldersWithoutProjectId: () => Effect.Effect<
+      ReadonlyArray<Pick<ProjectRow, "title" | "workspaceRoot">>,
+      ProjectStoreV2Error
+    >;
   }
 >()("t3/orchestration-v2/ProjectStore/ProjectStoreV2") {}
 
@@ -189,7 +210,7 @@ export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const encodeRow = Schema.encodeEffect(ProjectDbRow);
 
-  const selectRows = (request: {
+  const selectAllRows = (request: {
     readonly projectId?: ProjectId;
     readonly projectIds?: ReadonlyArray<ProjectId>;
     readonly workspaceRoot?: string;
@@ -227,7 +248,12 @@ export const make = Effect.gen(function* () {
           : [sql.in("workspace_root", request.workspaceRoots)]),
       ])}
       ORDER BY created_at ASC, project_id ASC
-    `.pipe(Effect.flatMap((rows) => Effect.forEach(rows, readProjectRow)));
+    `.pipe(
+      Effect.flatMap((rows) => Effect.forEach(rows, readProjectRow)),
+      Effect.map((rows): ReadonlyArray<ProjectRow> => rows),
+    );
+  const selectRows = (request: Parameters<typeof selectAllRows>[0]) =>
+    Effect.map(selectAllRows(request), (rows) => rows.filter((row) => !hasLostId(row)));
 
   // An unreadable column keeps its stored value, since the row only holds a stand-in for it.
   const upsertRow = ({ unreadableFields = [], ...row }: ProjectRow) =>
@@ -400,6 +426,21 @@ export const make = Effect.gen(function* () {
   );
 
   return ProjectStoreV2.of({
+    listFoldersWithoutProjectId: Effect.fn("ProjectStoreV2.listFoldersWithoutProjectId")(
+      function () {
+        return selectAllRows({ includeDeleted: false }).pipe(
+          NodeSqliteClient.readOnly,
+          Effect.map((rows) =>
+            rows.flatMap((row) =>
+              hasLostId(row) && !row.unreadableFields?.includes("workspaceRoot")
+                ? [{ title: row.title, workspaceRoot: row.workspaceRoot }]
+                : [],
+            ),
+          ),
+          mapError("listFoldersWithoutProjectId"),
+        );
+      },
+    ),
     apply,
     get,
     list,

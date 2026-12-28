@@ -1954,10 +1954,14 @@ const make = Effect.gen(function* () {
         : [taskFolder.root, ...taskFolder.repositories.map((entry) => entry.worktreePath)],
       withRealPath,
     )).flat();
-    const shells = yield* projects
-      .listShells()
-      .pipe(Effect.mapError(fail("remove", "Could not check which projects use the worktree")));
-    for (const project of shells) {
+    const [shells, unlisted] = yield* Effect.all([
+      projects.listShells(),
+      projects.listFoldersWithoutProjectId(),
+    ]).pipe(Effect.mapError(fail("remove", "Could not check which projects use the worktree")));
+    const users: ReadonlyArray<
+      Pick<(typeof shells)[number], "title" | "workspaceRoot" | "unreadableFields">
+    > = [...shells, ...unlisted];
+    for (const project of users) {
       if (project.unreadableFields?.includes("workspaceRoot")) {
         return yield* new TaskFolderError({
           operation: "remove",

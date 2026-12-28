@@ -9,6 +9,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import { readUnreadableRecords } from "./RecordHealing.ts";
 
 it.layer(ProjectStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)))(
   "ProjectStoreV2",
@@ -153,6 +154,48 @@ it.layer(ProjectStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemor
           assert.deepEqual(repaired?.scripts, scripts);
           assert.isUndefined(repaired?.unreadableFields);
         }),
+    );
+
+    it.effect("lists the other projects while one has no id to read, and counts that one", () =>
+      Effect.gen(function* () {
+        const projects = yield* ProjectStore.ProjectStoreV2;
+        const sql = yield* SqlClient.SqlClient;
+        const before = yield* projects.listShells();
+        const insert = (id: string | Uint8Array, root: string) =>
+          sql`INSERT INTO projection_projects ${sql.insert({
+            project_id: id,
+            title: `At ${root}`,
+            workspace_root: root,
+            scripts_json: "[]",
+            created_at: "2026-03-24T00:00:00.000Z",
+            updated_at: "2026-03-24T00:00:00.000Z",
+          })}`;
+        yield* insert("project-beside-lost-ids", "/tmp/beside");
+        yield* insert("", "/tmp/blank-id");
+        yield* insert(new Uint8Array([7]), "/tmp/byte-id");
+        // Without an id and a folder, nothing is left that could be in use.
+        yield* insert("  ", "");
+        const shells = yield* projects.listShells();
+        assert.sameMembers(
+          shells.map((shell) => shell.id),
+          [...before.map((shell) => shell.id), ProjectId.make("project-beside-lost-ids")],
+        );
+        assert.lengthOf(yield* projects.list({ includeDeleted: true }), shells.length);
+        assert.isTrue(Option.isNone(yield* projects.findActiveByWorkspaceRoot("/tmp/blank-id")));
+        assert.sameDeepMembers(
+          [...(yield* projects.listFoldersWithoutProjectId())],
+          ["/tmp/blank-id", "/tmp/byte-id"].map((workspaceRoot) => ({
+            title: `At ${workspaceRoot}`,
+            workspaceRoot,
+          })),
+        );
+        const unreadable = yield* readUnreadableRecords(sql);
+        assert.deepEqual(unreadable?.records, [{ kind: "projects", count: 3 }]);
+        assert.include(unreadable?.message, "3 projects");
+        yield* sql`DELETE FROM projection_projects WHERE trim(project_id) = ''
+          OR typeof(project_id) = 'blob'`;
+        assert.isUndefined(yield* readUnreadableRecords(sql));
+      }),
     );
 
     it.effect(

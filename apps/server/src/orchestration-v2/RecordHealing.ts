@@ -31,6 +31,7 @@ import * as SqlError from "effect/sql/SqlError";
 
 import { isImportedHome } from "../homeImport/importedHome.ts";
 import { HEAL_NOTE_PREFIX } from "./healNote.ts";
+import { countProjectsWithoutId } from "./ProjectStore.ts";
 import {
   ENDED,
   STORED_RECORD_NAMES,
@@ -765,11 +766,16 @@ export const readUnreadableRecords = Effect.fn("RecordHealing.readUnreadableReco
     const row = rows.find((candidate) => candidate.record_kind === kind);
     return row === undefined ? [] : [{ kind, count: row.count }];
   });
-  if (records.length === 0) return undefined;
-  const counts = listOf(records.map(({ kind, count }) => countOf(kind, count)));
+  // The healer has no table of projects: such a row stays where it is, and no list shows it.
+  const projects = yield* countProjectsWithoutId(sql);
+  if (records.length === 0 && projects === 0) return undefined;
+  const counts = listOf([
+    ...records.map(({ kind, count }) => countOf(kind, count)),
+    ...(projects === 0 ? [] : [`${projects} ${projects === 1 ? "project" : "projects"}`]),
+  ]);
   return {
     message: `This version cannot read ${counts}. The originals are kept in the database.`,
-    records,
+    records: [...records, ...(projects === 0 ? [] : [{ kind: "projects", count: projects }])],
   } satisfies ServerUnreadableRecords;
 });
 

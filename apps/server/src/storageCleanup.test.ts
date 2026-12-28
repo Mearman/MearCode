@@ -388,6 +388,7 @@ const cleanupFixture = (
     let deletedThreads: ReadonlyArray<object> = [];
     let storedWorktreePaths: string[] = [worktree];
     let projectRoots = [repo];
+    let unlistedRoots: string[] = [];
     let editBeforeRemoval = false;
     let pendingSettleThreadIds: ReadonlyArray<string> = [];
     let openSessionCwd: string | null = null;
@@ -447,6 +448,8 @@ const cleanupFixture = (
                 : {}),
             })),
           ),
+        listFoldersWithoutProjectId: () =>
+          Effect.sync(() => unlistedRoots.map((workspaceRoot) => ({ title: "", workspaceRoot }))),
       } as unknown as ProjectStore.ProjectStoreV2["Service"]),
       Effect.provideService(ProjectionStore.ProjectionStoreV2, {
         getShellSnapshot: (input?: { location?: string }) =>
@@ -680,8 +683,9 @@ const cleanupFixture = (
       setStoredWorktreePaths: (paths: string[]) => {
         storedWorktreePaths = paths;
       },
-      setProjectRoots: (roots: string[]) => {
+      setProjectRoots: (roots: string[], unlisted: string[] = []) => {
         projectRoots = roots;
+        unlistedRoots = unlisted;
       },
       setSessionLive: (live: boolean) => {
         sessionLive = live;
@@ -2814,6 +2818,10 @@ describe("deleted thread worktrees", () => {
           reason: "A project's folder cannot be read",
         }),
       ]);
+      expect(yield* fixture.fs.exists(folder)).toBe(true);
+      // A project whose id cannot be read is in no list, but its folder is still in use.
+      fixture.setProjectRoots([scratchRoot], [`${folder}/project`]);
+      yield* fixture.service.runNow;
       expect(yield* fixture.fs.exists(folder)).toBe(true);
       fixture.setProjectRoots([scratchRoot]);
       yield* fixture.service.runNow;

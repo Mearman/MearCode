@@ -709,7 +709,12 @@ const make = Effect.gen(function* () {
   const readThreads = Effect.fn("StorageCleanup.readThreads")(function* () {
     const snapshot = yield* projections.getShellSnapshot().pipe(NodeSqliteClient.readOnly);
     const projects = yield* projectStore.listShells();
-    return { projects, threads: [...snapshot.threads, ...snapshot.archivedThreads] };
+    const projectFolders = [...projects, ...(yield* projectStore.listFoldersWithoutProjectId())];
+    return {
+      projects,
+      projectFolders,
+      threads: [...snapshot.threads, ...snapshot.archivedThreads],
+    };
   });
 
   /** Why the paths may hold a project's own folder, or null when they do not. */
@@ -2222,7 +2227,12 @@ const make = Effect.gen(function* () {
         // Re-read this path's threads and sessions so new activity cancels removal. Screening before
         // the lease reuses the sweep's snapshot; the check under the lease reads everything again.
         const blockedSinceCheck = Effect.fnUntraced(function* (fresh: boolean) {
-          const latestProjects = fresh ? yield* projectStore.listShells() : snapshot.projects;
+          const latestProjects = fresh
+            ? [
+                ...(yield* projectStore.listShells()),
+                ...(yield* projectStore.listFoldersWithoutProjectId()),
+              ]
+            : snapshot.projectFolders;
           const rootReason = yield* projectRootReason(
             guardedPaths,
             [project, ...latestProjects],
@@ -2587,7 +2597,7 @@ const make = Effect.gen(function* () {
         if (pathReason !== null) return keep(pathReason);
         const rootReason = yield* projectRootReason(
           worktreePaths,
-          [project, ...snapshot.projects],
+          [project, ...snapshot.projectFolders],
           projectRealPaths,
         );
         if (rootReason !== null) return keep(rootReason);
