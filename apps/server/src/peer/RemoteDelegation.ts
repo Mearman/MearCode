@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type {
+  OrchestrationV2ProviderFailure,
   OrchestrationV2RemoteTaskChild,
   OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
@@ -19,6 +20,7 @@ import {
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpTaskCancelResult,
+  type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
@@ -39,7 +41,13 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
-import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
+import { MAX_PROVIDER_FAILURE_MESSAGE_LENGTH } from "@t3tools/provider-core/server/failure";
+import {
+  failedTaskText,
+  unclassifiedTaskFailure,
+  withExecutedModelNote,
+} from "@t3tools/provider-core/server/subagentProjection";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
 
@@ -785,6 +793,7 @@ const make = Effect.gen(function* () {
     answer?: {
       readonly runId: RunId;
       readonly executedModel: string | undefined;
+      readonly failure: OrchestrationV2ProviderFailure | undefined;
     },
   ) {
     const attempt = yield* random.uuidV4();
@@ -796,6 +805,9 @@ const make = Effect.gen(function* () {
         taskId,
         status,
         result,
+        ...(status === "failed"
+          ? { failure: answer?.failure ?? unclassifiedTaskFailure(boundedFailureMessage(result)) }
+          : {}),
         ...(stoppedThere === undefined ? {} : { stoppedThere }),
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(answer === undefined ? {} : { remoteResultRunId: answer.runId }),
@@ -906,6 +918,7 @@ const make = Effect.gen(function* () {
     let reply: OrchestratorMcpThreadTimelineItem | undefined;
     let error: OrchestratorMcpThreadTimelineItem | undefined;
     let run: OrchestratorMcpThreadRun | undefined;
+    let limit: ThreadLimit | undefined;
     let olderRuns: ReadonlySet<RunId> = new Set();
     let seen = false;
     let oldest: OrchestratorMcpThreadTimelineItem | undefined;
@@ -931,6 +944,7 @@ const make = Effect.gen(function* () {
       }
       // Nothing is newer than the newest page, so this peer ignored the cursor and read forward.
       if (beforePosition === Number.MAX_SAFE_INTEGER && read.hasMore) return undefined;
+      limit ??= threadLimit(read.thread, runId);
       const current = read.recentRuns.find((candidate) => candidate.runId === runId);
       if (current !== undefined) {
         run = current;
@@ -960,7 +974,7 @@ const make = Effect.gen(function* () {
         oldest = undefined;
       }
     }
-    return { reply, error, run };
+    return { reply, error, run, limit };
   });
 
   /** The same for a peer too old to page backwards: scans the thread from its start. */
@@ -978,6 +992,7 @@ const make = Effect.gen(function* () {
     // older peers refuse -1.
     let afterPosition = 0;
     let run: OrchestratorMcpThreadRun | undefined;
+    let limit: ThreadLimit | undefined;
     let remainingItems = 0;
     let tailProbed = false;
     while (true) {
@@ -992,6 +1007,7 @@ const make = Effect.gen(function* () {
         afterPosition,
       });
       run ??= read.recentRuns.find((candidate) => candidate.runId === runId);
+      limit ??= threadLimit(read.thread, runId);
       reply =
         read.items.findLast(
           (item) => item.type === "assistant_message" && (runId === null || item.runId === runId),
@@ -1026,13 +1042,14 @@ const make = Effect.gen(function* () {
       afterPosition = read.nextPosition;
       remainingItems = read.thread.itemCount - afterPosition - 1;
     }
-    return { reply, error, run };
+    return { reply, error, run, limit };
   });
 
   /**
    * The last reply `runId` gave on the task's thread there, which is its
-   * result, read whole however long it is. A failed run prefers its error
-   * from the activity view over an earlier reply, without taking another run's.
+   * result, read whole however long it is. A failed run gives its failure from
+   * the activity view, with its last reply marked as text from before it, and
+   * never takes another run's.
    * Led by a note when its provider reported running another model than it asked for.
    */
   const lastReply = Effect.fn("RemoteDelegation.lastReply")(function* (
@@ -1045,30 +1062,50 @@ const make = Effect.gen(function* () {
     const newestFirst = yield* findNewestFirst(scope, remote, runId, failed).pipe(
       Effect.catchIf(PeerForwarding.refusesBeforePosition, () => Effect.undefined),
     );
-    const { run, error, ...found } =
+    const { run, error, limit, ...found } =
       newestFirst ?? (yield* findOldestFirst(scope, remote, runId, failed, probeSuccess));
-    const reply = error ?? found.reply;
     const executedModel = run?.executedModel ?? undefined;
-    if (reply === undefined) return { text: undefined, executedModel };
-    let text = reply.text ?? "";
-    let textOffset = reply.textTruncated ? (reply.nextTextOffset ?? null) : null;
-    while (textOffset !== null) {
-      const rest = yield* forwarding.readThread(scope, remote.environmentId, {
-        threadId: remote.threadId,
-        itemId: reply.itemId,
-        textOffset,
-        maxCharsPerItem: 20_000,
-        runLimit: 1,
-      });
-      const part = rest.items[0];
-      if (part === undefined) break;
-      text += part.text ?? "";
-      textOffset = part.textTruncated ? (part.nextTextOffset ?? null) : null;
+    const withModel = (text: string) =>
+      run === undefined ? text : withExecutedModelNote(text, run.model, run.executedModel);
+    const readWhole = Effect.fnUntraced(function* (item: OrchestratorMcpThreadTimelineItem) {
+      let text = item.text ?? "";
+      let textOffset = item.textTruncated ? (item.nextTextOffset ?? null) : null;
+      while (textOffset !== null) {
+        const rest = yield* forwarding.readThread(scope, remote.environmentId, {
+          threadId: remote.threadId,
+          itemId: item.itemId,
+          textOffset,
+          maxCharsPerItem: 20_000,
+          runLimit: 1,
+        });
+        const part = rest.items[0];
+        if (part === undefined) break;
+        text += part.text ?? "";
+        textOffset = part.textTruncated ? (part.nextTextOffset ?? null) : null;
+      }
+      return text;
+    });
+    const message = !failed ? undefined : error === undefined ? NO_ERROR : yield* readWhole(error);
+    // The search ends at the error, and the reply before it can be on an older page.
+    const reply =
+      found.reply ??
+      (error === undefined || newestFirst === undefined
+        ? undefined
+        : (yield* findNewestFirst(scope, remote, runId, false))?.reply);
+    const said = reply === undefined ? undefined : yield* readWhole(reply);
+    if (message === undefined) {
+      return {
+        text: said === undefined ? undefined : withModel(said),
+        executedModel,
+        failure: undefined,
+      };
     }
-    return {
-      text: run === undefined ? text : withExecutedModelNote(text, run.model, run.executedModel),
-      executedModel,
+    const failure: OrchestrationV2ProviderFailure = {
+      ...unclassifiedTaskFailure(boundedFailureMessage(message)),
+      ...limit,
+      ...error?.failure,
     };
+    return { text: withModel(failedTaskText(message, said)), executedModel, failure };
   });
 
   /**
@@ -1391,7 +1428,11 @@ const make = Effect.gen(function* () {
         const reply =
           owner?.result == null
             ? yield* lastReply(scope, remote, runId, status === "failed", status === "completed")
-            : { text: owner.result, executedModel: owner.executedModel };
+            : {
+                text: owner.result,
+                executedModel: owner.executedModel,
+                failure: owner.failure,
+              };
         yield* complete(
           parentThreadId,
           taskId,
@@ -1399,7 +1440,7 @@ const make = Effect.gen(function* () {
           reply.text ?? noReply,
           "ran-out",
           undefined,
-          { runId, executedModel: reply.executedModel },
+          { runId, executedModel: reply.executedModel, failure: reply.failure },
         );
       }),
     );
@@ -1614,6 +1655,27 @@ const failOnDefect = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       Effect.andThen(Effect.fail(new Cause.UnknownError(defect, "A follower hit a defect."))),
     ),
   );
+
+/** A failed run there that recorded no error. */
+const NO_ERROR = "The thread in the linked environment failed without an error.";
+
+/** The failure's message is a part of the result, which keeps the whole text. */
+const boundedFailureMessage = (text: string) =>
+  graphemePrefix(text.trim(), MAX_PROVIDER_FAILURE_MESSAGE_LENGTH).trim() || NO_ERROR;
+
+type ThreadLimit = Partial<Pick<OrchestrationV2ProviderFailure, "class" | "resetAt">>;
+
+/** What an older peer, whose items say nothing about their failure, still tells of its last run. */
+const threadLimit = (
+  thread: OrchestratorMcpThreadReadResult["thread"],
+  runId: RunId | null,
+): ThreadLimit | undefined =>
+  runId === null || thread.latestRunId !== runId || thread.lastErrorClass == null
+    ? undefined
+    : {
+        class: thread.lastErrorClass,
+        ...(thread.usageLimitResetAt == null ? {} : { resetAt: thread.usageLimitResetAt }),
+      };
 
 const isTerminal = (status: string) =>
   status === "completed" ||

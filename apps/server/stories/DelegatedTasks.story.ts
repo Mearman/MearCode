@@ -642,7 +642,6 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
           resetInMs: 60 * 60_000,
         }),
       ),
-      Story.when(Thread.stop(child)),
       // The wake says which it is and when the limit ends, and keeps the text apart from both.
       Story.turnStarts(
         parent,

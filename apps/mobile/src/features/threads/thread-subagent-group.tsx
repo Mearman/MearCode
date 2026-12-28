@@ -75,6 +75,7 @@ export function ThreadSubagentGroup(props: {
       startedAt: live?.startedAt ?? item.startedAt,
       completedAt: live?.completedAt ?? item.completedAt,
       result: live?.result ?? item.result,
+      failure: live?.failure ?? item.failure,
       progress: live?.progress ?? item.progress,
     };
   });

@@ -2299,9 +2299,14 @@ it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"]
             yield* Deferred.await(thread.interruptedOnce);
             expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
           } else {
+            const label = "\n\nLast assistant message before the run failed:\n\n";
             expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
               status: "failed",
-              result,
+              result:
+                scenario === "reply-fallback"
+                  ? `The thread in the linked environment failed without an error.${label}${result}`
+                  : `${result}${label}${"discarded history ".repeat(120)}`,
+              failure: { class: scenario === "reply-fallback" ? "unknown" : "provider_error" },
             });
           }
           const pages = reads.filter((read) => read.itemId === undefined && read.limit === 100);
@@ -2314,7 +2319,11 @@ it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"]
           if (scenario === "tail-error") expect(pages).toHaveLength(1);
           const refills = reads.filter((read) => read.itemId !== undefined);
           expect(refills[0]).toMatchObject({ itemId: "selected", textOffset: middle ? 1 : 20_000 });
-          if (scenario !== "cancel-refill") expect(refills).toHaveLength(middle ? 3 : 2);
+          // A reply from before the error, on a page that carries no whole texts, is one more.
+          if (scenario !== "cancel-refill")
+            expect(refills).toHaveLength(
+              { "tail-error": 2, "middle-error": 4, "reply-fallback": 3 }[scenario],
+            );
         }),
       ).pipe(
         Effect.provide(NodeHttpServer.layerTest),

@@ -288,6 +288,7 @@ export function projectedSubagentsToRuntime(
     readonly childThreadId?: string | null | undefined;
     readonly workflow?: OrchestrationV2SubagentWorkflow | undefined;
     readonly result: string | null;
+    readonly failure?: OrchestrationV2Subagent["failure"];
     readonly startedAt: DateTime.Utc | null;
     readonly completedAt: DateTime.Utc | null;
     readonly updatedAt: DateTime.Utc;
@@ -312,7 +313,10 @@ export function projectedSubagentsToRuntime(
       progress: subagent.progress ?? null,
       lastToolName: null,
       result: subagent.result,
-      error: subagent.status === "failed" ? (subagent.result ?? null) : null,
+      error:
+        subagent.status === "failed"
+          ? (subagent.failure?.message ?? subagent.result ?? null)
+          : null,
       outputFile: null,
       parentAgentId: null,
       agentIndex: null,
