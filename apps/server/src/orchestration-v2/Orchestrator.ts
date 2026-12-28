@@ -21985,6 +21985,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Startup holds the queue again and settles whatever still carries either mark, so both
           // outlast the queue's start.
           yield* clearMark;
+          // Archiving left the queue waiting, so startup settles it once the thread is unarchived.
+          if (thread.archivedAt !== null) return;
           yield* effectOutbox.markRestartContinuationSettled(
             `effect:restart-continuation:${input.sourceRunId}`,
           );
