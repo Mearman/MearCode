@@ -91,6 +91,14 @@ describe("resolveRemoteOpenState", () => {
     );
   });
 
+  it("makes no editor link into the stand-in for a folder that cannot be read", () => {
+    const linkTo = (absolutePath: string) =>
+      buildRemoteOpenUrl({ editor: "vscode", host: "sol", absolutePath });
+    expect(linkTo("/dev/null/unreadable-folder")).toBeUndefined();
+    expect(linkTo("/dev/null/unreadable-folder/src/index.ts")).toBeUndefined();
+    expect(linkTo("/dev/null/unreadable-folder-2")).toBeDefined();
+  });
+
   it.each([
     { alias: "server", username: "admin-user" },
     { alias: "admin-user@server", username: null },

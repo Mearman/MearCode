@@ -3,6 +3,7 @@ import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { buildRemoteOpenUrl, EditorId } from "@t3tools/contracts/editor";
+import { isInUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
 import { T, useGT, useMessages } from "gt-react";
 import { memo, use, useRef } from "react";
 import { BackgroundThreadContext } from "./backgroundThread";
@@ -62,7 +63,7 @@ export const OpenInPicker = memo(function OpenInPicker({
   environmentId,
   openFavoriteEditorShortcutLabel,
   availableEditors,
-  openInCwd,
+  openInCwd: requestedPath,
   openInCwdIsFile = false,
   compact = false,
   enableShortcut = true,
@@ -81,6 +82,7 @@ export const OpenInPicker = memo(function OpenInPicker({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const openInCwd = requestedPath && isInUnreadableFolder(requestedPath) ? null : requestedPath;
   const isPanel = displayMode === "panel";
   const ActionGroup = isPanel ? "div" : Group;
   const panelAnchorRef = useRef<HTMLDivElement | null>(null);

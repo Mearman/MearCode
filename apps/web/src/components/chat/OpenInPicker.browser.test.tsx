@@ -232,6 +232,20 @@ describe("previewed file targets", () => {
     await pressOpenFavorite();
     expect(state.run).toHaveBeenLastCalledWith(exact);
   });
+
+  it("offers no editor for a file of a thread whose folder cannot be read", async () => {
+    await using fixture = await setup();
+    const { renderPicker, primaryButton, pressOpenFavorite } = fixture;
+    state.allowed.add(selected);
+    await renderPicker();
+    expect(primaryButton().disabled).toBe(false);
+    await renderPicker(editors, false, {
+      openInCwd: "/dev/null/unreadable-folder/src/index.ts",
+    });
+    expect(primaryButton().disabled).toBe(true);
+    await pressOpenFavorite();
+    expect(state.run).not.toHaveBeenCalled();
+  });
 });
 
 describe("no detected editor", () => {

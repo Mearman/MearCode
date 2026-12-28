@@ -16,6 +16,7 @@ import {
   type FileManagerRevealKind,
   type LaunchEditorInput,
 } from "@t3tools/contracts/editor";
+import { isInUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import { resolveEditorCommand } from "@t3tools/shared/editor";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -1134,6 +1135,13 @@ const launchEditor = Effect.fn("externalLauncher.launchEditor")(function* (
   // Clients send `~/` host paths as written, and launches run without a shell to expand them.
   const home = yield* HostProcess.HomeDirectory;
   const cwd = expandHomePath(input.cwd, home);
+  // An editor would otherwise open an empty window on a folder that cannot exist.
+  if (isInUnreadableFolder(cwd)) {
+    return yield* new ExternalLauncherRevealTargetMissingError({
+      editor: input.editor,
+      target: cwd,
+    });
+  }
   const projectRoot =
     input.projectRoot === undefined ? undefined : expandHomePath(input.projectRoot, home);
   const launch = yield* resolveEditorLaunch({ ...input, cwd, projectRoot });

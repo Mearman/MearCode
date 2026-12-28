@@ -4,6 +4,7 @@ import {
   OrchestrationV2AppThreadJson,
   type OrchestrationV2AppThread,
 } from "@t3tools/contracts/orchestrationV2";
+import { UNREADABLE_WORKTREE_PATH } from "@t3tools/contracts/unreadableFolder";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -77,11 +78,7 @@ export const describeBlockingFields = (fields: ReadonlyArray<string>): string =>
     ),
   ].join(", ");
 
-/**
- * Stands in for a folder that could not be read, since an empty value would mean the project's own.
- * It cannot exist, because its parent is a file.
- */
-export const UNREADABLE_WORKTREE_PATH = "/dev/null/unreadable-folder";
+export { UNREADABLE_WORKTREE_PATH };
 /** Why nothing accepts the stand-in as the folder of a thread, in words for a person. */
 export const UNREADABLE_FOLDER_REFUSAL =
   "This thread's folder cannot be read, so no thread can work in it. Choose another folder.";

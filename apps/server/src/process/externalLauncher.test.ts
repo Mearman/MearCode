@@ -204,6 +204,11 @@ it.effect.skipIf(windowsHost)("opens home-relative targets using the server home
         cwd: "~/notes/todo.md:3",
         projectRoot: "~/notes",
       });
+      // The stand-in for a folder that cannot be read opens nothing.
+      const refused = yield* Effect.flip(
+        launcher.launchEditor({ editor: "vscode", cwd: "/dev/null/unreadable-folder/a.ts" }),
+      );
+      assert.equal(refused._tag, "ExternalLauncherRevealTargetMissingError");
     }).pipe(
       Effect.provide(
         layerTest({
