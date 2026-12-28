@@ -323,6 +323,8 @@ export interface ProviderSessionManagerV2Shape {
     ProviderSessionManagerV2Error
   >;
   readonly isLive: (providerSessionId: ProviderSessionId) => Effect.Effect<boolean>;
+  /** The threads that a live session serves. */
+  readonly attachedThreadIds: Effect.Effect<ReadonlySet<ThreadId>>;
   readonly close: (
     providerSessionId: ProviderSessionId,
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
@@ -4424,6 +4426,12 @@ export const layerWithOptions = (
           Ref.get(sessions).pipe(
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
           ),
+        attachedThreadIds: Ref.get(sessions).pipe(
+          Effect.map(
+            (current) =>
+              new Set([...current.values()].flatMap((entry) => [...entry.attachedThreadIds])),
+          ),
+        ),
         get: Effect.fn("ProviderSessionManager.get")(
           function* (providerSessionId, options) {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));

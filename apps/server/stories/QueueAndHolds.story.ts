@@ -1,5 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ScheduledTaskId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  type ProviderThreadId,
+  ScheduledTaskId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ThreadShell,
   QueueHoldCause,
@@ -15,6 +19,7 @@ import * as Effect from "effect/Effect";
 
 import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
 import type { Step } from "../testkit/story/Step.ts";
+import type { StoryProviderConfig } from "../testkit/story/StubAdapter.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
@@ -252,7 +257,11 @@ describe("Spec: Queue and Holds", () => {
   );
 
   describe("a session that still works beside a newer idle one on the same account", () => {
-    const twoSessions = (name: string, work = { running: true }) => {
+    const twoSessions = (
+      name: string,
+      work = { running: true },
+      config: Partial<StoryProviderConfig> = {},
+    ) => {
       const sessions: Array<string> = [];
       const account = {
         driver: "codex",
@@ -263,6 +272,7 @@ describe("Spec: Queue and Holds", () => {
           sessions.push(id);
           return Effect.sync(() => work.running && sessions[0] === id);
         },
+        ...config,
       } as const;
       return Story.make({
         name,
@@ -273,6 +283,48 @@ describe("Spec: Queue and Holds", () => {
           claude: { driver: "claudeAgent", capabilities: account.capabilities },
         },
       });
+    };
+
+    /** The provider threads of the thread's runs, in order, for calls that a later step expects. */
+    const providerThreads = (t: ThreadId) => {
+      let ids: ReadonlyArray<ProviderThreadId | null> = [];
+      return {
+        read: Story.projection(t, ({ runs }) => {
+          ids = runs.map((run) => run.providerThreadId);
+          assert.lengthOf(new Set(ids), ids.length);
+        }),
+        // The story builds its steps before any id exists.
+        interruptOf: (index: number) =>
+          Story.call(Provider.interruptTurn, {
+            threadId: t,
+            get providerThreadId() {
+              return ids[index] ?? /(?!)/;
+            },
+          }),
+      };
+    };
+    /** A switch is refused until Stop has reached the first run's session, then the message runs. */
+    const stopsTheWork = (
+      t: ThreadId,
+      work: { running: boolean },
+      opensSession: ReadonlyArray<Step> = [],
+    ) => {
+      const threads = providerThreads(t);
+      return [
+        threads.read,
+        Story.when(Thread.switchProvider(t, altModel)),
+        Story.rejected("OrchestratorDispatchError", /background agents or commands/),
+        Story.when(Thread.stop(t)),
+        threads.interruptOf(0),
+        Story.projection(t, () => {
+          work.running = false;
+        }),
+        Story.succeed(Provider.interruptTurn),
+        Story.when(Thread.switchProvider(t, altModel)),
+        Story.when(Thread.send(t, "after")),
+        ...opensSession,
+        ...Story.turnStarts(t, /after/),
+      ];
     };
 
     it.effect("holds a message that leaves the account after a scheduled fresh run", () => {
@@ -349,6 +401,7 @@ describe("Spec: Queue and Holds", () => {
       const work = { running: true };
       const story = twoSessions("queue-busy-behind-stop", work);
       const t1 = Thread.ref("busy-behind-stop");
+      const threads = providerThreads(t1);
       const tasks = (p: OrchestrationV2ThreadShell) =>
         (p.pendingBackgroundTasks ?? []).map(({ taskId }) => taskId);
       return story(
@@ -370,10 +423,12 @@ describe("Spec: Queue and Holds", () => {
         Story.rejected("OrchestratorDispatchError", /background agents or commands/),
         Story.shell(t1, (shell) => assert.deepEqual(tasks(shell), ["wakeup"])),
 
+        threads.read,
         Story.when(Thread.stop(t1)),
-        Story.call(Provider.interruptTurn, { threadId: t1 }),
+        // The schedule's own session first, then the one that still works.
+        threads.interruptOf(1),
         Story.succeed(Provider.interruptTurn),
-        Story.call(Provider.interruptTurn, { threadId: t1 }),
+        threads.interruptOf(0),
         Story.projection(t1, () => {
           work.running = false;
         }),
@@ -384,6 +439,98 @@ describe("Spec: Queue and Holds", () => {
         Story.runs(t1, ["completed", "completed", "running"]),
       );
     });
+
+    // Stop acts on the latest run, and neither of these ever got a provider turn.
+    it.effect("stops the work after a queued message for another account was removed", () => {
+      const work = { running: true };
+      const story = twoSessions("queue-busy-behind-removed", work);
+      const t1 = Thread.ref("busy-behind-removed");
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.queue(t1, "other account", { modelSelection: altModel })),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed", "queued:held"]),
+        Story.when(Thread.cancelQueued(t1)),
+        Story.runs(t1, ["completed", "cancelled:held"]),
+
+        ...stopsTheWork(t1, work),
+        Story.runs(t1, ["completed", "cancelled:held", "running"]),
+      );
+    });
+
+    it.effect("stops the work after a scheduled fresh run failed to open its session", () => {
+      const work = { running: true };
+      const story = twoSessions("queue-busy-behind-failed-open", work, { scriptOpenSession: true });
+      const t1 = Thread.ref("busy-behind-failed-open");
+      const failsToOpen = [
+        Story.call(Provider.openSession, { threadId: t1 }),
+        Story.fail(Provider.openSession, Provider.openSessionError("no session")),
+      ];
+      return story(
+        Story.when(Thread.create(t1)),
+        Story.when(Thread.send(t1, "active")),
+        Story.call(Provider.openSession, { threadId: t1 }),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(t1, "active"),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.when(
+          Thread.send(t1, "daily check", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+        ...failsToOpen,
+        ...(["100 millis", "200 millis", "400 millis", "800 millis"] as const).flatMap((delay) => [
+          Story.advance(delay),
+          ...failsToOpen,
+        ]),
+        Story.runs(t1, ["completed", "failed"]),
+
+        ...stopsTheWork(t1, work, [
+          Story.call(Provider.openSession, { threadId: t1 }),
+          Story.succeed(Provider.openSession),
+        ]),
+        Story.runs(t1, ["completed", "failed", "running"]),
+      );
+    });
+
+    it.effect(
+      "stops work that only the shared session's probe reports, and no other thread's",
+      () => {
+        const working = new Set<string>();
+        const story = Story.make({
+          name: "stop-probed-work",
+          providers: {
+            codex: {
+              driver: "codex",
+              hasPendingBackgroundWorkForThread: ({ appThreadId }) =>
+                Effect.sync(() => appThreadId !== null && working.has(appThreadId)),
+            },
+          },
+        });
+        const t1 = Thread.ref("probed-one");
+        const t2 = Thread.ref("probed-two");
+        return story(
+          ...[t1, t2].flatMap((thread) => [
+            Story.runningTurn(thread, "active"),
+            Story.emit(Provider.turnCompleted(thread)),
+            Story.projection(thread, () => {
+              working.add(thread);
+            }),
+          ]),
+          Story.projection(t1, (one) => {
+            assert.lengthOf(one.providerSessions, 1);
+          }),
+          Story.when(Thread.stop(t1)),
+          // An interrupt of the other thread would be left pending and fail the story.
+          Story.call(Provider.interruptTurn, { threadId: t1 }),
+          Story.succeed(Provider.interruptTurn),
+          Story.runs(t2, ["completed"]),
+        );
+      },
+    );
   });
 
   it.effect("holds a message sent after a restart cut the worktree setup until Retry", () => {

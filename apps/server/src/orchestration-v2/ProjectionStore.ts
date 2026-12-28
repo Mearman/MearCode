@@ -996,7 +996,7 @@ export interface ProjectionStoreV2Shape {
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
-  /** The app-owned child threads that Stop can skip: no work of their own and no subagents. */
+  /** The app-owned child threads whose records leave Stop nothing to do: no work of their own and no subagents. */
   readonly listIdleAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
@@ -10866,7 +10866,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.map((rows) => [...new Set(rows.map((row) => ThreadId.make(row.child_thread_id)))]),
         Effect.mapError(controlReadError(threadId)),
       );
-    // Stricter than Stop's own check, which still decides for every child this leaves out. A child
+    // Stricter than what Stop's own check reads from the records, which still decides for every child
+    // this leaves out. Stop asks the live sessions of the children listed here itself. A child
     // with a missing or unreadable thread row is left out too.
     const listIdleAppOwnedChildThreadIds: ProjectionStoreV2Shape["listIdleAppOwnedChildThreadIds"] =
       (threadId) =>

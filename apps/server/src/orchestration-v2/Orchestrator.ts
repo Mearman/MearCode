@@ -135,6 +135,7 @@ import {
   providerThreadsRetiredByCompaction,
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
+import { makeSessionBackgroundWork } from "./sessionBackgroundWork.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import {
   combinePullRequestWatchWakes,
@@ -2207,75 +2208,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return withId;
       });
 
-  // Detaching kills background work running inside the provider process.
-  // Probe even with an empty roster: Claude's native subagents never reach
-  // pendingBackgroundTasks. Sessions shared across threads probe per thread.
-  const sessionHasBackgroundWork = Effect.fn("Orchestrator.sessionHasBackgroundWork")(function* (
-    detaching: OrchestrationV2ThreadProjection["providerSessions"][number],
-    providerThreads: OrchestrationV2ThreadProjection["providerThreads"],
-    options?: { readonly includeDetachedCommands?: boolean },
-  ) {
-    const session = yield* providerSessions
-      .get(detaching.id)
-      .pipe(Effect.orElseSucceed(() => Option.none()));
-    if (Option.isNone(session)) return false;
-    const runtime = session.value;
-    const probes =
-      !detaching.capabilities.sessions.supportsMultipleProviderThreadsPerSession &&
-      runtime.hasPendingBackgroundWork !== undefined
-        ? [runtime.hasPendingBackgroundWork]
-        : providerThreads.flatMap((providerThread) =>
-            providerThread.providerSessionId === detaching.id &&
-            runtime.hasPendingBackgroundWorkForThread !== undefined
-              ? [runtime.hasPendingBackgroundWorkForThread(providerThread)]
-              : [],
-          );
-    if (options?.includeDetachedCommands && runtime.hasRunningDetachedCommand !== undefined) {
-      probes.push(runtime.hasRunningDetachedCommand);
-    }
-    for (const probe of probes) {
-      // A failed probe cannot confirm that the work ended.
-      if (yield* probe.pipe(Effect.catchCause(() => Effect.succeed(true)))) return true;
-    }
-    return false;
-  });
-
-  // What Stop has to reach: the same probes that refuse a session change, plus the listed work of
-  // sessions behind the active one. A rewind can leave the active roster behind, so callers judge
-  // that one with derivePendingBackgroundWork.
-  const busyProviderThreads = Effect.fn("Orchestrator.busyProviderThreads")(function* (
-    projection: Pick<
-      OrchestrationV2ThreadProjection,
-      "thread" | "providerThreads" | "providerSessions"
-    >,
-  ) {
-    const busy: Array<OrchestrationV2ProviderThread> = [];
-    const latestFirst = projection.providerThreads
-      .filter((providerThread) => providerThread.ownerNodeId === null)
-      .toSorted((left, right) => (right.lastRunOrdinal ?? 0) - (left.lastRunOrdinal ?? 0));
-    for (const providerThread of latestFirst) {
-      const session = projection.providerSessions.find(
-        (candidate) =>
-          candidate.id === providerThread.providerSessionId && isLiveProviderSession(candidate),
-      );
-      if (session === undefined) continue;
-      // A session that serves one thread answers for its latest one.
-      if (
-        !session.capabilities.sessions.supportsMultipleProviderThreadsPerSession &&
-        busy.some((candidate) => candidate.providerSessionId === session.id)
-      ) {
-        continue;
-      }
-      if (
-        (providerThread.id !== projection.thread.activeProviderThreadId &&
-          (providerThread.pendingBackgroundTasks?.length ?? 0) > 0) ||
-        (yield* sessionHasBackgroundWork(session, [providerThread]))
-      ) {
-        busy.push(providerThread);
-      }
-    }
-    return busy;
-  });
+  const { sessionHasBackgroundWork, busyProviderThreads } = makeSessionBackgroundWork(
+    providerSessions.get,
+  );
 
   // A delegate can deliver its result while a silent command still runs in the provider.
   // Allow one idle interval after the provider drops the wait. A command blocked on
@@ -17554,6 +17489,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         run.status !== "queued"
       ) {
         return;
+      }
+      // The run has settled without a provider turn, but another session of the thread still works.
+      if (!isActiveRun(run) && run.status !== "queued" && otherProviderInterrupts.length > 0) {
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          runId: run.id,
+          nodeId: rootNode.id,
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: interruptRequestItem,
+        });
+        yield* stopRemainingWork();
+        yield* Ref.update(effects, (existing) => [...existing, ...otherProviderInterrupts]);
+        return undefined;
       }
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,

@@ -45,6 +45,10 @@ export interface StoryProviderConfig {
   readonly rollbackKeepsBackgroundWork?: true;
   /** Gets the session it is asked for, so that one session can be busy beside an idle one. */
   readonly hasPendingBackgroundWork?: (session: ProviderSessionId) => Effect.Effect<boolean>;
+  /** For a provider whose session serves several threads. */
+  readonly hasPendingBackgroundWorkForThread?: NonNullable<
+    ProviderAdapter.ProviderAdapterSessionRuntime["hasPendingBackgroundWorkForThread"]
+  >;
   readonly hasRunningDetachedCommand?: Effect.Effect<boolean>;
   readonly idleTimeoutMs?: number;
   readonly continuationKey?: string;
@@ -200,6 +204,9 @@ export const make = (input: {
                 session.providerSessionId,
               ),
             }),
+        ...(input.config.hasPendingBackgroundWorkForThread === undefined
+          ? {}
+          : { hasPendingBackgroundWorkForThread: input.config.hasPendingBackgroundWorkForThread }),
         ...(input.config.hasRunningDetachedCommand === undefined
           ? {}
           : { hasRunningDetachedCommand: input.config.hasRunningDetachedCommand }),
