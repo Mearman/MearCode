@@ -19,6 +19,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -176,6 +177,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     session,
   } as EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
   const storage = options?.storage ?? { value: null };
+  const clock = yield* Clock.Clock;
   const store = makeCommandOutboxStore({
     modify: (next) =>
       Effect.suspend(() => {
@@ -246,6 +248,8 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
             SecureRandom.make((size) => new Uint8Array(size).fill(++randomCalls % 256)),
           ),
           Layer.succeed(CommandOutboxStore, store),
+          // The runtime starts fibers of its own, which would otherwise wait in real time.
+          Layer.succeed(Clock.Clock, clock),
           Layer.succeed(
             EnvironmentThreads.EnvironmentThreads,
             EnvironmentThreads.EnvironmentThreads.of({
@@ -622,6 +626,9 @@ describe("settle and snooze while the environment is offline", () => {
     Effect.map(queued(h), (entries) => entries.map(({ failure }) => failure?.reason));
   const nothingPending = (h: Harness) =>
     waitFor(h.registry, h.pendingSyncAtom, (threads) => threads.size === 0);
+  /** Lets time pass until `effect` ends: each retry starts to wait only once the last one is over. */
+  const whileTimePasses = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.raceFirst(effect, TestClock.adjust("1 second").pipe(Effect.forever));
   /** Commands on one thread go out in order, so this one arrives first only if no other was sent. */
   const expectNothingSent = Effect.fn("expectNothingSent")(function* (h: Harness) {
     const pin = yield* Effect.forkChild(
@@ -793,8 +800,7 @@ describe("settle and snooze while the environment is offline", () => {
       );
       yield* Queue.take(h.asked);
       // The connection stays up.
-      yield* TestClock.adjust("1 second");
-      const second = yield* Queue.take(h.requests);
+      const second = yield* whileTimePasses(Queue.take(h.requests));
       expect(second.command.commandId).toBe(first.command.commandId);
       yield* Deferred.succeed(second.reply, { sequence: 2 });
       yield* nothingPending(h);
@@ -1064,7 +1070,7 @@ describe("settle and snooze while the environment is offline", () => {
 
       const two = yield* makeHarness({ storage, storedCommands: false });
       yield* waitFor(two.registry, two.pendingSyncAtom, (threads) => threads.has(THREAD_ID));
-      yield* TestClock.adjust("10 seconds");
+      yield* TestClock.adjust("1 second").pipe(Effect.repeat({ times: 30 }));
       expect(yield* failures(two)).toEqual([undefined]);
       yield* Deferred.succeed(reply, { sequence: 2 });
       yield* nothingPending(one);
@@ -1081,14 +1087,12 @@ describe("settle and snooze while the environment is offline", () => {
       yield* Effect.exit(crashed.commands.settle.run(crashed.registry, target));
       yield* crashed.reconnect();
       yield* Queue.take(crashed.requests);
-      crashed.registry.dispose();
 
-      const h = yield* makeHarness({ storage, storedCommands: false });
+      // As the tab left it: a copy, so that nothing it still does is seen.
+      const h = yield* makeHarness({ storage: { ...storage }, storedCommands: false });
       yield* waitFor(h.registry, h.pendingSyncAtom, (threads) => threads.has(THREAD_ID));
-      // Each look at it starts the wait for the next one.
-      yield* Effect.raceFirst(
+      yield* whileTimePasses(
         waitFor(h.registry, h.commands.outboxNoticesAtom, (notices) => notices.length === 1),
-        TestClock.adjust("30 seconds").pipe(Effect.forever),
       );
       expect(yield* failures(h)).toEqual(["history-lost"]);
       yield* expectNothingSent(h);

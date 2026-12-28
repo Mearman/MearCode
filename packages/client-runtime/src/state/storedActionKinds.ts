@@ -245,7 +245,7 @@ export const storedCalls = (
  * Whether delivering the action can start or steer work. `request` is the one that an answer
  * names, as it is at delivery; an answer without it may start work.
  */
-export const canStartWork = (action: StoredAction, request?: RequestAtDelivery): boolean => {
+const canStartWork = (action: StoredAction, request?: RequestAtDelivery): boolean => {
   const { startsWork } = kindOf(action);
   if (typeof startsWork === "boolean") return startsWork;
   return request === undefined || startsWork(request);
