@@ -61,15 +61,27 @@ export interface ThreadOutboxStorage {
   readonly remove: (message: QueuedThreadMessage) => Promise<void>;
 }
 
-async function oldMessageFiles() {
+interface OldMessageFile {
+  readonly name: string;
+  readonly text: () => Promise<string>;
+  readonly delete: () => void;
+}
+
+async function oldMessageFiles(): Promise<ReadonlyArray<OldMessageFile>> {
   const { Directory, File, Paths } = await import("expo-file-system");
   const directory = new Directory(Paths.document, OLD_DIRECTORY);
   if (!directory.exists) return [];
-  return directory.list().filter((entry) => entry instanceof File && entry.name.endsWith(".json"));
+  return directory
+    .list()
+    .filter((entry) => entry instanceof File)
+    .filter(({ name }) => name.endsWith(".json"));
 }
 
 /** The queue's messages among the entries of the outbox that all stored actions share. */
-export function createThreadOutboxStorage(store: CommandOutboxStoreShape): ThreadOutboxStorage {
+export function createThreadOutboxStorage(
+  store: CommandOutboxStoreShape,
+  oldFiles: () => Promise<ReadonlyArray<OldMessageFile>>,
+): ThreadOutboxStorage {
   const update = (change: Parameters<CommandOutboxStoreShape["update"]>[0]) =>
     Effect.runPromise(store.update(change));
   const isStoredAs = (message: QueuedThreadMessage) => {
@@ -96,11 +108,11 @@ export function createThreadOutboxStorage(store: CommandOutboxStoreShape): Threa
         }),
       );
     const readable: Array<{
-      readonly file: Awaited<ReturnType<typeof oldMessageFiles>>[number];
+      readonly file: OldMessageFile;
       readonly messageId: MessageId;
       readonly raw: unknown;
     }> = [];
-    for (const file of await oldMessageFiles()) {
+    for (const file of await oldFiles()) {
       try {
         const message = decodeQueuedThreadMessage(JSON.parse(await file.text()));
         const raw = Option.getOrThrow(encodeUnsentMessage(storedThreadMessage(message)));
@@ -206,4 +218,7 @@ export function createThreadOutboxStorage(store: CommandOutboxStoreShape): Threa
   };
 }
 
-export const expoThreadOutboxStorage = createThreadOutboxStorage(mobileCommandOutboxStore);
+export const expoThreadOutboxStorage = createThreadOutboxStorage(
+  mobileCommandOutboxStore,
+  oldMessageFiles,
+);

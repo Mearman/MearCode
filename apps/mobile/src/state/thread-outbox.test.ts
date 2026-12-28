@@ -137,7 +137,10 @@ const startApp = async () => {
 };
 /** The shared outbox without files, and what it holds of the queue. */
 const sharedOutbox = () => {
-  const storage = createThreadOutboxStorage(makeCommandOutboxStore(memoryCommandOutboxStorage()));
+  const storage = createThreadOutboxStorage(
+    makeCommandOutboxStore(memoryCommandOutboxStorage()),
+    async () => [],
+  );
   return { storage, stored: async () => (await storage.load()).messages };
 };
 
@@ -294,7 +297,7 @@ describe("thread outbox", () => {
 
   it("holds back cleanup while the outbox has a message that this version cannot read", async () => {
     const store = makeCommandOutboxStore(memoryCommandOutboxStorage());
-    const storage = createThreadOutboxStorage(store);
+    const storage = createThreadOutboxStorage(store, async () => []);
     const message = queuedMessage({ messageId: "whole", createdAt: "2026-06-08T10:00:01.000Z" });
     await storage.write(message);
     await Effect.runPromise(

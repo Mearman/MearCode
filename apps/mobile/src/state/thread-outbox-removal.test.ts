@@ -27,7 +27,10 @@ vi.mock("./thread-outbox", async () => {
   const { appAtomRegistry } = await import("./atom-registry");
   harness.manager = createThreadOutboxManager({
     registry: appAtomRegistry,
-    storage: createThreadOutboxStorage(makeCommandOutboxStore(memoryCommandOutboxStorage())),
+    storage: createThreadOutboxStorage(
+      makeCommandOutboxStore(memoryCommandOutboxStorage()),
+      async () => [],
+    ),
   });
   return { threadOutboxManager: harness.manager };
 });

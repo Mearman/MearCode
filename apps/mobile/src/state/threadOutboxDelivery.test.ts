@@ -140,7 +140,10 @@ vi.mock("./thread-outbox", async () => {
   const { createThreadOutboxStorage } = await import("./thread-outbox-storage");
   const { makeCommandOutboxStore, memoryCommandOutboxStorage } =
     await import("@t3tools/client-runtime/platform");
-  const shared = createThreadOutboxStorage(makeCommandOutboxStore(memoryCommandOutboxStorage()));
+  const shared = createThreadOutboxStorage(
+    makeCommandOutboxStore(memoryCommandOutboxStorage()),
+    async () => [],
+  );
   const { appAtomRegistry } = await import("./atom-registry");
   harness.manager = createThreadOutboxManager({
     registry: appAtomRegistry,
