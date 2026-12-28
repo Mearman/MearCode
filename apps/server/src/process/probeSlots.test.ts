@@ -396,6 +396,113 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   },
 );
 
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "names each broken command of a healthy PATH folder until that command works",
+  () => {
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
+    const broken = new Set(["first", "second"]);
+    const due = Deferred.makeUnsafe<void>();
+    let rounds = 0;
+    const listed = (count: number) =>
+      BlockedPaths.changes(blockedPaths).pipe(
+        Stream.filter((blocked) => blocked.length === count),
+        Stream.runHead,
+        Effect.timeout("20 seconds"),
+        Effect.map((blocked) => Option.getOrThrow(blocked).map((entry) => entry.path)),
+      );
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const commands = path.join(yield* fileSystem.makeTempDirectoryScoped(), "bin");
+      yield* fileSystem.makeDirectory(commands);
+      for (const name of ["first", "second"]) {
+        const command = path.join(commands, name);
+        yield* fileSystem.writeFileString(command, "#!/bin/sh\n");
+        yield* fileSystem.chmod(command, 0o755);
+        yield* ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+          spawner.exitCode(ChildProcess.make(name, [], { env: { PATH: commands } })),
+        ).pipe(
+          Effect.provide(NonBlockingSpawner.layer),
+          Effect.provideService(NonBlockingSpawner.AccessProbe, (target) =>
+            broken.has(path.basename(target.toString()))
+              ? Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" }))
+              : Promise.resolve(),
+          ),
+          Effect.exit,
+        );
+      }
+      expect(yield* listed(2)).toEqual([
+        path.join(commands, "first"),
+        path.join(commands, "second"),
+      ]);
+      broken.delete("first");
+      yield* Deferred.succeed(due, undefined);
+      expect(yield* listed(1)).toEqual([path.join(commands, "second")]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(ProbeSlots, makeProbeSlots()),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+      Effect.provideService(
+        BlockedPaths.RecheckDelay,
+        // One recheck for each command.
+        Effect.suspend(() => (++rounds <= 2 ? Deferred.await(due) : Effect.never)),
+      ),
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provide(NodeServices.layer),
+    );
+  },
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "names the PATH folder or the command, whichever one hangs",
+  () => {
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
+    const listed = (paths: ReadonlyArray<string>) =>
+      BlockedPaths.changes(blockedPaths).pipe(
+        Stream.filter((blocked) => blocked.map(({ path }) => path).join() === paths.join()),
+        Stream.runHead,
+        Effect.timeout("20 seconds"),
+      );
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const commands = path.join(yield* fileSystem.makeTempDirectoryScoped(), "bin");
+      const command = path.join(commands, "tool");
+      yield* fileSystem.makeDirectory(commands);
+      yield* fileSystem.writeFileString(command, "#!/bin/sh\n");
+      yield* fileSystem.chmod(command, 0o755);
+      for (const hanging of [commands, command]) {
+        const asked = yield* Deferred.make<void>();
+        const answer = Promise.withResolvers<void>();
+        yield* Effect.addFinalizer(() => Effect.sync(() => answer.resolve()));
+        yield* ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+          spawner.exitCode(ChildProcess.make("tool", [], { env: { PATH: commands } })),
+        ).pipe(
+          Effect.provide(NonBlockingSpawner.layer),
+          Effect.provideService(NonBlockingSpawner.AccessProbe, async (target) => {
+            if (path.resolve(target.toString()) !== hanging) return;
+            Deferred.doneUnsafe(asked, Effect.void);
+            await answer.promise;
+          }),
+          // It passes once the call that hangs is under way.
+          Effect.provideService(ProbeDeadline, Deferred.await(asked)),
+          Effect.exit,
+          Effect.timeout("20 seconds"),
+        );
+        yield* listed([hanging]);
+        answer.resolve();
+        yield* listed([]);
+      }
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(ProbeSlots, makeProbeSlots()),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provide(NodeServices.layer),
+    );
+  },
+);
+
 it.effect("lists a folder whose macOS prompt is refused, until access is given", () => {
   const blockedPaths = BlockedPaths.makeBlockedPaths();
   const listed = () => blockedPaths.current().map(({ path, cause }) => `${cause} ${path}`);
