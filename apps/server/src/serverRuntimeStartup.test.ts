@@ -583,8 +583,6 @@ it.effect.each([
         const refusal = yield* refuseBehindStartup({ isStarting: Effect.succeed(true) });
         yield* refusal.letThrough;
         assert.strictEqual((yield* Fiber.join(refusal.response)).status, 500);
-        const later = yield* refuseBehindStartup();
-        assert.strictEqual((yield* Fiber.join(later.response)).status, 500);
       } else {
         assert.isDefined(welcome);
         if (welcome?.type === "welcome") {

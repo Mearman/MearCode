@@ -28,21 +28,34 @@ const earlyAnswerOf = (
 };
 
 /**
+ * The path the HTTP API registers for an endpoint. It rewrites a ":" that is not a parameter filling a whole segment, by rules it does not export, so such a path is an error here instead of a second reading of it.
+ */
+const routerPath = (path: string) => {
+  if (path.replace(/\/:\w+(?=\/|$)/g, "").includes(":")) {
+    throw new Error(`The path parameters of ${path} have to be whole segments.`);
+  }
+  return path as FindMyWay.PathInput;
+};
+
+/**
  * Finds what the route a request reaches may do early. It matches with the server's own router and settings, so it reads a target exactly as the server does: where the path ends, how it is decoded and which parameters are too long.
  */
-const makeEarlyRoutes = (config: Partial<FindMyWay.RouterConfig>) => {
+const makeFindEarlyAnswer = (config: Partial<FindMyWay.RouterConfig>) => {
   const routes = FindMyWay.make<EarlyAnswer>(config);
   HttpApi.reflect(EnvironmentHttpApi, {
     onGroup: () => {},
     onEndpoint: ({ group, endpoint, middleware }) =>
       routes.on(
         endpoint.method,
-        endpoint.path as FindMyWay.PathInput,
+        routerPath(endpoint.path),
         earlyAnswerOf(group.identifier, endpoint, middleware.has(EnvironmentAuthenticatedAuth)),
       ),
   });
   routes.on("GET", "/ws", "refuse-upgrade");
-  return routes;
+  // The server serves a HEAD that no route takes as a GET.
+  return (method: string, target: string): EarlyAnswer =>
+    (routes.find(method, target) ?? (method === "HEAD" ? routes.find("GET", target) : undefined))
+      ?.handler ?? "none";
 };
 
 /**
@@ -50,7 +63,7 @@ const makeEarlyRoutes = (config: Partial<FindMyWay.RouterConfig>) => {
  */
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
-    const earlyRoutes = makeEarlyRoutes(yield* HttpRouter.RouterConfig);
+    const findEarlyAnswer = makeFindEarlyAnswer(yield* HttpRouter.RouterConfig);
     return HttpRouter.middleware(
       (httpEffect) =>
         Effect.gen(function* () {
@@ -59,7 +72,7 @@ export const layer = Layer.unwrap(
           const request = yield* HttpServerRequest.HttpServerRequest;
           const answersEarly = Effect.gen(function* () {
             if (!(yield* startup.isStarting)) return false;
-            const answer = earlyRoutes.find(request.method, request.url)?.handler ?? "none";
+            const answer = findEarlyAnswer(request.method, request.url);
             if (answer === "none" || answer === "describe") return answer === "describe";
             return yield* serverAuth.refusesOnSight(
               request,
