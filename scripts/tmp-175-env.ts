@@ -103,7 +103,7 @@ export const withServer = async (body: (server: Check) => Promise<void>) => {
 /** What the read sends for a secret card, and that nothing typed into it is anywhere in the thread. */
 export const secretCardFields = async (server: Check, id: string) => {
   const item = (await server.pending(id)).turnItems.find((entry: any) => entry.type === "secret_request");
-  return Object.fromEntries(Object.entries(item ?? {}).filter(([key]) => /label|reason|value|secret|ref|url|placeholder|fields|delivery/i.test(key)));
+  return Object.fromEntries(Object.entries(item ?? {}).filter(([key, value]) => value !== null && /label|reason|value|secret|ref|url|placeholder|fields|delivery/i.test(key)));
 };
 export const itemOf = async (server: Check, id: string, type: string) => (await server.view(id)).turnItems.find((entry: any) => entry.type === type);
 export const until = async (what: () => Promise<boolean> | boolean, ms = 25_000) => {
