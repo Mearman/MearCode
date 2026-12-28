@@ -2343,7 +2343,8 @@ function messageIdForTurnItem(item: OrchestrationV2TurnItem): string | null {
 function sortMessagesByTurnItemOrder(
   messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
   turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
-  messageOrdinals = new Map<string, number>(),
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  messageOrdinals: Map<string, number>,
 ): Array<OrchestrationV2ConversationMessage> {
   for (const turnItem of turnItems) {
     const messageId = messageIdForTurnItem(turnItem);
@@ -2353,6 +2354,32 @@ function sortMessagesByTurnItemOrder(
     const existing = messageOrdinals.get(messageId);
     if (existing === undefined || turnItem.ordinal < existing) {
       messageOrdinals.set(messageId, turnItem.ordinal);
+    }
+  }
+
+  // A prompt that never ran has no item, such as a cancelled notice. It goes before the user messages that were sent after it, so that the last one is the latest. Runs number those sent in the same millisecond.
+  const prompts = messages.filter((message) => message.role === "user");
+  const neverRan = prompts.filter((message) => !messageOrdinals.has(message.id));
+  if (neverRan.length > 0) {
+    const runOrdinals = new Map(runs.map(({ id, ordinal }) => [id, ordinal]));
+    const sent = ({ createdAt, runId }: OrchestrationV2ConversationMessage) => ({
+      at: DateTime.toEpochMillis(createdAt),
+      run: (runId === null ? undefined : runOrdinals.get(runId)) ?? 0,
+    });
+    const ran = prompts.flatMap((message) => {
+      const ordinal = messageOrdinals.get(message.id);
+      return ordinal === undefined ? [] : [{ ...sent(message), ordinal }];
+    });
+    for (const message of neverRan) {
+      const { at, run } = sent(message);
+      const next = ran.reduce(
+        (first, later) =>
+          later.at > at || (later.at === at && later.run > run)
+            ? Math.min(first, later.ordinal)
+            : first,
+        Infinity,
+      );
+      if (next !== Infinity) messageOrdinals.set(message.id, next);
     }
   }
 
@@ -8007,7 +8034,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             }
           }
         }
-        const orderedMessages = sortMessagesByTurnItemOrder(messages, turnItems, messageOrdinals);
+        const orderedMessages = sortMessagesByTurnItemOrder(
+          messages,
+          turnItems,
+          runs,
+          messageOrdinals,
+        );
         const projection = {
           thread,
           runs,

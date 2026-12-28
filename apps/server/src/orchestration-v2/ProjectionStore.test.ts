@@ -3505,6 +3505,19 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
     yield* assertReadsThroughMessageOrdinalIndex(bounded, ["thread_id=?", "<expr>=?"]);
   }
 
+  // A cancelled prompt has no item. It must not pass for the latest message.
+  const cancelled = MessageId.make("message:cancelled:user");
+  yield* store.apply(
+    messageUpdatedEvent(
+      "event:message:cancelled:user",
+      makeMessage(threadId, cancelled, recordsAt(1), { role: "user", text: "cancelled" }),
+    ),
+  );
+  const withCancelled = yield* store.getThreadSnapshot(threadId);
+  assert.deepEqual(
+    withCancelled.projection.messages.map((message) => message.id),
+    [cancelled, first.user, first.assistant, second.user, second.assistant],
+  );
 });
 
 it.effect("reads message ordinals through their index", () =>
