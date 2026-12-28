@@ -35,6 +35,7 @@ import {
 } from "@t3tools/client-runtime/source-control-clients";
 import * as Schema from "effect/Schema";
 import type * as AsyncResult from "effect/reactivity/AsyncResult";
+import { nameUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
 import {
   COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS,
   type PullRequestContextMetadata,
@@ -1662,7 +1663,7 @@ export function mergeHeadPin(action: PullRequestAction, headSha: string | undefi
 export function readableFailure(failure: unknown, hint: string): string {
   const raw =
     failure instanceof Error ? failure.message : typeof failure === "string" ? failure : "";
-  const detail = raw.replace(OPERATION_PREFIX, "").trim();
+  const detail = nameUnreadableFolder(raw.replace(OPERATION_PREFIX, "").trim());
   if (detail.length === 0 || TOOL_NOISE.some((pattern) => pattern.test(detail))) return hint;
   if (detail.length <= FAILURE_DETAIL_MAX_LENGTH) return detail;
   let end = FAILURE_DETAIL_MAX_LENGTH - 1;

@@ -1334,6 +1334,40 @@ describe("buildThreadFeed", () => {
     expect(workEntryRowLabel(recovered.workEntry)).toBe("Provider recovered (2 retries)");
   });
 
+  it("copies a failed turn without the stand-in for a folder that cannot be read", async () => {
+    const standIn = "/dev/null/unreadable-folder";
+    const item: OrchestrationV2TurnItem = {
+      ...base("item-failed", "2026-06-20T00:00:03.000Z", 2),
+      type: "error",
+      status: "failed",
+      failure: {
+        class: "provider_error",
+        message: `The folder is missing: ${standIn}`,
+        code: null,
+        retryable: false,
+      },
+    };
+    const row = buildThreadFeed([projected(item, 0)]).flatMap((entry) =>
+      entry.type === "activity-group" ? entry.activities : [],
+    )[0]!;
+    const copied = [row.getCopyText(), formatItemCopyText(projected(item, 0), item)];
+    copied.push(
+      (await resolveWorkRowCopyText({
+        row,
+        fetchedItem: null,
+        isRead: false,
+        fetchTurnItem: async () => item,
+      })) ?? "",
+    );
+    for (const text of copied) {
+      expect(text).toContain("The folder is missing: Unreadable folder");
+      expect(text).not.toContain(standIn);
+    }
+    // What a tool ran is copied as it is.
+    const output = { ...command(), input: `ls ${standIn}` } as OrchestrationV2TurnItem;
+    expect(formatItemCopyText(projected(output, 0), output)).toContain(standIn);
+  });
+
   it("names the fold that hides a progress message, with or without a run", () => {
     const middle = {
       ...assistantMessage("2026-06-20T00:00:02.500Z"),
