@@ -849,6 +849,7 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
 
   it.effect("stops work left on a shared agent before its next turn, after killing another", () => {
     const t = Thread.ref("stored-force-stop-two-agents");
+    const other = Thread.ref("stored-force-stop-two-agents-other");
     const model = (key: string) => ({
       instanceId: ProviderInstanceId.make(key),
       model: "test-model",
@@ -865,6 +866,7 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     });
     const { codex: shared, claude: own } = story.providers;
     return story(
+      Story.runningTurn(other, "other work"),
       Story.runningTurn(t, "first"),
       Story.emit(Provider.commandItem(t, { id: "cmd:dev-server", command: "vp dev" })),
       // Only a queued message may change the provider while the first one still has work.
@@ -878,6 +880,8 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
       Story.succeed(shared.interruptTurn),
       Story.call(own.interruptTurn, { threadId: t }),
       Story.succeed(own.interruptTurn),
+      Story.call(shared.unloadThread, { threadId: t }),
+      Story.succeed(shared.unloadThread),
       Story.turnStarts(t, /waiting$/, { provider: shared }),
       Story.emit(Provider.turnCompleted(t)),
       Story.runs(t, ["completed", "interrupted", "completed"]),
