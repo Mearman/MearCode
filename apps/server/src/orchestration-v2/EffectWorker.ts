@@ -40,6 +40,7 @@ import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -139,13 +140,18 @@ export const layerExecutor: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const settings = yield* ServerSettings.ServerSettingsService;
+    const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
       willRetry: boolean,
       launchSlot?: LaunchSlot,
     ) =>
-      providerTurnStart.start({ threadId: effect.threadId, runId, willRetry, launchSlot }).pipe(
+      // An agent that a Force stop is still ending could take the prompt into the turn it ends.
+      threadCommands.awaitAgentEnd(effect.threadId).pipe(
+        Effect.andThen(
+          providerTurnStart.start({ threadId: effect.threadId, runId, willRetry, launchSlot }),
+        ),
         Effect.catchCauseIf(
           (cause) => !willRetry && !Cause.hasInterruptsOnly(cause),
           (cause) =>
@@ -811,7 +817,7 @@ export const layerExecutor: Layer.Layer<
       threads.withHealing(effect.threadId, executor.execute(effect, options));
     return OrchestrationEffectExecutorV2.of({ ...executor, execute });
   }),
-);
+).pipe(Layer.provide(ThreadCommandExecutor.layer));
 
 // A running effect blocks later work on its thread and its lease is never reclaimed in-process,
 // so a stop that hangs must give up and fall through to the normal retry/fail path.
