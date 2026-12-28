@@ -158,6 +158,7 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
   const run = () =>
     runThreadPageSaver(threads, Stream.fromQueue(views), {
       ...THREAD_PAGE_LIMITS,
+      failedBytes: PAGE_BYTES / 2,
       ...options.limits,
     }).pipe(
       // Its workers end with it.
@@ -403,7 +404,6 @@ describe("runThreadPageSaver", () => {
       const limits = {
         linkBytes: 2 * PAGE_BYTES,
         pageBytes: PAGE_BYTES,
-        failedBytes: PAGE_BYTES / 2,
       };
       const listed = [
         row("waits", 1, { asks: RuntimeRequestId.make("request") }),

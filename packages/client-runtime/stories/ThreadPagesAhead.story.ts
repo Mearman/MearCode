@@ -154,7 +154,15 @@ describe("Spec: threads saved ahead of opening", () => {
       ThreadPages.start(
         [row(a, "a1", "finished", 1), row(a, "a2", "finished", 2), row(b, "b1", "finished", 3)],
         // Any page is more than one byte, so the first one uses the window up.
-        { limits: { linkBytes: 1, linkWindowMs: 60 * 60_000, pageBytes: 0, storedBytes: 1e9 } },
+        {
+          limits: {
+            linkBytes: 1,
+            linkWindowMs: 60 * 60_000,
+            pageBytes: 0,
+            failedBytes: 0,
+            storedBytes: 1e9,
+          },
+        },
       ),
       ThreadPages.awaitSaved([a, "a2"], [b, "b1"]),
       Story.settle(),
