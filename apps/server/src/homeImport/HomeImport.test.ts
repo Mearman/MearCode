@@ -813,7 +813,12 @@ describe("importHome", () => {
         addProjectBaseDirectory: "/work",
         mcpServers: { docs: { command: "npx", args: ["server"] } },
       };
-      const invalid = { providerInstances: { work: { driver: "codex", displayName: 7 } } };
+      const invalid = {
+        providerInstances: {
+          work: { driver: "codex", displayName: 7 },
+          " work ": { driver: "codex", displayName: "Other" },
+        },
+      };
       yield* fs.writeFileString(
         path.join(state, "settings.json"),
         JSON.stringify({
@@ -834,6 +839,7 @@ describe("importHome", () => {
 
       expect(report.invalidSettings.toSorted()).toEqual([
         "projectSettingsOverrides.project",
+        'providerInstances." work "',
         "providerInstances.work",
       ]);
       expect(report.skippedFiles).toEqual([]);
@@ -972,6 +978,29 @@ it.effect("a migration's new table is left behind until it is listed as safe to 
     Effect.provide(Layer.merge(NodeSqliteClient.layer({ filename: ":memory:" }), layerFiles)),
   ),
 );
+
+it("names what it leaves out so that the spaces in a key show", () => {
+  const folder = "/home/me/.original/folder";
+  const { dropped } = rewriteImportedSettings(
+    {
+      providerInstances: { " codex ": { driver: "codex", config: { homePath: folder } } },
+      projectSettingsOverrides: {
+        " whole ": folder,
+        " list ": { defaultProjectScripts: [folder] },
+        " member ": { mcpServers: { "docs\u200b": folder } },
+        " value ": { branchNameInstructions: folder },
+      },
+    },
+    (text) => text.includes("/.original"),
+  );
+  expect(dropped).toEqual([
+    'providerInstances." codex "',
+    'projectSettingsOverrides." whole "',
+    'projectSettingsOverrides." list ".defaultProjectScripts',
+    'projectSettingsOverrides." member ".mcpServers."docs\\u200b"',
+    'projectSettingsOverrides." value ".branchNameInstructions',
+  ]);
+});
 
 it("rewrites settings so that nothing acts by itself or uses the source home", () => {
   const script = { id: "stop", name: "Stop", command: "./stop", runOnSettle: true };

@@ -276,10 +276,23 @@ function standInFor(
     : restrictive[String(projectSetting)];
 }
 
-/** The path as users read it. A key with spaces, or an empty one, is quoted, or nobody would see them. */
+const UNSEEN = /[\p{C}\p{Z}\s\p{Default_Ignorable_Code_Point}]/u;
+/** All but the plain space, which quotes show well enough. */
+const UNSEEN_IN_QUOTES = /(?! )[\p{C}\p{Z}\s\p{Default_Ignorable_Code_Point}]/gu;
+const escapeUnits = (character: string) =>
+  character
+    .split("")
+    .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`)
+    .join("");
+
+/** The path as users read it. A key that is empty or holds what nobody can see is quoted as in JSON. */
 export const entryName = (path: EntryPath) =>
   path
-    .map((key) => (typeof key === "string" && /^$|\s/.test(key) ? JSON.stringify(key) : key))
+    .map((key) =>
+      typeof key === "string" && (key === "" || UNSEEN.test(key))
+        ? JSON.stringify(key).replace(UNSEEN_IN_QUOTES, escapeUnits)
+        : key,
+    )
     .join(".");
 
 const isListItem = (path: EntryPath) => typeof path.at(-1) === "number";

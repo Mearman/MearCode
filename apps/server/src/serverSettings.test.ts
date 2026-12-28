@@ -3977,11 +3977,26 @@ it("only a single value replaces an invalid single value, for every setting", ()
   assert.sameMembers([...seen], ["list", "record", "single"]);
 });
 
-it("an entry's name shows the spaces in its keys", () => {
-  assert.equal(entryName(["mcpServers", "docs"]), "mcpServers.docs");
-  assert.equal(entryName(["mcpServers", " docs "]), 'mcpServers." docs "');
-  assert.equal(entryName(["mcpServers", "docs\n"]), 'mcpServers."docs\\n"');
-  assert.equal(entryName(["mcpServers", ""]), 'mcpServers.""');
+it("an entry's name shows what its keys hold that nobody can see", () => {
+  for (const [key, name] of [
+    ["docs", "docs"],
+    ["gpt-5.5", "gpt-5.5"],
+    ["caf\u00e9", "caf\u00e9"],
+    [" docs ", '" docs "'],
+    ["", '""'],
+    ["docs\n", '"docs\\n"'],
+    ["docs\u200b", '"docs\\u200b"'],
+    ["\ufeffdocs", '"\\ufeffdocs"'],
+    ["do\u00a0cs", '"do\\u00a0cs"'],
+    ["do\u00adcs", '"do\\u00adcs"'],
+    ["docs\u202e", '"docs\\u202e"'],
+    ["docs\u0007", '"docs\\u0007"'],
+    ["docs\u009b", '"docs\\u009b"'],
+    ["docs\u3164", '"docs\\u3164"'],
+    ["docs\u{e0001}", '"docs\\udb40\\udc01"'],
+  ] as const) {
+    assert.equal(entryName(["mcpServers", key]), `mcpServers.${name}`);
+  }
   assert.equal(entryName(["deviceHosts", 0]), "deviceHosts.0");
 });
 
