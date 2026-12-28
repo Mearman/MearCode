@@ -312,3 +312,50 @@ it.effect(
       expect(new Set(fastUntil)).toEqual(new Set([BigInt(10 * minute) * 1_000_000n]));
     }),
 );
+
+it.effect("asks for approval at the steady pace again once an outage is over", () =>
+  Effect.gen(function* () {
+    const minute = 60_000;
+    const outageEndsAt = 15 * minute;
+    const askedAt: Array<number> = [];
+    const dependencies = Layer.mergeAll(
+      Layer.succeed(
+        Connectivity.Connectivity,
+        Connectivity.Connectivity.of({ status: Effect.succeed("online"), changes: Stream.never }),
+      ),
+      Layer.succeed(
+        ConnectionWakeups.ConnectionWakeups,
+        ConnectionWakeups.ConnectionWakeups.of({ changes: Stream.never }),
+      ),
+      Layer.succeed(
+        ConnectionDriver.ConnectionDriver,
+        ConnectionDriver.ConnectionDriver.of({
+          connect: Effect.fnUntraced(function* (_entry, _report, options) {
+            const now = yield* Clock.currentTimeMillis;
+            const isReachable = now < 10_000 || now >= outageEndsAt;
+            if (isReachable) askedAt.push(now);
+            const error = new ConnectionTransientError({
+              reason: isReachable ? "approval-pending" : "network",
+              detail: isReachable ? "waiting" : "unreachable",
+            });
+            const routeId = connectionRouteId(RELAY);
+            yield* options!.onRouteFailure!({ routeId, error, answered: false });
+            return yield* error;
+          }),
+          preflight: () => Effect.succeed("silent"),
+          checkHost: () => Effect.succeed("unchecked"),
+        }),
+      ),
+    );
+    yield* EnvironmentSupervisor.make(LEARNED_THEN_RELAY_ENTRY, { initiallyDesired: true }).pipe(
+      Effect.provide(dependencies),
+    );
+    yield* Effect.forEach(Array.from({ length: 21 * 30 }), () => TestClock.adjust("2 seconds"));
+
+    const afterOutage = askedAt.filter((at) => at >= outageEndsAt);
+    expect(afterOutage.length).toBeGreaterThan(10);
+    expect(new Set(afterOutage.slice(1).map((at, index) => at - afterOutage[index]!))).toEqual(
+      new Set([4_000]),
+    );
+  }),
+);

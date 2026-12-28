@@ -989,6 +989,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   // Counted from the start of the first attempt that approval was asked for in, since one attempt
   // asks several times.
   let approvalFastUntil: bigint | undefined;
+  // Whether a route said so in the attempt under way, even if it failed otherwise when asked again.
+  let isAwaitingApproval = false;
   // Hears each route's first failure in the attempt under way.
   const settledRoutes = yield* Queue.sliding<void>(1);
   const onRouteFailure: ConnectionDriver.RouteFailureListener = ({ routeId, error, answered }) =>
@@ -1015,7 +1017,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         onRouteFailure: (failed) => {
           const isFirst = !attemptFailures.has(failed.routeId);
           attemptFailures.set(failed.routeId, failed);
-          if (failed.error.reason === "approval-pending") approvalFastUntil ??= fastUntil;
+          if (failed.error.reason === "approval-pending") {
+            isAwaitingApproval = true;
+            approvalFastUntil ??= fastUntil;
+          }
           return isFirst
             ? onRouteFailure(failed).pipe(Effect.andThen(Queue.offer(settledRoutes, undefined)))
             : onRouteFailure(failed);
@@ -1664,6 +1669,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     ignoreOffline: boolean,
   ) {
     attemptFailures.clear();
+    isAwaitingApproval = false;
     const ledWithLastRoute = Option.isSome(yield* Ref.get(lastRouteId));
     const pending = replacement;
     const seamless = replacementReady;
@@ -2052,6 +2058,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           ConnectionDriver.isSilence(error) ||
           [...attemptFailures.values()].some((failed) => ConnectionDriver.isSilence(failed.error));
         silentAttempts = endedInSilence ? silentAttempts + 1 : 0;
+        // Nobody could approve while the machine was out of reach, so the time starts again after.
+        if (!isAwaitingApproval) approvalFastUntil = undefined;
         latestFailure = error;
         explained = {
           failure: error,
