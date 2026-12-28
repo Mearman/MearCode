@@ -84,6 +84,16 @@ export function alert(...[title, message, buttons, options]: Parameters<typeof A
   submitRequest({ kind: "alert", request: { title, message, buttons, options } });
 }
 
+/** Waits for the dialog on screen instead of replacing it. A later dialog can still replace it. */
+export function alertWhenFree(...args: Parameters<typeof Alert.alert>): void {
+  if (presented === null) return alert(...args);
+  const stop = subscribe(() => {
+    if (presented !== null) return;
+    stop();
+    alert(...args);
+  });
+}
+
 export function choose(title: string, choices: readonly AlertButton[]): void {
   submitRequest({
     kind: "alert",
