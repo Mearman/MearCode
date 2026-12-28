@@ -2182,7 +2182,16 @@ it.effect("forceStopThread holds the checkpoint only while it still has an agent
             instanceId: codexInstanceId,
             driver,
             providerSessionId,
-            providerSession: makeProviderSession(providerSessionId, yield* DateTime.now),
+            // Only an agent that serves this thread alone is ever killed.
+            providerSession: makeProviderSession(providerSessionId, yield* DateTime.now, {
+              capabilities: {
+                ...CodexProviderCapabilities,
+                sessions: {
+                  ...CodexProviderCapabilities.sessions,
+                  supportsMultipleProviderThreadsPerSession: false,
+                },
+              },
+            }),
             events: Stream.never,
           } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
         }),

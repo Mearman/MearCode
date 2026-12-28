@@ -193,9 +193,10 @@ const run = Effect.fn("Story.run")(function* (
   const sql = Context.get(runtime, SqlClient.SqlClient);
   const previewActivity = Context.get(runtime, PreviewAgentActivity.PreviewAgentActivity);
   let whileKilling: Effect.Effect<void> = Effect.void;
+  let kills = false;
   const layerAgentScope = Layer.succeed(AgentScope, {
     ...AgentScope.defaultValue(),
-    kill: () => Effect.suspend(() => whileKilling).pipe(Effect.as(false)),
+    kill: () => Effect.suspend(() => whileKilling).pipe(Effect.map(() => kills)),
   });
   // Over the story's own database and, for the diff panel's query, the workspace's real Git.
   const services = yield* Layer.buildWithMemoMap(
@@ -402,6 +403,7 @@ const run = Effect.fn("Story.run")(function* (
             Effect.andThen(commandsArrive),
           );
         }
+        kills = builder.kills === true;
         yield* threads.forceStopThread({ threadId }).pipe(
           Effect.mapError((cause) => new StepFailed({ message: cause.message })),
           Effect.ensuring(Effect.sync(() => (whileKilling = Effect.void))),

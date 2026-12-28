@@ -7,7 +7,10 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as KeyedHolds from "./KeyedHolds.ts";
 
-/** How long a Force stop's reply, and then the stopped run's checkpoint, waits for the agent to end. */
+/**
+ * How long a Force stop's reply, the stopped run's checkpoint and the thread's next turn each wait
+ * for the agent to end.
+ */
 export const FORCE_STOP_RELEASE_WAIT = "10 seconds";
 
 export class ThreadCommandExecutor extends Context.Service<
