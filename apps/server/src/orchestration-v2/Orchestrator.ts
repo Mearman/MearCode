@@ -4353,17 +4353,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const delayMs = continuationStartRetryDelayMs(run, projection);
     if (delayMs === undefined) return;
     // The thread may be unarchived again by the time the start it had ended fails.
+    const throughSequence = yield* eventSink.latestSequence({ threadId });
     const archived = yield* eventSink
-      .stream({
-        threadId,
-        eventType: "thread.archived",
-        throughSequence: yield* eventSink.latestSequence({ threadId }),
-      })
-      .pipe(
-        Stream.filter(({ event }) => !DateTime.isLessThan(event.occurredAt, run.requestedAt)),
-        Stream.runHead,
-      );
-    if (Option.isNone(archived)) return { run, delayMs, turnItems: projection.turnItems };
+      .stream({ threadId, eventType: "thread.archived", throughSequence })
+      .pipe(Stream.runLast);
+    if (Option.isSome(archived)) {
+      const createdSince = yield* eventSink
+        .stream({
+          threadId,
+          eventType: "run.created",
+          afterSequence: archived.value.sequence,
+          throughSequence,
+        })
+        .pipe(
+          Stream.filter(({ event }) => event.type === "run.created" && event.payload.id === runId),
+          Stream.runHead,
+        );
+      if (Option.isNone(createdSince)) return;
+    }
+    return { run, delayMs, turnItems: projection.turnItems };
   });
 
   // Under load a resumed provider can time out before taking the prompt; the restart still owes the turn.
@@ -18526,10 +18534,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
-  /** A stopped turn's continuation stays stored until it is due, but is then refused. */
+  /** Whether a pending continuation would resume a turn that clients offer Stop for. */
   const threadOwesContinuation = Effect.fnUntraced(function* (threadId: ThreadId) {
-    for (const run of yield* runsAwaitingContinuation(threadId))
-      if (!(yield* projectionStore.hasRunInterruptRequest(threadId, run.id))) return true;
+    const awaiting = yield* runsAwaitingContinuation(threadId);
+    if (awaiting.length === 0) return false;
+    const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+    for (const run of awaiting)
+      if (
+        run.restartRetryPending === true &&
+        !newerRunRan(runs, run) &&
+        !(yield* projectionStore.hasRunInterruptRequest(threadId, run.id))
+      )
+        return true;
     return false;
   });
 
