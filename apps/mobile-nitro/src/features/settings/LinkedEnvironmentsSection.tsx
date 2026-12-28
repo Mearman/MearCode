@@ -45,7 +45,7 @@ function LinkRows(props: {
   const now = DateTime.makeUnsafe(useNowMinuteMs());
   const focused = useIsFocused();
   const shown = useAppForeground() && focused;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- links change outside this app and are not pushed, so showing the page asks the server again
+  // Links change outside this app and are not pushed, so showing the page asks the server again.
   useEffect(() => {
     if (shown && !appAtomRegistry.get(listAtom).waiting) appAtomRegistry.refresh(listAtom);
   }, [shown, listAtom]);

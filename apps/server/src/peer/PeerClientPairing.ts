@@ -35,6 +35,8 @@ const ClientPairingApi = HttpApi.make(EnvironmentHttpApi.identifier)
   .add(EnvironmentHttpApi.groups.peerLink)
   .annotateMerge(EnvironmentHttpApi.annotations);
 
+const isUnauthorized = Schema.is(EnvironmentHttpUnauthorizedError);
+
 /** Why the linked environment will not mint a client pairing for this caller. */
 export class PeerClientPairingRefused extends Schema.TaggedError<PeerClientPairingRefused>()(
   "PeerClientPairingRefused",
@@ -230,7 +232,7 @@ const make = Effect.gen(function* () {
           links.recordOutcome(environmentId, { error: null, secretName: peer.secretName }),
         ),
         Effect.tapError((error) =>
-          Schema.is(EnvironmentHttpUnauthorizedError)(error)
+          isUnauthorized(error)
             ? links.recordOutcome(environmentId, {
                 error: PeerLinks.LINK_REFUSED,
                 refused: true,

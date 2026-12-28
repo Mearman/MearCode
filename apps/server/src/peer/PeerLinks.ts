@@ -702,9 +702,9 @@ const make = Effect.gen(function* () {
     const urls =
       input.addressesFound === true
         ? yield* Effect.filter(given, (url) =>
-            peerOrigin(url).pipe(
-              Effect.flatMap((origin) => provenClient(origin, readTailnet)),
-              Effect.map(Option.isSome),
+            Effect.gen(function* () {
+              return Option.isSome(yield* provenClient(yield* peerOrigin(url), readTailnet));
+            }).pipe(
               Effect.orElseSucceed(() => false),
               Effect.scoped,
             ),
