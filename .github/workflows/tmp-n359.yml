@@ -1,0 +1,136 @@
+name: Temporary client check for 359
+on:
+  push:
+    branches: [tmp/n359-client-check]
+permissions:
+  contents: read
+concurrency:
+  group: tmp-n359-${{ contains(github.event.head_commit.message, '[nitro]') && 'nitro' || 'web' }}
+  cancel-in-progress: true
+env:
+  T3CODE_ENVIRONMENT_LABEL: Test machine
+  T3CODE_TELEMETRY_ENABLED: "false"
+jobs:
+  web:
+    if: contains(github.event.head_commit.message, '[web]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CHECK_ROOT: /srv/check
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: false
+      - name: Prepare
+        run: |
+          sudo mkdir -p /srv/check/bin && sudo chown -R "$USER" /srv/check
+          # Stands in for an installed editor, and opens nothing.
+          printf '#!/bin/sh\necho "$@" >> /srv/check/out/editor.log\n' > /srv/check/bin/code && chmod +x /srv/check/bin/code
+          echo /srv/check/bin >> "$GITHUB_PATH"
+          node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
+          echo "CHROME=$(find ~/.cache/ms-playwright -name chrome-headless-shell -type f | head -1)" >> "$GITHUB_ENV"
+          node scripts/tmp-patch-environment.ts
+          (cd apps/web && vp run build > /srv/check/build.log 2>&1) || { tail -40 /srv/check/build.log; exit 1; }
+      - name: Seed
+        run: node scripts/tmp-359-seed.ts || { tail -40 /srv/check/env/server.log; exit 1; }
+      - run: mv /srv/check/env /srv/check/env.seed
+      - name: Check
+        run: node scripts/tmp-359-web.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: web
+          path: /srv/check/out
+          retention-days: 3
+  nitro-build:
+    if: contains(github.event.head_commit.message, '[nitro]')
+    runs-on: xcode-27
+    timeout-minutes: 120
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+      APP_VARIANT: production
+      MOBILE_VERSION_POLICY: appVersion
+      SENTRY_DISABLE_AUTO_UPLOAD: "true"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: key
+        run: echo "tree=$(git rev-parse HEAD:apps | cut -c1-12)-$(git rev-parse HEAD:packages | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - id: done
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app.tgz
+          key: tmp-359-nitro-${{ steps.key.outputs.tree }}
+      - if: steps.done.outputs.cache-hit != 'true'
+        run: |
+          if [ -d /Applications/Xcode_27.1.app ]; then sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer; fi
+          xcodebuild -version
+      - if: steps.done.outputs.cache-hit != 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - if: steps.done.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile-nitro... --filter=@t3tools/scripts...
+          save-pnpm-store: false
+      - if: steps.done.outputs.cache-hit != 'true'
+        working-directory: apps/mobile-nitro
+        run: |
+          vp run prepare:native
+          xcodebuild -project ios/ReactNitro.xcodeproj -scheme ReactNitro -configuration Release \
+            -destination "generic/platform=iOS Simulator" -derivedDataPath "$RUNNER_TEMP/dd" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO build > "$RUNNER_TEMP/xcodebuild.log" 2>&1 \
+            || { grep -n -E "error:|fatal:|FAILED" "$RUNNER_TEMP/xcodebuild.log" | head -60; tail -60 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
+          products="$RUNNER_TEMP/dd/Build/Products/Release-iphonesimulator"
+          tar -czf "$GITHUB_WORKSPACE/app.tgz" -C "$products" "$(basename "$(ls -d "$products"/*.app | head -1)")"
+      - if: steps.done.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app.tgz
+          key: tmp-359-nitro-${{ steps.key.outputs.tree }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nitro-app
+          path: app.tgz
+          retention-days: 1
+  nitro:
+    needs: nitro-build
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      CHECK_APP: nitro
+      MAESTRO_CLI_NO_ANALYTICS: "1"
+      MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: "true"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nitro-app
+      - run: |
+          mkdir -p "$RUNNER_TEMP/products" && tar -xzf app.tgz -C "$RUNNER_TEMP/products"
+          echo "CHECK_PRODUCTS=$RUNNER_TEMP/products" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/scripts... --filter=t3...
+          save-pnpm-store: false
+      - name: Install the simulator tools
+        run: |
+          brew tap cameroncooke/axe && brew tap mobile-dev-inc/tap
+          if brew commands | grep -qx trust; then brew trust --formula cameroncooke/axe/axe; brew trust --formula mobile-dev-inc/tap/maestro; fi
+          brew install cameroncooke/axe/axe mobile-dev-inc/tap/maestro
+      - name: Check
+        run: |
+          node scripts/tmp-patch-environment.ts
+          sudo scutil --set ComputerName "Test Mac" && sudo scutil --set HostName test-mac && sudo scutil --set LocalHostName test-mac
+          node scripts/tmp-359-nitro.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: nitro
+          path: mobile-check/
+          retention-days: 3
