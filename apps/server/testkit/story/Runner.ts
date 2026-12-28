@@ -335,11 +335,35 @@ const run = Effect.fn("Story.run")(function* (
             for (let turn = 0; turn < QUIET_TURNS; turn += 1) yield* Effect.yieldNow;
           });
         }
+        const { atKill } = builder;
+        let checked: Exit.Exit<void, StepFailed> = Exit.void;
+        if (atKill !== undefined) {
+          checked = Exit.fail(new StepFailed({ message: "the force stop killed no agent" }));
+          const commandsArrive = whileKilling;
+          whileKilling = projectionOf(orchestrator, threadId).pipe(
+            Effect.flatMap((projection) =>
+              Effect.try({
+                try: () => atKill(projection),
+                catch: (cause) =>
+                  new StepFailed({
+                    message: `at the kill: ${cause instanceof Error ? cause.message : String(cause)}`,
+                    label: threadId,
+                  }),
+              }),
+            ),
+            Effect.exit,
+            Effect.map((exit) => {
+              checked = exit;
+            }),
+            Effect.andThen(commandsArrive),
+          );
+        }
         yield* threads.forceStopThread({ threadId }).pipe(
           Effect.mapError((cause) => new StepFailed({ message: cause.message })),
           Effect.ensuring(Effect.sync(() => (whileKilling = Effect.void))),
         );
         yield* Effect.forEach(sent, Fiber.join);
+        yield* checked;
         lastOutcome = { _tag: "Accepted" };
         continue;
       }

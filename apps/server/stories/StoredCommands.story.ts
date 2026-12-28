@@ -1,6 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2SeenThread } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2SeenThread,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
@@ -550,15 +553,14 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
   });
 
   const work = { taskId: "watcher", kind: "command", description: "Watch the build" } as const;
-  const openWork = (t: ThreadId, expected: ReadonlyArray<string>) =>
-    Story.projection(t, ({ providerThreads }) =>
-      assert.deepEqual(
-        providerThreads.flatMap((thread) =>
-          (thread.pendingBackgroundTasks ?? []).map((task) => task.taskId),
-        ),
-        expected,
-      ),
+  const openTasks = ({
+    providerThreads,
+  }: Pick<OrchestrationV2ThreadProjection, "providerThreads">) =>
+    providerThreads.flatMap((thread) =>
+      (thread.pendingBackgroundTasks ?? []).map((task) => task.taskId),
     );
+  const openWork = (t: ThreadId, expected: ReadonlyArray<string>) =>
+    Story.projection(t, (projection) => assert.deepEqual(openTasks(projection), expected));
   const isStopped = (t: ThreadId) =>
     Story.shell(t, (shell) =>
       assert.match(shell.sendState?.stopCommandId ?? "", /^server:force-stop:/),
@@ -691,14 +693,13 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     "leaves the tasks a provider still reports to the release that a Force stop ends with",
     () => {
       const t = Thread.ref("stored-force-stop-reported");
-      let reports = 0;
       return Story.make({
         name: "stored-force-stop-reported",
         providers: {
           codex: {
             ...codex,
             backgroundTasksEndWithProcess: true,
-            hasPendingBackgroundWorkForThread: Effect.sync(() => ++reports > 0),
+            hasPendingBackgroundWorkForThread: Effect.succeed(true),
           },
         },
       })(
@@ -706,9 +707,12 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
         Story.emit(Provider.backgroundTasks(t, [work])),
         Story.emit(Provider.turnCompleted(t)),
         openWork(t, ["watcher"]),
-        Story.when(Thread.forceStop(t)),
+        Story.when(
+          Thread.forceStop(t, {
+            atKill: (projection) => assert.deepEqual(openTasks(projection), ["watcher"]),
+          }),
+        ),
         openWork(t, []),
-        Story.projection(t, () => assert.isAbove(reports, 0)),
       );
     },
   );

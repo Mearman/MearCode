@@ -78,6 +78,8 @@ export interface ForceStopBuilder {
   readonly peerId?: undefined;
   /** Commands that arrive as the agent is killed, when a due effect such as a continuation runs too. */
   readonly meanwhile?: ReadonlyArray<CommandBuilder>;
+  /** Checks the thread as the agent is killed: its work is settled, and its session not yet released. */
+  readonly atKill?: (projection: OrchestrationV2ThreadProjection) => void;
 }
 
 export type StoryCommand = CommandBuilder | ForceStopBuilder;
@@ -389,7 +391,7 @@ export const Thread = {
 
   forceStop: (
     threadId: ThreadId,
-    options: Pick<ForceStopBuilder, "meanwhile"> = {},
+    options: Pick<ForceStopBuilder, "meanwhile" | "atKill"> = {},
   ): ForceStopBuilder => ({
     _tag: "ForceStopBuilder",
     label: "force stop",
