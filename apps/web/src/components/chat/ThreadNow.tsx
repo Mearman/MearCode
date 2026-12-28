@@ -44,6 +44,8 @@ export interface ThreadNowItem {
   readonly description?: ReactNode;
   readonly actions?: ReactNode;
   readonly details?: ReactNode;
+  /** Shows all of the text on more lines, for a line that nothing else repeats. */
+  readonly wraps?: boolean;
 }
 
 /** Matches ThreadStatusLine, so every line at the end of the timeline reads as one family. */
@@ -93,7 +95,7 @@ export function ThreadNowLine({
             role={announce ? "alert" : undefined}
             dir="auto"
             ref={textRef}
-            className="min-w-0 truncate"
+            className={cn("min-w-0", item.wraps ? "wrap-break-word" : "truncate")}
           >
             {item.title}
             {item.description ? (

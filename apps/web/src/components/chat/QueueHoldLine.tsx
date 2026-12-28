@@ -82,6 +82,7 @@ export function QueueHoldLine(props: {
         icon: <CirclePauseIcon />,
         title,
         description: hint ?? undefined,
+        wraps: true,
         actions:
           button === null ? undefined : (
             <InlineButton disabled={busy || props.disabled} onClick={() => void press()}>

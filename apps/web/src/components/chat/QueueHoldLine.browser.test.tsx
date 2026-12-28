@@ -64,19 +64,22 @@ function heldThread(runs: ReadonlyArray<object>) {
 function renderHold(
   { registry, config }: ReturnType<typeof heldThread>,
   onOpenProviderSettings: (settings: HeldProviderSettings) => void = () => undefined,
+  width?: number,
 ) {
   return render(
     <RegistryContext.Provider value={registry}>
-      <QueueHoldLine
-        environmentId={environmentId}
-        threadId={threadId}
-        serverConfig={config}
-        canOperateThread
-        disabled={false}
-        workspaceMissing={false}
-        onContinueThread={async () => undefined}
-        onOpenProviderSettings={onOpenProviderSettings}
-      />
+      <div style={{ width }}>
+        <QueueHoldLine
+          environmentId={environmentId}
+          threadId={threadId}
+          serverConfig={config}
+          canOperateThread
+          disabled={false}
+          workspaceMissing={false}
+          onContinueThread={async () => undefined}
+          onOpenProviderSettings={onOpenProviderSettings}
+        />
+      </div>
     </RegistryContext.Provider>,
   );
 }
@@ -98,6 +101,20 @@ it("offers Retry in place of a resume the server would refuse", async () => {
   await expect.element(page.getByText("The worktree has to be set up first")).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Retry worktree setup" })).toBeEnabled();
   await expect.element(page.getByRole("button", { name: "Resume queue" })).not.toBeInTheDocument();
+});
+
+it.each([
+  { place: "a phone", width: 390 },
+  { place: "a chat beside an open panel", width: 480 },
+])("shows all of its text in $place", async ({ width }) => {
+  const modelSelection = { instanceId: "disabled", model: "model" };
+  using thread = heldThread([stopped, { ...held(2, "provider_disabled"), modelSelection }]);
+  await using screen = await renderHold(thread, undefined, width);
+  const line = screen.getByText("1 message waiting", { exact: false });
+  await expect.element(line).toBeVisible();
+  await expect.element(screen.getByText(/Enable the provider/)).toBeVisible();
+  const text = line.element();
+  expect(text.scrollWidth).toBeLessThanOrEqual(text.clientWidth);
 });
 
 it("opens the project's own settings for a provider that the project turned off", async () => {
