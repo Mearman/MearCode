@@ -3281,8 +3281,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         /** Treat the latest executed run as the one that just ended, as its run-end handler would. */
         readonly latestRunEnded?: boolean;
         readonly userStarted?: boolean;
-        /** Place the holds the ended run calls for, but start nothing. */
-        readonly holdOnly?: true;
         /** For a send that takes the place of a turn about to continue, and so must its queue. */
         readonly overContinuation?: true;
       },
@@ -3506,10 +3504,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return {
           _tag: "held" as const,
           cause,
-          leftUnheld: unheld.length > 0 && options?.holdOnly !== true,
+          leftUnheld: unheld.length > 0,
         };
       }
-      if (options?.holdOnly === true) return { _tag: "ineligible" as const };
       // Move queued ordinals after runs that started while they waited to preserve transcript and checkpoint order.
       // Started runs have prompts; cancelled queued messages do not.
       const newerRunIds = projection.runs
@@ -22506,12 +22503,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A run cancelled without a continuation keeps its queue held for the person.
     for (const run of cutRuns)
       release ||= run.status === "failed" || Option.isSome(yield* getRestartContinuation(run));
-    if (latest !== null && release) {
-      // What waited for a failed start's retry is held for that failure, as after the last retry.
-      yield* startNextQueuedRun(threadId, { latestRunEnded: true, holdOnly: true });
-      yield* releaseUnattendedHolds(threadId, latest.id);
-    } else if (source === undefined || !cut(source)) return;
-    yield* startNextQueuedRun(threadId);
+    if (latest !== null && release) yield* releaseUnattendedHolds(threadId, latest.id);
+    else if (source === undefined || !cut(source)) return;
+    // What waited for a failed start's retry is held for that failure, as after the last retry.
+    yield* startNextQueuedRun(threadId, { latestRunEnded: true });
   });
 
   const settleRestartContinuation = Effect.fn("Orchestrator.settleRestartContinuation")(
