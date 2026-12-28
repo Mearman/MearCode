@@ -73,6 +73,33 @@ describe("explainingFailure", () => {
     }
   });
 
+  it("ranks what the system blocked on one route under what T3 Connect reported about the machine", () => {
+    const transient = (
+      fields: Omit<ConstructorParameters<typeof ConnectionTransientError>[0], "detail">,
+    ) => ({ error: new ConnectionTransientError({ ...fields, detail: "x" }), answered: false });
+    for (const failureCause of ["local_network_ios", "certificate_untrusted"] as const) {
+      const blocked = transient({ reason: "network", hop: "device", failureCause });
+      for (const reported of [
+        transient({ reason: "endpoint-unavailable", hop: "tunnel", failureCause: "tunnel_down" }),
+        transient({ reason: "timeout", hop: "tunnel", failureCause: "timeout" }),
+        transient({
+          reason: "endpoint-unavailable",
+          hop: "server",
+          failureCause: "origin_unreachable",
+        }),
+      ]) {
+        expect(explainingFailure([blocked, reported], blocked.error)).toBe(reported.error);
+        expect(explainingFailure([reported, blocked], reported.error)).toBe(reported.error);
+      }
+      // Another direct route that only got no answer says less.
+      const unanswered = transient({ reason: "timeout", hop: "server" });
+      expect(explainingFailure([unanswered, blocked], unanswered.error)).toBe(blocked.error);
+      // An answer that could not be read came from the machine.
+      const unreadable = transient({ reason: "remote-unavailable", hop: "server" });
+      expect(explainingFailure([blocked, unreadable], blocked.error)).toBe(unreadable.error);
+    }
+  });
+
   it("keeps a wait for approval, which says what happens next", () => {
     const pending = new ConnectionTransientError({ reason: "approval-pending", detail: "approve" });
     expect(explainingFailure(recorded, pending)).toBe(pending);

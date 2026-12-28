@@ -13,6 +13,7 @@ import {
   type EnvironmentResourceNotFoundError,
 } from "@t3tools/contracts/environmentHttp";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -189,6 +190,8 @@ export const makeEnvironmentHttpApiUrlBuilder = (httpBaseUrl: string) => {
 const failRemoteRequest = (
   requestUrl: string,
   cause: unknown,
+  /** What is left of the request's own time, in which the platform may be asked why it failed. */
+  remainingMs: number,
 ): Effect.Effect<never, RemoteEnvironmentRequestError> => {
   if (isRemoteEnvironmentAuthTimeoutError(cause)) {
     return Effect.fail(cause);
@@ -222,7 +225,7 @@ const failRemoteRequest = (
       }),
     );
   }
-  return Effect.flatMap(readRequestBlock(requestUrl), (block) =>
+  return Effect.flatMap(readRequestBlock(requestUrl, remainingMs), (block) =>
     Effect.fail(
       new RemoteEnvironmentAuthFetchError({
         ...translatableMessage(
@@ -263,13 +266,20 @@ export const executeEnvironmentHttpRequest = <A, E, R>(
   timeoutMs: number,
   request: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, RemoteEnvironmentRequestError, R> =>
-  request.pipe(
-    Effect.timeoutOption(Duration.millis(timeoutMs)),
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.fail(new RemoteEnvironmentAuthTimeoutError({ requestUrl, timeoutMs })),
-        onSome: Effect.succeed,
-      }),
+  Effect.flatMap(Clock.monotonicTimeNanos, (startedAt) =>
+    request.pipe(
+      Effect.timeoutOption(Duration.millis(timeoutMs)),
+      Effect.flatMap(
+        Option.match({
+          onNone: () =>
+            Effect.fail(new RemoteEnvironmentAuthTimeoutError({ requestUrl, timeoutMs })),
+          onSome: Effect.succeed,
+        }),
+      ),
+      Effect.catch((cause) =>
+        Effect.flatMap(Clock.monotonicTimeNanos, (now) =>
+          failRemoteRequest(requestUrl, cause, timeoutMs - Number(now - startedAt) / 1e6),
+        ),
+      ),
     ),
-    Effect.catch((cause) => failRemoteRequest(requestUrl, cause)),
   );

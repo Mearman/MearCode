@@ -82,12 +82,14 @@ export function requestBlockTarget(requestUrl: string): RequestBlockTarget | nul
 /** What stopped a request that ended without an answer, or null when the platform cannot say. */
 export const readRequestBlock = Effect.fn("clientRuntime.rpc.readRequestBlock")(function* (
   requestUrl: string,
+  /** The most time this may take. A caller waits for it before it tries another route. */
+  limitMs: number,
 ): Effect.fn.Return<RequestBlock | null> {
   const target = requestBlockTarget(requestUrl);
-  if (target === null) return null;
+  if (target === null || limitMs <= 0) return null;
   const probe = yield* RequestBlockProbe;
   const cause = yield* probe.read(target).pipe(
-    Effect.timeoutOption(PROBE_LIMIT_MS),
+    Effect.timeoutOption(Math.min(limitMs, PROBE_LIMIT_MS)),
     Effect.map(Option.getOrNull),
     // The request's own failure is what the caller reports, whatever happens to the probe.
     Effect.catchDefect((defect) =>

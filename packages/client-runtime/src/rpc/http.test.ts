@@ -1,5 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
@@ -82,6 +84,25 @@ describe("a request that got no answer", () => {
         expect(yield* blockOf(origin)).toBeUndefined();
       }
       expect(asked).toEqual([lan, secure]);
+    }),
+  );
+
+  it.effect("asks within the time the request was given, so another route is not held up", () =>
+    Effect.gen(function* () {
+      const failsAfter = (delayMs: number) =>
+        executeEnvironmentHttpRequest(
+          "https://desk.example.test/api",
+          1_000,
+          Effect.fail("unreachable").pipe(Effect.delay(delayMs)),
+        ).pipe(
+          Effect.flip,
+          Effect.provideService(RequestBlockProbe, { read: () => Effect.never }),
+          Effect.forkChild({ startImmediately: true }),
+        );
+      const fiber = yield* failsAfter(900);
+      yield* TestClock.adjust(1_000);
+      expect(fiber.pollUnsafe()).toBeDefined();
+      expect((yield* Fiber.join(fiber))._tag).toBe("RemoteEnvironmentAuthFetchError");
     }),
   );
 

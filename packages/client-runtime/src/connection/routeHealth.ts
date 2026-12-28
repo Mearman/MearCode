@@ -9,26 +9,35 @@ import type { ConnectionRoute, ConnectionRouteSource } from "./catalog.ts";
 import type { ConnectionAttemptError, RouteFailure, RouteHealth } from "./model.ts";
 import { isLearned } from "./routes.ts";
 
-/** How far an attempt got before it failed; a higher rank explains more. */
+/** How much a failure says about why the machine is out of reach; a higher rank explains more. */
 function failureRank(error: ConnectionAttemptError, answered: boolean): number {
   if (error._tag === "ConnectionBlockedError") {
     // A T3 Connect or tunnel refusal cannot explain why a direct route failed.
-    return error.hop === "relay" || error.hop === "tunnel" ? 0 : 6;
+    return error.hop === "relay" || error.hop === "tunnel" ? 0 : 7;
   }
-  if (answered || error.httpStatus !== undefined) return 5;
+  // The machine or its proxy answered, even if the answer could not be read.
+  if (
+    answered ||
+    error.httpStatus !== undefined ||
+    (error.hop === "server" && error.reason === "remote-unavailable")
+  ) {
+    return 6;
+  }
   switch (error.failureCause) {
-    // Read from the system, so it explains more than a request that only failed.
+    // Read from the system. It explains one route, and not that the machine itself is off.
     case "certificate_untrusted":
     case "local_network_ios":
-      return 5;
-    // Only a possible cause, so it explains less than one that something reported.
+      return 4;
     case "certificate_possible":
     case "local_network_macos":
     case "local_network_browser":
       return 2;
+    case undefined:
+      return error.hop === "server" ? 3 : 1;
+    // T3 Connect reported it about the machine or its tunnel.
+    default:
+      return 5;
   }
-  if (error.hop === "server") return 4;
-  return error.failureCause === undefined ? 1 : 3;
 }
 
 /**
