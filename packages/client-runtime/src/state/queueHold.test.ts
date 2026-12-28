@@ -5,6 +5,7 @@ import {
   ProviderThreadId,
   RunId,
   RuntimeRequestId,
+  ScheduledTaskId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -346,6 +347,77 @@ describe("the step that has to come before the queue can go on", () => {
       const { thread, providerThreads } = working(modelSelection);
       const input = projection([ended("completed"), ...runs], { thread, providerThreads });
       expect(startedBySend(input)).toEqual(started);
+    });
+
+    // One message is fresh. The last one starts only if the busy session has ended by then.
+    it.each<
+      readonly [
+        string,
+        { readonly shared?: boolean; readonly scheduled?: boolean; readonly freshAt?: number },
+        ReadonlyArray<string>,
+        number,
+      ]
+    >([
+      ["ends the session it leaves", {}, [providerInstanceId, "same-history"], 2],
+      [
+        "keeps a session that serves many threads",
+        { shared: true },
+        [providerInstanceId, "same-history"],
+        1,
+      ],
+      [
+        "ends no session for a schedule",
+        { scheduled: true },
+        [providerInstanceId, "same-history"],
+        1,
+      ],
+      [
+        "ends even a shared session when it moves to another history",
+        { shared: true },
+        ["own-history", providerInstanceId, "same-history"],
+        3,
+      ],
+      [
+        "ends even a shared session when it moves to another account of its history",
+        { shared: true },
+        ["same-history", providerInstanceId, "same-history"],
+        3,
+      ],
+      [
+        "keeps the busy session it moves back to",
+        { freshAt: 1 },
+        ["own-history", providerInstanceId, "same-history"],
+        2,
+      ],
+    ])("%s", (_, { shared = false, scheduled = false, freshAt = 0 }, instanceIds, started) => {
+      const runs = instanceIds.map((instanceId, index) => ({
+        ...held(index + 2, "background_work"),
+        providerInstanceId: ProviderInstanceId.make(instanceId),
+        modelSelection: onInstance(instanceId),
+        ...(index === freshAt ? { freshContext: true } : {}),
+      }));
+      const { thread, providerThreads } = working(modelSelection);
+      const providerSessions = [
+        {
+          id: "provider-session",
+          providerInstanceId,
+          status: "ready",
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: shared } },
+        },
+      ] as unknown as OrchestrationV2ThreadProjection["providerSessions"];
+      const input = projection([ended("completed"), ...runs], {
+        thread,
+        providerThreads,
+        providerSessions,
+      });
+      const messages = input.messages.map((message) =>
+        scheduled && message.id === "message:2"
+          ? { ...message, scheduledTaskId: ScheduledTaskId.make("task") }
+          : message,
+      );
+      expect(startedBySend({ ...input, messages })).toEqual(
+        runs.slice(0, started).map(({ id }) => id),
+      );
     });
 
     it("moves a message that follows the thread along with it", () => {
