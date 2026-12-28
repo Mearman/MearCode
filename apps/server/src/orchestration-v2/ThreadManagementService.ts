@@ -804,6 +804,9 @@ const waitWindowDecides = (
 };
 const AFTER_RUN_WAIT_MS = 24 * 60 * 60 * 1_000;
 const FORCE_STOP_REASON = "Force stopped by user";
+type StoppedTurn = NonNullable<
+  Parameters<ProviderSessionManager.ProviderSessionManagerV2Shape["detach"]>[0]["stoppedTurn"]
+>;
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 const isRuntimeRequestId = Schema.is(RuntimeRequestId);
 
@@ -2216,11 +2219,14 @@ const make = Effect.gen(function* () {
       threadId,
       providerThreads,
       throughRunOrdinal,
+      stoppedTurn,
       ending,
     }: {
       readonly threadId: ThreadId;
       readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>;
       readonly throughRunOrdinal: number;
+      /** The turn the Force stop settled, which a provider that others use may still work on. */
+      readonly stoppedTurn: StoppedTurn | undefined;
       /** Collects what is ending the sessions, which can outlast this effect. */
       readonly ending: Array<Fiber.Fiber<unknown, unknown>>;
     }) {
@@ -2260,16 +2266,25 @@ const make = Effect.gen(function* () {
             Effect.orElseSucceed(() => true),
           );
       const detach = (providerSessionId: ProviderSessionId) =>
-        sessions.detach({ providerSessionId, threadId, detail: FORCE_STOP_REASON }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("orchestration-v2.force-stop-detach-failed", {
-              threadId,
-              cause,
-            }),
-          ),
-          Effect.forkIn(layerScope),
-          Effect.tap((fiber) => Effect.sync(() => ending.push(fiber))),
-        );
+        sessions
+          .detach({
+            providerSessionId,
+            threadId,
+            detail: FORCE_STOP_REASON,
+            ...(stoppedTurn?.providerThread.providerSessionId === providerSessionId
+              ? { stoppedTurn }
+              : {}),
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("orchestration-v2.force-stop-detach-failed", {
+                threadId,
+                cause,
+              }),
+            ),
+            Effect.forkIn(layerScope),
+            Effect.tap((fiber) => Effect.sync(() => ending.push(fiber))),
+          );
       let shared = false;
       const sharedWith = new Set<ThreadId>();
       const releases: Array<{
@@ -2375,6 +2390,9 @@ const make = Effect.gen(function* () {
                 })).providerTurns.findLast(
                   (turn) => !isActiveRun(target) || turn.status === "running",
                 );
+          const stoppedProviderThread = records.providerThreads.find(
+            (providerThread) => providerThread.id === providerTurn?.providerThreadId,
+          );
           const command = {
             commandId: CommandId.make(
               `server:force-stop:${input.threadId}:${yield* Clock.currentTimeMillis}`,
@@ -2420,6 +2438,10 @@ const make = Effect.gen(function* () {
               threadId: input.threadId,
               providerThreads: records.providerThreads,
               throughRunOrdinal: target?.ordinal ?? 0,
+              stoppedTurn:
+                providerTurn === undefined || stoppedProviderThread === undefined
+                  ? undefined
+                  : { providerThread: stoppedProviderThread, providerTurnId: providerTurn.id },
               ending,
             }).pipe(
               Effect.onExit((exit) => Deferred.done(sessionsEnded, exit)),

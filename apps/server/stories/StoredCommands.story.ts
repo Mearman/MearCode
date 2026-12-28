@@ -748,6 +748,52 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     );
   });
 
+  it.effect.each(["still runs", "left work behind"] as const)(
+    "tells an agent that another thread uses to stop a turn that %s",
+    (turn) => {
+      const t = Thread.ref("stored-force-stop-shared");
+      const other = Thread.ref("stored-force-stop-shared-other");
+      return story(
+        Story.runningTurn(other, "other work"),
+        Story.runningTurn(t, "first"),
+        ...(turn === "still runs"
+          ? []
+          : [
+              Story.emit(Provider.backgroundTasks(t, [work])),
+              Story.emit(Provider.turnCompleted(t)),
+            ]),
+        Story.when(Thread.forceStop(t)),
+        // Unloading does not stop a turn, so the agent has to be told first.
+        Story.call(Provider.interruptTurn, { threadId: t, requestRuntimeRestart: true }),
+        Story.succeed(Provider.interruptTurn),
+        Story.call(Provider.unloadThread, { threadId: t }),
+        Story.succeed(Provider.unloadThread),
+        Story.emit(Provider.turnCompleted(other)),
+        Story.runs(t, [turn === "still runs" ? "interrupted" : "completed"]),
+        Story.runs(other, ["completed"]),
+      );
+    },
+  );
+
+  it.effect("unloads a shared agent's thread that ignores the Stop, then starts its queue", () => {
+    const t = Thread.ref("stored-force-stop-ignored");
+    const other = Thread.ref("stored-force-stop-ignored-other");
+    return story(
+      Story.runningTurn(other, "other work"),
+      Story.runningTurn(t, "first"),
+      Story.when(Thread.queue(t, "waiting")),
+      Story.when(Thread.forceStop(t)),
+      Story.call(Provider.interruptTurn, { threadId: t }),
+      Story.advance("5 seconds"),
+      Story.call(Provider.unloadThread, { threadId: t }),
+      Story.succeed(Provider.unloadThread),
+      Story.turnStarts(t, /waiting$/),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.emit(Provider.turnCompleted(other)),
+      Story.runs(t, ["interrupted", "completed"]),
+    );
+  });
+
   it.effect("starts the queued message once a Force stop ended the running turn", () => {
     const t = Thread.ref("stored-force-stop-queue");
     return story(
