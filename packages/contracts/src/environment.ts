@@ -316,7 +316,10 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   issueTrackerAccounts: Schema.optionalKey(Schema.Boolean),
   /** Follows the relay's signed mint key manifests; older servers trust only the key pinned at link. */
   cloudMintKeyManifests: Schema.optionalKey(Schema.Boolean),
-  /** Has an identity key. With no `identityKey` in the descriptor, the key could not be read. */
+  /**
+   * Has looked for its identity key. With no `identityKey` in the descriptor, the key could not
+   * be read or created. Absent until that look has ended, and on older servers.
+   */
   machineIdentity: Schema.optionalKey(Schema.Boolean),
   /** Max count-windowed stream chunks a single WebSocket Ack releases when `?ackWindow=<n>` is set. */
   wsAckWindow: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),

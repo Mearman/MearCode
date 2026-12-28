@@ -62,7 +62,12 @@ const runWithPeerLinks = Effect.fn("environment.runWithPeerLinks")(function* <A,
     Effect.provide(
       PeerLinks.layer.pipe(
         Layer.provide(Layer.mergeAll(ServerSecretStore.layer, SqlitePersistence.layerCliConfig)),
-        Layer.provide(ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+        Layer.provide(
+          ServerEnvironment.layer.pipe(
+            Layer.provide(MachineIdentity.layerAbsent),
+            Layer.provide(ServerSecretStore.layer),
+          ),
+        ),
         Layer.provide(
           ServerSettings.layer.pipe(
             Layer.provide(
@@ -422,7 +427,8 @@ const environmentFingerprintCommand = Command.make("fingerprint", {
       );
       if (Option.isNone(identityKey) || Option.isNone(fingerprint)) {
         return yield* new CliError.UserError({
-          cause: "This environment has no identity key yet. Start its server once to create one.",
+          cause:
+            "This environment has no identity key. Its server creates one when it starts. If it is running, its log says why there is none.",
         });
       }
       yield* Console.log(

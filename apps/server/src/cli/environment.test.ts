@@ -93,6 +93,12 @@ it.effect("links a file of environments, reports each line, and fails when one d
       // A pairing code is never printed, whether it worked or not.
       expect(report).not.toContain(firstCode);
       expect(report).not.toContain("not-a-code");
+      // Only a server makes an identity key: one that had lost its own would take this one up.
+      yield* runCli(["environment", "list", "--base-dir", baseDir]);
+      const { secretsDir } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+      expect((yield* fs.readDirectory(secretsDir)).filter((name) => /identity/.test(name))).toEqual(
+        [],
+      );
       expect((yield* one.linkedSessions).length).toBe(1);
       expect(yield* two.linkedSessions).toEqual([]);
       expect((yield* three.linkedSessions).length).toBe(1);
@@ -154,7 +160,7 @@ it.effect("prints the fingerprint of an identity key and never creates or replac
       runCli(["environment", "fingerprint", "--base-dir", baseDir, ...args]);
 
     const missing = yield* fingerprint().pipe(Effect.flip);
-    expect(String(missing)).toContain("no identity key yet");
+    expect(String(missing)).toContain("has no identity key");
     expect(yield* fs.exists(keyFile)).toBe(false);
 
     // The published private key of RFC 8032 section 7.1, test 1.
