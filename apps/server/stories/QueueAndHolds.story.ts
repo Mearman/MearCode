@@ -47,6 +47,44 @@ describe("Spec: Queue and Holds", () => {
     },
   );
 
+  it.effect(
+    "sends a message whose own compaction failed first, unless the user asked for it",
+    () => {
+      const story = Story.make({ name: "queue-behind-failed-compaction" });
+      const chip = Thread.ref("compact-before-send");
+      const asked = Thread.ref("compact-by-hand");
+      const compacting = (thread: typeof chip, options: Parameters<typeof Thread.send>[2]) => [
+        Story.runningTurn(thread, "hello"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.send(thread, "/compact", options)),
+        Story.call(Provider.compactThread, { threadId: thread, text: "/compact" }),
+        Story.succeed(Provider.compactThread),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.when(Thread.queue(thread, "go on")),
+        Story.emit(Provider.turnFailed(thread, { message: "Error during compaction: network" })),
+      ];
+      const named = (thread: typeof chip) =>
+        Story.projection(thread, (p) => {
+          const error = p.turnItems.find((item) => item.type === "error");
+          assert.equal(
+            error?.type === "error" ? error.failure.kind : undefined,
+            "compaction_failed",
+          );
+        });
+      return story(
+        ...compacting(chip, { idleCompaction: "onReturn" }),
+        Story.turnStarts(chip, "go on"),
+        Story.runs(chip, ["completed", "completed", "running"]),
+        named(chip),
+        Story.emit(Provider.turnCompleted(chip)),
+
+        ...compacting(asked, {}),
+        Story.runs(asked, ["completed", "failed", "queued:held"]),
+        named(asked),
+      );
+    },
+  );
+
   it.effect("releases held agent messages once a later run completes, not the user's", () => {
     const story = Story.make({ name: "queue-release-held-agent" });
     const t1 = Thread.ref("held-agent");

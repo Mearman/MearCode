@@ -1920,30 +1920,35 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
-  it.effect("fails a /compact whose compaction failed, though the execution succeeded", () =>
-    Effect.gen(function* () {
-      const { thread } = yield* openResumed([
-        ...reqData("session.compact", "<any>", {
-          id: PROMPT_ID,
-          sessionID: SESSION,
-          time: { created: 1790656601410 },
-          type: "compaction",
-          payload: {},
-          delivery: "steer",
-        }),
-        execStart(),
-        ev("session.compaction.started", { sessionID: SESSION, reason: "manual", recent: "" }),
-        ev("session.compaction.failed", {
-          sessionID: SESSION,
-          reason: "manual",
-          error: { type: "provider.unknown", message: "The model gave no summary." },
-        }),
-        execOk(),
-      ]);
-      const terminal = yield* (yield* thread.startTurn("/compact")).awaitTerminal();
-      assert.equal(terminal.status, "failed");
-      assert.equal(terminal.failure?.message, "The model gave no summary.");
-    }),
+  it.effect.each([
+    { message: "The model gave no summary.", status: "failed" },
+    { message: "Nothing to compact yet", status: "completed" },
+  ] as const)(
+    'ends a /compact that OpenCode ended with "$message" as $status',
+    ({ message, status }) =>
+      Effect.gen(function* () {
+        const { thread } = yield* openResumed([
+          ...reqData("session.compact", "<any>", {
+            id: PROMPT_ID,
+            sessionID: SESSION,
+            time: { created: 1790656601410 },
+            type: "compaction",
+            payload: {},
+            delivery: "steer",
+          }),
+          execStart(),
+          ev("session.compaction.started", { sessionID: SESSION, reason: "manual", recent: "" }),
+          ev("session.compaction.failed", {
+            sessionID: SESSION,
+            reason: "manual",
+            error: { type: "provider.unknown", message },
+          }),
+          execOk(),
+        ]);
+        const terminal = yield* (yield* thread.startTurn("/compact")).awaitTerminal();
+        assert.equal(terminal.status, status);
+        assert.equal(terminal.failure?.message, status === "failed" ? message : undefined);
+      }),
   );
 
   it.effect("sends a prompt under a new ID when a restored database repeats its attempt", () =>
