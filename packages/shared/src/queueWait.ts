@@ -196,8 +196,7 @@ export function instanceDisabledForProject(
  * The provider's latest run stopped on its usage limit and nothing ran after it.
  * With `now` (automatic starts), a run on another provider since does not lift
  * a reported reset still in the future; an unknown reset is lifted, as transient 429s are.
- * `afterReset` reads the thread's own latest run by the same rule, for a start that nobody has to
- * continue the thread for.
+ * `afterReset` applies that rule to the thread's own latest run too.
  */
 export function usageLimitHoldsQueue(
   projection: Pick<QueueWaitProjection, "runs" | "turnItems" | "providerSessions">,
