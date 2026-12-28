@@ -159,6 +159,59 @@ describe("Spec: Queue and Holds", () => {
         );
       });
 
+      // Recovery notes the restart in the thread, so it leaves no error row.
+      const goesOnAfterRestart = (thread: ReturnType<typeof Thread.ref>) => [
+        Story.turnStarts(thread, "go on"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["completed", "completed", "completed"]),
+        Story.projection(thread, (p) => {
+          assert.deepEqual(
+            p.turnItems.flatMap((item) => (item.type === "system_notice" ? [item.title] : [])),
+            ["Server restarted"],
+          );
+          assert.isFalse(
+            p.providerTurns.some((turn) => turn.status === "running" || turn.status === "pending"),
+          );
+        }),
+      ];
+
+      it.effect("a server that crashes under it holds nothing back", () => {
+        const t1 = Thread.ref("compaction-crash");
+        return story(...compacting(t1), Story.reconcile("startup"), ...goesOnAfterRestart(t1));
+      });
+
+      it.effect("a server that shuts down and starts again holds nothing back", () => {
+        const t1 = Thread.ref("compaction-shutdown");
+        return story(
+          ...compacting(t1),
+          Story.reconcile("shutdown"),
+          Story.advance("1 second"),
+          Story.reconcile("startup"),
+          ...goesOnAfterRestart(t1),
+        );
+      });
+
+      it.effect("a server that restarts before it was accepted holds nothing back", () => {
+        const t1 = Thread.ref("compaction-crash-unaccepted");
+        return story(
+          ...sent(t1),
+          Story.when(Thread.queue(t1, "go on")),
+          Story.reconcile("startup", { abortInFlightCalls: true }),
+          ...goesOnAfterRestart(t1),
+        );
+      });
+
+      it.effect("a Stop still holds the message when the server then restarts", () => {
+        const t1 = Thread.ref("compaction-stopped-crash");
+        return story(
+          ...compacting(t1),
+          Story.when(Thread.stop(t1)),
+          Story.call(Provider.interruptTurn, { threadId: t1 }),
+          Story.reconcile("startup", { abortInFlightCalls: true }),
+          Story.runs(t1, ["completed", "cancelled", "queued:held"]),
+        );
+      });
+
       it.effect.each(["transport_error", "permission_error"] as const)(
         "a %s holds nothing back",
         (failureClass) => {

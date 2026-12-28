@@ -15,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -29,6 +30,7 @@ import * as CheckpointStore from "../../src/checkpointing/CheckpointStore.ts";
 import * as CommandReceiptStore from "../../src/orchestration-v2/CommandReceiptStore.ts";
 import { refusalReason } from "../../src/orchestration-v2/CommandRefusal.ts";
 import * as ThreadManagement from "../../src/orchestration-v2/ThreadManagementService.ts";
+import { ServerActivation } from "../../src/serverActivation.ts";
 import * as ServerSettings from "../../src/serverSettings.ts";
 import * as VcsDriverRegistry from "../../src/vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../../src/vcs/VcsProcess.ts";
@@ -123,6 +125,8 @@ const run = Effect.fn("Story.run")(function* (
     : undefined;
 
   const layerDatabase = SqlitePersistence.layerMemory;
+  // Closed while a startup recovers, as the server activates only once recovery has ended.
+  const activation = yield* Latch.make(true);
   let vcsProgress = 0;
   // One map for both builds, so that the services of the second take the orchestrator's thread locks.
   const memoMap = yield* Layer.makeMemoMap;
@@ -178,7 +182,14 @@ const run = Effect.fn("Story.run")(function* (
           },
         },
       ),
-    ).pipe(Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker))),
+    ).pipe(
+      Layer.provide(
+        Layer.merge(
+          Layer.succeed(Quiescence.Quiescence, quiescence.tracker),
+          Layer.succeed(ServerActivation, activation.await),
+        ),
+      ),
+    ),
     memoMap,
     scope,
   ).pipe(Effect.orDie);
@@ -719,10 +730,14 @@ const run = Effect.fn("Story.run")(function* (
           }
           yield* FiberSet.clear(workers);
         }
+        if (step.trigger === "startup") yield* activation.close;
         yield* recovery
           .reconcile(step.trigger)
           .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
-        if (step.trigger === "startup") yield* orchestrator.recoverDelegatedTasks;
+        if (step.trigger === "startup") {
+          yield* orchestrator.recoverDelegatedTasks;
+          yield* activation.open;
+        }
         yield* dispatchAll(step.beforeEffects, index);
         return yield* settle;
       }
