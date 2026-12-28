@@ -29,6 +29,8 @@ import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 
+import { CLOUD_HOST_REQUEST_SECRET } from "../src/cloud/config.ts";
+import { LocalHostRequest } from "../src/cloud/HostEnrollment.ts";
 import { makeLink } from "../testkit/topology/Link.ts";
 import * as Topology from "../testkit/topology/Topology.ts";
 
@@ -210,6 +212,8 @@ const decodePairing = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ credential: Schema.String })),
 );
 
+const encodeHostRequest = Schema.encodeEffect(Schema.fromJsonString(LocalHostRequest));
+
 // Suspending needs a signal that Windows does not have.
 const isWindows = HostProcess.Platform.defaultValue() === "win32";
 
@@ -345,6 +349,68 @@ describe("a topology", () => {
       yield* Deferred.await(asked);
       const { connections, roundTrips } = yield* dead.counts;
       assert.deepStrictEqual({ connections, roundTrips }, { connections: 1, roundTrips: 0 });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live.skipIf(isWindows)("starts, pairs and links while T3 Connect does not answer", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const relay = yield* makeLink(undefined);
+      const asked = yield* Deferred.make<void>();
+      yield* relay.setMiddle(({ bytes }) => {
+        Deferred.doneUnsafe(asked, Effect.void);
+        return bytes;
+      });
+      const relayUrl = relay.url.replace("http:", "https:");
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-topology-connect-" });
+      const secrets = path.join(baseDir, "userdata", "secrets");
+      yield* fs.makeDirectory(secrets, { recursive: true });
+      // An open request to join an account makes the server call the relay as it starts.
+      yield* fs.writeFileString(
+        path.join(secrets, `${CLOUD_HOST_REQUEST_SECRET}.bin`),
+        yield* encodeHostRequest({
+          requestId: "request",
+          relayUrl,
+          hostKeyThumbprint: "thumbprint",
+          maskedAddress: "m***@example.com",
+          status: "pending",
+          expiresAt: "2999-01-01T00:00:00.000Z",
+          lastError: null,
+        }),
+      );
+
+      const { desktop } = (yield* Topology.make({ desktop: { baseDir, relayUrl } })).environments;
+      // A start that waited for the relay would have given a request up before it was ready.
+      assert.strictEqual((yield* relay.counts).closed, 0);
+      yield* Deferred.await(asked);
+      const { laptop } = (yield* Topology.make({ laptop: {} })).environments;
+      const client = yield* desktop.client({});
+      yield* client.api.projects.mutate({
+        headers: client.headers,
+        payload: {
+          type: "project.create",
+          commandId: CommandId.make("create-local"),
+          projectId: ProjectId.make("local"),
+          title: "Local",
+          workspaceRoot: desktop.workspace,
+        },
+      });
+      const { projects } = yield* client.api.projects.snapshot({ headers: client.headers });
+      assert.deepStrictEqual(
+        projects.map(({ title }) => title),
+        ["Local"],
+      );
+      const pairing = yield* decodePairing(
+        yield* desktop.cli(["auth", "pairing", "create", "--json"]),
+      );
+      yield* laptop.cli([
+        "environment",
+        "link",
+        desktop.origin,
+        "--pairing-code",
+        pairing.credential,
+      ]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

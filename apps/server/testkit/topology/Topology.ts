@@ -87,6 +87,8 @@ export interface EnvironmentOptions {
   readonly featureFlags?: string;
   /** Fails a start that takes longer. Without it a start waits as long as its caller does. */
   readonly startLimit?: Duration.Duration;
+  /** Builds T3 Connect in, with its relay at this `https:` URL. Without it there is no T3 Connect. */
+  readonly relayUrl?: string;
 }
 
 /** A copy of an environment's database at one moment. */
@@ -149,6 +151,7 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
     servesClient = false,
     settings,
     featureFlags = "",
+    relayUrl,
     startLimit = Duration.infinity,
   }: EnvironmentOptions,
 ) {
@@ -219,6 +222,13 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
           T3CODE_ENVIRONMENT_LABEL: name,
           // Always set: a server without it takes the one that the login shell exports.
           T3CODE_FEATURE_FLAGS: featureFlags,
+          ...(relayUrl === undefined
+            ? {}
+            : {
+                T3CODE_RELAY_URL: relayUrl,
+                T3CODE_CLERK_PUBLISHABLE_KEY: "pk_test_example",
+                T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: "example",
+              }),
         },
         stdin: "ignore",
         stdout: "pipe",
