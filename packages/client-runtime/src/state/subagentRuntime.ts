@@ -66,6 +66,8 @@ export interface RuntimeSubagent {
   readonly lastToolName: string | null;
   readonly result: string | null;
   readonly error: string | null;
+  /** Why a delegated task failed, where the server says so. */
+  readonly failure?: OrchestrationV2Subagent["failure"];
   readonly outputFile: string | null;
   readonly parentAgentId: string | null;
   readonly agentIndex: number | null;
@@ -332,6 +334,7 @@ export function projectedSubagentsToRuntime(
       startedAt,
       completedAt: subagent.completedAt === null ? null : DateTime.formatIso(subagent.completedAt),
       updatedAt,
+      ...(subagent.failure === undefined ? {} : { failure: subagent.failure }),
     } satisfies RuntimeSubagent;
     return workflow === undefined
       ? [coordinator]

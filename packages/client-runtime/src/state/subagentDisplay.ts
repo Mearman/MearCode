@@ -11,6 +11,7 @@ import { fileDisplayName } from "@t3tools/shared/path";
 import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
 import { resolveModelShortName } from "../providerClients.ts";
 import { isTerminalSubagentStatus } from "./subagentRuntime.ts";
+import * as DateTime from "effect/DateTime";
 import { mSource, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -165,7 +166,7 @@ interface SubagentFailureInput {
 }
 
 const formatReset = (iso: string) =>
-  new Date(iso).toLocaleString(undefined, {
+  DateTime.formatLocal(DateTime.makeUnsafe(iso), {
     month: "short",
     day: "numeric",
     hour: "numeric",
