@@ -57,7 +57,7 @@ Routes MearCode finds for a machine you added through T3 Connect still sign in t
 
 ### Slow connections
 
-If replies from a machine keep taking a second or more, its row in **Settings → Environments** and its open threads say **Slow connection**. If you opened the app from that machine's own address, it has no row there, so only the threads say it. You stay connected and can keep working. Short stalls, unsteady Wi-Fi and moderate packet loss do not show it.
+If replies from a machine keep taking a second or more, its row in **Settings → Environments** and its open threads say **Slow connection**. If you opened the app from that machine's own address, it has no row in the list. Its threads still say it, and so do its details on the map on wide screens. You stay connected and can keep working. Short stalls, unsteady Wi-Fi and moderate packet loss do not show it.
 
 The app checks about every ten seconds, and slow replies within one check count once. The note appears when four of the last twelve checks were slow, and goes away after twelve in a row that were not, so usually after about two minutes. While an agent streams without a pause there are fewer checks, so it usually takes about 4 minutes to appear and 15 minutes to go away. Leaving the app and coming back starts this over, and so does a change of network that the app notices.
 
