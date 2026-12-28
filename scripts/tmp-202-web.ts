@@ -37,7 +37,7 @@ const btn = (name: string | RegExp) => page.getByRole("button", { name, exact: t
 if (desktop) { await page.locator("[data-thread-item]").first().waitFor({ timeout: 120000 }); console.log("DESKTOP", page.url()); await sleep(3000); } else { await startServer(port);
 await page.goto(pairingUrl(port)); await page.waitForURL((u) => !u.pathname.startsWith("/pair"), { timeout: 60000 }).catch(() => {}); await sleep(3000); }
 const same = (a: string[], b: string[]) => a.join() === b.join();
-const pick = async () => { await page.getByText("First", { exact: true }).last().click(); await sleep(800); await btn(/^Submit/).last().click(); };
+const pick = async () => { await page.getByText("First", { exact: true }).last().click(); await sleep(800); /* One choice is sent by picking it. */ };
 const asked = async (id: string, runs: string[], requests: string[]) => { const ok = await until(() => same(runLine(id), runs) && same(pending(id), requests)); await sleep(2500); return ok; };
 for (const [key, id] of Object.entries(T)) console.log("RESTARTED", key, JSON.stringify(state(id as string)));
 await section("approval", async () => {
@@ -64,8 +64,9 @@ await section("both", async () => {
 await section("continuing off", async () => {
   await open(T.offApproval); const seen = await cap(page, "off-approval");
   check("off: nothing continued, the thread says it was cut and offers Resume", same(runLine(T.offApproval), ["cancelled"]) && /server (shut down|restarted)/i.test(seen) && (await btn("Resume thread").count()) === 1, state(T.offApproval));
-  await btn("Resume thread").click({ timeout: 8000 }); const done = await until(() => same(runLine(T.offApproval), ["cancelled", "completed"])); await sleep(1500); await cap(page, "off-resumed");
-  check("off: Resume goes on with the turn", done && (await btn("Resume thread").count()) === 0, state(T.offApproval)); });
+  await btn("Resume thread").click({ timeout: 8000 }); const again = await until(() => same(runLine(T.offApproval), ["cancelled", "running"]) && same(pending(T.offApproval), ["approval pending live"])); await sleep(2500); await cap(page, "off-resumed");
+  check("off: Resume goes on with the turn, which asks again", again && (await btn("Resume thread").count()) === 0, state(T.offApproval));
+  await btn("Approve").click({ timeout: 8000 }); check("off: approving it finishes the turn", await until(() => same(runLine(T.offApproval), ["cancelled", "completed"])), state(T.offApproval)); });
 await section("continuing off, question", async () => {
   await open(T.offQuestion); const seen = await cap(page, "off-question");
   check("off: the question stays open, without Resume beside it", same(pending(T.offQuestion), ["question pending message"]) && /Which option should I use/.test(seen) && (await btn("Resume thread").count()) === 0, state(T.offQuestion)); });

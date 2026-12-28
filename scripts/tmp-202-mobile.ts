@@ -149,8 +149,8 @@ await section("both", async () => {
 await section("continuing off", async () => {
   await show("offApproval"); const seen = await cap("off-approval");
   check("off: nothing continued, the thread says it was cut and offers Resume", same(runLine(T.offApproval), ["cancelled"]) && has(seen, /server (shut down|restarted)/i) && has(seen, RESUME), state(T.offApproval));
-  const presses = await press(RESUME, ends("offApproval", ["cancelled", "completed"], [])); await sleep(2000); const after = await cap("off-resumed");
-  check("off: Resume goes on with the turn", presses > 0 && !has(after, RESUME), { presses, ...state(T.offApproval) }); });
+  const presses = await press(RESUME, ends("offApproval", ["cancelled", "running"], ["approval pending live"])); await sleep(2000); const after = await cap("off-resumed");
+  check("off: Resume goes on with the turn, which asks again", presses > 0 && !has(after, RESUME), { presses, ...state(T.offApproval) }); });
 await stopServer();
 console.log("\n===== RESULTS"); for (const one of results) console.log(`${one.ok ? "PASS" : "FAIL"} ${one.name}`);
 process.exit(0);
