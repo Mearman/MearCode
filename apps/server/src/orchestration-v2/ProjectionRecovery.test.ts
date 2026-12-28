@@ -2257,17 +2257,30 @@ it.effect.each([
     }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
 );
 
-it.effect(
-  "startup settles a continuation again when its settlement died before the release",
-  () => {
+it.effect.each([
+  { at: "release", marked: true },
+  { at: "release", marked: false },
+  { at: "start", marked: true },
+  { at: "start", marked: false },
+] as const)(
+  "startup settles a continuation again when its settlement died before the queue's $at (marked: $marked)",
+  ({ at, marked }) => {
+    let settling = false;
     let died = false;
+    const dieOnce = <A, E, R>(step: typeof at, effect: Effect.Effect<A, E, R>) =>
+      Effect.suspend(() => {
+        if (!settling || died || step !== at) return effect;
+        died = true;
+        return Effect.die("server died");
+      });
     return Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const threadId = ThreadId.make("half-settled-continuation");
-      const source = yield* seedCutTurn(threadId, { restartRetryPending: true });
+      const source = yield* seedCutTurn(threadId, marked ? { restartRetryPending: true } : {});
       yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
       yield* storeResults();
       yield* TestClock.adjust("1 second");
+      settling = true;
       yield* Effect.exit(
         orchestrator.settleRestartContinuation({ threadId, sourceRunId: source.id }),
       );
@@ -2277,17 +2290,16 @@ it.effect(
       yield* orchestrator.recoverDelegatedTasks;
       const { runs } = yield* orchestrator.getThreadProjection(threadId);
       assert.deepEqual([runs[0]?.restartRetryPending, runs[1]?.status], [undefined, "starting"]);
+      const { id, request } = continuation(threadId, source.id);
+      const stored = yield* (yield* EffectOutbox.EffectOutboxV2).get(id);
+      assert.deepEqual(Option.getOrThrow(stored).request, request, "nothing is left to settle");
     }).pipe(
       Effect.provide(
         cutTurnLayer(Deferred.makeUnsafe<void>(), {
           wrapProjectionStore: (store) => ({
             ...store,
-            getHeldQueuedRuns: (threadId) =>
-              Effect.suspend(() => {
-                if (died) return store.getHeldQueuedRuns(threadId);
-                died = true;
-                return Effect.die("server died");
-              }),
+            getHeldQueuedRuns: (threadId) => dieOnce("release", store.getHeldQueuedRuns(threadId)),
+            canStartQueuedRun: (threadId) => dieOnce("start", store.canStartQueuedRun(threadId)),
           }),
         }),
       ),
@@ -2295,16 +2307,24 @@ it.effect(
   },
 );
 
-it.effect.each(["completed", "cancelled"] as const)(
-  "the last continuation to settle releases the queue, though it was for an older %s run",
-  (status) =>
+it.effect.each([
+  { status: "completed", latest: "cancelled" },
+  { status: "cancelled", latest: "cancelled" },
+  { status: "completed", latest: "completed" },
+] as const)(
+  "the last continuation to settle releases the queue, though it was for an older $status run than the $latest one",
+  ({ status, latest }) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const threadId = ThreadId.make("two-continuations");
-      const source = yield* seedCutTurn(threadId, { restartRetryPending: true });
+      const source = yield* seedCutTurn(threadId, {
+        status: latest,
+        ...(latest === "cancelled" ? { restartRetryPending: true } : {}),
+      });
+      if (latest === "completed") yield* seedContinuedRun(source, "unstarted", { ordinal: 3 });
       yield* storeResults();
       const older = yield* seedContinuedRun(source, "older", {
-        ordinal: 3,
+        ordinal: 4,
         status,
         startedAt: source.startedAt,
         completedAt: DateTime.subtract(source.completedAt!, { seconds: 1 }),
@@ -2331,7 +2351,9 @@ it.effect.each([
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const threadId = ThreadId.make("unmarked-continuation");
     const source = yield* seedCutTurn(threadId);
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
     yield* storeResults();
+    yield* outbox.markRestartContinuationSettled(continuation(threadId, source.id).id);
     const completed = yield* seedContinuedRun(source, "completed", {
       ordinal: 3,
       status: "completed",
@@ -2343,27 +2365,11 @@ it.effect.each([
     const queued = orchestrator
       .getThreadProjection(threadId)
       .pipe(Effect.map(({ runs }) => runs.find((run) => run.ordinal === 2)!));
-    const held = yield* queued;
-    assert.isTrue(held.queueHeld);
+    assert.isTrue((yield* queued).queueHeld);
 
-    yield* TestClock.adjust("1 second");
     assert.deepEqual(yield* storeResults(), [continuation(threadId, completed).id]);
-    yield* TestClock.adjust("1 second");
-    if (settled) {
-      // The queue was held again after the settlement.
-      yield* (yield* EventSink.EventSinkV2).write({
-        events: [
-          {
-            id: EventId.make("cut:held-again"),
-            type: "run.updated",
-            threadId,
-            runId: held.id,
-            occurredAt: yield* DateTime.now,
-            payload: held,
-          },
-        ],
-      });
-    }
+    // What holds the queue after that is something else.
+    if (settled) yield* outbox.markRestartContinuationSettled(continuation(threadId, completed).id);
     yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
     yield* orchestrator.recoverDelegatedTasks;
     assert.equal((yield* queued).status, settled ? "queued" : "starting");
