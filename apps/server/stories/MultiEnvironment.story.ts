@@ -456,14 +456,23 @@ describe("a server that is still starting", () => {
           headers: { authorization: badlySigned },
         })
         .pipe(Effect.forkScoped);
-      // The router ends these paths at the ";", where a URL resolves them to a route that refuses
-      // and to the description.
-      const disguised = yield* Effect.forEach(
-        [
-          "POST /oauth/token;/../../api/projects/mutate",
-          "GET /.well-known/oauth-protected-resource;/../t3/environment",
-        ],
-        (target) => ask(starting.origin, target, ["Authorization: Bearer malformed"]),
+      // None of these reaches a route that refuses, although each looks like one that does: the
+      // router ends a path at a ";", and matches no long parameter and no malformed escape.
+      const disguises = [
+        { target: "POST /oauth/token;/../../api/projects/mutate", answer: /^HTTP\/1\.1 4(00|15) / },
+        {
+          target: "GET /.well-known/oauth-protected-resource;/../t3/environment",
+          answer: /^HTTP\/1\.1 200 /,
+        },
+        { target: "GET /api/voice/synthesis/a;/models", answer: /^HTTP\/1\.1 404 / },
+        {
+          target: `GET /api/orchestration/threads/${"a".repeat(513)}`,
+          answer: /^HTTP\/1\.1 404 /,
+        },
+        { target: "GET /api/orchestration/threads/%ZZ", answer: /^HTTP\/1\.1 404 / },
+      ];
+      const disguised = yield* Effect.forEach(disguises, ({ target }) =>
+        ask(starting.origin, target, ["Authorization: Bearer malformed"]),
       );
       const socketUrl = `/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`;
       const upgrades = yield* Effect.forEach(
@@ -517,7 +526,9 @@ describe("a server that is still starting", () => {
       for (const waiting of [accepted, anonymous, open]) {
         assert.strictEqual((yield* Fiber.join(waiting)).status, 200);
       }
-      for (const waiting of disguised) assert.match(yield* Fiber.join(waiting), /^HTTP\/1\.1 /);
+      for (const [index, { target, answer }] of disguises.entries()) {
+        assert.match(yield* Fiber.join(disguised[index]!), answer, target);
+      }
       for (const waiting of upgrades) assert.match(yield* Fiber.join(waiting), /^HTTP\/1\.1 101 /);
     }).pipe(
       Effect.scoped,

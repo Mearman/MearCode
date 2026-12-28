@@ -1,44 +1,77 @@
-import { ENVIRONMENT_DESCRIPTOR_PATH } from "@t3tools/contracts/environmentHttp";
+import {
+  ENVIRONMENT_DESCRIPTOR_PATH,
+  EnvironmentAuthenticatedAuth,
+  EnvironmentHttpApi,
+} from "@t3tools/contracts/environmentHttp";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
+import * as Layer from "effect/Layer";
+import * as FindMyWay from "effect/http/FindMyWay";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpApi from "effect/http-api/HttpApi";
 
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
-import * as AuthHttp from "./auth/http.ts";
-import { requestUrl } from "./requestUrl.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 
+/** What a route may do while the server is starting. */
+type EarlyAnswer = "none" | "describe" | "refuse" | "refuse-upgrade";
+
+const earlyAnswerOf = (
+  group: string,
+  endpoint: { readonly identifier: string; readonly path: string },
+  authenticatesFirst: boolean,
+): EarlyAnswer => {
+  if (endpoint.path === ENVIRONMENT_DESCRIPTOR_PATH) return "describe";
+  // The session state reports a refused credential as signed out instead of failing.
+  const isSessionState = group === "auth" && endpoint.identifier === "session";
+  return authenticatesFirst || isSessionState ? "refuse" : "none";
+};
+
 /**
- * The path of a request, or undefined unless the router is sure to match that same path. The router takes the target as sent and ends its path at a ";", so a target that a URL normalises, such as "/a;/../b", would be judged here as one route and served as another.
+ * Finds what the route a request reaches may do early. It matches with the server's own router and settings, so it reads a target exactly as the server does: where the path ends, how it is decoded and which parameters are too long.
  */
-const routedPath = (request: HttpServerRequest.HttpServerRequest) => {
-  const raw = request.url.split("?", 1)[0];
-  const url = requestUrl(request);
-  return Option.isSome(url) && url.value.pathname === raw && !raw.includes(";") ? raw : undefined;
+const makeEarlyRoutes = (config: Partial<FindMyWay.RouterConfig>) => {
+  const routes = FindMyWay.make<EarlyAnswer>(config);
+  HttpApi.reflect(EnvironmentHttpApi, {
+    onGroup: () => {},
+    onEndpoint: ({ group, endpoint, middleware }) =>
+      routes.on(
+        endpoint.method,
+        endpoint.path as FindMyWay.PathInput,
+        earlyAnswerOf(group.identifier, endpoint, middleware.has(EnvironmentAuthenticatedAuth)),
+      ),
+  });
+  routes.on("GET", "/ws", "refuse-upgrade");
+  return routes;
 };
 
 /**
  * Holds requests until the server takes commands. A starting server describes itself, so that it is told apart from one that is gone, and refuses a token that no stored session can make good. Every other request, the desktop's readiness proof among them, waits. The route itself refuses, so only those that authenticate first are let through.
  */
-export const layer = HttpRouter.middleware(
-  (httpEffect) =>
-    Effect.gen(function* () {
-      const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
-      const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      const path = routedPath(request);
-      const refuses = Effect.gen(function* () {
-        if (path === undefined || !(yield* startup.isStarting)) return false;
-        if (request.method === "GET" && path === "/ws") {
-          return yield* serverAuth.refusesOnSight(request, "websocket-upgrade");
-        }
-        if (!AuthHttp.refusesBeforeWorking(request.method, path)) return false;
-        return yield* serverAuth.refusesOnSight(request, "http");
-      });
-      const answersEarly = path === ENVIRONMENT_DESCRIPTOR_PATH || (yield* refuses);
-      yield* Effect.orDie(answersEarly ? startup.awaitDescribable : startup.awaitCommandReady);
-      return yield* httpEffect;
-    }),
-  { global: true },
+export const layer = Layer.unwrap(
+  Effect.gen(function* () {
+    const earlyRoutes = makeEarlyRoutes(yield* HttpRouter.RouterConfig);
+    return HttpRouter.middleware(
+      (httpEffect) =>
+        Effect.gen(function* () {
+          const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+          const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const answersEarly = Effect.gen(function* () {
+            if (!(yield* startup.isStarting)) return false;
+            const answer = earlyRoutes.find(request.method, request.url)?.handler ?? "none";
+            if (answer === "none" || answer === "describe") return answer === "describe";
+            return yield* serverAuth.refusesOnSight(
+              request,
+              answer === "refuse" ? "http" : "websocket-upgrade",
+            );
+          });
+          yield* Effect.orDie(
+            (yield* answersEarly) ? startup.awaitDescribable : startup.awaitCommandReady,
+          );
+          return yield* httpEffect;
+        }),
+      { global: true },
+    );
+  }),
 );
