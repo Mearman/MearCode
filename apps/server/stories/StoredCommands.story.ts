@@ -687,6 +687,32 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     );
   });
 
+  it.effect(
+    "leaves the tasks a provider still reports to the release that a Force stop ends with",
+    () => {
+      const t = Thread.ref("stored-force-stop-reported");
+      let reports = 0;
+      return Story.make({
+        name: "stored-force-stop-reported",
+        providers: {
+          codex: {
+            ...codex,
+            backgroundTasksEndWithProcess: true,
+            hasPendingBackgroundWorkForThread: Effect.sync(() => ++reports > 0),
+          },
+        },
+      })(
+        Story.runningTurn(t, "first"),
+        Story.emit(Provider.backgroundTasks(t, [work])),
+        Story.emit(Provider.turnCompleted(t)),
+        openWork(t, ["watcher"]),
+        Story.when(Thread.forceStop(t)),
+        openWork(t, []),
+        Story.projection(t, () => assert.isAbove(reports, 0)),
+      );
+    },
+  );
+
   it.effect("starts the queued message once a Force stop ended the running turn", () => {
     const t = Thread.ref("stored-force-stop-queue");
     return story(
