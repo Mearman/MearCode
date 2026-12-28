@@ -759,7 +759,10 @@ const make = Effect.gen(function* () {
 
   const reportOrphanWorktrees = Effect.fn("StorageCleanup.reportOrphanWorktrees")(function* (
     roots: ReadonlyArray<string>,
-    projects: ReadonlyArray<ProjectStore.ProjectRow>,
+    projects: ReadonlyArray<
+      Pick<ProjectStore.ProjectRow, "workspaceRoot" | "unreadableFields"> &
+        Partial<Pick<ProjectStore.ProjectRow, "deletedAt">>
+    >,
     entries: StorageCleanupReportEntry[],
     scratchRoot: string | null,
     trigger: StorageCleanupReport["trigger"],
@@ -2944,7 +2947,10 @@ const make = Effect.gen(function* () {
     }
     yield* reportOrphanWorktrees(
       roots,
-      yield* projectStore.list({ includeDeleted: true }),
+      [
+        ...(yield* projectStore.list({ includeDeleted: true })),
+        ...(yield* projectStore.listFoldersWithoutProjectId()),
+      ],
       entries,
       scratchRoot,
       trigger,

@@ -2895,6 +2895,21 @@ describe("orphan worktree reports", () => {
     ),
   );
 
+  it.live("does not report the folder of a project whose id cannot be read", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const fixture = yield* cleanupFixture();
+        fixture.setThreads([]);
+        const folder = `${fixture.config.worktreesDir}/repository/project`;
+        yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "project", folder]);
+        yield* fixture.fs.utimes(folder, 1, 1);
+        expect((yield* fixture.service.runNow).entries.map(({ path }) => path)).toEqual([folder]);
+        fixture.setProjectRoots([fixture.repo], [folder]);
+        expect((yield* fixture.service.runNow).entries).toEqual([]);
+      }),
+    ),
+  );
+
   it.live.each(["nested", "direct", "annexed"] as const)(
     "reports a linked orphan's size without removing its files (%s)",
     (location) =>
