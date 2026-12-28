@@ -1,6 +1,7 @@
 import type { WorktreeSubmodules } from "@t3tools/contracts/environment";
 import { MAX_HANDOFF_SUBAGENT_BRANCHES } from "@t3tools/contracts/orchestratorMcp";
 import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
+import { isInUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
 import { VcsProcessTimeoutError } from "@t3tools/contracts/vcs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -84,7 +85,9 @@ export class HandoffNotARepositoryError extends Schema.TaggedError<HandoffNotARe
   { cwd: Schema.String },
 ) {
   override get message(): string {
-    return `${this.cwd} is not a git checkout with a commit.`;
+    return isInUnreadableFolder(this.cwd)
+      ? "This thread's folder cannot be read, so its work cannot move. Set the folder of the thread, or of its project, again first."
+      : `${this.cwd} is not a git checkout with a commit.`;
   }
 }
 

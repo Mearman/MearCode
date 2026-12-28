@@ -8,6 +8,7 @@ import {
 import { environmentTurnedOff } from "@t3tools/client-runtime/state/connections";
 import { threadAwaitsAdoption } from "@t3tools/client-runtime/state/peerLinks";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { useGT, useMessages } from "gt-react-native";
 import { useEffect, useEffectEvent, useState } from "react";
 import { View } from "react-native";
@@ -186,7 +187,7 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
       : handoff.state === "departed"
         ? gt`This copy is read-only.`
         : handoff.state === "failed"
-          ? handoff.lastError
+          ? handoff.lastError && shownFolder(handoff.lastError, m)
           : null;
 
   return (

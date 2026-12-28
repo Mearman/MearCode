@@ -11,6 +11,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { Navigate, useNavigate } from "@tanstack/react-router";
 import { mSource, msg, useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, MonitorUpIcon, TriangleAlertIcon } from "lucide-react";
@@ -229,7 +230,7 @@ export function useThreadHandoffBannerItem(
         variant: "error",
         icon: <TriangleAlertIcon />,
         title: gt`Could not move to ${{ machine }}`,
-        description: handoff.lastError,
+        description: handoff.lastError && shownFolder(handoff.lastError, m),
         ...(canMove
           ? {
               actions: (
