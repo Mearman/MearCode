@@ -22113,9 +22113,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const run = stored.event.payload;
         // Stop holds a queued run, delegated or not, which can leave the parent's task settled.
         const held = run.status === "queued" && run.queueHeld === true;
-        // Recovery ends a run as done only to let its queue go on, which this reaction starts.
-        if (String(stored.commandId).startsWith("command:runtime-reconcile:"))
-          return held || run.status === "completed";
+        if (String(stored.commandId).startsWith("command:runtime-reconcile:")) return held;
         return (
           held ||
           (run.delegatedTaskId !== undefined &&
@@ -22430,6 +22428,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
       Effect.catchCause((cause) =>
         Effect.logWarning("Failed to inspect restart continuations during recovery", { cause }),
+      ),
+    );
+    // Recovery holds every queue but the one behind a compaction it ended as done.
+    yield* resumeQueuedRuns.pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to resume queued runs during recovery", { cause }),
       ),
     );
   });
