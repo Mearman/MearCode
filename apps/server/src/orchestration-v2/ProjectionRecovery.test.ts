@@ -2202,55 +2202,97 @@ it.effect.each([
 );
 
 it.effect.each([
-  { name: "releases", stopped: false },
-  { name: "keeps, after a Stop,", stopped: true },
-])("$name the queue of a cut turn whose unstarted continuation is refused", ({ stopped }) =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const threadId = ThreadId.make("unstarted-continuation");
-    const source = yield* seedCutTurn(threadId);
-    const unstarted = yield* seedContinuedRun(source, "unstarted", { ordinal: 3 });
-    if (stopped) {
-      const now = yield* DateTime.now;
-      yield* (yield* EventSink.EventSinkV2).write({
-        events: [
-          {
-            id: EventId.make("cut:stop"),
-            type: "turn-item.updated",
-            threadId,
-            runId: source.id,
-            occurredAt: now,
-            payload: {
-              id: TurnItemId.make("item:cut:stop"),
+  { name: "releases", status: "cancelled", stopped: false },
+  { name: "keeps, after a Stop,", status: "cancelled", stopped: true },
+  { name: "releases", status: "completed", stopped: false },
+  { name: "keeps, after a Stop,", status: "completed", stopped: true },
+] as const)(
+  "$name the queue of a $status turn whose unstarted continuation is refused",
+  ({ status, stopped }) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("unstarted-continuation");
+      const source = yield* seedCutTurn(threadId, { status });
+      const unstarted = yield* seedContinuedRun(source, "unstarted", { ordinal: 3 });
+      if (stopped) {
+        const now = yield* DateTime.now;
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("cut:stop"),
+              type: "turn-item.updated",
               threadId,
               runId: source.id,
-              nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: 9,
-              status: "completed",
-              title: "Interrupt requested",
-              startedAt: now,
-              completedAt: now,
-              updatedAt: now,
-              type: "run_interrupt_request",
-              message: "Stopped by user",
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make("item:cut:stop"),
+                threadId,
+                runId: source.id,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 9,
+                status: "completed",
+                title: "Interrupt requested",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "run_interrupt_request",
+                message: "Stopped by user",
+              },
             },
-          },
-        ],
-      });
-    }
-    assert.include(yield* storeResults(), continuation(threadId, unstarted).id);
-    yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
-    yield* orchestrator.recoverDelegatedTasks;
-    const { runs } = yield* orchestrator.getThreadProjection(threadId);
-    assert.deepEqual(
-      runs.flatMap((run) => (run.ordinal === 2 ? [[run.status, run.queueHeld === true]] : [])),
-      [stopped ? ["queued", true] : ["starting", false]],
+          ],
+        });
+      }
+      assert.include(yield* storeResults(), continuation(threadId, unstarted).id);
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+      yield* orchestrator.recoverDelegatedTasks;
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        runs.flatMap((run) => (run.ordinal === 2 ? [[run.status, run.queueHeld === true]] : [])),
+        [stopped ? ["queued", true] : ["starting", false]],
+      );
+    }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
+);
+
+it.effect(
+  "startup settles a continuation again when its settlement died before the release",
+  () => {
+    let died = false;
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("half-settled-continuation");
+      const source = yield* seedCutTurn(threadId, { restartRetryPending: true });
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+      yield* storeResults();
+      yield* TestClock.adjust("1 second");
+      yield* Effect.exit(
+        orchestrator.settleRestartContinuation({ threadId, sourceRunId: source.id }),
+      );
+      assert.isTrue(died);
+
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+      yield* orchestrator.recoverDelegatedTasks;
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual([runs[0]?.restartRetryPending, runs[1]?.status], [undefined, "starting"]);
+    }).pipe(
+      Effect.provide(
+        cutTurnLayer(Deferred.makeUnsafe<void>(), {
+          wrapProjectionStore: (store) => ({
+            ...store,
+            getHeldQueuedRuns: (threadId) =>
+              Effect.suspend(() => {
+                if (died) return store.getHeldQueuedRuns(threadId);
+                died = true;
+                return Effect.die("server died");
+              }),
+          }),
+        }),
+      ),
     );
-  }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
+  },
 );
 
 it.effect.each(["completed", "cancelled"] as const)(
@@ -2281,7 +2323,73 @@ it.effect.each(["completed", "cancelled"] as const)(
     }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
 );
 
-it.effect("a cut run's late reaction leaves the queue to the pending continuation", () => {
+it.effect.each([
+  { name: "settles a completed run's stored continuation", settled: false },
+  { name: "does not settle one twice", settled: true },
+])("startup $name while the queue is held", ({ settled }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("unmarked-continuation");
+    const source = yield* seedCutTurn(threadId);
+    yield* storeResults();
+    const completed = yield* seedContinuedRun(source, "completed", {
+      ordinal: 3,
+      status: "completed",
+      startedAt: source.startedAt,
+      completedAt: DateTime.subtract(source.completedAt!, { seconds: 1 }),
+      restartRetryPending: undefined,
+    });
+    yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+    const queued = orchestrator
+      .getThreadProjection(threadId)
+      .pipe(Effect.map(({ runs }) => runs.find((run) => run.ordinal === 2)!));
+    const held = yield* queued;
+    assert.isTrue(held.queueHeld);
+
+    yield* TestClock.adjust("1 second");
+    assert.deepEqual(yield* storeResults(), [continuation(threadId, completed).id]);
+    yield* TestClock.adjust("1 second");
+    if (settled) {
+      // The queue was held again after the settlement.
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("cut:held-again"),
+            type: "run.updated",
+            threadId,
+            runId: held.id,
+            occurredAt: yield* DateTime.now,
+            payload: held,
+          },
+        ],
+      });
+    }
+    yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+    yield* orchestrator.recoverDelegatedTasks;
+    assert.equal((yield* queued).status, settled ? "queued" : "starting");
+  }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
+);
+
+it.effect.each([
+  {
+    name: "a cut run's late reaction does not start the queue",
+    status: "cancelled",
+    started: false,
+    held: false,
+  },
+  {
+    name: "a failed continuation's late reaction does not start the queue",
+    status: "failed",
+    started: true,
+    held: false,
+  },
+  {
+    name: "a cut continuation's late reaction keeps the hold",
+    status: "cancelled",
+    started: true,
+    held: true,
+  },
+] as const)("$name while another continuation is pending", ({ status, started, held }) => {
   const activated = Deferred.makeUnsafe<void>();
   const reacted = Deferred.makeUnsafe<void>();
   const settledRunId = RunId.make("run:settled");
@@ -2289,7 +2397,11 @@ it.effect("a cut run's late reaction leaves the queue to the pending continuatio
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const threadId = ThreadId.make("late-reaction");
     const source = yield* seedCutTurn(threadId);
-    yield* seedContinuedRun(source, "settled", { ordinal: 3 });
+    yield* seedContinuedRun(source, "settled", {
+      ordinal: 3,
+      status,
+      startedAt: started ? source.startedAt : null,
+    });
     yield* storeResults();
     yield* seedContinuedRun(source, "pending", {
       ordinal: 4,
@@ -2302,23 +2414,26 @@ it.effect("a cut run's late reaction leaves the queue to the pending continuatio
       (run) => run.ordinal === 2,
     )!;
     const { queueHeld: _, ...unheld } = queued;
-    yield* (yield* EventSink.EventSinkV2).write({
-      events: [
-        {
-          id: EventId.make("cut:unheld"),
-          type: "run.updated",
-          threadId,
-          runId: queued.id,
-          occurredAt: yield* DateTime.now,
-          payload: unheld,
-        },
-      ],
-    });
+    if (!held) {
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("cut:unheld"),
+            type: "run.updated",
+            threadId,
+            runId: queued.id,
+            occurredAt: yield* DateTime.now,
+            payload: unheld,
+          },
+        ],
+      });
+    }
 
     yield* Deferred.succeed(activated, undefined);
     yield* Deferred.await(reacted);
     const { runs } = yield* orchestrator.getThreadProjection(threadId);
-    assert.equal(runs.find((run) => run.id === queued.id)?.status, "queued");
+    const after = runs.find((run) => run.id === queued.id);
+    assert.deepEqual([after?.status, after?.queueHeld === true], ["queued", held]);
   }).pipe(
     Effect.provide(
       cutTurnLayer(activated, {
