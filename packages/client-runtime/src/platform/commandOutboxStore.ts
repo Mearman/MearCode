@@ -66,6 +66,13 @@ export interface CommandOutboxStoreShape {
     raws: ReadonlyArray<unknown>,
   ) => Effect.Effect<void, CommandOutboxStorageError>;
   /**
+   * Replaces each unreadable entry with what `revise` makes of it, for an app that can read by now
+   * what it once imported as it was. Undefined leaves the entry alone.
+   */
+  readonly reviseUnreadable: (
+    revise: (raw: unknown) => ReadonlyArray<unknown> | undefined,
+  ) => Effect.Effect<void, CommandOutboxStorageError>;
+  /**
    * For an environment that a person removed. Entries that cannot be read stay, and so do those
    * with `local`: their app removes them, with the files they own.
    */
@@ -74,7 +81,7 @@ export interface CommandOutboxStoreShape {
   ) => Effect.Effect<void, CommandOutboxStorageError>;
   /** Emits when another writer, such as another tab, changed what is stored. */
   readonly changes: Stream.Stream<void>;
-  /** Emits after `clearEnvironment` or `importEntries`, which bypass the outbox. */
+  /** Emits after a change of the store that bypasses the outbox. */
   readonly rewrites: Stream.Stream<void>;
   readonly keeping: Stream.Stream<OutboxKeeping>;
   /**
@@ -134,11 +141,15 @@ const encodeDocument = Schema.encodeSync(StoredDocument);
 const decodeEntry = Schema.decodeUnknownOption(CommandOutboxEntry);
 const encodeEntry = Schema.encodeSync(CommandOutboxEntry);
 
-/** The stored text with its entries as they are. Text that is no document is one unreadable entry. */
-const rawDocument = (text: string | null): typeof StoredDocument.Type =>
-  text === null
-    ? { entries: [] }
-    : Option.getOrElse(decodeDocument(text), () => ({ entries: [text] }));
+/** The stored text with its entries as they are, or none for text that is no document. */
+const documentIn = (text: string | null): Option.Option<typeof StoredDocument.Type> =>
+  text === null ? Option.some({ entries: [] }) : decodeDocument(text);
+/**
+ * What the outbox stored. Text that is no document is one unreadable entry, and has `local` because
+ * the messages in it can own files.
+ */
+const rawDocument = (text: string | null) =>
+  Option.getOrElse(documentIn(text), () => ({ entries: [{ local: text }] }));
 
 const LegacyTriage = Schema.Struct({
   environmentId: EnvironmentId,
@@ -197,7 +208,28 @@ export const withCursor = (
     : cursors.map((cursor) => (cursor === held ? reached : cursor));
 };
 
-export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOutboxStoreShape {
+/**
+ * `canReadLocal` tells whether the app can read the `local` of an entry. One that it cannot read
+ * counts as unreadable, since nothing would send or show it.
+ */
+export function makeCommandOutboxStore(
+  storage: CommandOutboxStorage,
+  canReadLocal: (entry: CommandOutboxEntry) => boolean = () => true,
+): CommandOutboxStoreShape {
+  const readEntry = (raw: unknown) =>
+    decodeEntry(raw).pipe(
+      Option.filter((entry) => entry.local === undefined || canReadLocal(entry)),
+      Option.getOrUndefined,
+    );
+  let parsed: { readonly text: string | null; readonly document: typeof StoredDocument.Type } = {
+    text: null,
+    document: { entries: [] },
+  };
+  /** Parses a text once: each shell status reads it, and old messages can hold whole images. */
+  const documentOf = (text: string | null) => {
+    if (parsed.text !== text) parsed = { text, document: rawDocument(text) };
+    return parsed.document;
+  };
   // Platforms whose `modify` reads and writes in separate steps rely on this to not interleave.
   const lock = Semaphore.makeUnsafe(1);
   const newest = new Map<EnvironmentId, HistoryCursor>();
@@ -211,7 +243,7 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
   /** Adds those of `raws` that are not stored yet, each as `entryOf` makes it. */
   const addRaws = (raws: ReadonlyArray<unknown>, entryOf: (raw: unknown) => unknown) =>
     storage.modify((stored) => {
-      const held = rawDocument(stored.entries);
+      const held = documentOf(stored.entries);
       const ids = new Set(held.entries.map(identityOf));
       const added = raws.filter((raw) => !ids.has(identityOf(raw))).map(entryOf);
       return added.length === 0
@@ -226,7 +258,8 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
       : Effect.gen(function* () {
           const text = yield* legacy.read;
           if (text === null) return;
-          yield* addRaws(rawDocument(text).entries, importedEntry);
+          const { entries } = Option.getOrElse(documentIn(text), () => ({ entries: [text] }));
+          yield* addRaws(entries, importedEntry);
           yield* legacy.remove(text);
         });
   // Before every read, so that nothing is delivered while its old copy could be imported again.
@@ -252,12 +285,12 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
             let contents: CommandOutboxContents = { entries: [], unreadable: [] };
             return storage
               .modify((texts) => {
-                const document = rawDocument(texts.entries);
+                const document = documentOf(texts.entries);
                 const reached = storedCursors(texts.cursors);
                 const raws = new Map<CommandOutboxEntry, unknown>();
                 const unreadable = new Map<UnreadableEntry, unknown>();
                 for (const raw of document.entries) {
-                  const entry = Option.getOrUndefined(decodeEntry(raw));
+                  const entry = readEntry(raw);
                   if (entry === undefined) {
                     const id = identityOf(raw);
                     unreadable.set(
@@ -406,6 +439,28 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
         : lock
             .withPermits(1)(addRaws(raws, (raw) => raw))
             .pipe(Effect.andThen(announceRewrite)),
+    reviseUnreadable: (revise) =>
+      lock
+        .withPermits(1)(
+          storage.modify((stored) => {
+            const held = documentOf(stored.entries);
+            const revised = new Map(
+              held.entries.flatMap((raw) => {
+                const next = readEntry(raw) === undefined ? revise(raw) : undefined;
+                return next === undefined ? [] : [[raw, next] as const];
+              }),
+            );
+            if (revised.size === 0) return {};
+            const ids = new Set(
+              held.entries.flatMap((raw) => (revised.has(raw) ? [] : identityOf(raw))),
+            );
+            const entries = held.entries.flatMap(
+              (raw) => revised.get(raw)?.filter((next) => !ids.has(identityOf(next))) ?? [raw],
+            );
+            return { entries: encodeDocument({ ...held, entries }) };
+          }),
+        )
+        .pipe(Effect.andThen(announceRewrite)),
     clearEnvironment: (environmentId) =>
       update((entries) => {
         const isCleared = (entry: CommandOutboxEntry) =>

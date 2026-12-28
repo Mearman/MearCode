@@ -24,7 +24,7 @@ const device = (initial: Record<string, string> = {}) => {
     failing,
     written,
     reads: () => reads,
-    start: () =>
+    start: (canReadLocal?: (entry: CommandOutboxEntry) => boolean) =>
       makeCommandOutboxStore(
         fileCommandOutboxStorage(
           {
@@ -44,6 +44,7 @@ const device = (initial: Record<string, string> = {}) => {
           },
           "kept",
         ),
+        canReadLocal,
       ),
   };
 };
@@ -132,6 +133,29 @@ it.effect("keeps text that is no document at all", () =>
     expect((yield* read(start())).unreadable).toEqual(unreadable);
     expect((yield* read(start())).unreadable).toEqual(unreadable);
   }),
+);
+
+it.effect(
+  "counts an outbox that is no document, and a payload its app cannot read, as a message",
+  () =>
+    Effect.gen(function* () {
+      const { files, start } = device({ [OUTBOX]: "{ cut off" });
+      const store = start();
+      const found = [{ id: JSON.stringify({ local: "{ cut off" }), kept: false, hasLocal: true }];
+      expect((yield* read(store)).unreadable).toEqual(found);
+      yield* store.update(() => [entry("a")]);
+      // Still so once the text is kept beside a new entry.
+      expect((yield* read(start())).unreadable).toEqual(found);
+      expect(files.get(OUTBOX)).toContain("{ cut off");
+
+      yield* store.update((stored) => [...stored, entry("b", { local: "from another version" })]);
+      const strict = start((local) => typeof local.local !== "string");
+      const contents = yield* read(strict);
+      expect(contents.entries.map(({ commandId }) => commandId)).toEqual(["a"]);
+      expect(contents.unreadable).toEqual([...found, { id: "b", kept: false, hasLocal: true }]);
+      yield* strict.settleUnreadable(["b"], "delete");
+      expect(files.get(OUTBOX)).not.toContain("from another version");
+    }),
 );
 
 it.effect("reads the files once, and a failed write is reported and changes nothing", () =>
