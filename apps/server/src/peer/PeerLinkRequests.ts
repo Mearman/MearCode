@@ -109,13 +109,17 @@ const make = Effect.gen(function* () {
       );
 
   /**
-   * The stored link to `environmentId`, or nothing once it has expired: an
-   * expired link needs a new pairing code, which only the card asks for.
+   * The stored link to `environmentId`, or nothing once it has expired or was
+   * refused there: that takes a new pairing code, which only the card asks for.
    */
   const usableLink = (environmentId: EnvironmentId) =>
-    Effect.all([peerLinks.get(environmentId), DateTime.now]).pipe(
-      Effect.map(([linked, now]) =>
-        Option.filter(linked, (link) => DateTime.isGreaterThan(link.expiresAt, now)),
+    Effect.all([
+      peerLinks.get(environmentId),
+      peerLinks.isRefused(environmentId),
+      DateTime.now,
+    ]).pipe(
+      Effect.map(([linked, refused, now]) =>
+        Option.filter(linked, (link) => !refused && DateTime.isGreaterThan(link.expiresAt, now)),
       ),
     );
 
@@ -319,7 +323,7 @@ const make = Effect.gen(function* () {
                   new PeerLinkError({
                     reason: "unknown_link",
                     message:
-                      "That environment is no longer linked here, or its link expired. Link it again.",
+                      "That environment is no longer linked here, or its link expired or was revoked there. Link it again.",
                   }),
                 ),
               onSome: (linked) => Effect.succeed(linkedOutcome(linked)),

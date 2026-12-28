@@ -20,8 +20,11 @@ import {
   parseTailscaleServeRootHolders,
   parseTailscaleServeRoutesTo,
   parseTailscaleStatus,
+  parseTailnetPeers,
   probeTailscaleHttpsEndpoint,
+  readTailnetPeers,
   readTailscaleStatus,
+  tailnetAddressesOf,
   TailscaleCommandExitError,
 } from "./tailscale.ts";
 
@@ -104,6 +107,46 @@ function layerMockSpawner(
 }
 
 describe("tailscale", () => {
+  it.effect("finds another machine by its name or address, and a look-alike by neither", () =>
+    Effect.gen(function* () {
+      const peers = yield* parseTailnetPeers(
+        `{"BackendState":"Running","TUN":true,"Self":{"DNSName":"desktop.tail.ts.net."},"Peer":{"key":{"DNSName":"box.tail.ts.net.","TailscaleIPs":["100.64.0.2","fd7a:115c:a1e0::2"]}}}`,
+      );
+      assert.deepEqual(tailnetAddressesOf(peers, "Box.tail.ts.net"), [
+        "100.64.0.2",
+        "fd7a:115c:a1e0::2",
+      ]);
+      assert.deepEqual(tailnetAddressesOf(peers, "[fd7a:115c:a1e0::2]"), ["fd7a:115c:a1e0::2"]);
+      assert.deepEqual(tailnetAddressesOf(peers, "box.other.ts.net"), []);
+      assert.deepEqual(tailnetAddressesOf(peers, "desktop.tail.ts.net"), []);
+    }),
+  );
+
+  it.effect("asks the macOS application when no command is on the path", () => {
+    const asked: Array<string> = [];
+    return Effect.gen(function* () {
+      assert.deepEqual(yield* readTailnetPeers, []);
+      assert.deepEqual(asked, [
+        "tailscale",
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+      ]);
+    }).pipe(
+      Effect.provide(
+        Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make((command) => {
+            const { command: name } = command as unknown as { readonly command: string };
+            asked.push(name);
+            return name === "tailscale"
+              ? Effect.die(new Error("ENOENT"))
+              : Effect.succeed(mockHandle({ stdout: tailscaleStatusJson }));
+          }),
+        ),
+      ),
+      Effect.provideService(HostProcess.Platform, "darwin"),
+    );
+  });
+
   it.effect("does not treat another T3 server behind the Serve URL as this server", () =>
     Effect.gen(function* () {
       const answer = (environmentId: string) =>

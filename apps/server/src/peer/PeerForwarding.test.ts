@@ -769,7 +769,13 @@ it.effect("an agent here works on a linked environment's threads within its own 
       expect(listed.structuredContent).toMatchObject({
         environmentId: laptop.environmentId,
         links: [
-          { environmentId: box.environmentId, label: "Box", status: "reachable", access: "auto" },
+          {
+            environmentId: box.environmentId,
+            label: "Box",
+            status: "reachable",
+            check: "unverified",
+            access: "auto",
+          },
         ],
       });
 

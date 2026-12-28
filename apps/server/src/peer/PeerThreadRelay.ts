@@ -172,7 +172,7 @@ const make = Effect.gen(function* () {
     }
     const { label } = link.value;
     const resolved = yield* links
-      .resolve(input.environmentId)
+      .resolve(input.environmentId, "thread-read")
       .pipe(Effect.mapError((error) => fromLinkError(error, label)));
     if (resolved.capabilities.linkThreadStream !== true) {
       return yield* fromStatus(404, undefined, label);
@@ -202,10 +202,15 @@ const make = Effect.gen(function* () {
       // A refusal is still an answer: the link reached the peer, except where it was turned away.
       yield* links.recordOutcome(input.environmentId, {
         error: failure.reason === "thread_not_found" ? null : failure.message,
+        refused: response.status === 401,
+        secretName: resolved.secretName,
       });
       return yield* failure;
     }
-    yield* links.recordOutcome(input.environmentId, { error: null });
+    yield* links.recordOutcome(input.environmentId, {
+      error: null,
+      secretName: resolved.secretName,
+    });
     // A peer renews a link each time it is used, and says when it now ends.
     const renewed = Option.flatMap(
       Option.fromNullishOr(response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]),

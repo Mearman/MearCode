@@ -80,6 +80,7 @@ const layerFixedPeerLink = (
           capabilities: box.capabilities,
         }),
       secretName: () => Effect.succeedSome("fixture-secret"),
+      isRefused: () => Effect.succeed(false),
       recordOutcome: () => Effect.void,
       recordExpiry: () => Effect.void,
       ...overrides,

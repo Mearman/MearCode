@@ -72,10 +72,38 @@ const peerSendUploads: ForkMigration = [
   ),
 ];
 
+// The credentials that a linked environment refused, by the name each is stored under. Linking again
+// stores another, so the triggers forget the refusal with the credential it was about.
+const peerLinkRefusals: ForkMigration = [
+  12,
+  "PeerLinkRefusals",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE fork_peer_link_refusals (secret_name TEXT PRIMARY KEY, refused_at TEXT NOT NULL)
+    `;
+    yield* sql`
+      CREATE TRIGGER fork_peer_link_refusals_unlinked
+      AFTER DELETE ON peer_environment_links
+      BEGIN
+        DELETE FROM fork_peer_link_refusals WHERE secret_name = OLD.secret_name;
+      END
+    `;
+    yield* sql`
+      CREATE TRIGGER fork_peer_link_refusals_relinked
+      AFTER UPDATE OF secret_name ON peer_environment_links
+      WHEN NEW.secret_name <> OLD.secret_name
+      BEGIN
+        DELETE FROM fork_peer_link_refusals WHERE secret_name = OLD.secret_name;
+      END
+    `;
+  }),
+];
+
 /** The fork's own migrations, in id order. A reference so that tests can supply their own. */
 export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
   "t3/persistence/ForkMigrations",
-  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads] },
+  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads, peerLinkRefusals] },
 );
 
 /**

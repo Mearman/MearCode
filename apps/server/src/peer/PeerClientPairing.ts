@@ -1,5 +1,6 @@
 import { type AuthEnvironmentScope, AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import type { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentHttpUnauthorizedError } from "@t3tools/contracts/environmentConnectHttp";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import {
@@ -202,7 +203,9 @@ const make = Effect.gen(function* () {
     // The linked environment refuses this too; asking would only spend a round trip.
     // oxlint-disable-next-line t3code/no-raw-link-level -- sending side: only the other environment knows its policy, and it decides.
     if (access !== "full-access") return unsupported("link_access");
-    const resolved = yield* links.resolve(input.environmentId).pipe(Effect.option);
+    const resolved = yield* links
+      .resolve(input.environmentId, "client-pairing")
+      .pipe(Effect.option);
     if (Option.isNone(resolved)) return unsupported("unreachable");
     const peer = resolved.value;
     const request = payload(yield* clientLabelOf(sessionId));
@@ -223,6 +226,18 @@ const make = Effect.gen(function* () {
       })
       .pipe(
         Effect.timeout(PeerLinks.PROBE_TIMEOUT),
+        Effect.tap(() =>
+          links.recordOutcome(environmentId, { error: null, secretName: peer.secretName }),
+        ),
+        Effect.tapError((error) =>
+          Schema.is(EnvironmentHttpUnauthorizedError)(error)
+            ? links.recordOutcome(environmentId, {
+                error: PeerLinks.LINK_REFUSED,
+                refused: true,
+                secretName: peer.secretName,
+              })
+            : Effect.void,
+        ),
         Effect.map((issued): PeerLinkClientPairingResult => ({
           type: "credential",
           environmentId,

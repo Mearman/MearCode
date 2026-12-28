@@ -90,13 +90,20 @@ const encodeLinks = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Array(Schema.toEncoded(Schema.Unknown))),
 );
 
+const CHECK_LABELS = {
+  accepted: "it accepted this link",
+  refused: "revoked there, link it again",
+  unverified: "answers, not checked: its address does not prove who answers",
+  unchecked: "answers, not checked in time",
+} as const;
+
 const formatLinks = (links: ReadonlyArray<PeerLinkSummary>) =>
   links.length === 0
     ? "No linked environments.\n"
     : `${links
         .map(
           (link) =>
-            `${link.label} (${link.environmentId})\n  ${link.status}, access ${link.access}, expires ${DateTime.formatIso(link.expiresAt)}\n  ${link.urls.join(", ")}${link.lastError === null ? "" : `\n  last error: ${link.lastError}`}`,
+            `${link.label} (${link.environmentId})\n  ${link.status}${link.check === undefined ? "" : ` (${CHECK_LABELS[link.check]})`}, access ${link.access}, expires ${DateTime.formatIso(link.expiresAt)}\n  ${link.urls.join(", ")}${link.lastError === null ? "" : `\n  last error: ${link.lastError}`}`,
         )
         .join("\n\n")}\n`;
 
@@ -197,6 +204,23 @@ const linkBatch = Effect.fn("environment.linkBatch")(function* (
   }
 });
 
+/** Says beforehand that a pairing code goes where nothing proves who answers. */
+const warnOfUnprovenAddresses = (urls: ReadonlyArray<string>) => {
+  const unproven = [
+    ...new Set(
+      urls.flatMap((url) => {
+        const parsed = URL.parse(url);
+        return parsed?.protocol === "http:" ? [parsed.origin] : [];
+      }),
+    ),
+  ];
+  return unproven.length === 0
+    ? Effect.void
+    : Console.error(
+        `Without TLS, an address does not itself prove who answers there. The pairing code goes to whoever answers at ${unproven.join(", ")}.`,
+      );
+};
+
 const readLinkBatch = Effect.fn("environment.readLinkBatch")(function* (from: string) {
   if (from === "-") {
     return yield* Stdio.Stdio.pipe(
@@ -252,6 +276,7 @@ const environmentLinkCommand = Command.make("link", {
           });
         }
         const text = yield* readLinkBatch(flags.from.value);
+        yield* warnOfUnprovenAddresses(parseLinkBatch(text).map((entry) => entry.url));
         return yield* runWithPeerLinks(flags, (links) => linkBatch(links, text, flags.access));
       }
       if (Option.isNone(flags.url) || Option.isNone(flags.pairingCode)) {
@@ -261,6 +286,7 @@ const environmentLinkCommand = Command.make("link", {
       }
       const url = flags.url.value;
       const pairingCode = flags.pairingCode.value;
+      yield* warnOfUnprovenAddresses([url, ...flags.alternateUrl]);
       return yield* runWithPeerLinks(flags, (links) =>
         Effect.gen(function* () {
           const linked = yield* links.link({

@@ -26,9 +26,22 @@ export type PeerLink = typeof PeerLink.Type;
 export const PeerLinkStatus = Schema.Literals(["reachable", "unreachable", "expired"]);
 export type PeerLinkStatus = typeof PeerLinkStatus.Type;
 
+/**
+ * What a listing learned by presenting the link's credential:
+ * - `accepted`: the peer took it.
+ * - `refused`: the peer refused it, now or on the last call that reached it. It was revoked there.
+ * - `unverified`: something answers as the peer, at an address that does not prove who answers, so
+ *   the credential was not sent there.
+ * - `unchecked`: the peer answers at an address that does, but the check was not settled in time.
+ */
+export const PeerLinkCheck = Schema.Literals(["accepted", "refused", "unverified", "unchecked"]);
+export type PeerLinkCheck = typeof PeerLinkCheck.Type;
+
 export const PeerLinkSummary = Schema.Struct({
   ...PeerLink.fields,
   status: PeerLinkStatus,
+  /** Left out by a server that does not check, and for a peer that does not answer. */
+  check: Schema.optionalKey(PeerLinkCheck),
 });
 export type PeerLinkSummary = typeof PeerLinkSummary.Type;
 

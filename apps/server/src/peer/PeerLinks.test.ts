@@ -451,27 +451,120 @@ const revokeAt = Effect.fnUntraced(function* (b: ServedPeer) {
   for (const session of yield* linkedSessions(b)) yield* b.auth.revokeSession(session.sessionId);
 });
 
-it.effect("says that a link was revoked as soon as it is listed", () =>
+/** A, where every name resolves to this computer and `status` is what Tailscale says. */
+const makeOnTailnet = (status?: () => unknown) =>
+  makeA(laptop, undefined, layerTailscaleCli(status)).pipe(
+    Effect.provideService(PeerNameLookup.Resolver, {
+      concurrent: 4,
+      lookup: () => Promise.resolve(LOOPBACK),
+    }),
+  );
+
+it.effect("says that a link was revoked as soon as it is listed, until it is made again", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const b = yield* serveB(box);
-      const a = yield* makeA(laptop, undefined, layerTailscaleCli(boxOnTailnet)).pipe(
-        Effect.provideService(PeerNameLookup.Resolver, {
-          concurrent: 4,
-          lookup: () => Promise.resolve(LOOPBACK),
-        }),
-      );
+      const a = yield* makeOnTailnet(boxOnTailnet);
       yield* linkedAt(a, b, underName(b, BOX_ON_TAILNET));
-      expect(yield* a.links.list).toMatchObject([{ status: "reachable", lastError: null }]);
+      expect(yield* a.links.list).toMatchObject([
+        { status: "reachable", check: "accepted", lastError: null },
+      ]);
+      expect(yield* Ref.get(b.bearers)).toHaveLength(1);
 
       yield* revokeAt(b);
       // Nothing was called over the link in between, and Box still answers.
       expect(yield* a.links.list).toMatchObject([
         {
           status: "unreachable",
+          check: "refused",
           lastError: expect.stringContaining("no longer accepts this link"),
         },
       ]);
+
+      // As a person does from the row: the machine is filled in, with the address the link has.
+      const pairing = yield* b.auth.issuePairingCredential();
+      const again = yield* a.links.linkUnlessLinked({
+        url: underName(b, BOX_ON_TAILNET),
+        pairingCode: pairing.credential,
+        access: "auto",
+        expectedEnvironmentId: box.environmentId,
+      });
+      expect(again.alreadyLinked).toBe(false);
+      expect(yield* a.links.list).toMatchObject([
+        { status: "reachable", check: "accepted", lastError: null },
+      ]);
+      expect(yield* a.sql`SELECT * FROM fork_peer_link_refusals`).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "sends no credential to list a link at a port of this computer, and keeps a refusal",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const a = yield* makeOnTailnet();
+        // `localhost` stands for this machine in these tests.
+        const forwarded = b.url.replace("127.0.0.1", "localhost");
+        yield* linkedAt(a, b, forwarded);
+        yield* revokeAt(b);
+        expect(yield* a.links.list).toMatchObject([
+          { status: "reachable", check: "unverified", lastError: null },
+        ]);
+        expect(yield* Ref.get(b.bearers)).toEqual([]);
+
+        // The next real call is refused, which its public description does not make good.
+        yield* probe(a).pipe(Effect.flip);
+        expect(yield* a.links.list).toMatchObject([{ status: "unreachable", check: "refused" }]);
+        expect(yield* a.links.isRefused(box.environmentId)).toBe(true);
+        // An outcome of a credential the link no longer holds changes nothing.
+        yield* a.links.recordOutcome(box.environmentId, { error: null, secretName: "replaced" });
+        expect(yield* a.links.isRefused(box.environmentId)).toBe(true);
+
+        const pairing = yield* b.auth.issuePairingCredential();
+        yield* a.links.link({
+          url: forwarded,
+          pairingCode: pairing.credential,
+          access: "auto",
+          expectedEnvironmentId: box.environmentId,
+        });
+        expect(yield* a.links.list).toMatchObject([{ status: "reachable", check: "unverified" }]);
+        yield* probe(a);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  ["Tailscale cannot be asked", undefined],
+  ["Tailscale is stopped", () => ({ ...boxOnTailnet(), BackendState: "Stopped" })],
+  ["ordinary connections bypass Tailscale", () => ({ ...boxOnTailnet(), TUN: false })],
+  ["the status does not say whether they do", () => ({ ...boxOnTailnet(), TUN: undefined })],
+  ["the tailnet lists no such machine", () => ({ ...boxOnTailnet(), Peer: {} })],
+] as const)("gives an impostor behind a tailnet name no credential when %s", ([, status]) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeOnTailnet(status);
+      yield* linkedAt(a, b, underName(b, BOX_ON_TAILNET));
+      expect(yield* a.links.list).toMatchObject([{ status: "reachable", check: "unverified" }]);
+      expect(yield* Ref.get(b.bearers)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("checks a link where Tailscale says the machine is, whatever its name leads to", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop, undefined, layerTailscaleCli(boxOnTailnet)).pipe(
+        Effect.provideService(PeerNameLookup.Resolver, {
+          concurrent: 4,
+          lookup: () => Promise.reject(new Error("The check looked the name up.")),
+        }),
+      );
+      yield* linkedAt(a, b, underName(b, BOX_ON_TAILNET));
+      expect(yield* a.links.list).toMatchObject([{ status: "reachable", check: "accepted" }]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -617,13 +710,13 @@ it.effect("resolves a link at its answering address without waiting out a sleepi
       });
 
       yield* Ref.set(b.asleep, true);
-      const first = yield* a.links.resolve(box.environmentId).pipe(Effect.forkScoped);
+      const first = yield* a.links.resolve(box.environmentId, "agent-call").pipe(Effect.forkScoped);
       yield* Queue.take(b.unanswered);
       yield* TestClock.adjust(Duration.seconds(3));
       expect((yield* Fiber.join(first)).url).toBe(elsewhere);
 
       // The clock no longer moves: a resolve that probes the sleeping address first never returns.
-      expect((yield* a.links.resolve(box.environmentId)).url).toBe(elsewhere);
+      expect((yield* a.links.resolve(box.environmentId, "agent-call")).url).toBe(elsewhere);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -252,7 +252,7 @@ it.effect("serves a thread only to a link's own session", () =>
       const b = yield* serveBox();
       const a = yield* makeLaptop;
       yield* linkTo(a.links, b);
-      const linkBearer = `Bearer ${(yield* a.links.resolve(box.environmentId)).token}`;
+      const linkBearer = `Bearer ${(yield* a.links.resolve(box.environmentId, "thread-read")).token}`;
       const agent = yield* b.auth.issueMcpClientSession({
         label: "ChatGPT",
         access: "full-access",
