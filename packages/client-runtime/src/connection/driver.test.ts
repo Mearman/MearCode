@@ -41,6 +41,8 @@ interface FakeRoute {
   readonly answersAfter?: number;
   /** Milliseconds from the start of a dial until its session is usable; never when absent. */
   readonly readyAfter?: number;
+  /** Its socket opens and then fails each time, before the session is usable. */
+  readonly dropsSocket?: boolean;
   /** Fails sign-in once the route has answered. */
   readonly refusal?: ConnectionAttemptError;
   /** Has no address to check, so it is dialled unasked. */
@@ -133,7 +135,7 @@ const setup = Effect.fnUntraced(function* (fakes: ReadonlyArray<FakeRoute>) {
     }),
     Effect.provideService(RpcSession.RpcSessionFactory, {
       connect: Effect.fnUntraced(function* (prepared) {
-        const { host, readyAfter } = fakeFor(prepared.httpBaseUrl);
+        const { host, readyAfter, dropsSocket } = fakeFor(prepared.httpBaseUrl);
         yield* Effect.acquireRelease(
           Effect.sync(() => {
             open.add(host);
@@ -145,7 +147,14 @@ const setup = Effect.fnUntraced(function* (fakes: ReadonlyArray<FakeRoute>) {
           client: {} as WsRpcProtocolClient,
           initialConfig: Effect.never,
           subscribeServerConfig: () => Stream.never,
-          ready: readyAfter === undefined ? Effect.never : Effect.sleep(readyAfter),
+          ready:
+            dropsSocket === true
+              ? Effect.fail(
+                  new ConnectionTransientError({ reason: "transport", detail: "dropped" }),
+                )
+              : readyAfter === undefined
+                ? Effect.never
+                : Effect.sleep(readyAfter),
           probe: Effect.never,
           inboundFrames: Effect.succeed(0),
           awaitingReply: Effect.succeed(false),
@@ -348,6 +357,34 @@ describe("ConnectionDriver", () => {
       const { attempt, dialled } = yield* setup([waiting, slow]);
       expect(yield* attempt([4_000, 4_000, 1_000, 100], { patience: 2 })).toBe(slow.host);
       expect(dialled).toEqual([waiting.host, waiting.host, waiting.host, slow.host]);
+    }),
+  );
+
+  it.effect("asks for approval ever less often once its fast phase is over", () =>
+    Effect.gen(function* () {
+      const refusal = new ConnectionTransientError({
+        reason: "approval-pending",
+        detail: "waiting",
+        hop: "server",
+        traceId: "trace-approval",
+      });
+      const waiting = { host: "192.168.1.10", answersAfter: 0, refusal };
+      const { attempt, dialled } = yield* setup([waiting, { host: "192.168.2.10" }]);
+      const steps = Array.from({ length: 39 }, () => 500);
+      yield* attempt(steps, { patience: 4, approvalFastUntil: 0n });
+      expect(dialled).toHaveLength(4);
+    }),
+  );
+
+  it.effect("counts a route that opens its socket again once", () =>
+    Effect.gen(function* () {
+      let opening = 0;
+      const dropping = { host: "192.168.1.10", answersAfter: 0, dropsSocket: true };
+      const { attempt, dialled } = yield* setup([dropping, { host: "192.168.2.10" }]);
+      const onSynchronizing = Effect.sync(() => void (opening += 1));
+      yield* attempt([2_500, 100, 5_000, 100], { patience: 2, onSynchronizing });
+      expect(dialled).toEqual([dropping.host, dropping.host, dropping.host]);
+      expect(opening).toBe(1);
     }),
   );
 

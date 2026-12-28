@@ -117,7 +117,15 @@ export interface ConnectionConnectOptions {
   readonly prioritizedRouteId?: string;
   /** Dials this route alone; the others stay in the entry for a credential it borrows. */
   readonly onlyRouteId?: string;
-  /** Runs as each route's socket starts to synchronize, also one whose progress is not reported. */
+  /**
+   * Monotonic time in nanoseconds until which approval is asked for at a steady pace, and after it
+   * ever less often. Without one the pace stays steady.
+   */
+  readonly approvalFastUntil?: bigint;
+  /**
+   * Runs once for each route whose socket starts to synchronize, also one whose progress is not
+   * reported.
+   */
   readonly onSynchronizing?: Effect.Effect<void>;
   /** Hears each route that failed, whether or not another one then connects. */
   readonly onRouteFailure?: RouteFailureListener;
@@ -168,6 +176,7 @@ interface Candidate {
   /** Its latest failure, kept while it is asked again. */
   failure?: { readonly error: ConnectionAttemptError; readonly duringCheck: boolean };
   timesFailed: number;
+  hasSynchronized: boolean;
   askAgainAt?: number | undefined;
 }
 
@@ -222,6 +231,7 @@ function routeCandidates(
       state: routes.length === 1 || routeHttpBaseUrl(route) === null ? "ready" : "checking",
       answered: false,
       timesFailed: 0,
+      hasSynchronized: false,
     });
   }
   return candidates;
@@ -335,10 +345,14 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
       error._tag === "ConnectionTransientError" &&
       error.reason !== "timeout" &&
       candidate.kind !== "ssh";
+    const backedOff = ASK_AGAIN_AFTER_MS * 2 ** candidate.timesFailed;
+    const isSteady =
+      options.approvalFastUntil === undefined ||
+      (yield* Clock.monotonicTimeNanos) < options.approvalFastUntil;
     const wait =
       error.reason === "approval-pending"
-        ? APPROVAL_PENDING_RETRY_DELAY_MS
-        : ASK_AGAIN_AFTER_MS * 2 ** candidate.timesFailed;
+        ? Math.max(APPROVAL_PENDING_RETRY_DELAY_MS, isSteady ? 0 : backedOff)
+        : backedOff;
     candidate.askAgainAt = mayChange ? (yield* elapsedMs) + wait : undefined;
     candidate.timesFailed += 1;
     yield* reportFailure(candidate, error);
@@ -363,10 +377,9 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
         started.progress = progress;
         const nudge =
           candidate.kind === "ssh" ? Queue.offer(events, { _tag: "Prepared" }) : Effect.void;
-        const synchronizing =
-          progress.stage === "synchronizing"
-            ? (options.onSynchronizing ?? Effect.void)
-            : Effect.void;
+        const isFirstTime = progress.stage === "synchronizing" && !candidate.hasSynchronized;
+        if (isFirstTime) candidate.hasSynchronized = true;
+        const synchronizing = isFirstTime ? (options.onSynchronizing ?? Effect.void) : Effect.void;
         return nudge.pipe(Effect.andThen(synchronizing), Effect.andThen(publish(started)));
       }),
     ).pipe(

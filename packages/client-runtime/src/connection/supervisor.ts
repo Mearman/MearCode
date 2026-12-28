@@ -60,7 +60,7 @@ const LEARNED_ROUTE_SAVE_RETRY_DELAY_MS = 1_000;
 const RETRY_MAX_DELAY_MS = 300_000;
 const SESSION_LOSS_RETRY_DELAY_MS = 250;
 // A request lives 10 minutes; past that nobody is approving, so a forgotten device backs off.
-const APPROVAL_PENDING_FAST_RETRIES = 150;
+const APPROVAL_PENDING_FAST_NANOS = Duration.toNanosUnsafe("10 minutes");
 // A cold server with a large database can take longer than 15 seconds to
 // answer, and that is not a reason to drop a working connection.
 const CONNECTION_ESTABLISHMENT_TIMEOUT = "15 seconds";
@@ -986,6 +986,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   let silentAttempts = 0;
   // Failures of the attempt under way, which explain it if it fails.
   const attemptFailures = new Map<string, Pick<RouteFailure, "error" | "answered">>();
+  // Counted from the start of the first attempt that approval was asked for in, since one attempt
+  // asks several times.
+  let approvalFastUntil: bigint | undefined;
   // Hears each route's first failure in the attempt under way.
   const settledRoutes = yield* Queue.sliding<void>(1);
   const onRouteFailure: ConnectionDriver.RouteFailureListener = ({ routeId, error, answered }) =>
@@ -997,6 +1000,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     lastFailure: ConnectionAttemptError | null,
     synchronizedRoutes: Ref.Ref<number>,
   ) {
+    const fastUntil =
+      approvalFastUntil ?? (yield* Clock.monotonicTimeNanos) + APPROVAL_PENDING_FAST_NANOS;
     const plan = yield* planFrom(yield* Ref.get(lastRouteId));
     return yield* driver.connect(
       plan.entry,
@@ -1005,10 +1010,12 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         ...plan.options,
         patience: patienceAfter(silentAttempts),
         morePatienceLeft: patienceAfter(silentAttempts) < MAX_PATIENCE,
+        approvalFastUntil: fastUntil,
         onSynchronizing: Ref.update(synchronizedRoutes, (count) => count + 1),
         onRouteFailure: (failed) => {
           const isFirst = !attemptFailures.has(failed.routeId);
           attemptFailures.set(failed.routeId, failed);
+          if (failed.error.reason === "approval-pending") approvalFastUntil ??= fastUntil;
           return isFirst
             ? onRouteFailure(failed).pipe(Effect.andThen(Queue.offer(settledRoutes, undefined)))
             : onRouteFailure(failed);
@@ -1951,14 +1958,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     // Approval waits count as attempts but not toward backoff, so a later outage starts low.
     let backoffFailures = 0;
     let retryAfterWake = false;
-    let approvalWaits = 0;
     let latestFailure: ConnectionAttemptError | null = null;
     let pendingRetry = Option.none<PendingRetryTrace>();
     const resetRetryLadder = () => {
       failureCount = 0;
       backoffFailures = 0;
       retryAfterWake = false;
-      approvalWaits = 0;
+      approvalFastUntil = undefined;
       pendingRetry = Option.none();
     };
     let replacing = false;
@@ -2082,9 +2088,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       // still counts it, so a host that keeps dropping sessions backs off.
       const firstLoss = outcome.established && failureCount === 0;
       failureCount += 1;
-      if (error.reason === "approval-pending") approvalWaits += 1;
       const awaitingApproval =
-        error.reason === "approval-pending" && approvalWaits <= APPROVAL_PENDING_FAST_RETRIES;
+        error.reason === "approval-pending" &&
+        (approvalFastUntil === undefined || (yield* Clock.monotonicTimeNanos) < approvalFastUntil);
       if (!awaitingApproval) backoffFailures += 1;
       // Use the first jittered delay once without resetting the ladder. Even a wake during
       // every failed attempt must leave a full backoff between accelerated retries.

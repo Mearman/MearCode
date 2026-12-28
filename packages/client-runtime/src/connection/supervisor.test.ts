@@ -1,5 +1,6 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -262,4 +263,52 @@ it.effect("gives up on a stuck route by its own share of time once the others fa
     yield* TestClock.adjust("1 second");
     expect(yield* phase).toBe("backoff");
   }),
+);
+
+it.effect(
+  "ends the steady approval pace ten minutes after the first ask, however long attempts last",
+  () =>
+    Effect.gen(function* () {
+      const minute = 60_000;
+      const startedAt: Array<number> = [];
+      const fastUntil: Array<bigint | undefined> = [];
+      const dependencies = Layer.mergeAll(
+        Layer.succeed(
+          Connectivity.Connectivity,
+          Connectivity.Connectivity.of({ status: Effect.succeed("online"), changes: Stream.never }),
+        ),
+        Layer.succeed(
+          ConnectionWakeups.ConnectionWakeups,
+          ConnectionWakeups.ConnectionWakeups.of({ changes: Stream.never }),
+        ),
+        Layer.succeed(
+          ConnectionDriver.ConnectionDriver,
+          ConnectionDriver.ConnectionDriver.of({
+            connect: Effect.fnUntraced(function* (_entry, _report, options) {
+              startedAt.push(yield* Clock.currentTimeMillis);
+              fastUntil.push(options?.approvalFastUntil);
+              const error = new ConnectionTransientError({
+                reason: "approval-pending",
+                detail: "waiting",
+              });
+              const routeId = connectionRouteId(RELAY);
+              yield* options!.onRouteFailure!({ routeId, error, answered: false });
+              yield* Effect.sleep("10 seconds");
+              return yield* error;
+            }),
+            preflight: () => Effect.succeed("silent"),
+            checkHost: () => Effect.succeed("unchecked"),
+          }),
+        ),
+      );
+      yield* EnvironmentSupervisor.make(LEARNED_THEN_RELAY_ENTRY, { initiallyDesired: true }).pipe(
+        Effect.provide(dependencies),
+      );
+      yield* Effect.forEach(Array.from({ length: 20 * 30 }), () => TestClock.adjust("2 seconds"));
+
+      const steady = startedAt.filter((at) => at < 10 * minute);
+      expect(steady).toHaveLength(43);
+      expect(startedAt.length - steady.length).toBeLessThan(12);
+      expect(new Set(fastUntil)).toEqual(new Set([BigInt(10 * minute) * 1_000_000n]));
+    }),
 );
