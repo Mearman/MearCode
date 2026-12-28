@@ -290,20 +290,20 @@ type StartReason = Pick<OrchestrationV2RunLiveness, "state" | "phase" | "lastSee
 
 /**
  * Why a start has not reached the provider. A usage limit holds a delegate back whether or not its
- * start was tried. Only one that no worker has taken up yet waits for a place; one that was tried
- * and failed can fail for ever.
+ * start was tried, but not a restart that was tried and cannot stop its old turn. Only one that no
+ * worker has taken up yet waits for a place; one that was tried and failed can fail for ever.
  */
 export function unclaimedReason(input: {
   readonly blockers: EffectOutbox.StartBlockers;
   /** The delegate's provider or model is at its usage limit. */
   readonly limited: boolean;
 }): StartReason {
-  const { earlierStep, attempted, delegated, turnsLaneFull } = input.blockers;
+  const { earlierStep, attempted, stopsOldTurn, delegated, turnsLaneFull } = input.blockers;
   if (earlierStep !== null) {
     const phase: RunStartPhase = "earlier_step";
     return { state: "not_started", phase, lastSeen: { type: earlierStep, running: true } };
   }
-  if (delegated && input.limited) return { state: "usage_limit" };
+  if (delegated && input.limited && !(attempted && stopsOldTurn)) return { state: "usage_limit" };
   if (attempted) {
     const phase: RunStartPhase = "retrying";
     return { state: "not_started", phase };

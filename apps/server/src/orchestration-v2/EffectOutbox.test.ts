@@ -154,6 +154,7 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
         const renaming = {
           earlierStep: "provider-session.apply-thread-title",
           attempted: false,
+          stopsOldTurn: false,
           delegated: false,
           turnsLaneFull: false,
         };
@@ -164,6 +165,7 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
         assert.deepEqual(yield* blockers, {
           earlierStep: null,
           attempted: false,
+          stopsOldTurn: false,
           delegated: false,
           turnsLaneFull: false,
         });
@@ -186,6 +188,7 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
         assert.deepEqual(yield* blockers, {
           earlierStep: null,
           attempted: false,
+          stopsOldTurn: false,
           delegated: false,
           turnsLaneFull: true,
         });
@@ -194,6 +197,7 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
         const attempted = {
           earlierStep: null,
           attempted: true,
+          stopsOldTurn: false,
           delegated: false,
           turnsLaneFull: true,
         };

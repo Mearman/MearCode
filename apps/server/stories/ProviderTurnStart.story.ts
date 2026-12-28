@@ -22,6 +22,7 @@ import {
   RUN_START_BOUND_MS,
   unclaimedReason,
 } from "../src/orchestration-v2/RunLiveness.ts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Provider turn startup", () => {
@@ -628,6 +629,7 @@ describe("Spec: Run liveness", () => {
     const free = {
       earlierStep: null,
       attempted: false,
+      stopsOldTurn: false,
       delegated: false,
       turnsLaneFull: false,
     };
@@ -645,6 +647,10 @@ describe("Spec: Run liveness", () => {
     const failing = { ...delegated, attempted: true, turnsLaneFull: true };
     assert.equal(reason({ blockers: failing }), "not_started");
     assert.equal(reason({ blockers: failing, limited: true }), "usage_limit");
+    const restarting = { ...delegated, stopsOldTurn: true };
+    assert.equal(reason({ blockers: restarting, limited: true }), "usage_limit");
+    const cannotStop = { ...restarting, attempted: true };
+    assert.equal(reason({ blockers: cannotStop, limited: true }), "not_started");
     const behind = { ...delegated, earlierStep: "provider-turn.interrupt", turnsLaneFull: true };
     assert.equal(reason({ blockers: behind, limited: true }), "not_started");
   });
@@ -669,13 +675,66 @@ describe("Spec: Run liveness", () => {
         Thread.delegate(parent, "First task", { as: child, completionWake: "settled_only" }),
       ),
       Story.turnStarts(child, /First task/),
-      Story.when(Thread.steer(child, "And this")),
+      Story.when(Thread.steer(child, "And this", { createdBy: "agent" })),
       Story.call(Provider.interruptTurn, { threadId: child }),
       Story.runs(child, ["starting"]),
       Story.advance(startBound),
       livenessOf(child, { state: "not_started", since, phase: "retrying" }),
       Story.advance("1 hour"),
       livenessOf(child, { state: "not_started", since, phase: "retrying" }),
+      Story.turnInterrupts(child),
+      Story.turnStarts(child, /And this/),
+      livenessOf(child, undefined),
+    );
+  });
+
+  it.effect("a delegate whose old turn does not stop is not blamed on a usage limit", () => {
+    const parent = Thread.ref("restart-limited-parent");
+    const child = Thread.ref("restart-limited");
+    const other = Thread.ref("restart-limited-other");
+    const restarting = Story.make({
+      name: "run-restart-fails-at-limit",
+      // Launch limits are looked up for the registered instances, by these two fields.
+      providerInstances: {
+        listInstances: Effect.succeed([
+          {
+            instanceId: ProviderInstanceId.make("codex"),
+            driverKind: ProviderDriverKind.make("codex"),
+          } as ProviderInstance,
+        ]),
+      },
+      launchSlots: 4,
+      providers: {
+        codex: {
+          capabilities: {
+            turns: { supportsActiveSteering: false, supportsSteeringByInterruptRestart: true },
+          },
+        },
+      },
+    });
+    return restarting(
+      Story.runningTurn(parent, "Delegate twice"),
+      Story.when(
+        Thread.delegate(parent, "First task", { as: child, completionWake: "settled_only" }),
+      ),
+      Story.turnStarts(child, /First task/),
+      Story.when(
+        Thread.delegate(parent, "Second task", { as: other, completionWake: "settled_only" }),
+      ),
+      Story.turnStarts(other, /Second task/),
+      Story.emit(
+        Provider.turnFailed(other, {
+          class: "usage_limit",
+          message: "Usage limit reached",
+          resetInMs: Duration.toMillis("1 hour"),
+        }),
+      ),
+      Story.when(Thread.steer(child, "And this", { createdBy: "agent" })),
+      Story.call(Provider.interruptTurn, { threadId: child }),
+      Story.runs(child, ["starting"]),
+      Story.advance(startBound),
+      livenessOf(child, { state: "not_started", since, phase: "retrying" }),
+      Story.advance("1 hour"),
       Story.turnInterrupts(child),
       Story.turnStarts(child, /And this/),
       livenessOf(child, undefined),

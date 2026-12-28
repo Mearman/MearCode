@@ -66,6 +66,7 @@ export interface StoryOptions extends Pick<
   | "continueThreadsAfterServerUpdate"
   | "responseStreamingMode"
   | "worktreeSetup"
+  | "providerInstances"
   | "wrapProjectionStore"
 > {
   readonly name?: string;

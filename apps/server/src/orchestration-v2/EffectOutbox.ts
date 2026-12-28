@@ -297,6 +297,8 @@ export interface StartBlockers {
   readonly earlierStep: string | null;
   /** A worker has taken the start up before, or has it now, so it does not wait for a free one. */
   readonly attempted: boolean;
+  /** A restart whose old provider turn still runs, so it has not got as far as a usage limit. */
+  readonly stopsOldTurn: boolean;
   /** A parent agent asked for the run, so it leaves the last free places to others. */
   readonly delegated: boolean;
   readonly turnsLaneFull: boolean;
@@ -703,6 +705,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           sql<{
             readonly earlierStep: string | null;
             readonly attempted: number;
+            readonly stopsOldTurn: number;
             readonly delegated: number;
             readonly turnsRunning: number;
           }>`
@@ -721,6 +724,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 LIMIT 1
               ) AS "earlierStep",
               (own.status = 'running' OR own.attempt_count > 0) AS "attempted",
+              EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_provider_turns AS old
+                WHERE own.effect_type = 'provider-turn.restart'
+                  AND old.provider_turn_id = json_extract(own.payload_json, '$.providerTurnId')
+                  AND old.status = 'running'
+              ) AS "stopsOldTurn",
               EXISTS (
                 SELECT 1 FROM orchestration_v2_projection_runs r
                 JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
@@ -748,6 +757,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               earlierStep: row?.earlierStep ?? null,
               // Without a row the start has ended, which is no wait either.
               attempted: row?.attempted !== 0,
+              stopsOldTurn: row?.stopsOldTurn === 1,
               delegated: row?.delegated === 1,
               turnsLaneFull: row !== undefined && row.turnsRunning >= TURNS_LANE_HARD_CAP,
             })),
