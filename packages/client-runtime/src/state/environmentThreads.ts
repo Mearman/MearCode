@@ -49,7 +49,9 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
+import { CommandOutboxStore } from "../platform/commandOutboxStore.ts";
 import * as Persistence from "../platform/persistence.ts";
+import type { SavedThreadCopy } from "../platform/savedThreadCopy.ts";
 import {
   confirmedAtFor,
   makeSyncStamp,
@@ -65,6 +67,7 @@ import {
   subscribeDynamicWithInput,
   subscriptionRetryDelay,
 } from "../rpc/client.ts";
+import { awaitLoadTurn, makeOpenThreadTurn } from "../rpc/loadOrder.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import {
@@ -212,13 +215,13 @@ function shouldPersistThread(
 ): boolean {
   // After the user loads older pages the in-memory timeline can grow large.
   // Keep those expanded projections out of the monolithic cache.
-  if (history.expanded) {
-    return false;
-  }
-  return !thread.runs.some(
+  return !history.expanded && !hasActiveRun(thread);
+}
+
+const hasActiveRun = (thread: OrchestrationV2ThreadProjection) =>
+  thread.runs.some(
     (run) => run.status === "preparing" || run.status === "starting" || run.status === "running",
   );
-}
 
 // Only still-active local copies take the server's item: events applied meanwhile win,
 // and inherited rows belong to another thread.
@@ -331,6 +334,30 @@ function hasMissingPendingQuestionCard(projection: OrchestrationV2ThreadProjecti
 // One full connection attempt. A replaced supervisor never gets a session, so the wait must end.
 const BACKGROUND_SAVE_SESSION_WAIT = "90 seconds";
 
+// Slow links are what a page is saved ahead for, and a page cut short has used the link for nothing.
+const AHEAD_PAGE_TIMEOUT_MS = 90_000;
+
+export interface SaveLatestPageOptions {
+  /**
+   * Saves a page that nobody waits for: it comes after the open thread, has long enough to arrive
+   * over a slow link, and can be of a thread at work. Such a page is a point in time with its
+   * cursor, from which opening the thread goes on.
+   */
+  readonly ahead?: boolean;
+  /** See `ThreadSnapshotLoadOptions`. */
+  readonly onResponse?: () => void;
+  readonly onBytes?: (bytes: number) => void;
+}
+
+export type SaveLatestPageResult =
+  | { readonly _tag: "saved"; readonly copy: SavedThreadCopy }
+  /** Nothing to write: it is gone, too large, or already as new on the device. */
+  | { readonly _tag: "unchanged" }
+  /** Someone has the thread open, or its environment was removed. */
+  | { readonly _tag: "held" }
+  /** The server could not be asked. */
+  | { readonly _tag: "unavailable" };
+
 /**
  * Fetches the latest page of a thread this client holds no state for and saves it. It never
  * subscribes: the server counts a subscriber as a viewer and keeps the provider session loaded.
@@ -344,7 +371,12 @@ export const saveLatestThreadPage = Effect.fn("EnvironmentThreads.saveLatestThre
     readonly snapshotLoader: ThreadSnapshotLoader.ThreadSnapshotLoader["Service"];
     readonly historyGap: boolean;
   },
-) {
+  options: SaveLatestPageOptions = {},
+): Effect.fn.Return<
+  SaveLatestPageResult,
+  Persistence.ConnectionPersistenceError,
+  EnvironmentSupervisor.EnvironmentSupervisor
+> {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   // Rows loaded over HTTP can report a finished thread before the socket is ready.
   const session = yield* SubscriptionRef.changes(supervisor.session).pipe(
@@ -354,18 +386,32 @@ export const saveLatestThreadPage = Effect.fn("EnvironmentThreads.saveLatestThre
     Effect.map((waited) => Option.flatten(Option.flatten(waited))),
   );
   const prepared = yield* SubscriptionRef.get(supervisor.prepared);
-  if (Option.isNone(session) || Option.isNone(prepared) || !unheld()) return;
+  if (!unheld()) return { _tag: "held" };
+  if (Option.isNone(session) || Option.isNone(prepared)) return { _tag: "unavailable" };
   const config = yield* Effect.option(session.value.initialConfig);
   // A server that does not page snapshots would answer with the whole thread.
-  if (!Option.exists(config, (value) => value.threadSnapshotPagination === true)) return;
-  const result = yield* services.snapshotLoader.load(
-    prepared.value,
-    threadId,
-    services.historyGap ? { historyGap: true } : undefined,
-  );
-  if (result._tag !== "present" || result.history === undefined) return;
+  if (Option.isNone(config)) return { _tag: "unavailable" };
+  if (config.value.threadSnapshotPagination !== true) return { _tag: "unchanged" };
+  if (options.ahead === true) {
+    const isTurn = yield* Effect.raceFirst(
+      Effect.as(awaitLoadTurn(supervisor, session.value, "latest-page"), true),
+      // The open thread asks on the next session, so on a lost one its turn never ends.
+      Effect.orElseSucceed(session.value.closed, () => false),
+    );
+    if (!isTurn) return { _tag: "unavailable" };
+  }
+  const result = yield* services.snapshotLoader.load(prepared.value, threadId, {
+    ...(services.historyGap ? { historyGap: true } : {}),
+    ...(options.ahead === true ? { timeoutMs: AHEAD_PAGE_TIMEOUT_MS } : {}),
+    ...(options.onResponse === undefined ? {} : { onResponse: options.onResponse }),
+    ...(options.onBytes === undefined ? {} : { onBytes: options.onBytes }),
+  });
+  if (result._tag === "unavailable") return { _tag: "unavailable" };
+  if (result._tag === "missing" || result.history === undefined) return { _tag: "unchanged" };
   const history = historyMetaFromSnapshot({ ...result.snapshot, ...result.history });
-  if (!shouldPersistThread(result.snapshot.projection, history)) return;
+  if (options.ahead !== true && hasActiveRun(result.snapshot.projection)) {
+    return { _tag: "unchanged" };
+  }
   const environmentId = supervisor.target.environmentId;
   const copy = snapshotToPersist(
     result.snapshot.snapshotSequence,
@@ -378,12 +424,14 @@ export const saveLatestThreadPage = Effect.fn("EnvironmentThreads.saveLatestThre
   const wrote = yield* services.cache.saveThreadIfNewer(environmentId, copy, unheld);
   // A copy that was already at this position is confirmed by the fetch just the same.
   const confirms =
-    wrote ||
+    Option.isSome(wrote) ||
     (yield* confirmedAtFor(services.cache.loadSyncStamp(environmentId, threadId), copy)) !==
       undefined;
   if (confirms) {
     yield* services.cache.saveSyncStamp(environmentId, threadId, makeSyncStamp(fetchedAt, copy));
   }
+  if (Option.isSome(wrote)) return { _tag: "saved", copy: wrote.value };
+  return unheld() ? { _tag: "unchanged" } : { _tag: "held" };
 });
 
 export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make")(function* (
@@ -392,7 +440,13 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 ) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const cache = yield* Persistence.EnvironmentCacheStore;
+  const outbox = yield* CommandOutboxStore;
   const snapshotLoader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
+  // Taken before the saved copy loads, or the list would be asked for first.
+  const turn = yield* Effect.acquireRelease(
+    Effect.sync(() => makeOpenThreadTurn(supervisor)),
+    ({ leave }) => Effect.sync(leave),
+  );
   const historyGap = yield* ClientCapabilities.TimelineHistoryGaps;
   const historyController = yield* Effect.serviceOption(
     ThreadHistoryController.ThreadHistoryController,
@@ -466,6 +520,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     : {
         data: cachedThread,
         status: statusWithoutLiveData(cachedThread),
+        savedCopyRead: true,
         error: Option.none(),
         history: Option.match(cached, {
           onNone: () => EMPTY_THREAD_HISTORY_META,
@@ -782,6 +837,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       return {
         data: Option.none(),
         status: "deleted" as const,
+        savedCopyRead: true,
         error: Option.none(),
         history: EMPTY_THREAD_HISTORY_META,
         sequence,
@@ -1288,6 +1344,20 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         }
         const items = catchUp;
         catchUp = [];
+        const itemSequences = items.flatMap((item) =>
+          item.kind === "snapshot"
+            ? [item.snapshotSequence]
+            : item.kind === "synchronized"
+              ? []
+              : [item.sequence],
+        );
+        yield* outbox.recordReached(environmentId, {
+          eventLogId,
+          snapshotSequence:
+            itemSequences.length === 0
+              ? yield* SubscriptionRef.get(lastSequence)
+              : itemSequences.reduce((a, b) => Math.max(a, b)),
+        });
         const receivedAt = yield* Clock.currentTimeMillis;
         let live = !(yield* Ref.get(awaitingCompletion));
         let events: SequencedItem[] = [];
@@ -1554,6 +1624,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                 attempt = undefined;
                 catchUp = [];
                 yield* Ref.set(awaitingCompletion, true);
+                yield* outbox.recordReached(environmentId, reloadResult.snapshot);
                 yield* SubscriptionRef.set(lastSequence, reloadResult.snapshot.snapshotSequence);
                 eventLogId = reloadResult.snapshot.eventLogId;
                 const history: ThreadHistoryMeta =
@@ -1844,8 +1915,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const resumingLive = yield* Ref.make(initialState.status === "live");
   // A cold open tries the socket snapshot once. Any later cold attempt, after a
   // failure or a dropped session, asks HTTP, which also tells a missing thread
-  // apart from a failed load.
-  const socketOpenTried = yield* Ref.make(false);
+  // apart from a failed load. A session that never proved to be this environment's is no try.
+  let socketOpen: { readonly session: RpcSession; verified: boolean } | undefined;
+  const stateScope = yield* Effect.scope;
   const socketOnlyOpen = yield* Ref.make(false);
   const failedSocketOnlyOpen = Effect.gen(function* () {
     return (
@@ -1896,9 +1968,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     subscribeDynamicWithInput(
       ORCHESTRATION_V2_WS_METHODS.subscribeThread,
       Effect.fn("EnvironmentThreadState.makeSubscribeInput")(function* (session) {
+        turn.begin(session);
         yield* startAttempt;
         const deltaRetryDelay = yield* Ref.getAndSet(pendingDeltaResyncDelay, undefined);
         if (deltaRetryDelay !== undefined) {
+          turn.asked();
           yield* setStreamError(new ThreadSyncError());
           yield* Effect.sleep(deltaRetryDelay);
         }
@@ -1907,19 +1981,51 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         // for an event-confirmed deletion, distinct from a cold open that got a 404.
         const recheckDeletion = current.status === "deleted" && httpMisses === 0;
 
-        const config = yield* Effect.option(session.initialConfig);
+        // A server that pages snapshots sends the same bounded window over the
+        // socket, so a cold open can skip the HTTP round trip.
+        const maySocketOpen =
+          !recheckDeletion &&
+          Option.isNone(current.data) &&
+          canLoadHistory &&
+          (socketOpen === undefined || (socketOpen.session !== session && !socketOpen.verified));
+        const descriptorPages = Option.exists(
+          yield* SubscriptionRef.get(supervisor.prepared),
+          ({ descriptor }) => descriptor?.capabilities.threadSnapshotPagination === true,
+        );
+        // A resume needs nothing from the config, and neither does a cold open whose server
+        // names paging on its descriptor.
+        let socketOnly = maySocketOpen && descriptorPages;
+        if (Option.isNone(current.data) && !socketOnly) {
+          turn.awaitConfig();
+          const config = yield* Effect.option(session.initialConfig);
+          // An opening session without a config is replaced, and its successor starts over.
+          if (
+            Option.isNone(config) &&
+            Option.getOrNull(yield* SubscriptionRef.get(supervisor.session)) !== session
+          ) {
+            return yield* Effect.never;
+          }
+          socketOnly =
+            maySocketOpen &&
+            Option.exists(config, (value) => value.threadSnapshotPagination === true);
+        }
         yield* Ref.set(awaitingCompletion, true);
         yield* markSynchronizing(session);
         yield* Ref.set(resumingLive, false);
 
-        // A server that pages snapshots sends the same bounded window over the
-        // socket, so a cold open can skip the HTTP round trip.
-        const socketOnly =
-          !recheckDeletion &&
-          Option.isNone(current.data) &&
-          canLoadHistory &&
-          Option.exists(config, (value) => value.threadSnapshotPagination === true) &&
-          !(yield* Ref.getAndSet(socketOpenTried, true));
+        if (socketOnly) {
+          const attemptedOpen = { session, verified: false };
+          socketOpen = attemptedOpen;
+          yield* session.initialConfig.pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                attemptedOpen.verified = true;
+              }),
+            ),
+            Effect.ignore,
+            Effect.forkIn(stateScope, { startImmediately: true }),
+          );
+        }
         yield* Ref.set(socketOnlyOpen, socketOnly);
 
         if (Option.isNone(current.data) && !socketOnly) {
@@ -1938,6 +2044,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             ),
           );
           const allowDeferredTurns = !(yield* Ref.get(deferTurnsDisabled));
+          turn.asked();
           const httpResult: ThreadSnapshotLoader.ThreadSnapshotLoadResult =
             yield* snapshotLoader.load(
               prepared,
@@ -1960,6 +2067,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               // snapshots still go through applyItem (resetHistory).
               yield* applyLock.withPermits(1)(
                 Effect.gen(function* () {
+                  yield* outbox.recordReached(environmentId, httpResult.snapshot);
                   yield* SubscriptionRef.set(lastSequence, httpResult.snapshot.snapshotSequence);
                   eventLogId = httpResult.snapshot.eventLogId;
                   const history: ThreadHistoryMeta =
@@ -2050,6 +2158,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         }),
         retryExpectedFailureAfter: THREAD_SUBSCRIPTION_RETRY_DELAY,
         resubscribe: Stream.merge(foregroundResubscriptions, Stream.fromQueue(resubscribes)),
+        includeOpeningSession: true,
+        holdUntilVerified: true,
+        onRequest: turn.asked,
       },
     ).pipe(
       Stream.runForEachArray((items) =>
@@ -2071,12 +2182,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               threadId,
             }).pipe(
               Effect.andThen(Ref.set(forceSnapshot, true)),
+              // Nothing here follows a new session during the wait, so nothing may wait for it.
+              Effect.andThen(Effect.sync(turn.leave)),
               Effect.andThen(backOffAfterDefect),
               Effect.andThen(Effect.suspend(followThread)),
             ),
       ),
     );
-  yield* Effect.forkScoped(followThread());
+  yield* followThread().pipe(Effect.ensuring(Effect.sync(turn.leave)), Effect.forkScoped);
 
   return state;
 });
@@ -2115,9 +2228,23 @@ export class EnvironmentThreads extends Context.Service<
      * Saves the latest page of a thread this client holds no state for, so opening it paints
      * from the saved copy. A thread someone reads, or left within the resume TTL, is skipped:
      * its resume snapshot seeds the next open, not the saved copy, and that reader saves
-     * without a sequence check when it leaves. Failures are logged.
+     * without a sequence check when it leaves. Failures are logged and count as "unavailable".
      */
-    readonly saveLatestPage: (ref: ScopedThreadRef) => Effect.Effect<void>;
+    readonly saveLatestPage: (
+      ref: ScopedThreadRef,
+      options?: SaveLatestPageOptions,
+    ) => Effect.Effect<SaveLatestPageResult>;
+    /** What the environment has saved. Empty when the store cannot be read, which is logged. */
+    readonly savedCopies: (
+      environmentId: EnvironmentIdType,
+    ) => Effect.Effect<ReadonlyArray<SavedThreadCopy>>;
+    /** Whether the thread is open or was just left, so that its reader sees to its copy. */
+    readonly isHeld: (ref: ScopedThreadRef) => boolean;
+    /**
+     * Removes a saved copy to make room, unless the thread is open or was just left, or `wanted`
+     * says otherwise when it comes to it. Returns whether the copy went.
+     */
+    readonly dropSavedCopy: (ref: ScopedThreadRef, wanted: () => boolean) => Effect.Effect<boolean>;
     /**
      * Removes the saved copy of a thread its environment deleted. A reader that leaves before its
      * own delete event arrives does not save the thread again.
@@ -2221,7 +2348,11 @@ const make = Effect.gen(function* () {
     // A thread's subscription and its large projection go when its last reader leaves.
     idleTimeToLive: 0,
   });
+  // A resume entry outlives its readers by the idle TTL, so it covers both.
+  const isHeld = (ref: ScopedThreadRef) =>
+    activeResumes.get(ref.environmentId)?.has(threadKey(ref)) === true;
   return EnvironmentThreads.of({
+    isHeld,
     changes: (ref) =>
       Stream.unwrap(Effect.map(RcMap.get(states, threadKey(ref)), SubscriptionRef.changes)),
     loadEarlier: Effect.fn("EnvironmentThreads.loadEarlier")(function* (ref, options) {
@@ -2250,26 +2381,58 @@ const make = Effect.gen(function* () {
       if (Option.isNone(historyController)) return;
       yield* historyController.value.reconcilePendingWork(ref.environmentId, ref.threadId);
     }),
-    saveLatestPage: Effect.fn("EnvironmentThreads.saveLatestPage")(function* (ref) {
-      const key = threadKey(ref);
-      // A resume entry outlives its readers by the idle TTL, so it covers both.
-      const unheld = () =>
-        activeResumes.get(ref.environmentId)?.has(key) !== true &&
-        SubscriptionRef.getUnsafe(registry.entries).has(ref.environmentId);
-      // Without the history controller a client cannot page past a saved bounded window.
-      if (Option.isNone(historyController) || !unheld()) return;
-      yield* registry
-        .run(
-          ref.environmentId,
-          saveLatestThreadPage(ref.threadId, unheld, { cache, snapshotLoader, historyGap }),
-        )
+    saveLatestPage: Effect.fn("EnvironmentThreads.saveLatestPage")(
+      function* (ref, options): Effect.fn.Return<SaveLatestPageResult> {
+        const unheld = () =>
+          !isHeld(ref) && SubscriptionRef.getUnsafe(registry.entries).has(ref.environmentId);
+        // Without the history controller a client cannot page past a saved bounded window.
+        if (Option.isNone(historyController)) return { _tag: "unchanged" };
+        if (!unheld()) return { _tag: "held" };
+        return yield* registry
+          .run(
+            ref.environmentId,
+            saveLatestThreadPage(
+              ref.threadId,
+              unheld,
+              { cache, snapshotLoader, historyGap },
+              options,
+            ),
+          )
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Could not save the thread's latest page.").pipe(
+                Effect.annotateLogs({ ...ref, ...safeErrorLogAttributes(error) }),
+                Effect.as({ _tag: "unavailable" } as const),
+              ),
+            ),
+          );
+      },
+    ),
+    savedCopies: Effect.fn("EnvironmentThreads.savedCopies")((environmentId) =>
+      cache
+        .listThreads(environmentId)
         .pipe(
           Effect.catch((error) =>
-            Effect.logWarning("Could not save the thread's latest page.").pipe(
-              Effect.annotateLogs({ ...ref, ...safeErrorLogAttributes(error) }),
+            Effect.logWarning("Could not list the saved threads.").pipe(
+              Effect.annotateLogs({ environmentId, ...safeErrorLogAttributes(error) }),
+              Effect.as([]),
             ),
           ),
-        );
+        ),
+    ),
+    dropSavedCopy: Effect.fn("EnvironmentThreads.dropSavedCopy")(function* (ref, wanted) {
+      if (isHeld(ref) || !wanted()) {
+        return false;
+      }
+      return yield* cache.removeThread(ref.environmentId, ref.threadId).pipe(
+        Effect.as(true),
+        Effect.catch((error) =>
+          Effect.logWarning("Could not remove a saved thread to make room.").pipe(
+            Effect.annotateLogs({ ...ref, ...safeErrorLogAttributes(error) }),
+            Effect.as(false),
+          ),
+        ),
+      );
     }),
     forget: Effect.fn("EnvironmentThreads.forget")(function* (ref, deletedAt) {
       // The entry outlives this call by the idle TTL, so a page save in flight sees it as held.

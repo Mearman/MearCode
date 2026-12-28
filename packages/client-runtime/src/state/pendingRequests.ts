@@ -27,7 +27,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { request } from "../rpc/client.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
-import { createEnvironmentQueryAtomFamily } from "./runtime.ts";
+import { createEnvironmentQueryAtomFamily, isAwaitingAnswer } from "./runtime.ts";
 import {
   derivePendingThreadRequests,
   type PendingThreadRequests,
@@ -415,9 +415,7 @@ export function createPendingRequestAtoms<R, E>(input: {
         const shell = get(shellAtom);
         const next = shell?.waitingRequestKey ?? null;
         const held = Option.getOrNull(get.self<string | null>());
-        // Without `openIds` the key also carries the thread's time, which moves with every tool
-        // call. Re-reading on each would interrupt a slow read for ever, so for the same request
-        // the change waits for the read in flight and one more follows.
+        // Without `openIds` the key also carries a time, which for a blocking request moves with every tool call. Re-reading on each would interrupt a slow read for ever, so for the same request the change waits for the read in flight and one more follows.
         const id = shell?.waitingRequestId;
         const onlyTimeChanged =
           shell?.waitingRequestIds === undefined &&
@@ -430,15 +428,22 @@ export function createPendingRequestAtoms<R, E>(input: {
     },
   });
 
+  const queryFor = (ref: ScopedThreadRef) =>
+    query({ environmentId: ref.environmentId, input: { threadId: ref.threadId } });
+
+  const readingAtomFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    return Atom.make(
+      (get) => get(waitingKey(key)) !== null && isAwaitingAnswer(get(queryFor(ref))),
+    );
+  });
+
   /** The last answer for a waiting thread, which may be older than what the shell now says. */
   const answerAtomFamily = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
     return Atom.make((get): LoadedRequests | null => {
       if (get(waitingKey(key)) === null) return null;
-      const result = get(
-        query({ environmentId: ref.environmentId, input: { threadId: ref.threadId } }),
-      );
-      return Option.getOrNull(AsyncResult.value(result));
+      return Option.getOrNull(AsyncResult.value(get(queryFor(ref))));
     });
   });
 
@@ -448,29 +453,33 @@ export function createPendingRequestAtoms<R, E>(input: {
     return Atom.make((get): OrchestrationV2PendingRequests | null => {
       const read = get(answerAtomFamily(key));
       if (read === null) return null;
-      // The previous answer stays while the next loads. Without the request the shell now names it is out of date.
-      const named = get(input.threadShellAtom(ref))?.waitingRequestId;
+      const shell = get(input.threadShellAtom(ref));
+      const named = shell?.waitingRequestId;
+      const listed = shell?.waitingRequestIds;
+      const holdsNamed =
+        read.runtimeRequests.some((request) => request.id === named) ||
+        read.turnItems.some((item) => item.id === named);
+      const result = get(queryFor(ref));
+      // An answer without the request the shell names is out of date, unless loading has ended and what it holds is known to be open: the shell lists it, or the page is new and need not hold the named card. A query that failed, as when the connection drops, still carries the page from before it.
       if (
-        !read.runtimeRequests.some((request) => request.id === named) &&
-        !read.turnItems.some((item) => item.id === named)
+        !holdsNamed &&
+        (result.waiting ||
+          (listed === undefined && (!read.paged || read.unread || AsyncResult.isFailure(result))))
       )
         return null;
       // Settled here, or no longer listed by the shell: gone before the next read lands.
       const answered = get(answeredRequestsAtom);
-      const listed = get(input.threadShellAtom(ref))?.waitingRequestIds;
       const open = (requestId: string) =>
         !answeredSince(answered, ref, requestId, read.snapshotSequence) &&
         (listed === undefined || listed.includes(requestId));
-      if (
-        read.runtimeRequests.every((request) => open(request.id)) &&
-        read.turnItems.every((item) => open(requestIdOf(item)))
-      )
-        return read;
-      return {
-        ...read,
-        runtimeRequests: read.runtimeRequests.filter((request) => open(request.id)),
-        turnItems: read.turnItems.filter((item) => open(requestIdOf(item))),
-      };
+      const runtimeRequests = read.runtimeRequests.filter((request) => open(request.id));
+      const turnItems = read.turnItems.filter((item) => open(requestIdOf(item)));
+      // Empty would say that all is answered, though the named request is still to load.
+      if (!holdsNamed && runtimeRequests.length + turnItems.length === 0) return null;
+      return runtimeRequests.length === read.runtimeRequests.length &&
+        turnItems.length === read.turnItems.length
+        ? read
+        : { ...read, runtimeRequests, turnItems };
     }).pipe(Atom.withLabel(`environment-thread-pending-read:${key}`));
   });
 
@@ -484,6 +493,16 @@ export function createPendingRequestAtoms<R, E>(input: {
       return read === null ? null : pendingRequestsFromRead(read);
     }),
   );
+
+  /** Whether a request of the thread was answered on this device since the last read. */
+  const answeredAtomFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    return Atom.make((get) => {
+      const answered = get(answeredRequestsAtom);
+      const readSequence = get(answerAtomFamily(key))?.snapshotSequence ?? 0;
+      return (requestId: string) => answeredSince(answered, ref, requestId, readSequence);
+    });
+  });
 
   // The thread's stream wins once it has applied everything the read saw.
   const pendingRequestsAtomFamily = Atom.family((key: string) => {
@@ -521,19 +540,20 @@ export function createPendingRequestAtoms<R, E>(input: {
     });
   });
 
-  const queryFor = (ref: ScopedThreadRef) =>
-    query({ environmentId: ref.environmentId, input: { threadId: ref.threadId } });
-
   /** The requests that could not be loaded; a plain disconnect loses none. */
   const lostAtomFamily = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
     return Atom.make((get): ReadonlyArray<string> => {
       const answer = get(answerAtomFamily(key));
-      if (answer === null || get(queryFor(ref)).waiting) return [];
+      // Getting the query starts it, so only for a thread that waits on something.
+      if (answer === null) return [];
+      const result = get(queryFor(ref));
+      if (result.waiting) return [];
       const named = get(input.threadShellAtom(ref))?.waitingRequestId;
       if (answer.unread) return named === undefined ? [] : [named];
       if (
         answer.paged &&
+        !AsyncResult.isFailure(result) &&
         named !== undefined &&
         !answer.runtimeRequests.some((request) => request.id === named) &&
         !answer.turnItems.some((item) => item.id === named) &&
@@ -581,7 +601,10 @@ export function createPendingRequestAtoms<R, E>(input: {
       registry.refresh(queryFor(ref));
     },
     pendingReadAtom: (ref: ScopedThreadRef) => readAtomFamily(threadKey(ref)),
+    /** Whether what the thread asks is being read. Only for a thread that waits on something. */
+    readingAtom: (ref: ScopedThreadRef) => readingAtomFamily(threadKey(ref)),
     waitingRequestsAtom: (ref: ScopedThreadRef) => waitingRequestsAtomFamily(threadKey(ref)),
+    answeredAtom: (ref: ScopedThreadRef) => answeredAtomFamily(threadKey(ref)),
     pendingRequestsAtom: (ref: ScopedThreadRef) => pendingRequestsAtomFamily(threadKey(ref)),
     waitingCardsAtom: (ref: ScopedThreadRef) => waitingCardsAtomFamily(threadKey(ref)),
   };

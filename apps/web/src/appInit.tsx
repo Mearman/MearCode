@@ -48,6 +48,7 @@ import { startHostEnvironmentLookup } from "./state/primaryEnvironment";
 import {
   ensureClientSettingsHydrated,
   getClientSettings,
+  saveThreadsAheadAtom,
   isClientSettingsHydrated,
   subscribeClientSettingsHydration,
   startModelPreferencesMigration,
@@ -353,7 +354,7 @@ export function startAppServices(): AppRouter {
     threadRefsAtom: environmentThreadShells.threadRefsAtom,
     catalogValueAtom: environmentCatalog.catalogValueAtom,
   });
-  installIdleThreadPages();
+  installIdleThreadPages(saveThreadsAheadAtom);
   startMainAppLocationTracking(router);
   startWorkspaceFocus(router);
   startThreadVisitedMigration(appAtomRegistry);

@@ -31,18 +31,42 @@ import {
   sourceControlHostSecretName,
   writeSecretFieldValues,
 } from "./sourceControl/sourceControlHostSecrets.ts";
+import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitions.ts";
 
 export const SECRET_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
 
-const providerSecretFields = new Map([
-  ["codex", secretSettingsFields(CodexSettings)],
-  ["claudeAgent", secretSettingsFields(ClaudeSettings)],
-  ["antigravity", secretSettingsFields(AntigravitySettings)],
+type SettingsSchema = Parameters<typeof secretSettingsFields>[0];
+/** The secret fields of a schema, and whether each holds one value or a record of them by host. */
+export type SecretFieldShapes = ReadonlyMap<string, "value" | "record">;
+
+const secretFieldShapes = (schema: SettingsSchema): SecretFieldShapes =>
+  new Map(
+    secretSettingsFields(schema).map((field) => {
+      const ast = schema.fields[field]?.ast;
+      const isRecord = ast?._tag === "Objects" && ast.indexSignatures.length > 0;
+      return [field, isRecord ? "record" : "value"] as const;
+    }),
+  );
+
+export const PROVIDER_SECRET_SHAPES: ReadonlyMap<string, SecretFieldShapes> = new Map<
+  string,
+  SecretFieldShapes
+>([
+  ["codex", secretFieldShapes(CodexSettings)],
+  ["claudeAgent", secretFieldShapes(ClaudeSettings)],
+  ["antigravity", secretFieldShapes(AntigravitySettings)],
   ...[cursorClient, kiroClient, museClient, openCodeClient, piClient, acpRegistryClient].map(
-    (definition) =>
-      [definition.driverKind, secretSettingsFields(definition.settingsSchema)] as const,
+    (definition) => [definition.driverKind, secretFieldShapes(definition.settingsSchema)] as const,
   ),
 ]);
+export const SOURCE_CONTROL_SECRET_SHAPES: ReadonlyMap<string, SecretFieldShapes> = new Map(
+  sourceControlDefinitions.definitions.flatMap(({ kind, settings }) =>
+    settings ? [[kind as string, secretFieldShapes(settings)] as const] : [],
+  ),
+);
+const providerSecretFields = new Map(
+  [...PROVIDER_SECRET_SHAPES].map(([driver, shapes]) => [driver, [...shapes.keys()]] as const),
+);
 const usageLimitSecretFields = secretSettingsFields(UsageLimitSourceConfig);
 const textGeneratorSecretFields = secretSettingsFields(TextGeneratorConfig);
 const voiceSecretFields = secretSettingsFields(CloudSpeechCredentials);
@@ -290,8 +314,11 @@ export function withoutRemovedSecretProviderReferences(
   };
 }
 
-/** A URL in the form two spellings of one address share: `URL` normalization, no trailing slash on the path. */
-const destination = (url: unknown) => {
+/**
+ * A URL in the form two spellings of one address share: `URL` normalization, no trailing slash on
+ * the path. A missing address is the empty one.
+ */
+const destination = (url: unknown = "") => {
   if (typeof url !== "string" || !URL.canParse(url)) return url;
   const parsed = new URL(url);
   parsed.pathname = parsed.pathname.replace(/\/+$/, "");
@@ -302,6 +329,22 @@ const destination = (url: unknown) => {
 const providerSecretDestinations = new Map<string, readonly [secret: string, url: string]>([
   [openCodeClient.driverKind, ["serverPassword", "serverUrl"]],
 ]);
+
+/**
+ * Whether `field` is where a provider's secret is sent, and `config` has the address `saved` has,
+ * so the secret of either may go with the other.
+ */
+export function keepsSecretAddress(
+  driver: string,
+  field: string,
+  saved: Readonly<Record<string, unknown>>,
+  config: Readonly<Record<string, unknown>>,
+): boolean {
+  return (
+    providerSecretDestinations.get(driver)?.[1] === field &&
+    destination(saved[field]) === destination(config[field])
+  );
+}
 
 /**
  * `next` with a kept secret cleared when the address it is sent to changed: a saved secret goes

@@ -25,6 +25,7 @@ import {
 import type {
   ServerSettings as ServerSettingsValue,
   ServerSettingsError,
+  ServerSettingsPatch,
 } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -725,6 +726,14 @@ const make = Effect.gen(function* () {
         ? current.mcpServers[name]?.transport
         : current.projectSettingsOverrides[projectId]?.mcpServers?.[name]?.transport;
     if (!transport) return yield* fail(name, `${name} isn't configured here.`);
+    // A client that sends no save passes null only to remove the environment's server.
+    const save =
+      input.forSave ?? (removingFrom === null ? { mcpServers: { [name]: null } } : undefined);
+    if (save !== undefined) {
+      yield* settings.value
+        .checkUpdate(save)
+        .pipe(Effect.mapError((error) => fail(name, error.message)));
+    }
     if (
       removingFrom !== undefined &&
       (yield* otherConfigUses(current, name, transport, removingFrom))
@@ -858,16 +867,18 @@ const make = Effect.gen(function* () {
     const previous = Object.hasOwn(current.mcpServers, input.name)
       ? current.mcpServers[input.name]
       : undefined;
+    const patch: ServerSettingsPatch = {
+      mcpServers: { [input.name]: input.config },
+      ...(input.eager === undefined
+        ? {}
+        : { setMcpServerEager: { name: input.name, eager: input.eager } }),
+    };
+    yield* settings.value.checkUpdate(patch);
     yield* beforeServerSaved({ current, name: input.name, previous, next: input.config });
     // Once the save commits, its cleanup must run: cancelled in between, an old address's grant
     // would outlive the server it belonged to.
     return yield* Effect.gen(function* () {
-      const saved = yield* settings.value.updateSettings({
-        mcpServers: { [input.name]: input.config },
-        ...(input.eager === undefined
-          ? {}
-          : { setMcpServerEager: { name: input.name, eager: input.eager } }),
-      });
+      const saved = yield* settings.value.updateSettings(patch);
       yield* serverSaved({
         current,
         threadId: input.threadId,

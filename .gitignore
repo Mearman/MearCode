@@ -52,5 +52,9 @@ node_modules/
 
 /packages/ssh/.ssh-launcher-test-*/
 
-# The pinned upstream release that `vp run stock:check` fetches.
+# The upstream releases that `vp run stock:check` and `vp run stock:clients` fetch.
 .stock-release/
+
+# What a failed `vp run stock:clients` or `vp run stock:links` leaves.
+/stock-client-check/
+/stock-link-check/

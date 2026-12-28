@@ -48,6 +48,7 @@ import {
 import * as Persistence from "../platform/persistence.ts";
 import * as EnvironmentRegistry from "./registry.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
+import { PAIRING_REQUEST_PATIENCE, RequestPatience } from "../rpc/http.ts";
 import { executeConnectedEnvironmentHttpRequest } from "../state/environmentHttpAuth.ts";
 import { orchestrationProtocolCompatibilityError } from "./compatibility.ts";
 import {
@@ -159,92 +160,95 @@ function differentMachineError(label: string) {
 
 const preparePairingRegistration = Effect.fn(
   "clientRuntime.connection.onboarding.preparePairingRegistration",
-)(function* (input: PairingConnectionInput) {
-  const target = yield* resolvePairingTarget(input);
-  const presentation = yield* ClientCapabilities.ClientPresentation;
-  const descriptor = yield* fetchRemoteEnvironmentDescriptor({
-    httpBaseUrl: target.httpBaseUrl,
-  }).pipe(Effect.mapError(mapRemoteEnvironmentError));
-  // Checked before redeeming the one-time code, so a wrong link is not spent.
-  if (
-    input.expectedEnvironmentId !== undefined &&
-    descriptor.environmentId !== input.expectedEnvironmentId
-  ) {
-    return yield* differentMachineError(descriptor.label);
-  }
-  const connectionId = bearerConnectionId(descriptor.environmentId, target.httpBaseUrl);
-  const route = {
-    target: new BearerConnectionTarget({
-      environmentId: descriptor.environmentId,
-      label: descriptor.label,
-      connectionId,
-    }),
-    profile: new BearerConnectionProfile({
-      connectionId,
-      environmentId: descriptor.environmentId,
-      label: descriptor.label,
+)(
+  function* (input: PairingConnectionInput) {
+    const target = yield* resolvePairingTarget(input);
+    const presentation = yield* ClientCapabilities.ClientPresentation;
+    const descriptor = yield* fetchRemoteEnvironmentDescriptor({
       httpBaseUrl: target.httpBaseUrl,
-      wsBaseUrl: target.wsBaseUrl,
-      ...(input.source === undefined ? {} : { source: input.source }),
-    }),
-  };
-  // The registry checks again under its lease; this early check keeps a refused code unspent.
-  if (input.expectedEnvironmentId === undefined) {
-    const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-    yield* registry.assertKnownAddress({ ...route, profile: Option.some(route.profile) });
-  }
-  const compatibilityError = orchestrationProtocolCompatibilityError(descriptor);
-  // An outdated server is still saved so it can be updated from this client.
-  if (compatibilityError !== null && compatibilityError.serverUpdateRequired !== true) {
-    return yield* compatibilityError;
-  }
-  // A key-bound session renews itself, but only on a host that can renew it. The proof is made
-  // before the one-time code is sent, so a device that cannot sign keeps the code for bearer.
-  const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
-  const dpopProof =
-    descriptor.capabilities.accessTokenRenewal === true && Option.isSome(signer)
-      ? yield* signer.value
-          .createProof({
-            method: "POST",
-            url: environmentEndpointUrl(target.httpBaseUrl, "/oauth/token"),
-          })
-          .pipe(Effect.option)
-      : Option.none<string>();
-  if (Option.isSome(dpopProof)) {
-    const access = yield* exchangeRemoteDpopAccessToken({
+    }).pipe(Effect.mapError(mapRemoteEnvironmentError));
+    // Checked before redeeming the one-time code, so a wrong link is not spent.
+    if (
+      input.expectedEnvironmentId !== undefined &&
+      descriptor.environmentId !== input.expectedEnvironmentId
+    ) {
+      return yield* differentMachineError(descriptor.label);
+    }
+    const connectionId = bearerConnectionId(descriptor.environmentId, target.httpBaseUrl);
+    const route = {
+      target: new BearerConnectionTarget({
+        environmentId: descriptor.environmentId,
+        label: descriptor.label,
+        connectionId,
+      }),
+      profile: new BearerConnectionProfile({
+        connectionId,
+        environmentId: descriptor.environmentId,
+        label: descriptor.label,
+        httpBaseUrl: target.httpBaseUrl,
+        wsBaseUrl: target.wsBaseUrl,
+        ...(input.source === undefined ? {} : { source: input.source }),
+      }),
+    };
+    // The registry checks again under its lease; this early check keeps a refused code unspent.
+    if (input.expectedEnvironmentId === undefined) {
+      const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+      yield* registry.assertKnownAddress({ ...route, profile: Option.some(route.profile) });
+    }
+    const compatibilityError = orchestrationProtocolCompatibilityError(descriptor);
+    // An outdated server is still saved so it can be updated from this client.
+    if (compatibilityError !== null && compatibilityError.serverUpdateRequired !== true) {
+      return yield* compatibilityError;
+    }
+    // A key-bound session renews itself, but only on a host that can renew it. The proof is made
+    // before the one-time code is sent, so a device that cannot sign keeps the code for bearer.
+    const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
+    const dpopProof =
+      descriptor.capabilities.accessTokenRenewal === true && Option.isSome(signer)
+        ? yield* signer.value
+            .createProof({
+              method: "POST",
+              url: environmentEndpointUrl(target.httpBaseUrl, "/oauth/token"),
+            })
+            .pipe(Effect.option)
+        : Option.none<string>();
+    if (Option.isSome(dpopProof)) {
+      const access = yield* exchangeRemoteDpopAccessToken({
+        httpBaseUrl: target.httpBaseUrl,
+        credential: target.credential,
+        clientMetadata: presentation.metadata,
+        dpopProof: dpopProof.value,
+      }).pipe(
+        // A rejected pairing code carries no DPoP reason; only a reported DPoP failure gets its hint.
+        Effect.mapError((error) =>
+          error._tag === "EnvironmentAuthInvalidError" && error.dpopFailureReason !== undefined
+            ? mapRemoteDpopEnvironmentError(error, "direct")
+            : mapRemoteEnvironmentError(error),
+        ),
+      );
+      return new BearerConnectionRegistration({
+        ...route,
+        credential: new DpopConnectionCredential({
+          accessToken: access.access_token,
+          expiresAtEpochMs: (yield* Clock.currentTimeMillis) + access.expires_in * 1_000,
+        }),
+      });
+    }
+    const access = yield* bootstrapRemoteBearerSession({
       httpBaseUrl: target.httpBaseUrl,
       credential: target.credential,
       clientMetadata: presentation.metadata,
-      dpopProof: dpopProof.value,
-    }).pipe(
-      // A rejected pairing code carries no DPoP reason; only a reported DPoP failure gets its hint.
-      Effect.mapError((error) =>
-        error._tag === "EnvironmentAuthInvalidError" && error.dpopFailureReason !== undefined
-          ? mapRemoteDpopEnvironmentError(error, "direct")
-          : mapRemoteEnvironmentError(error),
-      ),
-    );
+    }).pipe(Effect.mapError(mapRemoteEnvironmentError));
+
     return new BearerConnectionRegistration({
       ...route,
-      credential: new DpopConnectionCredential({
-        accessToken: access.access_token,
-        expiresAtEpochMs: (yield* Clock.currentTimeMillis) + access.expires_in * 1_000,
+      credential: new BearerConnectionCredential({
+        token: access.access_token,
       }),
     });
-  }
-  const access = yield* bootstrapRemoteBearerSession({
-    httpBaseUrl: target.httpBaseUrl,
-    credential: target.credential,
-    clientMetadata: presentation.metadata,
-  }).pipe(Effect.mapError(mapRemoteEnvironmentError));
-
-  return new BearerConnectionRegistration({
-    ...route,
-    credential: new BearerConnectionCredential({
-      token: access.access_token,
-    }),
-  });
-});
+  },
+  Effect.provideService(RequestPatience, PAIRING_REQUEST_PATIENCE),
+);
 
 /** Runs before the one-time code is sent: a silent host would otherwise hold up saving its session. */
 const refusedRoutesToReplace = Effect.fnUntraced(function* (
@@ -272,7 +276,7 @@ const registerPairingConnection = Effect.fn(
   return registration.target.environmentId;
 });
 
-const DIRECT_PAIRING_REQUEST_TIMEOUT_MS = 8_000;
+const DIRECT_PAIRING_REQUEST_TIMEOUT_MS = 30_000;
 
 /** Whether a host can bind a pairing code to this device's key and renew what it redeems. */
 export function supportsDirectPairing(
@@ -393,8 +397,6 @@ const pairDirectlyConnection = Effect.fn("clientRuntime.connection.onboarding.pa
   },
 );
 
-const REACHABILITY_TIMEOUT_MS = 6_000;
-
 const reachesEnvironment = Effect.fn("clientRuntime.connection.onboarding.reachesEnvironment")(
   function* (input: { readonly host: string; readonly environmentId: EnvironmentId }) {
     const httpBaseUrl = yield* Effect.try({
@@ -405,12 +407,10 @@ const reachesEnvironment = Effect.fn("clientRuntime.connection.onboarding.reache
           ...translatableDetail(msg("The environment URL is invalid.")),
         }),
     });
-    const descriptor = yield* fetchRemoteEnvironmentDescriptor({
-      httpBaseUrl,
-      timeoutMs: REACHABILITY_TIMEOUT_MS,
-    });
+    const descriptor = yield* fetchRemoteEnvironmentDescriptor({ httpBaseUrl });
     return descriptor.environmentId === input.environmentId;
   },
+  Effect.provideService(RequestPatience, PAIRING_REQUEST_PATIENCE),
   Effect.orElseSucceed(() => false),
 );
 

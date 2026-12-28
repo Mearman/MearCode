@@ -185,6 +185,11 @@ else
   fail "sha256sum or shasum is required"
 fi
 
+# Whether release $1's checksums, read into $2, list this machine's archive.
+lists_archive() {
+  fetch "${base_url}/v$1/SHA256SUMS" "$2" && grep -q " \*\{0,1\}t3-$1-${platform}-${arch}.tar.gz\$" "$2"
+}
+
 channel="${T3CODE_CHANNEL:-stable}"
 version="${T3CODE_VERSION:-}"
 if [ -z "$version" ]; then
@@ -199,6 +204,20 @@ if [ -z "$version" ]; then
     # page, so it is not cut off by a page of newer nightlies or the API quota.
     fetch "https://github.com/${repo}/releases/latest" "$tmp_index" application/json
     version="$(sed -n "s/.*\"tag_name\": *\"${tag_pattern}\".*/\1/p" "$tmp_index" | head -n 1)"
+    # macOS archives can be added after a release is published, so a Mac takes the newest release
+    # that lists one. None found keeps the latest version, which fails below by name.
+    if [ -n "$version" ] && [ "$platform" = darwin ] && ! lists_archive "$version" "$tmp_index" &&
+      fetch "https://api.github.com/repos/${repo}/releases?per_page=100" "$tmp_index"; then
+      candidates="$(tr ',' '\n' < "$tmp_index" | sed -n "s/.*\"name\": *\"t3-\([0-9][0-9.]*\)-${platform}-${arch}\.tar\.gz\".*/\1/p")"
+      for candidate in $candidates; do
+        if lists_archive "$candidate" "$tmp_index"; then
+          if "$interactive"; then printf '\r\033[2K' >&2; fi
+          printf '  %s has no macOS build yet, so this installs %s.\n' "$version" "$candidate" >&2
+          version="$candidate"
+          break
+        fi
+      done
+    fi
   else
     page=1
     while [ -z "$version" ] && [ "$page" -le 10 ]; do
@@ -233,16 +252,16 @@ newer_release() (
   [ "$3" -gt "$6" ]
 )
 # An older t3 cannot open a database the desktop app's newer build has migrated, so the default
-# run keeps the app's t3 command. A chosen version or channel still replaces it.
+# run keeps the app's command. A chosen version or channel still replaces it.
 if [ -z "${T3CODE_VERSION:-}${T3CODE_CHANNEL:-}" ] &&
-  [ "$(readlink "${bin_dir}/t3" 2>/dev/null || true)" = "${t3_home}/bin/t3" ]; then
+  [ "$(readlink "${bin_dir}/${command_name}" 2>/dev/null || true)" = "${t3_home}/bin/${command_name}" ]; then
   # Under `curl | sh` stdin is this script, so the launcher must not read it.
-  desktop_version="$(NO_COLOR=1 "${bin_dir}/t3" --version </dev/null 2>/dev/null | sed -n 's/^t3 v\([0-9].*\)$/\1/p')"
+  desktop_version="$(NO_COLOR=1 "${bin_dir}/${command_name}" --version </dev/null 2>/dev/null | sed -n 's/^t3 v\([0-9].*\)$/\1/p')"
   desktop_release="$(printf '%s\n' "$desktop_version" | sed -n 's/^\([0-9]\{1,\}\.[0-9]\{1,\}\.[0-9]\{1,\}\)\(-.*\)\{0,1\}$/\1/p')"
   # The default channel only finds plain X.Y.Z, which is newer than its own prereleases.
   if [ -n "$desktop_release" ] && newer_release "$desktop_release" "$version"; then
     if "$interactive"; then printf '\r\033[2K' >&2; fi
-    printf '  Kept the t3 command from your desktop app: it runs %s, newer than %s.\n  To replace it anyway, set T3CODE_CHANNEL=stable and run this again.\n\n' "$desktop_version" "$version" >&2
+    printf '  Kept the %s command from your desktop app: it runs %s, newer than %s.\n  To replace it anyway, set T3CODE_CHANNEL=stable and run this again.\n\n' "$command_name" "$desktop_version" "$version" >&2
     case ":${PATH}:" in
       *":${bin_dir}:"* | *":${bin_dir}/:"*) ;;
       *) printf '  %s is not on your PATH yet. Add it in the desktop app under Settings > About > t3 command.\n\n' "$bin_dir" ;;

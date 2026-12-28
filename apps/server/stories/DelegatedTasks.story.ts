@@ -311,6 +311,48 @@ describe("Spec: Delegated Completion Delivery", () => {
     );
   });
 
+  it.effect("names a delegated task's siblings so that the two can message each other", () => {
+    const parent = Thread.ref("sibling-parent");
+    const first = Thread.ref("sibling-first");
+    const second = Thread.ref("sibling-second");
+    const from = (sender: typeof first) =>
+      ({
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: sender,
+        deliveryIntent: "auto",
+      }) as const;
+    return story(
+      Story.runningTurn(parent, "split the work"),
+      Story.when(Thread.delegate(parent, "Build the API", { as: first })),
+      // Alone, it is told of no one.
+      Story.turnStarts(first, /Build the API$/),
+      Story.when(Thread.delegate(parent, "Run the suite", { remoteChild })),
+      Story.when(Thread.delegate(parent, "Build the /settings page", { as: second })),
+      Story.turnStarts(
+        second,
+        /Build the \/settings page\n\n\[T3 Code: .* pass the environmentId listed with it\. .* leave environmentId out\. .*\]\n- \{"title":"Build the API","threadId":"[^"]*delegated-task[^"]*"\}\n- \{"title":"Run the suite","threadId":"thread:remote","environmentId":"box"\}$/,
+      ),
+      // The brief a person reads is the parent's own.
+      Story.projection(second, (p) => {
+        assert.equal(p.messages[0]?.text, "Build the /settings page");
+      }),
+
+      Story.when(Thread.send(first, "What does it return?", from(second))),
+      Story.call(Provider.steerTurn, {
+        threadId: first,
+        text: /^\[T3 Code: the agent in T3 thread ".*" sent this message, not the user\.\]\n\nWhat does it return\?$/,
+      }),
+      Story.succeed(Provider.steerTurn),
+      Story.when(Thread.send(second, "A list of orders.", from(first))),
+      Story.call(Provider.steerTurn, {
+        threadId: second,
+        text: /^\[T3 Code: the agent in T3 thread ".*" sent this message, not the user\.\]\n\nA list of orders\.$/,
+      }),
+      Story.succeed(Provider.steerTurn),
+    );
+  });
+
   it.effect("waits for a child's self-queued run before settling and waking the parent", () => {
     const parent = Thread.ref("self-queued-parent");
     const child = Thread.ref("self-queued-child");
@@ -582,6 +624,43 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
       );
     },
   );
+
+  it.effect("a child's usage limit reaches the parent as a failure, not as its answer", () => {
+    const parent = Thread.ref("limited-parent");
+    const child = Thread.ref("limited-child");
+    return noContinueStory(
+      Story.runningTurn(parent, "Delegate the audit"),
+      Story.when(Thread.delegate(parent, "Audit", { as: child, completionWake: "always" })),
+      Story.turnStarts(child),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.emit(Provider.assistantMessage(child, "HALF_THE_AUDIT")),
+      Story.emit(
+        Provider.turnFailed(child, {
+          message: "You have used your allowance.",
+          class: "usage_limit",
+          code: "usage_limit",
+          resetInMs: 60 * 60_000,
+        }),
+      ),
+      // The wake says which it is and when the limit ends, and keeps the text apart from both.
+      Story.turnStarts(
+        parent,
+        /a failure, not an answer: usage_limit, resets at \d{4}-[^\n]*\nYou have used your allowance\.\n\nLast assistant message before the run failed:\n\nHALF_THE_AUDIT/,
+      ),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.projection(parent, (p) => {
+        const task = p.subagents[0];
+        assert.isDefined(task);
+        assert.equal(task.status, "failed");
+        assert.equal(task.failure?.class, "usage_limit");
+        assert.equal(task.failure?.message, "You have used your allowance.");
+        assert.isString(task.failure?.resetAt);
+        assert.isFalse(task.failure?.retryable);
+        const item = p.turnItems.find((row) => row.type === "subagent");
+        assert.deepEqual(item?.type === "subagent" ? item.failure : undefined, task.failure);
+      }),
+    );
+  });
 
   it.effect("a delegated child that fails to start reaches its parent after a failed read", () => {
     const parent = Thread.ref("terminal-retry-parent");

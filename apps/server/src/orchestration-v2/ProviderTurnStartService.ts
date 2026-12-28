@@ -19,6 +19,7 @@ import {
   isDelegatedAppThread,
   isDeliveredProviderTurn,
   parseGoalCommand,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ExecutionNode,
@@ -28,6 +29,8 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import {
   classifyCodexManagedError,
   isCodexRejectedAudioInput,
@@ -70,6 +73,7 @@ import {
 } from "../workspace/restoreMissingWorktree.ts";
 import type * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
+import * as RunLiveness from "./RunLiveness.ts";
 import * as EventSink from "./EventSink.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import {
@@ -106,6 +110,7 @@ import { canSuggestPrompt } from "@t3tools/provider-core/server/promptSuggestion
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { joinWaitingSteers, restartSteerPrompt } from "./restartSteerPrompt.ts";
+import { siblingTaskFilter, withSiblingTasks } from "./siblingTasks.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
@@ -119,6 +124,8 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
+  CONTINUATION_REFUSED_TITLE,
+  continuationRefusedNotice,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
   stoppedRunIdsOnProviderThread,
@@ -470,6 +477,7 @@ export const layer: Layer.Layer<
   never,
   | BackgroundCompactionService.BackgroundCompactions
   | DelegateLaunches.DelegateLaunches
+  | RunLiveness.RunActivity
   | EventSink.EventSinkV2
   | ContextHandoffService.ContextHandoffServiceV2
   | IdAllocator.IdAllocatorV2
@@ -493,6 +501,7 @@ export const layer: Layer.Layer<
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
     const launches = yield* DelegateLaunches.DelegateLaunches;
+    const runActivity = yield* RunLiveness.RunActivity;
     const eventSink = yield* EventSink.EventSinkV2;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
@@ -745,6 +754,10 @@ export const layer: Layer.Layer<
         readonly item:
           | Pick<Extract<OrchestrationV2TurnItem, { type: "error" }>, "type" | "title" | "failure">
           | Pick<
+              Extract<OrchestrationV2TurnItem, { type: "system_notice" }>,
+              "type" | "title" | "level" | "message"
+            >
+          | Pick<
               Extract<OrchestrationV2TurnItem, { type: "compaction" }>,
               "type" | "title" | "driver" | "summary" | "beforeTokenCount" | "afterTokenCount"
             >
@@ -774,7 +787,9 @@ export const layer: Layer.Layer<
               0,
               ...turnItems.filter((item) => item.runId === runId).map((item) => item.ordinal),
             ) + 1,
-          status: status === "starting" ? "completed" : status,
+          // A notice reports the run's end; it did not fail itself.
+          status:
+            status === "starting" || input.item.type === "system_notice" ? "completed" : status,
           startedAt: now,
           completedAt: now,
           updatedAt: now,
@@ -839,6 +854,37 @@ export const layer: Layer.Layer<
         return "settled" as const;
       },
     );
+
+    /** Read as the turn starts, so tasks delegated together know of each other. */
+    const nameSiblings = Effect.fn("ProviderTurnStartService.nameSiblings")(function* (
+      thread: OrchestrationV2ThreadProjection["thread"],
+      message: OrchestrationV2ConversationMessage,
+      prompt: string,
+      driver: ProviderDriverKind,
+    ) {
+      const { parentThreadId, relationshipToParent } = thread.lineage;
+      if (
+        relationshipToParent !== "subagent" ||
+        parentThreadId === null ||
+        message.createdBy !== "agent" ||
+        message.senderThreadId !== parentThreadId
+      )
+        return prompt;
+      return yield* projectionStore
+        .getThreadRecords(parentThreadId, ["subagents"], siblingTaskFilter)
+        .pipe(
+          Effect.map(({ subagents }) =>
+            withSiblingTasks(prompt, subagents, { threadId: thread.id }, driver),
+          ),
+          // The task can be done without them.
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not name a delegated task's siblings", {
+              threadId: thread.id,
+              cause,
+            }).pipe(Effect.as(prompt)),
+          ),
+        );
+    });
 
     /** Joined steers stay queued until the provider takes the prompt, so a failed start loses none. */
     const settleJoinedSteers = Effect.fn("ProviderTurnStartService.settleJoinedSteers")(function* (
@@ -1339,6 +1385,42 @@ export const layer: Layer.Layer<
           ? projection.messages.find((source) => source.id === resumeSource.userMessageId)
           : undefined;
       const providerMessage = unsentResumeMessage ?? message;
+      // A provider can be turned off or removed after a continuation is dispatched, and a disabled
+      // instance still opens a session. This is the check dispatch makes.
+      const refuseDisabledContinuation = Effect.fn(
+        "ProviderTurnStartService.refuseDisabledContinuation",
+      )(function* () {
+        if (run.restartContinuationOfRunId === undefined) return false;
+        const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+        const message = continuationRefusedNotice("instance-disabled");
+        if (
+          message === undefined ||
+          resolveProjectProviderInstanceEnabled(
+            settings,
+            projection.thread.projectId,
+            run.providerInstanceId,
+          )
+        )
+          return false;
+        yield* writeBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: "continuation-refused",
+          status: "failed",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "system_notice",
+            title: CONTINUATION_REFUSED_TITLE,
+            level: "warning",
+            message,
+          },
+        });
+        return true;
+      });
       const settleStartFailure = Effect.fn("ProviderTurnStartService.settleStartFailure")(
         function* (failed: {
           readonly signal: string;
@@ -1347,6 +1429,8 @@ export const layer: Layer.Layer<
           readonly message?: string;
           readonly code?: string;
         }) {
+          // Turning the provider off is often what failed the start, so say that instead.
+          if (yield* refuseDisabledContinuation()) return;
           yield* writeBeforeStart({
             run,
             rootNode,
@@ -1662,6 +1746,7 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      yield* runActivity.noteStart(run.id, { opening: true });
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
       );
@@ -1799,6 +1884,7 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
+      if (yield* refuseDisabledContinuation()) return;
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
@@ -2086,10 +2172,13 @@ export const layer: Layer.Layer<
         session,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
-      const userText =
+      const promptWithOutput =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? promptText
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
+      const userText = opensThread
+        ? yield* nameSiblings(projection.thread, providerMessage, promptWithOutput, session.driver)
+        : promptWithOutput;
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
       // An undelivered send stays in the retry handoff until a prompt reaches the provider.
       const earlierRuns = projection.runs.filter((source) => source.ordinal < followUp.ordinal);
@@ -3497,6 +3586,7 @@ export const layer: Layer.Layer<
           }
         }
       }
+      if (yield* refuseDisabledContinuation()) return;
       const runningWrite = yield* eventSink.writeIfRunCurrent({
         threadId: projection.thread.id,
         runId: run.id,
@@ -4013,6 +4103,9 @@ export const layer: Layer.Layer<
           startingRun = run;
         };
         return yield* Effect.gen(function* () {
+          yield* Effect.acquireRelease(runActivity.noteStart(input.runId, {}), () =>
+            runActivity.noteStart(input.runId, null),
+          );
           // Storage cleanup removes worktrees under the same lease. Only startup
           // holds it; the provider turn runs after it is released.
           let { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
@@ -4039,7 +4132,10 @@ export const layer: Layer.Layer<
                 run.providerInstanceId,
                 thread.delegatedFrom?.threadId ?? thread.lineage.parentThreadId ?? thread.id,
                 run.activeAttemptId,
-                input.launchSlot,
+                {
+                  ...input.launchSlot,
+                  held: (hold) => runActivity.noteStart(input.runId, { hold }),
+                },
                 run.modelSelection.model,
                 thread.worktreePath === null ? undefined : path.resolve(thread.worktreePath),
               );

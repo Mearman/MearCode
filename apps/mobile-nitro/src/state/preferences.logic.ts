@@ -316,6 +316,7 @@ const Preferences = Schema.Struct({
   resizeImageAttachments: Schema.Boolean,
   /** Open a thread at its last user message instead of its end. */
   openThreadsAtLastUserMessage: Schema.Boolean,
+  saveThreadsAhead: Schema.Boolean,
   /** Fill usage limit bars from 0% to 100% used instead of draining remaining allowance. */
   usageLimitsShowUsed: Schema.Boolean,
 });
@@ -380,6 +381,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   streamingHapticsEnabled: false,
   resizeImageAttachments: true,
   openThreadsAtLastUserMessage: false,
+  saveThreadsAhead: false,
   usageLimitsShowUsed: false,
 };
 
@@ -652,6 +654,7 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.resizeImageAttachments,
       DEFAULT_PREFERENCES.resizeImageAttachments,
     ),
+    saveThreadsAhead: boolOr(record.saveThreadsAhead, DEFAULT_PREFERENCES.saveThreadsAhead),
     openThreadsAtLastUserMessage: boolOr(
       record.openThreadsAtLastUserMessage,
       DEFAULT_PREFERENCES.openThreadsAtLastUserMessage,

@@ -5,6 +5,7 @@ import {
   type RemoteEnvironmentAuthError,
 } from "@t3tools/client-runtime/authorization";
 import { fetchRemoteEnvironmentDescriptor } from "@t3tools/client-runtime/environment";
+import { PAIRING_REQUEST_PATIENCE, RequestPatience } from "@t3tools/client-runtime/rpc";
 import { AuthAccessTokenResult, AuthSessionState } from "@t3tools/contracts/auth";
 import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { EnvironmentScopeRequiredError } from "@t3tools/contracts/environmentConnectHttp";
@@ -194,7 +195,9 @@ export const fetchSshEnvironmentDescriptor = DesktopIpc.makeIpcMethod({
   result: ExecutionEnvironmentDescriptor,
   handler: Effect.fn("desktop.ipc.sshEnvironment.fetchDescriptor")(function* ({ httpBaseUrl }) {
     return yield* withLoopbackSshApi("fetch-environment-descriptor", (resolvedHttpBaseUrl) =>
-      fetchRemoteEnvironmentDescriptor({ httpBaseUrl: resolvedHttpBaseUrl }),
+      fetchRemoteEnvironmentDescriptor({ httpBaseUrl: resolvedHttpBaseUrl }).pipe(
+        Effect.provideService(RequestPatience, PAIRING_REQUEST_PATIENCE),
+      ),
     )(httpBaseUrl);
   }),
 });
@@ -211,7 +214,7 @@ export const bootstrapSshBearerSession = DesktopIpc.makeIpcMethod({
       bootstrapRemoteBearerSession({
         httpBaseUrl: resolvedHttpBaseUrl,
         credential,
-      }),
+      }).pipe(Effect.provideService(RequestPatience, PAIRING_REQUEST_PATIENCE)),
     )(httpBaseUrl);
   }),
 });
@@ -228,7 +231,7 @@ export const fetchSshSessionState = DesktopIpc.makeIpcMethod({
       fetchRemoteSessionState({
         httpBaseUrl: resolvedHttpBaseUrl,
         bearerToken,
-      }),
+      }).pipe(Effect.provideService(RequestPatience, PAIRING_REQUEST_PATIENCE)),
     )(httpBaseUrl);
   }),
 });

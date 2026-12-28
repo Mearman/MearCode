@@ -1,8 +1,10 @@
 name: MearCode Release
 
-# semantic-release (release.config.ts) over main once CI passes: preflight picks the version, the
-# jobs build every asset, and the release job tags and publishes them. macOS is signed ad hoc and
-# Windows is unsigned, so no signing secret is used. See docs/operations/03_release.md#mearcode.
+# semantic-release (release.config.ts) once CI passes on main: preflight picks the commit and version,
+# the jobs build the Linux and Windows assets, and the release job tags and publishes them. macOS
+# runners are scarce, so mearcode-release-macos.yml adds the macOS assets to the published release
+# in a run of its own, which the next release does not wait for. Windows is unsigned.
+# See docs/operations/03_release.md#mearcode.
 
 on:
   workflow_run:
@@ -23,6 +25,11 @@ concurrency:
   queue: max
 
 permissions: {}
+
+env:
+  # semantic-release refuses a branch that is behind its remote, as main is when merges outpace CI.
+  # It releases from this branch instead, which preflight points at the chosen commit.
+  RELEASE_BRANCH: mearcode-release
 
 jobs:
   preflight:
@@ -78,26 +85,32 @@ jobs:
           RUN_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
-          # The commit to release is main's tip, less the package manifest commits, which have no CI run.
-          ref="$(git rev-parse HEAD)"
-          while [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq '(.files | length) > 0 and ([.files[].filename] | all(test("^(Casks|Formula|bucket)/")))')" == "true" ]]; do
-            ref="$(git rev-parse "$ref^")"
-          done
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_run" && "$RUN_SHA" != "$ref" ]]; then
-            echo "build=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::main has moved on from $RUN_SHA; the tip's CI releases it."
-            exit 0
-          fi
-          if [[ "$DRY_RUN" != "true" ]]; then
-            passed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$ref&event=push&status=success" \
-              --jq '[.workflow_runs[] | select(.name == "CI")] | length')"
-            if [[ "$passed" == "0" || "$GITHUB_REF" != "refs/heads/main" ]]; then
-              echo "::error::Releases publish only from main, once CI has passed on a push of $ref."
+          export RELEASE_VERSION_FILE="$RUNNER_TEMP/version"
+          semantic_release=packaging/release-tools/node_modules/.bin/semantic-release
+          if [[ "$DRY_RUN" == "true" ]]; then
+            ref="$(git rev-parse HEAD)"
+            "$semantic_release" --dry-run
+          else
+            if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+              echo "::error::Releases publish only from main."
               exit 1
             fi
+            passed="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=100" \
+              --jq '.workflow_runs[].head_sha')"
+            # The run list can lag behind the run that started this one.
+            ref="$(printf '%s\n' "$RUN_SHA" "$passed" | node scripts/mearcode-release-commit.ts --main origin/main)"
+            if [[ -z "$ref" ]]; then
+              printf 'build=false\npublish=true\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            # Made afresh, so GitHub compares its workflow files with main's, not with the last release's.
+            if git ls-remote --exit-code origin "refs/heads/$RELEASE_BRANCH" > /dev/null; then
+              git push origin --delete "$RELEASE_BRANCH"
+            fi
+            git push origin "$ref:refs/heads/$RELEASE_BRANCH"
+            git switch -C "$RELEASE_BRANCH" "$ref"
+            GITHUB_REF="refs/heads/$RELEASE_BRANCH" "$semantic_release" --dry-run --branches "$RELEASE_BRANCH"
           fi
-          export RELEASE_VERSION_FILE="$RUNNER_TEMP/version"
-          packaging/release-tools/node_modules/.bin/semantic-release --dry-run
           version="$(cat "$RELEASE_VERSION_FILE" 2>/dev/null || true)"
           publish=true
           if [[ "$DRY_RUN" == "true" ]]; then
@@ -112,19 +125,9 @@ jobs:
             echo "build=true" >> "$GITHUB_OUTPUT"
           fi
 
-      # T3 Connect's public identifiers: the ones .env.example publishes for source builds.
       - id: connect
         name: Resolve T3 Connect public config
-        run: |
-          set -euo pipefail
-          for name in CLERK_PUBLISHABLE_KEY CLERK_JWT_TEMPLATE CLERK_CLI_OAUTH_CLIENT_ID RELAY_URL; do
-            value="$(sed -n "s|^T3CODE_$name=||p" .env.example)"
-            if [[ -z "$value" ]]; then
-              echo "::error::.env.example has no T3CODE_$name."
-              exit 1
-            fi
-            echo "${name,,}=$value" >> "$GITHUB_OUTPUT"
-          done
+        run: bash scripts/mearcode-connect-config.sh < .env.example >> "$GITHUB_OUTPUT"
 
   # The platform-independent JS, built once for every package job: release.yml's build_bundle
   # without the relay tracing config or npm launcher.
@@ -202,65 +205,8 @@ jobs:
             apps/server/dist
             apps/desktop/dist-electron
           if-no-files-found: error
-          retention-days: 1
-
-  desktop_mac_arm64:
-    name: Desktop macOS arm64
-    needs: [preflight, build_bundle]
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/release-desktop.yml
-    with:
-      version: ${{ needs.preflight.outputs.version }}
-      ref: ${{ needs.preflight.outputs.ref }}
-      release_channel: stable
-      relay_client_tracing: false
-      clerk_publishable_key: ${{ needs.preflight.outputs.clerk_publishable_key }}
-      clerk_jwt_template: ${{ needs.preflight.outputs.clerk_jwt_template }}
-      clerk_cli_oauth_client_id: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
-      relay_url: ${{ needs.preflight.outputs.relay_url }}
-      product_name: MearCode
-      label: macOS arm64
-      app_id: uk.mearman.mearcode
-      runner: macos-26
-      platform: mac
-      target: dmg
-      arch: arm64
-      rust_target: aarch64-apple-darwin
-      resource_key: darwin-arm64
-      cli_archive: true
-      launch_check: true
-      timeout_minutes: 60
-
-  # No CLI archive: Node single executables do not run on x64 macOS.
-  desktop_mac_x64:
-    name: Desktop macOS x64
-    needs: [preflight, build_bundle]
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/release-desktop.yml
-    with:
-      version: ${{ needs.preflight.outputs.version }}
-      ref: ${{ needs.preflight.outputs.ref }}
-      release_channel: stable
-      relay_client_tracing: false
-      clerk_publishable_key: ${{ needs.preflight.outputs.clerk_publishable_key }}
-      clerk_jwt_template: ${{ needs.preflight.outputs.clerk_jwt_template }}
-      clerk_cli_oauth_client_id: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
-      relay_url: ${{ needs.preflight.outputs.relay_url }}
-      product_name: MearCode
-      label: macOS x64
-      app_id: uk.mearman.mearcode
-      runner: macos-26-intel
-      platform: mac
-      target: dmg
-      arch: x64
-      rust_target: x86_64-apple-darwin
-      resource_key: darwin-x64
-      cli_archive: false
-      timeout_minutes: 90
+          # mearcode-release-macos.yml copies it once its turn comes, which can take days.
+          retention-days: 30
 
   desktop_linux_x64:
     name: Desktop Linux x64
@@ -378,16 +324,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs:
-      [
-        preflight,
-        desktop_mac_arm64,
-        desktop_mac_x64,
-        desktop_linux_x64,
-        desktop_linux_arm64,
-        desktop_win_x64,
-        desktop_win_arm64,
-      ]
+    needs: [preflight, desktop_linux_x64, desktop_linux_arm64, desktop_win_x64, desktop_win_arm64]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -396,7 +333,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: main
+          ref: ${{ needs.preflight.outputs.ref }}
           fetch-depth: 0
           sparse-checkout: |
             /*
@@ -422,13 +359,12 @@ jobs:
           merge-multiple: true
           path: release-assets
 
-      # A macOS app signed ad hoc cannot install an update, so no macOS update feed is published.
       - name: Merge desktop updater manifests
         run: |
-          node scripts/merge-release-update-manifests.ts release-assets
-          rm -f release-assets/*-mac.yml release-assets/*.dmg.blockmap release-assets/*-{arm64,x64}.zip.blockmap release-assets/builder-debug.yml
+          node scripts/merge-release-update-manifests.ts --windows-only release-assets
+          rm -f release-assets/builder-debug.yml
 
-      # The installer attached to a release defaults to this repository and the nightly channel.
+      # The installer attached to a release defaults to this repository.
       - name: Attach the installer
         run: |
           python3 - "$GITHUB_REPOSITORY" <<'EOF'
@@ -472,9 +408,8 @@ jobs:
           set -euo pipefail
           cd release-assets
           for asset in \
-            "t3-$VERSION-darwin-arm64.tar.gz" "t3-$VERSION-linux-x64.tar.gz" "t3-$VERSION-linux-arm64.tar.gz" \
+            "t3-$VERSION-linux-x64.tar.gz" "t3-$VERSION-linux-arm64.tar.gz" \
             "t3-$VERSION-win32-x64.zip" "t3-$VERSION-win32-arm64.zip" \
-            "MearCode-$VERSION-arm64.dmg" "MearCode-$VERSION-x64.dmg" "MearCode-$VERSION-arm64.zip" "MearCode-$VERSION-x64.zip" \
             "MearCode-$VERSION-x64.exe" "MearCode-$VERSION-arm64.exe" \
             "MearCode-arm64.AppImage" "MearCode-x86_64.AppImage" install.sh; do
             [[ -f "$asset" ]] || { echo "::error::Missing release asset $asset."; ls; exit 1; }
@@ -494,7 +429,7 @@ jobs:
       - name: Install release tools
         run: npm ci --prefix packaging/release-tools --ignore-scripts --no-audit --no-fund
 
-      # semantic-release publishes nothing if main has moved; manifest commits are not a move.
+      # A release or a workflow change may have landed on main while the assets were built.
       - name: Tag and publish
         if: needs.preflight.outputs.publish == 'true'
         env:
@@ -504,16 +439,50 @@ jobs:
           EXPECTED_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
-          tip="$(git rev-parse HEAD)"
-          if [[ "$tip" != "$REF" && "$(gh api "repos/$GITHUB_REPOSITORY/compare/$REF...$tip" --jq '.status == "ahead" and ([.files[].filename] | all(test("^(Casks|Formula|bucket)/")))')" != "true" ]]; then
-            echo "::notice::main has moved on from $REF to $tip, whose CI releases it."
+          git fetch --tags origin "+refs/heads/main:refs/remotes/origin/main"
+          chosen="$(node scripts/mearcode-release-commit.ts --main origin/main <<< "$REF")"
+          if [[ -z "$chosen" ]]; then
             exit 0
           fi
-          packaging/release-tools/node_modules/.bin/semantic-release
+          git switch -C "$RELEASE_BRANCH" "$REF"
+          GITHUB_REF="refs/heads/$RELEASE_BRANCH" \
+            packaging/release-tools/node_modules/.bin/semantic-release --branches "$RELEASE_BRANCH"
+
+  macos_assets:
+    name: Start the macOS builds
+    needs: [preflight, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      # A run that found its version superseded published nothing, so it has no tag to build for.
+      - name: Start mearcode-release-macos.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ needs.preflight.outputs.publish }}
+          REF: ${{ needs.preflight.outputs.ref }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          inputs=(-f "version=$VERSION" -f "bundle_run=$GITHUB_RUN_ID")
+          if [[ "$PUBLISH" == "true" ]]; then
+            tagged="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION" \
+              --jq ".[] | select(.ref == \"refs/tags/v$VERSION\") | .object.sha")"
+            if [[ "$tagged" != "$REF" ]]; then
+              echo "::notice::This run did not release v$VERSION, so it starts no macOS builds."
+              exit 0
+            fi
+          else
+            inputs+=(-f "dry_run_ref=$REF")
+          fi
+          gh workflow run mearcode-release-macos.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" "${inputs[@]}"
 
   # The repository is its own Homebrew tap (Formula/, Casks/) and Scoop bucket (bucket/). Every
-  # publishing run writes them for the newest published release, so a re-run
-  # repairs one an earlier run missed. The token's push starts no workflow.
+  # publishing run writes them from the published releases, so a re-run repairs what an earlier run
+  # missed. Their macOS parts stay on the previous release until this one has its macOS assets.
+  # The token's push starts no workflow.
   package_manifests:
     name: Update the Homebrew tap and Scoop bucket
     needs: [preflight, release]
@@ -543,29 +512,4 @@ jobs:
       - name: Write and push the manifests
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          newest="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | select((.draft | not) and (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$"))) | .tag_name' \
-            | sort -V | tail -n 1)"
-          if [[ -z "$newest" ]]; then
-            echo "::notice::No release is published yet."
-            exit 0
-          fi
-          gh release download "$newest" --pattern SHA256SUMS --dir "$RUNNER_TEMP/sums"
-          node scripts/mearcode-package-manifests.ts --repository "$GITHUB_REPOSITORY" \
-            --tag "$newest" --checksums "$RUNNER_TEMP/sums/SHA256SUMS"
-          git add Formula Casks bucket
-          if git diff --cached --quiet; then
-            echo "::notice::The manifests already describe $newest."
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "chore: package manifests for $newest"
-          for attempt in 1 2 3; do
-            git push origin HEAD:main && exit 0
-            git pull --rebase origin main
-          done
-          echo "::error::main kept moving, so the manifests were not pushed. Re-run this job."
-          exit 1
+        run: bash scripts/mearcode-push-package-manifests.sh

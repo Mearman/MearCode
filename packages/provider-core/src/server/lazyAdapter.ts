@@ -46,6 +46,7 @@ export interface LazyProviderAdapterOptions<Module, E, R> {
   readonly driver: ProviderDriverKind;
   readonly checksVersionAtHandshake?: boolean;
   readonly requiresInstallationWhileRunning?: boolean;
+  readonly steeringNeverNegotiated?: boolean;
   readonly viewedIdlePolicy?: NonNullable<ProviderAdapter["Service"]["viewedIdlePolicy"]>;
   readonly retired?: Effect.Effect<void>;
   /**
@@ -59,6 +60,8 @@ export interface LazyProviderAdapterOptions<Module, E, R> {
     input: ProviderSelectionTransitionInput,
   ) => Effect.Effect<ProviderSelectionTransitionPlan, ProviderAdapterError>;
   readonly hasNeedsOwnTurn?: boolean;
+  /** "unsupported" until a run has shown that the provider resumes a copied session. */
+  readonly sessionMove: NonNullable<ProviderAdapter["Service"]["sessionMove"]>;
   readonly loadModule: () => Promise<Module>;
   readonly create: (
     module: Module,
@@ -127,6 +130,7 @@ export const makeLazyProviderAdapter = Effect.fn("ProviderAdapter.makeLazy")(fun
       : { checksVersionAtHandshake: options.checksVersionAtHandshake }),
     ...(options.viewedIdlePolicy && { viewedIdlePolicy: options.viewedIdlePolicy }),
     ...(options.requiresInstallationWhileRunning && { requiresInstallationWhileRunning: true }),
+    ...(options.steeringNeverNegotiated && { steeringNeverNegotiated: true }),
     ...(options.retired === undefined ? {} : { retired: options.retired }),
     // Once loaded, the adapter is authoritative: it can learn capabilities from the live runtime.
     getCapabilities: Effect.fn("ProviderAdapter.lazyGetCapabilities")(function* () {
@@ -140,6 +144,7 @@ export const makeLazyProviderAdapter = Effect.fn("ProviderAdapter.makeLazy")(fun
       return yield* adapter.getCapabilities();
     }),
     planSelectionTransition: options.planSelectionTransition,
+    sessionMove: options.sessionMove,
     ...(options.hasNeedsOwnTurn
       ? {
           needsOwnTurn: (input) =>

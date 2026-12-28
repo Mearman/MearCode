@@ -25,8 +25,10 @@ import { resolveServerInstallation } from "../cli/invocation.ts";
 import { readAlwaysOn } from "../cloud/alwaysOn.ts";
 import { readAgentActivityPublishingActive } from "../cloud/config.ts";
 import { resolveServerSelfUpdateCapability } from "../cloud/selfUpdate.ts";
+import { launchAgentProgram } from "../cloud/bootService.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
+import { BlockedPaths } from "../process/blockedPaths.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -238,6 +240,20 @@ export const make = Effect.gen(function* () {
     desktopManaged: serverConfig.mode === "desktop",
     launcherManaged: launcher.managed,
   });
+  if (hostPlatform === "darwin") {
+    const program = launcher.managed ? yield* launchAgentProgram() : undefined;
+    const blockedPaths = yield* BlockedPaths;
+    blockedPaths.setServerStart(
+      serverConfig.mode === "desktop"
+        ? { startedBy: "desktop" }
+        : launcher.managed
+          ? { startedBy: "service", ...(program === undefined ? {} : { program }) }
+          : {
+              startedBy:
+                (yield* HostProcess.Environment).SSH_CONNECTION === undefined ? "terminal" : "ssh",
+            },
+    );
+  }
   const serverInstallation = serverSelfUpdate === null ? yield* resolveServerInstallation : null;
   // The desktop reports whether it can install updates; requests travel over its control fd.
   const desktopAppUpdate =
@@ -300,6 +316,7 @@ export const make = Effect.gen(function* () {
       threadSnooze: true,
       threadForceStop: true,
       pendingRequestsRead: true,
+      storedCommands: true,
       hostPressure: true,
       environmentThemes: true,
       usageLimitSources: true,
@@ -363,12 +380,14 @@ export const make = Effect.gen(function* () {
       linkClientPairing: true,
       linkPairingForLink: true,
       threadImport: true,
+      threadSessionImport: true,
       runScopedThreadWait: true,
       mcpApprovalCodes: true,
       peerLinkPairingCodes: true,
       mcpHostedApproval: true,
       shellThreadFamilies: true,
       shellOlderSettled: true,
+      threadSnapshotPagination: true,
       wrappedHistory: true,
       htmlPreviewTheme: true,
       agentFeedback: true,

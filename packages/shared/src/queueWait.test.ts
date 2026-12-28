@@ -134,6 +134,7 @@ const CASES: Record<
     input: projection({ runs: [waiting] }),
     facts: { isProviderDisabled: () => true },
   },
+  continuing_turn: { input: projection({ runs: [run("2", { queueAwaitsContinuation: true })] }) },
   rewinding: { input: projection({ runs: [run("2", { queueRewinding: true })] }) },
   starting: { input: projection({ runs: [waiting] }) },
   behind_queue: { input: projection({ runs: [waiting, run("3")] }) },

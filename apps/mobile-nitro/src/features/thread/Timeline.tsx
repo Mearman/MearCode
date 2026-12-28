@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { isProvisionalTurnItem } from "@t3tools/client-runtime/state/opening-thread";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -9,6 +10,7 @@ import {
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 import { commandNotificationLabel } from "@t3tools/shared/toolActivity";
+import { subagentFailureLabel } from "@t3tools/client-runtime/state/subagent-display";
 import { notificationChildThreadId } from "@t3tools/client-runtime/state/thread-execution";
 import {
   type SubagentThreadTarget,
@@ -113,6 +115,7 @@ import {
 } from "./AssistantCitationSheet.tsx";
 import { ForkButton } from "./ForkButton.tsx";
 import { GuestBubbleTint, GuestMessageName } from "./guestMessageStyle.tsx";
+import { MessageAgentSender } from "./MessageAgentSender.tsx";
 import { MessageMarkdown, useThreadLinkPress } from "./MessageMarkdown.tsx";
 import { useLinkedThreadReach } from "./ThreadAgentsScreen.tsx";
 import { useThreadInspectorPreviewOpener } from "./threadInspectorContext.ts";
@@ -191,7 +194,11 @@ function useCiteSelection(messageId: MessageId) {
 function useCiteUserMessage(message: Extract<ThreadFeedEntry, { type: "message" }>["message"]) {
   const { threadRef, canQuote, onQuote, citesUserMessages } = useActions();
   // An unsent message has no place in the thread yet for a citation to name.
-  const citable = canQuote && citesUserMessages && message.projectedItem !== undefined;
+  const citable =
+    canQuote &&
+    citesUserMessages &&
+    message.projectedItem !== undefined &&
+    !isProvisionalTurnItem(message.projectedItem.item);
   return useMemo(() => {
     if (!citable) return null;
     const source = { ...threadRef, messageId: message.id, author: citedMessageAuthor(message) };
@@ -901,6 +908,7 @@ const UserMessage = memo(function UserMessage(props: {
     body.text,
     (reference) => reference.label || reference.kind,
   );
+  const provisional = isProvisionalTurnItem(message.projectedItem?.item);
   // Copy takes the quoted text along; the bubble shows it as a chip instead.
   const copied = citations.length > 0 ? assistantCitationsToPlainText(withoutRefs) : withoutRefs;
   const shown = citations.length > 0 ? withoutAssistantCitations(withoutRefs) : withoutRefs;
@@ -949,6 +957,10 @@ const UserMessage = memo(function UserMessage(props: {
           </Text>
         ) : presentation.attribution === "guest" ? (
           <GuestMessageName name={presentation.guestName ?? m(msg("Guest"))} />
+        ) : presentation.attribution === "agent" ? (
+          <View layout={USER_ATTRIBUTION_LAYOUT}>
+            <MessageAgentSender environmentId={threadRef.environmentId} message={message} />
+          </View>
         ) : null}
         {props.entry.pendingMediaLabel ? (
           <Text fontSize={14} color={theme.secondary} numberOfLines={1}>
@@ -1031,7 +1043,7 @@ const UserMessage = memo(function UserMessage(props: {
           <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
             {formatMessageTime(message.createdAt)}
           </Text>
-          {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
+          {copied.trim().length > 0 && !provisional ? <CopyButton text={copied} /> : null}
           <MessageLinkButton messageId={message.id} />
           {citation && citableText.trim() ? (
             <QuoteUserMessageButton source={citation.source} text={citableText} />
@@ -1056,6 +1068,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
   const { message } = props.entry;
   const embedWidth = useTimelineEmbedWidth();
   const views = useState(() => new Map<string, NativeView>())[0];
+  const provisional = isProvisionalTurnItem(message.projectedItem?.item);
   const itemId = message.projectedItem?.item.id;
   const liveText = useAtomValue(
     message.streaming && itemId !== undefined
@@ -1077,7 +1090,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
           text={shownText}
           streaming={message.streaming}
           mediaSizes={message.mediaSizes}
-          onCite={onCite}
+          onCite={provisional ? undefined : onCite}
           reply={message.projectedItem}
         />
       ) : null}
@@ -1104,9 +1117,9 @@ const AssistantMessage = memo(function AssistantMessage(props: {
       )}
       {props.showMeta ? (
         <View layout={ASSISTANT_META_LAYOUT}>
-          <CopyButton text={text} size={30} />
+          {provisional ? null : <CopyButton text={text} size={30} />}
           <MessageLinkButton messageId={message.id} size={30} />
-          {canQuote && hasText ? (
+          {canQuote && hasText && !provisional ? (
             <Pressable
               onPress={() =>
                 openQuoteAssistantMessageSheet({
@@ -1863,7 +1876,8 @@ const WorkRow = memo(function WorkRow(props: {
             <Text
               fontSize={14}
               color={tone ?? theme.muted}
-              numberOfLines={expanded ? 0 : 1}
+              // A notice's label is its whole message, which the expanded body shows.
+              numberOfLines={expanded && item.type !== "system_notice" ? 0 : 1}
               layout={FLEX_ONE}
             >
               {label}
@@ -2076,7 +2090,7 @@ function Subagents({
               {presentation.title}
             </Text>
             <Text fontSize={12} color={theme.muted} numberOfLines={1} iosRenderer="label">
-              {presentation.statusLabel}
+              {subagentFailureLabel(agent, m) ?? presentation.statusLabel}
             </Text>
             <SubagentStatusDot tone={presentation.tone} />
           </Pressable>

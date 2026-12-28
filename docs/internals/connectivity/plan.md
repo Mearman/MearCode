@@ -507,7 +507,7 @@ Serves #132, #121 and #55. M2 comes first because the order and budget are chose
 - **Blocked by:** M2, L2
 - **Do:** Let the thread subscription use the opening session when the descriptor names paging support, as the shell does. Add one planner in `client-runtime` that orders work across environments by the tiers on the load page. Let each machine fill in by itself where a view waits for every machine: on web these are the consumers of `allEnvironmentShellsBootstrappedAtom` (pull request list, first-run gate, start page). From M2's figures, decide here whether clients may ask for a smaller first page.
 - **Accepted when:**
-  - The open thread's request is sent first, then waiting requests, then lists and mounted extras. (#121.1, #121.2)
+  - The open thread's request is sent first, then the list, then waiting requests together with mounted extras. (#121.1, #121.2)
   - With one connected machine that never sends its list, the others' lists show and those views are usable. (#121.3)
   - History is fetched newest first, after both. (#55.3)
   - Round trips to the open thread fall against M2's baseline.
@@ -520,13 +520,14 @@ Serves #132, #121 and #55. M2 comes first because the order and budget are chose
 
 - **Closes:** #132.4, #132.5, #55.4, #132.6, #132.7
 - **Blocked by:** L1, L3, O4
-- **Do:** Replace the "stopped working" trigger in `idleThreadPages.ts` with a queue that compares each listed row with the saved copy, for every environment. Allow a one-off page of a running thread to be saved with its cursor. Use `saveLatestPage`, never a subscription. Add a byte budget and eviction to all three stores, and a switch.
+- **Do:** Replace the "stopped working" trigger in `idleThreadPages.ts` with a queue that compares each listed row with the saved copy, for every environment. Allow a one-off page of a running thread to be saved with its cursor. Use `saveLatestPage`, never a subscription. Add a byte budget and eviction to all three stores, and a switch that is off by default.
 - **Accepted when:**
   - Cold start with an empty cache saves already idle, already waiting and running threads, waiting ones first, with no thread subscription. (#132.4, #132.5, #55.4)
   - More threads than the former limit stopping together are all saved, and settled and snoozed ones are saved after the rest. (#132.6)
   - Recent and unread threads on every machine are saved, newest messages first, and bytes stay within the budget on a counted link. (#132.7)
   - Eviction spares the open thread, waiting threads and those with entries in the outbox.
-  - With the switch off, only the pages that were saved before this change are saved.
+  - With the switch off, which is the default, only the pages that were saved before this change are saved, and no copy is removed to make room.
+  - A spent budget holds up neither a thread that waits for the person nor one that just finished.
 - **Fails without it:** Cold-start story with idle rows: without the change nothing is saved.
 - **Surfaces:** Web and desktop, mobile and mobile-nitro, with the logic in `packages/client-runtime`.
 - **Upstream has the gap:** Yes, read from shared source.
@@ -536,7 +537,7 @@ Serves #132, #121 and #55. M2 comes first because the order and budget are chose
 
 - **Closes:** #132.8
 - **Blocked by:** L1
-- **Do:** Show title, state and `latestVisibleMessage` from the shell as a provisional row, then replace it.
+- **Do:** Have the server fill the shell's `latestVisibleMessage`, which a stock server always sends as null, with the newest finished message, cut short. Show title, state and that message as a provisional row, then replace it.
 - **Accepted when:**
   - The title, state and newest message text are on screen before any thread frame. (#132.8)
   - The provisional row is replaced without a jump or a duplicate.
@@ -551,7 +552,7 @@ Serves #132, #121 and #55. M2 comes first because the order and budget are chose
 - **Blocked by:** M2
 - **Do:** One link-quality service in `client-runtime`, fed by existing pings and request round trips, with hysteresis. Expose it on connection state and show it on connection rows and the open thread.
 - **Accepted when:**
-  - A link with high delay or loss is shown as slow and stays connected. (#50.11)
+  - A link with high delay, or with loss heavy enough to hold replies up for a second, is shown as slow and stays connected. Milder loss is not shown, because the rules that catch it also label healthy links. (#50.11)
   - A brief spike does not change the state.
   - No extra traffic is sent to measure.
 - **Fails without it:** Fake clock and delays around the threshold: no flapping. Removing the margin fails it.
@@ -1323,7 +1324,7 @@ Serves #118, #111, #140, #110, #109 and #115.
   - MearCode and upstream's app on one computer appear as two environments, with the host slots used recorded. (#109.6)
   - Neither a passkey nor a provider sign-in is offered. (#109.7)
   - With T3 Connect unavailable, everything that does not name it works. (#71.5, #109.9)
-- **Fails without it:** Test over every sign-in surface of a MearCode build. It passes from the start and guards the merge from upstream: removing the fork check in `DesktopSignInStep.tsx` or `clerkAppearance.ts` fails it.
+- **Fails without it:** Test over every sign-in surface of a MearCode build. It fails where Clerk's dialog still offers a passkey, which the hidden provider buttons do not cover, and it guards the merge from upstream: removing the fork check in `signInMethods.ts`, `clerkAppearance.ts` or mobile's `AccountView.tsx` fails it.
 - **Surfaces:** Desktop, CLI, mobile and mobile-nitro.
 - **Upstream has the gap:** No: upstream's builds have it on.
 - **Only the user:** Sign in on a release build and on a second device that is on another network.

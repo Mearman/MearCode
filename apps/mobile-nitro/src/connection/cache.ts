@@ -3,6 +3,7 @@ import {
   Persistence,
   decodeOrDiscardOrchestrationCache,
   decodeStoredThreadSnapshot,
+  describeThreadCopy,
   makeServerConfigReuse,
   makeStoredShellSnapshotEncoder,
   makeStoredThreadSnapshotEncoder,
@@ -13,8 +14,10 @@ import {
 import { EnvironmentQueryStore } from "@t3tools/client-runtime/state/query-persistence";
 import { decodeStoredShellSnapshot } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadDetailSnapshot } from "@t3tools/contracts/orchestrationV2";
 import { ServerConfig, ServerProviders } from "@t3tools/contracts/server";
 import { ServerSettingsFullWire } from "@t3tools/contracts/settings";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -28,6 +31,7 @@ import { isListScrolling, waitForScrollIdle } from "../ui/uikit.ts";
 import { createImageStore } from "./imageStore.ts";
 import { createEnvironmentQueryStore } from "./queryCache.ts";
 import { createSyncStampStore } from "./syncStampStore.ts";
+import { createThreadCopyIndex } from "./threadCopyIndex.ts";
 
 const waitUntilScrollIdle = Effect.suspend(() =>
   isListScrolling()
@@ -74,6 +78,7 @@ const THREAD_OPTIONAL_DATE_KEYS = [
   "latestRunRequestedAt",
   "latestRunStartedAt",
   "latestRunCompletedAt",
+  "latestRunGivenUpAt",
   "activityRunStartedAt",
   "latestUserMessageAt",
   "latestUserAuthoredMessageAt",
@@ -330,6 +335,29 @@ const syncStamps = createSyncStampStore({
   waitUntilIdle: waitUntilScrollIdle,
 });
 
+const loadShell = (environmentId: EnvironmentId) =>
+  read(paths.shell(environmentId), "load-shell").pipe(
+    Effect.flatMap((raw) => {
+      if (raw === undefined) return Effect.succeedNone;
+      const fast = tryFastDecodeStoredShell(raw, environmentId);
+      if (fast !== null) return Effect.succeed(fast);
+      return decodeOrDiscardOrchestrationCache(
+        decodeStoredShellSnapshot(raw).pipe(
+          Effect.map((stored) =>
+            stored.environmentId === environmentId
+              ? Option.some(
+                  stored.origin === undefined
+                    ? stored.snapshot
+                    : { ...stored.snapshot, origin: stored.origin },
+                )
+              : Option.none(),
+          ),
+        ),
+        remove(paths.shell(environmentId), "load-shell"),
+      );
+    }),
+  );
+
 /** Decodes a cached record, dropping the file when it no longer decodes (an older schema). */
 const loadRecord = <A, B, E>(input: {
   readonly path: string;
@@ -364,30 +392,42 @@ export const layer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
     yieldToHost: yieldToScrollIdle,
   });
   const threadWriteOrder = makeThreadCacheWriteOrder();
-  return Persistence.EnvironmentCacheStore.of({
-    loadShell: Effect.fn("NitroCache.loadShell")((environmentId) =>
-      read(paths.shell(environmentId), "load-shell").pipe(
-        Effect.flatMap((raw) => {
-          if (raw === undefined) return Effect.succeedNone;
-          const fast = tryFastDecodeStoredShell(raw, environmentId);
-          if (fast !== null) return Effect.succeed(fast);
-          return decodeOrDiscardOrchestrationCache(
-            decodeStoredShellSnapshot(raw).pipe(
-              Effect.map((stored) =>
-                stored.environmentId === environmentId
-                  ? Option.some(
-                      stored.origin === undefined
-                        ? stored.snapshot
-                        : { ...stored.snapshot, origin: stored.origin },
-                    )
-                  : Option.none(),
-              ),
-            ),
-            remove(paths.shell(environmentId), "load-shell"),
-          );
-        }),
+  const threadCopies = createThreadCopyIndex({
+    read: (path) => read(path, "list-threads"),
+    write: (path, contents) => write(path, contents, "list-threads"),
+    threadPath: paths.thread,
+    size: (path) =>
+      Effect.tryPromise({
+        try: () => t3Platform().cacheFilesSize(path),
+        catch: persistenceError("list-threads"),
+      }).pipe(Effect.orElseSucceed(() => 0)),
+    listedThreadIds: (environmentId) =>
+      loadShell(environmentId).pipe(
+        Effect.map(
+          Option.match({
+            onNone: () => [],
+            onSome: ({ threads, archivedThreads }) =>
+              [...threads, ...archivedThreads].map(({ id }) => id),
+          }),
+        ),
       ),
-    ),
+  });
+  /** `writeThread`, with what the copy holds noted. */
+  const writeCopy = Effect.fn("NitroCache.writeCopy")(function* (
+    environmentId: EnvironmentId,
+    { projection }: OrchestrationV2ThreadDetailSnapshot,
+    payload: string,
+  ) {
+    const threadId = projection.thread.id;
+    yield* writeThread(paths.thread(environmentId, threadId), payload);
+    const savedAt = yield* Clock.currentTimeMillis;
+    return yield* threadCopies.put(
+      environmentId,
+      describeThreadCopy(threadId, projection, payload.length, savedAt),
+    );
+  });
+  return Persistence.EnvironmentCacheStore.of({
+    loadShell: Effect.fn("NitroCache.loadShell")(loadShell),
     saveShell: Effect.fn("NitroCache.saveShell")(function* (environmentId, snapshot, origin) {
       yield* waitForLaunchSettled;
       yield* waitUntilScrollIdle;
@@ -426,8 +466,11 @@ export const layer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
           const path = paths.thread(environmentId, threadId);
           // A thread now too large to keep must not reopen from an older copy.
           yield* Option.match(encoded, {
-            onNone: () => remove(path, "save-thread"),
-            onSome: (payload) => writeThread(path, payload),
+            onNone: () =>
+              remove(path, "save-thread").pipe(
+                Effect.andThen(threadCopies.remove(environmentId, threadId)),
+              ),
+            onSome: (payload) => Effect.asVoid(writeCopy(environmentId, snapshot, payload)),
           });
         }),
       );
@@ -436,23 +479,24 @@ export const layer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
       function* (environmentId, snapshot, wanted) {
         const threadId = snapshot.projection.thread.id;
         yield* waitUntilScrollIdle;
-        if (!wanted()) return false;
+        if (!wanted()) return Option.none();
         const encoded = yield* encodeThread({ environmentId, threadId, snapshot }).pipe(
           Effect.mapError(persistenceError("save-thread")),
         );
-        if (Option.isNone(encoded)) return false;
+        if (Option.isNone(encoded)) return Option.none();
         const path = paths.thread(environmentId, threadId);
         const stored = yield* read(path, "save-thread");
         // This app is the store's only writer, and `wanted` rules out its own readers.
-        if (!wanted() || !storedThreadIsOlderThan(stored, snapshot)) return false;
-        yield* writeThread(path, encoded.value);
-        return true;
+        if (!wanted() || !storedThreadIsOlderThan(stored, snapshot)) return Option.none();
+        return Option.some(yield* writeCopy(environmentId, snapshot, encoded.value));
       },
     ),
+    listThreads: Effect.fn("NitroCache.listThreads")(threadCopies.list),
     removeThread: Effect.fn("NitroCache.removeThread")((environmentId, threadId) => {
       threadWriteOrder.removeThread(environmentId, threadId);
       return remove(paths.thread(environmentId, threadId), "remove-thread").pipe(
         Effect.andThen(syncStamps.remove(environmentId, threadId)),
+        Effect.andThen(threadCopies.remove(environmentId, threadId)),
       );
     }),
     loadSyncStamp: Effect.fn("NitroCache.loadSyncStamp")(syncStamps.load),
@@ -496,6 +540,7 @@ export const layer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
     clearVcsRefs: Effect.fn("NitroCache.clearVcsRefs")(() => Effect.void),
     clear: Effect.fn("NitroCache.clear")(function* (environmentId) {
       threadWriteOrder.clearEnvironment(environmentId);
+      threadCopies.forget(environmentId);
       sharedQueryStore.clearEnvironment(environmentId);
       serverConfigReuse.forget(environmentId);
       yield* Effect.promise(() => imageStore.clearEnvironment(environmentId));

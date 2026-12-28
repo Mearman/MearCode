@@ -214,6 +214,18 @@ describe("resolveCitationPhase", () => {
     expect(phase({ entries: [entry] })).toEqual({ _tag: "expanding" });
   });
 
+  it("waits for the thread to load when only its provisional row shows the response", () => {
+    const projectedItem = { item: { id: "provisional:cited" } } as NonNullable<
+      Extract<TimelineEntry, { kind: "message" }>["projectedItem"]
+    >;
+    expect(
+      phase({
+        entries: [{ ...entry, projectedItem }],
+        rows: [{ ...row, projectedItem } as MessagesTimelineRow],
+      }),
+    ).toEqual({ _tag: "loading" });
+  });
+
   it("is ready once the cited response has a row, even before paging settles", () => {
     expect(phase({ entries: [entry], rows: [row] })).toEqual({
       _tag: "ready",

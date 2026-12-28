@@ -55,6 +55,17 @@ export function useCanMoveThreads(environmentId: EnvironmentId | null): boolean 
   );
 }
 
+/** How many machines `environmentId` links to, while it offers links. */
+export function useLinkedEnvironmentCount(environmentId: EnvironmentId): number {
+  const offered = useAtomValue(environmentServerConfigsAtom, (configs) =>
+    offersLinkedEnvironments(configs.get(environmentId)),
+  );
+  const names = useAtomValue(
+    offered ? peerLinkEnvironment.names({ environmentId, input: {} }) : NO_LINKS,
+  );
+  return AsyncResult.getOrElse(names, () => null)?.links.length ?? 0;
+}
+
 /** apps/mobile's useLinkableMachines: the user's other machines, Connect-only ones included. */
 export function useLinkableMachines(
   environmentId: EnvironmentId,

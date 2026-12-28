@@ -1,8 +1,9 @@
 import * as Effect from "effect/Effect";
+import * as HttpClient from "effect/http/HttpClient";
 
 import { environmentEndpointUrl } from "./endpoint.ts";
 import {
-  executeEnvironmentHttpRequest,
+  executePatientEnvironmentHttpRequest,
   hedgeIdempotentRequest,
   makeEnvironmentHttpApiGroupClient,
 } from "../rpc/http.ts";
@@ -17,8 +18,11 @@ export const fetchRemoteEnvironmentDescriptor = Effect.fn(
   readonly hedge?: boolean;
 }) {
   const client = yield* makeEnvironmentHttpApiGroupClient(input.httpBaseUrl, "metadata");
-  const request = client.descriptor();
-  return yield* executeEnvironmentHttpRequest(
+  // A page on another origin is asked for a preflight only because of the trace headers.
+  const request = client
+    .descriptor()
+    .pipe(Effect.provideService(HttpClient.TracerPropagationEnabled, false));
+  return yield* executePatientEnvironmentHttpRequest(
     environmentEndpointUrl(input.httpBaseUrl, "/.well-known/t3/environment"),
     input.timeoutMs ?? DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
     input.hedge === false ? request : hedgeIdempotentRequest(request),

@@ -21,9 +21,10 @@ import { copyText, t3Platform } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useDeadlinePassed, useNowAfter } from "../../state/threadList.ts";
 import { threadEnvironment } from "../../state/threads.ts";
-import { Pressable } from "../../ui/Pressable.tsx";
 import { colorWithAlpha, useTheme } from "../../ui/theme.ts";
 import { ProviderIcon } from "../modelPicker/ProviderIcon.tsx";
+import { RecoveryAction } from "./RecoveryAction.tsx";
+import { RunRecoveryActions } from "./RunLivenessCard.tsx";
 
 const formatResetDate = (iso: string) =>
   new Date(iso).toLocaleString(undefined, {
@@ -250,6 +251,7 @@ function UsageLimitRecoveryCardContent(props: {
             ) : null}
           </View>
         ) : null}
+        <RunRecoveryActions thread={thread} runId={runId} kind="limited" />
         {error ? (
           <Text fontSize={14} color={theme.danger}>
             {error}
@@ -257,24 +259,5 @@ function UsageLimitRecoveryCardContent(props: {
         ) : null}
       </View>
     </View>
-  );
-}
-
-function RecoveryAction(props: {
-  readonly label: string;
-  readonly disabled: boolean;
-  readonly onPress: () => void;
-}) {
-  const theme = useTheme();
-  return (
-    <Pressable
-      onPress={props.onPress}
-      disabled={props.disabled}
-      layout={{ minHeight: 44, justifyContent: "center" }}
-    >
-      <Text fontSize={14} fontWeight="medium" color={props.disabled ? theme.muted : theme.primary}>
-        {props.label}
-      </Text>
-    </Pressable>
   );
 }

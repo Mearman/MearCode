@@ -86,6 +86,8 @@ const layerTerminalManager = Layer.effect(
   ),
 );
 
+const layerNoAdapters = ProviderAdapterRegistry.layerFromAdapters([]);
+
 const layerFoundation = Layer.mergeAll(
   ManagedPolicy.layerTest(),
   FeatureFlags.layer,
@@ -102,10 +104,10 @@ const layerFoundation = Layer.mergeAll(
   LayoutCommandApprovals.layer,
   ProviderInstanceRegistry.layerEmpty,
   ProviderRegistry.layerEmpty,
-  ProviderAdapterRegistry.layerFromAdapters([]),
+  layerNoAdapters,
   PendingUploadOwners.layer,
   ThreadSearch.layer,
-  ThreadImportService.layer,
+  ThreadImportService.layer.pipe(Layer.provide(layerNoAdapters)),
   SecretResolver.layer,
   Scheduler.layer,
 );

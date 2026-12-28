@@ -926,7 +926,7 @@ type ThreadStatusInput = Pick<
   source?:
     | Pick<
         SidebarThreadSummary["source"],
-        "pendingRuntimeRequest" | "latestRunQuiet" | "lastResultAt"
+        "pendingRuntimeRequest" | "latestRunQuiet" | "latestRunGivenUpAt" | "lastResultAt"
       >
     | undefined;
   blockedOnThreadWait?: boolean | undefined;
@@ -1177,6 +1177,8 @@ export function resolveWindowTitleThreadStatus(
       return resolve(THREAD_STATUS_TEXT.input);
     case "preparing":
     case "working":
+    case "quiet":
+    case "not_started":
       return resolve(THREAD_STATUS_TEXT.working);
     case "waiting":
       // Waiting on a child thread is still this turn, so it must not read as finished.

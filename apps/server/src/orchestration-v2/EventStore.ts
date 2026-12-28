@@ -73,6 +73,7 @@ export interface EventStoreV2Shape {
     readonly threadId?: ThreadId;
   }) => Effect.Effect<number, EventStoreV2Error>;
   readonly latestApplicationSequence: Effect.Effect<number, EventStoreV2Error>;
+  readonly holdsCursor: OrchestrationEventStore.OrchestrationEventStore["Service"]["holdsCursor"];
   readonly publishCommitted: (events: ReadonlyArray<ApplicationStoredEvent>) => Effect.Effect<void>;
 }
 
@@ -151,6 +152,7 @@ const layerBase: Layer.Layer<EventStoreV2, never, OrchestrationEventStore.Orches
         latestApplicationSequence: applicationEvents.latestApplicationSequence.pipe(
           Effect.mapError((cause) => new EventStoreReadEventsError({ cause })),
         ),
+        holdsCursor: applicationEvents.holdsCursor,
         publishCommitted: applicationEvents.publishCommitted,
       });
     }),

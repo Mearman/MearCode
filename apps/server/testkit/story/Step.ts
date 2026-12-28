@@ -1,3 +1,4 @@
+import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2DomainEvent,
@@ -5,17 +6,19 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as Duration from "effect/Duration";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import type * as PlatformError from "effect/PlatformError";
 
+import type { OrchestrationEffectRequestV2 } from "../../src/orchestration-v2/EffectOutbox.ts";
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
-import type { CallMatcher, CallOutcome, Calls } from "./Calls.ts";
+import { type CallMatcher, type CallOutcome, type Calls, describeCall } from "./Calls.ts";
 import { summarize } from "./Match.ts";
 import { type ProviderEventBuilder, ProviderEvents } from "./ProviderEvents.ts";
-import type { StepFailed } from "./Report.ts";
+import { StepFailed } from "./Report.ts";
 import {
   type CallReply,
   type CallView,
@@ -24,7 +27,7 @@ import {
   type ProviderOpName,
   type ProviderOps,
 } from "./ProviderOps.ts";
-import { type CommandBuilder, Thread } from "./ThreadCommands.ts";
+import { type CommandBuilder, type StoryCommand, Thread } from "./ThreadCommands.ts";
 
 export type RunStatusSpec = OrchestrationV2Run["status"] | `${OrchestrationV2Run["status"]}:held`;
 
@@ -33,8 +36,10 @@ export type RejectionTag = Orchestrator.OrchestratorV2Error["_tag"];
 export type Step =
   | {
       readonly _tag: "When";
-      readonly commands: ReadonlyArray<CommandBuilder>;
+      readonly commands: ReadonlyArray<StoryCommand>;
       readonly beforeEffects?: ProviderEventBuilder;
+      /** Emitted and ingested before `commands`, with the effects it queued still unclaimed. */
+      readonly afterEvent?: ProviderEventBuilder;
     }
   | {
       readonly _tag: "Rejected";
@@ -91,13 +96,19 @@ export type Step =
       readonly expected: boolean;
     }
   | { readonly _tag: "ResumeQueuedRuns" }
-  | { readonly _tag: "FailWrites"; readonly failing: boolean }
+  | { readonly _tag: "UpdateSettings"; readonly patch: ServerSettingsPatch }
+  | {
+      readonly _tag: "FailWrites";
+      readonly failing: boolean;
+      readonly effectType?: OrchestrationEffectRequestV2["type"];
+    }
+  | { readonly _tag: "ChangeMode"; readonly threadId: ThreadId; readonly runtimeMode: RuntimeMode }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
       readonly _tag: "Reconcile";
       readonly trigger: "startup" | "shutdown";
       readonly abortInFlightCalls: boolean;
-      readonly beforeEffects: ReadonlyArray<CommandBuilder>;
+      readonly beforeEffects: ReadonlyArray<StoryCommand>;
     };
 
 /** Story steps may be grouped; the runner flattens groups so reports point at the inner step. */
@@ -106,7 +117,7 @@ export type Steps = Step | ReadonlyArray<Step>;
 /** Operation tokens that match a call on any provider instance. */
 export const anyProvider = makeProviderOps();
 
-export const when = (...commands: readonly [CommandBuilder, ...Array<CommandBuilder>]): Step => ({
+export const when = (...commands: readonly [StoryCommand, ...Array<StoryCommand>]): Step => ({
   _tag: "When",
   commands,
 });
@@ -117,6 +128,12 @@ export const whenBeforeEffects = (command: CommandBuilder, event: ProviderEventB
   commands: [command],
   beforeEffects: event,
 });
+
+/** Dispatches `commands` after `event` is stored and before any effect it queued runs. */
+export const emitBeforeEffects = (
+  event: ProviderEventBuilder,
+  ...commands: ReadonlyArray<StoryCommand>
+): Step => ({ _tag: "When", commands, afterEvent: event });
 
 /** Dispatch errors only differ by cause, so they need a message pattern. */
 export function rejected(
@@ -143,6 +160,20 @@ export const call = <Name extends ProviderOpName>(
   op: ProviderOp<Name>,
   args?: CallMatcher<Name>,
 ): Step => ({ _tag: "Call", op, ...(args === undefined ? {} : { args }) });
+
+/** Checks that no call of `op` is pending. */
+export const notCalled = (op: ProviderOp): Step => ({
+  _tag: "Answer",
+  op,
+  summary: "not called",
+  answer: (calls) =>
+    Effect.suspend(() => {
+      const made = calls.pending().find((pending) => pending.op === op.op);
+      return made === undefined
+        ? Effect.void
+        : Effect.fail(new StepFailed({ message: `unexpected ${describeCall(made)}` }));
+    }),
+});
 
 /** Names one call of `op`, for answering concurrent calls out of order. */
 export const tag = <Name extends ProviderOpName>(
@@ -206,6 +237,11 @@ export const browserFocus = (threadId: ThreadId, expected: boolean): Step => ({
 
 export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
 
+export const updateSettings = (patch: ServerSettingsPatch): Step => ({
+  _tag: "UpdateSettings",
+  patch,
+});
+
 /** Runs a self-contained effect outside the server, such as a change to the workspace. */
 export const run = (
   summary: string,
@@ -235,8 +271,21 @@ export const backUpDatabase = (): Step => ({ _tag: "BackUpDatabase" });
 /** Puts the orchestration tables back as `backUpDatabase` kept them, as a restored backup does. */
 export const restoreDatabase = (): Step => ({ _tag: "RestoreDatabase" });
 
-/** While `failing`, every event write fails with SQLITE_FULL. */
-export const failWrites = (failing: boolean): Step => ({ _tag: "FailWrites", failing });
+/**
+ * While `failing`, every event write fails with SQLITE_FULL or, with `effectType`, every attempt to
+ * queue an effect of that type is refused.
+ */
+export const failWrites = (
+  failing: boolean,
+  effectType?: OrchestrationEffectRequestV2["type"],
+): Step => ({ _tag: "FailWrites", failing, ...(effectType === undefined ? {} : { effectType }) });
+
+/** Another build opens the database and changes the mode, without a record of who did. */
+export const changeModeUnrecorded = (threadId: ThreadId, runtimeMode: RuntimeMode): Step => ({
+  _tag: "ChangeMode",
+  threadId,
+  runtimeMode,
+});
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 
@@ -248,7 +297,7 @@ export const reconcile = (
   trigger: "startup" | "shutdown" = "startup",
   options: {
     readonly abortInFlightCalls?: boolean;
-    readonly beforeEffects?: ReadonlyArray<CommandBuilder>;
+    readonly beforeEffects?: ReadonlyArray<StoryCommand>;
   } = {},
 ): Step => ({
   _tag: "Reconcile",

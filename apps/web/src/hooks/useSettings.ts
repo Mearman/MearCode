@@ -285,6 +285,15 @@ export function isClientSettingsHydrated(): boolean {
   return getClientSettingsHydratedSnapshot();
 }
 
+/** False until the settings have loaded. */
+export const saveThreadsAheadAtom = Atom.make((get): boolean => {
+  const read = () => isClientSettingsHydrated() && getClientSettings().saveThreadsAhead;
+  const update = () => get.setSelf(read());
+  get.addFinalizer(subscribeClientSettings(update));
+  get.addFinalizer(subscribeClientSettingsHydration(update));
+  return read();
+});
+
 /** Failed reads reject and remain retryable so defaults cannot overwrite saved preferences. */
 export function ensureClientSettingsHydrated(): Promise<void> {
   return hydrateClientSettings();
@@ -599,18 +608,15 @@ function deniedSettingsDescription(environmentLabel: string | null | undefined, 
       );
 }
 
-function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
+/** Saves to one environment and says why in a toast when the save fails. */
+export function useSaveServerSettings() {
   const m = useMessages();
-  useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const persist = useAtomCommand(serverEnvironment.updateSettings, {
     label: "server settings update",
     reportFailure: false,
   });
   const { environments } = useEnvironments();
-  const persistServerSettings = async (
-    request: Parameters<typeof persist>[0],
-    onFailed?: () => void,
-  ) => {
+  return async (request: Parameters<typeof persist>[0], onFailed?: () => void) => {
     const result = await persist(request);
     if (result._tag === "Failure") onFailed?.();
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -632,6 +638,13 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
     }
     return result;
   };
+}
+
+function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
+  const m = useMessages();
+  useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const { environments } = useEnvironments();
+  const persistServerSettings = useSaveServerSettings();
   const updateSettings = (
     patch: UnifiedSettingsPatch,
     options?: { readonly onFailed?: () => void; readonly onSaved?: () => void },

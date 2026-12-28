@@ -54,6 +54,7 @@ import * as ConnectionWakeups from "../connection/wakeups.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
+import { describeThreadCopy } from "../platform/savedThreadCopy.ts";
 import type { SyncStamp } from "../platform/syncStamp.ts";
 import {
   ORCHESTRATION_THREAD_CACHE_SCHEMA_VERSION,
@@ -276,8 +277,13 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
       ),
     saveThreadIfNewer: (_environmentId, thread, wanted) =>
       wanted()
-        ? Ref.update(backgroundSaves, (current) => [...current, thread]).pipe(Effect.as(true))
-        : Effect.succeed(false),
+        ? Ref.update(backgroundSaves, (current) => [...current, thread]).pipe(
+            Effect.as(
+              Option.some(describeThreadCopy(thread.projection.thread.id, thread.projection, 1, 0)),
+            ),
+          )
+        : Effect.succeedNone,
+    listThreads: () => Effect.succeed([]),
     removeThread: (_environmentId, threadId) =>
       Ref.update(removedThreads, (current) => [...current, threadId]),
     loadSyncStamp: (_environmentId, threadId) =>
@@ -586,6 +592,21 @@ describe("EnvironmentThreads", () => {
         expect(yield* Ref.get(h.loaderCalls)).toBe(1);
         expect(yield* SubscriptionRef.get(h.subscriptionCount)).toBe(1);
       }),
+  );
+
+  it.effect("keeps knowing that nothing was saved while the machine is away", () =>
+    Effect.gen(function* () {
+      expect(EMPTY_ENVIRONMENT_THREAD_STATE.savedCopyRead).toBe(false);
+      const h = yield* makeHarness({ streamFor: () => Stream.never });
+      const waiting = yield* awaitThreadState(
+        h.observed,
+        (value) => value.status === "synchronizing",
+      );
+      expect(waiting).toMatchObject({ data: Option.none(), savedCopyRead: true });
+      yield* SubscriptionRef.set(h.supervisorState, AVAILABLE_CONNECTION_STATE);
+      const away = yield* awaitThreadState(h.observed, (value) => value.status === "empty");
+      expect(away.savedCopyRead).toBe(true);
+    }),
   );
 
   it.effect("does not resume past a canceled event whose data was not applied", () =>

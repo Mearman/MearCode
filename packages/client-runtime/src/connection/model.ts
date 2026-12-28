@@ -247,6 +247,8 @@ export interface SupervisorConnectionState {
    * probe, so it had delivered every earlier update. Missing until the first.
    */
   readonly confirmedResumes?: number;
+  /** While connected: replies over the link have taken long for a while. */
+  readonly slow?: true;
   /** Missing until something is known about a route. */
   readonly routeHealth?: RouteHealth;
   /**
