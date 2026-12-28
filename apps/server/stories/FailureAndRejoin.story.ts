@@ -30,7 +30,12 @@ import {
   startThreadTurn,
   updateThreadMetadata,
 } from "../../../packages/client-runtime/src/operations/commands.ts";
-import { makeSyncingClient, type SyncingClient } from "../testkit/topology/SyncingClient.ts";
+import {
+  first,
+  makeSyncingClient,
+  showThread,
+  type SyncingClient,
+} from "../testkit/topology/SyncingClient.ts";
 import * as Topology from "../testkit/topology/Topology.ts";
 
 const REPLAY = ProviderInstanceId.make("devReplay");
@@ -43,8 +48,11 @@ const projectId = ProjectId.make("project");
 const threadId = ThreadId.make("thread");
 const Descriptor = Schema.Struct({ environmentId: EnvironmentId });
 
-const setUp = Effect.fnUntraced(function* (model: string) {
-  const { environments, link } = yield* Topology.make({ desktop: {} });
+const setUp = Effect.fnUntraced(function* (
+  model: string,
+  options: Topology.EnvironmentOptions = {},
+) {
+  const { environments, link } = yield* Topology.make({ desktop: options });
   const { desktop } = environments;
   const { environmentId } = yield* HttpClient.get(
     `${desktop.origin}/.well-known/t3/environment`,
@@ -88,7 +96,7 @@ const setUp = Effect.fnUntraced(function* (model: string) {
   /** Creates the thread with its first message. */
   const start = Effect.fnUntraced(function* (client: SyncingClient, text: string) {
     // Until its first probe finishes, the replay agent offers only a placeholder model.
-    yield* client.untilConfig(({ providers }) =>
+    yield* client.untilConfig(`the replay agent to offer ${model}`, ({ providers }) =>
       providers.some(
         ({ instanceId, models }) =>
           instanceId === REPLAY && models.some(({ slug }) => slug === model),
@@ -116,7 +124,7 @@ const setUp = Effect.fnUntraced(function* (model: string) {
   /** Sends a message and returns once its turn has completed. */
   const takeTurn = Effect.fnUntraced(function* (client: SyncingClient, text: string) {
     yield* send(client, text);
-    yield* client.untilThread(({ messages, runs }) =>
+    yield* client.untilThread(`the turn of "${text}" to complete`, ({ messages, runs }) =>
       runs.some(
         ({ id, status }) =>
           status === "completed" &&
@@ -136,53 +144,55 @@ const shownThread = (client: SyncingClient) =>
 
 const byId = Order.mapInput(Order.String, ({ id }: { readonly id: string }) => id);
 const encodeProjection = Schema.encodeSync(OrchestrationV2ThreadProjection);
-type EncodedNode = ReturnType<typeof encodeProjection>["nodes"][number];
+/** An entry that only one of two clients has. */
+interface Unshared {
+  readonly in: "shown" | "sent";
+  readonly entry: "message" | "node";
+  readonly kind: string;
+  readonly status: string;
+}
+/** The entries of `rows` that `others` lacks. */
+const missingFrom = <Row extends { readonly id: string }>(
+  others: ReadonlyArray<Row>,
+  rows: ReadonlyArray<Row>,
+) => {
+  const ids = new Set(others.map(({ id }) => id));
+  return rows.filter(({ id }) => !ids.has(id));
+};
 /**
- * Fails unless `shown` is what `sent` is. Events add rows as they come and a snapshot sorts them, so messages, nodes and items may be in another order. The order on screen is that of `visibleTurnItems`.
- *
- * `cutOff` is a run that ended with its server, whose last steps can differ in two ways that no client shows:
- * - The server does not record the node of a reply it is still streaming, and a snapshot makes that node from the item that recovery cancelled. No event ever has it, so `shown` may lack the node of a cancelled reply that it has.
- * - The server can write the node of a tool call and lose power before it writes the item. Recovery then cancels a node that no item points at. An event has it and a snapshot does not, so `shown` may have it as an extra.
+ * Fails unless `shown` is what `sent` is, but for exactly `unshared` in the run `cutOff`. Events add rows as they come and a snapshot sorts them, so nodes and items may be in another order. The order on screen is that of `visibleTurnItems`.
  */
 const assertSameThread = (
   shown: OrchestrationV2ThreadProjection,
   sent: OrchestrationV2ThreadProjection,
-  cutOff?: RunId,
+  { cutOff, unshared }: { readonly cutOff?: RunId; readonly unshared: ReadonlyArray<Unshared> },
 ) => {
-  const [one, other] = [shown, sent].map((projection) => {
-    const { messages, nodes, turnItems, ...encoded } = encodeProjection(projection);
+  const [one, other] = [encodeProjection(shown), encodeProjection(sent)];
+  const found: Array<Unshared> = [];
+  const shared = (side: Unshared["in"], from: typeof one, against: typeof one) => {
+    const nodes = missingFrom(against.nodes, from.nodes).filter(({ runId }) => runId === cutOff);
+    const messages = missingFrom(against.messages, from.messages).filter(
+      ({ runId }) => runId === cutOff,
+    );
+    found.push(
+      ...nodes.map(({ kind, status }) => ({ in: side, entry: "node" as const, kind, status })),
+      ...messages.map(({ role, streaming }) => ({
+        in: side,
+        entry: "message" as const,
+        kind: role,
+        status: streaming ? "streaming" : "finished",
+      })),
+    );
     return {
-      ...encoded,
-      messages: messages.toSorted(byId),
-      nodes: nodes.toSorted(byId),
-      turnItems: turnItems.toSorted(byId),
+      ...from,
+      messages: from.messages.filter((message) => !messages.includes(message)),
+      nodes: from.nodes.filter((node) => !nodes.includes(node)).toSorted(byId),
+      turnItems: from.turnItems.toSorted(byId),
     };
-  });
-  const shownNodes = new Set(one!.nodes.map(({ id }) => id));
-  const sentNodes = new Set(other!.nodes.map(({ id }) => id));
-  const cancelledReplies = new Set(
-    one!.turnItems.flatMap(({ type, status, nodeId }) =>
-      type === "assistant_message" && status === "cancelled" ? [nodeId] : [],
-    ),
-  );
-  const withItem = new Set(one!.turnItems.map(({ nodeId }) => nodeId));
-  const cancelledInCutOff = ({ runId, status }: EncodedNode) =>
-    runId === cutOff && status === "cancelled";
-  const lackedReply = (node: EncodedNode) =>
-    cancelledInCutOff(node) &&
-    node.kind === "assistant_message" &&
-    !shownNodes.has(node.id) &&
-    cancelledReplies.has(node.id);
-  const extraToolCall = (node: EncodedNode) =>
-    cancelledInCutOff(node) &&
-    node.kind === "tool_call" &&
-    !sentNodes.has(node.id) &&
-    !withItem.has(node.id);
-  assert.deepStrictEqual(
-    { ...one!, nodes: one!.nodes.filter((node) => !extraToolCall(node)) },
-    { ...other!, nodes: other!.nodes.filter((node) => !lackedReply(node)) },
-  );
-  for (const rows of [one!.messages, one!.nodes, one!.turnItems, one!.runs]) {
+  };
+  assert.deepStrictEqual(shared("shown", one, other), shared("sent", other, one));
+  assert.deepStrictEqual(found, unshared);
+  for (const rows of [one.messages, one.nodes, one.turnItems, one.runs]) {
     const ids = rows.map(({ id }) => id);
     assert.strictEqual(new Set(ids).size, ids.length);
   }
@@ -196,42 +206,48 @@ const encodeList = (snapshot: OrchestrationV2ShellSnapshot) => {
 
 /** The first states of two clients that are both live at one place in the log and that `matches`. */
 const atOneSequence = <A>(
+  awaited: string,
   left: SubscriptionRef.SubscriptionRef<A>,
   right: SubscriptionRef.SubscriptionRef<A>,
   read: (state: A) => { readonly live: boolean; readonly sequence: number | undefined },
   matches: (state: A) => boolean,
+  show: (state: A) => string,
 ) =>
-  Stream.zipLatest(SubscriptionRef.changes(left), SubscriptionRef.changes(right)).pipe(
-    Stream.filter((pair) => {
+  first(
+    awaited,
+    Stream.zipLatest(SubscriptionRef.changes(left), SubscriptionRef.changes(right)),
+    (pair) => {
       const [one, other] = pair.map(read);
       return one!.live && other!.live && one!.sequence === other!.sequence && pair.every(matches);
-    }),
-    Stream.runHead,
-    Effect.map(Option.getOrThrow),
+    },
+    (pair) => pair.map(show).join(" and "),
   );
 
 /**
- * Fails unless each of `clients` shows exactly what a client that starts from nothing is sent, in the thread and in the list, with each entry once. `cutOff` is that of `assertSameThread`.
+ * Fails unless each of `clients` shows exactly what a client that starts from nothing is sent, in the thread and in the list, with each entry once. `differences` is that of `assertSameThread`.
  */
 const assertInStep = Effect.fnUntraced(function* (
   clients: ReadonlyArray<SyncingClient>,
   fresh: SyncingClient,
   driver: SyncingClient,
-  cutOff?: RunId,
+  differences: Parameters<typeof assertSameThread>[2] = { unshared: [] },
 ) {
-  yield* fresh.untilThread(() => true);
+  yield* fresh.untilThread("the fresh client to have the thread", () => true);
   // Every client is sent this, so all of them come to the same place in the log. Work that ends after its turn may still be written later.
   const title = "Compared";
   yield* driver.run(updateThreadMetadata({ threadId, title }));
   for (const client of clients) {
     const [shown, sent] = yield* atOneSequence(
+      "both clients to have the same place of the thread",
       client.thread,
       fresh.thread,
       ({ status, sequence }) => ({ live: status === "live", sequence }),
       ({ data }) => Option.exists(data, ({ thread }) => thread.title === title),
+      showThread,
     );
-    assertSameThread(Option.getOrThrow(shown.data), Option.getOrThrow(sent.data), cutOff);
+    assertSameThread(Option.getOrThrow(shown.data), Option.getOrThrow(sent.data), differences);
     const [shownList, sentList] = yield* atOneSequence(
+      "both clients to have the same place of the list",
       client.list,
       fresh.list,
       ({ status, snapshot }) => ({
@@ -240,6 +256,7 @@ const assertInStep = Effect.fnUntraced(function* (
       }),
       ({ snapshot }) =>
         Option.exists(snapshot, ({ threads }) => threads.some((listed) => listed.title === title)),
+      ({ status, snapshot }) => `${status} at ${Option.getOrUndefined(snapshot)?.snapshotSequence}`,
     );
     assert.deepStrictEqual(
       encodeList(Option.getOrThrow(shownList.snapshot)),
@@ -247,6 +264,47 @@ const assertInStep = Effect.fnUntraced(function* (
     );
   }
 });
+
+/** Fails unless the client's last subscription went on from `cursor` or later, without a snapshot. */
+const assertResumed = (client: SyncingClient, cursor: number) => {
+  const resumed = client.subscriptions.at(-1)!;
+  assert.isAtLeast(resumed.afterSequence!, cursor);
+  assert.isDefined(resumed.eventLogId);
+  assert.notInclude(resumed.received, "snapshot");
+};
+
+/**
+ * Where the power can go in a reply or a tool call. `until` is an SQL query that has rows only while a step is written that far. The server writes the parts of a step one after the other. Recovery ends what was written, a client that comes back is sent that as events, and a snapshot goes by the items. So each leaves the client `unshared`, which nobody sees: what is on screen comes from the items, and both have the same.
+ */
+const POWER_LOSSES = [
+  {
+    where: "in a reply",
+    // The server does not record the node of a reply it is still streaming, and a snapshot makes it from the item.
+    until: `SELECT turn_item_id FROM orchestration_v2_projection_turn_items AS item
+      WHERE type = 'assistant_message' AND status = 'running' AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_nodes WHERE node_id = item.node_id
+      )`,
+    unshared: [{ in: "sent", entry: "node", kind: "assistant_message", status: "cancelled" }],
+  },
+  {
+    where: "between the message of a reply and its item",
+    until: `SELECT message_id FROM orchestration_v2_projection_messages AS message
+      WHERE role = 'assistant' AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_items
+        WHERE type = 'assistant_message'
+          AND json_extract(payload_json, '$.messageId') = message.message_id
+      )`,
+    unshared: [{ in: "shown", entry: "message", kind: "assistant", status: "finished" }],
+  },
+  {
+    where: "between the node of a tool call and its item",
+    until: `SELECT node_id FROM orchestration_v2_projection_nodes AS node
+      WHERE kind = 'tool_call' AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_items WHERE node_id = node.node_id
+      )`,
+    unshared: [{ in: "shown", entry: "node", kind: "tool_call", status: "cancelled" }],
+  },
+] as const;
 
 // A topology's servers need signals that Windows does not have.
 const isWindows = HostProcess.Platform.defaultValue() === "win32";
@@ -259,11 +317,12 @@ describe("a client that comes back", () => {
       const driver = yield* connect;
       const client = yield* connect;
       yield* start(driver, "first");
-      yield* client.untilThread(({ turnItems }) => turnItems.length >= 3);
+      yield* client.untilThread("the turn to begin", ({ turnItems }) => turnItems.length >= 3);
       yield* client.link.cut;
       yield* client.untilDisconnected;
       const cutAt = yield* shownThread(client);
       const ahead = yield* driver.untilThread(
+        "the turn to go on without the client",
         ({ turnItems }) => turnItems.length >= cutAt.turnItems.length + 3,
       );
       assert.deepStrictEqual(itemIds(yield* shownThread(client)), itemIds(cutAt));
@@ -272,57 +331,80 @@ describe("a client that comes back", () => {
       yield* client.link.heal;
       yield* client.networkReturned;
       const rejoined = yield* client.untilThread(
+        "what the client missed",
         ({ turnItems }) => turnItems.length >= ahead.turnItems.length,
       );
       assert.deepStrictEqual(statuses(rejoined), ["running"]);
-      const resumed = client.subscriptions.at(-1)!;
-      assert.isAtLeast(resumed.afterSequence!, cursor);
-      assert.isDefined(resumed.eventLogId);
-      assert.notInclude(resumed.received, "snapshot");
+      assertResumed(client, cursor);
 
       yield* driver.run(interruptThreadTurn({ threadId }));
-      yield* client.untilThread((shown) => !statuses(shown).includes("running"));
+      yield* client.untilThread("the turn to end", (shown) => !statuses(shown).includes("running"));
       yield* assertInStep([client], yield* connect, driver);
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
-  it.live.skipIf(isWindows)("keeps what a server had written when it lost power in a turn", () =>
-    Effect.gen(function* () {
-      const { desktop, connect, start } = yield* setUp(LONG_TURN);
-      const driver = yield* connect;
-      const client = yield* connect;
-      yield* start(driver, "first");
-      yield* client.untilThread(({ turnItems }) => turnItems.length >= 3);
-      const answers = yield* client.link.hold("toClient");
-      const requests = yield* client.link.hold("toServer");
-      const heard = yield* shownThread(client);
-      const written = yield* driver.untilThread(
-        ({ turnItems }) => turnItems.length >= heard.turnItems.length + 2,
-      );
-      yield* desktop.kill;
-      // Nothing closed its connection, so only the missing answers tell the client.
-      yield* client.untilDisconnected;
-      const missed = yield* shownThread(client);
-      assert.isBelow(missed.turnItems.length, written.turnItems.length);
+  for (const { where, until, unshared } of POWER_LOSSES) {
+    it.live.skipIf(isWindows)(`keeps what a server had written when it lost power ${where}`, () =>
+      Effect.gen(function* () {
+        const { desktop, connect, start } = yield* setUp(LONG_TURN, {
+          separateProviderCommits: true,
+        });
+        const driver = yield* connect;
+        const client = yield* connect;
+        yield* start(driver, "first");
+        yield* client.untilThread("the turn to begin", ({ turnItems }) => turnItems.length >= 3);
+        const answers = yield* client.link.hold("toClient");
+        const requests = yield* client.link.hold("toServer");
+        const losePower = yield* desktop.exposeToPowerLoss;
+        const heard = yield* shownThread(client);
+        // Replies and tool calls take turns, so the last of each has something before it that the client did not hear.
+        yield* driver.untilThread(
+          "the turn to go on without the client",
+          ({ turnItems }) => turnItems.length >= heard.turnItems.length + 3,
+        );
+        const rows = yield* losePower({
+          until,
+          read: "SELECT turn_item_id FROM orchestration_v2_projection_turn_items",
+        });
+        const kept = rows.map(({ turn_item_id }) => String(turn_item_id));
+        // Nothing closed its connection, so only the missing answers tell the client.
+        yield* client.untilDisconnected;
+        const cursor = (yield* SubscriptionRef.get(client.thread)).sequence;
+        assert.notIncludeMembers(itemIds(yield* shownThread(client)), kept);
 
-      yield* desktop.start;
-      // What was under way when the power went never arrives.
-      yield* client.link.cut;
-      yield* answers.release;
-      yield* requests.release;
-      yield* client.link.heal;
-      yield* client.networkReturned;
+        yield* desktop.start;
+        // What was under way when the power went never arrives.
+        yield* client.link.cut;
+        yield* answers.release;
+        yield* requests.release;
+        yield* client.link.heal;
+        yield* client.networkReturned;
 
-      const after = yield* connect;
-      const continued = yield* client.untilThread((shown) => statuses(shown).at(-1) === "running");
-      assert.deepStrictEqual(statuses(continued), ["cancelled", "running"]);
-      assert.includeMembers(itemIds(continued), itemIds(written));
-      yield* after.untilThread(({ turnItems }) => turnItems.length > written.turnItems.length);
-      yield* after.run(interruptThreadTurn({ threadId }));
-      yield* client.untilThread((shown) => !statuses(shown).includes("running"));
-      yield* assertInStep([client], yield* connect, after, continued.runs[0]!.id);
-    }).pipe(Effect.scoped, Effect.provide(layer)),
-  );
+        const continued = yield* client.untilThread(
+          "the server to go on after its restart",
+          (shown) => statuses(shown).at(-1) === "running",
+        );
+        assert.deepStrictEqual(statuses(continued), ["cancelled", "running"]);
+        assertResumed(client, cursor);
+        assert.includeMembers(itemIds(continued), kept);
+
+        const after = yield* connect;
+        yield* after.untilThread(
+          "the turn to go on",
+          (shown) => shown.runs.at(-1)!.status === "running",
+        );
+        yield* after.run(interruptThreadTurn({ threadId }));
+        yield* client.untilThread(
+          "the turn to end",
+          (shown) => !statuses(shown).includes("running"),
+        );
+        yield* assertInStep([client], yield* connect, after, {
+          cutOff: continued.runs[0]!.id,
+          unshared,
+        });
+      }).pipe(Effect.scoped, Effect.provide(layer)),
+    );
+  }
 
   it.live.skipIf(isWindows)("drops what a restored database never had", () =>
     Effect.gen(function* () {
@@ -331,7 +413,10 @@ describe("a client that comes back", () => {
       const client = yield* connect;
       yield* start(client, "kept");
       for (const each of [early, client]) {
-        yield* each.untilThread((shown) => statuses(shown).join() === "completed");
+        yield* each.untilThread(
+          "the first turn to complete",
+          (shown) => statuses(shown).join() === "completed",
+        );
       }
       yield* early.link.cut;
       yield* early.untilDisconnected;
@@ -358,7 +443,9 @@ describe("a client that comes back", () => {
       for (const each of [client, early]) {
         yield* each.link.heal;
         yield* each.networkReturned;
-        yield* each.untilThread((shown) => userTexts(shown).includes("new two"));
+        yield* each.untilThread("the messages after the restore", (shown) =>
+          userTexts(shown).includes("new two"),
+        );
       }
       yield* assertInStep([client, early], yield* connect, after);
       assert.deepStrictEqual(userTexts(yield* shownThread(client)), ["kept", "new one", "new two"]);
