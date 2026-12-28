@@ -117,6 +117,8 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
   readonly connected?: boolean;
   /** Shared between harnesses to stand in for a restart. */
   readonly storage?: { value: string | null; cursors?: string; full?: boolean };
+  /** Runs once a change is on the disk and before the writer knows. */
+  readonly written?: () => Effect.Effect<void>;
   /** False for a stock server. */
   readonly storedCommands?: boolean;
   /** What the server says became of a command whose reply was lost. */
@@ -190,7 +192,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
         }
         storage.value = entries ?? storage.value;
         if (cursors !== undefined) storage.cursors = cursors;
-        return Effect.void;
+        return entries === undefined ? Effect.void : (options?.written?.() ?? Effect.void);
       }),
     keeping: Stream.make("kept"),
     ...(options?.changes === undefined ? {} : { changes: options.changes }),
@@ -624,6 +626,11 @@ describe("settle and snooze while the environment is offline", () => {
     h.store.update((stored) => stored).pipe(Effect.map(({ entries }) => entries));
   const failures = (h: Harness) =>
     Effect.map(queued(h), (entries) => entries.map(({ failure }) => failure?.reason));
+  const dismissed = (h: Harness, commandId: CommandId) =>
+    h.commands.closeOutboxNotice.run(h.registry, {
+      about: { type: "failed", commandId },
+      answer: "dismiss",
+    });
   const nothingPending = (h: Harness) =>
     waitFor(h.registry, h.pendingSyncAtom, (threads) => threads.size === 0);
   /** Lets time pass until `effect` ends: each retry starts to wait only once the last one is over. */
@@ -775,7 +782,7 @@ describe("settle and snooze while the environment is offline", () => {
       expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBeNull();
       yield* expectNothingSent(h);
 
-      expect(yield* h.commands.discardStored.run(h.registry, command.commandId)).toBe(true);
+      yield* dismissed(h, command.commandId);
       expect(h.registry.get(h.commands.outboxNoticesAtom)).toEqual([]);
       expect(yield* queued(h)).toEqual([]);
     }),
@@ -1051,6 +1058,7 @@ describe("settle and snooze while the environment is offline", () => {
       yield* h.store.update(() => [waiting, attempted]);
       expect(yield* h.commands.discardStored.run(h.registry, waiting.commandId)).toBe(true);
       expect(yield* h.commands.discardStored.run(h.registry, attempted.commandId)).toBe(false);
+      yield* dismissed(h, attempted.commandId);
       expect(yield* queued(h)).toEqual([attempted]);
       // It has no checks before delivery yet, so it stays where it is.
       yield* h.reconnect();
@@ -1138,6 +1146,67 @@ describe("settle and snooze while the environment is offline", () => {
       yield* Deferred.succeed(third.reply, { sequence: 3 });
       yield* nothingPending(h);
       expect(yield* queued(h)).toEqual([]);
+    }),
+  );
+
+  // regression: the entry counted as another tab's, and was given up without having been sent
+  it.effect("sends a settle whose attempt was interrupted while it was being stored", () =>
+    Effect.gen(function* () {
+      const changes = yield* Queue.unbounded<void>();
+      const storing = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const h = yield* makeHarness({
+        connected: false,
+        storedCommands: false,
+        changes: Stream.fromQueue(changes),
+        written: () =>
+          h.registry.get(h.statusAtom(ENVIRONMENT_ID)) === "live"
+            ? Deferred.succeed(storing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+            : Effect.void,
+      });
+      yield* Effect.exit(h.commands.settle.run(h.registry, target));
+      yield* h.reconnect();
+      yield* Deferred.await(storing);
+      // The connection drops and is back at once, on the same session.
+      h.registry.set(h.statusAtom(ENVIRONMENT_ID), "synchronizing");
+      yield* TestClock.adjust("1 millis");
+      h.registry.set(h.statusAtom(ENVIRONMENT_ID), "live");
+      yield* TestClock.adjust("1 millis");
+      yield* Deferred.succeed(release, undefined);
+      const sent = yield* whileTimePasses(
+        Effect.raceFirst(
+          Effect.map(Queue.take(h.requests), ({ command }) => command.type),
+          waitFor(h.registry, h.commands.outboxNoticesAtom, (notices) => notices.length > 0).pipe(
+            Effect.as("given up"),
+          ),
+        ),
+      );
+      expect(sent).toBe("thread.settle");
+    }),
+  );
+
+  it.effect("dismissing a notice leaves an entry that went back to waiting", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ connected: false });
+      yield* Effect.exit(h.commands.settle.run(h.registry, target));
+      const [entry] = yield* queued(h);
+      yield* dismissed(h, entry!.commandId);
+      expect(yield* queued(h)).toHaveLength(1);
+    }),
+  );
+
+  it.effect("takes the notices of a removed environment off the screen", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ connected: false });
+      yield* Effect.exit(h.commands.settle.run(h.registry, target));
+      h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), {
+        ...SNAPSHOT,
+        threads: [{ ...SNAPSHOT.threads[0]!, itemCount: 9 }],
+      });
+      yield* h.reconnect();
+      yield* waitFor(h.registry, h.commands.outboxNoticesAtom, (notices) => notices.length === 1);
+      yield* h.store.clearEnvironment(ENVIRONMENT_ID);
+      yield* waitFor(h.registry, h.commands.outboxNoticesAtom, (notices) => notices.length === 0);
     }),
   );
 
