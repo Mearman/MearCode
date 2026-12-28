@@ -4555,6 +4555,7 @@
   "bfbe8989901f7a3a": "Dostawca nie potwierdził wiadomości. Mógł ją zobaczyć, więc ponowienie może powtórzyć pracę.",
   "88e51482f8063287": "Zatrzymywanie wcześniejszej pracy wątku się nie zakończyło. Wiadomość na to czeka, a ponowienie też będzie czekać.",
   "d59c4238f6ed05df": "Wcześniejszy krok wątku się nie zakończył. Wiadomość na niego czeka, a ponowienie też będzie czekać.",
+  "80df1525846559b3": "Serwerowi nie udało się rozpocząć tury i sam próbuje dalej.",
   "7a706f2d80954e37": "Serwer nie podał, na co czeka wiadomość.",
   "137aa854cf84198c": "Krok tury nadal trwa",
   "c5868bab6f98c00a": ["Nadal działa: ", ["label"]],

@@ -4232,6 +4232,7 @@
   "bfbe8989901f7a3a": "Le fournisseur n’a pas confirmé le message. Il l’a peut-être vu : réessayer peut donc répéter du travail.",
   "88e51482f8063287": "L’arrêt d’un travail précédent du fil n’est pas terminé. Le message l’attend, et une nouvelle tentative aussi.",
   "d59c4238f6ed05df": "Une étape précédente du fil n’est pas terminée. Le message l’attend, et une nouvelle tentative aussi.",
+  "80df1525846559b3": "Le serveur n’a pas réussi à démarrer le tour et continue d’essayer de lui-même.",
   "7a706f2d80954e37": "Le serveur n’a pas indiqué ce que le message attend.",
   "137aa854cf84198c": "Une étape du tour est toujours en cours",
   "c5868bab6f98c00a": ["Toujours en cours : ", ["label"]],

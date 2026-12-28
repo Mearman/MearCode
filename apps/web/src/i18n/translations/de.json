@@ -1174,6 +1174,7 @@
   "bfbe8989901f7a3a": "Der Provider hat die Nachricht nicht bestätigt. Möglicherweise hat er sie gesehen, ein erneuter Versuch kann also Arbeit wiederholen.",
   "88e51482f8063287": "Das Stoppen früherer Arbeit des Threads ist nicht abgeschlossen. Die Nachricht wartet darauf, und ein erneuter Versuch ebenso.",
   "d59c4238f6ed05df": "Ein früherer Schritt des Threads ist nicht abgeschlossen. Die Nachricht wartet darauf, und ein erneuter Versuch ebenso.",
+  "80df1525846559b3": "Der Server konnte den Turn noch nicht starten und versucht es von selbst weiter.",
   "7a706f2d80954e37": "Der Server hat nicht gemeldet, worauf die Nachricht wartet.",
   "137aa854cf84198c": "Ein Schritt des Turns läuft noch",
   "c5868bab6f98c00a": ["Läuft noch: ", ["label"]],

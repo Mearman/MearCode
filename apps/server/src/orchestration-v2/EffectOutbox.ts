@@ -290,8 +290,15 @@ export interface ClaimOptions {
 }
 
 export interface StartBlockers {
-  /** The type of the unfinished effect on the thread that goes first, which can be one this build does not know. */
+  /**
+   * The type of the unfinished effect on the thread that goes first, which can be one this build
+   * does not know.
+   */
   readonly earlierStep: string | null;
+  /** A worker has taken the start up before, or has it now, so it does not wait for a free one. */
+  readonly attempted: boolean;
+  /** A parent agent asked for the run, so it leaves the last free places to others. */
+  readonly delegated: boolean;
   readonly turnsLaneFull: boolean;
 }
 
@@ -315,7 +322,7 @@ export interface EffectOutboxV2Shape {
   readonly hasPendingRestartContinuation: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
-  /** What keeps a run's start unclaimed; neither once a worker has taken it up. */
+  /** What a run's start or restart waits for, while its provider has not been asked for a turn. */
   readonly startBlockers: (
     threadId: ThreadId,
     runId: RunId,
@@ -483,6 +490,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         Effect.orElseSucceed(() => EFFECT_LANES),
         Effect.flatMap((lanes) => notifyAvailable(lanes)),
       );
+    /** For a run `r` with its thread `t` and message `m`. */
+    const isDelegated = sql`
+      json_extract(m.payload_json, '$.createdBy') = 'agent'
+      AND (json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+        OR json_extract(t.payload_json, '$.delegatedFrom') IS NOT NULL)
+    `;
     // Retry backoff must block later effects so turns cannot race a pending rollback.
     const claimableCandidatePredicate = (
       availableBefore?: string,
@@ -522,9 +535,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                           AND busy.status = 'starting'
                       ))`
                   }
-                  AND json_extract(m.payload_json, '$.createdBy') = 'agent'
-                  AND (json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-                    OR json_extract(t.payload_json, '$.delegatedFrom') IS NOT NULL)
+                  AND ${isDelegated}
               )`
             : sql`1 = 1`
         }
@@ -689,12 +700,18 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       startBlockers: Effect.fn("EffectOutbox.startBlockers")(
         // The order in which `claimableCandidatePredicate` lets a thread's effects run.
         (threadId, runId) =>
-          sql<{ readonly earlierStep: string | null; readonly turnsRunning: number }>`
+          sql<{
+            readonly earlierStep: string | null;
+            readonly attempted: number;
+            readonly delegated: number;
+            readonly turnsRunning: number;
+          }>`
             SELECT
               (
                 SELECT earlier.effect_type
                 FROM orchestration_v2_effect_outbox AS earlier
-                WHERE earlier.thread_id = own.thread_id
+                WHERE own.status = 'pending'
+                  AND earlier.thread_id = own.thread_id
                   AND earlier.effect_type != 'thread-title.generate'
                   AND (
                     earlier.status = 'running'
@@ -703,6 +720,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 ORDER BY earlier.status = 'running' DESC, earlier.rowid
                 LIMIT 1
               ) AS "earlierStep",
+              (own.status = 'running' OR own.attempt_count > 0) AS "attempted",
+              EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runs r
+                JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
+                JOIN orchestration_v2_projection_messages m
+                  ON m.message_id = json_extract(r.payload_json, '$.userMessageId')
+                WHERE r.run_id = ${runId} AND ${isDelegated}
+              ) AS "delegated",
               (
                 SELECT COUNT(*)
                 FROM orchestration_v2_effect_outbox
@@ -711,7 +736,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               ) AS "turnsRunning"
             FROM orchestration_v2_effect_outbox AS own
             WHERE own.thread_id = ${threadId}
-              AND own.status = 'pending'
+              AND own.status IN ('pending', 'running')
               AND own.effect_type IN ('provider-turn.start', 'provider-turn.restart')
               AND json_extract(own.payload_json, '$.runId') = ${runId}
             LIMIT 1
@@ -721,6 +746,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             NodeSqliteClient.readOnly,
             Effect.map(([row]) => ({
               earlierStep: row?.earlierStep ?? null,
+              // Without a row the start has ended, which is no wait either.
+              attempted: row?.attempted !== 0,
+              delegated: row?.delegated === 1,
               turnsLaneFull: row !== undefined && row.turnsRunning >= TURNS_LANE_HARD_CAP,
             })),
             Effect.mapError(

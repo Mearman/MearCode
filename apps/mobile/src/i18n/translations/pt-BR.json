@@ -4243,6 +4243,7 @@
   "bfbe8989901f7a3a": "O provedor não confirmou a mensagem. Ele pode tê-la visto, então tentar de novo pode repetir trabalho.",
   "88e51482f8063287": "A interrupção de um trabalho anterior da thread não terminou. A mensagem espera por ela, e uma nova tentativa também.",
   "d59c4238f6ed05df": "Uma etapa anterior da thread não terminou. A mensagem espera por ela, e uma nova tentativa também.",
+  "80df1525846559b3": "O servidor não conseguiu iniciar o turno e continua tentando sozinho.",
   "7a706f2d80954e37": "O servidor não informou o que a mensagem está esperando.",
   "137aa854cf84198c": "Uma etapa do turno ainda está em execução",
   "c5868bab6f98c00a": ["Ainda em execução: ", ["label"]],

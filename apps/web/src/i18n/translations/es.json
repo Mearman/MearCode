@@ -1155,6 +1155,7 @@
   "bfbe8989901f7a3a": "El proveedor no ha confirmado el mensaje. Puede que lo haya visto, así que reintentar puede repetir trabajo.",
   "88e51482f8063287": "No ha terminado de detenerse un trabajo anterior del hilo. El mensaje lo espera, y un reintento también.",
   "d59c4238f6ed05df": "Un paso anterior del hilo no ha terminado. El mensaje lo espera, y un reintento también.",
+  "80df1525846559b3": "El servidor no ha conseguido iniciar el turno y sigue intentándolo por sí solo.",
   "7a706f2d80954e37": "El servidor no ha indicado a qué espera el mensaje.",
   "137aa854cf84198c": "Un paso del turno sigue en curso",
   "c5868bab6f98c00a": ["Sigue en curso: ", ["label"]],

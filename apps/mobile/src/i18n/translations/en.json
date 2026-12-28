@@ -4210,6 +4210,7 @@
   "bfbe8989901f7a3a": "The provider did not confirm the message. It may have seen it, so a retry can repeat work.",
   "88e51482f8063287": "Stopping earlier work of the thread has not finished. The message waits for it, and so does a retry.",
   "d59c4238f6ed05df": "An earlier step of the thread has not finished. The message waits for it, and so does a retry.",
+  "80df1525846559b3": "The server has not managed to start the turn, and it keeps trying by itself.",
   "7a706f2d80954e37": "The server has not said what the message waits for.",
   "137aa854cf84198c": "A step of the turn is still running",
   "c5868bab6f98c00a": ["Still running: ", ["label"]],

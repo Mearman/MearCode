@@ -624,20 +624,61 @@ describe("Spec: Run liveness", () => {
     );
   });
 
-  it("calls an unclaimed start a wait only for a delegate or a full lane", () => {
+  it("calls an unclaimed start a wait only while a delegate or a full lane keeps it untried", () => {
+    const free = {
+      earlierStep: null,
+      attempted: false,
+      delegated: false,
+      turnsLaneFull: false,
+    };
+    const delegated = { ...free, delegated: true };
     const reason = (input: Partial<Parameters<typeof unclaimedReason>[0]> = {}) =>
       unclaimedReason({
-        blockers: { earlierStep: null, turnsLaneFull: false },
-        delegated: false,
+        blockers: free,
         limited: false,
         ...input,
       }).state;
     assert.equal(reason(), "not_started");
-    assert.equal(reason({ delegated: true }), "waiting_slot");
-    assert.equal(reason({ delegated: true, limited: true }), "usage_limit");
-    assert.equal(reason({ blockers: { earlierStep: null, turnsLaneFull: true } }), "waiting_slot");
-    const behind = { earlierStep: "provider-turn.interrupt", turnsLaneFull: true };
-    assert.equal(reason({ blockers: behind, delegated: true, limited: true }), "not_started");
+    assert.equal(reason({ blockers: delegated }), "waiting_slot");
+    assert.equal(reason({ blockers: delegated, limited: true }), "usage_limit");
+    assert.equal(reason({ blockers: { ...free, turnsLaneFull: true } }), "waiting_slot");
+    const failing = { ...delegated, attempted: true, turnsLaneFull: true };
+    assert.equal(reason({ blockers: failing, limited: true }), "not_started");
+    const behind = { ...delegated, earlierStep: "provider-turn.interrupt", turnsLaneFull: true };
+    assert.equal(reason({ blockers: behind, limited: true }), "not_started");
+  });
+
+  it.effect("a delegate whose restart keeps failing has not started, and waits for no slot", () => {
+    const parent = Thread.ref("restart-fails-parent");
+    const child = Thread.ref("restart-fails");
+    const restarting = Story.make({
+      name: "run-restart-fails",
+      launchSlots: 4,
+      providers: {
+        codex: {
+          capabilities: {
+            turns: { supportsActiveSteering: false, supportsSteeringByInterruptRestart: true },
+          },
+        },
+      },
+    });
+    return restarting(
+      Story.runningTurn(parent, "Delegate"),
+      Story.when(
+        Thread.delegate(parent, "First task", { as: child, completionWake: "settled_only" }),
+      ),
+      Story.turnStarts(child, /First task/),
+      Story.when(Thread.steer(child, "And this")),
+      Story.call(Provider.interruptTurn, { threadId: child }),
+      Story.runs(child, ["starting"]),
+      Story.advance(startBound),
+      livenessOf(child, { state: "not_started", since, phase: "retrying" }),
+      Story.advance("1 hour"),
+      livenessOf(child, { state: "not_started", since, phase: "retrying" }),
+      Story.turnInterrupts(child),
+      Story.turnStarts(child, /And this/),
+      livenessOf(child, undefined),
+    );
   });
 
   it.effect("a stalled retry whose stop goes unanswered turns quiet", () => {

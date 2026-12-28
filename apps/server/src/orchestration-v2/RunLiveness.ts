@@ -72,8 +72,8 @@ interface ActiveRun {
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly attemptId: RunAttemptId | null;
-  /** Set on a delegated run: what its start can be held back by. */
-  readonly delegateOf: readonly [ProviderInstanceId, string] | undefined;
+  readonly instanceId: ProviderInstanceId;
+  readonly model: string;
   status: ActiveStatus;
   /** A start is timed from here. Time spent waiting to be taken up moves it forward. */
   began: Moment;
@@ -288,20 +288,26 @@ const iso = ({ wallMs }: Moment) => isoMs(wallMs);
 
 type StartReason = Pick<OrchestrationV2RunLiveness, "state" | "phase" | "lastSeen">;
 
-/** Why no worker has taken a start up. Only a wait that ends by itself is called one. */
+/**
+ * Why a start has not reached the provider. Only one that no worker has taken up yet waits for a
+ * place; one that was tried and failed can fail for ever.
+ */
 export function unclaimedReason(input: {
   readonly blockers: EffectOutbox.StartBlockers;
-  readonly delegated: boolean;
   /** The delegate's provider or model is at its usage limit. */
   readonly limited: boolean;
 }): StartReason {
-  const { earlierStep, turnsLaneFull } = input.blockers;
+  const { earlierStep, attempted, delegated, turnsLaneFull } = input.blockers;
   if (earlierStep !== null) {
     const phase: RunStartPhase = "earlier_step";
     return { state: "not_started", phase, lastSeen: { type: earlierStep, running: true } };
   }
-  if (input.limited) return { state: "usage_limit" };
-  return { state: input.delegated || turnsLaneFull ? "waiting_slot" : "not_started" };
+  if (attempted) {
+    const phase: RunStartPhase = "retrying";
+    return { state: "not_started", phase };
+  }
+  if (delegated && input.limited) return { state: "usage_limit" };
+  return { state: delegated || turnsLaneFull ? "waiting_slot" : "not_started" };
 }
 
 /** Whether a start has waited past its bound and no worker has taken it up. */
@@ -423,14 +429,13 @@ export const layerWatch = Layer.effectDiscard(
 
     /** Only asked of a start that no worker has taken up; a claimed one reports its own hold. */
     const whyUnclaimed = Effect.fn("RunLiveness.whyUnclaimed")(function* (run: ActiveRun) {
-      const { delegateOf } = run;
-      const quotaBlocks = delegateOf === undefined ? [] : yield* launches.quotaBlocks;
+      const blockers = yield* outbox.startBlockers(run.threadId, run.runId);
+      const quotaBlocks = blockers.delegated ? yield* launches.quotaBlocks : [];
       return unclaimedReason({
-        blockers: yield* outbox.startBlockers(run.threadId, run.runId),
-        delegated: delegateOf !== undefined,
+        blockers,
         limited: quotaBlocks.some(
           ([instanceId, model]) =>
-            instanceId === delegateOf?.[0] && (model === null || model === delegateOf[1]),
+            instanceId === run.instanceId && (model === null || model === run.model),
         ),
       });
     });
@@ -507,10 +512,8 @@ export const layerWatch = Layer.effectDiscard(
         runId: stored.id,
         attemptId: stored.activeAttemptId,
         status,
-        delegateOf:
-          stored.delegatedTaskId === undefined
-            ? undefined
-            : [stored.providerInstanceId, stored.modelSelection.model],
+        instanceId: stored.providerInstanceId,
+        model: stored.modelSelection.model,
         began: now,
         unclaimed: status === "starting" && !starts.has(stored.id) ? now : undefined,
         started: false,

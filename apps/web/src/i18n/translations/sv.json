@@ -1168,6 +1168,7 @@
   "bfbe8989901f7a3a": "Leverantören har inte bekräftat meddelandet. Den kan ha sett det, så ett nytt försök kan upprepa arbete.",
   "88e51482f8063287": "Tidigare arbete i tråden har inte stoppats klart. Meddelandet väntar på det, och ett nytt försök gör det också.",
   "d59c4238f6ed05df": "Ett tidigare steg i tråden är inte klart. Meddelandet väntar på det, och ett nytt försök gör det också.",
+  "80df1525846559b3": "Servern har inte lyckats starta turen och fortsätter att försöka av sig själv.",
   "7a706f2d80954e37": "Servern har inte angett vad meddelandet väntar på.",
   "137aa854cf84198c": "Ett steg i turen körs fortfarande",
   "c5868bab6f98c00a": ["Körs fortfarande: ", ["label"]],

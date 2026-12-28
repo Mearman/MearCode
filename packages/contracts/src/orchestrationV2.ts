@@ -1027,8 +1027,9 @@ export type RunLivenessState = (typeof RUN_LIVENESS_STATES)[number];
 /**
  * Which step a run that has not started is on: its folder, its session, or its sent prompt. In
  * `earlier_step` it waits behind unfinished work on its thread, whose effect type is `lastSeen.type`.
+ * In `retrying` the server took the start up and has not got to its folder, and tries again.
  */
-export type RunStartPhase = "earlier_step" | "workspace" | "session" | "prompt";
+export type RunStartPhase = "earlier_step" | "retrying" | "workspace" | "session" | "prompt";
 
 /** An observation, never a verdict: nothing stops, retries or moves a run because of it. */
 export const OrchestrationV2RunLiveness = Schema.Struct({

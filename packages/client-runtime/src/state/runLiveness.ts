@@ -93,6 +93,10 @@ function notStartedText(
               "An earlier step of the thread has not finished. The message waits for it, and so does a retry.",
             ),
           );
+    case "retrying":
+      return resolve(
+        msg("The server has not managed to start the turn, and it keeps trying by itself."),
+      );
     default:
       return resolve(msg("The server has not said what the message waits for."));
   }

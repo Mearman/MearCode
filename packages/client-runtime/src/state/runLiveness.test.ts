@@ -86,6 +86,8 @@ describe("run liveness", () => {
       )?.description;
     expect(behind("provider-turn.interrupt")).toContain("Stopping earlier work");
     expect(behind("from-a-newer-server")).toContain("An earlier step");
+    const failing = thread({ state: "not_started", since, phase: "retrying" }, "starting");
+    expect(present(failing)?.description).toContain("keeps trying");
     for (const phase of [undefined, "from-a-newer-server"]) {
       const unknown = thread(
         { state: "not_started", since, ...(phase === undefined ? {} : { phase }) },
