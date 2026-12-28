@@ -227,6 +227,7 @@ await section("lost project takes a new folder", fresh, async () => {
   await box.click(); await fresh.keyboard.type("Say hello [[eval:reply]]"); await fresh.keyboard.press("Enter"); await sleep(7000);
   const failed = await cap(fresh, "lost-project-message");
   check("lost project: the folder is called missing", /Workspace folder missing/.test(failed));
+  check("lost project: the warning shows no path", !STANDIN.test(failed), failed.split("\n").filter((l) => STANDIN.test(l)));
   await button(fresh, /^Change project folder$/).click(); await sleep(2500);
   await cap(fresh, "lost-project-picker");
   await fresh.keyboard.press("Control+a"); await fresh.keyboard.type(`${BASE}/workspace/found-again`); await sleep(2500);
