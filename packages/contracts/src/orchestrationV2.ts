@@ -2934,6 +2934,8 @@ export const OrchestrationV2LatestVisibleMessageSummary = Schema.Struct({
   id: MessageId,
   role: OrchestrationV2ConversationMessage.fields.role,
   text: Schema.String,
+  /** What the timeline shows below a reply's text. Absent when it has none, or from older servers. */
+  attachments: Schema.optionalKey(Schema.Array(ChatAttachment)),
   updatedAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2LatestVisibleMessageSummary =
