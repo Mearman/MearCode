@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   type McpServerConfig,
@@ -25,9 +26,12 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
@@ -38,6 +42,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSignIn from "./McpSignIn.ts";
 
@@ -524,11 +529,35 @@ it.effect("keeps a provider session another thread still works on", () =>
   ),
 );
 
+const layerSettingsFromFile = (file: unknown) =>
+  ServerSettings.layer.pipe(
+    Layer.provide(
+      Layer.effectDiscard(
+        Effect.gen(function* () {
+          const { settingsPath } = yield* ServerConfig.ServerConfig;
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.writeFileString(settingsPath, JSON.stringify(file));
+        }),
+      ),
+    ),
+    Layer.provide(Layer.mergeAll(ServerSecretStore.layer, ManagedPolicy.layerTest())),
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.fresh(SqlitePersistence.layerMemory),
+        Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "t3code-mcp-sign-in-test-" })),
+      ),
+    ),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.orDie,
+  );
+
 /** Settings → Tools: the environment's servers, with an OAuth double that remembers sign-ins. */
 const withToolsHarness = <A, E, R = never>(
   enabled: boolean,
   options: {
     readonly signOutFails?: boolean;
+    /** The settings come from this `settings.json` instead, through the real service. */
+    readonly settingsFile?: unknown;
     readonly extraServers?: Readonly<Record<string, McpServerConfig>>;
     readonly projectSettingsOverrides?: NonNullable<
       Parameters<typeof ServerSettings.ServerSettingsService.layerTest>[0]
@@ -554,7 +583,7 @@ const withToolsHarness = <A, E, R = never>(
     signedOut: [] as Array<ResolvedMcpServer>,
   };
   const layerDb = SqlitePersistence.layerMemory;
-  const layerSettings = ServerSettings.ServerSettingsService.layerTest(
+  const layerTestSettings = ServerSettings.ServerSettingsService.layerTest(
     {
       providerInstances: { [claude]: { driver, enabled: true } },
       ...(options.projectSettingsOverrides === undefined
@@ -599,6 +628,10 @@ const withToolsHarness = <A, E, R = never>(
     },
     enabled ? undefined : gatewayOffPolicy,
   );
+  const layerSettings =
+    options.settingsFile === undefined
+      ? layerTestSettings
+      : layerSettingsFromFile(options.settingsFile);
   const layerCore = ProviderReplayHarness.layerWithRegistry(
     { name: "mcp-sign-in-tools" },
     ProviderAdapterRegistry.layerFromAdapters([makeSessionAdapter({})]),
@@ -821,6 +854,55 @@ it.effect("asks an agent's thread to sign in to a server it adds, and forgets on
       assert.strictEqual(readded?.signIn, "signed-out");
     }),
   ),
+);
+
+it.effect("a save that settings refuse leaves the server's sign-in", () =>
+  Effect.gen(function* () {
+    const name = McpServerName.make("old");
+    const old = {
+      enabled: true,
+      transport: { type: "http" as const, url: "https://old.example/mcp", headers: [] },
+    };
+    // An entry with no known shape, over which an agent adds a server that has a sign-in.
+    yield* withToolsHarness(
+      true,
+      { settingsFile: { mcpServers: { old: { httpAddress: "https://old.example/mcp" } } } },
+      ({ service, calls }) =>
+        Effect.gen(function* () {
+          const error = yield* Effect.flip(
+            service.saveServer({ threadId: undefined, name, config: old }),
+          );
+          assert.include(error.message, "mcpServers.old");
+          assert.deepStrictEqual(calls.signedOut, []);
+        }),
+    );
+    // A second spelling of the name, which removing the server would lose.
+    yield* withToolsHarness(
+      true,
+      { settingsFile: { mcpServers: { old, " old ": { ...old, enabled: false } } } },
+      ({ service, calls }) =>
+        Effect.gen(function* () {
+          const removal = { mcpServers: { [name]: null } };
+          for (const input of [
+            { server: name, removingFrom: null },
+            { server: name, removingFrom: null, forSave: removal },
+            { server: name, forSave: removal },
+          ]) {
+            const error = yield* Effect.flip(service.gatewaySignOut(input));
+            assert.include(error.detail, 'mcpServers." old "');
+          }
+          assert.deepStrictEqual(calls.signedOut, []);
+          // An address change keeps the entry, so it is not refused, and neither is a plain sign-out.
+          const moved = { ...old, transport: { ...old.transport, url: "https://new.example/mcp" } };
+          yield* service.gatewaySignOut({
+            server: name,
+            forSave: { mcpServers: { [name]: moved } },
+          });
+          yield* service.gatewaySignOut({ server: name });
+          assert.lengthOf(calls.signedOut, 2);
+        }),
+    );
+  }),
 );
 
 it.effect("lists a server's saved address, never one its variables expanded", () =>

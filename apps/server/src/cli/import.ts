@@ -56,6 +56,13 @@ function formatHomeImportReport(report: HomeImportReport): ReadonlyArray<string>
           `Settings left out because they use ${UPSTREAM_PRODUCT_NAME}'s data folder:`,
           ...report.droppedSettings.map((name) => `  ${name}`),
         ]),
+    ...(report.invalidSettings.length === 0
+      ? []
+      : [
+          "",
+          "Settings that are not valid, copied but not used until you correct them in settings.json:",
+          ...report.invalidSettings.map((name) => `  ${name}`),
+        ]),
     ...(report.missingAttachments === 0
       ? []
       : ["", `${plural(report.missingAttachments, "attachment")} had no file to copy.`]),

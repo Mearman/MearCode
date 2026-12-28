@@ -10,6 +10,10 @@ import {
 } from "react";
 
 import {
+  openingThreadLabel,
+  type OpeningThread,
+} from "@t3tools/client-runtime/state/opening-thread";
+import {
   threadErrorText,
   type ThreadSyncError,
   type ThreadSyncPhase,
@@ -120,10 +124,13 @@ export function ThreadNowLine({
 export function ThreadSyncStatus({
   phase,
   loadError,
+  opening,
 }: {
   readonly phase: ThreadSyncPhase;
   /** Why the thread has no messages to show; null once any have loaded. */
   readonly loadError: ThreadSyncError | null;
+  /** The thread's state from the thread list, named while its messages load. */
+  readonly opening: OpeningThread | null;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -135,7 +142,11 @@ export function ThreadSyncStatus({
     >
       {phase === "failed" ? <CircleAlertIcon aria-hidden /> : <RefreshCwIcon aria-hidden />}
       {loadError === null ? (
-        <span className="truncate">{threadSyncLabel(phase, m)}</span>
+        <span className="truncate">
+          {opening === null
+            ? threadSyncLabel(phase, m)
+            : openingThreadLabel(opening, threadSyncLabel(phase, m), m)}
+        </span>
       ) : (
         <span dir="auto" className="min-w-0 wrap-break-word">
           {gt`Could not load conversation`}{" "}
@@ -144,6 +155,19 @@ export function ThreadSyncStatus({
           </span>
         </span>
       )}
+    </div>
+  );
+}
+
+/** The state of a thread with no saved copy, from the thread list, while its machine is away. */
+export function OpeningThreadStatus(props: { readonly opening: OpeningThread }) {
+  const m = useMessages();
+  const label = openingThreadLabel(props.opening, null, m);
+  if (label === null) return null;
+  return (
+    <div className={cn(lineClassName, "pb-0")} role="status" data-composer-opening-status>
+      <HistoryIcon aria-hidden />
+      <span className="truncate">{label}</span>
     </div>
   );
 }

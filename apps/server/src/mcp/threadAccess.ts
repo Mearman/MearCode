@@ -39,6 +39,7 @@ import type {
 } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as Settings from "../serverSettings.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -166,6 +167,14 @@ export const unavailable = () =>
     code: "orchestration_error",
     message: "The operation could not be completed.",
   });
+
+/** `unavailable`, unless the save was refused to keep an invalid entry of the settings file. */
+export const settingsFailure = (error: unknown) => {
+  const message = Settings.invalidEntryRefusal(error);
+  return message === undefined
+    ? unavailable()
+    : new OrchestratorMcpFailure({ code: "invalid_request", message });
+};
 
 /**
  * Refuses a call on a thread that moved away, with the link it continues at, which every tool

@@ -1,6 +1,7 @@
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import type {
+  OrchestrationV2ProviderFailure,
   OrchestrationV2TurnItemStatus,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
@@ -10,6 +11,7 @@ import { fileDisplayName } from "@t3tools/shared/path";
 import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
 import { resolveModelShortName } from "../providerClients.ts";
 import { isTerminalSubagentStatus } from "./subagentRuntime.ts";
+import * as DateTime from "effect/DateTime";
 import { mSource, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -158,11 +160,56 @@ export function resolveSubagentMetadata(
   return { modelLabel, modelSlug: slug ?? model ?? null, workspace };
 }
 
-export function subagentDetailPreview(input: {
+interface SubagentFailureInput {
   readonly status: OrchestrationV2TurnItemStatus;
-  readonly result?: string | null | undefined;
-  readonly progress?: string | null | undefined;
-}): string | null {
+  readonly failure?: OrchestrationV2ProviderFailure | undefined;
+}
+
+const formatReset = (iso: string) =>
+  DateTime.formatLocal(DateTime.makeUnsafe(iso), {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
+/** The label for how a task failed, when that says more than that it did. */
+export function subagentFailureLabel(
+  { status, failure }: SubagentFailureInput,
+  resolve: M = mSource,
+): string | null {
+  return status === "failed" && failure?.class === "usage_limit"
+    ? resolve(msg("Usage limit reached"))
+    : null;
+}
+
+/**
+ * Why a delegated task failed. Null when it did not, from a server that does not say, and for a
+ * failure of no known class, where the result says as much and also holds what the child wrote.
+ */
+export function subagentFailureText(
+  { status, failure }: SubagentFailureInput,
+  resolve: M = mSource,
+  upcoming: (iso: string) => string = formatReset,
+): string | null {
+  if (status !== "failed" || failure === undefined || failure.class === "unknown") return null;
+  return failure.class === "usage_limit" && failure.resetAt != null
+    ? resolve(msg`Usage limit reached. Resets ${{ time: upcoming(failure.resetAt) }}`)
+    : failure.message;
+}
+
+export function subagentDetailPreview(
+  input: SubagentFailureInput & {
+    readonly result?: string | null | undefined;
+    readonly progress?: string | null | undefined;
+  },
+  resolve: M = mSource,
+  upcoming?: (iso: string) => string,
+): string | null {
+  const failure = subagentFailureText(input, resolve, upcoming);
+  if (failure !== null) {
+    return subagentDetailPreview({ status: input.status, result: failure });
+  }
   const terminal = isTerminalSubagentStatus(input.status);
   const preferred = terminal ? input.result : input.progress;
   const fallback = terminal ? input.progress : input.result;
@@ -240,15 +287,20 @@ export function subagentCardDetail(detail: string | null | undefined): string | 
 }
 
 /** The one-line preview of a subagent's progress or result, as plain text. */
-export function subagentCardPreview(input: {
-  readonly status: OrchestrationV2TurnItemStatus;
-  readonly result?: string | null | undefined;
-  readonly progress?: string | null | undefined;
-}): string | null {
-  const preview = subagentDetailPreview({
-    status: input.status,
-    result: input.result && markdownText(input.result),
-    progress: input.progress && markdownText(input.progress),
-  });
+export function subagentCardPreview(
+  input: Parameters<typeof subagentDetailPreview>[0],
+  resolve: M = mSource,
+  upcoming?: (iso: string) => string,
+): string | null {
+  const preview = subagentDetailPreview(
+    {
+      status: input.status,
+      failure: input.failure,
+      result: input.result && markdownText(input.result),
+      progress: input.progress && markdownText(input.progress),
+    },
+    resolve,
+    upcoming,
+  );
   return preview === null || CHILD_TASK_ENDED.test(preview) ? null : preview;
 }

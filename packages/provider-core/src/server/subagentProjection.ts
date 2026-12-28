@@ -17,6 +17,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2CreationSource,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderRef,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
@@ -258,6 +259,23 @@ function withStopNotice(
   return notice === undefined ? text : `${text}\n\n${notice.message}`;
 }
 
+/** Clients hide a result that opens with "Child task ended with status", and this has text to show. */
+const FAILED_WITHOUT_ERROR = "The child task failed without reporting an error.";
+
+/** A failed task's result: the failure, then what the child had written, marked as such. */
+export function failedTaskText(message: string, writtenBefore: string | undefined): string {
+  return writtenBefore === undefined
+    ? message
+    : `${message}\n\nLast assistant message before the run failed:\n\n${writtenBefore}`;
+}
+
+export const unclassifiedTaskFailure = (message: string): OrchestrationV2ProviderFailure => ({
+  class: "unknown",
+  message,
+  code: null,
+  retryable: null,
+});
+
 type MonitorNotice = Pick<OrchestrationV2ConversationMessage, "runId" | "notification">;
 
 /**
@@ -352,6 +370,8 @@ function resultOfRun(
   readonly text: string;
   readonly messageId: OrchestrationV2ConversationMessage["id"] | null;
   readonly turnItemId: OrchestrationV2TurnItem["id"] | null;
+  /** Set for every failed run, also one that recorded no error. */
+  readonly failure: OrchestrationV2ProviderFailure | null;
   /** The last reply before the error, when `turnItemId` is an error and `text` ends with that reply. */
   readonly replyBeforeFailureId: OrchestrationV2TurnItem["id"] | null;
 } {
@@ -392,20 +412,20 @@ function resultOfRun(
       ? (message?.text ?? turnItem.text)
       : undefined;
   const report = message?.text ?? turnItem?.text;
+  const ended = `Child task ended with status ${run.status}.`;
   const text =
-    (failure?.type === "error"
-      ? reportBeforeFailure === undefined
-        ? failure.failure.message
-        : `${failure.failure.message}\n\nLast assistant message before the run failed:\n\n${reportBeforeFailure}`
-      : undefined) ??
-    withStopNotice(
-      projection,
-      run,
-      report ??
-        (run.status === "completed"
-          ? "Child task completed without an assistant result."
-          : `Child task ended with status ${run.status}.`),
-    );
+    failure?.type === "error"
+      ? failedTaskText(failure.failure.message, reportBeforeFailure)
+      : withStopNotice(
+          projection,
+          run,
+          run.status === "failed"
+            ? failedTaskText(FAILED_WITHOUT_ERROR, report)
+            : (report ??
+                (run.status === "completed"
+                  ? "Child task completed without an assistant result."
+                  : ended)),
+        );
   const executedModel = latestProviderTurnForAttempt(
     projection.providerTurns,
     run.activeAttemptId,
@@ -417,6 +437,12 @@ function resultOfRun(
         : withExecutedModelNote(text, run.modelSelection.model, executedModel),
     messageId: failure === undefined ? (message?.id ?? turnItem?.messageId ?? null) : null,
     turnItemId: failure?.id ?? turnItem?.id ?? null,
+    failure:
+      failure?.type === "error"
+        ? failure.failure
+        : run.status === "failed"
+          ? unclassifiedTaskFailure(FAILED_WITHOUT_ERROR)
+          : null,
     replyBeforeFailureId: reportBeforeFailure === undefined ? null : (turnItem?.id ?? null),
   };
 }

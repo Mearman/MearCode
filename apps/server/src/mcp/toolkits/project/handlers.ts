@@ -25,6 +25,7 @@ import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
+import { MAX_HANDOFF_BUNDLE_BYTES } from "../../../peer/handoff/HandoffGit.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import { resolveTarget } from "../../../pullRequest/pullRequestTarget.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
@@ -65,6 +66,7 @@ import {
   newCommandId,
   readCaller,
   resolveProjectId,
+  settingsFailure,
   unavailable,
 } from "../../threadAccess.ts";
 import { ThreadToolkit } from "../thread/tools.ts";
@@ -73,7 +75,7 @@ import { ProjectToolkit } from "./tools.ts";
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
 
 function projectFailure(error: Project.ProjectServiceError) {
-  if (error._tag === "ProjectOperationError") return unavailable();
+  if (error._tag === "ProjectOperationError") return settingsFailure(error);
   const message =
     error._tag === "ProjectInvalidError"
       ? error.detail
@@ -890,6 +892,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             interactionMode,
             linkOrigin,
             ...(workspace === undefined ? {} : { workspace }),
+            sessions: {
+              cwd,
+              maxBytes: MAX_HANDOFF_BUNDLE_BYTES,
+              file: (attachmentId) => handoffs.sessionFile(attachmentId, uploadOwner),
+            },
           })
           .pipe(
             Effect.mapError(

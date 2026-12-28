@@ -45,7 +45,7 @@ export interface StoryProviderConfig {
   readonly rollbackKeepsBackgroundWork?: true;
   /** Gets the session it is asked for, so that one session can be busy beside an idle one. */
   readonly hasPendingBackgroundWork?: (session: ProviderSessionId) => Effect.Effect<boolean>;
-  /** For a provider whose session serves several threads. */
+  /** As Claude and Codex answer for one thread. A settle leaves the thread's task list while true. */
   readonly hasPendingBackgroundWorkForThread?: NonNullable<
     ProviderAdapter.ProviderAdapterSessionRuntime["hasPendingBackgroundWorkForThread"]
   >;
@@ -54,6 +54,8 @@ export interface StoryProviderConfig {
   readonly continuationKey?: string;
   readonly planSelectionTransition?: ProviderAdapter.ProviderAdapter["Service"]["planSelectionTransition"];
   readonly needsOwnTurn?: ProviderAdapter.ProviderAdapter["Service"]["needsOwnTurn"];
+  /** Runs as a session closes, when a provider whose process a Force stop cannot kill ends its agent. */
+  readonly onSessionClose?: Effect.Effect<void>;
   /** Sessions offer background compaction; the stub never expects it to be called. */
   readonly prepareCompaction?: true;
 }
@@ -122,6 +124,9 @@ export const make = (input: {
           model: session.modelSelection.model,
           cwd: session.runtimePolicy.cwd,
         });
+      }
+      if (input.config.onSessionClose !== undefined) {
+        yield* Effect.addFinalizer(() => input.config.onSessionClose!);
       }
       const now = yield* DateTime.now;
       const events = yield* Queue.unbounded<

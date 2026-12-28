@@ -95,6 +95,7 @@ import {
 } from "./RestartBackgroundNote.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as KeyedHolds from "./KeyedHolds.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -325,6 +326,11 @@ export interface ProviderSessionManagerV2Shape {
   readonly isLive: (providerSessionId: ProviderSessionId) => Effect.Effect<boolean>;
   /** The threads that a live session serves. */
   readonly attachedThreadIds: Effect.Effect<ReadonlySet<ThreadId>>;
+  /**
+   * Waits for the releases of this session that are under way. A session stops being live before
+   * its process has ended.
+   */
+  readonly awaitReleases: (providerSessionId: ProviderSessionId) => Effect.Effect<void>;
   readonly close: (
     providerSessionId: ProviderSessionId,
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
@@ -755,6 +761,7 @@ export const layerWithOptions = (
           }),
       );
       const sessions = yield* Ref.make(new Map<string, LiveSessionEntry>());
+      const releasesUnderWay = KeyedHolds.make<string>();
       // Retry per released entry; reusing ids must not lose cleanup for earlier threads.
       const releaseRecordRetries = yield* FiberSet.make();
       const releaseCleanups = yield* FiberSet.make();
@@ -2067,7 +2074,7 @@ export const layerWithOptions = (
         return closeExit;
       });
 
-      const releaseEntry = (input: {
+      const releaseHeldEntry = (input: {
         readonly providerSessionId: ProviderSessionId;
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
@@ -2193,6 +2200,14 @@ export const layerWithOptions = (
               }),
             ),
           ),
+        );
+
+      const releaseEntry = (input: Parameters<typeof releaseHeldEntry>[0]) =>
+        Effect.acquireUseRelease(
+          // Held before the entry goes, so a session that is no longer live has its release here.
+          releasesUnderWay.hold(sessionKey(input.providerSessionId)),
+          () => releaseHeldEntry(input),
+          (released) => released,
         );
 
       const releaseIfStillIdle = Effect.fn("ProviderSessionManager.releaseIfStillIdle")(
@@ -4432,6 +4447,8 @@ export const layerWithOptions = (
               new Set([...current.values()].flatMap((entry) => [...entry.attachedThreadIds])),
           ),
         ),
+        awaitReleases: (providerSessionId) =>
+          releasesUnderWay.awaitReleased(sessionKey(providerSessionId)),
         get: Effect.fn("ProviderSessionManager.get")(
           function* (providerSessionId, options) {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
