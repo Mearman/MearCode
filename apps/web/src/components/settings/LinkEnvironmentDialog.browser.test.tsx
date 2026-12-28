@@ -114,6 +114,34 @@ describe("LinkEnvironmentDialog", () => {
     });
   });
 
+  it("makes a link again where it is, and at another address alone when one is entered", async () => {
+    const relink = {
+      environmentId: vmId,
+      label: "vm",
+      urls: ["http://127.0.0.1:4100", "https://vm.example.ts.net"],
+      access: "auto" as const,
+    };
+    for (const entered of [undefined, "https://vm.new.example"]) {
+      await using _screen = await renderDialog({ choice: vmId, relink });
+      if (entered !== undefined) {
+        await userEvent.fill(page.getByPlaceholder("https://box.example.ts.net"), entered);
+      }
+      await userEvent.fill(page.getByPlaceholder("Paste the code"), "CODE");
+      await userEvent.click(page.getByRole("button", { name: "Link", exact: true }));
+
+      await vi.waitFor(() => expect(mocks.link).toHaveBeenCalledOnce());
+      expect(linkInput()).toEqual({
+        ...(entered === undefined
+          ? { url: relink.urls[0], alternateUrls: [relink.urls[1]] }
+          : { url: entered }),
+        expectedEnvironmentId: vmId,
+        expectedLabel: "vm",
+        pairingCode: "CODE",
+        access: "auto",
+      });
+    }
+  });
+
   it("still names the map machine when its address only gains surrounding spaces", async () => {
     await using _screen = await renderDialog();
 

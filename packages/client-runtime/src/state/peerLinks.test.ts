@@ -30,6 +30,9 @@ import { v2MessageRow, v2Projection, v2ThreadId } from "./orchestrationV2TestFix
 import {
   createPeerLinkEnvironmentAtoms,
   linkThroughRoutes,
+  peerLinkHealth,
+  peerLinkHealthText,
+  peerLinkOffersRelink,
   threadAwaitsAdoption,
 } from "./peerLinks.ts";
 
@@ -176,6 +179,35 @@ const link = (target: string, overrides: Partial<PeerLinkSummary> = {}): PeerLin
   ...overrides,
 });
 
+describe("peerLinkHealth", () => {
+  const state = (overrides: Partial<PeerLinkSummary>) => {
+    const health = peerLinkHealth(link("box", overrides), now);
+    return [health.kind, peerLinkOffersRelink(health), peerLinkHealthText(health)];
+  };
+
+  it("calls a link working only when it was accepted, and offers to renew one that is not", () => {
+    expect(state({ check: "accepted" })).toEqual(["reachable", false, "Reachable"]);
+    // A stock server sends no check.
+    expect(state({})).toEqual(["reachable", false, "Reachable"]);
+    expect(state({ status: "unreachable", check: "refused", lastError: "Refused." })).toEqual([
+      "revoked",
+      true,
+      expect.stringContaining("no longer accepts this link"),
+    ]);
+    expect(state({ check: "unverified" })).toEqual([
+      "unchecked",
+      true,
+      expect.stringContaining("does not prove who answers"),
+    ]);
+    expect(state({ check: "unchecked" })[0]).toBe("unchecked");
+    expect(state({ status: "unreachable" })).toEqual([
+      "unreachable",
+      false,
+      "Not answering right now.",
+    ]);
+  });
+});
+
 describe("linkThroughRoutes", () => {
   it("offers only machines another environment reaches over a full-access link that answers", () => {
     const routes = linkThroughRoutes({
@@ -185,11 +217,12 @@ describe("linkThroughRoutes", () => {
         {
           environmentId: id("via"),
           links: [
-            link("open"),
+            link("open", { check: "unverified" }),
             link("source"),
             link("supervised", { access: "approval-required" }),
             link("down", { status: "unreachable" }),
             link("lapsed", { expiresAt: now }),
+            link("revoked", { status: "unreachable", check: "refused" }),
           ],
         },
         { environmentId: id("later"), links: [link("open")] },

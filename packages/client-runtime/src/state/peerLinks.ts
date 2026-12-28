@@ -16,6 +16,8 @@ import * as Stream from "effect/Stream";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { mSource, msg, part, plural } from "gt-i18n";
+import type { M } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
@@ -374,24 +376,79 @@ const EXPIRY_WARNING_DAYS = 5;
 
 export type PeerLinkHealth =
   | { readonly kind: "reachable"; readonly expiresInDays: number | null }
+  /**
+   * Answers, and nobody checked that it still accepts the link. `proven` is whether one of its
+   * addresses proves who answers there.
+   */
+  | { readonly kind: "unchecked"; readonly proven: boolean }
   | { readonly kind: "unreachable"; readonly detail: string | null }
   | { readonly kind: "failing"; readonly detail: string }
+  /** The machine refuses the link. */
+  | { readonly kind: "revoked" }
   | { readonly kind: "expired" };
 
 /**
- * Listing only checks that the peer answers, so a link whose last call failed
- * (the peer revoked it, say) is `failing` with the recorded reason; the next
- * successful call clears it.
+ * A link whose last call failed is `failing` with the recorded reason; the next successful call
+ * clears it. A server from before links were checked only says whether the machine answers.
  */
 export function peerLinkHealth(link: PeerLinkSummary, now: DateTime.Utc): PeerLinkHealth {
   if (link.status === "expired" || DateTime.isLessThanOrEqualTo(link.expiresAt, now)) {
     return { kind: "expired" };
   }
+  if (link.check === "refused") return { kind: "revoked" };
   if (link.status === "unreachable") return { kind: "unreachable", detail: link.lastError };
   if (link.lastError !== null) return { kind: "failing", detail: link.lastError };
   const days = Math.ceil(Duration.toDays(DateTime.distance(now, link.expiresAt)));
-  return { kind: "reachable", expiresInDays: days <= EXPIRY_WARNING_DAYS ? days : null };
+  if (days <= EXPIRY_WARNING_DAYS) return { kind: "reachable", expiresInDays: days };
+  return link.check === "unverified" || link.check === "unchecked"
+    ? { kind: "unchecked", proven: link.check === "unchecked" }
+    : { kind: "reachable", expiresInDays: null };
 }
+
+/** Whether the machine answers, with nothing known against the link. */
+export const linkAnswers = (health: PeerLinkHealth): boolean =>
+  health.kind === "reachable" || health.kind === "unchecked";
+
+/** What a link's health means for the user, in a sentence. */
+export function peerLinkHealthText(health: PeerLinkHealth, resolve: M = mSource): string {
+  switch (health.kind) {
+    case "expired":
+      return resolve(msg("Expired. Link it again with a new pairing code."));
+    case "revoked":
+      return resolve(msg("It no longer accepts this link, which may have been revoked there."));
+    case "unreachable":
+      return health.detail ?? resolve(msg("Not answering right now."));
+    case "failing":
+      return health.detail;
+    case "unchecked":
+      return health.proven
+        ? resolve(msg("Answers, but the link was not checked."))
+        : resolve(
+            msg(
+              "Answers, but its address does not prove who answers, so the link was not checked.",
+            ),
+          );
+    case "reachable":
+      return health.expiresInDays === null
+        ? resolve(msg("Reachable"))
+        : resolve(
+            msg`${plural(
+              { days: health.expiresInDays },
+              {
+                one: part`Expires in ${{ days: health.expiresInDays }} day. Link it again to renew.`,
+                other: part`Expires in ${{ days: health.expiresInDays }} days. Link it again to renew.`,
+              },
+            )}`,
+          );
+  }
+}
+
+/**
+ * Whether a link's row offers to link again. A machine that only does not answer could not be
+ * linked now either.
+ */
+export const peerLinkOffersRelink = (health: PeerLinkHealth): boolean =>
+  health.kind !== "unreachable" && (health.kind !== "reachable" || health.expiresInDays !== null);
 
 /** A linked machine, and the environment that can get a pairing code from it. */
 export interface LinkThroughRoute {
@@ -423,7 +480,7 @@ export function linkThroughRoutes(input: {
         // oxlint-disable-next-line t3code/no-raw-link-level -- sending side: only the host knows its policy, and it decides.
         link.access !== "full-access" ||
         routes.has(link.environmentId) ||
-        peerLinkHealth(link, input.now).kind !== "reachable"
+        !linkAnswers(peerLinkHealth(link, input.now))
       ) {
         continue;
       }

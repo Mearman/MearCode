@@ -4,6 +4,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import type {
+  PeerLinkCreateInput,
   PeerLinkRequestAnswerInput,
   PeerLinkName,
   PeerLinkSummary,
@@ -128,10 +129,14 @@ const isLoopbackUrl = (url: string) => {
   return hostname !== undefined && isLocalLoopbackHost(hostname);
 };
 
+/** Whether a link can be used as it is: neither run out nor refused by the machine. */
+export const linkStands = (link: Pick<PeerLinkSummary, "status" | "check">): boolean =>
+  link.status !== "expired" && link.check !== "refused";
+
 /**
  * The catalog's machines other than the thread's own, in catalog order, then those only T3
- * Connect knows. `links` are the thread environment's; an expired one no longer counts as
- * linked. `connect` is what relay discovery found, and a server reaches a machine there as a
+ * Connect knows. `links` are the thread environment's; an expired or refused one no longer
+ * counts as linked. `connect` is what relay discovery found, and a server reaches a machine there as a
  * browser does, so its Connect address is usable.
  */
 export function linkableMachines(input: {
@@ -140,11 +145,11 @@ export function linkableMachines(input: {
   >;
   /** Null lists every machine, for a view that is not about one environment. */
   readonly threadEnvironmentId: EnvironmentId | null;
-  readonly links: ReadonlyArray<Pick<PeerLinkSummary, "environmentId" | "status">>;
+  readonly links: ReadonlyArray<Pick<PeerLinkSummary, "environmentId" | "status" | "check">>;
   readonly connect: ReadonlyMap<string, RelayDiscoveredEnvironment>;
 }): ReadonlyArray<LinkableMachine> {
   const linkedIds = new Set(
-    input.links.flatMap((link) => (link.status === "expired" ? [] : [link.environmentId])),
+    input.links.flatMap((link) => (linkStands(link) ? [link.environmentId] : [])),
   );
   const saved = input.environments
     .filter((environment) => environment.environmentId !== input.threadEnvironmentId)
@@ -206,6 +211,40 @@ export function linkableMachines(input: {
     });
   return [...saved, ...connectOnly];
 }
+
+/** A link to make again: the machine, where the link goes and the access it gives. */
+export type LinkToRenew = Pick<PeerLinkSummary, "environmentId" | "label" | "urls" | "access">;
+
+/**
+ * The machine of a link that is made again, picked in the link dialog. It is linked where the
+ * link already goes, loopback included, and at the addresses this client knows for it.
+ */
+export function machineToRelink(
+  link: LinkToRenew,
+  machines: ReadonlyArray<LinkableMachine>,
+): LinkableMachine {
+  const known = machines.find((machine) => machine.environmentId === link.environmentId);
+  return {
+    machine: "server",
+    connected: false,
+    connectOnly: false,
+    saved: null,
+    ...known,
+    environmentId: link.environmentId,
+    label: known?.label ?? link.label,
+    // Not yet, for the dialog: the link it has is the one to replace.
+    linked: false,
+    urls: [...new Set([...link.urls, ...(known?.urls ?? [])])],
+  };
+}
+
+/**
+ * Whether the address in the dialog is another than the link's own. The machine is then linked at
+ * that one alone, which replaces the saved addresses, with a code the user fetched: this client
+ * cannot tell who answers there.
+ */
+export const relinksElsewhere = (link: LinkToRenew, address: string): boolean =>
+  address.trim() !== (link.urls[0] ?? "");
 
 const words = (text: string) =>
   ` ${text
@@ -507,24 +546,45 @@ export function linkRequestDisplay(
   }
 }
 
+/** What the user settled on in a link dialog. */
+export type LinkDialogAnswer =
+  | {
+      readonly type: "link";
+      /** The machine picked, or an address typed in its place. */
+      readonly target:
+        | Pick<LinkableMachine, "environmentId" | "label" | "urls">
+        | { readonly url: string };
+      readonly access: AuthMcpClientAccess;
+      readonly pairingCode: string;
+    }
+  | { readonly type: "use-existing"; readonly environmentId: EnvironmentId }
+  | { readonly type: "decline" };
+
+/** The request that makes the link settled on in a dialog no agent asked for; null as below. */
+export function linkCreateInput(answer: LinkDialogAnswer): PeerLinkCreateInput | null {
+  if (answer.type !== "link") return null;
+  const pairingCode = answer.pairingCode.trim();
+  const { target, access } = answer;
+  const [url, ...alternateUrls] = "url" in target ? [target.url.trim()] : target.urls;
+  if (pairingCode.length === 0 || !url) return null;
+  return {
+    url,
+    ...(alternateUrls.length === 0 ? {} : { alternateUrls }),
+    ...("url" in target
+      ? {}
+      : { expectedEnvironmentId: target.environmentId, expectedLabel: target.label }),
+    pairingCode,
+    access,
+  };
+}
+
 /**
  * Builds the RPC payload for an answer. A link with a blank code returns null,
  * since the server rejects it; callers keep Link disabled instead.
  */
 export function linkRequestAnswerInput(
   item: Pick<LinkRequestItem, "id" | "threadId">,
-  answer:
-    | {
-        readonly type: "link";
-        /** The machine picked, or an address typed in its place. */
-        readonly target:
-          | Pick<LinkableMachine, "environmentId" | "label" | "urls">
-          | { readonly url: string };
-        readonly access: AuthMcpClientAccess;
-        readonly pairingCode: string;
-      }
-    | { readonly type: "use-existing"; readonly environmentId: EnvironmentId }
-    | { readonly type: "decline" },
+  answer: LinkDialogAnswer,
 ): PeerLinkRequestAnswerInput | null {
   const base = { threadId: item.threadId, turnItemId: item.id };
   if (answer.type !== "link") return { ...base, answer };
@@ -554,6 +614,7 @@ export function linkRequestAnswerInput(
 /** Failures whose message is written for the user and never echoes the request payload. */
 const USER_FACING_FAILURE_TAGS = new Set([
   "PeerLinkRequestError",
+  "PeerLinkError",
   "EnvironmentAuthorizationError",
   "PeerPairingCodeError",
 ]);

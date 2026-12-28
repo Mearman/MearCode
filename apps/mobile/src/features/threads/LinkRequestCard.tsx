@@ -6,6 +6,11 @@ import {
   type LinkPairing,
   type LinkPairingInput,
   linkPairing,
+  type LinkDialogAnswer,
+  linkCreateInput,
+  type LinkToRenew,
+  machineToRelink,
+  relinksElsewhere,
   staleLinkChoices,
   linkPairingNotice,
   linkRequestAnswerInput,
@@ -18,6 +23,7 @@ import {
   rankMachinesByHint,
 } from "@t3tools/client-runtime/link-request";
 import {
+  type AtomCommandResult,
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
@@ -72,7 +78,7 @@ const accessLabel = (access: AuthMcpClientAccess, resolve: MessageResolver) => {
 const LINK_SYMBOL: AppSymbolName = { ios: "link", android: "desktop_windows" };
 
 /** Whether the agent left the machine for the user to pick. */
-const picksMachine = (item: LinkRequestItem) =>
+const picksMachine = (item: Pick<LinkRequestItem, "environmentId" | "url">) =>
   item.environmentId === undefined && item.url === undefined;
 
 /**
@@ -212,15 +218,75 @@ function LinkRequestSheet(props: {
   readonly item: LinkRequestItem;
   readonly onClose: () => void;
 }) {
+  const answer = useAtomCommand(peerLinkEnvironment.answerRequest, {
+    label: "answer link request",
+    // The failure cause holds the request, and with it the code; keep it out of the console.
+    reportFailure: false,
+    reportDefect: false,
+  });
+  return (
+    <LinkSheet
+      environmentId={props.environmentId}
+      item={props.item}
+      relink={null}
+      onClose={props.onClose}
+      send={async (settled) => {
+        const input = linkRequestAnswerInput(props.item, settled);
+        return input === null ? null : answer({ environmentId: props.environmentId, input });
+      }}
+    />
+  );
+}
+
+/** Makes one of the environment's links again, at the access it has unless the user picks another. */
+export function LinkAgainSheet(props: {
+  readonly environmentId: EnvironmentId;
+  readonly link: LinkToRenew;
+  readonly onClose: () => void;
+}) {
+  const { link } = props;
+  const create = useAtomCommand(peerLinkEnvironment.link, {
+    label: "link environment again",
+    // As above: the cause would hold the code.
+    reportFailure: false,
+    reportDefect: false,
+  });
+  return (
+    <LinkSheet
+      environmentId={props.environmentId}
+      item={{ environmentId: link.environmentId, requestedAccess: link.access }}
+      relink={link}
+      onClose={props.onClose}
+      send={async (settled) => {
+        const input = linkCreateInput(settled);
+        return input === null ? null : create({ environmentId: props.environmentId, input });
+      }}
+    />
+  );
+}
+
+function LinkSheet(props: {
+  readonly environmentId: EnvironmentId;
+  readonly item: Pick<LinkRequestItem, "environmentId" | "url" | "hint" | "requestedAccess">;
+  /** The link to make again; only its machine can be linked then. */
+  readonly relink: LinkToRenew | null;
+  /** Null when what was settled on lacks an address or a code. */
+  readonly send: (answer: LinkDialogAnswer) => Promise<AtomCommandResult<unknown, unknown> | null>;
+  readonly onClose: () => void;
+}) {
   const gt = useGT();
   const m = useMessages();
-  const { item } = props;
+  const { item, relink } = props;
   const insets = useSafeAreaInsets();
   const pickMachine = picksMachine(item);
   const listed = useLinkableMachines(props.environmentId, true);
-  const machines = useMemo(() => rankMachinesByHint(listed, item.hint), [listed, item.hint]);
+  const machines = useMemo(
+    () =>
+      relink === null ? rankMachinesByHint(listed, item.hint) : [machineToRelink(relink, listed)],
+    [listed, item.hint, relink],
+  );
   const [choice, setChoice] = useState<string | null>(null);
-  const [address, setAddress] = useState(item.url ?? "");
+  const [address, setAddress] = useState(relink?.urls[0] ?? item.url ?? "");
   const [access, setAccess] = useState<AuthMcpClientAccess>(() => linkRequestDefaultAccess(item));
   // Kept with the target it was pasted for, so it never goes to another machine or address.
   const [pasted, setPasted] = useState({ key: "", code: "" });
@@ -231,12 +297,6 @@ function LinkRequestSheet(props: {
   const [mintFailed, setMintFailed] = useState<ReadonlySet<EnvironmentId>>(new Set());
   // Submit then a tap can both run before a re-render; this guard is synchronous.
   const inFlight = useRef(false);
-  const answer = useAtomCommand(peerLinkEnvironment.answerRequest, {
-    label: "answer link request",
-    // The failure cause holds the request, and with it the code; keep it out of the console.
-    reportFailure: false,
-    reportDefect: false,
-  });
   const selected = choice ?? linkRequestInitialMachine(item, machines);
   const target = linkRequestTarget(item, machines, selected, m);
   const targetName =
@@ -250,7 +310,9 @@ function LinkRequestSheet(props: {
   const mayMint = useEnvironmentScope(targetId, AuthAccessWriteScope);
   const mintDenied = useEnvironmentScopeDenied(targetId, AuthAccessWriteScope);
   const needsAddress =
-    target.kind === "address" || (target.kind === "machine" && target.urls.length === 0);
+    target.kind === "address" ||
+    (target.kind === "machine" &&
+      (target.urls.length === 0 || (relink !== null && relinksElsewhere(relink, address))));
   const machine = machines.find((candidate) => candidate.environmentId === targetId);
   const targetKey = `${targetId ?? target.kind}\n${needsAddress ? address.trim() : ""}`;
   const pairingCode = pasted.key === targetKey ? pasted.code : "";
@@ -280,13 +342,10 @@ function LinkRequestSheet(props: {
     (useExisting ||
       ((!needsAddress || address.trim().length > 0) && (canMint || pairingCode.trim().length > 0)));
 
-  const prepareAnswer = async () => {
+  const prepareAnswer = async (): Promise<LinkDialogAnswer | null> => {
     if (target.kind === "none") return null;
     if (target.kind === "machine" && target.linked) {
-      return linkRequestAnswerInput(item, {
-        type: "use-existing",
-        environmentId: target.environmentId,
-      });
+      return { type: "use-existing", environmentId: target.environmentId };
     }
     let code = pairingCode;
     if (canMint && targetId !== null) {
@@ -298,12 +357,17 @@ function LinkRequestSheet(props: {
       }
       code = minted.success;
     }
-    return linkRequestAnswerInput(item, {
+    return {
       type: "link",
-      target: target.kind === "machine" && target.urls.length > 0 ? target : { url: address },
+      target:
+        target.kind === "machine" && !needsAddress
+          ? target
+          : target.kind === "machine" && relink !== null
+            ? { ...target, urls: [address.trim()] }
+            : { url: address },
       access,
       pairingCode: code,
-    });
+    };
   };
 
   const submit = async () => {
@@ -311,9 +375,8 @@ function LinkRequestSheet(props: {
     inFlight.current = true;
     setBusy(true);
     setError(null);
-    const input = await prepareAnswer();
-    const result =
-      input === null ? null : await answer({ environmentId: props.environmentId, input });
+    const settled = await prepareAnswer();
+    const result = settled === null ? null : await props.send(settled);
     inFlight.current = false;
     setBusy(false);
     if (result === null) return;
@@ -400,7 +463,7 @@ function LinkRequestSheet(props: {
             />
           </SettingsSection>
         ) : null}
-        {needsAddress && item.url === undefined ? (
+        {(needsAddress || relink !== null) && item.url === undefined ? (
           <View className="gap-2">
             <TextInput
               accessibilityLabel={gt`Address`}
@@ -413,7 +476,14 @@ function LinkRequestSheet(props: {
               keyboardType="url"
               spellCheck={false}
             />
-            {target.kind === "machine" ? (
+            {relink !== null ? (
+              <Text className="font-sans text-xs text-foreground-muted">
+                <T>
+                  Enter an https address to link at that one alone. It proves who answers, and
+                  replaces the saved addresses.
+                </T>
+              </Text>
+            ) : target.kind === "machine" ? (
               <Text className="font-sans text-xs text-foreground-muted">
                 <T>
                   This app has no address for <Var>{target.label}</Var> that another machine can

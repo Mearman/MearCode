@@ -7,6 +7,11 @@ import {
   type LinkPairing,
   type LinkPairingInput,
   linkPairing,
+  type LinkDialogAnswer,
+  linkCreateInput,
+  type LinkToRenew,
+  machineToRelink,
+  relinksElsewhere,
   staleLinkChoices,
   linkPairingNotice,
   linkRequestAnswerInput,
@@ -19,6 +24,7 @@ import {
   rankMachinesByHint,
 } from "@t3tools/client-runtime/link-request";
 import {
+  type AtomCommandResult,
   isAtomCommandInterrupted,
   runAtomCommand,
   squashAtomCommandFailure,
@@ -102,7 +108,7 @@ const accessLabel = (access: AuthMcpClientAccess, resolve: MessageResolver) => {
 };
 
 /** Whether the agent left the machine for the user to pick. */
-const picksMachine = (item: LinkRequestItem) =>
+const picksMachine = (item: Pick<LinkRequestItem, "environmentId" | "url">) =>
   item.environmentId === undefined && item.url === undefined;
 
 const declineOptions = { reportFailure: false, reportDefect: false } as const;
@@ -184,7 +190,14 @@ function PendingLinkRequest(props: {
             tone="primary"
             fullWidth
             disabled={declining}
-            onPress={() => openLinkRequestSheet({ environmentId: props.environmentId, item })}
+            onPress={() =>
+              openLinkSheet({
+                environmentId: props.environmentId,
+                item,
+                relink: null,
+                send: (settled) => sendAnswer(props.environmentId, item, settled),
+              })
+            }
           />
           <View layout={{ flexDirection: "row", justifyContent: "flex-end" }}>
             <Pressable
@@ -209,7 +222,31 @@ function PendingLinkRequest(props: {
   );
 }
 
-type SheetTarget = { readonly environmentId: EnvironmentId; readonly item: LinkRequestItem };
+interface SheetTarget {
+  readonly environmentId: EnvironmentId;
+  readonly item: Pick<LinkRequestItem, "environmentId" | "url" | "hint" | "requestedAccess">;
+  /** The link to make again; only its machine can be linked then. */
+  readonly relink: LinkToRenew | null;
+  /** Null when what was settled on lacks an address or a code. */
+  readonly send: (answer: LinkDialogAnswer) => Promise<AtomCommandResult<unknown, unknown> | null>;
+}
+
+const sendAnswer = async (
+  environmentId: EnvironmentId,
+  item: LinkRequestItem,
+  settled: LinkDialogAnswer,
+) => {
+  const input = linkRequestAnswerInput(item, settled);
+  return input === null
+    ? null
+    : runAtomCommand(
+        appAtomRegistry,
+        peerLinkEnvironment.answerRequest,
+        { environmentId, input },
+        // The failure cause holds the request, and with it the code; keep it out of the console.
+        declineOptions,
+      );
+};
 
 // One native sheet, reused; `session` tells an answer that lands after a close not to dismiss.
 const sheetTargetAtom = Atom.make<(SheetTarget & { readonly session: number }) | null>(null).pipe(
@@ -220,7 +257,27 @@ let native: T3UIKit | undefined;
 let sessions = 0;
 const uikit = () => (native ??= new T3UIKit());
 
-function openLinkRequestSheet(target: SheetTarget) {
+/** Makes one of the environment's links again, at the access it has unless the user picks another. */
+export function openLinkAgainSheet(environmentId: EnvironmentId, link: LinkToRenew) {
+  openLinkSheet({
+    environmentId,
+    item: { environmentId: link.environmentId, requestedAccess: link.access },
+    relink: link,
+    send: async (settled) => {
+      const input = linkCreateInput(settled);
+      return input === null
+        ? null
+        : runAtomCommand(
+            appAtomRegistry,
+            peerLinkEnvironment.link,
+            { environmentId, input },
+            declineOptions,
+          );
+    },
+  });
+}
+
+function openLinkSheet(target: SheetTarget) {
   const session = ++sessions;
   appAtomRegistry.set(sheetTargetAtom, { ...target, session });
   // Connect hosts are listed only once something asked for them, so ask on open.
@@ -240,9 +297,11 @@ function openLinkRequestSheet(target: SheetTarget) {
     );
   }
   const title =
-    picksMachine(target.item) || target.item.url === undefined
-      ? mNow(msg("Link a machine"))
-      : mNow(msg`Link ${{ targetName: linkDestination(target.item.url) }}`);
+    target.relink !== null
+      ? mNow(msg`Link ${{ targetName: target.relink.label }}`)
+      : picksMachine(target.item) || target.item.url === undefined
+        ? mNow(msg("Link a machine"))
+        : mNow(msg`Link ${{ targetName: linkDestination(target.item.url) }}`);
   uikit().presentSheet(
     sheet,
     title,
@@ -266,10 +325,12 @@ function LinkSheetContent() {
   const target = useAtomValue(sheetTargetAtom);
   // Keyed by session: each opening starts with its own choices and an empty code.
   return target === null ? null : (
-    <LinkRequestSheet
+    <LinkSheet
       key={target.session}
       environmentId={target.environmentId}
       item={target.item}
+      relink={target.relink}
+      send={target.send}
       onClose={() => closeLinkRequestSheet(target.session)}
     />
   );
@@ -277,18 +338,16 @@ function LinkSheetContent() {
 
 const NO_PREPARED_CONNECTION = Atom.make(Option.none<unknown>());
 
-function LinkRequestSheet(props: {
-  readonly environmentId: EnvironmentId;
-  readonly item: LinkRequestItem;
-  readonly onClose: () => void;
-}) {
+function LinkSheet(props: SheetTarget & { readonly onClose: () => void }) {
   const theme = useTheme();
   const m = useMessages();
-  const { item } = props;
+  const { item, relink } = props;
   const pickMachine = picksMachine(item);
-  const machines = rankMachinesByHint(useLinkableMachines(props.environmentId), item.hint);
+  const listed = useLinkableMachines(props.environmentId);
+  const machines =
+    relink === null ? rankMachinesByHint(listed, item.hint) : [machineToRelink(relink, listed)];
   const [choice, setChoice] = useState<string | null>(null);
-  const [address, setAddress] = useState(item.url ?? "");
+  const [address, setAddress] = useState(relink?.urls[0] ?? item.url ?? "");
   const [access, setAccess] = useState<AuthMcpClientAccess>(() => linkRequestDefaultAccess(item));
   // A credential: kept out of state, so only whether one is typed re-renders. It stays with
   // the target it was pasted for, so it never goes to another machine or address.
@@ -318,7 +377,9 @@ function LinkRequestSheet(props: {
   const mayMint = useEnvironmentScope(targetId, AuthAccessWriteScope);
   const mintDenied = useEnvironmentScopeDenied(targetId, AuthAccessWriteScope);
   const needsAddress =
-    target.kind === "address" || (target.kind === "machine" && target.urls.length === 0);
+    target.kind === "address" ||
+    (target.kind === "machine" &&
+      (target.urls.length === 0 || (relink !== null && relinksElsewhere(relink, address))));
   const machine = machines.find((candidate) => candidate.environmentId === targetId);
   const targetKey = `${targetId ?? target.kind}\n${needsAddress ? address.trim() : ""}`;
   // The code field remounts empty for another target, so a code typed for an earlier one is
@@ -350,13 +411,10 @@ function LinkRequestSheet(props: {
     target.kind !== "none" &&
     (useExisting || ((!needsAddress || address.trim().length > 0) && (canMint || hasCode)));
 
-  const prepareAnswer = async () => {
+  const prepareAnswer = async (): Promise<LinkDialogAnswer | null> => {
     if (target.kind === "none") return null;
     if (target.kind === "machine" && target.linked) {
-      return linkRequestAnswerInput(item, {
-        type: "use-existing",
-        environmentId: target.environmentId,
-      });
+      return { type: "use-existing", environmentId: target.environmentId };
     }
     let code = pairingCode.current.key === targetKey ? pairingCode.current.code : "";
     if (canMint && targetId !== null) {
@@ -368,12 +426,17 @@ function LinkRequestSheet(props: {
       }
       code = minted.success;
     }
-    return linkRequestAnswerInput(item, {
+    return {
       type: "link",
-      target: target.kind === "machine" && target.urls.length > 0 ? target : { url: address },
+      target:
+        target.kind === "machine" && !needsAddress
+          ? target
+          : target.kind === "machine" && relink !== null
+            ? { ...target, urls: [address.trim()] }
+            : { url: address },
       access,
       pairingCode: code,
-    });
+    };
   };
 
   const submit = async () => {
@@ -381,17 +444,8 @@ function LinkRequestSheet(props: {
     inFlight.current = true;
     setBusy(true);
     setError(null);
-    const input = await prepareAnswer();
-    const result =
-      input === null
-        ? null
-        : await runAtomCommand(
-            appAtomRegistry,
-            peerLinkEnvironment.answerRequest,
-            { environmentId: props.environmentId, input },
-            // The failure cause holds the request, and with it the code; keep it out of the console.
-            declineOptions,
-          );
+    const settled = await prepareAnswer();
+    const result = settled === null ? null : await props.send(settled);
     inFlight.current = false;
     setBusy(false);
     if (result === null) return;
@@ -482,7 +536,7 @@ function LinkRequestSheet(props: {
           ]}
         </GroupedSection>
       ) : null}
-      {needsAddress && item.url === undefined ? (
+      {(needsAddress || relink !== null) && item.url === undefined ? (
         <View layout={{ gap: 8 }}>
           <RequestField
             placeholder="https://machine.tailnet.ts.net"
@@ -490,7 +544,15 @@ function LinkRequestSheet(props: {
             editable={!busy}
             onChange={setAddress}
           />
-          {target.kind === "machine" ? (
+          {relink !== null ? (
+            <RequestNote>
+              {m(
+                msg(
+                  "Enter an https address to link at that one alone. It proves who answers, and replaces the saved addresses.",
+                ),
+              )}
+            </RequestNote>
+          ) : target.kind === "machine" ? (
             <RequestNote>
               {m(
                 msg`This app has no address for ${{ label: target.label }} that another machine can reach. Enter its https or Tailscale address.`,

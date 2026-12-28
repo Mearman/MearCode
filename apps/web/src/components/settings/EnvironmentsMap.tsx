@@ -165,8 +165,9 @@ const APPEAR =
 
 /** Dashes repeat a link's health without colour, one pattern per kind of trouble. */
 function healthDash(health: PeerLinkHealth): string | undefined {
-  if (health.kind === "expired") return "1 5";
+  if (health.kind === "expired" || health.kind === "revoked") return "1 5";
   if (health.kind === "failing") return "8 3 1 3";
+  if (health.kind === "unchecked") return "12 4";
   return health.kind === "unreachable" ? "5 4" : undefined;
 }
 
@@ -176,9 +177,13 @@ const byTrouble = (left: FleetLinkEdge, right: FleetLinkEdge) =>
 
 /** A machine's outline carries its link's health too. */
 function healthBorder(health: PeerLinkHealth): string {
-  if (health.kind === "expired") return "border-dotted border-destructive/70";
+  if (health.kind === "expired" || health.kind === "revoked") {
+    return "border-dotted border-destructive/70";
+  }
   if (health.kind === "failing") return "border-destructive/70";
-  if (health.kind === "unreachable") return "border-dashed border-foreground/35";
+  if (health.kind === "unreachable" || health.kind === "unchecked") {
+    return "border-dashed border-foreground/35";
+  }
   return health.expiresInDays === null ? "border-border" : "border-warning/70";
 }
 
