@@ -126,10 +126,9 @@ const mobilePreferencesState = createMobilePreferencesState(mobilePreferencesRun
 
 export const mobilePreferencesAtom = mobilePreferencesState.preferencesAtom;
 export const saveMobilePreferences = mobilePreferencesState.savePreferences;
-/** False until the preferences have loaded. */
 export const saveThreadsAheadAtom = Atom.make((get): boolean => {
   const preferences = get(mobilePreferencesAtom);
-  return AsyncResult.isSuccess(preferences) && preferences.value.saveThreadsAhead !== false;
+  return AsyncResult.isSuccess(preferences) && preferences.value.saveThreadsAhead === true;
 });
 
 export const usageLimitsShowUsedAtom = Atom.make((get): boolean | null => {

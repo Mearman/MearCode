@@ -66,6 +66,20 @@ export const ThreadPages = {
       }),
     ),
 
+  /** Waits until the machine's page of `id` could not be had. */
+  awaitUnavailable: (box: HostRef, id: string): StoryStep =>
+    doStep(`${id} could not be had`, (state: ClientStoryState) =>
+      Effect.gen(function* () {
+        const { handled } = store.get(state);
+        if (handled === undefined) throw new Error("ThreadPages.start has not run");
+        expect(yield* Queue.take(handled)).toEqual({
+          environmentId: box.environmentId,
+          threadId: id,
+          result: "unavailable",
+        });
+      }),
+    ),
+
   /** Waits until this many more pages were asked for, and expects each machine's in this order. */
   awaitSaved: (
     ...expected: ReadonlyArray<readonly [box: HostRef, ...ids: ReadonlyArray<string>]>

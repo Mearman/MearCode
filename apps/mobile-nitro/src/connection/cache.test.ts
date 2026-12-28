@@ -177,9 +177,13 @@ describe("createThreadCopyIndex", () => {
         },
       },
     });
-  const open = (files: Map<string, string>) =>
+  const open = (files: Map<string, string>, reads: string[] = []) =>
     createThreadCopyIndex({
-      read: (path) => Effect.sync(() => files.get(path)),
+      read: (path) =>
+        Effect.sync(() => {
+          reads.push(path);
+          return files.get(path);
+        }),
       write: (path, contents) =>
         Effect.sync(() => {
           files.set(path, contents);
@@ -188,6 +192,20 @@ describe("createThreadCopyIndex", () => {
       size: (path) => Effect.sync(() => files.get(path)?.length ?? 0),
       listedThreadIds: () => Effect.succeed([ThreadId.make("old"), ThreadId.make("never-saved")]),
     });
+
+  it.effect("reads no copy from before it until the copies are listed", () =>
+    Effect.gen(function* () {
+      const files = new Map([["threads/old", text("old")]]);
+      const reads: string[] = [];
+      const index = open(files, reads);
+      files.set("threads/new", "page");
+      yield* index.put(environmentId, copy("new"));
+      yield* index.remove(environmentId, ThreadId.make("gone"));
+      expect(reads.filter((path) => path.startsWith("threads/"))).toEqual([]);
+      const listed = yield* open(files, reads).list(environmentId);
+      expect(listed.map(({ threadId }) => threadId).toSorted()).toEqual(["new", "old"]);
+    }),
+  );
 
   it.effect("finds the copies from before it, and drops those that the system cleared", () =>
     Effect.gen(function* () {

@@ -13581,7 +13581,7 @@
   "092cb92302c2d8ee": ["Synchronisierungszeit konnte nicht geladen werden: ", ["cause"]],
   "190699330e80b587": ["Synchronisierungszeit konnte nicht gespeichert werden: ", ["cause"]],
   "c04f288910b851ca": "Threads vor dem Öffnen speichern",
-  "19ae55f7d7f4334e": "Behält aktuelle, ungelesene und wartende Threads auf diesem Gerät, damit sie sich sofort öffnen und ohne Verbindung gelesen werden können. Schalte es aus, um weniger Daten zu verbrauchen.",
+  "e2bf4a2fefae6574": "Behält aktuelle, ungelesene und wartende Threads auf diesem Gerät, damit sie sich sofort öffnen und ohne Verbindung gelesen werden können. Verbraucht mehr Daten.",
   "ac2f19c5b8c88927": "Threads vor dem Öffnen speichern auf Standard zurücksetzen",
   "4e4c0f3d211a6a77": "offline Zwischenspeicher vorab laden Hintergrund Daten Bandbreite",
   "755a9fb6e4a22de6": ["Die gespeicherten Threads konnten nicht aufgelistet werden: ", ["cause"]]

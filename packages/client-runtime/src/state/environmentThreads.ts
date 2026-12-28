@@ -335,15 +335,17 @@ function hasMissingPendingQuestionCard(projection: OrchestrationV2ThreadProjecti
 const BACKGROUND_SAVE_SESSION_WAIT = "90 seconds";
 
 // Slow links are what a page is saved ahead for, and a page cut short has used the link for nothing.
-const BACKGROUND_PAGE_TIMEOUT_MS = 90_000;
+const AHEAD_PAGE_TIMEOUT_MS = 90_000;
 
 export interface SaveLatestPageOptions {
   /**
-   * Also saves the page of a thread at work. It is a point in time with its cursor, from which
-   * opening the thread goes on.
+   * Saves a page that nobody waits for: it comes after the open thread, has long enough to arrive
+   * over a slow link, and can be of a thread at work. Such a page is a point in time with its
+   * cursor, from which opening the thread goes on.
    */
-  readonly running?: boolean;
-  /** See `ThreadSnapshotLoadOptions.onBytes`. */
+  readonly ahead?: boolean;
+  /** See `ThreadSnapshotLoadOptions`. */
+  readonly onResponse?: () => void;
   readonly onBytes?: (bytes: number) => void;
 }
 
@@ -390,16 +392,24 @@ export const saveLatestThreadPage = Effect.fn("EnvironmentThreads.saveLatestThre
   // A server that does not page snapshots would answer with the whole thread.
   if (Option.isNone(config)) return { _tag: "unavailable" };
   if (config.value.threadSnapshotPagination !== true) return { _tag: "unchanged" };
-  yield* awaitLoadTurn(supervisor, session.value, "latest-page");
+  if (options.ahead === true) {
+    const isTurn = yield* Effect.raceFirst(
+      Effect.as(awaitLoadTurn(supervisor, session.value, "latest-page"), true),
+      // The open thread asks on the next session, so on a lost one its turn never ends.
+      Effect.catch(session.value.closed, () => Effect.succeed(false)),
+    );
+    if (!isTurn) return { _tag: "unavailable" };
+  }
   const result = yield* services.snapshotLoader.load(prepared.value, threadId, {
     ...(services.historyGap ? { historyGap: true } : {}),
-    timeoutMs: BACKGROUND_PAGE_TIMEOUT_MS,
+    ...(options.ahead === true ? { timeoutMs: AHEAD_PAGE_TIMEOUT_MS } : {}),
+    ...(options.onResponse === undefined ? {} : { onResponse: options.onResponse }),
     ...(options.onBytes === undefined ? {} : { onBytes: options.onBytes }),
   });
   if (result._tag === "unavailable") return { _tag: "unavailable" };
   if (result._tag === "missing" || result.history === undefined) return { _tag: "unchanged" };
   const history = historyMetaFromSnapshot({ ...result.snapshot, ...result.history });
-  if (options.running !== true && hasActiveRun(result.snapshot.projection)) {
+  if (options.ahead !== true && hasActiveRun(result.snapshot.projection)) {
     return { _tag: "unchanged" };
   }
   const environmentId = supervisor.target.environmentId;

@@ -381,7 +381,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   streamingHapticsEnabled: false,
   resizeImageAttachments: true,
   openThreadsAtLastUserMessage: false,
-  saveThreadsAhead: true,
+  saveThreadsAhead: false,
   usageLimitsShowUsed: false,
 };
 

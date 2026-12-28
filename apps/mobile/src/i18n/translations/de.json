@@ -8621,5 +8621,5 @@
   "6aa6f5c0366f2336": [["label"], ", zeigt alle Threads"],
   "33312173e5d08a50": [["label"], ", zeigt arbeitende Threads"],
   "c04f288910b851ca": "Threads vor dem Öffnen speichern",
-  "19ae55f7d7f4334e": "Behält aktuelle, ungelesene und wartende Threads auf diesem Gerät, damit sie sich sofort öffnen und ohne Verbindung gelesen werden können. Schalte es aus, um weniger Daten zu verbrauchen."
+  "e2bf4a2fefae6574": "Behält aktuelle, ungelesene und wartende Threads auf diesem Gerät, damit sie sich sofort öffnen und ohne Verbindung gelesen werden können. Verbraucht mehr Daten."
 }

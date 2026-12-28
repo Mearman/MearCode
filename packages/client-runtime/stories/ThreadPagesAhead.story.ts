@@ -11,7 +11,7 @@ import { v2ThreadShell } from "../src/state/orchestrationV2TestFixtures.ts";
 import type { HostRef } from "../testkit/story/Runner.ts";
 import * as Story from "../testkit/story/Story.ts";
 
-const { Connection, Thread, ThreadPages } = Story;
+const { Connection, Host, Thread, ThreadPages } = Story;
 
 const pagedServer = {
   serverConfig: { threadResumeCompletionMarker: true, threadSnapshotPagination: true },
@@ -120,6 +120,26 @@ describe("Spec: threads saved ahead of opening", () => {
       Story.advance("60 seconds"),
       ThreadPages.awaitSaved([box, "slow"]),
       Thread.expectHost(box, { boundedRequests: 1 }),
+    );
+  });
+
+  it.effect("stops waiting for the open thread when the connection it waits on is lost", () => {
+    const box = Thread.box("env-lost-turn", pagedServer);
+    return Story.make({ name: "lost-turn", hosts: [box] })(
+      Thread.open(box, {
+        bounded: () => Thread.boundedSnapshot(7, page(ThreadId.make("later")), 1),
+        gateStorageLoad: { threadId: Thread.THREAD_ID, gate: "saved-copy" },
+      }),
+      // Its saved copy is still loading, so it holds back everything that comes after it.
+      Thread.mount(box, Thread.THREAD_ID),
+      Thread.awaitGate(box, "saved-copy"),
+      ThreadPages.start([row(box, "later", "finished", 1)]),
+      Story.settle(),
+      Thread.expectHost(box, { boundedRequests: 0 }),
+      Host.dropSockets(box),
+      ThreadPages.awaitUnavailable(box, "later"),
+      Thread.expectHost(box, { boundedRequests: 0 }),
+      Thread.releaseGate(box, "saved-copy"),
     );
   });
 

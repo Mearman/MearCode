@@ -84,15 +84,16 @@ export const layer: Layer.Layer<
         threadId: ThreadId,
         options?: ThreadSnapshotLoader.ThreadSnapshotLoadOptions,
       ) {
-        const onBytes = options?.onBytes;
+        const { onResponse, onBytes } = options ?? {};
         const countedClient =
-          onBytes === undefined
+          onResponse === undefined && onBytes === undefined
             ? httpClient
             : HttpClient.transformResponse(
                 httpClient,
-                Effect.tap((response) =>
-                  Effect.map(response.arrayBuffer, (body) => onBytes(body.byteLength)),
-                ),
+                Effect.tap((response) => {
+                  onResponse?.();
+                  return Effect.map(response.arrayBuffer, (body) => onBytes?.(body.byteLength));
+                }),
               );
         return fetchEnvironmentBoundedThreadSnapshot({
           prepared,

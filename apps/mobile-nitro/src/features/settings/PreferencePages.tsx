@@ -240,7 +240,7 @@ export function ChatScreen() {
           title={m(msg("Save threads before you open them"))}
           description={m(
             msg(
-              "Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Turn off to use less data.",
+              "Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data.",
             ),
           )}
           value={preferences.saveThreadsAhead}

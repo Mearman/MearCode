@@ -10,7 +10,13 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
-const IndexFile = Schema.fromJsonString(Schema.Struct({ copies: Schema.Array(SavedThreadCopy) }));
+const IndexFile = Schema.fromJsonString(
+  Schema.Struct({
+    /** Whether the copies from before the index were looked for. */
+    complete: Schema.Boolean,
+    copies: Schema.Array(SavedThreadCopy),
+  }),
+);
 const decodeIndex = Schema.decodeUnknownOption(IndexFile);
 const encodeIndex = Schema.encodeSync(IndexFile);
 
@@ -18,7 +24,8 @@ type Copies = Map<ThreadId, SavedThreadCopyType>;
 
 /**
  * What each environment has saved, in one file per environment: the cache directory cannot be
- * listed. The first use in each run checks every file, since the system may have cleared some.
+ * listed. Only listing the copies checks them against their files, since the system may have
+ * cleared some, and looks for copies from before there was an index, which it has to read.
  */
 export function createThreadCopyIndex<E>(backend: {
   readonly read: (path: string) => Effect.Effect<string | undefined, E>;
@@ -33,71 +40,92 @@ export function createThreadCopyIndex<E>(backend: {
 }) {
   const path = (environmentId: EnvironmentId) =>
     `${encodeURIComponent(environmentId)}/thread-copies.json`;
-  const loaded = new Map<EnvironmentId, Copies>();
+  const loaded = new Map<EnvironmentId, { complete: boolean; copies: Copies }>();
+  const checked = new Set<EnvironmentId>();
   // Two writes of one file can finish in either order.
   const lock = Semaphore.makeUnsafe(1);
 
-  const save = (environmentId: EnvironmentId, copies: Copies) =>
-    backend.write(path(environmentId), encodeIndex({ copies: [...copies.values()] }));
+  const save = (environmentId: EnvironmentId, index: { complete: boolean; copies: Copies }) =>
+    backend.write(
+      path(environmentId),
+      encodeIndex({ complete: index.complete, copies: [...index.copies.values()] }),
+    );
 
   const load = Effect.fn("NitroCache.loadThreadIndex")(function* (environmentId: EnvironmentId) {
     const known = loaded.get(environmentId);
     if (known !== undefined) return known;
-    const stored = decodeIndex(yield* backend.read(path(environmentId)));
-    const entries = Option.isSome(stored)
-      ? yield* Effect.forEach(
-          stored.value.copies,
-          (copy) =>
-            backend
-              .size(backend.threadPath(environmentId, copy.threadId))
-              .pipe(Effect.map((bytes) => (bytes === 0 ? [] : [{ ...copy, bytes }]))),
-          { concurrency: 8 },
-        )
-      : yield* Effect.forEach(yield* backend.listedThreadIds(environmentId), (threadId) =>
-          Effect.gen(function* () {
-            const file = backend.threadPath(environmentId, threadId);
-            const bytes = yield* backend.size(file);
-            const text = bytes === 0 ? undefined : yield* backend.read(file);
-            if (text === undefined) return [];
-            const copy = describeStoredThreadCopy(text, bytes, yield* Clock.currentTimeMillis);
-            return copy === undefined ? [] : [copy];
-          }),
-        );
-    const copies: Copies = new Map(entries.flat().map((copy) => [copy.threadId, copy]));
-    loaded.set(environmentId, copies);
-    if (Option.isNone(stored)) yield* save(environmentId, copies);
-    return copies;
+    const stored = Option.getOrElse(decodeIndex(yield* backend.read(path(environmentId))), () => ({
+      complete: false,
+      copies: [],
+    }));
+    const index = {
+      complete: stored.complete,
+      copies: new Map(stored.copies.map((copy) => [copy.threadId, copy])),
+    };
+    loaded.set(environmentId, index);
+    return index;
+  });
+
+  const check = Effect.fn("NitroCache.checkThreadIndex")(function* (environmentId: EnvironmentId) {
+    const index = yield* load(environmentId);
+    if (checked.has(environmentId)) return index;
+    const sizeOf = (threadId: ThreadId) =>
+      backend.size(backend.threadPath(environmentId, threadId));
+    yield* Effect.forEach(
+      [...index.copies.values()],
+      (copy) =>
+        Effect.map(sizeOf(copy.threadId), (bytes) => {
+          if (bytes === 0) index.copies.delete(copy.threadId);
+          else index.copies.set(copy.threadId, { ...copy, bytes });
+        }),
+      { concurrency: 8, discard: true },
+    );
+    const older = index.complete ? [] : yield* backend.listedThreadIds(environmentId);
+    for (const threadId of older) {
+      if (index.copies.has(threadId)) continue;
+      const bytes = yield* sizeOf(threadId);
+      const text =
+        bytes === 0 ? undefined : yield* backend.read(backend.threadPath(environmentId, threadId));
+      if (text === undefined) continue;
+      const copy = describeStoredThreadCopy(text, bytes, yield* Clock.currentTimeMillis);
+      if (copy !== undefined) index.copies.set(threadId, copy);
+    }
+    index.complete = true;
+    checked.add(environmentId);
+    yield* save(environmentId, index);
+    return index;
   });
 
   return {
     list: (environmentId: EnvironmentId) =>
       lock.withPermits(1)(
-        load(environmentId).pipe(
-          Effect.map((copies): ReadonlyArray<SavedThreadCopyType> => [...copies.values()]),
+        check(environmentId).pipe(
+          Effect.map(({ copies }): ReadonlyArray<SavedThreadCopyType> => [...copies.values()]),
         ),
       ),
     /** Records a copy that was just written, and returns it with the size of its file. */
     put: (environmentId: EnvironmentId, copy: SavedThreadCopyType) =>
       lock.withPermits(1)(
         Effect.gen(function* () {
-          const copies = yield* load(environmentId);
+          const index = yield* load(environmentId);
           const bytes = yield* backend.size(backend.threadPath(environmentId, copy.threadId));
           const sized = { ...copy, bytes };
-          copies.set(copy.threadId, sized);
-          yield* save(environmentId, copies);
+          index.copies.set(copy.threadId, sized);
+          yield* save(environmentId, index);
           return sized;
         }),
       ),
     remove: (environmentId: EnvironmentId, threadId: ThreadId) =>
       lock.withPermits(1)(
         Effect.gen(function* () {
-          const copies = yield* load(environmentId);
-          if (copies.delete(threadId)) yield* save(environmentId, copies);
+          const index = yield* load(environmentId);
+          if (index.copies.delete(threadId)) yield* save(environmentId, index);
         }),
       ),
     /** Forgets an environment whose files are being removed. */
     forget: (environmentId: EnvironmentId) => {
       loaded.delete(environmentId);
+      checked.delete(environmentId);
     },
   };
 }

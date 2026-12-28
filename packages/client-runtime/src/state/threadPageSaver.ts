@@ -21,7 +21,7 @@ const MIB = 1024 * 1024;
 
 /** What saving ahead may use of each machine's link, and of the device. */
 export interface ThreadPageLimits {
-  /** Decompressed bytes that one machine is asked for in each window. */
+  /** Decompressed bytes that one machine is asked for in each window, urgent pages aside. */
   readonly linkBytes: number;
   readonly linkWindowMs: number;
   /**
@@ -141,8 +141,10 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
   };
   /** Ends every wait when the setting changes. */
   let switched = Deferred.makeUnsafe<void>();
-  const pause = (ms: number) =>
-    Effect.suspend(() => Deferred.await(switched).pipe(Effect.timeoutOption(ms), Effect.asVoid));
+  const pause = (until: Effect.Effect<void>) =>
+    Effect.suspend(() => Effect.raceFirst(until, Deferred.await(switched)));
+  /** Ends a machine's wait for its budget when one of its threads changed. */
+  const nudges = new Map<EnvironmentId, Deferred.Deferred<void>>();
   let seen: ReadonlyMap<string, SeenThread> = new Map();
   const versions = new Map<string, string>();
   /** The version of each row that was dealt with, also where nothing could be saved. */
@@ -208,10 +210,15 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
     return droppedAdded;
   });
 
+  /**
+   * The next thread to fetch. `urgentOnly` leaves those that a spent budget does not hold up: they
+   * wait for the person, or were just seen to finish and would be saved with `ahead` off as well.
+   */
   const nextAhead = (
     environmentId: EnvironmentId,
     held: ReadonlySet<string>,
     now: string,
+    urgentOnly: boolean,
   ): EnvironmentThreadShell | undefined => {
     const saved = copies.get(environmentId);
     const [next] = [...rows()]
@@ -224,6 +231,10 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         return copy === undefined || !savedCopyIsCurrent(copy, thread);
       })
       .map(([key, thread]) => ({ key, thread, rank: rankOf(thread, now) }))
+      .filter(
+        ({ key, rank: [tier] }) =>
+          !urgentOnly || tier === Tier.Waiting || (stopped.has(key) && tier !== Tier.PutAway),
+      )
       .sort((left, right) => before(left.rank, right.rank));
     if (next === undefined) return undefined;
     const ranked = rankedCopies(now);
@@ -259,7 +270,19 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         !view.reading.has(environmentId) &&
         pending.has(environmentId);
 
-  const work = Effect.fn("ThreadPageSaver.work")(function* (environmentId: EnvironmentId) {
+  /** With `ahead` off: the pages of threads seen to stop working, and nothing else. */
+  const saveIdle = Effect.fn("ThreadPageSaver.saveIdle")(function* (environmentId: EnvironmentId) {
+    while (view?.ahead !== true) {
+      const ref = idle.get(environmentId)?.shift();
+      if (ref === undefined) return;
+      stopped.delete(threadKey(ref));
+      yield* threads.saveLatestPage(ref);
+    }
+  });
+
+  const saveAhead = Effect.fn("ThreadPageSaver.saveAhead")(function* (
+    environmentId: EnvironmentId,
+  ) {
     yield* listCopies(environmentId);
     const machines = new Set(view?.threads.map((thread) => thread.environmentId));
     // The copies of a machine that was removed are gone, and no longer take any room.
@@ -270,27 +293,19 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
       { discard: true },
     );
     const held = new Set<string>();
-    while (mayStart(environmentId)) {
-      if (view?.ahead !== true) {
-        const ref = idle.get(environmentId)?.shift();
-        if (ref === undefined) continue;
-        stopped.delete(threadKey(ref));
-        const result = yield* threads.saveLatestPage(ref);
-        if (result._tag === "saved") {
-          copies.get(environmentId)?.set(ref.threadId, result.copy);
-          yield* makeRoom(ref);
-        }
-        continue;
-      }
+    while (view?.ahead === true && mayStart(environmentId)) {
       const nowMs = yield* Clock.currentTimeMillis;
-      const thread = nextAhead(environmentId, held, DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
-      if (thread === undefined) {
-        pending.delete(environmentId);
-        break;
-      }
+      const now = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
       const wait = budgetWait(environmentId, nowMs);
-      if (wait > 0) {
-        yield* pause(wait);
+      const thread = nextAhead(environmentId, held, now, wait > 0);
+      if (thread === undefined) {
+        if (wait === 0 || nextAhead(environmentId, held, now, false) === undefined) {
+          pending.delete(environmentId);
+          break;
+        }
+        const nudge = Deferred.makeUnsafe<void>();
+        nudges.set(environmentId, nudge);
+        yield* pause(Deferred.await(nudge).pipe(Effect.timeoutOption(wait), Effect.asVoid));
         // Readers have saved pages of their own meanwhile.
         yield* listCopies(environmentId);
         continue;
@@ -300,11 +315,14 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
       const version = versionOf(thread);
       stopped.delete(key);
       const window = spent.get(environmentId);
-      let counted = false;
+      let unfinished = 0;
       const result = yield* threads.saveLatestPage(ref, {
-        running: true,
+        ahead: true,
+        onResponse: () => {
+          unfinished += 1;
+        },
         onBytes: (bytes) => {
-          counted = true;
+          unfinished -= 1;
           if (window !== undefined) window.bytes += bytes;
         },
       });
@@ -313,12 +331,12 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         continue;
       }
       if (result._tag === "unavailable") {
-        // A page that was cut short used the link, and nothing says how much of it.
-        if (!counted && window !== undefined) window.bytes += limits.pageBytes;
+        // A page that broke off used the link, and nothing says how much of it.
+        if (window !== undefined) window.bytes += unfinished * limits.pageBytes;
         const failed = (failures.get(key) ?? 0) + 1;
         failures.set(key, failed);
         if (failed >= UNAVAILABLE_TRIES) done.set(key, version);
-        yield* pause(UNAVAILABLE_RETRY_MS);
+        yield* pause(Effect.sleep(UNAVAILABLE_RETRY_MS));
         continue;
       }
       failures.delete(key);
@@ -338,7 +356,7 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
     Effect.suspend(() => {
       if (working.has(environmentId) || !mayStart(environmentId)) return Effect.void;
       working.add(environmentId);
-      return work(environmentId).pipe(
+      return (view?.ahead === true ? saveAhead : saveIdle)(environmentId).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Stopped saving a machine's threads ahead.", cause).pipe(
             Effect.andThen(Effect.sync(() => pending.delete(environmentId))),
@@ -356,6 +374,7 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
     Effect.gen(function* () {
       const previous = view;
       view = next;
+      const changedMachines = new Set<EnvironmentId>();
       if (next.threads !== previous?.threads) {
         // Streaming changes one row at a time, and one that kept its object was looked at before.
         const changed = next.threads.filter((thread, index) => thread !== previous?.threads[index]);
@@ -365,6 +384,7 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         for (const ref of went.stopped) {
           stopped.add(threadKey(ref));
           pending.add(ref.environmentId);
+          changedMachines.add(ref.environmentId);
         }
         if (!next.ahead) {
           for (const ref of went.idle) {
@@ -379,6 +399,7 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
           versions.set(key, version);
           failures.delete(key);
           pending.add(thread.environmentId);
+          changedMachines.add(thread.environmentId);
         }
       }
       if (next.ahead) idle.clear();
@@ -398,6 +419,11 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         }
         if (joined || (next.ahead && previous?.ahead !== true)) {
           pending.add(environmentId);
+        }
+        const nudge = nudges.get(environmentId);
+        if (nudge !== undefined && changedMachines.has(environmentId)) {
+          nudges.delete(environmentId);
+          yield* Deferred.succeed(nudge, undefined);
         }
         yield* start(environmentId);
       }

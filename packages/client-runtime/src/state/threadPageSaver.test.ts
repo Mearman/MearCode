@@ -64,13 +64,18 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
   readonly limits?: Partial<ThreadPageLimits>;
   readonly stored?: ReadonlyArray<ScopedThreadRef & Partial<SavedThreadCopy>>;
   readonly open?: ReadonlyArray<ScopedThreadRef>;
+  /** Threads whose page cannot be had, and those whose page breaks off once it has begun. */
   readonly unavailable?: ReadonlySet<string>;
+  readonly cutShort?: ReadonlySet<string>;
   /** Pages of another size than `PAGE_BYTES`. */
   readonly bytes?: Readonly<Record<string, number>>;
 }) {
   let views = yield* Queue.unbounded<ThreadPageView>();
   const asked: Array<string> = [];
   const dropped: Array<string> = [];
+  const storeReads: Array<string> = [];
+  /** Pages asked for as saving ahead does, with more time and also of a thread at work. */
+  const aheadRequests: Array<string> = [];
   const rows = new Map<string, EnvironmentThreadShell>();
   const open = new Set(options.open?.map(threadKey));
   const store = new Map(
@@ -91,13 +96,19 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
         if (open.has(key)) return { _tag: "held" } as const;
         const thread = rows.get(key);
         asked.push(ref.threadId);
+        if (saveOptions !== undefined) aheadRequests.push(ref.threadId);
+        if (options.cutShort?.has(ref.threadId)) {
+          saveOptions?.onResponse?.();
+          return { _tag: "unavailable" } as const;
+        }
         if (thread === undefined || options.unavailable?.has(ref.threadId)) {
           return { _tag: "unavailable" } as const;
         }
         const bytes = options.bytes?.[ref.threadId] ?? PAGE_BYTES;
+        saveOptions?.onResponse?.();
         saveOptions?.onBytes?.(bytes);
         const run = thread.latestRun;
-        if (run?.completedAt === null && saveOptions?.running !== true) {
+        if (run?.completedAt === null && saveOptions?.ahead !== true) {
           return { _tag: "unchanged" } as const;
         }
         const copy = {
@@ -111,11 +122,12 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
         return { _tag: "saved", copy } as const;
       }),
     savedCopies: (environmentId) =>
-      Effect.sync(() =>
-        [...store.values()].flatMap((entry) =>
+      Effect.sync(() => {
+        storeReads.push(environmentId);
+        return [...store.values()].flatMap((entry) =>
           entry.environmentId === environmentId ? [entry.copy] : [],
-        ),
-      ),
+        );
+      }),
     isHeld: (ref) => open.has(threadKey(ref)),
     dropSavedCopy: (ref, wanted) =>
       Effect.sync(() => {
@@ -137,6 +149,8 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
   let running = yield* run();
   return {
     dropped,
+    storeReads,
+    aheadRequests,
     stored: () => [...store.values()].map(({ copy }) => copy.threadId),
     /** Starts another run over the same store, as opening the app again does. */
     restart: Effect.fn("restart")(function* () {
@@ -246,14 +260,41 @@ describe("runThreadPageSaver", () => {
       expect((yield* saver.show(listed)).toSorted()).toEqual(["a2", "a3", "a4", "a5", "b"]);
       expect(yield* saver.later(59_999)).toEqual([]);
       expect(yield* saver.later(1)).toEqual(["a1", "a0"]);
+    }).pipe(Effect.scoped),
+  );
 
-      // One that never arrives counts as the largest, since part of it may have.
-      const cut = yield* makeSaver({
-        limits: { linkBytes: 5 * PAGE_BYTES, pageBytes: 2 * PAGE_BYTES },
-        unavailable: new Set(["c", "d"]),
+  it.effect("counts a page that breaks off as the largest one, and no page that never began", () =>
+    Effect.gen(function* () {
+      const limits = { linkBytes: 5 * PAGE_BYTES, pageBytes: 2 * PAGE_BYTES };
+      const listed = [row("lost", 2), row("next", 1)];
+      const cut = yield* makeSaver({ limits, cutShort: new Set(["lost"]) });
+      expect(yield* cut.show(listed)).toEqual(["lost"]);
+      expect(yield* cut.later(30 * 60_000)).toEqual(["lost"]);
+
+      const refused = yield* makeSaver({ limits, unavailable: new Set(["lost"]) });
+      expect(yield* refused.show(listed)).toEqual(["lost"]);
+      expect(yield* refused.later(30 * 60_000)).toEqual(["lost", "lost", "next"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("a spent budget holds up neither a thread that just finished nor one that waits", () =>
+    Effect.gen(function* () {
+      const saver = yield* makeSaver({
+        limits: { linkBytes: 2 * PAGE_BYTES, pageBytes: PAGE_BYTES },
       });
-      expect(yield* cut.show([row("c", 2), row("d", 1)])).toEqual(["c"]);
-      expect(yield* cut.later(30 * 60_000)).toEqual(["c"]);
+      const old = many(4, (index) => row(`old${index}`, index));
+      const busy = (running: boolean) => [
+        row("finishes", 20, { running }),
+        row("put-away", 21, { running, ...settled }),
+      ];
+      yield* saver.show([...busy(true), ...old]);
+      expect(yield* saver.show([...busy(false), ...old])).toEqual(["finishes"]);
+      const asks = RuntimeRequestId.make("request");
+      // Neither does one that starts to wait.
+      expect(yield* saver.show([row("waits", 1, { asks }), ...busy(false), ...old])).toEqual([
+        "waits",
+      ]);
+      expect(yield* saver.later(60 * 60_000)).toEqual(["old2", "old1"]);
     }).pipe(Effect.scoped),
   );
 
@@ -321,7 +362,13 @@ describe("runThreadPageSaver", () => {
 
   it.effect("switched off, saves only the newest few that it sees stop working", () =>
     Effect.gen(function* () {
-      const saver = yield* makeSaver({});
+      const saver = yield* makeSaver({
+        limits: { storedBytes: PAGE_BYTES },
+        stored: ["old1", "old2"].map((id) => ({
+          environmentId: machineA,
+          threadId: ThreadId.make(id),
+        })),
+      });
       const off = { ahead: false } as const;
       const rows = (running: boolean) => [
         ...many(10, (index) => row(`a${index}`, index, { running })),
@@ -333,13 +380,21 @@ describe("runThreadPageSaver", () => {
       expect(yield* saver.show(rows(false), off)).toEqual(
         many(8, (index) => row(`a${9 - index}`, 0)).map(({ id }) => id),
       );
-      expect(yield* saver.show([...rows(false)])).toEqual([
-        "still-running",
-        "idle",
-        "a1",
-        "a0",
-        "settled",
-      ]);
+      // Nothing is read from the store or removed, though it holds more than it may when on.
+      expect(saver.storeReads).toEqual([]);
+      expect(saver.aheadRequests).toEqual([]);
+      expect(saver.dropped).toEqual([]);
+      expect(saver.stored()).toHaveLength(10);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("switched on, goes on with what was not saved while it was off", () =>
+    Effect.gen(function* () {
+      const saver = yield* makeSaver({});
+      const rows = (running: boolean) => [row("finishes", 2, { running }), row("idle", 1)];
+      yield* saver.show(rows(true), { ahead: false });
+      expect(yield* saver.show(rows(false), { ahead: false })).toEqual(["finishes"]);
+      expect(yield* saver.show(rows(false))).toEqual(["idle"]);
     }).pipe(Effect.scoped),
   );
 

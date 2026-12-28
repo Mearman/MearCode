@@ -7962,5 +7962,5 @@
   "6aa6f5c0366f2336": [["label"], ", showing all threads"],
   "33312173e5d08a50": [["label"], ", showing working threads"],
   "c04f288910b851ca": "Save threads before you open them",
-  "19ae55f7d7f4334e": "Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Turn off to use less data."
+  "e2bf4a2fefae6574": "Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data."
 }

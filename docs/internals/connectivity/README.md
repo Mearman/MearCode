@@ -88,13 +88,13 @@ A repair of something that already exists is on by default. A new way to reach, 
 
 | On                                                                                                                                                                | Off until a person turns it on                                         |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Device outbox, run-bound Stop, saved copies with their age, load order, bounded saving of recent threads ahead of opening                                         | Low-data mode                                                          |
+| Device outbox, run-bound Stop, saved copies with their age, load order                                                                                            | Low-data mode, saving recent threads ahead of opening                  |
 | Route choice, usable addresses only, causes per route, authenticated link checks, bounded file reads                                                              | LAN discovery, Tailscale discovery, sharing link reports               |
 | Queue reasons, stall detection, restart continuation, approval before files or scripts from another machine run, webhook addresses withheld from links and guests | Relaying, and separately writes through a relay                        |
 | Publishing the identity key and carrying it in pairing links                                                                                                      | Marking an introducer                                                  |
 | Per-thread order and owner number, with no visible effect                                                                                                         | Copies of the list and copies of whole threads, chosen for each holder |
 
-Publishing the key is on because pins must exist before the features that need them, and the public description of a machine already carries a stable identifier, so it discloses nothing new. Saving recent threads ahead of opening is on because it extends an existing background save rather than adding a feature. It is bounded by a budget, stops in low-data mode, and has its own switch.
+Publishing the key is on because pins must exist before the features that need them, and the public description of a machine already carries a stable identifier, so it discloses nothing new. Saving recent threads ahead of opening is off because it spends data and storage that nobody asked for. Off, the app saves what it saved before and nothing more. On, it is bounded by a budget and stops in low-data mode.
 
 ## Decisions and reasons
 

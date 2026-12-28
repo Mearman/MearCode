@@ -1657,7 +1657,7 @@ export function ChatSettingsPanel() {
         />
         <SettingsRow
           {...setting("save-threads-ahead")}
-          description={gt`Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Turn off to use less data.`}
+          description={gt`Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data.`}
           resetAction={
             settings.saveThreadsAhead !== DEFAULT_UNIFIED_SETTINGS.saveThreadsAhead ? (
               <SettingResetButton
