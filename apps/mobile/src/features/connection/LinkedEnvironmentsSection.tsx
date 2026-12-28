@@ -2,6 +2,7 @@ import { useGT, useMessages } from "gt-react-native";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
+  linkAnswers,
   peerLinkHealth,
   peerLinkHealthText,
   peerLinkOffersRelink,
@@ -83,8 +84,7 @@ export function LinkedEnvironmentsSection(props: {
               <Text className="text-base font-t3-bold text-foreground">{link.label}</Text>
               <Text
                 className={
-                  health.kind === "unchecked" ||
-                  (health.kind === "reachable" && health.expiresInDays === null)
+                  linkAnswers(health) && health.expiresInDays === null
                     ? "text-xs text-foreground-muted"
                     : "text-xs text-danger-foreground"
                 }

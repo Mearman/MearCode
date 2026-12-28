@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
+  linkAnswers,
   peerLinkHealth,
   peerLinkHealthText,
   peerLinkOffersRelink,
@@ -53,9 +54,7 @@ function LinkRows(props: {
     <GroupedSection title={m(msg`Linked from ${{ environment: props.environmentLabel }}`)}>
       {links.map((link) => {
         const health = peerLinkHealth(link, now);
-        const working =
-          health.kind === "unchecked" ||
-          (health.kind === "reachable" && health.expiresInDays === null);
+        const working = linkAnswers(health) && health.expiresInDays === null;
         return (
           <View key={link.environmentId}>
             <TextBlock

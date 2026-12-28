@@ -28,6 +28,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { LinkAccessPicker } from "../settings/LinkAccessPicker";
+import { LinkUnprovenAddressNote } from "../settings/LinkMachineSelect";
 import { useHandoffProject } from "./useHandoffProject";
 import { WorkLogRow } from "./WorkLog";
 
@@ -245,6 +246,7 @@ function PendingHandoffRequest(props: {
             <p className="px-1 text-xs text-muted-foreground">
               {gt`This machine is not linked to ${{ machine: toLink.label }} yet. Moving the thread links them first, with a code this device creates there. Choose what agents here may do there.`}
             </p>
+            <LinkUnprovenAddressNote urls={toLink.urls} />
             <LinkAccessPicker value={access} onChange={setAccess} disabled={disabled} forWriting />
           </div>
         ) : null}

@@ -147,6 +147,7 @@
   "b85b2b5b53c9a874": "Outro ambiente respondeu",
   "8e4409d2062d8f3d": "Não foi possível obter um código de pareamento lá",
   "123b603bb41f3798": "Não foi possível vincular",
+  "fbec8f4384be69e2": ["Sem TLS, um endereço não comprova por si só quem responde nele. O código de pareamento vai para quem responder em ", ["addresses"], "."],
   "778771cda9fabf61": "uma máquina",
   "3286abe604774ebb": "Aguardando uma resposta na thread original",
   "c2214771bde36125": "Máquina vinculada",

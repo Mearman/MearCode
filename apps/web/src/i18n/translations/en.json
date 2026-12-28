@@ -141,6 +141,7 @@
   "b85b2b5b53c9a874": "Another environment answered",
   "8e4409d2062d8f3d": "Could not get a pairing code there",
   "123b603bb41f3798": "Could not link",
+  "fbec8f4384be69e2": ["Without TLS, an address does not itself prove who answers there. The pairing code goes to whoever answers at ", ["addresses"], "."],
   "778771cda9fabf61": "a machine",
   "3286abe604774ebb": "Waiting for an answer in the original thread",
   "c2214771bde36125": "Linked a machine",

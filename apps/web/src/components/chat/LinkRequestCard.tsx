@@ -43,6 +43,7 @@ import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { LinkAccessPicker } from "../settings/LinkAccessPicker";
 import {
   LinkAddressWarning,
+  LinkUnprovenAddressNote,
   LinkMachineBadge,
   LinkPairingWait,
 } from "../settings/LinkMachineSelect";
@@ -487,6 +488,9 @@ function LinkRequestDialog(props: {
                         </span>
                       </label>
                     )}
+                    {target.kind === "machine" && !needsAddress ? (
+                      <LinkUnprovenAddressNote urls={target.urls} />
+                    ) : null}
                     <LinkAccessPicker value={access} onChange={setAccess} disabled={busy} />
                   </>
                 )}

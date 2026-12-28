@@ -147,6 +147,7 @@
   "b85b2b5b53c9a874": "Respondió otro entorno",
   "8e4409d2062d8f3d": "No se pudo obtener un código de emparejamiento allí",
   "123b603bb41f3798": "No se pudo vincular",
+  "fbec8f4384be69e2": ["Sin TLS, una dirección no demuestra por sí misma quién responde en ella. El código de emparejamiento se envía a quien responda en ", ["addresses"], "."],
   "778771cda9fabf61": "una máquina",
   "3286abe604774ebb": "Esperando una respuesta en el hilo original",
   "c2214771bde36125": "Se vinculó una máquina",

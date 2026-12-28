@@ -319,7 +319,7 @@ export const linkTroubleRank = (health: PeerLinkHealth) => {
     case "unreachable":
       return 3;
     case "unchecked":
-      return 5;
+      return health.expiresInDays === null ? 5 : 4;
     case "reachable":
       return health.expiresInDays === null ? 6 : 4;
   }
@@ -384,9 +384,12 @@ export function fleetSummary(graph: FleetGraph): {
   };
 }
 
-/** Whether a link wants the user's attention: anything but reachable with time left. */
+/**
+ * Whether a link wants the user's attention: anything but one that answers, with time left. One at
+ * a forwarded port is never checked, which its status says without counting as trouble.
+ */
 export const linkNeedsAttention = (health: PeerLinkHealth) =>
-  health.kind !== "reachable" || health.expiresInDays !== null;
+  !linkAnswers(health) || health.expiresInDays !== null;
 
 const ACCESS_ORDER = AuthMcpClientAccess.literals;
 /**

@@ -36,7 +36,7 @@ import { threadHandoffEnvironment, useCanMoveThreads } from "../../state/threadH
 import { useAtomCommand } from "../../state/use-atom-command";
 import { threadHasQueuedMessages, useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import { useHandoffProject } from "./useHandoffProject";
-import { LINK_ACCESS_CHOICES } from "./LinkRequestCard";
+import { LINK_ACCESS_CHOICES, LinkUnprovenAddressNote } from "./LinkRequestCard";
 
 const TITLE = msg("Move this thread");
 const LOCK_SYMBOL: AppSymbolName = { ios: "lock", android: "lock" };
@@ -266,6 +266,7 @@ function PendingHandoffRequest(props: {
           <Text className="font-sans text-xs text-foreground-muted">
             {gt`This machine is not linked to ${{ machine: toLink.label }} yet. Moving the thread links them first, with a code this device creates there. Choose what agents here may do there.`}
           </Text>
+          <LinkUnprovenAddressNote urls={toLink.urls} />
           <SettingsSection title={gt`What agents here may do there`}>
             {/* A thread cannot be moved over a read-only link. */}
             {LINK_ACCESS_CHOICES.filter((choice) => choice.access !== "read-only").map(

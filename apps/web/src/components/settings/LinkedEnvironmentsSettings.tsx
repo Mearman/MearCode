@@ -72,7 +72,12 @@ import { Input } from "../ui/input";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { ITEM_ROW_CLASSNAME, ITEM_ROW_INNER_CLASSNAME } from "./itemRows";
 import { LinkAccessPicker } from "./LinkAccessPicker";
-import { LinkAddressWarning, LinkMachineSelect, LinkPairingWait } from "./LinkMachineSelect";
+import {
+  LinkAddressWarning,
+  LinkMachineSelect,
+  LinkPairingWait,
+  LinkUnprovenAddressNote,
+} from "./LinkMachineSelect";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
@@ -769,6 +774,9 @@ export function LinkEnvironmentDialog({
                   </span>
                 ) : null}
               </label>
+            )}
+            {machine === null || needsAddress ? null : (
+              <LinkUnprovenAddressNote urls={machine.urls} />
             )}
             <LinkAccessPicker value={access} onChange={setAccess} disabled={busy} />
             {machine === null || source === null ? null : backOffer.kind === "offered" ? (

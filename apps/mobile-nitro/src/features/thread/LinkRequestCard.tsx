@@ -22,6 +22,7 @@ import {
   type LinkRequestItem,
   linkRequestTarget,
   rankMachinesByHint,
+  unprovenAddressNote,
 } from "@t3tools/client-runtime/link-request";
 import {
   type AtomCommandResult,
@@ -606,6 +607,9 @@ function LinkSheet(props: SheetTarget & { readonly onClose: () => void }) {
               </RequestNote>
             </View>
           )}
+          {target.kind === "machine" && !needsAddress ? (
+            <LinkUnprovenAddressNote urls={target.urls} />
+          ) : null}
           <GroupedSection title={m(msg("What agents here may do there"))}>
             {LINK_ACCESS_CHOICES.map((option) => (
               <ChoiceRow
@@ -652,6 +656,12 @@ function LinkSheet(props: SheetTarget & { readonly onClose: () => void }) {
       </View>
     </ScrollPage>
   );
+}
+
+/** Says where a code for a machine's own addresses goes, when they do not prove who answers. */
+export function LinkUnprovenAddressNote(props: { readonly urls: ReadonlyArray<string> }) {
+  const note = unprovenAddressNote(props.urls, useMessages());
+  return note === null ? null : <RequestNote>{note}</RequestNote>;
 }
 
 /**

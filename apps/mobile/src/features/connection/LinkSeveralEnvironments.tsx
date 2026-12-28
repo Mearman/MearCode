@@ -32,7 +32,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
-import { LINK_ACCESS_CHOICES } from "../threads/LinkRequestCard";
+import { LINK_ACCESS_CHOICES, LinkUnprovenAddressNote } from "../threads/LinkRequestCard";
 
 const NO_MACHINES: ReadonlySet<EnvironmentId> = new Set();
 const NO_OUTCOMES: ReadonlyMap<EnvironmentId, LinkBatchOutcome> = new Map();
@@ -281,6 +281,7 @@ function LinkSeveralSheet(props: {
             />
           </>
         )}
+        <LinkUnprovenAddressNote urls={chosen.flatMap((machine) => machine.urls)} />
         <SettingsSection title={gt`What agents here may do there`}>
           {LINK_ACCESS_CHOICES.map((choice, index) => (
             <ListChoiceRow

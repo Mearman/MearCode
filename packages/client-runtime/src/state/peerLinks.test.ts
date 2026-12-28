@@ -199,7 +199,8 @@ describe("peerLinkHealth", () => {
       true,
       expect.stringContaining("does not prove who answers"),
     ]);
-    expect(state({ check: "unchecked" })[0]).toBe("unchecked");
+    // It only did not settle in time, which linking again would not change.
+    expect(state({ check: "unchecked" }).slice(0, 2)).toEqual(["unchecked", false]);
     expect(state({ status: "unreachable" })).toEqual([
       "unreachable",
       false,

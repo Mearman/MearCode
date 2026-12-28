@@ -10,7 +10,7 @@ import type {
   PeerLinkSummary,
 } from "@t3tools/contracts/peerLink";
 import { resolveEnvironmentMachineKind, type ServerConfig } from "@t3tools/contracts/server";
-import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
+import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassification";
 import * as Option from "effect/Option";
 
 import {
@@ -89,6 +89,30 @@ const originOf = (url: string) => {
   const parsed = parsedUrl(url);
   return parsed?.protocol === "http:" || parsed?.protocol === "https:" ? parsed.origin : undefined;
 };
+
+/**
+ * Said before a link sends its pairing code where nothing in the address proves who answers; null
+ * for addresses with TLS. A server never sends one to another plain address, so those do not count.
+ */
+export function unprovenAddressNote(
+  urls: ReadonlyArray<string>,
+  resolve: M = mSource,
+): string | null {
+  const unproven = new Set(
+    urls.flatMap((url) => {
+      const parsed = parsedUrl(url);
+      return parsed?.protocol === "http:" &&
+        (isLocalLoopbackHost(parsed.hostname) || isTailnetHost(parsed.hostname))
+        ? [parsed.origin]
+        : [];
+    }),
+  );
+  return unproven.size === 0
+    ? null
+    : resolve(
+        msg`Without TLS, an address does not itself prove who answers there. The pairing code goes to whoever answers at ${{ addresses: [...unproven].join(", ") }}.`,
+      );
+}
 
 /** Where a link to `address` sends its pairing code, which a username or path in it can hide. */
 export const linkDestination = (address: string): string => originOf(address) ?? address.trim();

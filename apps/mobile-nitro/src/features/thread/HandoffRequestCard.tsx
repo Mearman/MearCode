@@ -43,7 +43,7 @@ import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { LINK_ACCESS_CHOICES } from "./LinkRequestCard.tsx";
+import { LINK_ACCESS_CHOICES, LinkUnprovenAddressNote } from "./LinkRequestCard.tsx";
 import { Card, RequestError, RequestNote, RequestOutcome } from "./RequestCards.tsx";
 import { useHandoffProject } from "./useHandoffProject.tsx";
 
@@ -333,6 +333,7 @@ function PendingHandoffRequest(props: {
               msg`This machine is not linked to ${{ machine: toLink.label }} yet. Moving the thread links them first, with a code this device creates there. Choose what agents here may do there.`,
             )}
           </RequestNote>
+          <LinkUnprovenAddressNote urls={toLink.urls} />
           <GroupedSection title={m(msg("What agents here may do there"))}>
             {LINK_ACCESS_CHOICES.filter((choice) => choice.access !== "read-only").map((choice) => (
               <ChoiceRow

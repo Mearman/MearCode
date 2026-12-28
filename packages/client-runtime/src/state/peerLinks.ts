@@ -380,7 +380,11 @@ export type PeerLinkHealth =
    * Answers, and nobody checked that it still accepts the link. `proven` is whether one of its
    * addresses proves who answers there.
    */
-  | { readonly kind: "unchecked"; readonly proven: boolean }
+  | {
+      readonly kind: "unchecked";
+      readonly proven: boolean;
+      readonly expiresInDays: number | null;
+    }
   | { readonly kind: "unreachable"; readonly detail: string | null }
   | { readonly kind: "failing"; readonly detail: string }
   /** The machine refuses the link. */
@@ -399,17 +403,30 @@ export function peerLinkHealth(link: PeerLinkSummary, now: DateTime.Utc): PeerLi
   if (link.status === "unreachable") return { kind: "unreachable", detail: link.lastError };
   if (link.lastError !== null) return { kind: "failing", detail: link.lastError };
   const days = Math.ceil(Duration.toDays(DateTime.distance(now, link.expiresAt)));
-  if (days <= EXPIRY_WARNING_DAYS) return { kind: "reachable", expiresInDays: days };
+  const expiresInDays = days <= EXPIRY_WARNING_DAYS ? days : null;
   return link.check === "unverified" || link.check === "unchecked"
-    ? { kind: "unchecked", proven: link.check === "unchecked" }
-    : { kind: "reachable", expiresInDays: null };
+    ? { kind: "unchecked", proven: link.check === "unchecked", expiresInDays }
+    : { kind: "reachable", expiresInDays };
 }
 
 /** Whether the machine answers, with nothing known against the link. */
-export const linkAnswers = (health: PeerLinkHealth): boolean =>
+export const linkAnswers = (
+  health: PeerLinkHealth,
+): health is Extract<PeerLinkHealth, { kind: "reachable" | "unchecked" }> =>
   health.kind === "reachable" || health.kind === "unchecked";
 
-/** What a link's health means for the user, in a sentence. */
+const expiresSoonText = (days: number, resolve: M) =>
+  resolve(
+    msg`${plural(
+      { days },
+      {
+        one: part`Expires in ${{ days }} day. Link it again to renew.`,
+        other: part`Expires in ${{ days }} days. Link it again to renew.`,
+      },
+    )}`,
+  );
+
+/** What a link's health means for the user, in a sentence or two. */
 export function peerLinkHealthText(health: PeerLinkHealth, resolve: M = mSource): string {
   switch (health.kind) {
     case "expired":
@@ -420,26 +437,22 @@ export function peerLinkHealthText(health: PeerLinkHealth, resolve: M = mSource)
       return health.detail ?? resolve(msg("Not answering right now."));
     case "failing":
       return health.detail;
-    case "unchecked":
-      return health.proven
+    case "unchecked": {
+      const unchecked = health.proven
         ? resolve(msg("Answers, but the link was not checked."))
         : resolve(
             msg(
               "Answers, but its address does not prove who answers, so the link was not checked.",
             ),
           );
+      return health.expiresInDays === null
+        ? unchecked
+        : `${unchecked} ${expiresSoonText(health.expiresInDays, resolve)}`;
+    }
     case "reachable":
       return health.expiresInDays === null
         ? resolve(msg("Reachable"))
-        : resolve(
-            msg`${plural(
-              { days: health.expiresInDays },
-              {
-                one: part`Expires in ${{ days: health.expiresInDays }} day. Link it again to renew.`,
-                other: part`Expires in ${{ days: health.expiresInDays }} days. Link it again to renew.`,
-              },
-            )}`,
-          );
+        : expiresSoonText(health.expiresInDays, resolve);
   }
 }
 
@@ -447,8 +460,20 @@ export function peerLinkHealthText(health: PeerLinkHealth, resolve: M = mSource)
  * Whether a link's row offers to link again. A machine that only does not answer could not be
  * linked now either.
  */
-export const peerLinkOffersRelink = (health: PeerLinkHealth): boolean =>
-  health.kind !== "unreachable" && (health.kind !== "reachable" || health.expiresInDays !== null);
+export const peerLinkOffersRelink = (health: PeerLinkHealth): boolean => {
+  switch (health.kind) {
+    case "unreachable":
+      return false;
+    case "reachable":
+      return health.expiresInDays !== null;
+    case "unchecked":
+      return !health.proven || health.expiresInDays !== null;
+    case "expired":
+    case "revoked":
+    case "failing":
+      return true;
+  }
+};
 
 /** A linked machine, and the environment that can get a pairing code from it. */
 export interface LinkThroughRoute {
