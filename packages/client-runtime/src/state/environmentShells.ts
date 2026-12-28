@@ -90,7 +90,8 @@ export interface EnvironmentShellState {
   readonly lastConfirmedAt?: number;
   /**
    * Since when the server has owed a live list, in epoch milliseconds on this device's clock: when
-   * the sync started or the list last stopped being live. Means nothing while live.
+   * the sync started, the list last stopped being live, or the app came back from being suspended
+   * meanwhile. Means nothing while live.
    */
   readonly owesListSince?: number;
 }
@@ -1130,6 +1131,24 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     ),
     Effect.forkScoped,
   );
+
+  if (Option.isSome(wakeups)) {
+    yield* wakeups.value.changes.pipe(
+      Stream.filter(ConnectionWakeups.resumesFromSuspension),
+      Stream.runForEach(() =>
+        Clock.currentTimeMillis.pipe(
+          Effect.flatMap((now) =>
+            SubscriptionRef.updateSome(state, (current) =>
+              current.status === "live"
+                ? Option.none()
+                : Option.some({ ...current, owesListSince: now }),
+            ),
+          ),
+        ),
+      ),
+      Effect.forkScoped,
+    );
+  }
 
   const resubscriptions = Stream.merge(
     Stream.fromQueue(reloadRequests),

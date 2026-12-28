@@ -74,6 +74,21 @@ it("gives a machine its whole time from when its list stopped being live", () =>
     expect(read()).toEqual([0, true]);
     vi.advanceTimersByTime(1);
     expect(read()).toEqual([1, false]);
+
+    // Suspended while the list is owed: the timer runs late, and the resume is reported after it.
+    const suspendedAt = CONNECTED_AT + 60_000 + SILENT_ENVIRONMENT_GRACE_MS;
+    registry.set(shellAtom, shell("synchronizing", suspendedAt));
+    vi.setSystemTime(suspendedAt + 60_000);
+    vi.advanceTimersByTime(SILENT_ENVIRONMENT_GRACE_MS);
+    expect(read()).toEqual([0, true]);
+    registry.set(
+      shellAtom,
+      shell("synchronizing", suspendedAt + 60_000 + SILENT_ENVIRONMENT_GRACE_MS),
+    );
+    vi.advanceTimersByTime(SILENT_ENVIRONMENT_GRACE_MS - 1);
+    expect(read()).toEqual([0, true]);
+    vi.advanceTimersByTime(1);
+    expect(read()).toEqual([1, false]);
   } finally {
     registry.dispose();
     vi.useRealTimers();

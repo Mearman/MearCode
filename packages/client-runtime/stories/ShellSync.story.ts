@@ -926,6 +926,10 @@ describe("Spec: Environment Shell Synchronization", () => {
       Story.Network.wakeup("application-active"),
       Shell.acceptSub(box),
       expectOwedSince(NOW + 60_000),
+      // An app that was suspended meanwhile starts the time again.
+      Story.Network.wakeup("application-active-long"),
+      Story.settle(),
+      expectOwedSince(NOW + 61_000),
     );
   });
 

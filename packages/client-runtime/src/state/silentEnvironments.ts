@@ -10,13 +10,19 @@ import type { EnvironmentShellState } from "./environmentShells.ts";
 /** How long a connected machine may take over its thread list before views go on without it. */
 export const SILENT_ENVIRONMENT_GRACE_MS = 4_000;
 
+/**
+ * A timer this late means that the app was suspended while it ran. The list's own time moves on
+ * only once the resume is reported, which can be after the timer.
+ */
+const SUSPENDED_AFTER_MS = 1_000;
+
 const NONE_SILENT: ReadonlySet<EnvironmentId> = new Set();
 
 /**
  * Tells machines that are slow to send their thread list from ones that views stop waiting for.
  * The grace time counts from when a machine connected or its list stopped being live, whichever is
  * later, and not from the first read here. A live list is asked for again on the same connection,
- * as when a window is shown again.
+ * as when a window is shown again. An app that was suspended meanwhile starts the time again.
  */
 export function createSilentEnvironmentAtoms(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
@@ -45,8 +51,18 @@ export function createSilentEnvironmentAtoms(input: {
       // oxlint-disable-next-line effecttsgo/global-date -- An atom's own timer, outside an Effect runtime.
       const left = since + SILENT_ENVIRONMENT_GRACE_MS - Date.now();
       if (left <= 0) return true;
-      // oxlint-disable-next-line effecttsgo/global-timers -- As above.
-      const timer = setTimeout(() => get.setSelf(true), left);
+      let timer: ReturnType<typeof setTimeout>;
+      const wait = (millis: number) => {
+        // oxlint-disable-next-line effecttsgo/global-date -- As above.
+        const dueAt = Date.now() + millis;
+        // oxlint-disable-next-line effecttsgo/global-timers -- As above.
+        timer = setTimeout(() => {
+          // oxlint-disable-next-line effecttsgo/global-date -- As above.
+          if (Date.now() - dueAt >= SUSPENDED_AFTER_MS) wait(SILENT_ENVIRONMENT_GRACE_MS);
+          else get.setSelf(true);
+        }, millis);
+      };
+      wait(left);
       get.addFinalizer(() => clearTimeout(timer));
       return false;
     }),
