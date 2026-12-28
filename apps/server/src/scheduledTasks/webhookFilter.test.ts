@@ -89,6 +89,22 @@ describe("withoutFilterCredentials", () => {
       "body.signal",
       "body.secretary",
       "body.client.state",
+      "body.key",
+      "body.issues[].key",
+      "body.issues.0.key",
+      "body.issue.fields.parent.key",
+      "body.projectkey",
+      "body.groupKey",
+      "body.dedup_key",
+      "body.object.key",
+      "body.public_key",
+      "body.keyword",
+      "body.commit.authored_date",
+      "body.root_path",
+      "body.design",
+      "body.assigned",
+      "body.insights",
+      "query.status_code",
     ]) {
       const schedule = webhook(equals(path, "OWNER"));
       assert.deepEqual(withoutFilterCredentials(schedule), schedule, path);
@@ -141,6 +157,41 @@ describe("withoutFilterCredentials", () => {
       "headers.x-webhookauth",
       "headers.x-authkey",
       "body.jwt",
+      "headers.APIkey",
+      "headers.X-APIkey",
+      "body.APIkey",
+      "body.SECRETkey",
+      "body.api.key",
+      "body.api.0.key",
+      "body.webhook.key",
+      "body.signing.key",
+      "body.private.key",
+      "body.user.key",
+      "body.verification_key",
+      "body.verificationKey",
+      "body.verify_key",
+      "body.security_key",
+      "body.server_key",
+      "body.write_key",
+      "body.deploy_key",
+      "body.admin_key",
+      "body.project_api_key",
+      "body.commonkey",
+      "body.keys",
+      "headers.x-securitykey",
+      "headers.x-userkey",
+      "headers.x-project-key",
+      "headers.x-proxyauthorization",
+      "headers.x-idjwt",
+      "headers.x-tokenvalue",
+      "headers.x-passwordhash",
+      "headers.x-hubsig",
+      "headers.x-totp",
+      "query.functionkey",
+      "query.keys",
+      "query.code",
+      "body.authorToken",
+      "body.authorized_key",
     ]) {
       assert.deepEqual(
         withoutFilterCredentials(
@@ -202,6 +253,18 @@ describe("withStoredFilterValues", () => {
       [notSecret, stored],
     ] as const) {
       assert.isUndefined(withStoredFilterValues(webhook(filter), from));
+    }
+    const lists = webhook(
+      { path: "query.token", op: "in", value: ["ONE"] },
+      { path: "query.token", op: "in", value: ["TWO"] },
+    );
+    const withheld = { path: "query.token", op: "in", value: ["[withheld]"] } as const;
+    assert.deepEqual(withStoredFilterValues(webhook(withheld, { ...withheld }), lists), lists);
+    for (const filters of [
+      [{ ...withheld, value: ["[withheld]", "THREE"] }, withheld],
+      [withheld, { ...withheld }, { ...withheld, value: ["THREE"] }],
+    ]) {
+      assert.isUndefined(withStoredFilterValues(webhook(...filters), lists));
     }
   });
 });

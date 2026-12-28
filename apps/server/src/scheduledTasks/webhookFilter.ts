@@ -77,30 +77,45 @@ export function describeFailedWebhookFilter(failed: FailedWebhookFilter): string
   return `Filter ${failed.index + 1} (${failed.path}) did not match.`;
 }
 
-const CREDENTIAL_WORDS =
-  /(?:^|-)(?:authorization|authentication|bearer|cookies?|jwt|sig|otp|pwd|client-?state)(?:-|$)|(?:^|-)hmac|(?:auth|token|secret|signature|password|passwd|passphrase|passcode|credential|assertion)s?(?:-|$)|(?:api|access|private|secret|signing|auth|shared|encryption|webhook|hook|client|consumer|session|app|application|account|routing|storage|pass|hmac|master|service|integration|subscription|license)-?keys?(?:-|$)|auth-?code(?:-|$)/;
+const CREDENTIAL_NAME =
+  /token|secret|signature|sig(?![nh])|key|password|passwd|passphrase|passcode|pwd|auth|credential|cookie|bearer|hmac|jwt|assertion|clientstate/;
+const ONE_TIME_CODE = /(?:^|-)t?otp|otps?(?:-|$)/;
+/** Whole words that only look like a credential. */
+const ORDINARY_WORDS =
+  /(?<=^|-)(?:(?:co)?authors?|authored|authority|authorities|secretary|secretaries|keyboards?|keywords?|monkeys?)(?=-|$)/g;
+/** A key that identifies a thing. Any other qualifier, known or not, makes it a credential. */
+const ORDINARY_KEY =
+  /^(?:(?:issue|project|epic|parent|subtask|sprint|board|ticket|incident|component|space|object|group|sort|primary|foreign|partition|idempotency|dedup|cache|public)s?)*key$/;
 
-/** The words of a name such as `x-api-key`, `accessToken` or `APIKey`, with a hyphen between them. */
+/** The words of a name such as `x-api-key` or `accessToken`, with a hyphen between them. */
 const wordsOf = (name: string) =>
   name
     .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
     .replace(/([A-Z])([A-Z][a-z])/g, "$1-$2")
     .toLowerCase()
-    .replace(/[^a-z]+/g, "-")
+    .replace(/[^\p{L}]+/gu, "-")
     .replace(/^-|-$/g, "");
+const lettersOf = (name: string) => name.toLowerCase().replace(/[^\p{L}]+/gu, "");
 
 /**
- * Whether `path`, such as `headers.x-gitlab-token`, names a credential. A `key` in a body is that of
- * an issue or a project; in a header or a query it opens an API.
+ * Whether `path`, such as `headers.x-gitlab-token`, may name a credential. In a header or a query
+ * every key does; in a body, every key but that of a thing such as an issue, which its own name or
+ * that of its parent says.
  */
 const isCredentialPath = (path: string): boolean => {
-  const [root, ...names] = path.split(".").map((name) => name.trim());
-  return names.some((name) => {
+  const [root, ...segments] = path.split(".").map((name) => name.trim());
+  const names = segments.filter((name) => !/^[\d[\]]*$/.test(name));
+  return names.some((name, index) => {
+    const letters = lettersOf(name);
+    if (root !== "body" && letters.includes("key")) return true;
+    if (root === "query" && letters === "code") return true;
+    const qualified = letters === "key" ? lettersOf(names[index - 1] ?? "") + letters : letters;
+    if (ORDINARY_KEY.test(qualified)) return false;
     const words = wordsOf(name);
     return (
-      CREDENTIAL_WORDS.test(words) ||
-      /^x-t3-relay-/i.test(name) ||
-      (root !== "body" && /(?:^|-)key(?:-|$)/.test(words))
+      CREDENTIAL_NAME.test(words.replace(ORDINARY_WORDS, "/").replaceAll("-", "")) ||
+      ONE_TIME_CODE.test(words) ||
+      /^x-t3-relay-/i.test(name)
     );
   });
 };
@@ -119,6 +134,9 @@ export const withoutFilterCredentials = (schedule: ScheduledTaskSchedule): Sched
         }),
       };
 
+const isWholeWithheld = (filter: ScheduledTaskWebhookFilter): boolean =>
+  filter.op === "in" ? filter.value.every((value) => value === WITHHELD) : isWithheld(filter);
+
 const isWithheld = (filter: ScheduledTaskWebhookFilter): boolean =>
   filter.op !== "exists" &&
   (filter.op === "in" ? filter.value.includes(WITHHELD) : filter.value === WITHHELD);
@@ -126,7 +144,7 @@ const isWithheld = (filter: ScheduledTaskWebhookFilter): boolean =>
 /**
  * `schedule` with each filter value that was sent back as it was shown taken from the filter in
  * `stored` with the same path and op. Undefined where there is none, or where there are several and
- * no telling which one is meant.
+ * no telling which one is meant: then all must come back, and as they were shown.
  */
 export const withStoredFilterValues = (
   schedule: ScheduledTaskUpsertSchedule,
@@ -145,11 +163,15 @@ export const withStoredFilterValues = (
     }
     const isSame = ({ path, op }: ScheduledTaskWebhookFilter) =>
       path === filter.path && op === filter.op;
-    const asked = filters.filter((other) => isSame(other) && isWithheld(other));
+    const asked = filters.filter(isSame);
     const candidates = storedFilters.filter(isSame);
     // Those with one path and op keep their order.
     const match =
-      candidates.length === asked.length ? candidates[asked.indexOf(filter)] : undefined;
+      candidates.length === 1 && asked.filter(isWithheld).length === 1
+        ? candidates[0]
+        : candidates.length === asked.length && asked.every(isWholeWithheld)
+          ? candidates[asked.indexOf(filter)]
+          : undefined;
     if (match === undefined) return undefined;
     resolved.push(
       match.op === "in" && filter.op === "in"
