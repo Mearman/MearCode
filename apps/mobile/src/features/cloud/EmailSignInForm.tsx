@@ -2,6 +2,7 @@ import { useClerk, useSignIn, useSignUp } from "@clerk/expo";
 import {
   chooseSecondFactor,
   type EmailSignIn,
+  type EmailSignInFailure,
   type EmailSignInResult,
   type EmailSignInStep,
   resendEmailCode,
@@ -51,6 +52,13 @@ export function EmailSignInForm(props: { readonly onClose: () => void }) {
     signIn,
     signUp,
     hasSession: () => Boolean(clerk.session),
+    openExistingSession: async () => {
+      // The form shows only while this app knows of no session, so it has to ask.
+      // oxlint-disable-next-line t3code/no-rpc-permission-bypass -- Clerk's client, not an environment RPC client
+      const client = await clerk.client?.reload();
+      const session = client?.lastActiveSessionId ?? client?.signedInSessions[0]?.id;
+      if (session) await clerk.setActive({ session });
+    },
   };
   const [shown, setShown] = useState<Shown>({ kind: "email" });
   const [email, setEmail] = useState("");
@@ -62,8 +70,11 @@ export function EmailSignInForm(props: { readonly onClose: () => void }) {
   const [resent, setResent] = useState(false);
   const address = email.trim();
 
-  const failureText = (message: string | undefined) =>
-    message ?? gt`Could not sign in. Check your connection and try again.`;
+  const unsupported = gt`This account needs a sign-in step that this app can’t show. Try the desktop app instead.`;
+  const failureText = (failure: EmailSignInFailure) =>
+    failure.kind === "unsupported"
+      ? unsupported
+      : (failure.message ?? gt`Could not sign in. Check your connection and try again.`);
   const run = async (attempt: Promise<EmailSignInResult>, resend = false) => {
     setBusy(true);
     setError("");
@@ -74,11 +85,11 @@ export function EmailSignInForm(props: { readonly onClose: () => void }) {
     if (result.kind === "done") return;
     setBusy(false);
     if (result.kind === "error") {
-      setError(failureText(result.message));
+      setError(failureText(result));
       return;
     }
     if (result.kind === "secondFactor" && result.unsent) {
-      setError(failureText(result.unsent.message));
+      setError(failureText(result.unsent));
     } else {
       setResent(resend);
     }
@@ -289,9 +300,7 @@ export function EmailSignInForm(props: { readonly onClose: () => void }) {
       case "unsupported":
         return (
           <>
-            <ErrorBanner
-              message={gt`This account needs a sign-in step that this app can’t show. Try the desktop app instead.`}
-            />
+            <ErrorBanner message={unsupported} />
             <View className="items-center">{changeEmail}</View>
           </>
         );

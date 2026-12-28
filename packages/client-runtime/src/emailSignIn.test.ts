@@ -52,6 +52,10 @@ function accountService(account: {
   };
   const flow: EmailSignIn = {
     hasSession: () => hasSession,
+    openExistingSession: async () => {
+      calls.push("open existing session");
+      hasSession = !losesSession;
+    },
     signIn: {
       get status() {
         return signIn.status;
@@ -195,7 +199,10 @@ describe("email sign-in", () => {
       kind: "secondFactor",
       method: "phone_code",
       methods: ["phone_code", "backup_code"],
-      unsent: { message: "errors" in refusal ? "Too many texts." : undefined },
+      unsent:
+        "errors" in refusal
+          ? { kind: "error", message: "Too many texts." }
+          : { kind: "unsupported" },
     });
     expect(await chooseSecondFactor(flow, "phone_code")).not.toHaveProperty("unsent");
     expect(await submitSecondFactor(flow, "backup_code", "42")).toEqual({ kind: "done" });
@@ -232,6 +239,43 @@ describe("email sign-in", () => {
     expect(await submitEmailCode(created.flow, "new", "424242")).toEqual(failed);
     expect(await submitEmailCode(created.flow, "new", "424242")).toEqual({ kind: "done" });
     expect(created.calls.filter((call) => call === "verify sign-up code")).toHaveLength(1);
+  });
+
+  it("opens the session that the service says is there already", async () => {
+    const exists = { errors: [{ code: "session_exists", message: "You're already signed in." }] };
+    const existing = accountService({ exists: true });
+    existing.fail("send sign-in code", exists);
+    expect(await startEmailSignIn(existing.flow, "me@example.com")).toEqual({ kind: "done" });
+    expect(existing.calls.at(-1)).toBe("open existing session");
+
+    const created = accountService({ exists: false });
+    created.fail("create account", exists);
+    expect(await startEmailSignIn(created.flow, "new@example.com")).toEqual({ kind: "done" });
+
+    const gone = accountService({ exists: true });
+    gone.fail("send sign-in code", exists);
+    gone.loseSession();
+    expect(await startEmailSignIn(gone.flow, "me@example.com")).toEqual({
+      kind: "error",
+      message: "You're already signed in.",
+    });
+  });
+
+  it.each([
+    { errors: [{ code: "requires_captcha", message: "Captcha required" }] },
+    { errors: [{ code: "captcha_missing_token", message: "Token missing" }] },
+    { code: "captcha_unavailable", message: "Captcha is not supported" },
+  ])("says a sign-in is unsupported when it needs a captcha: %o", async (refusal) => {
+    const existing = accountService({ exists: true });
+    existing.fail("send sign-in code", refusal);
+    expect(await startEmailSignIn(existing.flow, "me@example.com")).toEqual({
+      kind: "unsupported",
+    });
+    const created = accountService({ exists: false });
+    created.fail("create account", refusal);
+    expect(await startEmailSignIn(created.flow, "new@example.com")).toEqual({
+      kind: "unsupported",
+    });
   });
 
   it("says a sign-in is unsupported when the account takes no emailed code", async () => {

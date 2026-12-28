@@ -11,6 +11,8 @@ type CodeAttempt = (input: { readonly code: string }) => Attempt;
 export interface EmailSignIn {
   /** Whether Clerk has a session now. `finalize` reports no error when it could not load one. */
   readonly hasSession: () => boolean;
+  /** Makes the session that this device already has at the service the active one, if any. */
+  readonly openExistingSession: () => Promise<void>;
   readonly signIn: {
     readonly status: string | null;
     readonly supportedSecondFactors: ReadonlyArray<{ readonly strategy: string }>;
@@ -57,8 +59,8 @@ export type EmailSignInStep =
       readonly kind: "secondFactor";
       readonly method: SecondFactor;
       readonly methods: ReadonlyArray<SecondFactor>;
-      /** Set when the code for `method` could not be sent. Its `message` is as in an error. */
-      readonly unsent?: { readonly message: string | undefined };
+      /** Why the code for `method` could not be sent. The other methods can still work. */
+      readonly unsent?: EmailSignInFailure;
     }
   /** A new account still needs these before its address is verified. */
   | { readonly kind: "details"; readonly needsPassword: boolean; readonly needsTerms: boolean }
@@ -66,10 +68,12 @@ export type EmailSignInStep =
   /** The account service asks for something this form cannot do, such as a challenge or a passkey. */
   | { readonly kind: "unsupported" };
 
-/** `message` is the account service's own text, or undefined when it did not answer. */
-export type EmailSignInResult =
-  | EmailSignInStep
+export type EmailSignInFailure =
+  | { readonly kind: "unsupported" }
+  /** `message` is the account service's own text, or undefined when it did not answer. */
   | { readonly kind: "error"; readonly message: string | undefined };
+
+export type EmailSignInResult = EmailSignInStep | EmailSignInFailure;
 
 const isObject = (value: unknown): value is object => typeof value === "object" && value !== null;
 
@@ -97,10 +101,27 @@ function serviceMessage(error: unknown): string | undefined {
   return texts.find((text): text is string => typeof text === "string" && text !== "");
 }
 
-const failed = (error: unknown): EmailSignInResult =>
-  errorCode(error) === "factor_not_found"
+// A captcha needs a browser: the service asks for one, or the SDK notices that it cannot show it.
+const UNSUPPORTED_CODES: ReadonlySet<unknown> = new Set([
+  "captcha_invalid",
+  "captcha_missing_token",
+  "captcha_not_enabled",
+  "captcha_unavailable",
+  "factor_not_found",
+  "requires_captcha",
+]);
+
+const failed = (error: unknown): EmailSignInFailure =>
+  UNSUPPORTED_CODES.has(errorCode(error))
     ? { kind: "unsupported" }
     : { kind: "error", message: serviceMessage(error) };
+
+/** As Clerk's own dialog does, takes a refusal because of a session as a reason to open it. */
+async function refused(flow: EmailSignIn, error: unknown): Promise<EmailSignInResult> {
+  if (errorCode(error) !== "session_exists") return failed(error);
+  await flow.openExistingSession();
+  return flow.hasSession() ? { kind: "done" } : failed(error);
+}
 
 async function finish(
   { hasSession }: EmailSignIn,
@@ -128,7 +149,7 @@ export async function chooseSecondFactor(
     kind: "secondFactor",
     method,
     methods: secondFactors(signIn),
-    ...(sent?.error ? { unsent: { message: serviceMessage(sent.error) } } : {}),
+    ...(sent?.error ? { unsent: failed(sent.error) } : {}),
   };
 }
 
@@ -173,9 +194,9 @@ export async function startEmailSignIn(
 ): Promise<EmailSignInResult> {
   const sent = await flow.signIn.emailCode.sendCode({ emailAddress });
   if (!sent.error) return { kind: "code", account: "existing" };
-  if (errorCode(sent.error) !== "form_identifier_not_found") return failed(sent.error);
+  if (errorCode(sent.error) !== "form_identifier_not_found") return refused(flow, sent.error);
   const created = await flow.signUp.create({ emailAddress });
-  return created.error ? failed(created.error) : continueSignUp(flow);
+  return created.error ? refused(flow, created.error) : continueSignUp(flow);
 }
 
 export async function resendEmailCode(
