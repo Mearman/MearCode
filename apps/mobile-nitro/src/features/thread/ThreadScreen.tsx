@@ -76,6 +76,7 @@ import {
   type WorkRowCopyCoordinator,
   threadFeedRunIsUnsettled,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import { stoppedRunIds } from "@t3tools/client-runtime/work-log/run-folds";
 import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
@@ -603,7 +604,13 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       if (interruptibleRunId(runtime) !== runId) return;
       confirmedStopRunIds.current.add(runId);
     }
-    void stopThread(threadRef, runId);
+    const result = await stopThread(threadRef, runId);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      void showAlert(
+        m(msg("Could not stop agent")),
+        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("Try again.")),
+      );
+    }
   };
   const missingWorkspace = useMissingWorkspace(shell);
   const resume = async () => {
@@ -1869,6 +1876,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         revealedMessageId,
         windowsHost,
         cutOffRun: cutOffRun(hasMoreHistory ? items[0]?.item : undefined, projection?.runs ?? []),
+        stoppedRunIds: stoppedRunIds(items),
         hasSubagents,
         environmentId,
         childThreadInputs,

@@ -27,7 +27,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { request } from "../rpc/client.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
-import { createEnvironmentQueryAtomFamily } from "./runtime.ts";
+import { createEnvironmentQueryAtomFamily, isAwaitingAnswer } from "./runtime.ts";
 import {
   derivePendingThreadRequests,
   type PendingThreadRequests,
@@ -431,6 +431,13 @@ export function createPendingRequestAtoms<R, E>(input: {
   const queryFor = (ref: ScopedThreadRef) =>
     query({ environmentId: ref.environmentId, input: { threadId: ref.threadId } });
 
+  const readingAtomFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    return Atom.make(
+      (get) => get(waitingKey(key)) !== null && isAwaitingAnswer(get(queryFor(ref))),
+    );
+  });
+
   /** The last answer for a waiting thread, which may be older than what the shell now says. */
   const answerAtomFamily = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
@@ -594,6 +601,8 @@ export function createPendingRequestAtoms<R, E>(input: {
       registry.refresh(queryFor(ref));
     },
     pendingReadAtom: (ref: ScopedThreadRef) => readAtomFamily(threadKey(ref)),
+    /** Whether what the thread asks is being read. Only for a thread that waits on something. */
+    readingAtom: (ref: ScopedThreadRef) => readingAtomFamily(threadKey(ref)),
     waitingRequestsAtom: (ref: ScopedThreadRef) => waitingRequestsAtomFamily(threadKey(ref)),
     answeredAtom: (ref: ScopedThreadRef) => answeredAtomFamily(threadKey(ref)),
     pendingRequestsAtom: (ref: ScopedThreadRef) => pendingRequestsAtomFamily(threadKey(ref)),

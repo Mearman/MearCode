@@ -1836,7 +1836,7 @@
   "09f80834666668e9": "Check provider updates",
   "a3835242b9d3f31e": "Check installed provider CLIs for newer versions and fetch model catalog updates. When off, new models may not appear.",
   "c215cdcdd8d10f69": "Continue after restart",
-  "cc219dda86f357ab": "Resume interrupted threads after an update or restart.",
+  "30d3f4ceed40fa00": "Resume interrupted threads after an update, a restart, or a lost provider connection.",
   "ed2b58aa84b4ca1c": "Keep awake while agents work",
   "6422aaf10e826a7a": "Stop the computer from sleeping while agents work. Closing a laptop lid still sleeps it.",
   "b35682794f0edef1": "Connections",
@@ -7974,5 +7974,7 @@
   "8e4718c779c60cce": "Settled",
   "a7f8bfc94f9b610f": "Shows more of the group's threads.",
   "6aa6f5c0366f2336": [["label"], ", showing all threads"],
-  "33312173e5d08a50": [["label"], ", showing working threads"]
+  "33312173e5d08a50": [["label"], ", showing working threads"],
+  "c04f288910b851ca": "Save threads before you open them",
+  "e2bf4a2fefae6574": "Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data."
 }

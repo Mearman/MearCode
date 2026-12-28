@@ -10274,7 +10274,7 @@
   "c509b1f3f867965e": "Sök efter nyare versioner av installerade leverantörs-CLI:er och hämta uppdateringar av modellkatalogen. När det är avstängt visas nya modeller kanske inte.",
   "0f07e21a024523ec": "Återställ uppdateringskontroller för leverantörer till standard",
   "be59e72e2dd9153b": "Kontrollera leverantörsversioner",
-  "300f34b1fe2a3b6a": "Återuppta avbrutna trådar automatiskt efter en uppdatering, krasch eller omstart av datorn i de valda miljöerna.",
+  "3f8285c948d8a013": "Återuppta avbrutna trådar automatiskt efter en uppdatering, krasch, omstart av datorn eller förlorad anslutning till leverantören i de valda miljöerna.",
   "e65136ce506339f5": "Alla valda anslutna miljöer måste stödja fortsättning efter omstart.",
   "2bcccc63d8bf9734": "Återställ fortsätt trådar efter omstarter till standard",
   "648e1a87627b7bf8": "Hindra datorn från att gå i viloläge medan agenter arbetar, och låt den vila när de är klara. Att stänga locket på en bärbar dator försätter den ändå i viloläge.",
@@ -13079,5 +13079,10 @@
   "0308bab3285da649": "Snoozade",
   "8e4718c779c60cce": "Klara",
   "092cb92302c2d8ee": ["Kunde inte läsa in synkroniseringstiden: ", ["cause"]],
-  "190699330e80b587": ["Kunde inte spara synkroniseringstiden: ", ["cause"]]
+  "190699330e80b587": ["Kunde inte spara synkroniseringstiden: ", ["cause"]],
+  "c04f288910b851ca": "Spara trådar innan du öppnar dem",
+  "e2bf4a2fefae6574": "Behåller nya, olästa och väntande trådar på den här enheten, så att de öppnas direkt och kan läsas utan anslutning. Använder mer data.",
+  "ac2f19c5b8c88927": "Återställ spara trådar innan du öppnar dem till standard",
+  "4e4c0f3d211a6a77": "offline cache förladda bakgrund data bandbredd",
+  "755a9fb6e4a22de6": ["Det gick inte att lista de sparade trådarna: ", ["cause"]]
 }

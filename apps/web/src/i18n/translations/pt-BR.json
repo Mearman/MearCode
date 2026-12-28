@@ -10498,7 +10498,7 @@
   "c509b1f3f867965e": "Verifica se há versões mais novas dos CLIs de provedores instalados e busca atualizações do catálogo de modelos. Quando desativado, novos modelos podem não aparecer.",
   "0f07e21a024523ec": "Redefinir a verificação de atualizações dos provedores para o padrão",
   "be59e72e2dd9153b": "Verificar versões dos provedores",
-  "300f34b1fe2a3b6a": "Retoma automaticamente as threads interrompidas após uma atualização, uma falha ou uma reinicialização da máquina nos ambientes selecionados.",
+  "3f8285c948d8a013": "Retoma automaticamente as threads interrompidas após uma atualização, uma falha, uma reinicialização da máquina ou uma perda de conexão com o provedor nos ambientes selecionados.",
   "e65136ce506339f5": "Todos os ambientes conectados selecionados precisam suportar a continuação após reinícios.",
   "2bcccc63d8bf9734": "Redefinir a continuação de threads após reinicializações para o padrão",
   "648e1a87627b7bf8": "Impede que o computador entre em repouso enquanto os agentes trabalham e permite o repouso quando terminam. Fechar a tampa do notebook ainda o coloca em repouso.",
@@ -13303,5 +13303,10 @@
   "0308bab3285da649": "Adiadas",
   "8e4718c779c60cce": "Concluídas",
   "092cb92302c2d8ee": ["Não foi possível carregar o horário de sincronização: ", ["cause"]],
-  "190699330e80b587": ["Não foi possível salvar o horário de sincronização: ", ["cause"]]
+  "190699330e80b587": ["Não foi possível salvar o horário de sincronização: ", ["cause"]],
+  "c04f288910b851ca": "Salvar conversas antes de abri-las",
+  "e2bf4a2fefae6574": "Mantém neste dispositivo as conversas recentes, não lidas e em espera, para que abram na hora e possam ser lidas sem conexão. Usa mais dados.",
+  "ac2f19c5b8c88927": "Redefinir salvar conversas antes de abri-las para o padrão",
+  "4e4c0f3d211a6a77": "offline cache pré-carregar segundo plano dados largura de banda",
+  "755a9fb6e4a22de6": ["Não foi possível listar as threads salvas: ", ["cause"]]
 }

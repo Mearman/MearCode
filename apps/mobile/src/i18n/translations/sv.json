@@ -1836,7 +1836,7 @@
   "09f80834666668e9": "Sök efter leverantörsuppdateringar",
   "a3835242b9d3f31e": "Sök efter nyare versioner av installerade leverantörs-CLI:er och hämta uppdateringar av modellkatalogen. När det är avstängt visas nya modeller kanske inte.",
   "c215cdcdd8d10f69": "Fortsätt efter omstart",
-  "cc219dda86f357ab": "Återuppta avbrutna trådar efter en uppdatering eller omstart.",
+  "30d3f4ceed40fa00": "Återuppta avbrutna trådar efter en uppdatering, en omstart eller en förlorad anslutning till leverantören.",
   "ed2b58aa84b4ca1c": "Håll vaken medan agenter arbetar",
   "6422aaf10e826a7a": "Hindra datorn från att gå i viloläge medan agenter arbetar. Att stänga locket på en bärbar dator försätter den ändå i viloläge.",
   "b35682794f0edef1": "Anslutningar",
@@ -8230,5 +8230,7 @@
   "8e4718c779c60cce": "Klara",
   "a7f8bfc94f9b610f": "Visar fler av gruppens trådar.",
   "6aa6f5c0366f2336": [["label"], ", visar alla trådar"],
-  "33312173e5d08a50": [["label"], ", visar arbetande trådar"]
+  "33312173e5d08a50": [["label"], ", visar arbetande trådar"],
+  "c04f288910b851ca": "Spara trådar innan du öppnar dem",
+  "e2bf4a2fefae6574": "Behåller nya, olästa och väntande trådar på den här enheten, så att de öppnas direkt och kan läsas utan anslutning. Använder mer data."
 }

@@ -10537,7 +10537,7 @@
   "c509b1f3f867965e": "Busca versiones más recientes de las CLI de proveedores instaladas y descarga las actualizaciones del catálogo de modelos. Si está desactivado, puede que no aparezcan modelos nuevos.",
   "0f07e21a024523ec": "Restablecer la comprobación de actualizaciones de proveedores al valor predeterminado",
   "be59e72e2dd9153b": "Comprobar versiones de proveedores",
-  "300f34b1fe2a3b6a": "Reanuda automáticamente los hilos interrumpidos tras una actualización, un fallo o un reinicio de la máquina en los entornos seleccionados.",
+  "3f8285c948d8a013": "Reanuda automáticamente los hilos interrumpidos tras una actualización, un fallo, un reinicio de la máquina o una pérdida de conexión con el proveedor en los entornos seleccionados.",
   "e65136ce506339f5": "Todos los entornos conectados seleccionados deben admitir la continuación tras reinicios.",
   "2bcccc63d8bf9734": "Restablecer continuar hilos tras reiniciar al valor predeterminado",
   "648e1a87627b7bf8": "Evita que el equipo entre en reposo mientras los agentes trabajan y deja que lo haga cuando terminen. Cerrar la tapa de un portátil lo pone en reposo igualmente.",
@@ -13343,5 +13343,10 @@
   "0308bab3285da649": "Pospuestos",
   "8e4718c779c60cce": "Resueltos",
   "092cb92302c2d8ee": ["No se pudo cargar la hora de sincronización: ", ["cause"]],
-  "190699330e80b587": ["No se pudo guardar la hora de sincronización: ", ["cause"]]
+  "190699330e80b587": ["No se pudo guardar la hora de sincronización: ", ["cause"]],
+  "c04f288910b851ca": "Guardar los hilos antes de abrirlos",
+  "e2bf4a2fefae6574": "Conserva en este dispositivo los hilos recientes, sin leer y en espera, para que se abran al instante y puedan leerse sin conexión. Usa más datos.",
+  "ac2f19c5b8c88927": "Restablecer guardar los hilos antes de abrirlos al valor predeterminado",
+  "4e4c0f3d211a6a77": "sin conexión caché precargar segundo plano datos ancho de banda",
+  "755a9fb6e4a22de6": ["No se pudieron listar los hilos guardados: ", ["cause"]]
 }

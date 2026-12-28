@@ -132,9 +132,35 @@ const run = Effect.fn("Story.run")(function* (
       layerDatabase,
       ProviderReplayHarness.layerWithRegistry(
         { name: storyName },
-        ProviderAdapterRegistry.layerFromAdapters(
-          adapters,
-          continuationKeys === undefined ? undefined : { continuationKeys },
+        Layer.effect(
+          ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+          Effect.map(ProviderAdapterRegistry.ProviderAdapterRegistryV2, (registry) =>
+            ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
+              ...registry,
+              awaitInstance: (instanceId) =>
+                quiescence.tracker.waiting(
+                  providers.find(([key]) => key === instanceId)?.[1].reconciled?.() ?? Effect.void,
+                ),
+              get: Effect.fnUntraced(function* (instanceId) {
+                const config = providers.find(([key]) => key === instanceId)?.[1];
+                const held = config?.lookupHeld?.();
+                if (held !== undefined) yield* quiescence.tracker.waiting(held);
+                if (config?.registered?.() === false) {
+                  return yield* new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({
+                    instanceId,
+                  });
+                }
+                return yield* registry.get(instanceId);
+              }),
+            }),
+          ),
+        ).pipe(
+          Layer.provide(
+            ProviderAdapterRegistry.layerFromAdapters(
+              adapters,
+              continuationKeys === undefined ? undefined : { continuationKeys },
+            ),
+          ),
         ),
         // Stories drive the effect worker one claim at a time instead of running its daemon.
         {
@@ -160,6 +186,7 @@ const run = Effect.fn("Story.run")(function* (
     scope,
   ).pipe(Effect.orDie);
   const orchestrator = Context.get(runtime, Orchestrator.OrchestratorV2);
+  const serverSettings = Context.get(runtime, ProviderReplayHarness.ReplayServerSettings);
   const eventSink = Context.get(runtime, EventSink.EventSinkV2);
   const worker = Context.get(runtime, EffectWorker.OrchestrationEffectWorkerV2);
   const recovery = Context.get(
@@ -169,9 +196,10 @@ const run = Effect.fn("Story.run")(function* (
   const sql = Context.get(runtime, SqlClient.SqlClient);
   const previewActivity = Context.get(runtime, PreviewAgentActivity.PreviewAgentActivity);
   let whileKilling: Effect.Effect<void> = Effect.void;
+  let kills = false;
   const layerAgentScope = Layer.succeed(AgentScope, {
     ...AgentScope.defaultValue(),
-    kill: () => Effect.suspend(() => whileKilling).pipe(Effect.as(false)),
+    kill: () => Effect.suspend(() => whileKilling).pipe(Effect.map(() => kills)),
   });
   // Over the story's own database and, for the diff panel's query, the workspace's real Git.
   const services = yield* Layer.buildWithMemoMap(
@@ -378,6 +406,7 @@ const run = Effect.fn("Story.run")(function* (
             Effect.andThen(commandsArrive),
           );
         }
+        kills = builder.kills === true;
         yield* threads.forceStopThread({ threadId }).pipe(
           Effect.mapError((cause) => new StepFailed({ message: cause.message })),
           Effect.ensuring(Effect.sync(() => (whileKilling = Effect.void))),
@@ -391,7 +420,13 @@ const run = Effect.fn("Story.run")(function* (
         builder.peerId === undefined
           ? yield* builder.build(commandContext, threadId)
           : yield* builder.build(commandContext, threadId, resolve(builder.peerId));
-      const result = yield* orchestrator.dispatch(command).pipe(Effect.result);
+      const result = yield* (
+        builder.followsRestart === true && command.type === "run.interrupt"
+          ? orchestrator
+              .interruptRunFollowingRestart(command, { unstartedOnly: true })
+              .pipe(Effect.map(({ dispatch }) => ({ storedEvents: dispatch?.storedEvents ?? [] })))
+          : orchestrator.dispatch(command)
+      ).pipe(Effect.result);
       if (result._tag === "Success") {
         lastOutcome = { _tag: "Accepted" };
         const bound = builder.bindAlias?.(result.success.storedEvents);
@@ -450,6 +485,12 @@ const run = Effect.fn("Story.run")(function* (
     }
     switch (step._tag) {
       case "When": {
+        if (step.afterEvent !== undefined) {
+          yield* emitEvent(step.afterEvent);
+          yield* idle;
+          // With no command, the effects it queued stay unclaimed for the next step.
+          if (step.commands.length === 0) return;
+        }
         yield* dispatchAll(step.commands, index);
         if (step.beforeEffects !== undefined) {
           yield* emitEvent(step.beforeEffects);
@@ -599,6 +640,12 @@ const run = Effect.fn("Story.run")(function* (
           });
         }
         return;
+      }
+      case "UpdateSettings": {
+        yield* serverSettings
+          .updateSettings(step.patch)
+          .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
+        return yield* settle;
       }
       case "ResumeQueuedRuns": {
         yield* orchestrator.resumeQueuedRuns.pipe(

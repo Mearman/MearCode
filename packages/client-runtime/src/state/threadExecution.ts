@@ -3,6 +3,8 @@ import {
   latestRootProviderFailure,
   latestRootProviderFailureItem,
   latestUnheldRun,
+  runErrorSummary,
+  sessionErrorIsFailure,
   threadErrorSummary,
   usageLimitRunPresentedAsLatest,
   usageLimitNoticeResetAt,
@@ -58,6 +60,7 @@ import {
 } from "./models.ts";
 import { commandDisplayText } from "../work-log/commandLabel.ts";
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
+import { runStopRequested } from "./threadWorkflows.ts";
 import { mSource, msg, plural, part, type Msg } from "gt-i18n";
 import { markedTextEnglish } from "../errors/translatable.ts";
 import type { M } from "gt-i18n";
@@ -571,6 +574,9 @@ export function deriveThreadStructureRuntime(
   if (latestRunProjection === null && !backgroundWorkHoldsRun) return null;
   const activeRunId =
     latestMatchingRun(projection, (run) => INTERRUPTIBLE_RUN_STATUSES.has(run.status))?.id ?? null;
+  const retrying = projection.runs.find(
+    (run) => run.restartRetryPending === true && !runStopRequested(projection, run.id),
+  );
   const failureItem = latestRootProviderFailureItem(latestRunProjection, projection.turnItems);
   const activityStatus = (liveActivityRun ?? latestRunProjection)?.status ?? "idle";
   return {
@@ -580,13 +586,17 @@ export function deriveThreadStructureRuntime(
         ? "idle"
         : activityStatus,
     activeRunId,
+    ...(retrying === undefined ? {} : { retryingRunId: retrying.id }),
     activityStartedAt:
       liveActivityRun === null
         ? null
         : DateTime.formatIso(orchestrationV2RunWorkStartedAt(liveActivityRun)),
     providerInstanceId: projection.thread.providerInstanceId,
     providerName: providerSession?.driver ?? null,
-    ...threadErrorSummary(failureItem?.failure ?? null, sessionError),
+    ...runErrorSummary(
+      latestRunProjection?.status,
+      threadErrorSummary(failureItem?.failure ?? null, sessionError),
+    ),
     lastErrorSource: threadErrorSource(failureItem, sessionError, projection),
   };
 }
@@ -606,7 +616,7 @@ function threadErrorSource(
     `${item.id}@${isoOrEmpty(item.completedAt)}`;
   if (
     failureItem !== null &&
-    (sessionError === null || sessionError === failureItem.failure.message)
+    (sessionError === null || sessionErrorIsFailure(sessionError, failureItem.failure.message))
   ) {
     return itemSource(failureItem);
   }
@@ -621,7 +631,7 @@ function threadErrorSource(
     failureItem?.runId === ended.id
       ? failureItem
       : latestRootProviderFailureItem(ended, projection.turnItems);
-  return endedFailure?.failure.message === sessionError
+  return endedFailure !== null && sessionErrorIsFailure(sessionError, endedFailure.failure.message)
     ? itemSource(endedFailure)
     : `${ended.id}@${isoOrEmpty(ended.completedAt)}`;
 }
@@ -754,7 +764,9 @@ export function threadLimitRecoveryOwnsSnooze(
 export function interruptibleRunId(
   runtime: ThreadStructureRuntime | null | undefined,
 ): RunId | null {
-  return threadRuntimeIsActive(runtime) ? (runtime?.activeRunId ?? null) : null;
+  return threadRuntimeIsActive(runtime)
+    ? (runtime?.activeRunId ?? null)
+    : (runtime?.retryingRunId ?? null);
 }
 
 export function threadRuntimeHasInterruptibleRun(

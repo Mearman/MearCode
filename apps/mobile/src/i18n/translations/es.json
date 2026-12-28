@@ -1836,7 +1836,7 @@
   "09f80834666668e9": "Buscar actualizaciones de proveedores",
   "a3835242b9d3f31e": "Busca versiones más recientes de las CLI de proveedores instaladas y descarga las actualizaciones del catálogo de modelos. Si está desactivado, puede que no aparezcan modelos nuevos.",
   "c215cdcdd8d10f69": "Continuar tras reiniciar",
-  "cc219dda86f357ab": "Reanuda los hilos interrumpidos tras una actualización o un reinicio.",
+  "30d3f4ceed40fa00": "Reanuda los hilos interrumpidos tras una actualización, un reinicio o una pérdida de conexión con el proveedor.",
   "ed2b58aa84b4ca1c": "Mantener activo mientras trabajan los agentes",
   "6422aaf10e826a7a": "Evita que el equipo entre en reposo mientras los agentes trabajan. Cerrar la tapa de un portátil lo pone en reposo igualmente.",
   "b35682794f0edef1": "Conexiones",
@@ -8474,5 +8474,7 @@
   "8e4718c779c60cce": "Resueltos",
   "a7f8bfc94f9b610f": "Muestra más hilos del grupo.",
   "6aa6f5c0366f2336": [["label"], ", mostrando todos los hilos"],
-  "33312173e5d08a50": [["label"], ", mostrando hilos en curso"]
+  "33312173e5d08a50": [["label"], ", mostrando hilos en curso"],
+  "c04f288910b851ca": "Guardar los hilos antes de abrirlos",
+  "e2bf4a2fefae6574": "Conserva en este dispositivo los hilos recientes, sin leer y en espera, para que se abran al instante y puedan leerse sin conexión. Usa más datos."
 }

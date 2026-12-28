@@ -9,5 +9,6 @@ export { Rpc } from "./Rpc.ts";
 export { Server } from "./Server.ts";
 export { Shell } from "./Shell.ts";
 export { Thread } from "./Thread.ts";
+export { ThreadPages } from "./ThreadPages.ts";
 export { Vcs } from "./Vcs.ts";
 export { advance, make, settle } from "./Runner.ts";

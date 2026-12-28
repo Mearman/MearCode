@@ -1836,7 +1836,7 @@
   "09f80834666668e9": "Vérifier les mises à jour des fournisseurs",
   "a3835242b9d3f31e": "Vérifie si des versions plus récentes des CLI de fournisseurs installées sont disponibles et récupère les mises à jour du catalogue de modèles. Désactivé, les nouveaux modèles peuvent ne pas apparaître.",
   "c215cdcdd8d10f69": "Poursuivre après un redémarrage",
-  "cc219dda86f357ab": "Reprend les fils interrompus après une mise à jour ou un redémarrage.",
+  "30d3f4ceed40fa00": "Reprend les fils interrompus après une mise à jour, un redémarrage ou une perte de connexion au fournisseur.",
   "ed2b58aa84b4ca1c": "Empêcher la mise en veille pendant que les agents travaillent",
   "6422aaf10e826a7a": "Empêche l’ordinateur de se mettre en veille pendant que les agents travaillent. Fermer le capot d’un portable le met quand même en veille.",
   "b35682794f0edef1": "Connexions",
@@ -8494,5 +8494,7 @@
   "8e4718c779c60cce": "Clos",
   "a7f8bfc94f9b610f": "Affiche davantage de fils du groupe.",
   "6aa6f5c0366f2336": [["label"], ", tous les fils affichés"],
-  "33312173e5d08a50": [["label"], ", fils en cours affichés"]
+  "33312173e5d08a50": [["label"], ", fils en cours affichés"],
+  "c04f288910b851ca": "Enregistrer les fils avant de les ouvrir",
+  "e2bf4a2fefae6574": "Conserve sur cet appareil les fils récents, non lus et en attente, pour qu’ils s’ouvrent aussitôt et restent lisibles sans connexion. Consomme plus de données."
 }

@@ -11232,7 +11232,7 @@
   "c509b1f3f867965e": "Sprawdzaj, czy dla zainstalowanych CLI dostawców są nowsze wersje, i pobieraj aktualizacje katalogu modeli. Gdy wyłączone, nowe modele mogą się nie pojawiać.",
   "0f07e21a024523ec": "Zresetuj sprawdzanie aktualizacji dostawców do domyślnego",
   "be59e72e2dd9153b": "Sprawdzaj wersje dostawców",
-  "300f34b1fe2a3b6a": "Automatycznie wznawiaj przerwane wątki po aktualizacji, awarii lub restarcie komputera na wybranych środowiskach.",
+  "3f8285c948d8a013": "Automatycznie wznawiaj przerwane wątki po aktualizacji, awarii, restarcie komputera lub utracie połączenia z dostawcą na wybranych środowiskach.",
   "e65136ce506339f5": "Wszystkie wybrane połączone środowiska muszą obsługiwać kontynuację po restarcie.",
   "2bcccc63d8bf9734": "Zresetuj kontynuowanie wątków po restartach do domyślnego",
   "648e1a87627b7bf8": "Nie pozwalaj komputerowi przechodzić w tryb uśpienia, gdy agenci pracują, i pozwól mu zasnąć po ich zakończeniu. Zamknięcie pokrywy laptopa nadal go usypia.",
@@ -14186,5 +14186,10 @@
   "0308bab3285da649": "Uśpione",
   "8e4718c779c60cce": "Dokończone",
   "092cb92302c2d8ee": ["Nie udało się wczytać czasu synchronizacji: ", ["cause"]],
-  "190699330e80b587": ["Nie udało się zapisać czasu synchronizacji: ", ["cause"]]
+  "190699330e80b587": ["Nie udało się zapisać czasu synchronizacji: ", ["cause"]],
+  "c04f288910b851ca": "Zapisuj wątki przed otwarciem",
+  "e2bf4a2fefae6574": "Przechowuje na tym urządzeniu najnowsze, nieprzeczytane i oczekujące wątki, aby otwierały się od razu i dały się czytać bez połączenia. Zużywa więcej danych.",
+  "ac2f19c5b8c88927": "Przywróć domyślne ustawienie zapisywania wątków przed otwarciem",
+  "4e4c0f3d211a6a77": "offline pamięć podręczna wstępne ładowanie w tle dane przepustowość",
+  "755a9fb6e4a22de6": ["Nie udało się wyświetlić listy zapisanych wątków: ", ["cause"]]
 }

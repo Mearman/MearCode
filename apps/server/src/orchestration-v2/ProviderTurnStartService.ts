@@ -30,6 +30,7 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import {
   classifyCodexManagedError,
   isCodexRejectedAudioInput,
@@ -123,6 +124,8 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
+  CONTINUATION_REFUSED_TITLE,
+  continuationRefusedNotice,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
   stoppedRunIdsOnProviderThread,
@@ -751,6 +754,10 @@ export const layer: Layer.Layer<
         readonly item:
           | Pick<Extract<OrchestrationV2TurnItem, { type: "error" }>, "type" | "title" | "failure">
           | Pick<
+              Extract<OrchestrationV2TurnItem, { type: "system_notice" }>,
+              "type" | "title" | "level" | "message"
+            >
+          | Pick<
               Extract<OrchestrationV2TurnItem, { type: "compaction" }>,
               "type" | "title" | "driver" | "summary" | "beforeTokenCount" | "afterTokenCount"
             >
@@ -780,7 +787,9 @@ export const layer: Layer.Layer<
               0,
               ...turnItems.filter((item) => item.runId === runId).map((item) => item.ordinal),
             ) + 1,
-          status: status === "starting" ? "completed" : status,
+          // A notice reports the run's end; it did not fail itself.
+          status:
+            status === "starting" || input.item.type === "system_notice" ? "completed" : status,
           startedAt: now,
           completedAt: now,
           updatedAt: now,
@@ -1376,6 +1385,42 @@ export const layer: Layer.Layer<
           ? projection.messages.find((source) => source.id === resumeSource.userMessageId)
           : undefined;
       const providerMessage = unsentResumeMessage ?? message;
+      // A provider can be turned off or removed after a continuation is dispatched, and a disabled
+      // instance still opens a session. This is the check dispatch makes.
+      const refuseDisabledContinuation = Effect.fn(
+        "ProviderTurnStartService.refuseDisabledContinuation",
+      )(function* () {
+        if (run.restartContinuationOfRunId === undefined) return false;
+        const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+        const message = continuationRefusedNotice("instance-disabled");
+        if (
+          message === undefined ||
+          resolveProjectProviderInstanceEnabled(
+            settings,
+            projection.thread.projectId,
+            run.providerInstanceId,
+          )
+        )
+          return false;
+        yield* writeBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: "continuation-refused",
+          status: "failed",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "system_notice",
+            title: CONTINUATION_REFUSED_TITLE,
+            level: "warning",
+            message,
+          },
+        });
+        return true;
+      });
       const settleStartFailure = Effect.fn("ProviderTurnStartService.settleStartFailure")(
         function* (failed: {
           readonly signal: string;
@@ -1384,6 +1429,8 @@ export const layer: Layer.Layer<
           readonly message?: string;
           readonly code?: string;
         }) {
+          // Turning the provider off is often what failed the start, so say that instead.
+          if (yield* refuseDisabledContinuation()) return;
           yield* writeBeforeStart({
             run,
             rootNode,
@@ -1837,6 +1884,7 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
+      if (yield* refuseDisabledContinuation()) return;
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
@@ -3538,6 +3586,7 @@ export const layer: Layer.Layer<
           }
         }
       }
+      if (yield* refuseDisabledContinuation()) return;
       const runningWrite = yield* eventSink.writeIfRunCurrent({
         threadId: projection.thread.id,
         runId: run.id,

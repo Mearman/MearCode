@@ -261,6 +261,21 @@ function makeDatabase() {
           .filter(([key]) => key.split(":")[1] === kind)
           .map(([, payload]) => payload),
       ),
+    listThreadCache: (environmentId) =>
+      Effect.sync(() => {
+        const prefix = cacheId(environmentId, "thread", "");
+        return [...values].flatMap(([key, payload]) =>
+          key.startsWith(prefix) && !/:(?:note|stamp)$/.test(key)
+            ? [
+                {
+                  cacheKey: key.slice(prefix.length),
+                  payloadBytes: payload.length,
+                  note: values.get(`${key}:note`) ?? null,
+                },
+              ]
+            : [],
+        );
+      }),
     saveCache: (environmentId, kind, cacheKey, schemaVersion, payload) =>
       Effect.sync(() => {
         const id = cacheId(environmentId, kind, cacheKey);

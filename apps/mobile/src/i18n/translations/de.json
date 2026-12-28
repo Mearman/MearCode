@@ -1864,7 +1864,7 @@
   "09f80834666668e9": "Anbieter-Updates prüfen",
   "a3835242b9d3f31e": "Installierte Anbieter-CLIs auf neuere Versionen prüfen und Aktualisierungen des Modellkatalogs abrufen. Wenn aus, erscheinen neue Modelle eventuell nicht.",
   "c215cdcdd8d10f69": "Nach Neustart fortsetzen",
-  "cc219dda86f357ab": "Unterbrochene Threads nach einem Update oder Neustart fortsetzen.",
+  "30d3f4ceed40fa00": "Unterbrochene Threads nach einem Update, einem Neustart oder einem Verbindungsverlust zum Anbieter fortsetzen.",
   "ed2b58aa84b4ca1c": "Wach halten, während Agenten arbeiten",
   "6422aaf10e826a7a": "Verhindern, dass der Computer in den Ruhezustand wechselt, während Agenten arbeiten. Das Zuklappen eines Laptops versetzt ihn trotzdem in den Ruhezustand.",
   "b35682794f0edef1": "Verbindungen",
@@ -8633,5 +8633,7 @@
   "8e4718c779c60cce": "Erledigt",
   "a7f8bfc94f9b610f": "Zeigt mehr Threads der Gruppe.",
   "6aa6f5c0366f2336": [["label"], ", zeigt alle Threads"],
-  "33312173e5d08a50": [["label"], ", zeigt arbeitende Threads"]
+  "33312173e5d08a50": [["label"], ", zeigt arbeitende Threads"],
+  "c04f288910b851ca": "Threads vor dem Öffnen speichern",
+  "e2bf4a2fefae6574": "Behält aktuelle, ungelesene und wartende Threads auf diesem Gerät, damit sie sich sofort öffnen und ohne Verbindung gelesen werden können. Verbraucht mehr Daten."
 }

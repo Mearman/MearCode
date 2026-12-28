@@ -19,6 +19,7 @@ import type {
   PersistedConnectionTarget,
 } from "../connection/model.ts";
 import type { ShellCacheOrigin } from "./orchestrationCache.ts";
+import type { SavedThreadCopy } from "./savedThreadCopy.ts";
 import type { SyncStamp } from "./syncStamp.ts";
 
 export type { ShellCacheOrigin };
@@ -44,6 +45,7 @@ export class ConnectionPersistenceError extends Schema.TaggedError<ConnectionPer
       "load-thread",
       "save-thread",
       "remove-thread",
+      "list-threads",
       "load-sync-stamp",
       "save-sync-stamp",
       "load-server-config",
@@ -140,13 +142,17 @@ export class EnvironmentCacheStore extends Context.Service<
     /**
      * Saves a copy fetched for a thread this client holds no state for. It writes only while
      * `wanted()` holds and the stored copy is absent, has a lower sequence, or has another
-     * `eventLogId`, all checked at the write, and never removes a copy. Returns whether it wrote.
+     * `eventLogId`, all checked at the write, and never removes a copy. Returns what it wrote.
      */
     readonly saveThreadIfNewer: (
       environmentId: EnvironmentId,
       snapshot: OrchestrationV2ThreadDetailSnapshot,
       wanted: () => boolean,
-    ) => Effect.Effect<boolean, ConnectionPersistenceError>;
+    ) => Effect.Effect<Option.Option<SavedThreadCopy>, ConnectionPersistenceError>;
+    /** The environment's saved copies, without reading them. */
+    readonly listThreads: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<ReadonlyArray<SavedThreadCopy>, ConnectionPersistenceError>;
     /** Also drops the thread's sync stamp. */
     readonly removeThread: (
       environmentId: EnvironmentId,
