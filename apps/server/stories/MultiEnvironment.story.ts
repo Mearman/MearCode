@@ -502,6 +502,21 @@ describe("a server that is still starting", () => {
         const state = yield* answered("a session state", http.get(session, { headers }));
         assert.propertyVal(yield* state.json, "authenticated", false);
       }
+      // The router takes these for a route that refuses: a parameter within the server's own limit,
+      // a path that ends at its ";", and a HEAD, which it serves as a GET.
+      const malformed = { headers: { authorization: "Bearer malformed" } };
+      for (const request of [
+        http.get(`${starting.origin}/api/orchestration/threads/${"a".repeat(512)}`, malformed),
+        http.get(`${projects};x`, malformed),
+        http.head(projects, malformed),
+      ]) {
+        assert.strictEqual((yield* answered("a refusal", request)).status, 401);
+      }
+      const described = yield* answered(
+        "the description",
+        http.head(`${starting.origin}/.well-known/t3/environment`),
+      );
+      assert.strictEqual(described.status, 200);
       const { auth } = yield* answered(
         "a session state",
         api.auth.session({ headers: { authorization: badlySigned } }),
