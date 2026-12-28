@@ -9690,7 +9690,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         target !== undefined &&
         (yield* runRefusalReason(command, command.threadId, target)) === "run-cut-by-restart"
       ) {
-        dispatchMode = { type: "queue_after_active" };
+        dispatchMode = { type: "queue_after_active", because: "turn_starting" };
       }
     }
     if (dispatchMode.type === "steer_active" && askingProviderThreadId !== undefined) {
@@ -10266,7 +10266,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? "worktree_missing"
               : deferredRun !== undefined
                 ? "rewinding"
-                : null;
+                : cutRun !== undefined
+                  ? "turn_starting"
+                  : null;
     // A reason that holds for the whole turn outranks what the turn was doing at the send.
     if (queuedBecause !== null && activeRun !== undefined) {
       if (freshContext || command.outputSchema !== undefined) {
