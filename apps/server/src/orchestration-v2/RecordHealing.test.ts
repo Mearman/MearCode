@@ -1089,6 +1089,57 @@ it.effect("ends the work of a delegated task whose record was set aside", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a delegated task that ends updates a parent with an unreadable record", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const parent = ThreadId.make("thread:waiting-parent");
+    yield* createThread(parent);
+    const ids = yield* storeTurn(parent, 1, "running");
+    yield* orchestrator.dispatch({
+      type: "delegated_task.request",
+      commandId: CommandId.make("delegate-two"),
+      parentThreadId: parent,
+      parentRunId: ids.run,
+      parentNodeId: ids.node,
+      task: "Review",
+      modelSelection: TEST_MODEL_SELECTION,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    const [task] = yield* sql<{ readonly child_thread_id: string }>`
+      SELECT child_thread_id FROM orchestration_v2_projection_subagents
+    `;
+    assert.isDefined(task);
+    const child = ThreadId.make(task.child_thread_id);
+    const run = (yield* orchestrator.getThreadProjection(child)).runs[0]!;
+    const now = yield* DateTime.now;
+    yield* damageRecord("runs", ids.run);
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        runEvent("event:child:ended", "run.updated", {
+          ...run,
+          status: "failed",
+          completedAt: now,
+        }),
+      ],
+    });
+    yield* orchestrator.streamDomainEventsFrom(0).pipe(
+      Stream.filter(
+        (event) =>
+          event.type === "subagent.updated" &&
+          event.threadId === parent &&
+          event.payload.status === "failed",
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+    );
+    assert.equal((yield* originals(parent, "runs")).length, 1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("delivers once a message that is sent while its thread heals", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

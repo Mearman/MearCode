@@ -22187,12 +22187,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       childThreadId,
       options.syncRunId === undefined ? undefined : { syncRunId: options.syncRunId },
     );
-    yield* threadDispatch.withLock(
+    yield* withHealing(
       parentThreadId,
-      // A failed attempt may have committed the result before offering its wake.
-      options.retry
-        ? offerChildTaskDeliveries(parentThreadId, childThreadId).pipe(Effect.andThen(finalize))
-        : finalize,
+      threadDispatch.withLock(
+        parentThreadId,
+        // A failed attempt may have committed the result before offering its wake.
+        options.retry
+          ? offerChildTaskDeliveries(parentThreadId, childThreadId).pipe(Effect.andThen(finalize))
+          : finalize,
+      ),
     );
   });
   // The thread that sent a steer was told "steered" and moved on, so it hears when the run ended
@@ -22492,13 +22495,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (!turnRunning && !rosterEmpty) return;
       yield* threadReactions.run(
         threadId,
-        threadDispatch
-          .withLock(threadId, releaseHeldDelegatedWakes(threadId, turnRunning))
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Failed to offer a held delegated completion", { threadId, cause }),
-            ),
+        withHealing(
+          threadId,
+          threadDispatch.withLock(threadId, releaseHeldDelegatedWakes(threadId, turnRunning)),
+        ).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to offer a held delegated completion", { threadId, cause }),
           ),
+        ),
       );
     });
 
