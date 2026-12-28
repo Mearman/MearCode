@@ -539,7 +539,7 @@ const setInPayload = (path: string, value: string) =>
 // These callers read the projections themselves, so no heal puts a row right for them.
 it.effect.each<{
   readonly kind: string;
-  readonly table: "messages" | "turn_items";
+  readonly table: "messages" | "turn_items" | "runs";
   readonly set: string;
 }>([
   { kind: "newest message in broken JSON", table: "turn_items", set: `payload_json = '${BROKEN}'` },
@@ -561,6 +561,11 @@ it.effect.each<{
   },
   { kind: "message in broken JSON", table: "messages", set: `payload_json = '${BROKEN}'` },
   { kind: "message with an unreadable time", table: "messages", set: "updated_at = 'nonsense'" },
+  {
+    kind: "run given up at an unreadable time",
+    table: "runs",
+    set: setInPayload("$.continuationGivenUpAt", "'nonsense'"),
+  },
 ])("a read of the projections lists every thread past a $kind", ({ table, set }) =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;

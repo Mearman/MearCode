@@ -576,6 +576,41 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     );
   });
 
+  it.effect("holds a stored message for the failure when the retry is refused", () => {
+    const t = Thread.ref("stored-retry-refused");
+    const device = deviceOn(t);
+    return story(
+      Story.runningTurn(t, "first"),
+      device.looks,
+      Story.reconcile("startup", { beforeEffects: [device.stored(Thread.send(t, "stored"))] }),
+      ...continuationRetries(t),
+      Story.runs(t, ["cancelled", "queued", "failed"]),
+      Story.updateSettings({ continueThreadsAfterServerUpdate: false }),
+      Story.advance("1 minute"),
+      Story.runs(t, ["cancelled", "queued:held", "failed"]),
+      Story.shell(t, (shell) => assert.deepEqual(shell.sendState?.holdCauses, ["provider_failed"])),
+    );
+  });
+
+  it.effect("lets a turn that lost its provider go on before a stored message", () => {
+    const t = Thread.ref("stored-after-loss");
+    const device = deviceOn(t);
+    return story(
+      Story.runningTurn(t, "first"),
+      device.looks,
+      Story.emitBeforeEffects(
+        Provider.turnFailed(t, {
+          message: "The agent process exited.",
+          class: "transport_error",
+          runtimeLost: true,
+        }),
+        device.stored(Thread.send(t, "stored")),
+      ),
+      ...continuesThen(t, "stored"),
+      Story.runs(t, ["cancelled", "completed", "completed"]),
+    );
+  });
+
   const work = { taskId: "watcher", kind: "command", description: "Watch the build" } as const;
   const openTasks = ({
     providerThreads,

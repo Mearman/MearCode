@@ -929,7 +929,7 @@ type ThreadStatusInput = Pick<
   source?:
     | Pick<
         SidebarThreadSummary["source"],
-        "pendingRuntimeRequest" | "latestRunQuiet" | "lastResultAt"
+        "pendingRuntimeRequest" | "latestRunQuiet" | "latestRunGivenUpAt" | "lastResultAt"
       >
     | undefined;
   blockedOnThreadWait?: boolean | undefined;

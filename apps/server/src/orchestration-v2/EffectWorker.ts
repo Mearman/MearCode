@@ -34,8 +34,10 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
+import type * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
@@ -94,6 +96,10 @@ export interface OrchestrationEffectExecutorV2Shape {
     effect: EffectOutbox.OrchestrationEffectV2,
     options?: { readonly willRetry: boolean; readonly launchSlot?: LaunchSlot },
   ) => Effect.Effect<void, OrchestrationEffectExecutionError>;
+  /** Runs once an effect's final status is stored, whether it succeeded or gave up. */
+  readonly settled?: (
+    effect: EffectOutbox.OrchestrationEffectV2,
+  ) => Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
 }
 
 export class OrchestrationEffectExecutorV2 extends Context.Service<
@@ -112,6 +118,7 @@ export const layerExecutor: Layer.Layer<
   | RuntimeRequestService.RuntimeRequestServiceV2
   | ThreadTitleRegenerationService.ThreadTitleRegenerationService
   | ThreadManagementService.ThreadManagementService
+  | ProviderAdapterRegistry.ProviderAdapterRegistryV2
   | ProjectionStore.ProjectionStoreV2
   | ProjectionMaintenance.ProjectionMaintenanceV2
   | ServerSettings.ServerSettingsService
@@ -122,6 +129,7 @@ export const layerExecutor: Layer.Layer<
     const resourceCleanup = yield* ResourceCleanupService.ResourceCleanupService;
     const checkpointRollback = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
     const providerTurnControl = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
     const providerTurnStart = yield* ProviderTurnStartService.ProviderTurnStartServiceV2;
     const runtimeRequests = yield* RuntimeRequestService.RuntimeRequestServiceV2;
@@ -195,6 +203,13 @@ export const layerExecutor: Layer.Layer<
       },
     );
     const executor = OrchestrationEffectExecutorV2.of({
+      settled: Effect.fn("OrchestrationEffectExecutorV2.settled")(function* (effect) {
+        if (effect.request.type !== "provider-runtime.continue") return;
+        yield* threads.settleRestartContinuation({
+          threadId: effect.threadId,
+          sourceRunId: effect.request.sourceRunId,
+        });
+      }),
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
         switch (effect.request.type) {
@@ -203,6 +218,7 @@ export const layerExecutor: Layer.Layer<
             return continueRestartedRun({
               threadId: effect.threadId,
               sourceRunId,
+              willRetry,
               ...(effect.request.processLossCount === undefined
                 ? {}
                 : { processLossCount: effect.request.processLossCount }),
@@ -210,6 +226,10 @@ export const layerExecutor: Layer.Layer<
             }).pipe(
               Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
               Effect.provideService(ServerSettings.ServerSettingsService, settings),
+              Effect.provideService(
+                ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+                providerAdapters,
+              ),
               Effect.tapError(() =>
                 willRetry
                   ? Effect.void
@@ -789,7 +809,7 @@ export const layerExecutor: Layer.Layer<
     // An unreadable record fails every attempt alike, so it is healed inside the first.
     const execute: typeof executor.execute = (effect, options) =>
       threads.withHealing(effect.threadId, executor.execute(effect, options));
-    return OrchestrationEffectExecutorV2.of({ execute });
+    return OrchestrationEffectExecutorV2.of({ ...executor, execute });
   }),
 );
 
@@ -1053,6 +1073,15 @@ export const layerWithOptions = (
           if (Exit.isSuccess(exit) && exit.value === "cancelled") {
             return true;
           }
+          // Only after the effect's final status is stored, which ends what waited on it.
+          const settled = (executor.settled?.(effect) ?? Effect.void).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to follow up a settled effect", {
+                effectId: effect.id,
+                cause,
+              }),
+            ),
+          );
           if (Exit.isSuccess(exit)) {
             return yield* Effect.gen(function* () {
               const completed = yield* outbox.succeed({ effectId: effect.id, workerId });
@@ -1064,6 +1093,7 @@ export const layerWithOptions = (
                   cause: "The worker no longer owns the effect lease.",
                 });
               }
+              yield* settled;
               return true;
             }).pipe(Effect.onError((cause) => recoverPostSuccessSettlement(effect, cause)));
           }
@@ -1090,6 +1120,10 @@ export const layerWithOptions = (
               willRetry: effect.attemptCount < maxAttempts,
             });
           }
+          const finalAttempt =
+            nonRetryable ||
+            (effect.attemptCount >= maxAttempts &&
+              (!ownsStartingRun(effect.request) || cannotSettleRun(exit.cause)));
           const updated = nonRetryable
             ? yield* outbox
                 .succeed({ effectId: effect.id, workerId })
@@ -1115,6 +1149,7 @@ export const layerWithOptions = (
               cause: "The worker no longer owns the effect lease.",
             });
           }
+          if (finalAttempt) yield* settled;
           return true;
         },
         (effect, _filter?: ClaimFilter) =>

@@ -284,6 +284,7 @@ export type ProjectionRecoveryKind =
   | "queued-runs"
   | "runtime"
   | "restart-continuations"
+  | "unsettled-continuations"
   | "subagent-results"
   | "delegated-completions"
   | "unread-steers";
@@ -2060,6 +2061,7 @@ type ShellThreadRow = {
   readonly latest_run_started_at: string | null;
   readonly latest_run_completed_at: string | null;
   readonly latest_run_stop_requested: number;
+  readonly latest_run_given_up_at: string | null;
   readonly latest_run_background_wake: number;
   readonly latest_run_quiet_tools_json: string | null;
   readonly active_run_id: string | null;
@@ -3043,6 +3045,14 @@ export function threadShellFromProjection(
     activeProviderThreadId: projection.thread.activeProviderThreadId,
     runs,
   });
+  const latestRunStopRequested =
+    latestRun != null &&
+    projection.turnItems.some(
+      (item) =>
+        item.runId === latestRun.id &&
+        item.type === "run_interrupt_request" &&
+        item.status !== "cancelled",
+    );
   return {
     createdBy: projection.thread.createdBy,
     creationSource: projection.thread.creationSource,
@@ -3089,14 +3099,10 @@ export function threadShellFromProjection(
     latestRunRequestedAt: latestRun?.requestedAt ?? null,
     latestRunStartedAt: latestRun?.startedAt ?? null,
     latestRunCompletedAt: latestRun?.completedAt ?? null,
-    latestRunStopRequested:
-      latestRun != null &&
-      projection.turnItems.some(
-        (item) =>
-          item.runId === latestRun.id &&
-          item.type === "run_interrupt_request" &&
-          item.status !== "cancelled",
-      ),
+    latestRunStopRequested,
+    ...(latestRunStopRequested || latestRun?.continuationGivenUpAt === undefined
+      ? {}
+      : { latestRunGivenUpAt: latestRun.continuationGivenUpAt }),
     latestRunBackgroundWake:
       latestRun != null && isBackgroundWakeRunForShell(latestRun, projection),
     latestRunQuiet: latestRun != null && isQuietRunForShell(latestRun, projection),
@@ -3299,6 +3305,7 @@ type ShellThreadState = {
   readonly latestRunStartedAt: DateTime.Utc | null;
   readonly latestRunCompletedAt: DateTime.Utc | null;
   readonly latestRunStopRequested: boolean;
+  readonly latestRunGivenUpAt: DateTime.Utc | null;
   readonly latestRunBackgroundWake: boolean;
   readonly latestRunQuiet: boolean;
   readonly activeRunId: RunId | null;
@@ -3395,6 +3402,9 @@ function shellFromState(input: {
     latestRunStartedAt: input.state.latestRunStartedAt,
     latestRunCompletedAt: input.state.latestRunCompletedAt,
     latestRunStopRequested: input.state.latestRunStopRequested,
+    ...(input.state.latestRunGivenUpAt === null
+      ? {}
+      : { latestRunGivenUpAt: input.state.latestRunGivenUpAt }),
     latestRunBackgroundWake: input.state.latestRunBackgroundWake,
     latestRunQuiet: input.state.latestRunQuiet,
     activeRunId: input.state.activeRunId,
@@ -8764,6 +8774,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND CASE WHEN json_valid(payload_json)
                     THEN json_extract(payload_json, '$.restartContinuationOfRunId') IS NOT NULL
                     ELSE 0 END
+              `;
+            case "unsettled-continuations":
+              return sql`
+                -- GLOB on the primary key reads only continuations, never every run's payload.
+                SELECT run.thread_id
+                FROM orchestration_v2_effect_outbox AS effect
+                CROSS JOIN orchestration_v2_projection_runs AS run
+                  ON run.run_id = substr(effect.effect_id, length('effect:restart-continuation:') + 1)
+                WHERE effect.effect_id GLOB 'effect:restart-continuation:*'
+                  AND effect.status NOT IN ('pending', 'running')
+                  AND (
+                    CASE WHEN json_valid(run.payload_json)
+                      THEN json_extract(run.payload_json, '$.restartRetryPending') IS 1
+                      ELSE 0 END
+                    -- Only a cut run carries that mark; a stored result carries its own.
+                    OR CASE WHEN json_valid(effect.payload_json)
+                      THEN json_extract(effect.payload_json, '$.unsettled') IS 1
+                      ELSE 0 END
+                  )
               `;
             case "runtime":
               return sql`
@@ -14750,6 +14779,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE stop_request.thread_id = t.thread_id AND stop_request.run_id = presented.run_id
                   AND stop_request.type = 'run_interrupt_request' AND stop_request.status <> 'cancelled'
               ) AS latest_run_stop_requested,
+              json_extract(presented.payload_json, '$.continuationGivenUpAt') AS latest_run_given_up_at,
               ${isBackgroundWakeShellRun("presented")} AS latest_run_background_wake,
               ${quietShellRunTools("presented")} AS latest_run_quiet_tools_json,
               active.run_id AS active_run_id,
@@ -15642,6 +15672,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         let latestRunStartedAt = storedTime(row.latest_run_started_at);
         let latestRunCompletedAt = storedTime(row.latest_run_completed_at);
         let latestRunStopRequested = row.latest_run_stop_requested === 1;
+        let latestRunGivenUpAt = latestRunStopRequested
+          ? null
+          : storedTime(row.latest_run_given_up_at);
         let latestRunBackgroundWake = row.latest_run_background_wake === 1;
         let latestRunQuiet = yield* quietRunFromToolsJson(row.latest_run_quiet_tools_json);
         if (row.blocking_run_id !== null && row.blocking_failure_payload_json !== null) {
@@ -15657,6 +15690,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             terminalFailureItem = blockingFailure;
             latestRunId = RunId.make(row.blocking_run_id);
             latestRunStopRequested = row.blocking_run_stop_requested === 1;
+            latestRunGivenUpAt = null;
             latestRunBackgroundWake = row.blocking_run_background_wake === 1;
             latestRunQuiet = false;
             latestRunStatus = "failed";
@@ -15699,6 +15733,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           latestRunStartedAt,
           latestRunCompletedAt,
           latestRunStopRequested,
+          latestRunGivenUpAt,
           latestRunBackgroundWake,
           latestRunQuiet,
           activeRunId: row.active_run_id === null ? null : RunId.make(row.active_run_id),

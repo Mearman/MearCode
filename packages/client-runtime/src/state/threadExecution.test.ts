@@ -406,6 +406,69 @@ describe("thread execution presentation", () => {
     ).toBe(expected);
   });
 
+  it("does not ask to retry a cut turn that is waiting or was stopped", () => {
+    const cut = { ...run("run-cut", 1, "cancelled"), completedAt: now };
+    const session = {
+      id: ProviderSessionId.make("lost-session"),
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: v2Projection.thread.providerInstanceId,
+      status: "error" as const,
+      cwd: "/repo",
+      model: null,
+      capabilities: {} as never,
+      createdAt: now,
+      updatedAt: now,
+      lastError: "The provider stopped. Check the server logs, then retry the turn.",
+    };
+    const projection = { ...v2Projection, runs: [cut], providerSessions: [session] };
+    expect(deriveThreadRuntime(projection)?.lastError).toBe(
+      "The provider stopped. Check the server logs.",
+    );
+    const failed = { ...cut, status: "failed" as const };
+    expect(deriveThreadRuntime({ ...projection, runs: [failed] })?.lastError).toBe(
+      session.lastError,
+    );
+  });
+
+  it.each(["failed", "cancelled"] as const)("offers Stop while a %s run waits", (status) => {
+    const failed = {
+      ...run("run-retrying", 2, status),
+      completedAt: now,
+      restartRetryPending: true as const,
+    };
+    const projection = { ...v2Projection, runs: [failed], turnItems: [], updatedAt: now };
+
+    const runtime = deriveThreadRuntime(projection);
+    expect(runtime?.status).toBe(status);
+    expect(interruptibleRunId(runtime)).toBe(failed.id);
+
+    // The person has already pressed it.
+    const stopped = {
+      ...projection,
+      turnItems: [
+        {
+          type: "run_interrupt_request" as const,
+          id: TurnItemId.make("stop-retrying"),
+          threadId: v2Projection.thread.id,
+          runId: failed.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed" as const,
+          title: null,
+          message: "Stopped by the user.",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        },
+      ],
+    };
+    expect(interruptibleRunId(deriveThreadRuntime(stopped))).toBeNull();
+  });
+
   it("does not expose a queued-only run as interruptible", () => {
     const queuedRun = run("run-queued", 1, "queued");
     const projection = { ...v2Projection, runs: [queuedRun], updatedAt: now };

@@ -27,6 +27,7 @@ import {
   turnItemNeedsDetailFetch,
 } from "./itemDetail.ts";
 import { nodesKeepAttempts } from "./attemptNodes.ts";
+import { stoppedRunId } from "./runFolds.ts";
 import { commandDisplayText, commandProgramName } from "./commandLabel.ts";
 import {
   commandlessCommandLabel,
@@ -990,6 +991,7 @@ export function formatItemFullDetail(
       .filter(Boolean)
       .join("\n\n");
   }
+  if (item.type === "system_notice") return item.message;
   return JSON.stringify(
     {
       visibility: row.visibility,
@@ -1779,6 +1781,8 @@ function isTerminalFeedMessage(entry: ThreadFeedEntry): boolean {
   return entry.type === "message" && !isAsyncFeedMessage(entry.message);
 }
 
+const NO_RUNS: ReadonlySet<RunId> = new Set();
+
 function deriveThreadFeedRunFolds(
   feed: ReadonlyArray<ThreadFeedEntry>,
   latestRun: ThreadFeedLatestRun | null,
@@ -1787,6 +1791,7 @@ function deriveThreadFeedRunFolds(
   retainedAnswerIds: ReadonlySet<string>,
   foldAgents: boolean,
   cutOffRun: CutOffRun | undefined,
+  stopRequestedRunIds: ReadonlySet<RunId>,
 ): ReadonlyMap<string, ThreadFeedRunFold> {
   const { groupsByRunId, runlessKey, wakeEntryIds } = groupFeedEntriesByRun(
     feed,
@@ -1801,7 +1806,8 @@ function deriveThreadFeedRunFolds(
           entry.type === "activity-group" &&
           entry.activities.some((activity) => matches(activity.projectedItem.item)),
       );
-    const stopped = hasItem((item) => item.type === "run_interrupt_result");
+    const stopped =
+      stopRequestedRunIds.has(runId) || hasItem((item) => stoppedRunId(item) === runId);
     if (
       runId === activeRunId ||
       (runlessWorkActive && runId === runlessKey) ||
@@ -1890,10 +1896,8 @@ function deriveThreadFeedRunFolds(
       return total === null || spanMs === null ? null : total + spanMs;
     }, 0);
     const duration = elapsedMs === null ? null : formatWholeSecondsDuration(elapsedMs, resolve);
-    const interrupted =
-      stopped ||
-      (latestRunMatches &&
-        (latestRun.status === "interrupted" || latestRun.status === "cancelled"));
+    // A cancelled run may have been cut by a lost provider, so only a Stop says the person did.
+    const interrupted = stopped || (latestRunMatches && latestRun.status === "interrupted");
     const label = interrupted
       ? duration
         ? resolve(msg`You stopped after ${{ duration }}`)
@@ -2104,6 +2108,7 @@ function presentationRestart(
     previous.display.revealedMessageId !== display.revealedMessageId ||
     previous.display.windowsHost !== display.windowsHost ||
     previous.display.cutOffRun !== display.cutOffRun ||
+    !setsEqual(previous.display.stoppedRunIds ?? NO_RUNS, display.stoppedRunIds ?? NO_RUNS) ||
     previous.display.hasSubagents !== display.hasSubagents ||
     previous.display.environmentId !== display.environmentId ||
     previous.display.childThreadInputs !== display.childThreadInputs ||
@@ -2363,6 +2368,8 @@ export interface ThreadFeedDisplay {
   /** Bare commands run in cmd or PowerShell, where `\` separates paths. */
   readonly windowsHost?: boolean;
   readonly cutOffRun?: CutOffRun | undefined;
+  /** From the timeline's own rows: the feed drops a Stop's request, which can be its only record. */
+  readonly stoppedRunIds?: ReadonlySet<RunId> | undefined;
 }
 
 const DEFAULT_THREAD_FEED_DISPLAY: ThreadFeedDisplay = {
@@ -2599,6 +2606,7 @@ export function deriveThreadFeedPresentation(
         new Set([...finalAnswerIds(sourceFeed), ...foldRetainedAssistantIds]),
         display.hasSubagents === true,
         display.cutOffRun,
+        display.stoppedRunIds ?? NO_RUNS,
       );
   const collapsedEntryIds = new Set<string>();
   for (const fold of foldsByAnchorId.values()) {
