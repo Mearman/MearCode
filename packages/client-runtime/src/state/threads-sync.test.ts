@@ -594,6 +594,21 @@ describe("EnvironmentThreads", () => {
       }),
   );
 
+  it.effect("keeps knowing that nothing was saved while the machine is away", () =>
+    Effect.gen(function* () {
+      expect(EMPTY_ENVIRONMENT_THREAD_STATE.savedCopyRead).toBe(false);
+      const h = yield* makeHarness({ streamFor: () => Stream.never });
+      const waiting = yield* awaitThreadState(
+        h.observed,
+        (value) => value.status === "synchronizing",
+      );
+      expect(waiting).toMatchObject({ data: Option.none(), savedCopyRead: true });
+      yield* SubscriptionRef.set(h.supervisorState, AVAILABLE_CONNECTION_STATE);
+      const away = yield* awaitThreadState(h.observed, (value) => value.status === "empty");
+      expect(away.savedCopyRead).toBe(true);
+    }),
+  );
+
   it.effect("does not resume past a canceled event whose data was not applied", () =>
     Effect.gen(function* () {
       const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {

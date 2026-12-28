@@ -1,3 +1,4 @@
+import { isProvisionalTurnItem } from "@t3tools/client-runtime/state/opening-thread";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
@@ -187,6 +188,7 @@ import {
 } from "./timelineViewport";
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
+import { useProvisionalRowHold } from "./useProvisionalRowHold";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomValue } from "@effect/atom-react";
@@ -928,9 +930,22 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const runs = useStableHandoffRuns(runsProp);
   const minimapItems = deriveTimelineMinimapItems(rows);
   const minimapRowIndices = minimapItems.map((item) => item.rowIndex);
-  const restoreRowIndex = restoringThreadPosition
-    ? (resolveTimelineOpeningTarget(rows, rememberedPosition, anchorLastUserMessage)?.index ?? -1)
-    : -1;
+  // The row to open at arrives with the thread's detail, not with the provisional row.
+  const provisionalRow = rows.find(
+    (row) => row.kind === "message" && isProvisionalTurnItem(row.projectedItem?.item),
+  );
+  const provisionalId = provisionalRow?.kind === "message" ? provisionalRow.message.id : null;
+  const showsProvisionalRow = provisionalId !== null;
+  // A lone row otherwise sits at the top while the loaded thread opens at its end. The alignment
+  // outlives the provisional row, or a thread too short to scroll would jump up as it loads.
+  const [endAlignedIdentity, setEndAlignedIdentity] = useState<string | null>(null);
+  if (showsProvisionalRow && !opensAwayFromEnd && endAlignedIdentity !== listIdentityKey) {
+    setEndAlignedIdentity(listIdentityKey);
+  }
+  const restoreRowIndex =
+    restoringThreadPosition && !showsProvisionalRow
+      ? (resolveTimelineOpeningTarget(rows, rememberedPosition, anchorLastUserMessage)?.index ?? -1)
+      : -1;
   const restoringAlwaysRender =
     restoringThreadPosition && restoreRowIndex >= 0 ? { indices: [restoreRowIndex] } : undefined;
   const empty =
@@ -955,7 +970,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // release follow where nothing listens.
   const [attachedViewport, setAttachedViewport] = useState<TimelineViewport | null>(null);
   const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
-  const restoreReady = restoringThreadPosition && rows.length > 0;
+  const restoreReady = restoringThreadPosition && rows.length > 0 && !showsProvisionalRow;
   const reportLeftEnd = useStableCallback(() => onIsAtEndChange(false));
   const [heldOpeningTarget, setHeldOpeningTarget] = useState<{
     readonly identity: string;
@@ -970,6 +985,22 @@ const ConversationTimeline = memo(function ConversationTimeline({
   ) {
     setHeldOpeningTarget(null);
   }
+  const provisionalHold = useProvisionalRowHold({
+    listRef,
+    viewport: attachedViewport,
+    identity: listIdentityKey,
+    provisionalId,
+    rows,
+    enabled:
+      !opensAwayFromEnd &&
+      liveFollowEnabled &&
+      !findActive &&
+      citationRequest === null &&
+      anchorMessageId === null &&
+      !jump.pending,
+    following: liveFollowEnabled,
+    onLeftEnd: reportLeftEnd,
+  });
   // Z: syncs LegendList's scroll position with which thread it shows. The list
   // is not keyed per thread and reports no "new data" event, and the restore
   // must land before paint, after LegendList's own layout effects applied the
@@ -1057,6 +1088,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const alwaysRenderIndices = [
     ...(restoringAlwaysRender?.indices ?? []),
     ...timelineRowSpanIndices(rows, selectedRowIds),
+    ...(provisionalHold.heldId === null
+      ? []
+      : [rows.findIndex((row) => row.id === provisionalHold.heldId)]),
   ];
   // Screen readers can only reach headings in the DOM. Keeping the first and
   // last messages mounted lets heading navigation wrap to either end.
@@ -1322,7 +1356,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     if (restoringThreadPosition || listRef.current?.getState?.().data !== rows) return;
     const isAtEnd = rememberPosition(liveFollowEnabled && !anchoredEndSpace);
     if (isAtEnd !== undefined && !citationPositioning) {
-      onIsAtEndChange(isAtEnd);
+      onIsAtEndChange(isAtEnd && !provisionalHold.resting);
     }
     scheduleMinimapRefresh();
     if (historyControls !== undefined || historyAutoLoadRef.current.phase !== "idle") {
@@ -1449,6 +1483,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   });
   const maintainScrollAtEnd =
     citationPositioning ||
+    provisionalHold.moving ||
     (restoringThreadPosition && opensAwayFromEnd) ||
     anchoredEndSpace ||
     !liveFollowEnabled ||
@@ -1696,6 +1731,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       {parentThreadLink === null ? listHeaderLeadingContent : null}
       {historyControls ? <TimelineHistoryControl {...historyControls} /> : null}
       {parentThreadLink !== null ? listHeaderLeadingContent : null}
+      {provisionalHold.header}
     </>
   );
 
@@ -2003,6 +2039,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
             data-assistant-citation-viewport="true"
             data-thread-find-key={listIdentityKey}
             data-timeline-loading={loading ? "true" : undefined}
+            data-provisional-row={provisionalHold.state}
             // Scopes the find ::highlight rules in index.css to a timeline that is searching.
             data-thread-find-highlights={findActive ? "" : undefined}
           >
@@ -2029,6 +2066,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               getItemType={getItemType}
               renderItem={renderItem}
               estimatedItemSize={90}
+              alignItemsAtEnd={endAlignedIdentity === listIdentityKey}
               initialScrollAtEnd={!findActive && citationRequest === null && !opensAwayFromEnd}
               // Legend needs a data refresh to mount new pins without a scroll event.
               dataVersion={`${readyCitationRequest?.key ?? listIdentityKey}:${alwaysRenderKeys.join(",")}`}
