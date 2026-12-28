@@ -2299,13 +2299,19 @@ it.effect("forceStopThread is recorded as a Stop, and the settle after another S
   }).pipe(Effect.provide(makeLayer()));
 });
 
-it.effect("forceStopThread ends the OpenCode server when no other thread is working", () =>
+it.effect.each([
+  { label: "when no other thread is working", disconnects: false },
+  { label: "for a client that disconnects during the kill", disconnects: true },
+])("forceStopThread ends the OpenCode server $label", ({ disconnects }) =>
   Effect.gen(function* () {
     const instanceId = ProviderInstanceId.make("opencode");
     const selection = { instanceId, model: "opencode/big-pickle" };
     const threadId = ThreadId.make("thread:force-stop-opencode");
     const providerSessionId = ProviderSessionId.make("provider-session:force-stop-opencode");
     let running = 0;
+    const killing = yield* Deferred.make<void>();
+    const disconnected = yield* Deferred.make<void>();
+    const serverEnded = yield* Deferred.make<void>();
     const server = yield* OpenCode2Server.make({
       binaryPath: "opencode",
       serverUrl: "",
@@ -2323,7 +2329,11 @@ it.effect("forceStopThread ends the OpenCode server when no other thread is work
             const url = "http://127.0.0.1:4096";
             yield* Effect.acquireRelease(
               Effect.sync(() => (running += 1)),
-              () => Effect.sync(() => (running -= 1)),
+              () =>
+                Effect.suspend(() => {
+                  running -= 1;
+                  return Deferred.succeed(serverEnded, undefined);
+                }),
             );
             const version = yield* verify!(url);
             // A frozen process never exits by itself and still counts as running.
@@ -2408,12 +2418,34 @@ it.effect("forceStopThread ends the OpenCode server when no other thread is work
       });
       expect(running).toBe(1);
 
-      expect(yield* threads.forceStopThread({ threadId })).toEqual({
-        outcome: "released",
-        sharedWithThreadIds: [],
-      });
+      const request = yield* Effect.forkChild(threads.forceStopThread({ threadId }));
+      yield* Deferred.await(killing);
+      if (disconnects) request.interruptUnsafe();
+      yield* Deferred.succeed(disconnected, undefined);
+      if (disconnects) {
+        yield* Deferred.await(serverEnded);
+      } else {
+        expect(yield* Fiber.join(request)).toEqual({
+          outcome: "released",
+          sharedWithThreadIds: [],
+        });
+      }
       expect(running).toBe(0);
-    }).pipe(Effect.provide(makeLayer({ adapters: [adapter] })));
+    }).pipe(
+      Effect.provide(
+        makeLayer({
+          adapters: [adapter],
+          agentScope: Layer.succeed(AgentScope, {
+            ...AgentScope.defaultValue(),
+            kill: () =>
+              Deferred.succeed(killing, undefined).pipe(
+                Effect.andThen(Deferred.await(disconnected)),
+                Effect.as(false),
+              ),
+          }),
+        }),
+      ),
+    );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 

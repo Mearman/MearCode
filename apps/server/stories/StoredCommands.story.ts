@@ -717,6 +717,37 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     },
   );
 
+  it.effect("captures the stopped turn's files once an agent it could not kill has ended", () => {
+    const t = Thread.ref("stored-force-stop-capture");
+    const order: Array<string> = [];
+    return Story.make({
+      name: "stored-force-stop-capture",
+      wrapProjectionStore: (store) => ({
+        ...store,
+        getCheckpointCaptureContext: (...args) =>
+          Effect.suspend(() => {
+            order.push("captured");
+            return store.getCheckpointCaptureContext(...args);
+          }),
+      }),
+      providers: {
+        codex: {
+          ...codex,
+          onSessionClose: Effect.gen(function* () {
+            // Enough for a capture that does not wait to have read the files.
+            for (let turn = 0; turn < 200; turn += 1) yield* Effect.yieldNow;
+            order.push("agent ended");
+          }),
+        },
+      },
+    })(
+      Story.runningTurn(t, "first"),
+      Story.when(Thread.forceStop(t, { meanwhile: [] })),
+      Story.runs(t, ["interrupted"]),
+      Story.projection(t, () => assert.deepEqual(order, ["agent ended", "captured"])),
+    );
+  });
+
   it.effect("starts the queued message once a Force stop ended the running turn", () => {
     const t = Thread.ref("stored-force-stop-queue");
     return story(
