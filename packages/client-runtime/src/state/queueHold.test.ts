@@ -443,7 +443,7 @@ describe("the step that has to come before the queue can go on", () => {
       expect(started(own)).toEqual([]);
     });
 
-    const scheduled = { freshContext: true, scheduled: true };
+    const scheduled = { freshContext: true, scheduled: true } as const;
     it.each([
       ["a schedule, then a fresh message", [scheduled, { freshContext: true }], 3],
       ["a schedule, a reply, then a fresh message", [scheduled, {}, { freshContext: true }], 4],
@@ -498,6 +498,55 @@ describe("the step that has to come before the queue can go on", () => {
         "Stop the background work or wait for it to finish",
       );
       expect(notice(behind("stopped"))?.button).toBe("Resume queue");
+    });
+
+    it.each([
+      ["resumes the busy one", "conversation", "Stop the background work or wait for it to finish"],
+      ["leaves the busy one alone", "older", null],
+    ])("asks for Stop only if the move %s", (_, busyThread, hint) => {
+      // A schedule on another account ran last, and the picker is already on the message's account.
+      const base = working(sameHistory);
+      const schedule = {
+        ...ended("completed"),
+        id: RunId.make("run:schedule"),
+        userMessageId: MessageId.make("message:schedule"),
+        ordinal: 5,
+        freshContext: true,
+      };
+      const input = projection([...base.runs, schedule], {
+        thread: {
+          ...base.thread,
+          modelSelection: sameHistory,
+          activeProviderThreadId: ProviderThreadId.make("schedule"),
+        },
+        providerThreads: ["older", "conversation", "schedule"].map((id, index) => ({
+          id,
+          providerInstanceId: id === "schedule" ? "own-history" : providerInstanceId,
+          providerSessionId: `session:${id}`,
+          ownerNodeId: null,
+          firstRunOrdinal: [0, 1, 5][index],
+          lastRunOrdinal: [0, 1, 5][index],
+          pendingBackgroundTasks: id === busyThread ? [{ taskId: "wakeup", kind: "command" }] : [],
+        })) as unknown as OrchestrationV2ThreadProjection["providerThreads"],
+        providerSessions: ["older", "conversation", "schedule"].map((id, index) => ({
+          id: `session:${id}`,
+          providerInstanceId: id === "schedule" ? "own-history" : providerInstanceId,
+          status: "ready",
+          updatedAt: DateTime.makeUnsafe(index),
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+        })) as unknown as OrchestrationV2ThreadProjection["providerSessions"],
+      });
+      const messages = [
+        ...input.messages
+          .filter(({ id }) => id !== schedule.userMessageId)
+          .map((message) => ({ ...message, followsThreadSelection: true as const })),
+        {
+          ...input.messages[0]!,
+          id: schedule.userMessageId,
+          scheduledTaskId: ScheduledTaskId.make("task"),
+        },
+      ];
+      expect(notice({ ...input, messages })?.hint).toBe(hint);
     });
 
     it("ends the session that a fresh message following the thread leaves, not the picked one", () => {

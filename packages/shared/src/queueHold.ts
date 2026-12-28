@@ -6,8 +6,9 @@ import type {
   OrchestrationV2ThreadProjection,
   QueueHoldCause,
 } from "@t3tools/contracts/orchestrationV2";
-import type * as DateTime from "effect/DateTime";
+import * as DateTime from "effect/DateTime";
 
+import { isLiveProviderSession } from "./orchestrationV2PendingBackgroundWork.ts";
 import { latestExecutedRun } from "./orchestrationV2ThreadError.ts";
 import {
   followsCurrentConversation,
@@ -73,12 +74,21 @@ type QueueHoldProjection = QueueWaitProjection &
   WorktreeSetupProjection & {
     readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "activeProviderThreadId">;
     readonly providerThreads: ReadonlyArray<
-      Pick<OrchestrationV2ThreadProjection["providerThreads"][number], "id" | "providerInstanceId">
+      Pick<
+        OrchestrationV2ThreadProjection["providerThreads"][number],
+        | "id"
+        | "providerInstanceId"
+        | "providerSessionId"
+        | "ownerNodeId"
+        | "firstRunOrdinal"
+        | "lastRunOrdinal"
+        | "pendingBackgroundTasks"
+      >
     >;
     readonly providerSessions: ReadonlyArray<
       Pick<
         OrchestrationV2ThreadProjection["providerSessions"][number],
-        "providerInstanceId" | "capabilities"
+        "id" | "providerInstanceId" | "status" | "updatedAt" | "capabilities"
       >
     >;
   };
@@ -89,24 +99,88 @@ interface QueuePosition {
   readonly selection: ModelSelection;
   /** The instance whose session holds the conversation. The picker can be ahead of it. */
   readonly sessionInstanceId: ProviderInstanceId | undefined;
-  /** Where the background work can run: a session the thread already had, until a fresh run ends it. */
+  /** The instances that a restart cannot leave: the session it would end or resume still works. */
   readonly workInstanceIds: ReadonlyArray<ProviderInstanceId>;
-  /** A queued fresh run opened a session, so the next one ends that and not the one with the work. */
-  readonly hasFreshSession: boolean;
 }
 
-function threadPosition({ thread, providerThreads }: QueueHoldProjection): QueuePosition {
-  const sessionInstanceId = providerThreads.find(
-    ({ id }) => id === thread.activeProviderThreadId,
-  )?.providerInstanceId;
+function isScheduledFreshRun(
+  { messages }: Pick<QueueHoldProjection, "messages">,
+  run: OrchestrationV2Run,
+): boolean {
+  return (
+    run.freshContext === true &&
+    messages.find(({ id }) => id === run.userMessageId)?.scheduledTaskId !== undefined
+  );
+}
+
+/**
+ * The provider thread that a message continues. A schedule's fresh run is a side conversation, so
+ * while its thread is the active one the conversation is the latest other thread since a person's
+ * last fresh start.
+ */
+function conversationThread(
+  projection: QueueHoldProjection,
+): QueueHoldProjection["providerThreads"][number] | undefined {
+  const { thread, providerThreads, runs } = projection;
+  const active = providerThreads.find(({ id }) => id === thread.activeProviderThreadId);
+  const isSideConversation = ({ firstRunOrdinal }: (typeof providerThreads)[number]) =>
+    runs.some((run) => run.ordinal === firstRunOrdinal && isScheduledFreshRun(projection, run));
+  if (active === undefined || !isSideConversation(active)) return active;
+  const freshStart = runs.findLast(
+    (run) =>
+      run.freshContext === true &&
+      run.startedAt !== null &&
+      run.status !== "rolled_back" &&
+      !isScheduledFreshRun(projection, run),
+  );
+  return (
+    providerThreads
+      .filter(
+        (candidate) =>
+          candidate.ownerNodeId === null &&
+          candidate.lastRunOrdinal !== null &&
+          (candidate.firstRunOrdinal ?? 0) >= (freshStart?.ordinal ?? 0) &&
+          !isSideConversation(candidate),
+      )
+      .toSorted((left, right) => (right.lastRunOrdinal ?? 0) - (left.lastRunOrdinal ?? 0))[0] ??
+    active
+  );
+}
+
+function threadPosition(projection: QueueHoldProjection): QueuePosition {
+  const { thread, providerThreads } = projection;
+  const conversation = conversationThread(projection);
+  const instanceIds = [
+    thread.modelSelection.instanceId,
+    ...(conversation === undefined ? [] : [conversation.providerInstanceId]),
+  ];
+  const sessions = projection.providerSessions.filter(isLiveProviderSession);
+  const busySessions = sessions.filter(({ id }) =>
+    providerThreads.some(
+      ({ providerSessionId, pendingBackgroundTasks }) =>
+        providerSessionId === id && (pendingBackgroundTasks?.length ?? 0) > 0,
+    ),
+  );
   return {
     selection: thread.modelSelection,
-    sessionInstanceId,
-    workInstanceIds: [
-      thread.modelSelection.instanceId,
-      ...(sessionInstanceId === undefined ? [] : [sessionInstanceId]),
-    ],
-    hasFreshSession: false,
+    sessionInstanceId: conversation?.providerInstanceId,
+    // Work without a roster is not placed, so either of the thread's instances can have it.
+    workInstanceIds:
+      busySessions.length === 0
+        ? instanceIds
+        : instanceIds.filter((instanceId) => {
+            const newest = sessions
+              .filter(({ providerInstanceId }) => providerInstanceId === instanceId)
+              .toSorted(
+                (left, right) =>
+                  DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
+              )[0];
+            return busySessions.some(
+              ({ id, providerInstanceId }) =>
+                id === newest?.id ||
+                (id === conversation?.providerSessionId && providerInstanceId === instanceId),
+            );
+          }),
   };
 }
 
@@ -133,14 +207,14 @@ function instanceLeftBy(
 }
 
 /**
- * Whether a person's fresh run leaves the instance's session up. It ends each session that the
- * switch to its own instance replaces, busy or not, and the conversation's session unless that one
- * serves several provider threads.
+ * Whether work on the instance can still hold a move after a person's fresh run, which starts the
+ * conversation in another native thread. The run ends each session that its own switch replaces.
+ * Any other session that serves one thread is left behind with its work; one that serves several
+ * serves the new conversation too.
  */
-function survivesFreshRun(
+function holdsAfterFreshRun(
   { providerSessions }: QueueHoldProjection,
   instanceId: ProviderInstanceId,
-  { sessionInstanceId, hasFreshSession }: QueuePosition,
   from: ProviderInstanceId | undefined,
   target: ProviderInstanceId,
   sharesNativeThread: QueueHoldFacts["sharesNativeThread"],
@@ -149,10 +223,8 @@ function survivesFreshRun(
     from !== undefined &&
     from !== target &&
     (sharesNativeThread?.(from, target) === true ? instanceId === from : instanceId !== target);
-  if (replaced) return false;
   return (
-    hasFreshSession ||
-    instanceId !== sessionInstanceId ||
+    !replaced &&
     !providerSessions.some(
       (session) =>
         session.providerInstanceId === instanceId &&
@@ -168,23 +240,19 @@ function positionAfter(
   sharesNativeThread: QueueHoldFacts["sharesNativeThread"],
 ): QueuePosition {
   const selection = selectionAt(projection, run, position);
-  const { instanceId } = selection;
-  if (run.freshContext !== true) {
-    return { ...position, selection, sessionInstanceId: instanceId };
-  }
-  const message = projection.messages.find(({ id }) => id === run.userMessageId);
   // A schedule's fresh run is a side conversation: the thread's own stays where it was, still busy.
-  if (message?.scheduledTaskId !== undefined) {
-    return { ...position, selection, hasFreshSession: true };
-  }
+  if (isScheduledFreshRun(projection, run)) return { ...position, selection };
+  const { instanceId } = selection;
   const from = instanceLeftBy(projection, run, position);
   return {
     selection,
     sessionInstanceId: instanceId,
-    hasFreshSession: true,
-    workInstanceIds: position.workInstanceIds.filter((id) =>
-      survivesFreshRun(projection, id, position, from, instanceId, sharesNativeThread),
-    ),
+    workInstanceIds:
+      run.freshContext === true
+        ? position.workInstanceIds.filter((id) =>
+            holdsAfterFreshRun(projection, id, from, instanceId, sharesNativeThread),
+          )
+        : position.workInstanceIds,
   };
 }
 
@@ -202,11 +270,15 @@ function restartsBusySession(
   if (run.freshContext === true) return false;
   const { instanceId } = selectionAt(projection, run, position);
   const current = instanceLeftBy(projection, run, position);
-  return (
-    current !== undefined &&
-    position.workInstanceIds.includes(current) &&
-    current !== instanceId &&
-    sharesNativeThread?.(current, instanceId) === true
+  if (
+    current === undefined ||
+    current === instanceId ||
+    sharesNativeThread?.(current, instanceId) !== true
+  ) {
+    return false;
+  }
+  return [current, position.sessionInstanceId].some(
+    (id) => id !== undefined && position.workInstanceIds.includes(id),
   );
 }
 
