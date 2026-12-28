@@ -63,6 +63,10 @@ The app checks about every ten seconds, and slow replies within one check count 
 
 A machine that is overloaded can look the same, because its replies are late too. The note never appears for a machine this app reaches at `localhost`.
 
+### Read threads before they load
+
+To keep recent, unread and waiting threads from every connected environment on this device before you open them, turn on **Save threads before you open them** in the chat settings. They then open at once, also on a slow connection, and stay readable when the environment is offline. This uses more data, about 32 MB an hour for each environment at most, not counting threads that just finished or wait for you. While it is off, which is the default, only threads that finish while the app is open are saved. The setting applies to this device.
+
 ### Tailscale HTTPS
 
 Join both devices to a tailnet with [MagicDNS and HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) enabled (on Linux, grant [operator permission](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission)).

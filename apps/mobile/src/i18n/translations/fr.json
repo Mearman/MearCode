@@ -8480,5 +8480,7 @@
   "8e4718c779c60cce": "Clos",
   "a7f8bfc94f9b610f": "Affiche davantage de fils du groupe.",
   "6aa6f5c0366f2336": [["label"], ", tous les fils affichés"],
-  "33312173e5d08a50": [["label"], ", fils en cours affichés"]
+  "33312173e5d08a50": [["label"], ", fils en cours affichés"],
+  "c04f288910b851ca": "Enregistrer les fils avant de les ouvrir",
+  "e2bf4a2fefae6574": "Conserve sur cet appareil les fils récents, non lus et en attente, pour qu’ils s’ouvrent aussitôt et restent lisibles sans connexion. Consomme plus de données."
 }

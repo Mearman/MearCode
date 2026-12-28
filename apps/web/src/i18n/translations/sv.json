@@ -13062,5 +13062,10 @@
   "0308bab3285da649": "Snoozade",
   "8e4718c779c60cce": "Klara",
   "092cb92302c2d8ee": ["Kunde inte läsa in synkroniseringstiden: ", ["cause"]],
-  "190699330e80b587": ["Kunde inte spara synkroniseringstiden: ", ["cause"]]
+  "190699330e80b587": ["Kunde inte spara synkroniseringstiden: ", ["cause"]],
+  "c04f288910b851ca": "Spara trådar innan du öppnar dem",
+  "e2bf4a2fefae6574": "Behåller nya, olästa och väntande trådar på den här enheten, så att de öppnas direkt och kan läsas utan anslutning. Använder mer data.",
+  "ac2f19c5b8c88927": "Återställ spara trådar innan du öppnar dem till standard",
+  "4e4c0f3d211a6a77": "offline cache förladda bakgrund data bandbredd",
+  "755a9fb6e4a22de6": ["Det gick inte att lista de sparade trådarna: ", ["cause"]]
 }

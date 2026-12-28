@@ -6,6 +6,7 @@ export * from "./commandOutboxStore.ts";
 export * from "./orchestrationCache.ts";
 export { yieldToHostTimer } from "./hostYield.ts";
 export * from "./shellCacheDecoding.ts";
+export * from "./savedThreadCopy.ts";
 export * from "./serverConfigReuse.ts";
 export * from "./shellCacheEncoding.ts";
 export * from "./threadCacheEncoding.ts";

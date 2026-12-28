@@ -51,6 +51,9 @@ export function SettingsFollowUpRouteScreen() {
   const openThreadsAtLastUserMessage = AsyncResult.isSuccess(preferencesResult)
     ? preferencesResult.value.openThreadsAtLastUserMessage === true
     : false;
+  const saveThreadsAhead = AsyncResult.isSuccess(preferencesResult)
+    ? preferencesResult.value.saveThreadsAhead === true
+    : false;
   const resizeImageAttachments = AsyncResult.isSuccess(preferencesResult)
     ? resizeImageAttachmentsFromPreferences(preferencesResult.value)
     : true;
@@ -95,6 +98,15 @@ export function SettingsFollowUpRouteScreen() {
           disabled={!preferencesReady}
           onValueChange={(value) => {
             void savePreferences({ openThreadsAtLastUserMessage: value });
+          }}
+        />
+        <SettingsSwitchRow
+          label={gt`Save threads before you open them`}
+          subtitle={gt`Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data.`}
+          value={saveThreadsAhead}
+          disabled={!preferencesReady}
+          onValueChange={(value) => {
+            void savePreferences({ saveThreadsAhead: value });
           }}
         />
       </SettingsSection>

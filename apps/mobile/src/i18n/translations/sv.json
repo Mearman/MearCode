@@ -8216,5 +8216,7 @@
   "8e4718c779c60cce": "Klara",
   "a7f8bfc94f9b610f": "Visar fler av gruppens trådar.",
   "6aa6f5c0366f2336": [["label"], ", visar alla trådar"],
-  "33312173e5d08a50": [["label"], ", visar arbetande trådar"]
+  "33312173e5d08a50": [["label"], ", visar arbetande trådar"],
+  "c04f288910b851ca": "Spara trådar innan du öppnar dem",
+  "e2bf4a2fefae6574": "Behåller nya, olästa och väntande trådar på den här enheten, så att de öppnas direkt och kan läsas utan anslutning. Använder mer data."
 }

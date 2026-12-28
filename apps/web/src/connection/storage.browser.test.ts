@@ -40,6 +40,16 @@ describe("IndexedDB thread cache", () => {
       yield* cache.saveThread(environmentId, { snapshotSequence: 12, projection });
       expect(yield* sequenceAfter(11)).toEqual(Option.some(12));
       expect(yield* sequenceAfter(13)).toEqual(Option.some(13));
+
+      // Only the copy is listed, not what is stored beside it.
+      const threadId = projection.thread.id;
+      yield* cache.saveSyncStamp(environmentId, threadId, { confirmedAt: 1, snapshotSequence: 13 });
+      const [copy, ...others] = yield* cache.listThreads(environmentId);
+      expect(copy?.threadId).toBe(threadId);
+      expect(copy?.bytes).toBeGreaterThan(0);
+      expect(others).toEqual([]);
+      yield* cache.removeThread(environmentId, threadId);
+      expect(yield* cache.listThreads(environmentId)).toEqual([]);
       yield* cache.clear(environmentId);
     }).pipe(Effect.provide(ConnectionStorage.layer)),
   );
