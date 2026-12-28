@@ -1,6 +1,8 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+
 import { WITHHELD } from "../scheduledTasks/webhookUrlToken.ts";
 
 /** How the name of a secret ends, without its separators: `GITHUB_TOKEN`, `x-api-key`. */
@@ -47,7 +49,19 @@ const alsoInText = (value: unknown, rule: (value: unknown) => unknown): unknown 
 const secretToolOf = (toolName: string | null) =>
   SECRET_TOOL.exec(toolName ?? "")?.[1]?.toLowerCase();
 
-const WRAPPER_FIELDS = ["arguments", "Arguments", "tool_input"];
+/** Where threads saved before keep what an agent sent: its report of the call, a file or a command. */
+const WRAPPER_FIELDS = ["arguments", "Arguments", "tool_input", "content", "command", "args"];
+
+/**
+ * The tool that a `tool_call` calls. A thread saved before can hold only what was sent to that tool,
+ * and a `name` there can be that of a tool server.
+ */
+const calledToolOf = (input: Readonly<Record<string, unknown>>) =>
+  typeof input.name === "string" &&
+  ("arguments" in input ||
+    (Object.keys(input).length === 1 && resolveT3McpToolId(input.name.trim()) !== null))
+    ? input.name
+    : undefined;
 
 const withoutScheduleSecrets = (schedule: unknown) => {
   const shown = withoutNamedSecrets(schedule);
@@ -63,7 +77,7 @@ const withheldFields = (
 ): Readonly<Record<string, unknown>> => {
   switch (tool) {
     case "tool_call":
-      return typeof input.name === "string" && "arguments" in input
+      return "arguments" in input && typeof input.name === "string"
         ? { arguments: withoutToolInputSecrets(input.name, input.arguments) }
         : {};
     case "schedule_task":
@@ -92,18 +106,22 @@ export const withoutToolInputSecrets = (toolName: string | null, input: unknown)
   if (typeof input === "string" && tool !== undefined) {
     return alsoInText(input, (decoded) => withoutToolInputSecrets(toolName, decoded));
   }
+  // A command can be a list of its words.
+  if (Array.isArray(input) && tool !== undefined) return WITHHELD;
   if (!isRecord(input)) return input;
   const shown = withoutNamedSecrets(input);
   if (!isRecord(shown) || tool === undefined) return shown;
-  // Threads saved before keep the wrapper that some agents report a call in.
-  const wrapped = tool === "tool_call" && typeof input.name === "string" ? [] : WRAPPER_FIELDS;
+  const isNamed = tool === "tool_call" && calledToolOf(input) !== undefined;
+  const wrapped = isNamed ? [] : WRAPPER_FIELDS.filter((field) => field in input);
+  if (tool === "tool_call" && !isNamed && wrapped.length === 0) {
+    // An object still, as a model's API takes no other input.
+    return Object.fromEntries(Object.keys(input).map((field) => [field, WITHHELD]));
+  }
   return {
     ...shown,
     ...withheldFields(tool, input),
     ...Object.fromEntries(
-      wrapped.flatMap((field) =>
-        field in input ? [[field, withoutToolInputSecrets(toolName, input[field])]] : [],
-      ),
+      wrapped.map((field) => [field, withoutToolInputSecrets(toolName, input[field])]),
     ),
   };
 };
@@ -113,12 +131,9 @@ export const showsToolServers = (toolName: string | null, input: unknown): boole
   const tool = secretToolOf(toolName);
   if (tool === "tool_call") {
     const call = typeof input === "string" ? Option.getOrUndefined(decodeJson(input)) : input;
+    const called = isRecord(call) ? calledToolOf(call) : undefined;
     // Without the name of the tool there is no telling what it shows.
-    return (
-      !isRecord(call) ||
-      typeof call.name !== "string" ||
-      showsToolServers(call.name, call.arguments)
-    );
+    return !isRecord(call) || called === undefined || showsToolServers(called, call.arguments);
   }
   return tool === "t3_mcp_server_update" || tool === "t3_mcp_servers_read";
 };

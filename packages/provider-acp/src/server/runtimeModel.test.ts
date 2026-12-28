@@ -1357,6 +1357,55 @@ describe("extractMcpToolCallIdentity", () => {
     expect(other && acpMcpCallInput(other, rawInput)).toEqual(rawInput);
   });
 
+  it("keeps the input of a proxied call that sent it as text", () => {
+    for (const [text, input] of [
+      ['{"label":"Key"}', { label: "Key" }],
+      ['{"label":"Ke', '{"label":"Ke'],
+    ] as const) {
+      const rawInput = { name: "request_secret", arguments: text };
+      const identity = extractMcpToolCallIdentity(
+        toolCallFromUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "text-proxy",
+          kind: "other",
+          title: "Run mcp_t3-code_tool_call",
+          status: "pending",
+          rawInput,
+        }),
+      );
+      expect(identity).toEqual({ server: "t3-code", tool: "request_secret", input });
+      expect(identity && acpMcpCallInput(identity, rawInput)).toEqual(input);
+    }
+  });
+
+  it("keeps only what an OMP device call sent, also when it is cut off", () => {
+    const identityFor = (tool: string, content: string) =>
+      extractMcpToolCallIdentity(
+        toolCallFromUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "device",
+          kind: "edit",
+          title: "write",
+          status: "pending",
+          rawInput: { path: `xd://mcp__t3_code_${tool}`, content },
+        }),
+      );
+    const cut = '{"label":"Key","value":"SECR';
+    expect(identityFor("request_secret", cut)).toEqual({
+      server: "t3-code",
+      tool: "request_secret",
+      input: cut,
+    });
+    expect(identityFor("tool_call", cut)).toEqual({
+      server: "t3-code",
+      tool: "tool_call",
+      input: cut,
+    });
+    expect(
+      identityFor("tool_call", '{"name":"request_secret","arguments":{"label":"Key"}}'),
+    ).toEqual({ server: "t3-code", tool: "request_secret", input: { label: "Key" } });
+  });
+
   it("unwraps T3 tool_call proxy invocations to the target tool and arguments", () => {
     const htmlArgs = { title: "Chart", html: "<p>hi</p>", height: 320 };
     expect(

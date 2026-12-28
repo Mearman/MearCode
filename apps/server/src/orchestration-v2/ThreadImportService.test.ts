@@ -289,6 +289,26 @@ const citation =
   "[Assistant quote](t3-citation://v1/a/b/c?text=QUOTED&start=0&end=6&prefix=&suffix=)";
 const filled = "x".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
 
+it("a moved thread's prompt fits as it is sent, and cut quotes keep what they quote", () => {
+  // Percent encoding takes more room than the text that the agent gets.
+  const encoded = citation.replace("QUOTED", encodeURIComponent("\u5b57".repeat(7_000)));
+  const long = `${encoded} ${encoded.replace("a/b/c", "a/b/d")} CARRY ON`;
+  assert.isAbove(long.length, PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+  assert.isBelow(expandAssistantCitationsForProvider(long).length, 20_000);
+  const sent = movePrompt(long, " CLOSING NOTES", MOVED_FOLDER_NOTE_ROOM);
+  assert.isAtMost(sent.length, PROVIDER_SEND_TURN_MAX_INPUT_CHARS - MOVED_FOLDER_NOTE_ROOM);
+  assert.include(sent, "CARRY ON CLOSING NOTES");
+
+  for (const text of [`${citation} ${filled}`, `${filled.slice(0, -300)}${citation}${filled}`]) {
+    const cut = expandAssistantCitationsForProvider(movePrompt(text, " CLOSING NOTES"));
+    assert.isAtMost(cut.length, PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+    assert.include(cut, " CLOSING NOTES");
+    assert.equal(cut.includes("[assistant-quote-1]"), cut.includes("QUOTED"));
+    assert.notInclude(cut, "t3-citation:");
+  }
+  assert.include(movePrompt(`${citation} ${filled}`, ""), "QUOTED");
+});
+
 it.effect.each([
   { sent: "too much text", prompt: filled, keeps: [] },
   // Quotes grow when the agent gets them, and the limit is on what it gets.

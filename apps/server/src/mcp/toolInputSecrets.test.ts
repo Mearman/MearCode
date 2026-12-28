@@ -83,6 +83,67 @@ it("withholds the secrets an agent can pass to a T3 tool, called directly or by 
   }
 });
 
+it("withholds all of a tool_call that does not say which tool it calls", () => {
+  const definition = { url: "https://x.test?key=SECRET", env: { KEY: "SECRET" } };
+  const server = "[withheld]";
+  for (const toolName of ["editor_t3_code_f6129534.tool_call", "mcp__t3-code__tool_call"]) {
+    for (const [input, shown] of [
+      [
+        { label: "Key", reason: "Deploy", value: "SECRET" },
+        { label: "[withheld]", reason: "[withheld]", value: "[withheld]" },
+      ],
+      // Here `name` is that of the tool server, not of a T3 tool.
+      [
+        { name: "tracker", server: definition },
+        { name: "[withheld]", server },
+      ],
+      [{ name: "tracker" }, { name: "[withheld]" }],
+      [
+        { name: "device_list", server: definition },
+        { name: "[withheld]", server },
+      ],
+    ] as const) {
+      assert.deepEqual(withoutToolInputSecrets(toolName, input), shown);
+      assert.equal(withoutToolOutputSecrets(toolName, input, "SECRET"), "[withheld]");
+    }
+    // A call without arguments, and one in the wrapper that an agent reported it in.
+    assert.deepEqual(withoutToolInputSecrets(toolName, { name: "device_list" }), {
+      name: "device_list",
+    });
+    assert.deepEqual(
+      withoutToolInputSecrets(toolName, {
+        tool: "tool_call",
+        arguments: { name: "request_secret", arguments: { label: "Key", value: "SECRET" } },
+      }),
+      {
+        tool: "tool_call",
+        arguments: { name: "request_secret", arguments: { label: "Key", value: "[withheld]" } },
+      },
+    );
+  }
+});
+
+it("withholds a call saved as the text that carried it", () => {
+  const input = { path: "xd://mcp__t3_code_request_secret", content: '{"value":"SECRET' };
+  assert.deepEqual(withoutToolInputSecrets("t3-code.request_secret", input), {
+    ...input,
+    content: "[withheld]",
+  });
+  const command = "mcp__t3_code_request_secret --value SECRET";
+  for (const toolName of ["t3-code.request_secret", "t3-code.tool_call"]) {
+    for (const [saved, shown] of [
+      [{ command }, { command: "[withheld]" }],
+      [{ command: ["bash", "-lc", command] }, { command: "[withheld]" }],
+      [
+        { executable: "bash", args: ["-lc", command] },
+        { executable: "bash", args: "[withheld]" },
+      ],
+    ] as const) {
+      assert.deepEqual(withoutToolInputSecrets(toolName, saved), shown);
+    }
+  }
+});
+
 it("withholds what a tool that shows tool servers answers", () => {
   const output = {
     servers: { tracker: { url: "https://x.test?key=SECRET", env: { KEY: "SECRET" } } },
