@@ -313,15 +313,22 @@ it.effect(
     }),
 );
 
-it.effect("asks for approval at the steady pace again once an outage is over", () =>
+it.effect.each([
+  ["the machine", false],
+  ["this device", true],
+] as const)("asks for approval at the steady pace again after an outage of %s", ([, isDevice]) =>
   Effect.gen(function* () {
     const minute = 60_000;
     const outageEndsAt = 15 * minute;
     const askedAt: Array<number> = [];
+    const network = yield* Queue.unbounded<"online" | "offline">();
     const dependencies = Layer.mergeAll(
       Layer.succeed(
         Connectivity.Connectivity,
-        Connectivity.Connectivity.of({ status: Effect.succeed("online"), changes: Stream.never }),
+        Connectivity.Connectivity.of({
+          status: Effect.succeed("online"),
+          changes: Stream.fromQueue(network),
+        }),
       ),
       Layer.succeed(
         ConnectionWakeups.ConnectionWakeups,
@@ -332,7 +339,7 @@ it.effect("asks for approval at the steady pace again once an outage is over", (
         ConnectionDriver.ConnectionDriver.of({
           connect: Effect.fnUntraced(function* (_entry, _report, options) {
             const now = yield* Clock.currentTimeMillis;
-            const isReachable = now < 10_000 || now >= outageEndsAt;
+            const isReachable = isDevice || now < 10_000 || now >= outageEndsAt;
             if (isReachable) askedAt.push(now);
             const error = new ConnectionTransientError({
               reason: isReachable ? "approval-pending" : "network",
@@ -350,7 +357,13 @@ it.effect("asks for approval at the steady pace again once an outage is over", (
     yield* EnvironmentSupervisor.make(LEARNED_THEN_RELAY_ENTRY, { initiallyDesired: true }).pipe(
       Effect.provide(dependencies),
     );
-    yield* Effect.forEach(Array.from({ length: 21 * 30 }), () => TestClock.adjust("2 seconds"));
+    const minutes = (count: number) =>
+      Effect.forEach(Array.from({ length: count * 30 }), () => TestClock.adjust("2 seconds"));
+    yield* TestClock.adjust("10 seconds");
+    if (isDevice) yield* Queue.offer(network, "offline");
+    yield* minutes(15);
+    if (isDevice) yield* Queue.offer(network, "online");
+    yield* minutes(6);
 
     const afterOutage = askedAt.filter((at) => at >= outageEndsAt);
     expect(afterOutage.length).toBeGreaterThan(10);

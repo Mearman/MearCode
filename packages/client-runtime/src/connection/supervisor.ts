@@ -1994,6 +1994,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       // so an explicit retry still tries instead of waiting for it to change.
       const ignoreOffline = replacing || retryRequested;
       if (currentIntent.network === "offline" && !ignoreOffline) {
+        // No attempt asks for approval while the device is offline, so the time starts again after.
+        approvalFastUntil = undefined;
         yield* clearLease;
         yield* setState(offlineState(currentIntent, generation, failureCount + 1, latestFailure));
         const applicationActivated = yield* waitForSignal;
@@ -2058,7 +2060,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           ConnectionDriver.isSilence(error) ||
           [...attemptFailures.values()].some((failed) => ConnectionDriver.isSilence(failed.error));
         silentAttempts = endedInSilence ? silentAttempts + 1 : 0;
-        // Nobody could approve while the machine was out of reach, so the time starts again after.
+        // An attempt that failed without being told to wait for approval, for whatever reason, ends
+        // the steady pace's time. It starts again with the next attempt that is told so.
         if (!isAwaitingApproval) approvalFastUntil = undefined;
         latestFailure = error;
         explained = {
