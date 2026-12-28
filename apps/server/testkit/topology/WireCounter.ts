@@ -15,6 +15,8 @@ export interface DirectionCounts {
 export interface LinkCounts {
   /** TCP connections the client opened while the link was not cut. */
   readonly connections: number;
+  /** Those of `connections` that have ended, whichever side ended them. */
+  readonly closed: number;
   /**
    * One for each connection that reached the server, and one each time the server answers what the
    * client sent since its last answer. Connections used side by side are added up.
@@ -65,6 +67,7 @@ const noCounts = () => ({ wireBytes: 0, resentBytes: 0, frames: 0, controlFrames
 export const makeWireCounter = () => {
   const totals = {
     connections: 0,
+    closed: 0,
     roundTrips: 0,
     toServer: noCounts(),
     toClient: noCounts(),
@@ -77,6 +80,9 @@ export const makeWireCounter = () => {
     }),
     opened: () => {
       totals.connections += 1;
+    },
+    closed: () => {
+      totals.closed += 1;
     },
     reachedServer: () => {
       totals.roundTrips += 1;

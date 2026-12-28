@@ -244,6 +244,7 @@ export const makeLink = Effect.fn("Topology.makeLink")(function* (
       Effect.ensuring(
         Effect.sync(() => {
           resets.delete(reset);
+          counter.closed();
           // A reset after an ordinary end would discard bytes the client has yet to read.
           const wasReset = Deferred.isDoneUnsafe(reset);
           for (const socket of [client, server]) {

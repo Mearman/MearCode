@@ -819,6 +819,17 @@ export const orchestratorMcpQueueSendNext = (
     ? `Not delivered yet: the thread is mid-turn and will finish that turn without seeing this. If the turn is waiting for it, or it changes or informs what the turn is doing (a go-ahead, a release, an answer, a contract, a correction), call \`t3_queue\` with ${JSON.stringify({ action: "promote_to_steer", ...promote })} now. Leave it queued only if it is separate, later work. Omit \`mode\` on your next message, so a running turn sees it, unless that one is later work too.`
     : "The thread was idle, so this started at once and `queue` had no effect. Omit `mode` on your next message, unless it is later work: `queue` hides it from a running turn until that turn ends.";
 
+/** With delivery `queued`. Strings, and all optional: a linked environment may run another release. */
+export const orchestratorMcpQueuedSendFields = {
+  /** From 1, counting automatic notices too. Absent once the message left the queue. */
+  position: Schema.optional(PositiveInt),
+  /** Why it has not started, and what holds it, as `t3_queue` lists them. */
+  waitReason: Schema.optional(Schema.String),
+  holdCause: Schema.optional(Schema.String),
+  /** Why it queued instead of joining the running turn. Absent when it was sent to queue: by `mode`, or as a steer or restart that `freshContext` or `outputSchema` turned into one. */
+  queuedBecause: Schema.optional(Schema.String),
+};
+
 export const OrchestratorMcpThreadSendResult = Schema.Struct({
   threadId: ThreadId,
   link: Schema.optional(Schema.String),
@@ -829,6 +840,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
+  ...orchestratorMcpQueuedSendFields,
   next: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;

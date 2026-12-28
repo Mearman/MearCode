@@ -712,6 +712,8 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       instanceId,
       driver: DRIVER_KIND,
       sessionMove: "unsupported",
+      // The adapter's flavor sets no `steersWithPrompt`.
+      steeringNeverNegotiated: true,
       planSelectionTransition: (transition) => Effect.succeed(acpSelectionTransition(transition)),
       loadModule: () => import("./adapter.ts"),
       create: ({ AcpRegistryAdapterDriver }) =>
