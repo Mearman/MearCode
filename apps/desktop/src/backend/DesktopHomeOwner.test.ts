@@ -4,6 +4,10 @@ import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import {
+  DATABASE_MIGRATIONS_FINISHED_MESSAGE,
+  DATABASE_MIGRATIONS_STARTED_MESSAGE,
+} from "@t3tools/shared/databaseMigrationLog";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -76,28 +80,31 @@ describe("DesktopHomeOwner.awaitHomeOwnershipRelease", () => {
   );
 });
 
-// A process holding the ownership lock with the command line the SSH launch script starts.
-const spawnSshLaunchedOwner = (userdata: string) =>
+// A process holding the ownership lock with the command line the SSH launch script starts, or a
+// host wrapper whose child does.
+const spawnSshLaunchedOwner = (userdata: string, wrapped = false) =>
   Effect.acquireRelease(
     Effect.promise(async () => {
+      const hold = `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(`${userdata}/server-owner.sqlite`)}); db.exec("BEGIN EXCLUSIVE"); console.log(process.pid); setInterval(() => {}, 1000);`;
+      const wrap = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(hold)}, ...process.argv.slice(1)], { stdio: "inherit" }); setInterval(() => {}, 1000);`;
       const child = NodeChildProcess.spawn(
         process.execPath,
-        [
-          "-e",
-          `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(`${userdata}/server-owner.sqlite`)}); db.exec("BEGIN EXCLUSIVE"); console.log("held"); setInterval(() => {}, 1000);`,
-          "serve",
-          "--host",
-          "127.0.0.1",
-          "--port",
-          "3999",
-        ],
+        ["-e", wrapped ? wrap : hold, "serve", "--host", "127.0.0.1", "--port", "3999"],
         { stdio: ["ignore", "pipe", "inherit"] },
       );
-      await new Promise((resolve) => child.stdout.once("data", resolve));
-      return child;
+      const holder = await new Promise<number>((resolve) =>
+        child.stdout.once("data", (data) => resolve(Number(String(data)))),
+      );
+      return { child, holder };
     }),
-    (child) => Effect.sync(() => child.kill("SIGKILL")),
-  );
+    ({ child, holder }) =>
+      Effect.sync(() => {
+        child.kill("SIGKILL");
+        try {
+          process.kill(holder, "SIGKILL");
+        } catch {}
+      }),
+  ).pipe(Effect.map(({ child }) => child));
 
 describe("DesktopHomeOwner.reclaimHomeFromSshServer", () => {
   it.live("stops only a same-or-older server launched over SSH and holds the launch lock", () =>
@@ -164,16 +171,45 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer without a runtime record", (
         yield* fs.makeDirectory(launchDir, { recursive: true });
         yield* fs.writeFileString(`${launchDir}/managed`, "managed\n");
         yield* fs.writeFileString(`${launchDir}/pid`, `${owner.pid}\n`);
-        yield* fs.writeFileString(`${launchDir}/starting`, `${owner.pid}\n`);
-        assert.isFalse(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
-        assert.isNull(owner.exitCode ?? owner.signalCode);
+        const refuses = (start: string) =>
+          Effect.gen(function* () {
+            yield* fs.writeFileString(`${launchDir}/starting`, `${start}\n`);
+            assert.isFalse(yield* DesktopHomeOwner.reclaimHomeFromSshServer(), start);
+            assert.isNull(owner.exitCode ?? owner.signalCode);
+          });
+        yield* refuses(`${owner.pid} 0.0.0 0`);
+        // A newer server, or one that is upgrading, may have changed the database.
+        yield* refuses(`${owner.pid} 0.0.1 0 timed-out`);
+        yield* refuses(`${owner.pid} - 0 timed-out`);
+        const log = `${launchDir}/server.log`;
+        yield* fs.writeFileString(log, `${DATABASE_MIGRATIONS_STARTED_MESSAGE}\n`);
+        yield* refuses(`${owner.pid} 0.0.0 0 timed-out`);
 
-        yield* fs.writeFileString(`${launchDir}/starting`, `${owner.pid} timed-out\n`);
+        yield* fs.writeFileString(
+          log,
+          `${DATABASE_MIGRATIONS_STARTED_MESSAGE}\n${DATABASE_MIGRATIONS_FINISHED_MESSAGE}\n`,
+        );
         assert.isTrue(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
         if (owner.signalCode === null) {
           yield* Effect.promise(() => new Promise((resolve) => owner.once("exit", resolve)));
         }
         assert.strictEqual(owner.signalCode, "SIGKILL");
+      }).pipe(Effect.scoped),
+    ),
+  );
+
+  it.live("stops the server that a recorded host wrapper started", () =>
+    withTempHome((userdata) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const launchDir = `${userdata.slice(0, -"/userdata".length)}/ssh-launch/key`;
+        const wrapper = yield* spawnSshLaunchedOwner(userdata, true);
+        yield* fs.makeDirectory(launchDir, { recursive: true });
+        yield* fs.writeFileString(`${launchDir}/managed`, "managed\n");
+        yield* fs.writeFileString(`${launchDir}/pid`, `${wrapper.pid}\n`);
+        yield* fs.writeFileString(`${launchDir}/starting`, `${wrapper.pid} 0.0.0 0 timed-out\n`);
+        // Only the wrapper's child holds the home, so it is free only once that is gone too.
+        assert.isTrue(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
       }).pipe(Effect.scoped),
     ),
   );

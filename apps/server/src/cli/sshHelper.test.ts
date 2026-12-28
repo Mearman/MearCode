@@ -5,10 +5,11 @@ import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Command from "effect/cli/Command";
 
+import packageJson from "../../package.json" with { type: "json" };
 import { keepsRunningServer, probe, sshHelperCommand } from "./sshHelper.ts";
 
 const runtime = (fields: Record<string, unknown>) =>
@@ -125,4 +126,52 @@ it.live("wait-ready ends as soon as the awaited server has exited", () =>
       2,
     );
   }),
+);
+
+it.live("wait-ready leaves no timer that delays its exit", () =>
+  Effect.gen(function* () {
+    const server = NodeHttp.createServer((_request, response) => {
+      setTimeout(() => response.end("ok"), 200);
+    });
+    yield* Effect.promise(
+      () => new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)),
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => server.close()));
+    const { port } = server.address() as NodeNet.AddressInfo;
+    const set = vi.spyOn(globalThis, "setTimeout");
+    const clear = vi.spyOn(globalThis, "clearTimeout");
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        set.mockRestore();
+        clear.mockRestore();
+      }),
+    );
+    const gapMs = 30_000;
+    assert.strictEqual(
+      yield* waitReady([String(port), "60000", String(gapMs), "127.0.0.1", "2000"]),
+      0,
+    );
+    const gaps = set.mock.results.filter((_, call) => set.mock.calls[call]?.[1] === gapMs);
+    assert.lengthOf(gaps, 1);
+    assert.include(
+      clear.mock.calls.map(([timer]) => timer),
+      gaps[0]?.value,
+    );
+  }),
+);
+
+it.live.each([
+  { recorded: "999.0.0", exitCode: 0 },
+  { recorded: packageJson.version, exitCode: 1 },
+  { recorded: "0.0.1", exitCode: 1 },
+  { recorded: "-", exitCode: 1 },
+])("newer-version exits $exitCode for $recorded", ({ recorded, exitCode }) =>
+  Effect.gen(function* () {
+    const previousExitCode = process.exitCode;
+    process.exitCode = 0;
+    yield* Command.runWith(sshHelperCommand, { version: "0.0.0" })(["newer-version", recorded]);
+    const actual = process.exitCode;
+    process.exitCode = previousExitCode;
+    assert.strictEqual(actual, exitCode);
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
