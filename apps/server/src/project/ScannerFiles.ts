@@ -321,7 +321,7 @@ export const makeHelperClient = (host: {
         listed,
         listsRefusals: false,
         recheck: Effect.tap(asked, answered),
-      });
+      }).pipe(Effect.provideService(BlockedPaths, host.blockedPaths));
     },
     (effect, path) =>
       Effect.ensuring(
