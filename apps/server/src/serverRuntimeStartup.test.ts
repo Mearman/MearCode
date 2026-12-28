@@ -458,7 +458,9 @@ const layerStartupDependencies = (options: {
 };
 
 /** Sends a malformed token to a route that refuses it, behind the wait for the startup in context. */
-const refuseBehindStartup = Effect.gen(function* () {
+const refuseBehindStartup = Effect.fnUntraced(function* (
+  overrides?: Partial<ServerRuntimeStartup.ServerRuntimeStartup["Service"]>,
+) {
   const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
   const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
   const letThrough = yield* Deferred.make<void>();
@@ -469,6 +471,7 @@ const refuseBehindStartup = Effect.gen(function* () {
         Layer.mergeAll(
           Layer.succeed(ServerRuntimeStartup.ServerRuntimeStartup, {
             ...startup,
+            ...overrides,
             awaitDescribable: Deferred.succeed(letThrough, undefined).pipe(
               Effect.andThen(startup.awaitDescribable),
             ),
@@ -576,8 +579,12 @@ it.effect.each([
       const welcome = events.find((event) => event.type === "welcome");
       if (scenario === "project-failure") {
         assert.isUndefined(welcome);
-        const { response } = yield* refuseBehindStartup;
-        assert.strictEqual((yield* Fiber.join(response)).status, 500);
+        // As when startup fails between judging the token and letting the refusal through.
+        const refusal = yield* refuseBehindStartup({ isStarting: Effect.succeed(true) });
+        yield* refusal.letThrough;
+        assert.strictEqual((yield* Fiber.join(refusal.response)).status, 500);
+        const later = yield* refuseBehindStartup();
+        assert.strictEqual((yield* Fiber.join(later.response)).status, 500);
       } else {
         assert.isDefined(welcome);
         if (welcome?.type === "welcome") {
@@ -719,7 +726,7 @@ it.effect("parks automatic pull until activation without delaying command readin
       const described = yield* startup.awaitDescribable.pipe(Effect.forkScoped);
       yield* Effect.yieldNow;
       assert.isUndefined(described.pollUnsafe());
-      const refusal = yield* refuseBehindStartup;
+      const refusal = yield* refuseBehindStartup();
       yield* refusal.letThrough;
       yield* Effect.yieldNow;
       assert.isUndefined(refusal.response.pollUnsafe());
