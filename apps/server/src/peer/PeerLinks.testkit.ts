@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -186,6 +187,8 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
 
 export type ServedPeer = Effect.Success<ReturnType<typeof servePeer>>;
 
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
 /** The `tailscale` command of the environment that links; it prints `status`, or fails without one. */
 export const layerTailscaleCli = (status?: () => unknown) =>
   Layer.succeed(
@@ -201,7 +204,7 @@ export const layerTailscaleCli = (status?: () => unknown) =>
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),
           stdin: Sink.drain,
-          stdout: Stream.make(new TextEncoder().encode(JSON.stringify(status?.() ?? null))),
+          stdout: Stream.make(new TextEncoder().encode(encodeJson(status?.() ?? null))),
           stderr: Stream.empty,
           all: Stream.empty,
           getInputFd: () => Sink.drain,
