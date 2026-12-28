@@ -741,6 +741,72 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     },
   );
 
+  it.effect("captures the stopped turn's files once an agent it could not kill has ended", () => {
+    const t = Thread.ref("stored-force-stop-capture");
+    const order: Array<string> = [];
+    return Story.make({
+      name: "stored-force-stop-capture",
+      wrapProjectionStore: (store) => ({
+        ...store,
+        getCheckpointCaptureContext: (...args) =>
+          Effect.suspend(() => {
+            order.push("captured");
+            return store.getCheckpointCaptureContext(...args);
+          }),
+      }),
+      providers: {
+        codex: {
+          ...codex,
+          onSessionClose: Effect.gen(function* () {
+            // Enough for a capture that does not wait to have read the files.
+            for (let turn = 0; turn < 200; turn += 1) yield* Effect.yieldNow;
+            order.push("agent ended");
+          }),
+        },
+      },
+    })(
+      Story.runningTurn(t, "first"),
+      Story.when(Thread.forceStop(t, { meanwhile: [] })),
+      ...processEnds(t),
+      Story.runs(t, ["interrupted"]),
+      Story.projection(t, () => assert.deepEqual(order, ["agent ended", "captured"])),
+    );
+  });
+
+  it.effect(
+    "captures the stopped turn's files once a shared agent has let go of its thread",
+    () => {
+      const t = Thread.ref("stored-force-stop-capture-shared");
+      const other = Thread.ref("stored-force-stop-capture-shared-other");
+      const order: Array<string> = [];
+      return Story.make({
+        name: "stored-force-stop-capture-shared",
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getCheckpointCaptureContext: (...args) =>
+            Effect.suspend(() => {
+              if (args[0] === t) order.push("captured");
+              return store.getCheckpointCaptureContext(...args);
+            }),
+        }),
+        providers: { codex },
+      })(
+        Story.runningTurn(other, "other work"),
+        Story.runningTurn(t, "first"),
+        Story.when(Thread.forceStop(t)),
+        Story.runs(t, ["interrupted"]),
+        Story.call(Provider.unloadThread, { threadId: t }),
+        Story.projection(t, () => {
+          order.push("let go");
+        }),
+        Story.succeed(Provider.unloadThread),
+        Story.projection(t, () => assert.deepEqual(order, ["let go", "captured"])),
+        Story.emit(Provider.turnCompleted(other)),
+        Story.runs(other, ["completed"]),
+      );
+    },
+  );
+
   it.effect("starts the queued message once a Force stop ended the running turn", () => {
     const t = Thread.ref("stored-force-stop-queue");
     return story(
