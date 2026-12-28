@@ -511,7 +511,7 @@ export function fleetStacks(graph: FleetGraph, expanded: ReadonlySet<string>): F
           group: null,
           edgeIds: members.flatMap((member) => member.links.map((link) => link.id)),
           reachable: members.filter((member) =>
-            member.links.every((link) => link.health.kind === "reachable"),
+            member.links.every((link) => linkAnswers(link.health)),
           ).length,
         },
       ),

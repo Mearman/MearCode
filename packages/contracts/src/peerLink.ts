@@ -28,7 +28,7 @@ export type PeerLinkStatus = typeof PeerLinkStatus.Type;
 
 /**
  * What the peer said to the link's credential. It is not sent where nothing proves who answers
- * (`unverified`); `unchecked` is a proven address whose answer did not come in time.
+ * (`unverified`); `unchecked` is a proven address that did not say whether it accepts it.
  */
 export const PeerLinkCheck = Schema.Literals(["accepted", "refused", "unverified", "unchecked"]);
 export type PeerLinkCheck = typeof PeerLinkCheck.Type;

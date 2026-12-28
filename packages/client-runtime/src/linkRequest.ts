@@ -241,13 +241,16 @@ export type LinkToRenew = Pick<PeerLinkSummary, "environmentId" | "label" | "url
 
 /**
  * The machine of a link that is made again, picked in the link dialog. It is linked where the
- * link already goes, loopback included, and at the addresses this client knows for it.
+ * link already goes, loopback included, and at the addresses this client knows for it. Those with
+ * TLS lead: the code goes to the first that answers, and a copied description answers too.
  */
 export function machineToRelink(
   link: LinkToRenew,
   machines: ReadonlyArray<LinkableMachine>,
 ): LinkableMachine {
   const known = machines.find((machine) => machine.environmentId === link.environmentId);
+  const urls = [...new Set([...link.urls, ...(known?.urls ?? [])])];
+  const hasTls = (url: string) => url.startsWith("https:");
   return {
     machine: "server",
     connected: false,
@@ -258,7 +261,7 @@ export function machineToRelink(
     label: known?.label ?? link.label,
     // Not yet, for the dialog: the link it has is the one to replace.
     linked: false,
-    urls: [...new Set([...link.urls, ...(known?.urls ?? [])])],
+    urls: [...urls.filter(hasTls), ...urls.filter((url) => !hasTls(url))],
   };
 }
 

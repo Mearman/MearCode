@@ -312,6 +312,17 @@ const make = Effect.gen(function* () {
       Effect.ignoreCause({ log: true }),
     );
 
+  // A move that never began, or whose thread was deleted, leaves its row. None can begin before this.
+  yield* sql`
+    DELETE FROM fork_handoff_links
+    WHERE NOT EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_threads
+      WHERE deleted_at IS NULL AND json_valid(payload_json)
+        AND json_extract(payload_json, '$.handoff.handoffId') = fork_handoff_links.handoff_id
+        AND json_extract(payload_json, '$.handoff.state') IN ('pending', 'departing')
+    )
+  `.pipe(Effect.ignoreCause({ log: true }));
+
   const setHandoff = (
     threadId: ThreadId,
     expected: HandoffState | null,

@@ -94,7 +94,7 @@ const CHECK_LABELS = {
   accepted: "accepted this link just now",
   refused: "no longer accepts this link: link it again",
   unverified: "not checked: its address does not prove who answers",
-  unchecked: "not checked: its answer took too long",
+  unchecked: "not checked: it did not say whether it accepts this link",
 } as const;
 
 const formatLinks = (links: ReadonlyArray<PeerLinkSummary>) =>

@@ -462,9 +462,11 @@ const make = Effect.gen(function* () {
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
   );
 
+  /** Whether only Tailscale can prove who answers at `url`. */
+  const needsTailscale = (url: string) =>
+    !url.startsWith("https:") && isTailnetHost(new URL(url).hostname);
   /** Whether something can prove who answers at `url`, before anything is asked. */
-  const isProvable = (url: string) =>
-    url.startsWith("https:") || isTailnetHost(new URL(url).hostname);
+  const isProvable = (url: string) => url.startsWith("https:") || needsTailscale(url);
 
   /**
    * A client whose requests to `origin` reach the machine it names, which TLS proves, or
@@ -768,20 +770,33 @@ const make = Effect.gen(function* () {
       });
     }
     const issued = yield* Effect.gen(function* () {
-      const proven = yield* provenClient(primary, readTailnet);
-      const http = Option.getOrElse(proven, () => peerHttpClient);
-      // Tailscale can place the machine elsewhere than its name leads, which is where the
-      // description came from.
-      if (http !== peerHttpClient) {
-        const there = yield* probe(primary, PROBE_TIMEOUT, undefined, http);
-        if (there.environmentId !== peer.environmentId) {
-          return yield* new PeerLinkError({
-            reason: "unreachable",
-            message: `${primary} does not lead to the machine that Tailscale has under that name, so no pairing code was sent.`,
-          });
+      const clientName = `${LINK_CLIENT_NAME_PREFIX}${self.label}`;
+      // A picked machine is signed in to where something proves who answers, if any of its
+      // addresses does. An address given alone is the one the person meant.
+      const candidates = input.expectedEnvironmentId === undefined ? [primary] : origins;
+      const misplaced = new Set<string>();
+      for (const origin of candidates) {
+        const proven = yield* provenClient(origin, readTailnet);
+        if (Option.isNone(proven)) continue;
+        // Tailscale can place the machine elsewhere than its name leads, which is where the
+        // description came from.
+        if (needsTailscale(origin)) {
+          const there = yield* answersAs(origin, peer.environmentId, { http: proven.value });
+          if (Option.isNone(there)) {
+            misplaced.add(origin);
+            continue;
+          }
         }
+        return yield* signIn(origin, input, clientName, proven.value);
       }
-      return yield* signIn(primary, input, `${LINK_CLIENT_NAME_PREFIX}${self.label}`, http);
+      const unproven = candidates.find((origin) => !misplaced.has(origin));
+      if (unproven === undefined) {
+        return yield* new PeerLinkError({
+          reason: "unreachable",
+          message: `${peer.label} does not answer where Tailscale says it is, so no pairing code was sent.`,
+        });
+      }
+      return yield* signIn(unproven, input, clientName, peerHttpClient);
     }).pipe(Effect.scoped);
     const now = yield* DateTime.now;
     const linked: PeerLink = {
@@ -886,6 +901,19 @@ const make = Effect.gen(function* () {
     Effect.ignoreCause({ log: true }),
   );
 
+  /** The peer took the credential, which ends only what was wrong with the link itself. */
+  const recordAccepted = Effect.fn("PeerLinks.recordAccepted")(
+    function* (row: PeerLinkRow) {
+      yield* sql`
+        UPDATE peer_environment_links SET last_error = NULL
+        WHERE secret_name = ${row.secret_name}
+          AND last_error IN (${LINK_REFUSED}, ${LINKS_OFF_THERE})
+      `;
+      yield* sql`DELETE FROM fork_peer_link_refusals WHERE secret_name = ${row.secret_name}`;
+    },
+    Effect.ignoreCause({ log: true }),
+  );
+
   const recordExpiry: PeerLinks["Service"]["recordExpiry"] = (environmentId, expiresAt) =>
     sql`
       UPDATE peer_environment_links SET expires_at = ${DateTime.formatIso(expiresAt)}
@@ -957,9 +985,12 @@ const make = Effect.gen(function* () {
       if (Option.isNone(peer)) return;
       yield* Deferred.succeed(verified, peer.value);
       if (Option.isNone(token)) return;
-      const outcome = yield* askWhetherAccepted(http, url, token.value).pipe(
+      const ask = askWhetherAccepted(http, url, token.value).pipe(
         Effect.orElseSucceed(() => undefined),
       );
+      const first = yield* ask;
+      // A peer that cannot read its sessions for a moment refuses too, so a refusal is asked twice.
+      const outcome = first?.answer === "refused" ? yield* ask : first;
       if (outcome !== undefined) yield* Deferred.succeed(settled, outcome);
     }, Effect.scoped);
 
@@ -1010,7 +1041,9 @@ const make = Effect.gen(function* () {
     tailnet: Effect.Effect<ReadonlyArray<TailnetPeer>>,
   ): Effect.fn.Return<PeerLinkSummary> {
     if (DateTime.isLessThanOrEqualTo(link.expiresAt, now)) return { ...link, status: "expired" };
-    const { settled, verified, answered } = yield* checkLink(row, link, tailnet);
+    // Tailscale on this computer has a limit of its own: a slow one must not use up the peer's.
+    const peers = link.urls.some(needsTailscale) ? yield* tailnet : [];
+    const { settled, verified, answered } = yield* checkLink(row, link, Effect.succeed(peers));
     const peer = verified ?? answered;
     const named = peer === undefined ? link : yield* withLabel(link, peer.label);
     const secretName = row.secret_name;
@@ -1021,15 +1054,13 @@ const make = Effect.gen(function* () {
       if (DateTime.isGreaterThan(renewed, named.expiresAt)) {
         yield* recordExpiry(link.environmentId, renewed);
       }
-      // What a peer too old for a link's limits refused stays: the credential is not the reason.
-      const stands = verified !== undefined && linkLimitsHold(verified);
-      if (stands && (link.lastError !== null || row.refused_at !== null)) {
-        yield* recordOutcome(link.environmentId, { error: null, secretName });
-      }
+      // Why a call failed for another reason stays, until a call succeeds.
+      const aboutLink = link.lastError === LINK_REFUSED || link.lastError === LINKS_OFF_THERE;
+      if (aboutLink || row.refused_at !== null) yield* recordAccepted(row);
       return {
         ...named,
         expiresAt,
-        lastError: stands ? null : named.lastError,
+        lastError: aboutLink ? null : named.lastError,
         status: "reachable",
         check: "accepted",
       };
@@ -1067,9 +1098,7 @@ const make = Effect.gen(function* () {
     }
     // Read once for the whole list, and only where an address needs it. It goes on by itself, so
     // that a link given up on does not end it for the others.
-    const asksTailscale = links.some(({ link }) =>
-      link.urls.some((url) => !url.startsWith("https:") && isProvable(url)),
-    );
+    const asksTailscale = links.some(({ link }) => link.urls.some(needsTailscale));
     const reading = asksTailscale ? yield* Effect.forkIn(tailnetPeers, scope) : undefined;
     const tailnet = reading === undefined ? Effect.succeed([]) : Fiber.join(reading);
     return yield* Effect.forEach(links, ({ row, link }) => statusOf(row, link, now, tailnet), {
