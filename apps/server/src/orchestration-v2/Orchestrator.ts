@@ -9461,6 +9461,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.dispatchMode.type !== "start_immediately" ||
         source === undefined ||
         (source.status !== "interrupted" &&
+          source.restartResumable !== true &&
           failure?.class !== "usage_limit" &&
           failure?.code !== WORKSPACE_MISSING_ERROR_CODE) ||
         latestExecutedRun(projection.runs)?.id !== source.id ||
@@ -9540,16 +9541,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             runRanAfter(run, source),
         ) ||
         restartContinuationBlockReason(
-          {
-            ...projection,
-            // readCommandProjection omits secret_request items, so read this source run's directly.
-            turnItems: (yield* projectionStore
-              .getThreadRecords(command.threadId, ["turnItems"], {
-                turnItemTypes: ["secret_request"],
-                turnItemRunId: source.id,
-              })
-              .pipe(mapDispatchError(command))).turnItems,
-          },
+          projection,
           source,
           now,
           isRestartNoteSource(source, projection.providerTurns),

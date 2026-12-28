@@ -741,21 +741,11 @@ export function restartContinuationBlockReason(
       OrchestrationV2AppThread,
       "archivedAt" | "deletedAt" | "settledOverride" | "snoozedUntil"
     >;
-    readonly runtimeRequests: ReadonlyArray<
-      Pick<
-        OrchestrationV2RuntimeRequest,
-        "kind" | "responseCapability" | "status" | "providerTurnId"
-      >
-    >;
     readonly providerTurns: ReadonlyArray<
-      Pick<
-        OrchestrationV2ProviderTurn,
-        "id" | "runAttemptId" | "ordinal" | "status" | "promptDropped"
-      >
+      Pick<OrchestrationV2ProviderTurn, "runAttemptId" | "ordinal" | "status" | "promptDropped">
     >;
-    readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
   },
-  source: Pick<OrchestrationV2Run, "id" | "activeAttemptId" | "completedAt">,
+  source: Pick<OrchestrationV2Run, "activeAttemptId">,
   now: DateTime.Utc,
   settled: boolean,
 ) {
@@ -773,29 +763,90 @@ export function restartContinuationBlockReason(
     (turn.status === "completed" || turn.status === "failed" || turn.status === "interrupted")
   )
     return "provider-turn-ended";
-  const waitingRequest = projection.runtimeRequests.some(
+}
+
+/** Requests that wait for a person, unlike the ones T3 answers itself. */
+export function asksPerson(request: Pick<OrchestrationV2RuntimeRequest, "kind">): boolean {
+  return request.kind !== "dynamic_tool_call" && request.kind !== "auth_refresh";
+}
+
+/**
+ * What the cut turn had asked the person, for its continuation. A provider can record a request
+ * that died with its process as refused, and a question that stays open must not be asked twice.
+ */
+export function cutRequestsNote(
+  source: OrchestrationV2Run,
+  projection: {
+    readonly runs: ReadonlyArray<OrchestrationV2Run>;
+    readonly attempts: ReadonlyArray<Attempt>;
+    readonly providerTurns: ReadonlyArray<
+      Pick<OrchestrationV2ProviderTurn, "id" | "runAttemptId" | "promptDropped">
+    >;
+    readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;
+    readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  },
+): string | undefined {
+  const runIds = new Set<RunId>([source.id]);
+  // A continuation whose prompt never arrived told the agent nothing, so its source is still due.
+  for (
+    let run: OrchestrationV2Run | undefined = source;
+    run?.restartContinuationOfRunId !== undefined &&
+    !runIds.has(run.restartContinuationOfRunId) &&
+    continuationFailedBeforePrompt(run, projection.providerTurns);
+  ) {
+    const previousId: RunId = run.restartContinuationOfRunId;
+    runIds.add(previousId);
+    run = projection.runs.find((candidate) => candidate.id === previousId);
+  }
+  const attemptIds = new Set<string | null>(
+    projection.attempts.flatMap((attempt) => (runIds.has(attempt.runId) ? [attempt.id] : [])),
+  );
+  const turnIds = new Set<string | null>(
+    projection.providerTurns.flatMap((turn) =>
+      attemptIds.has(turn.runAttemptId) ? [turn.id] : [],
+    ),
+  );
+  const asked = projection.runtimeRequests.filter(
+    (request) => request.providerTurnId !== null && turnIds.has(request.providerTurnId),
+  );
+  const ended = asked.filter(
     (request) =>
-      request.kind !== "dynamic_tool_call" &&
-      request.kind !== "auth_refresh" &&
-      request.responseCapability.type !== "message" &&
-      (request.status === "pending" ||
-        ((request.status === "expired" || request.status === "cancelled") &&
-          request.responseCapability.type === "not_resumable" &&
-          turn !== undefined &&
-          turn.id === request.providerTurnId)),
+      asksPerson(request) &&
+      (request.status === "expired" || request.status === "cancelled") &&
+      request.responseCapability.type === "not_resumable",
   );
-  if (waitingRequest) return "runtime-request";
-  const waitingSecret = projection.turnItems.some(
-    (item) =>
-      item.type === "secret_request" &&
-      item.runId === source.id &&
-      (item.secretStatus === "pending" ||
-        (item.secretStatus === "cancelled" &&
-          item.completedAt !== null &&
-          source.completedAt !== null &&
-          DateTime.Equivalence(item.completedAt, source.completedAt))),
+  const kinds = [
+    ...(ended.some((request) => request.kind !== "user_input") ? ["an approval"] : []),
+    ...(ended.some((request) => request.kind === "user_input") ? ["a question"] : []),
+    ...(projection.turnItems.some(
+      (item) =>
+        item.type === "secret_request" &&
+        item.runId !== null &&
+        runIds.has(item.runId) &&
+        item.secretStatus === "cancelled",
+    )
+      ? ["a secret"]
+      : []),
+  ];
+  const open = asked.some(
+    (request) =>
+      request.kind === "user_input" &&
+      request.status === "pending" &&
+      request.responseCapability.type === "message",
   );
-  if (waitingSecret) return "secret-request";
+  const notes = [
+    ...(kinds.length === 0
+      ? []
+      : [
+          `Note: your last turn asked the user for ${kinds.join(" and ")}, and the request ended without an answer. That is not a refusal. The old request can no longer be answered, so ask again if you still need it.`,
+        ]),
+    ...(open
+      ? [
+          "Note: a question from your last turn is still open to the user, and the answer will arrive as a message. Do not ask it again. Go on with what does not depend on it.",
+        ]
+      : []),
+  ];
+  return notes.length === 0 ? undefined : notes.join("\n\n");
 }
 
 export const CONTINUATION_REFUSED_TITLE = "Not continued";
@@ -804,8 +855,7 @@ const CONTINUATION_REFUSALS: Readonly<Record<string, string>> = {
   archived: "the thread is archived",
   settled: "the thread is settled",
   snoozed: "the thread is snoozed",
-  "runtime-request": "it was waiting for an answer or an approval",
-  "secret-request": "it was waiting for a secret",
+  "question-kept": "it waits for your answer to its question, and goes on with that answer",
   "stop-requested": "it was stopped",
   "provider-changed": "the thread now uses another provider",
   "instance-disabled": "its provider is turned off or gone",

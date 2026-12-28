@@ -433,7 +433,8 @@ export const ProviderEvents = {
         const requestId = RuntimeRequestId.make(input.id);
         if (input.responseMode !== "message") {
           const capability = { type: "live" as const, providerSessionId: turn.providerSessionId };
-          if (input.question !== undefined) {
+          const request = runtimeRequest(turn, requestId, "user_input", capability, now);
+          if (input.question !== undefined && request.type === "runtime_request.updated") {
             const nodeId = NodeId.make(`node:${input.id}`);
             const itemId = TurnItemId.make(`item:${input.id}`);
             const shared = {
@@ -446,7 +447,6 @@ export const ProviderEvents = {
               startedAt: now,
               completedAt: null,
             };
-            const request = runtimeRequest(turn, requestId, "user_input", capability, now);
             return {
               events: [
                 {
@@ -487,7 +487,7 @@ export const ProviderEvents = {
             };
           }
           return {
-            events: [runtimeRequest(turn, requestId, "user_input", capability, now)],
+            events: [request],
             ingested: runtimeRequestIs(turn, requestId),
           };
         }

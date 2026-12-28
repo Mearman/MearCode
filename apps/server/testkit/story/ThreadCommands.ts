@@ -244,7 +244,7 @@ export const Thread = {
           (run) =>
             run.status === "interrupted" ||
             run.status === "failed" ||
-            (run.status === "cancelled" && run.startedAt !== null),
+            run.restartResumable === true,
         ),
         `Thread.continue: ${tid} has no interrupted, failed or cut run`,
       );

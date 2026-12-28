@@ -611,23 +611,6 @@ describe("Spec: A turn waiting for a person survives a restart", () => {
     );
   });
 
-  it.effect("continues a turn that waited for an approval when its provider exits", () => {
-    const t = Thread.ref("waiting-provider-exit");
-    return story(
-      Story.runningTurn(t, "deploy"),
-      approval(t),
-      Story.emit(
-        Provider.turnFailed(t, {
-          message: "The agent process exited.",
-          class: "transport_error",
-          runtimeLost: true,
-        }),
-      ),
-      Story.turnStarts(t, /Continue where you left off/),
-      Story.runs(t, ["cancelled", "running"]),
-    );
-  });
-
   it.effect("offers to resume a turn that a restart cut with continuing off", () => {
     const t = Thread.ref("waiting-off");
     return off(

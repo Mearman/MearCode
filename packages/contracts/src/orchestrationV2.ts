@@ -1108,6 +1108,8 @@ export const OrchestrationV2Run = Schema.Struct({
   restartRetryPending: Schema.optional(Schema.Literal(true)),
   /** When the server gave up on continuing this cut run, for a cause the person did not choose. */
   continuationGivenUpAt: Schema.optional(Schema.DateTimeUtc),
+  /** A restart cut this run and nothing continues it by itself, so a person can resume it. */
+  restartResumable: Schema.optional(Schema.Literal(true)),
   manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
   delegatedTaskId: Schema.optional(NodeId),

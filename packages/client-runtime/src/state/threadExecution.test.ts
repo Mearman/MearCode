@@ -195,6 +195,12 @@ describe("thread execution presentation", () => {
       ],
     } as unknown as typeof v2Projection;
     expect(deriveResumableRunId(projection, null)).toBe(resumes ? stopped.id : null);
+    // A cut turn is offered only by a server that accepts its continuation.
+    const cut = { ...stopped, status: "cancelled" as const };
+    expect(deriveResumableRunId({ ...projection, runs: [cut] }, null)).toBeNull();
+    expect(
+      deriveResumableRunId({ ...projection, runs: [{ ...cut, restartResumable: true }] }, null),
+    ).toBe(resumes ? stopped.id : null);
   });
 
   it("keeps a subscription limit visible while later messages stay queued", () => {
