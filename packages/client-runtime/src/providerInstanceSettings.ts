@@ -226,7 +226,10 @@ export interface ProviderInstanceEnablement {
 export function providerPageProjectKey(
   groups: Parameters<typeof selectedProjectIds>[0],
   selectedProjectKey: string | null,
-  page: { readonly environmentId: EnvironmentId; readonly projectId?: ProjectId | null | undefined },
+  page: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId?: ProjectId | null | undefined;
+  },
 ): string | null {
   const { environmentId, projectId } = page;
   if (projectId === undefined) return selectedProjectKey;
