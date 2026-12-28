@@ -68,7 +68,6 @@ import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -2215,22 +2214,17 @@ const make = Effect.gen(function* () {
     function* ({
       threadId,
       providerThreads,
+      sessionIds,
       throughRunOrdinal,
       ending,
     }: {
       readonly threadId: ThreadId;
       readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>;
+      readonly sessionIds: ReadonlySet<ProviderSessionId>;
       readonly throughRunOrdinal: number;
       /** Collects what is ending the sessions, which can outlast this effect. */
       readonly ending: Array<Fiber.Fiber<unknown, unknown>>;
     }) {
-      const sessionIds = new Set(
-        providerThreads.flatMap((providerThread) =>
-          providerThread.appThreadId === threadId && providerThread.providerSessionId !== null
-            ? [providerThread.providerSessionId]
-            : [],
-        ),
-      );
       const ownProviderThreadIds = providerThreads.flatMap((providerThread) =>
         providerThread.appThreadId === threadId ? [providerThread.id] : [],
       );
@@ -2412,19 +2406,30 @@ const make = Effect.gen(function* () {
             if (killed) yield* agentEnded;
             // In the background, as closing a session can need the lock held here.
             const ending: Array<Fiber.Fiber<unknown, unknown>> = [];
-            const sessionsEnded = yield* Deferred.make<
-              Effect.Success<ReturnType<typeof endForceStoppedSessions>>,
-              ProviderSessionManager.ProviderSessionManagerV2Error
-            >();
-            yield* endForceStoppedSessions({
+            const sessionIds = new Set(
+              records.providerThreads.flatMap((providerThread) =>
+                providerThread.appThreadId === input.threadId &&
+                providerThread.providerSessionId !== null
+                  ? [providerThread.providerSessionId]
+                  : [],
+              ),
+            );
+            const sessionsEnded = yield* endForceStoppedSessions({
               threadId: input.threadId,
               providerThreads: records.providerThreads,
+              sessionIds,
               throughRunOrdinal: target?.ordinal ?? 0,
               ending,
-            }).pipe(
-              Effect.onExit((exit) => Deferred.done(sessionsEnded, exit)),
-              Effect.exit,
+            }).pipe(Effect.forkIn(layerScope));
+            yield* Fiber.await(sessionsEnded).pipe(
               Effect.andThen(Effect.suspend(() => Fiber.awaitAll(ending))),
+              // A session that something else already releases is not live, and its agent may be.
+              Effect.andThen(
+                Effect.forEach(sessionIds, sessions.awaitReleases, {
+                  concurrency: "unbounded",
+                  discard: true,
+                }),
+              ),
               Effect.ensuring(agentEnded),
               Effect.forkIn(layerScope),
             );
@@ -2435,7 +2440,7 @@ const make = Effect.gen(function* () {
           );
         }),
       );
-      const { shared, releasing, sharedWithThreadIds } = yield* Deferred.await(sessionsEnded);
+      const { shared, releasing, sharedWithThreadIds } = yield* Fiber.join(sessionsEnded);
       return {
         outcome: killed ? "killed" : shared ? "shared" : releasing ? "releasing" : "released",
         sharedWithThreadIds,

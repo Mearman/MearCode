@@ -1,10 +1,11 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
+
+import * as KeyedHolds from "./KeyedHolds.ts";
 
 /** How long a Force stop's reply, and then the stopped run's checkpoint, waits for the agent to end. */
 export const FORCE_STOP_RELEASE_WAIT = "10 seconds";
@@ -33,7 +34,7 @@ export class ThreadCommandExecutor extends Context.Service<
 
 export const make = Effect.gen(function* () {
   const deletion = yield* Semaphore.make(1);
-  const agentEnds = new Map<ThreadId, Set<Deferred.Deferred<void>>>();
+  const agentEnds = KeyedHolds.make<ThreadId>();
   return ThreadCommandExecutor.of({
     ...(yield* KeyedLock.make<ThreadId>()),
     withDeletionLock: Effect.fn("ThreadCommandExecutor.withDeletionLock")(function* <A, E, R>(
@@ -41,26 +42,9 @@ export const make = Effect.gen(function* () {
     ) {
       return yield* deletion.withPermit(effect);
     }),
-    holdUntilAgentEnds: (threadId) =>
-      Effect.sync(() => {
-        const ended = Deferred.makeUnsafe<void>();
-        const holds = agentEnds.get(threadId) ?? new Set<Deferred.Deferred<void>>();
-        agentEnds.set(threadId, holds.add(ended));
-        return Effect.suspend(() => {
-          holds.delete(ended);
-          if (holds.size === 0 && agentEnds.get(threadId) === holds) agentEnds.delete(threadId);
-          return Effect.asVoid(Deferred.succeed(ended, undefined));
-        });
-      }),
+    holdUntilAgentEnds: agentEnds.hold,
     awaitAgentEnd: Effect.fn("ThreadCommandExecutor.awaitAgentEnd")(function* (threadId) {
-      yield* Effect.forEach(
-        [...(agentEnds.get(threadId) ?? [])],
-        (ended) => Deferred.await(ended),
-        {
-          concurrency: "unbounded",
-          discard: true,
-        },
-      ).pipe(Effect.timeoutOption(FORCE_STOP_RELEASE_WAIT));
+      yield* agentEnds.awaitReleased(threadId).pipe(Effect.timeoutOption(FORCE_STOP_RELEASE_WAIT));
     }),
   });
 });

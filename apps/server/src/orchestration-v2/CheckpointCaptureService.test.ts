@@ -648,6 +648,8 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
   it.effect.each([
     { key: "kill", when: "the agent has ended, by the kill or with its session", ends: true },
     { key: "stuck", when: "a bounded wait for an agent that does not end", ends: false },
+    // Shows that the order below depends on the wait, and not on when the capture happens to run.
+    { key: "unguarded", when: "the lock, if it does not wait for the agent", ends: true },
   ])("captures a force-stopped run only after $when", ({ key, ends }) =>
     Effect.gen(function* () {
       const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
@@ -691,6 +693,12 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
         Layer.provide(
           Layer.mergeAll(
             IdAllocator.layer,
+            Layer.succeed(
+              ThreadCommandExecutor.ThreadCommandExecutor,
+              key === "unguarded"
+                ? { ...threadCommands, awaitAgentEnd: () => Effect.void }
+                : threadCommands,
+            ),
             decoratedCheckpointServiceLayer({
               capture: () =>
                 Effect.sync(() => {
@@ -711,6 +719,9 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           threadId,
           Effect.gen(function* () {
             const capture = yield* Effect.forkChild(service.execute({ threadId, runId, scopeId }));
+            // Nothing holds it yet but the lock.
+            yield* letCaptureRun;
+            order.push("locked");
             const agentEnded = yield* threadCommands.holdUntilAgentEnds(threadId);
             // A second Force stop that finds nothing left to end does not end the wait for the first.
             yield* Effect.flatten(threadCommands.holdUntilAgentEnds(threadId));
@@ -724,7 +735,12 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
         yield* ends ? agentEnded : TestClock.adjust(ThreadCommandExecutor.FORCE_STOP_RELEASE_WAIT);
         yield* Fiber.join(capture);
       }).pipe(Effect.provide(layerCapture));
-      assert.deepEqual(order, ["unlocked", "waited", "captured"]);
+      assert.deepEqual(
+        order,
+        key === "unguarded"
+          ? ["locked", "unlocked", "captured", "waited"]
+          : ["locked", "unlocked", "waited", "captured"],
+      );
     }),
   );
 
