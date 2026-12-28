@@ -15,8 +15,8 @@ export function ProviderModelsRow(props: {
   readonly environment: SettingsTarget;
   readonly description: ProviderInstanceDescription;
   readonly providers: ReadonlyArray<ServerProvider>;
-  /** The project that the provider's page was opened for. */
-  readonly projectId: ProjectId | undefined;
+  /** The project that the provider's page was opened for, null for the machine's settings. */
+  readonly projectId: ProjectId | null | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();

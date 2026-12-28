@@ -205,7 +205,7 @@ function ProviderPage(props: {
 function ProviderDetail(props: {
   readonly environment: SettingsTarget;
   readonly instanceId: ProviderInstanceId;
-  readonly projectId: ProjectId | undefined;
+  readonly projectId: ProjectId | null | undefined;
   readonly readOnly: boolean;
   readonly draft: ProviderInstanceDraft;
   readonly setDraft: (update: (draft: ProviderInstanceDraft) => ProviderInstanceDraft) => void;

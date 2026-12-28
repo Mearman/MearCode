@@ -34,7 +34,7 @@ export function useProviderModels(
   environment: SettingsTarget,
   instanceId: ProviderInstanceId,
   readOnly: boolean,
-  projectId: ProjectId | undefined,
+  projectId: ProjectId | null | undefined,
 ) {
   const gt = useGT();
   const m = useMessages();

@@ -127,7 +127,7 @@ function ModelsNotice({ notice }: { readonly notice: NoticeText | null }) {
 function ProviderModels(props: {
   readonly environment: SettingsTarget;
   readonly instanceId: ProviderInstanceId;
-  readonly projectId: ProjectId | undefined;
+  readonly projectId: ProjectId | null | undefined;
   readonly readOnly: boolean;
   readonly notice: NoticeText | null;
 }) {

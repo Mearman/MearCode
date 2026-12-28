@@ -60,12 +60,7 @@ export function QueueHoldCard(props: {
           canOperate,
           commands: queueHoldCommands(target),
           onLeave: props.onLeave,
-          openProviderSettings: ({ instanceId, projectId }) =>
-            openTabDetail("SettingsTab", "Provider", {
-              environmentId,
-              instanceId,
-              ...(projectId === null ? {} : { projectId }),
-            }),
+          openProviderSettings: (settings) => openTabDetail("SettingsTab", "Provider", settings),
           resolve: m,
         });
   if (card === null) return null;

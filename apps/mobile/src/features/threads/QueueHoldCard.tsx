@@ -75,12 +75,8 @@ export function QueueHoldCard(props: { readonly target: HoldTarget }) {
             setInteractionMode,
             startTurn,
           },
-          openProviderSettings: ({ instanceId, projectId }) =>
-            pushSettingsPage(navigation, "SettingsProvider", {
-              environmentId,
-              instanceId,
-              ...(projectId === null ? {} : { projectId }),
-            }),
+          openProviderSettings: (settings) =>
+            pushSettingsPage(navigation, "SettingsProvider", settings),
           newMessageId: () => MessageId.make(uuidv4()),
           resolve: m,
         });

@@ -349,16 +349,16 @@ export type SettingsRoutes = {
   Providers: undefined;
   /** One provider account on several environments, by the keys of its row. */
   ProviderEnvironments: { readonly accountKeys: ReadonlyArray<string> };
-  /** `projectId` shows that project's settings, whichever project Settings has selected. */
+  /** A set `projectId`, or null for the machine, overrides the project Settings has selected. */
   Provider: {
     readonly environmentId: EnvironmentId;
     readonly instanceId: ProviderInstanceId;
-    readonly projectId?: ProjectId;
+    readonly projectId?: ProjectId | null;
   };
   ProviderModels: {
     readonly environmentId: EnvironmentId;
     readonly instanceId: ProviderInstanceId;
-    readonly projectId?: ProjectId;
+    readonly projectId?: ProjectId | null;
   };
   /** The custom model form and its pages, on the draft `startCustomModel` made. */
   CustomModel: undefined;

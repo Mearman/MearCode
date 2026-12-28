@@ -83,8 +83,8 @@ export function SettingsProviderRouteScreen({
 }: StaticScreenProps<{
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
-  /** Shows this project's settings, whichever project Settings has selected. */
-  readonly projectId?: ProjectId;
+  /** Shows this project's settings, or the machine's for null, whatever Settings has selected. */
+  readonly projectId?: ProjectId | null;
 }>) {
   const { environmentId, instanceId, projectId } = route.params;
   const gt = useGT();
@@ -219,7 +219,7 @@ function Notice(props: {
 function ProviderDetail(props: {
   readonly environment: SettingsTarget;
   readonly instanceId: ProviderInstanceId;
-  readonly projectId: ProjectId | undefined;
+  readonly projectId: ProjectId | null | undefined;
   readonly readOnly: boolean;
   readonly draft: ProviderInstanceDraft;
   readonly setDraft: (update: (draft: ProviderInstanceDraft) => ProviderInstanceDraft) => void;
