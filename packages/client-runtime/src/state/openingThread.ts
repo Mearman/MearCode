@@ -164,6 +164,8 @@ const STATUS_LABELS: Record<ThreadListStatus, string | Msg> = {
   preparing: msg({ context: "thread status, its workspace is being set up" })`Setting up`,
   working: msg({ context: "thread status" })`Working`,
   waiting: msg({ context: "thread status" })`Waiting`,
+  quiet: msg({ context: "thread status, the agent reported nothing for a while" })`Quiet`,
+  not_started: msg({ context: "thread status, the agent never started" })`Not started`,
   failed: msg({ context: "thread status" })`Failed`,
   limited: msg({ context: "thread status, usage limit reached" })`Limited`,
   ready: msg({ context: "thread status, turn finished" })`Done`,
