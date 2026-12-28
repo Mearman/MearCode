@@ -105,44 +105,24 @@ const SSH_LAUNCH_LOCK_WAIT = Duration.seconds(10);
 const SSH_LAUNCH_LOCK_HOLD = Duration.minutes(2);
 
 // The SSH launch script in packages/ssh starts exactly this command line.
-const SSH_LAUNCHED_SERVE = / serve --host 127\.0\.0\.1 --port \d/u;
+const SSH_LAUNCHED_SERVE = / serve --host 127\.0\.0\.1 --port \d.*$/u;
 
-/**
- * `pid` and the processes below it that run a server launched over SSH: a host wrapper can spawn
- * the server instead of replacing itself. Empty when `pid` is not such a process.
- */
-const sshLaunchedServers = (pid: number) =>
-  Effect.tryPromise({
-    try: () =>
-      execFile("ps", ["-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args="], {
-        maxBuffer: 64 * 1024 * 1024,
+/** Every process that runs a server's command as the SSH launch script starts it. */
+const listSshServeProcesses = Effect.tryPromise({
+  try: () =>
+    execFile("ps", ["-A", "-ww", "-o", "pid=", "-o", "args="], { maxBuffer: 64 * 1024 * 1024 }),
+  catch: () => undefined,
+}).pipe(
+  Effect.match({
+    onFailure: () => [],
+    onSuccess: ({ stdout }) =>
+      stdout.split("\n").flatMap((line) => {
+        const pid = Number.parseInt(line, 10);
+        const command = SSH_LAUNCHED_SERVE.exec(line.trimEnd())?.[0];
+        return command === undefined || !Number.isInteger(pid) ? [] : [{ pid, command }];
       }),
-    catch: () => undefined,
-  }).pipe(
-    Effect.match({
-      onFailure: (): ReadonlyArray<number> => [],
-      onSuccess: ({ stdout }) => {
-        const parents = new Map<number, number>();
-        const servers = new Set<number>();
-        for (const line of stdout.split("\n")) {
-          const match = /^\s*(\d+)\s+(\d+)\s(.*)$/u.exec(line);
-          if (match === null) continue;
-          parents.set(Number(match[1]), Number(match[2]));
-          if (SSH_LAUNCHED_SERVE.test(match[3] ?? "")) servers.add(Number(match[1]));
-        }
-        const below = (candidate: number) => {
-          const seen = new Set<number>();
-          let at: number | undefined = candidate;
-          while (at !== undefined && at !== pid && !seen.has(at)) {
-            seen.add(at);
-            at = parents.get(at);
-          }
-          return at === pid;
-        };
-        return servers.has(pid) ? [...servers].filter(below) : [];
-      },
-    }),
-  );
+  }),
+);
 
 /** The servers that T3 Code apps on other machines launched over SSH, from `<home>/ssh-launch/<key>/`. */
 const readSshServers = Effect.fn("DesktopHomeOwner.readSshServers")(function* () {
@@ -155,8 +135,14 @@ const readSshServers = Effect.fn("DesktopHomeOwner.readSshServers")(function* ()
       Effect.map((text) => text.trim()),
       Effect.orElseSucceed(() => ""),
     );
+  const processes = yield* listSshServeProcesses;
   const servers: Array<{
     readonly pid: number;
+    /**
+     * All that run this server's command: a host wrapper can spawn the server instead of replacing
+     * itself, and either can outlive the other.
+     */
+    readonly processes: ReadonlyArray<number>;
     /** The version of a server that ran out of time to start, "-" when it is not a release. */
     readonly timedOutVersion: string | undefined;
   }> = [];
@@ -168,7 +154,14 @@ const readSshServers = Effect.fn("DesktopHomeOwner.readSshServers")(function* ()
       startPid === pid &&
       state === "timed-out" &&
       !isRunningDatabaseMigrations(yield* read(path.join(key, "server.log")));
-    servers.push({ pid: Number(pid), timedOutVersion: timedOut ? version : undefined });
+    const command =
+      processes.find((process) => process.pid === Number(pid))?.command ??
+      ` serve --host 127.0.0.1 --port ${yield* read(path.join(key, "port"))} --base-dir ${baseDir}`;
+    servers.push({
+      pid: Number(pid),
+      processes: processes.flatMap((process) => (process.command === command ? process.pid : [])),
+      timedOutVersion: timedOut ? version : undefined,
+    });
   }
   return servers;
 });
@@ -194,16 +187,13 @@ const findYieldingSshServer = Effect.fn("DesktopHomeOwner.findYieldingSshServer"
       const version = server.timedOutVersion;
       if (version === undefined || version === "-") continue;
       if (compareSemverVersions(version, appVersion) > 0) continue;
-    } else if (server.pid !== owner.pid) {
+    } else if (!server.processes.includes(owner.pid)) {
       continue;
     }
-    if (!isProcessAlive(server.pid)) continue;
-    const pids = yield* sshLaunchedServers(server.pid);
-    if (pids.length === 0) continue;
+    if (server.processes.length === 0) continue;
     return {
       pid: server.pid,
-      // One that has answered stops what it started itself.
-      stop: owner === undefined ? pids : [server.pid],
+      processes: server.processes,
       neverStarted: owner === undefined,
     };
   }
@@ -250,7 +240,7 @@ export const reclaimHomeFromSshServer = Effect.fn("DesktopHomeOwner.reclaimHomeF
 
     yield* Effect.logInfo("stopping a server launched over SSH to use this T3 home", server);
     yield* Effect.forEach(
-      server.stop,
+      server.processes,
       (pid) =>
         Effect.try({
           // A server stuck while starting may never act on SIGTERM, and it has no work to save.

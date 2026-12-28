@@ -836,9 +836,12 @@ const REMOTE_MANAGED_SERVER_RUNNING_SCRIPT = `pid_ours() {
   fi
   [ "$(printf '%s' "$OWNER_UID" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')" = "$OWN_UID $OWN_UID" ]
 }
+process_args() {
+  ps -ww -o args= -p "$1" 2>/dev/null || { tr '\\000' ' ' <"/proc/$1/cmdline"; } 2>/dev/null
+}
 managed_server_running() {
   pid_ours "$1" || return 1
-  if MANAGED_ARGS="$(ps -ww -o args= -p "$1" 2>/dev/null || tr '\\000' ' ' 2>/dev/null <"/proc/$1/cmdline")" 2>/dev/null; then
+  if MANAGED_ARGS="$(process_args "$1")"; then
     case "$MANAGED_ARGS" in
       *" serve --host 127.0.0.1 --port "[0-9]*) return 0 ;;
     esac
@@ -863,12 +866,23 @@ process_tree() {
       if (up == root && pid != root) print pid
     } }' 2>/dev/null
 }
-# Prints $1 and the servers below it: a host wrapper can spawn the server instead of replacing
-# itself. $1 is there even where no process list can be read, or it would count as stopped.
-server_tree() {
+# Prints the recorded PID $1 and every other process that runs the command its launch started, on
+# port $2. A host wrapper can spawn the server instead of replacing itself, and either can outlive
+# the other, so neither the PID nor its children are the whole server. A server that runs below it
+# for another home or port is not part of it. $1 is there even where no process can be listed.
+server_processes() {
   printf '%s ' "$1"
-  for TREE_PID in $(process_tree "$1"); do
-    if managed_server_running "$TREE_PID"; then printf '%s ' "$TREE_PID"; fi
+  SERVE_COMMAND=" serve --host 127.0.0.1 --port $2 --base-dir $HOME/${PRODUCT_IDENTITY.homeDirName}"
+  for SERVE_PID in $(if [ -r /proc/self/cmdline ]; then
+    grep -lF -e "$HOME/${PRODUCT_IDENTITY.homeDirName}" /proc/[0-9]*/cmdline 2>/dev/null | cut -d/ -f3
+  else
+    ps -A -ww -o pid= -o args= 2>/dev/null | grep -F -e "$SERVE_COMMAND" | sed 's/^[[:space:]]*//; s/[[:space:]].*//'
+  fi); do
+    if [ "$SERVE_PID" != "$1" ]; then
+      case "$(process_args "$SERVE_PID") " in
+        *"$SERVE_COMMAND "*) if pid_ours "$SERVE_PID"; then printf '%s ' "$SERVE_PID"; fi ;;
+      esac
+    fi
   done
 }
 servers_running() {
@@ -895,11 +909,14 @@ wait_servers_exit() {
 # "timed-out" added once a launch gave it its whole time to start. Such a server has done no work.
 # The version is "-" when it is not a release. The host's desktop app reads the file too
 # (DesktopHomeOwner.ts). It may answer after its launch gave up. Its runtime record then names it,
-# or the server below its wrapper, and the file no longer applies.
+# or another process of that server, with its port, and the file no longer applies.
 start_answered() {
-  PUBLISHED_PID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' "$HOME/${PRODUCT_IDENTITY.homeDirName}/userdata/server-runtime.json" 2>/dev/null | head -n 1)"
-  [ -n "$PUBLISHED_PID" ] || return 1
-  case " $(server_tree "$START_PID")" in *" $PUBLISHED_PID "*) return 0 ;; esac
+  # Only the top level: a Connect tunnel in the record has a "pid" of its own.
+  RUNTIME_RECORD="$({ tr -d '\\n' <"$HOME/${PRODUCT_IDENTITY.homeDirName}/userdata/server-runtime.json"; } 2>/dev/null | sed -e 's/^[[:space:]]*{//' -e ':a' -e 's/{[^{}]*}//' -e 'ta')"
+  PUBLISHED_PID="$(printf '%s\\n' "$RUNTIME_RECORD" | sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p')"
+  PUBLISHED_PORT="$(printf '%s\\n' "$RUNTIME_RECORD" | sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p')"
+  [ -n "$PUBLISHED_PID" ] && [ "$PUBLISHED_PORT" = "$REMOTE_PORT" ] || return 1
+  case " $(server_processes "$REMOTE_PID" "$REMOTE_PORT")" in *" $PUBLISHED_PID "*) return 0 ;; esac
   return 1
 }
 unfinished_start() {
@@ -914,6 +931,25 @@ unfinished_start() {
     rm -f "$1/starting"
     return 1
   fi
+}
+# Reads the record in directory $1. If the recorded process is gone and another one of its server is
+# not, the record moves to that one, or the server would be forgotten.
+read_record() {
+  REMOTE_PID="$(cat "$1/pid" 2>/dev/null || true)"
+  REMOTE_PORT="$(cat "$1/port" 2>/dev/null || true)"
+  REMOTE_MANAGED="$(cat "$1/managed" 2>/dev/null || true)"
+  if [ "$REMOTE_MANAGED" != managed ] || [ -z "$REMOTE_PID" ] || [ -z "$REMOTE_PORT" ] ||
+    managed_server_running "$REMOTE_PID"; then return 0; fi
+  for LEFT_PID in $(server_processes "$REMOTE_PID" "$REMOTE_PORT"); do
+    if managed_server_running "$LEFT_PID"; then
+      if unfinished_start "$1"; then
+        printf '%s %s %s%s\\n' "$LEFT_PID" "$START_VERSION" "$START_TIME" "\${START_STATE:+ $START_STATE}" >"$1/starting"
+      fi
+      REMOTE_PID="$LEFT_PID"
+      printf '%s\\n' "$REMOTE_PID" >"$1/pid"
+      return 0
+    fi
+  done
 }
 # SERVER_LOG is the log of the launch that started the server. A migration can take minutes before HTTP starts.
 server_migrating() {
@@ -1030,14 +1066,6 @@ NODE
 }
 @@T3_MANAGED_SERVER_RUNNING_SCRIPT@@
 SERVER_LOG="$LOG_FILE"
-wait_for_pid_exit() {
-  PID_TO_WAIT="$1"
-  WAIT_COUNT=0
-  while kill -0 "$PID_TO_WAIT" 2>/dev/null && [ "$WAIT_COUNT" -lt @@T3_PID_EXIT_WAIT_TICKS@@ ]; do
-    WAIT_COUNT=$((WAIT_COUNT + 1))
-    sleep 0.1
-  done
-}
 # kill -0 also succeeds for a server that exited but was not reaped yet, so
 # a zombie does not count as running. BusyBox ps has no -p; without /proc either, trust kill -0.
 server_running() {
@@ -1046,12 +1074,27 @@ server_running() {
     *Z*) return 1 ;;
   esac
 }
+# Waits $2 for the server recorded in directory $1. The wait ends when the recorded process does, and
+# goes on if that was only a host wrapper.
+wait_recorded() {
+  RECORDED_STATUS=0
+  WAITED_PID="$REMOTE_PID"
+  wait_ready "$2" "" "$REMOTE_PID" || RECORDED_STATUS=$?
+  if [ "$RECORDED_STATUS" -ne 0 ] && ! managed_server_running "$REMOTE_PID"; then
+    read_record "$1"
+    if [ "$REMOTE_PID" != "$WAITED_PID" ]; then
+      RECORDED_STATUS=0
+      wait_ready "$2" "" "$REMOTE_PID" || RECORDED_STATUS=$?
+    fi
+  fi
+  return "$RECORDED_STATUS"
+}
 wait_for_new_server() {
   NEW_STATUS=0
-  wait_ready "@@T3_READY_TIMEOUT_MS@@" "" "$REMOTE_PID" || NEW_STATUS=$?
+  wait_recorded "$1" "@@T3_READY_TIMEOUT_MS@@" || NEW_STATUS=$?
   [ "$NEW_STATUS" -ne 0 ] || return 0
   { server_migrating || { [ "$NEW_STATUS" -ne 2 ] && server_running "$REMOTE_PID"; }; } &&
-    wait_ready "@@T3_START_GRACE_MS@@" "" "$REMOTE_PID"
+    wait_recorded "$1" "@@T3_START_GRACE_MS@@"
 }
 # An older client replacing a same-or-newer server would run below the database's migrations.
 keeps_running_server() {
@@ -1077,18 +1120,18 @@ start_timed_out() {
 still_starting() {
   printf 'Remote T3 server (PID %s) has not finished starting. It was left running. Retry the connection; a later one replaces it if it still does not answer.\\n' "$REMOTE_PID" >&2
 }
-START_BUDGET_FILE="$DEFAULT_SERVER_HOME/ssh-launch/.start-budget"
-# Kept with the version it was learned for, since another one may start faster.
+# Kept with the version it was learned for, since another one may start faster, in the directory $1
+# of the connection whose server needed it.
 start_budget() {
   START_BUDGET=""
   BUDGET_VERSION=""
-  { read -r START_BUDGET BUDGET_VERSION <"$START_BUDGET_FILE"; } 2>/dev/null || true
+  { read -r START_BUDGET BUDGET_VERSION <"$1/start-budget"; } 2>/dev/null || true
   [ "$BUDGET_VERSION" = "@@T3_START_VERSION@@" ] || START_BUDGET=""
   case "$START_BUDGET" in "" | 0* | *[!0-9]*) START_BUDGET=@@T3_START_BUDGET_SECONDS@@ ;; esac
 }
 # A clock that went back counts as time enough.
 start_expired() {
-  start_budget
+  start_budget "$1"
   START_AGE=$(($(date +%s) - START_TIME))
   [ "$START_AGE" -lt 0 ] || [ "$START_AGE" -ge "$START_BUDGET" ]
 }
@@ -1102,15 +1145,16 @@ same_or_newer_start() {
 # Stops the managed server recorded in directory $1. Fails while any of it is still running, and a
 # caller must then not start another: it would be left running with no record.
 stop_recorded_server() {
-  if unfinished_start "$1"; then
-    STOPPING="$(server_tree "$REMOTE_PID")"
-    STOP_TICKS=@@T3_PID_EXIT_WAIT_TICKS@@
-  else
-    STOPPING="$REMOTE_PID"
-    STOP_TICKS=@@T3_SHUTDOWN_WAIT_TICKS@@
-  fi
+  # One that has answered may hold work, so it gets longer to shut down.
+  STOP_TICKS=@@T3_SHUTDOWN_WAIT_TICKS@@
+  if unfinished_start "$1"; then STOP_TICKS=@@T3_PID_EXIT_WAIT_TICKS@@; fi
+  STOPPING="$(server_processes "$REMOTE_PID" "$REMOTE_PORT")"
   signal_servers TERM "$STOPPING"
-  wait_servers_exit "$STOPPING" "$STOP_TICKS" && return 0
+  kill_after "$STOP_TICKS"
+}
+# Kills what is left of $STOPPING after $1 tenths of a second.
+kill_after() {
+  wait_servers_exit "$STOPPING" "$1" && return 0
   signal_servers KILL "$STOPPING"
   wait_servers_exit "$STOPPING" @@T3_PID_EXIT_WAIT_TICKS@@
 }
@@ -1125,11 +1169,11 @@ still_migrating() {
 # server has to be left running.
 await_unpublished_server() {
   if [ "$FURTHER_ALIAS" = 1 ]; then
-    wait_ready "@@T3_REFUSED_TIMEOUT_MS@@" "" "$REMOTE_PID" && return 0
+    wait_recorded "$1" "@@T3_REFUSED_TIMEOUT_MS@@" && return 0
   elif unfinished_start "$1" && [ "$START_STATE" = timed-out ]; then
-    wait_ready "@@T3_READY_TIMEOUT_MS@@" "" "$REMOTE_PID" && return 0
+    wait_recorded "$1" "@@T3_READY_TIMEOUT_MS@@" && return 0
   else
-    wait_for_new_server && return 0
+    wait_for_new_server "$1" && return 0
   fi
   if managed_server_running "$REMOTE_PID"; then
     if server_migrating; then
@@ -1144,7 +1188,7 @@ await_unpublished_server() {
       printf 'Remote T3 server (PID %s) has not finished starting. It is version %s, newer than this app, so it was not replaced. Update this app, or stop that server.\\n' "$REMOTE_PID" "$START_VERSION" >&2
       exit 1
     fi
-    if [ "$START_STATE" != timed-out ] || ! start_expired; then
+    if [ "$START_STATE" != timed-out ] || ! start_expired "$1"; then
       # The brief wait for a further alias is not a server's whole time to start.
       if [ "$FURTHER_ALIAS" = 1 ]; then still_starting; else start_timed_out "$1"; fi
       exit 1
@@ -1155,7 +1199,7 @@ await_unpublished_server() {
     fi
     START_BUDGET=$((START_BUDGET * 2))
     if [ "$START_BUDGET" -gt @@T3_START_BUDGET_MAX_SECONDS@@ ]; then START_BUDGET=@@T3_START_BUDGET_MAX_SECONDS@@; fi
-    (printf '%s %s\\n' "$START_BUDGET" "@@T3_START_VERSION@@" >"$START_BUDGET_FILE") 2>/dev/null || true
+    (printf '%s %s\\n' "$START_BUDGET" "@@T3_START_VERSION@@" >"$STATE_DIR/start-budget") 2>/dev/null || true
   fi
   rm -f "$1/pid" "$1/port" "$1/managed" "$1/starting"
   return 1
@@ -1179,13 +1223,10 @@ owner_pid() {
     fi
   done
 }
-# A host wrapper can spawn the server instead of replacing itself.
-descends_from() {
-  ANCESTOR_PID="$1"
-  while [ -n "$ANCESTOR_PID" ] && [ "$ANCESTOR_PID" != "1" ] && [ "$ANCESTOR_PID" != "$2" ]; do
-    ANCESTOR_PID="$({ ps -o ppid= -p "$ANCESTOR_PID" 2>/dev/null || sed -n 's/^PPid://p' "/proc/$ANCESTOR_PID/status" 2>/dev/null; } | tr -d '[:space:]')"
-  done
-  [ "$ANCESTOR_PID" = "$2" ]
+# Whether process $1 belongs to the server recorded with PID $2 and port $3.
+belongs_to_server() {
+  case " $(server_processes "$2" "$3")" in *" $1 "*) return 0 ;; esac
+  return 1
 }
 # Both are SQLite locks the OS drops with their holder: a server holds
 # server-owner.sqlite, and a boot service holds service-serving.lock from
@@ -1308,9 +1349,7 @@ try {
 } catch {}
 NODE
 }
-REMOTE_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
-REMOTE_PORT="$(cat "$PORT_FILE" 2>/dev/null || true)"
-REMOTE_MANAGED="$(cat "$MANAGED_FILE" 2>/dev/null || true)"
+read_record "$STATE_DIR"
 # The loopback address the server listens on: 127.0.0.1, or ::1 for an adopted server.
 REMOTE_HOST="127.0.0.1"
 # Set once a launch has waited in full for a server under another alias.
@@ -1338,9 +1377,10 @@ else
   # Once its server is gone, another OS account can listen on the recorded port.
   DEFAULT_RUNTIME_INFO=""
 fi
-# A launch that gave up early recorded the wrapper, and stopping that can stop its server.
+# A launch that gave up early recorded the wrapper. The server's own PID is the one to compare.
 if [ -n "$DEFAULT_RUNTIME_PID" ] && [ "$REMOTE_MANAGED" = "managed" ] && [ "$DEFAULT_RUNTIME_PID" != "$REMOTE_PID" ] &&
-  managed_server_running "$REMOTE_PID" && managed_server_running "$DEFAULT_RUNTIME_PID" && descends_from "$DEFAULT_RUNTIME_PID" "$REMOTE_PID"; then
+  [ "$DEFAULT_REMOTE_PORT" = "$REMOTE_PORT" ] && managed_server_running "$DEFAULT_RUNTIME_PID" &&
+  belongs_to_server "$DEFAULT_RUNTIME_PID" "$REMOTE_PID" "$REMOTE_PORT"; then
   REMOTE_PID="$DEFAULT_RUNTIME_PID"
   printf '%s\\n' "$REMOTE_PID" >"$PID_FILE"
 fi
@@ -1350,6 +1390,8 @@ fi
 if [ -n "$DEFAULT_REMOTE_PORT" ] && [ "$REMOTE_MANAGED" = "managed" ] && [ "$DEFAULT_RUNTIME_PID" = "$REMOTE_PID" ]; then
   REMOTE_PORT="$DEFAULT_REMOTE_PORT"
   printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
+  # It has answered, or it would not have published the file.
+  rm -f "$STATE_DIR/starting"
   return 0
 elif [ -n "$DEFAULT_REMOTE_PORT" ]; then
   REMOTE_PORT="$DEFAULT_REMOTE_PORT"
@@ -1377,9 +1419,7 @@ elif [ -n "$DEFAULT_REMOTE_PORT" ]; then
     return 0
   else
     if [ "$ADOPT_STATUS" -ne 2 ]; then ADOPT_WAIT_MS="@@T3_REFUSED_TIMEOUT_MS@@"; fi
-    REMOTE_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
-    REMOTE_PORT="$(cat "$PORT_FILE" 2>/dev/null || true)"
-    REMOTE_MANAGED="$(cat "$MANAGED_FILE" 2>/dev/null || true)"
+    read_record "$STATE_DIR"
     REMOTE_HOST="127.0.0.1"
   fi
 fi
@@ -1393,14 +1433,15 @@ return 1
 if adopt_default_server && [ -n "$ADOPTED_PID" ] && [ -n "$LAUNCHER_ID" ]; then
   for SIBLING_DIR in "$DEFAULT_SERVER_HOME"/ssh-launch/*; do
     [ "$SIBLING_DIR" != "$STATE_DIR" ] && [ "$(cat "$SIBLING_DIR/managed" 2>/dev/null || true)" = "managed" ] || continue
-    [ "$(cat "$SIBLING_DIR/pid" 2>/dev/null || true)" = "$ADOPTED_PID" ] && managed_server_running "$ADOPTED_PID" || continue
+    managed_server_running "$ADOPTED_PID" &&
+      belongs_to_server "$ADOPTED_PID" "$(cat "$SIBLING_DIR/pid" 2>/dev/null || true)" "$(cat "$SIBLING_DIR/port" 2>/dev/null || true)" || continue
     [ "$(cat "$SIBLING_DIR/launcher" 2>/dev/null || true)" = "$LAUNCHER_ID" ] || break
     REMOTE_PID="$ADOPTED_PID"
     REMOTE_MANAGED="managed"
     printf '%s\\n' "$REMOTE_PID" >"$PID_FILE"
     printf 'managed\\n' >"$MANAGED_FILE"
     printf 'external\\n' >"$SIBLING_DIR/managed"
-    rm -f "$SIBLING_DIR/pid"
+    rm -f "$SIBLING_DIR/pid" "$SIBLING_DIR/starting"
     printf '%s\\n' "$LAUNCHER_ID" >"$STATE_DIR/launcher"
     FOREIGN_LAUNCHER=0
     RUNNER_CHANGED=1
@@ -1443,13 +1484,9 @@ elif [ -n "$REMOTE_PORT" ] && managed_server_running "$REMOTE_PID"; then
     REMOTE_PORT=""
     REMOTE_MANAGED=""
   elif managed_server_stopping; then
-    wait_for_pid_exit "$REMOTE_PID"
     # A server already in its teardown ignores another SIGTERM and has no exit deadline.
-    if managed_server_running "$REMOTE_PID"; then
-      kill -9 "$REMOTE_PID" 2>/dev/null || true
-      wait_for_pid_exit "$REMOTE_PID"
-    fi
-    if managed_server_running "$REMOTE_PID"; then
+    STOPPING="$(server_processes "$REMOTE_PID" "$REMOTE_PORT")"
+    if ! kill_after @@T3_PID_EXIT_WAIT_TICKS@@; then
       printf 'The previous remote T3 server (PID %s) is still shutting down. Retry once it has exited.\\n' "$REMOTE_PID" >&2
       exit 1
     fi
@@ -1488,12 +1525,14 @@ fi
 if [ -z "$REMOTE_PORT" ] && [ -z "$DEFAULT_RUNTIME_INFO" ]; then
   SIBLING_WAIT_MS="@@T3_READY_TIMEOUT_MS@@"
   for SIBLING_DIR in "$DEFAULT_SERVER_HOME"/ssh-launch/*; do
+    REMOTE_PORT=""
     [ "$SIBLING_DIR" != "$STATE_DIR" ] && [ "$(cat "$SIBLING_DIR/managed" 2>/dev/null || true)" = "managed" ] || continue
-    REMOTE_PID="$(cat "$SIBLING_DIR/pid" 2>/dev/null || true)"
-    managed_server_running "$REMOTE_PID" || continue
-    REMOTE_PORT="$(cat "$SIBLING_DIR/port" 2>/dev/null || true)"
+    read_record "$SIBLING_DIR"
+    if [ -z "$REMOTE_PORT" ] || ! managed_server_running "$REMOTE_PID"; then
+      REMOTE_PORT=""
+      continue
+    fi
     REMOTE_HOST="127.0.0.1"
-    [ -n "$REMOTE_PORT" ] || continue
     SIBLING_STATUS=0
     if unfinished_start "$SIBLING_DIR"; then
       SERVER_LOG="$SIBLING_DIR/server.log"
@@ -1514,6 +1553,7 @@ if [ -z "$REMOTE_PORT" ] && [ -z "$DEFAULT_RUNTIME_INFO" ]; then
     REMOTE_PORT=""
   done
   REMOTE_PID=""
+  if [ -z "$REMOTE_PORT" ]; then REMOTE_MANAGED=""; fi
 fi
 if [ -z "$REMOTE_PORT" ]; then
   # The sleep count bounds a host clock that stops advancing.
@@ -1599,7 +1639,7 @@ if [ -z "$REMOTE_PORT" ]; then
   fi
   trap 'exit 1' HUP INT PIPE TERM
   if [ "$STOP_REQUESTED" -eq 1 ]; then exit 1; fi
-  if ! wait_for_new_server; then
+  if ! wait_for_new_server "$STATE_DIR"; then
     if server_migrating; then
       still_migrating
       exit 1
@@ -1627,7 +1667,7 @@ if [ -z "$REMOTE_PORT" ]; then
     [ "\${DEFAULT_RUNTIME_INFO%% *}" = "$REMOTE_PID" ] && break
     RUNTIME_PID="\${DEFAULT_RUNTIME_INFO%% *}"
     RUNTIME_PORT="\${DEFAULT_RUNTIME_INFO#* }"
-    if [ "\${RUNTIME_PORT%% *}" = "$REMOTE_PORT" ] && managed_server_running "$RUNTIME_PID" && descends_from "$RUNTIME_PID" "$REMOTE_PID"; then
+    if [ "\${RUNTIME_PORT%% *}" = "$REMOTE_PORT" ] && managed_server_running "$RUNTIME_PID" && belongs_to_server "$RUNTIME_PID" "$REMOTE_PID" "$REMOTE_PORT"; then
       REMOTE_PID="$RUNTIME_PID"
       printf '%s\\n' "$REMOTE_PID" >"$PID_FILE"
       break
@@ -1635,7 +1675,7 @@ if [ -z "$REMOTE_PORT" ]; then
     sleep 0.1
   done
 fi
-rm -f "$STATE_DIR/starting" "$START_BUDGET_FILE"
+rm -f "$STATE_DIR/starting" "$STATE_DIR/start-budget"
 REMOTE_HOST_FIELD=""
 if [ "$REMOTE_HOST" = "::1" ]; then
   REMOTE_HOST_FIELD='"remoteHost":"::1",'
@@ -1692,37 +1732,53 @@ launch_ours() {
   done
   [ -z "$LAUNCHER_ID" ] && [ -z "$(printf '%s' "$LAUNCH_ARGS" | tr -d '[:space:]')" ]
 }
-# A shell acts on a signal only once the command it waits for ends, and that can be another shell
-# that waits for a download. So everything below a launch is signalled too, but not a server it
-# has started or what that runs: the record below names that one.
-signal_below_launches() {
-  for LAUNCH_PID in $LAUNCHES; do
-    LAUNCH_SERVERS=""
-    for CHILD_PID in $(process_tree "$LAUNCH_PID"); do
-      if managed_server_running "$CHILD_PID"; then LAUNCH_SERVERS="$LAUNCH_SERVERS $CHILD_PID"; fi
+# Ends $LAUNCHES. A shell acts on a signal only once the command it waits for ends, and that can be
+# another shell that waits for a download, so everything below a launch gets the signal too. It is
+# all halted first: nothing can then begin unseen, and one signal is enough. A second one could hit
+# the commands with which a shell cleans up. A server that a launch has started, with all that runs
+# below it, is left out: the record below names that one.
+end_launches() {
+  HALT_PASS=0
+  while [ "$HALT_PASS" -lt 20 ]; do
+    HALTED_BEFORE="$HALTED"
+    for LAUNCH_PID in $LAUNCHES; do
+      LAUNCH_SERVERS=""
+      for BELOW_PID in $(process_tree "$LAUNCH_PID"); do
+        if managed_server_running "$BELOW_PID"; then LAUNCH_SERVERS="$LAUNCH_SERVERS $BELOW_PID"; fi
+      done
+      for BELOW_PID in "$LAUNCH_PID" $(process_tree "$LAUNCH_PID" "$LAUNCH_SERVERS"); do
+        case "$HALTED " in *" $BELOW_PID "*) continue ;; esac
+        HALTED="$HALTED $BELOW_PID"
+        kill -STOP "$BELOW_PID" 2>/dev/null || true
+      done
     done
-    for CHILD_PID in $(process_tree "$LAUNCH_PID" "$LAUNCH_SERVERS"); do
-      kill "$CHILD_PID" 2>/dev/null || true
-    done
+    [ "$HALTED" != "$HALTED_BEFORE" ] || break
+    HALT_PASS=$((HALT_PASS + 1))
   done
+  for BELOW_PID in $HALTED; do kill "$BELOW_PID" 2>/dev/null || true; done
+  resume_halted
 }
+HALTED=""
+resume_halted() {
+  for BELOW_PID in $HALTED; do kill -CONT "$BELOW_PID" 2>/dev/null || true; done
+  HALTED=""
+}
+trap resume_halted EXIT
+trap 'exit 1' HUP INT PIPE TERM
 LAUNCHES=""
 for LAUNCH_FILE in "$STATE_DIR"/launching.*; do
   LAUNCH_PID="\${LAUNCH_FILE##*.}"
   if launch_ours "$LAUNCH_PID"; then
     LAUNCHES="$LAUNCHES $LAUNCH_PID"
-    kill "$LAUNCH_PID" 2>/dev/null || true
   elif ! pid_ours "$LAUNCH_PID"; then
     rm -f "$LAUNCH_FILE"
   fi
 done
 LAUNCHES_LEFT=""
 if [ -n "$LAUNCHES" ]; then
+  end_launches
   LAUNCH_WAITED=0
   while [ "$LAUNCH_WAITED" -lt 50 ]; do
-    # Again later, for a command that began just as the first signals were sent. Not at once:
-    # that would hit the commands with which a shell cleans up.
-    case "$LAUNCH_WAITED" in 0 | 20 | 40) signal_below_launches ;; esac
     LAUNCHES_LEFT=""
     for LAUNCH_PID in $LAUNCHES; do
       if launch_ours "$LAUNCH_PID"; then LAUNCHES_LEFT="$LAUNCHES_LEFT $LAUNCH_PID"; fi
@@ -1747,18 +1803,14 @@ if [ -n "$LAUNCHER_ID" ] && [ -n "$RECORDED_LAUNCHER" ] && [ "$RECORDED_LAUNCHER
   printf '{"stopped":false}\\n'
   exit 0
 fi
-REMOTE_MANAGED="$(cat "$MANAGED_FILE" 2>/dev/null || true)"
-REMOTE_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+read_record "$STATE_DIR"
 if [ "$REMOTE_MANAGED" != "external" ] && managed_server_running "$REMOTE_PID"; then
-  STOPPING="$REMOTE_PID"
-  UNFINISHED=0
-  if unfinished_start "$STATE_DIR"; then
-    STOPPING="$(server_tree "$REMOTE_PID")"
-    UNFINISHED=1
-  fi
-  signal_servers TERM "$STOPPING"
   # One that never finished starting has no work to lose, unless it is upgrading the database.
-  if ! wait_servers_exit "$STOPPING" 20 && [ "$UNFINISHED" -eq 1 ] && ! server_migrating; then
+  MAY_KILL=0
+  if unfinished_start "$STATE_DIR" && ! server_migrating; then MAY_KILL=1; fi
+  STOPPING="$(server_processes "$REMOTE_PID" "$REMOTE_PORT")"
+  signal_servers TERM "$STOPPING"
+  if ! wait_servers_exit "$STOPPING" 20 && [ "$MAY_KILL" -eq 1 ]; then
     signal_servers KILL "$STOPPING"
     wait_servers_exit "$STOPPING" 20 || true
   fi
@@ -1767,7 +1819,7 @@ if [ "$REMOTE_MANAGED" != "external" ] && managed_server_running "$REMOTE_PID"; 
     exit 1
   fi
 fi
-rm -f "$PID_FILE" "$PORT_FILE" "$MANAGED_FILE" "$STATE_DIR/starting" "$STATE_DIR/../.start-budget"
+rm -f "$PID_FILE" "$PORT_FILE" "$MANAGED_FILE" "$STATE_DIR/starting" "$STATE_DIR/start-budget"
 exit_if_launch_left
 printf '{"stopped":true}\\n'
 `;

@@ -78,6 +78,30 @@ through `/api/preview/tunnel` on the environment's own origin:
 - Tailscale supplies an endpoint for normal pairing; auth remains the environment's responsibility.
 - [SSH cleanup](../../packages/ssh/src/tunnel.ts) stops a remote server only if the launcher started
   it; a server discovered already running must survive client disconnect.
+- The launch script, the disconnect script and the desktop app on the host
+  ([DesktopHomeOwner.ts](../../apps/desktop/src/backend/DesktopHomeOwner.ts)) act on the same record
+  of a server and have to agree on its state. See [below](#states-of-a-server-launched-over-ssh).
 - Remote servers outlive client releases. Clients negotiate features via advertised capabilities
   rather than assuming version parity. Process replacement uses the
   [update protocol](./07_server-updates.md).
+
+## States of a server launched over SSH
+
+A recorded server is every process that runs the command its launch started. A host wrapper can
+spawn the server instead of replacing itself, and either can outlive the other, so neither the
+recorded PID nor its children are enough. The server's runtime record is what says that it has
+answered: it is written after the first answer and removed on a clean exit.
+
+| State                                                      | Disconnect                            | Launch                                                                                  | Desktop app on the host         |
+| ---------------------------------------------------------- | ------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------- |
+| Starting: no runtime record                                | SIGTERM, then SIGKILL                 | Waits, then leaves it and marks it out of time                                          | Leaves it                       |
+| Out of time: marked, no runtime record                     | SIGTERM, then SIGKILL                 | Waits once more, then replaces it if it has had its time; leaves a newer version        | SIGKILL; leaves a newer version |
+| Upgrading the database: its log says so, no runtime record | SIGTERM only, and fails while it runs | Leaves it                                                                               | Leaves it                       |
+| Answered, in time or late                                  | SIGTERM only, and fails while it runs | Reuses it; a newer app replaces it with SIGTERM, then SIGKILL                           | SIGTERM; leaves a newer version |
+| Answered, now silent                                       | SIGTERM only, and fails while it runs | Waits, then leaves it                                                                   | SIGTERM; leaves a newer version |
+| Closing: runtime record, port refuses                      | SIGTERM only, and fails while it runs | Waits, then SIGKILL and starts another; another connection waits until the home is free | SIGTERM; leaves a newer version |
+
+Only a server that has never answered holds no work, so only that one may be killed without time to
+shut down. A server that another desktop launched is left alone by a disconnect and borrowed by a
+launch, which replaces it only when it is out of time. A disconnect ends this desktop's launches
+before it reads the record, since a launch that still runs could start a server afterwards.
