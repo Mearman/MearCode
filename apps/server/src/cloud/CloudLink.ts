@@ -645,9 +645,13 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
     return origin;
   });
 
-  // The account does not vouch for a machine's key, so the relay is not given one to list.
+  // The account does not vouch for a machine's key, so the relay is not given one to list. The
+  // capability goes too, since without the key it says that the key could not be read.
   const relayDescriptor = environment.getDescriptor.pipe(
-    Effect.map(({ identityKey: _identityKey, ...descriptor }) => descriptor),
+    Effect.map(({ identityKey: _identityKey, ...descriptor }) => {
+      const { machineIdentity: _machineIdentity, ...capabilities } = descriptor.capabilities;
+      return { ...descriptor, capabilities };
+    }),
   );
 
   const makeCloudLinkProof = Effect.fn("environment.cloud.makeLinkProof")(function* (
