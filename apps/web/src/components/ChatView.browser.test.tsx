@@ -2224,18 +2224,23 @@ it("a tool call's start and finish reach the timeline without rendering the chat
         ),
       )
       .map((row) => [row.item.id, row.item.status]);
-  // The first tool row releases what the open thread still holds; the count starts after it.
-  command("warm-up", 2, "running");
-  command("warm-up", 2, "completed");
-  await vi.waitFor(() => expect(delivered()).toContainEqual(["warm-up", "completed"]));
+  // The first tool row releases what the open thread still holds. `act` returns once React has
+  // rendered for all that arrived, so none of it is counted.
+  await act(async () => {
+    command("warm-up", 2, "running");
+    command("warm-up", 2, "completed");
+    await vi.waitFor(() => expect(delivered()).toContainEqual(["warm-up", "completed"]));
+  });
   const renders = vi.mocked(deriveTimelineWorking);
   renders.mockClear();
 
-  for (const [index, id] of ["first", "second"].entries()) {
-    command(id, index + 3, "running");
-    command(id, index + 3, "completed");
-  }
-  await vi.waitFor(() => expect(delivered()).toContainEqual(["second", "completed"]));
+  await act(async () => {
+    for (const [index, id] of ["first", "second"].entries()) {
+      command(id, index + 3, "running");
+      command(id, index + 3, "completed");
+    }
+    await vi.waitFor(() => expect(delivered()).toContainEqual(["second", "completed"]));
+  });
   await expect.element(page.getByText("Ran ls")).toBeVisible();
   expect(renders, "ChatView rendered for a tool status change").not.toHaveBeenCalled();
 });
