@@ -89,6 +89,7 @@ import { orchestratorMcpQuestionBlocksSend } from "@t3tools/contracts/orchestrat
 import { ProviderInstanceId, type ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   type ThreadPullRequestLink,
   type ThreadPullRequestKey,
@@ -226,6 +227,7 @@ import {
   restartContinuationBlockReason,
   continuationRefusedItem,
   continuationRefusedNotice,
+  newerRunRan,
   restartContinuationNote,
   runOutcome,
 } from "./RestartBackgroundNote.ts";
@@ -4349,7 +4351,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const run = projection.runs.find((candidate) => candidate.id === runId);
     if (run === undefined) return;
     const delayMs = continuationStartRetryDelayMs(run, projection);
-    if (delayMs !== undefined) return { run, delayMs, turnItems: projection.turnItems };
+    if (delayMs === undefined) return;
+    // The thread may be unarchived again by the time the start it had ended fails.
+    const archived = yield* eventSink
+      .stream({
+        threadId,
+        eventType: "thread.archived",
+        throughSequence: yield* eventSink.latestSequence({ threadId }),
+      })
+      .pipe(
+        Stream.filter(({ event }) => !DateTime.isLessThan(event.occurredAt, run.requestedAt)),
+        Stream.runHead,
+      );
+    if (Option.isNone(archived)) return { run, delayMs, turnItems: projection.turnItems };
   });
 
   // Under load a resumed provider can time out before taking the prompt; the restart still owes the turn.
@@ -4359,8 +4373,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     runId: RunId,
   ) {
     if (yield* projectionStore.hasRunInterruptRequest(threadId, runId)) return false;
-    // Archiving ends the retries already pending, so it must not be followed by a new one.
-    if ((yield* projectionStore.getThread(threadId)).archivedAt !== null) return false;
     // Writing the retry wait onto the run brings this reaction round again.
     if (Option.isSome(yield* effectOutbox.get(`effect:restart-continuation:${runId}`))) return true;
     const retry = yield* readContinuationStartRetry(threadId, runId);
@@ -18498,16 +18510,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const awaitsRestartContinuation = (run: OrchestrationV2Run) =>
     getRestartContinuation(run).pipe(Effect.map(Option.exists(isPendingRestartContinuation)));
 
+  /** The runs whose continuation is pending, as `events` of the same commit leave them. */
+  const runsAwaitingContinuation = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    events: ReadonlyArray<OrchestrationV2DomainEvent> = [],
+  ) {
+    if (!(yield* effectOutbox.hasPendingRestartContinuation(threadId))) return [];
+    const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+    return (yield* Effect.filter(runs, awaitsRestartContinuation)).map((run) =>
+      events.reduce(
+        (latest, event) =>
+          event.type === "run.updated" && event.payload.id === run.id ? event.payload : latest,
+        run,
+      ),
+    );
+  });
+
   /** A stopped turn's continuation stays stored until it is due, but is then refused. */
   const threadOwesContinuation = Effect.fnUntraced(function* (threadId: ThreadId) {
-    if (!(yield* effectOutbox.hasPendingRestartContinuation(threadId))) return false;
-    const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
-    for (const run of runs)
-      if (
-        (yield* awaitsRestartContinuation(run)) &&
-        !(yield* projectionStore.hasRunInterruptRequest(threadId, run.id))
-      )
-        return true;
+    for (const run of yield* runsAwaitingContinuation(threadId))
+      if (!(yield* projectionStore.hasRunInterruptRequest(threadId, run.id))) return true;
     return false;
   });
 
@@ -18518,20 +18540,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId: ThreadId,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     ) {
-      if (!(yield* effectOutbox.hasPendingRestartContinuation(threadId))) return;
-      const { runs, providerTurns, attempts } = yield* projectionStore.getThreadRecords(threadId, [
-        "runs",
-        "providerTurns",
-        "attempts",
-      ]);
-      for (const stored of runs) {
-        if (!(yield* awaitsRestartContinuation(stored))) continue;
-        // This commit may already have rewritten the run.
-        const run = (yield* Ref.get(events)).reduce(
-          (latest, event) =>
-            event.type === "run.updated" && event.payload.id === stored.id ? event.payload : latest,
-          stored,
-        );
+      const awaiting = yield* runsAwaitingContinuation(threadId, yield* Ref.get(events));
+      if (awaiting.length === 0) return;
+      const { thread, runs, providerTurns, attempts } = yield* projectionStore.getThreadRecords(
+        threadId,
+        ["runs", "providerTurns", "attempts"],
+      );
+      const continuing = resolveProjectSettings(
+        yield* serverSettings.getSettingsWithoutSecrets,
+        thread.projectId,
+      ).settings.continueThreadsAfterServerUpdate;
+      for (const run of awaiting) {
         const started = runs.some((other) => other.restartContinuationOfRunId === run.id);
         const { settled } = restartContinuationNote(run, runs, providerTurns, attempts);
         const message = continuationRefusedNotice(
@@ -18539,7 +18558,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? "stop-requested"
             : "archived",
         );
-        if (!started && !settled && message !== undefined) {
+        const latest = !started && !newerRunRan(runs, run);
+        if (continuing && latest && !settled && message !== undefined) {
           const now = yield* DateTime.now;
           yield* emit(
             events,
@@ -20151,8 +20171,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
           )),
         ];
+        const deletionEvents = yield* Ref.make(plans.flatMap((plan) => plan.events));
+        // The continuation is cancelled below, and only a run update ends a delegated task's wait.
+        for (const threadId of [command.threadId, ...cascadeIds]) {
+          const planned = yield* Ref.get(deletionEvents);
+          const awaiting = yield* mapDispatchError(command)(
+            runsAwaitingContinuation(threadId, planned),
+          );
+          for (const run of awaiting)
+            yield* emit(deletionEvents, command)(yield* restartRetryPendingEvent(run, false));
+        }
         return {
-          events: plans.flatMap((plan) => plan.events),
+          events: yield* Ref.get(deletionEvents),
           effects: plans.flatMap((plan) => plan.effects),
           // A continuation would hold off the purge, and a late title would bring text back.
           // A start still opening its session would attach it after the detach above ran.

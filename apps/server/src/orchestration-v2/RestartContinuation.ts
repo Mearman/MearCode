@@ -35,9 +35,9 @@ import {
   MAX_CONTINUATION_CHAIN,
   isAwaitedWork,
   isRestartContinuationSource,
-  cancelledBeforeStart,
   isRestartNoteSource,
   neverStarted,
+  newerRunRan,
   restartCancelledBackgroundWorkNote,
   restartContinuationBlockReason,
   restartContinuationNote,
@@ -285,16 +285,7 @@ const readContinuation = Effect.fn("RestartContinuation.readContinuation")(funct
   if (yield* restartStopRequested(threads.getThreadRecords, projection.thread, source))
     return yield* refuse("stop-requested");
   if (reason) return yield* refuse(reason);
-  if (
-    projection.runs.some(
-      (run) =>
-        run.id !== source.id &&
-        run.status !== "queued" &&
-        !cancelledBeforeStart(run) &&
-        runRanAfter(run, source),
-    )
-  )
-    return yield* skip("newer-run");
+  if (newerRunRan(projection.runs, source)) return yield* skip("newer-run");
   if (projection.thread.providerInstanceId !== source.providerInstanceId)
     return yield* refuse("provider-changed");
   // A turn that keeps crashing the server would otherwise restart it forever.
