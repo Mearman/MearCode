@@ -663,7 +663,7 @@ describe("importHome", () => {
         attachments: 1,
         missingAttachments: 1,
         secrets: 5,
-        otherSecrets: 6,
+        otherSecrets: 7,
         detachedProjects: [{ title: "No project", from: path.join(sourceHome, "scratch") }],
       });
 
