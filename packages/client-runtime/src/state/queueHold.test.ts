@@ -443,6 +443,52 @@ describe("the step that has to come before the queue can go on", () => {
       expect(started(own)).toEqual([]);
     });
 
+    it("ends only the session of the fresh message before it", () => {
+      const base = working(modelSelection);
+      const runs = [modelSelection, modelSelection, sameHistory].map((selection, index) => ({
+        ...held(index + 2, "background_work"),
+        modelSelection: selection,
+        ...(index < 2 ? { freshContext: true } : {}),
+      }));
+      const input = projection([ended("completed"), ...runs], {
+        thread: base.thread,
+        providerThreads: base.providerThreads,
+        providerSessions: [
+          {
+            providerInstanceId,
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+          },
+        ] as unknown as OrchestrationV2ThreadProjection["providerSessions"],
+      });
+      const messages = input.messages.map((message) =>
+        message.id === "message:2"
+          ? { ...message, scheduledTaskId: ScheduledTaskId.make("task") }
+          : message,
+      );
+      expect(startedBySend({ ...input, messages })).toEqual(["run:2", "run:3"]);
+    });
+
+    it("ends the session that a fresh message following the thread leaves, not the picked one", () => {
+      const picked = onInstance("own-history");
+      const base = working(modelSelection);
+      const selections = [picked, modelSelection, sameHistory];
+      const runs = selections.map((selection, index) => ({
+        ...held(index + 2, "background_work"),
+        modelSelection: selection,
+        ...(index === 0 ? { freshContext: true } : {}),
+      }));
+      const input = projection([ended("completed"), ...runs], {
+        thread: { ...base.thread, modelSelection: picked },
+        providerThreads: base.providerThreads,
+      });
+      const messages = input.messages.map((message) =>
+        message.id === "message:2"
+          ? { ...message, followsThreadSelection: true as const }
+          : message,
+      );
+      expect(startedBySend({ ...input, messages })).toEqual(["run:2", "run:3", "run:4"]);
+    });
+
     it("resumes once the work has ended", () => {
       const done = { ...working(sameHistory), providerThreads: [] };
       expect(notice(done)).toMatchObject({ hint: null, button: "Resume queue" });

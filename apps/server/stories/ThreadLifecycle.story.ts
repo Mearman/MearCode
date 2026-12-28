@@ -121,7 +121,7 @@ describe("Spec: Thread Lifecycle (Settle and Archive)", () => {
         codex: {
           driver: "codex",
           capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
-          hasPendingBackgroundWork: Effect.succeed(true),
+          hasPendingBackgroundWork: () => Effect.succeed(true),
         },
       },
     });

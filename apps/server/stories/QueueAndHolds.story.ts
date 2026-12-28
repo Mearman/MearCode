@@ -212,7 +212,7 @@ describe("Spec: Queue and Holds", () => {
         driver: "codex",
         continuationKey: "codex:home:/shared",
         capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
-        hasPendingBackgroundWork: Effect.succeed(true),
+        hasPendingBackgroundWork: () => Effect.succeed(true),
       } as const;
       const story = Story.make({
         name: "queue-background-work",
@@ -247,6 +247,120 @@ describe("Spec: Queue and Holds", () => {
       );
     },
   );
+
+  describe("a session that still works beside a newer idle one on the same account", () => {
+    const twoSessions = (name: string) => {
+      const sessions: Array<string> = [];
+      const account = {
+        driver: "codex",
+        continuationKey: "codex:home:/shared",
+        capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+        // The first session opened on the account is the busy one.
+        hasPendingBackgroundWork: (id: string) =>
+          Effect.sync(() => {
+            if (sessions.length === 0) sessions.push(id);
+            return sessions[0] === id;
+          }),
+      } as const;
+      return Story.make({
+        name,
+        defaultModel: codexModel,
+        providers: {
+          codex: account,
+          codex_alt: account,
+          claude: { driver: "claudeAgent", capabilities: account.capabilities },
+        },
+      });
+    };
+
+    it.effect("holds a message that leaves the account after a scheduled fresh run", () => {
+      const story = twoSessions("queue-busy-behind-schedule");
+      const t1 = Thread.ref("busy-behind-schedule");
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.when(
+          Thread.queue(t1, "daily check", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+        Story.when(Thread.queue(t1, "other account", { modelSelection: altModel })),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, /daily check/),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed", "completed", "queued:held"]),
+      );
+    });
+
+    it.effect("holds a message that leaves the account after a fresh run back on it", () => {
+      const story = twoSessions("queue-busy-behind-fresh");
+      const t1 = Thread.ref("busy-behind-fresh");
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.queue(t1, "own history", { modelSelection: claudeModel })),
+        Story.when(
+          Thread.queue(t1, "start over", { freshContext: true, modelSelection: codexModel }),
+        ),
+        Story.when(Thread.queue(t1, "other account", { modelSelection: altModel })),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, /own history/),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, /start over/),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed", "completed", "completed", "queued:held"]),
+      );
+    });
+
+    it.effect("holds a message after a fresh run that ends only the schedule's session", () => {
+      const story = twoSessions("queue-busy-behind-two-fresh");
+      const t1 = Thread.ref("busy-behind-two-fresh");
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.when(
+          Thread.queue(t1, "daily check", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+        Story.when(Thread.queue(t1, "start over", { freshContext: true })),
+        Story.when(Thread.queue(t1, "other account", { modelSelection: altModel })),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, /daily check/),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, /start over/),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed", "completed", "completed", "queued:held"]),
+      );
+    });
+
+    it.effect("refuses to leave the account at once by a switch or a message", () => {
+      const story = twoSessions("queue-busy-behind-direct");
+      const t1 = Thread.ref("busy-behind-direct");
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.when(
+          Thread.send(t1, "daily check", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+        Story.turnStarts(t1, /daily check/),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.when(Thread.switchProvider(t1, altModel)),
+        Story.rejected("OrchestratorDispatchError", /background agents or commands/),
+        Story.when(Thread.send(t1, "other account", { modelSelection: altModel })),
+        Story.rejected("OrchestratorDispatchError", /background agents or commands/),
+        Story.runs(t1, ["completed", "completed"]),
+      );
+    });
+  });
 
   it.effect("holds a message sent after a restart cut the worktree setup until Retry", () => {
     const story = Story.make({

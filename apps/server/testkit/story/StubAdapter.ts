@@ -43,7 +43,8 @@ export interface StoryProviderConfig {
   readonly prefersMessageReferences?: boolean;
   readonly backgroundTasksEndWithProcess?: true;
   readonly rollbackKeepsBackgroundWork?: true;
-  readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
+  /** Gets the session it is asked for, so that one session can be busy beside an idle one. */
+  readonly hasPendingBackgroundWork?: (session: ProviderSessionId) => Effect.Effect<boolean>;
   readonly hasRunningDetachedCommand?: Effect.Effect<boolean>;
   readonly idleTimeoutMs?: number;
   readonly continuationKey?: string;
@@ -194,7 +195,11 @@ export const make = (input: {
           : {}),
         ...(input.config.hasPendingBackgroundWork === undefined
           ? {}
-          : { hasPendingBackgroundWork: input.config.hasPendingBackgroundWork }),
+          : {
+              hasPendingBackgroundWork: input.config.hasPendingBackgroundWork(
+                session.providerSessionId,
+              ),
+            }),
         ...(input.config.hasRunningDetachedCommand === undefined
           ? {}
           : { hasRunningDetachedCommand: input.config.hasRunningDetachedCommand }),

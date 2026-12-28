@@ -103,6 +103,11 @@ it.effect("releases the newest live session, not the newest record overall", () 
     });
     assert.equal(result.transition.type, "restart_and_resume");
     assert.deepEqual(result.releaseProviderSessionIds, [newerLiveSessionId]);
+    // The older one can still work, which the switch has to wait for.
+    assert.deepEqual(result.restartedInstanceSessionIds, [
+      newerLiveSessionId,
+      thread.providerSessions[0]!.id,
+    ]);
   }).pipe(
     Effect.provide(
       layerTest({ [currentInstanceId]: { continuationKey: "codex:account:primary" } }),

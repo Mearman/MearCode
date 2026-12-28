@@ -823,7 +823,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
           codex: {
             driver: "codex",
             capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
-            hasPendingBackgroundWork: Effect.sync(() => working),
+            hasPendingBackgroundWork: () => Effect.sync(() => working),
           },
         },
       });
@@ -949,7 +949,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
           capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
           backgroundTasksEndWithProcess: true,
           idleTimeoutMs: 30 * 60_000,
-          hasPendingBackgroundWork: Effect.succeed(false),
+          hasPendingBackgroundWork: () => Effect.succeed(false),
           hasRunningDetachedCommand: Effect.sync(() => commandRunning),
         },
       },
