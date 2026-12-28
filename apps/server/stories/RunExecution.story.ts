@@ -34,6 +34,8 @@ describe("Spec: Run Execution", () => {
     const asked = Thread.ref("compact-fails");
     const own = Thread.ref("own-compact-fails");
     const large = Thread.ref("context-too-large");
+    const focused = Thread.ref("focused-compact-does-not-start");
+    const empty = Thread.ref("nothing-to-compact");
     const kindIs = (thread: typeof asked, kind: string) =>
       Story.projection(thread, (p) => {
         const error = p.turnItems.findLast((item) => item.type === "error");
@@ -69,6 +71,22 @@ describe("Spec: Run Execution", () => {
         Provider.turnFailed(large, { message: "Prompt is too long", kind: "context_too_large" }),
       ),
       kindIs(large, "context_too_large"),
+
+      Story.when(Thread.create(focused), Thread.send(focused, "/compact keep the tests")),
+      Story.call(Provider.startTurn, { threadId: focused, text: "/compact keep the tests" }),
+      Story.fail(Provider.startTurn, Provider.startError("session busy")),
+      kindIs(focused, "compaction_failed"),
+
+      Story.runningTurn(empty, "hello"),
+      Story.emit(Provider.turnCompleted(empty)),
+      Story.when(Thread.send(empty, "/compact")),
+      Story.call(Provider.compactThread, { threadId: empty, text: "/compact" }),
+      Story.succeed(Provider.compactThread),
+      Story.emit(Provider.turnRunning(empty)),
+      Story.emit(
+        Provider.turnFailed(empty, { message: "Nothing to compact", kind: "nothing_to_compact" }),
+      ),
+      kindIs(empty, "nothing_to_compact"),
     );
   });
 

@@ -1920,6 +1920,25 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("fails a /compact whose compaction failed, though the execution succeeded", () =>
+    Effect.gen(function* () {
+      const { thread } = yield* openResumed([
+        ...req("session.compact", "<any>"),
+        execStart(),
+        ev("session.compaction.started", { sessionID: SESSION, reason: "manual" }),
+        ev("session.compaction.failed", {
+          sessionID: SESSION,
+          reason: "manual",
+          error: { type: "provider.unknown", message: "The model gave no summary." },
+        }),
+        execOk(),
+      ]);
+      const terminal = yield* (yield* thread.startTurn("/compact")).awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      assert.equal(terminal.failure?.message, "The model gave no summary.");
+    }),
+  );
+
   it.effect("sends a prompt under a new ID when a restored database repeats its attempt", () =>
     Effect.gen(function* () {
       const prompts: Array<{ readonly id?: unknown }> = [];

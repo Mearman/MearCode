@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 
 import {
   knownProviderFailureMessage,
+  asCompactionFailure,
   makeProviderFailure,
   makeProviderFailureTurnItem,
   MAX_PROVIDER_FAILURE_MESSAGE_LENGTH,
@@ -99,7 +100,6 @@ it("names a context that is too large, and no other failure, by what the provide
     { message: "Bad request", code: "contextWindowExceeded" },
     { message: "Too much text", code: "ContextOverflowError" },
     { message: "Too much text", code: "context_limit" },
-    { message: "413 Payload Too Large" },
   ]) {
     assert.equal(kindOf(input), "context_too_large", input.message);
   }
@@ -110,6 +110,14 @@ it("names a context that is too large, and no other failure, by what the provide
   ]) {
     assert.isUndefined(kindOf(input), input.message);
   }
+  assert.equal(kindOf({ message: "413 Payload Too Large" }), "request_too_large");
+  for (const message of [
+    "Nothing to compact (session too small)",
+    "Error: Not enough messages to compact.",
+    "Already compacted",
+  ]) {
+    assert.equal(kindOf({ message }), "nothing_to_compact", message);
+  }
   const agentText = {
     _tag: "AcpRequestError",
     code: -32603,
@@ -118,6 +126,15 @@ it("names a context that is too large, and no other failure, by what the provide
   const failure = makeProviderFailure({ cause: Cause.fail(agentText), class: "provider_error" });
   assert.equal(failure.kind, "context_too_large");
   assert.notInclude(failure.message, agentText.errorMessage);
+});
+
+it("names a failed compaction only where compacting was possible", () => {
+  const kindOf = (message: string) =>
+    asCompactionFailure(makeProviderFailure({ message, class: "provider_error" })).kind;
+  assert.equal(kindOf("The model gave no summary."), "compaction_failed");
+  assert.equal(kindOf("prompt is too long"), "compaction_failed");
+  assert.equal(kindOf("Nothing to compact"), "nothing_to_compact");
+  assert.equal(kindOf("413 Payload Too Large"), "request_too_large");
 });
 
 it("does not expose arbitrary cause messages and preserves explicit messages", () => {

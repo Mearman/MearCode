@@ -1,11 +1,4 @@
-import {
-  CheckpointId,
-  CheckpointScopeId,
-  MessageId,
-  NodeId,
-  RunId,
-  TurnItemId,
-} from "@t3tools/contracts/baseSchemas";
+import { MessageId, NodeId, RunId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ProviderFailure,
   OrchestrationV2ThreadProjection,
@@ -50,28 +43,13 @@ const error = (kind?: string): Item => ({
     ...(kind === undefined ? {} : { kind }),
   } satisfies OrchestrationV2ProviderFailure,
 });
-const compaction = (status: "completed" | "failed"): Item => ({
+const compaction: Item = {
   ...base(2),
   type: "compaction",
   driver: ProviderDriverKind.make("codex"),
-  status,
-});
-const checkpoint: Item = {
-  ...base(99),
-  type: "checkpoint",
-  status: "completed",
-  checkpointId: CheckpointId.make("checkpoint"),
-  scopeId: CheckpointScopeId.make("scope"),
-  files: [],
+  status: "failed",
 };
-const later: Item = {
-  ...base(3),
-  type: "reasoning",
-  status: "completed",
-  text: "Going on.",
-  streaming: false,
-};
-const select = (status: "completed" | "failed" | "running", turnItems: ReadonlyArray<Item>) =>
+const select = (status: "completed" | "failed", turnItems: ReadonlyArray<Item>) =>
   selectContextFailure({
     ...v2Projection,
     turnItems,
@@ -89,7 +67,7 @@ const select = (status: "completed" | "failed" | "running", turnItems: ReadonlyA
         status,
         requestedAt: now,
         startedAt: now,
-        completedAt: status === "running" ? null : now,
+        completedAt: now,
         checkpointId: null,
         contextHandoffId: null,
       },
@@ -108,12 +86,23 @@ describe("context failure", () => {
     );
   });
 
-  it("reads a failed compaction that no error names, unless the turn went on after it", () => {
-    expect(select("completed", [compaction("failed")])?.kind).toBe("compaction_failed");
-    expect(select("completed", [compaction("failed"), checkpoint])?.kind).toBe("compaction_failed");
-    expect(select("completed", [compaction("failed"), later, checkpoint])).toBeNull();
-    expect(select("completed", [compaction("completed")])).toBeNull();
-    expect(select("running", [compaction("failed")])).toBeNull();
+  it("shows none where there was nothing to compact, which would drop the waiting history", () => {
+    expect(select("failed", [error("nothing_to_compact")])).toBeNull();
+    // Older servers and Claude end such a run as done, with only the compaction's row to show it.
+    expect(select("completed", [compaction])).toBeNull();
+    expect(select("failed", [compaction])).toBeNull();
+  });
+
+  it("offers no compacting for a request the provider refused by its size", () => {
+    const failure = select("failed", [error("request_too_large")]);
+    expect(
+      contextFailureChoices({
+        failure,
+        slashCommands: [{ name: "compact" }],
+        freshContext: true,
+        canOperate: true,
+      }),
+    ).toEqual({ canCompact: false, canStartFresh: true, canStartThread: true });
   });
 
   it("shows an unnamed failure, or one named by a newer server, as before", () => {

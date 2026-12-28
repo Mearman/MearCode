@@ -1000,16 +1000,18 @@ describe("MuseAdapter", () => {
     {
       label: "a no-op compaction",
       response: { status: "noop", reason: "no_compactable_history" } as Record<string, unknown>,
-      expectedMessage: undefined,
+      expectedMessage: "no_compactable_history",
+      expectedKind: "nothing_to_compact",
     },
     {
       label: "a compaction rejected at admission",
       response: new Error("command rejected: run_active"),
       expectedMessage: "run_active",
+      expectedKind: undefined,
     },
   ])(
     "reports $label as a visible failure and permits another turn",
-    ({ response, expectedMessage }) =>
+    ({ response, expectedMessage, expectedKind }) =>
       Effect.gen(function* () {
         const fake = yield* makeMuse();
         const { thread } = yield* openMuse(fake);
@@ -1017,8 +1019,8 @@ describe("MuseAdapter", () => {
         const terminal = yield* (yield* thread.compact()).awaitTerminal();
         assert.strictEqual(terminal.status, "failed");
         assert.strictEqual(terminal.threadDisposition, "reusable");
-        if (expectedMessage !== undefined)
-          assert.include(terminal.failure?.message, expectedMessage);
+        assert.include(terminal.failure?.message, expectedMessage);
+        assert.strictEqual(terminal.failure?.kind, expectedKind);
         yield* startTurn(thread, fake);
       }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
