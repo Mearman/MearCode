@@ -3,7 +3,6 @@
  * is only ever read, and nothing the copy holds can act on what the original owns. See
  * `detachImportedDatabase.ts` for what that takes.
  */
-import { decodeSparseServerSettings } from "@t3tools/contracts/settings";
 import { CLIENT_SETTINGS_FILE_NAME } from "@t3tools/shared/clientSettingsFile";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -27,6 +26,8 @@ import { runForkMigrations } from "../persistence/ForkMigrations.ts";
 import { checkDatabaseFile, runMigrations } from "../persistence/Migrations.ts";
 import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
+import { checkSettingsFile } from "../serverSettings.ts";
+import { parseKeepingNumbers } from "../settingsFileJson.ts";
 import { detachImportedDatabase, type DetachedDatabaseReport } from "./detachImportedDatabase.ts";
 import {
   NEUTRAL_SETTINGS,
@@ -62,12 +63,15 @@ export interface HomeImportReport extends DetachedDatabaseReport {
   readonly secrets: number;
   readonly otherSecrets: number;
   readonly droppedSettings: ReadonlyArray<string>;
+  /** Settings the server skips until they are corrected. The copy holds them as they were. */
+  readonly invalidSettings: ReadonlyArray<string>;
   /** Files that could not be read, which the import leaves out. */
   readonly skippedFiles: ReadonlyArray<string>;
 }
 
 const JsonRecord = Schema.Record(Schema.String, Schema.Unknown);
 const decodeJsonFile = Schema.decodeUnknownEffect(fromLenientJson(JsonRecord));
+const decodeJsonRecord = Schema.decodeUnknownEffect(JsonRecord);
 const encodeJsonFile = Schema.encodeEffect(fromJsonStringPretty(JsonRecord));
 
 /**
@@ -185,7 +189,8 @@ const readJsonRecord = Effect.fn("HomeImport.readJsonRecord")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   return yield* fs.readFileString(file).pipe(
-    Effect.flatMap(decodeJsonFile),
+    Effect.tap(decodeJsonFile),
+    Effect.flatMap((text) => decodeJsonRecord(parseKeepingNumbers(text))),
     Effect.catch((error) =>
       Effect.sync(() => {
         if (error._tag !== "PlatformError" || error.reason._tag !== "NotFound") skipped.push(file);
@@ -382,12 +387,9 @@ export const importHome = Effect.fn("HomeImport.importHome")(
       .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
 
     const rewritten = rewriteImportedSettings(sourceSettings ?? {}, sourcePaths.mentionsHome);
-    // A settings file that does not decode is ignored as a whole, and the defaults resume work.
-    const readable = yield* Effect.try({
-      try: () => decodeSparseServerSettings(rewritten.settings),
-      catch: (cause) =>
-        new HomeImportError({ reason: `Could not read ${source.settingsPath}.`, cause }),
-    }).pipe(Effect.isSuccess);
+    // The server skips single invalid entries. It refuses to save over a file it cannot read as a
+    // whole, so only the neutral settings replace such a file.
+    const { readable, skippedEntries } = checkSettingsFile(rewritten.settings);
     if (!readable) skippedFiles.push(source.settingsPath);
     const writeJson = Effect.fnUntraced(function* (
       name: string,
@@ -465,6 +467,7 @@ export const importHome = Effect.fn("HomeImport.importHome")(
       otherSecrets: allSecrets.filter((name) => name.endsWith(".bin") && !CARRIED_SECRET.test(name))
         .length,
       droppedSettings,
+      invalidSettings: skippedEntries,
       skippedFiles,
     } satisfies HomeImportReport;
   },

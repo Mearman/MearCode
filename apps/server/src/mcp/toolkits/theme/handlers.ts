@@ -12,7 +12,7 @@ import * as EnvironmentTheme from "../../../environmentTheme.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { unavailable } from "../../threadAccess.ts";
+import { settingsFailure, unavailable } from "../../threadAccess.ts";
 import { ThemeToolkit } from "./tools.ts";
 
 export const layer = McpToolAccess.toLayer(ThemeToolkit, {
@@ -91,7 +91,7 @@ export const layer = McpToolAccess.toLayer(ThemeToolkit, {
                 Effect.fail(
                   new OrchestratorMcpFailure({ code: "invalid_request", message: error.message }),
                 ),
-              EnvironmentThemeNotSelectedError: () => Effect.fail(unavailable()),
+              EnvironmentThemeNotSelectedError: (error) => Effect.fail(settingsFailure(error)),
             }),
           );
           return {

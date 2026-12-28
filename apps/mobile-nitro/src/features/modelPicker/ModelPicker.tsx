@@ -8,7 +8,6 @@ import {
   isReasoningSelect,
   selectableProviderOptionChoices,
 } from "@t3tools/client-runtime/model-traits";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { managedRuntimeModeDenial } from "@t3tools/contracts/managedPolicy";
@@ -78,6 +77,7 @@ import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { Switch } from "../../ui/Switch.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { saveEnvironmentSettings } from "../settings/saveEnvironmentSettings.ts";
 import {
   buildModelOptions,
   findModelOption,
@@ -801,20 +801,15 @@ function ModelPickerContent() {
       toggleFavorite: (option) => {
         const settings = config?.settings;
         if (target === null || !settings) return;
-        void runAtomCommand(appAtomRegistry, serverEnvironment.updateSettings, {
-          environmentId: target.environmentId,
-          input: {
-            patch: {
-              setModelFavorites: modelFavoriteChanges(
-                providers,
-                favorites,
-                { provider: option.selection.instanceId, model: option.selection.model },
-                !favoriteKeys.has(option.key),
-              ),
-              // A first write claims the list, as apps/mobile's migration does.
-              ...(settings.favorites === null ? { migrateModelPreferences: { favorites } } : {}),
-            },
-          },
+        void saveEnvironmentSettings(target.environmentId, {
+          setModelFavorites: modelFavoriteChanges(
+            providers,
+            favorites,
+            { provider: option.selection.instanceId, model: option.selection.model },
+            !favoriteKeys.has(option.key),
+          ),
+          // A first write claims the list, as apps/mobile's migration does.
+          ...(settings.favorites === null ? { migrateModelPreferences: { favorites } } : {}),
         });
       },
       setOption: (id, value) => {

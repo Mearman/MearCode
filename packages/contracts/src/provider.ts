@@ -9,6 +9,7 @@ import {
 import { ModelSelection } from "./modelSelection.ts";
 import { ProviderInteractionMode } from "./providerPolicy.ts";
 import { SignInUrl } from "./providerSetup.ts";
+import { ServerSettingsPatch } from "./settings.ts";
 
 export const ProviderSendTurnInput = Schema.Struct({
   threadId: ThreadId,
@@ -150,6 +151,8 @@ export const McpGatewaySignOutInput = Schema.Struct({
   ...McpGatewayServerInput.fields,
   /** When removing a config, keep grants shared with other configs. Null means the environment. */
   removingFrom: Schema.optionalKey(Schema.NullOr(ProjectId)),
+  /** The save that follows. If settings would refuse it, so is the sign-out, and the sign-in stays. */
+  forSave: Schema.optionalKey(ServerSettingsPatch),
 });
 export type McpGatewaySignOutInput = typeof McpGatewaySignOutInput.Type;
 

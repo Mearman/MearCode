@@ -16,9 +16,9 @@ import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 import { cn } from "../../lib/utils";
 import { useEnvironmentQuery } from "../../state/query";
+import { useSaveServerSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "../../state/server";
 import { sourceControlEnvironment } from "../../state/sourceControl";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsibleContent } from "../ui/collapsible";
@@ -501,9 +501,7 @@ export function SourceControlSettingsPanel() {
     },
   );
   const offeredProviders = environment?.serverConfig?.settings.offeredSourceControlProviders;
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    label: "save source control providers",
-  });
+  const updateSettings = useSaveServerSettings();
   const canUpdateSettings = useAtomValue(
     serverEnvironment.updateSettings.permissionAtom(environmentId),
   );
