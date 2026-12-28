@@ -2192,18 +2192,6 @@ vi.mock(import("~/components/ChatView.logic"), async (original) => {
   return { ...logic, deriveTimelineWorking: vi.fn(logic.deriveTimelineWorking) };
 });
 
-/** Resolves once the browser went idle without the chat screen rendering again. */
-async function chatViewAtRest(): Promise<void> {
-  const { calls } = vi.mocked(deriveTimelineWorking).mock;
-  let seen: number;
-  do {
-    seen = calls.length;
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => requestIdleCallback(() => resolve()));
-    });
-  } while (calls.length !== seen);
-}
-
 it("a tool call's start and finish reach the timeline without rendering the chat screen", async () => {
   const history = threadWithHistory("tools", 1);
   const run = { ...history.runs[0]!, status: "running" as const, completedAt: null };
@@ -2259,20 +2247,23 @@ it("a provider check that finds nothing new does not render the chat screen", as
   using _environment = installFakeEnvironment([thread]);
   await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
-  await chatViewAtRest();
+  // `act` returns once React has rendered for all that arrived.
+  const check = (checkedAt: string) =>
+    act(async () => {
+      pushProviderCheck(checkedAt);
+      await vi.waitFor(() =>
+        expect(
+          appAtomRegistry
+            .get(serverEnvironment.providersValueAtom(ENVIRONMENT_ID))
+            ?.map((provider) => provider.checkedAt),
+        ).toEqual([checkedAt]),
+      );
+    });
+  await check("2026-03-17T20:12:28.000Z");
   const renders = vi.mocked(deriveTimelineWorking);
   renders.mockClear();
 
-  const checkedAt = "2026-03-17T20:12:28.000Z";
-  pushProviderCheck(checkedAt);
-  await vi.waitFor(() =>
-    expect(
-      appAtomRegistry
-        .get(serverEnvironment.providersValueAtom(ENVIRONMENT_ID))
-        ?.map((provider) => provider.checkedAt),
-    ).toEqual([checkedAt]),
-  );
-  await chatViewAtRest();
+  await check("2026-03-17T21:12:28.000Z");
   expect(renders, "ChatView rendered for a provider check").not.toHaveBeenCalled();
 });
 
