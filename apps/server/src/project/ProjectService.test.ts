@@ -767,6 +767,41 @@ it.layer(layerTest)("ProjectService", (it) => {
     }),
   );
 
+  it.effect("a project whose folder cannot be read takes a new one, or is deleted", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const sql = yield* SqlClient.SqlClient;
+      for (const name of ["repaired", "deleted"]) {
+        const projectId = ProjectId.make(`project-lost-folder-${name}`);
+        yield* projects.create({
+          commandId: CommandId.make(`create:${projectId}`),
+          projectId,
+          title: "Lost",
+          workspaceRoot: `/tmp/${projectId}`,
+        });
+        yield* sql`UPDATE projection_projects SET workspace_root = ' '
+          WHERE project_id = ${projectId}`;
+        const lost = Option.getOrThrow(yield* projects.getById(projectId));
+        assert.deepEqual(lost.unreadableFields, ["workspaceRoot"]);
+        if (name === "deleted") {
+          yield* projects.delete({ commandId: CommandId.make(`delete:${projectId}`), projectId });
+          assert.isTrue(Option.isNone(yield* projects.getById(projectId)));
+          continue;
+        }
+        // What the clients send for "Change project folder".
+        yield* projects.update({
+          commandId: CommandId.make(`repair:${projectId}`),
+          projectId,
+          workspaceRoot: "/tmp/found-again",
+          expectedMissingWorkspaceRoot: lost.workspaceRoot,
+        });
+        const repaired = Option.getOrThrow(yield* projects.getById(projectId));
+        assert.equal(repaired.workspaceRoot, "/tmp/found-again");
+        assert.isUndefined(repaired.unreadableFields);
+      }
+    }),
+  );
+
   it.effect("rejects a workspace another active project holds", () =>
     Effect.gen(function* () {
       const service = yield* ProjectService.ProjectService;
