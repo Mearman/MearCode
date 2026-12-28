@@ -469,16 +469,21 @@ describe("worktreeUsedByOtherThread", () => {
     const used = (
       others: ReadonlyArray<SettlementShell>,
       archivedThreads: ReadonlyArray<SettlementShell> = [],
+      unplaced: ReadonlyArray<SettlementShell> = [],
     ) =>
-      ThreadSettlementService.worktreeUsedByOtherThread(settling, {
-        threads: [shell(), ...others],
-        archivedThreads,
-      });
+      ThreadSettlementService.worktreeUsedByOtherThread(
+        settling,
+        { threads: [shell(), ...others], archivedThreads },
+        unplaced,
+      );
 
     expect(used([sibling("open")])).toBe(true);
     expect(used([sibling("settled", { settledOverride: "settled" })])).toBe(false);
     expect(used([childOf(settling)])).toBe(false);
     const archivedParent = sibling("archived-parent", { archivedAt: at(-1) });
     expect(used([childOf(archivedParent.id)], [archivedParent])).toBe(false);
+    // A thread whose folder cannot be read may be working in this one.
+    expect(used([], [], [sibling("lost")])).toBe(true);
+    expect(used([], [], [sibling("lost", { settledOverride: "settled" })])).toBe(false);
   });
 });

@@ -155,7 +155,17 @@ import {
 import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
 import { ReadingBuild } from "../persistence/ReadingBuild.ts";
 import * as RecordHealing from "./RecordHealing.ts";
-import { keepUnreadableFields, readThreadRow, THREAD_FIELD_COLUMNS } from "./ThreadRow.ts";
+import {
+  isStoredText,
+  keepUnreadableFields,
+  namesUnreadableFolder,
+  namesUnreadablePlace,
+  readFolder,
+  readListedRows,
+  readThreadRow,
+  THREAD_FIELD_COLUMNS,
+  UNREADABLE_PROJECT_ID,
+} from "./ThreadRow.ts";
 import { STORED_RECORD_NAMES, storedRecordSqlName, storedRecordTable } from "./StoredRecords.ts";
 import { PULL_REQUEST_WATCH_CANDIDATE_CONDITION } from "./pullRequestWatch.ts";
 import {
@@ -411,7 +421,10 @@ const decodeCheckpointRefreshRows = Schema.decodeUnknownEffect(
 export interface RestoreIsolationThread {
   readonly id: ThreadId;
   readonly projectId: ProjectId;
-  /** Unreadable for a thread that names a folder this build cannot read: it could be any. */
+  /**
+   * Unreadable for a thread whose own folder, or whose project when it has none of its own, this
+   * build cannot read: it could be any.
+   */
   readonly folder: "readable" | "unreadable";
   readonly title: string | null;
   readonly worktreePath: string | null;
@@ -1172,10 +1185,14 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadTitles: (
     threadIds: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<Record<ThreadId, string>, ProjectionStoreV2Error>;
+  /**
+   * The folders of the threads that have one of their own. The path is null while the folder cannot
+   * be read, and then may be any: whatever frees, shares or deletes a folder has to allow for that.
+   */
   readonly getThreadWorktreePaths: (options?: {
     readonly includeArchived?: boolean;
   }) => Effect.Effect<
-    ReadonlyArray<{ readonly threadId: ThreadId; readonly worktreePath: string }>,
+    ReadonlyArray<{ readonly threadId: ThreadId; readonly worktreePath: string | null }>,
     ProjectionStoreV2Error
   >;
   /**
@@ -2112,8 +2129,6 @@ const encodeTimelineIntervals = Schema.encodeEffect(
 );
 // The shell indexes read fields out of stored JSON without decoding the thread, so each of them can
 // hold any kind of value. One that does not fit reads as absent, as it does in the thread's shell.
-const isIndexedId = (value: unknown): value is string =>
-  typeof value === "string" && value.trim() !== "";
 const indexedTime = (value: unknown) =>
   typeof value === "string" ? Option.getOrNull(DateTime.make(value)) : null;
 const shellIndexDelegatedFrom = (row: {
@@ -2121,7 +2136,7 @@ const shellIndexDelegatedFrom = (row: {
   readonly delegated_from_thread_id: unknown;
   readonly delegated_from_title: unknown;
 }): Pick<OrchestrationV2ThreadShell, "delegatedFrom"> =>
-  isIndexedId(row.delegated_from_environment_id) && isIndexedId(row.delegated_from_thread_id)
+  isStoredText(row.delegated_from_environment_id) && isStoredText(row.delegated_from_thread_id)
     ? {
         delegatedFrom: {
           environmentId: EnvironmentId.make(row.delegated_from_environment_id),
@@ -2138,12 +2153,14 @@ const shellIndexLineage = (row: {
   readonly side_chat: unknown;
   readonly workflow_step: unknown;
 }): OrchestrationV2ThreadShell["lineage"] => ({
-  parentThreadId: isIndexedId(row.parent_thread_id) ? ThreadId.make(row.parent_thread_id) : null,
+  parentThreadId: isStoredText(row.parent_thread_id) ? ThreadId.make(row.parent_thread_id) : null,
   relationshipToParent:
     row.relationship_to_parent === "fork" || row.relationship_to_parent === "subagent"
       ? row.relationship_to_parent
       : null,
-  rootThreadId: ThreadId.make(isIndexedId(row.root_thread_id) ? row.root_thread_id : row.thread_id),
+  rootThreadId: ThreadId.make(
+    isStoredText(row.root_thread_id) ? row.root_thread_id : row.thread_id,
+  ),
   ...(row.side_chat === null ? {} : { sideChat: row.side_chat === 1 }),
   ...(row.workflow_step === null ? {} : { workflowStep: row.workflow_step === 1 }),
 });
@@ -15250,24 +15267,43 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
       );
 
-    const getThreadWorktreePaths: ProjectionStoreV2Shape["getThreadWorktreePaths"] = (options) =>
-      sql<{ readonly thread_id: string; readonly worktree_path: unknown }>`
-        SELECT thread_id,
-          CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END AS worktree_path
-        FROM orchestration_v2_projection_threads
-        WHERE deleted_at IS NULL
-          ${options?.includeArchived === true ? sql`` : sql`AND archived_at IS NULL`}
-          AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END IS NOT NULL
-      `.pipe(
-        Effect.map((rows) =>
-          rows.flatMap((row) =>
-            typeof row.worktree_path === "string"
-              ? [{ threadId: ThreadId.make(row.thread_id), worktreePath: row.worktree_path }]
-              : [],
-          ),
-        ),
-        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
-      );
+    const getThreadWorktreePaths: ProjectionStoreV2Shape["getThreadWorktreePaths"] = (options) => {
+      const listed = options?.includeArchived === true ? sql`` : sql`AND archived_at IS NULL`;
+      return sql
+        .withTransaction(
+          Effect.all([
+            sql<{ readonly thread_id: string; readonly worktree_path: unknown }>`
+              SELECT thread_id,
+                CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END AS worktree_path
+              FROM orchestration_v2_projection_threads
+              WHERE deleted_at IS NULL
+                ${listed}
+                AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END IS NOT NULL
+            `,
+            sql<{ readonly thread_id: string }>`
+              SELECT thread_id
+              FROM orchestration_v2_projection_threads INDEXED BY fork_threads_unreadable_place_idx
+              WHERE deleted_at IS NULL
+                ${listed}
+                AND ${namesUnreadablePlace(sql)} AND ${namesUnreadableFolder(sql)}
+            `,
+          ]),
+        )
+        .pipe(
+          Effect.map(([rows, unreadable]) => {
+            const paths = new Map(
+              rows.map((row) => [row.thread_id, readFolder(row.worktree_path)] as const),
+            );
+            // The first list gives an object as its text, which reads as a path.
+            for (const row of unreadable) paths.set(row.thread_id, null);
+            return Array.from(paths, ([threadId, worktreePath]) => ({
+              threadId: ThreadId.make(threadId),
+              worktreePath,
+            }));
+          }),
+          Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+        );
+    };
 
     const shellThreadStateFromRow =
       /* Runs once per shell row; the enclosing snapshot or thread read owns the span. */
@@ -16070,10 +16106,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND ${indexedField("$.group.id")} IS NOT NULL
       `;
       const groupIds = new Map(groupRows.map((row) => [row.thread_id, row.group_id]));
-      return rows.map((row): ActiveShellIndexEntry => ({
+      const listed = yield* readListedRows(sql, rows);
+      return listed.map(({ row, id, projectId }): ActiveShellIndexEntry => ({
         ...(groupIds.has(row.thread_id) ? { groupId: groupIds.get(row.thread_id)! } : {}),
-        id: ThreadId.make(row.thread_id),
-        projectId: ProjectId.make(row.project_id),
+        id,
+        projectId,
         lineage: shellIndexLineage(row),
         ...shellIndexDelegatedFrom(row),
         settledOverride:
@@ -16082,7 +16119,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             : null,
         settledAt: indexedTime(row.settled_at),
         pinnedAt: indexedTime(row.pinned_at),
-        pinOrderKey: isIndexedId(row.pin_order_key) ? row.pin_order_key : null,
+        pinOrderKey: isStoredText(row.pin_order_key) ? row.pin_order_key : null,
         snoozedUntil: indexedTime(row.snoozed_until),
         mayBeLive: row.may_be_live === 1,
         hasRemoteTasks: row.has_remote_tasks === 1,
@@ -16219,10 +16256,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 )`
           }
       `;
-      return rows.map((row): ActiveThreadListEntry => ({
-        id: ThreadId.make(row.thread_id),
-        projectId: ProjectId.make(row.project_id),
-        title: row.title,
+      const listed = yield* readListedRows(sql, rows);
+      return listed.map(({ row, id, projectId, title, updatedAt }): ActiveThreadListEntry => ({
+        id,
+        projectId,
+        title,
         lineage: shellIndexLineage(row),
         ...shellIndexDelegatedFrom(row),
         settledOverride:
@@ -16231,7 +16269,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             : null,
         settledAt: indexedTime(row.settled_at),
         snoozedUntil: indexedTime(row.snoozed_until),
-        updatedAt: DateTime.makeUnsafe(row.updated_at),
+        updatedAt,
         // A usage-limited run can present as failed over a newer one, which only the shell decides.
         ...(row.may_be_live !== 0 ||
         (row.last_executed_status === "failed" && row.presented_status !== "failed")
@@ -16245,30 +16283,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     ) {
       if (threadIds.length === 0) return {};
       const rows = yield* sql<{
-        readonly thread_id: ThreadId;
-        readonly title: string;
-        readonly project_id: ProjectId;
+        readonly thread_id: string;
+        readonly title: unknown;
+        readonly project_id: unknown;
       }>`
         SELECT thread_id, title, project_id
         FROM orchestration_v2_projection_threads
         WHERE deleted_at IS NULL AND thread_id IN ${sql.in(threadIds)}
       `;
+      const listed = yield* readListedRows(sql, rows);
       return Object.fromEntries(
-        rows.map((row) => [row.thread_id, { title: row.title, projectId: row.project_id }]),
+        listed.map(({ id, title, projectId }) => [id, { title, projectId }]),
       );
     }, Effect.mapError(shellSnapshotReadError));
 
     const getThreadTitles = Effect.fn("ProjectionStore.getThreadTitles")(function* (
       threadIds: ReadonlyArray<ThreadId>,
     ) {
-      if (threadIds.length === 0) return {};
-      const rows = yield* sql<{ readonly thread_id: ThreadId; readonly title: string }>`
-        SELECT thread_id, title
-        FROM orchestration_v2_projection_threads
-        WHERE deleted_at IS NULL AND thread_id IN ${sql.in(threadIds)}
-      `;
-      return Object.fromEntries(rows.map((row) => [row.thread_id, row.title]));
-    }, Effect.mapError(shellSnapshotReadError));
+      const threads = yield* getThreadLinkMetadata(threadIds);
+      return Object.fromEntries(Object.entries(threads).map(([id, { title }]) => [id, title]));
+    });
 
     const findGuestShareThreadId = Effect.fn("ProjectionStore.findGuestShareThreadId")(function* (
       shareId: GuestShareId,
@@ -16367,15 +16401,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               WHERE ${listed}
               GROUP BY older.group_id, older.project_id
             `;
+      const countedProject = (value: unknown) =>
+        isStoredText(value) ? ProjectId.make(value) : UNREADABLE_PROJECT_ID;
       return {
         groupCounts: groupCountRows.map((row) => ({
           groupId: row.group_id,
-          projectId: ProjectId.make(row.project_id),
+          projectId: countedProject(row.project_id),
           count: row.count,
         })),
         threadIds: pageRows.map((row) => ThreadId.make(row.thread_id)),
         counts: countRows.map((row) => ({
-          projectId: ProjectId.make(row.project_id),
+          projectId: countedProject(row.project_id),
           count: row.count,
         })),
       };
@@ -16421,12 +16457,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const getRestoreIsolationThreads = Effect.fn("ProjectionStore.getRestoreIsolationThreads")(
       function* (threadId: ThreadId, worktreePath: string) {
-        const { rows, peerRows } = yield* sql.withTransaction(
+        const { rows, peerRows, oddPayloads } = yield* sql.withTransaction(
           Effect.gen(function* () {
             // A row that holds another kind of value goes through the lenient read below.
             const rows = yield* sql<{
               readonly thread_id: string;
-              readonly project_id: string;
+              readonly project_id: unknown;
               readonly worktree_path: string | null;
               readonly parent_thread_id: string | null;
               readonly relationship_to_parent: "fork" | "subagent" | null;
@@ -16455,6 +16491,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ) AS rows
               ORDER BY rows.archived_at IS NOT NULL, rows.updated_at ASC, rows.thread_id ASC
             `;
+            // SQL does not trim as the contracts do, so these can still hold a refused value.
+            const oddIds = rows.flatMap((row) =>
+              row.unread_payload !== null ||
+              (isStoredText(row.project_id) &&
+                (row.parent_thread_id === null || isStoredText(row.parent_thread_id)) &&
+                (row.worktree_path === null || readFolder(row.worktree_path) !== null))
+                ? []
+                : [row.thread_id],
+            );
+            const oddRows =
+              oddIds.length === 0
+                ? []
+                : yield* sql<{ readonly thread_id: string; readonly payload_json: string }>`
+                    SELECT thread_id, payload_json FROM orchestration_v2_projection_threads
+                    WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(oddIds)}))
+                  `;
             const peerIds = rows
               .filter((row) => row.worktree_path === worktreePath && row.thread_id !== threadId)
               .map((row) => ThreadId.make(row.thread_id));
@@ -16464,15 +16516,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 : yield* readShellRows(
                     yield* selectShellThreadRows(undefined, { threadIds: peerIds }),
                   );
-            return { rows, peerRows };
+            const oddPayloads = new Map(oddRows.map((row) => [row.thread_id, row.payload_json]));
+            return { rows, peerRows, oddPayloads };
           }),
         );
         const threads = yield* Effect.forEach(rows, (row) => {
           const id = ThreadId.make(row.thread_id);
-          if (row.unread_payload === null) {
+          const unread = row.unread_payload ?? oddPayloads.get(row.thread_id);
+          if (unread === undefined) {
             return Effect.succeed<RestoreIsolationThread>({
               id,
-              projectId: ProjectId.make(row.project_id),
+              projectId: ProjectId.make(String(row.project_id)),
               folder: "readable",
               title: null,
               worktreePath: row.worktree_path,
@@ -16483,13 +16537,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               },
             });
           }
-          return readThreadRow(sql, id, row.unread_payload).pipe(
+          return readThreadRow(sql, id, unread).pipe(
             Effect.map((thread): RestoreIsolationThread => {
-              const isUnreadable = (field: string) => thread.unreadableFields?.includes(field);
+              const isUnreadable = (field: string) =>
+                thread.unreadableFields?.includes(field) === true;
+              const isLost =
+                isUnreadable("worktreePath") ||
+                (thread.worktreePath === null && isUnreadable("projectId"));
               return {
                 id,
                 projectId: thread.projectId,
-                folder: isUnreadable("worktreePath") ? "unreadable" : "readable",
+                folder: isLost ? "unreadable" : "readable",
                 title: isUnreadable("title") ? null : thread.title,
                 worktreePath: thread.worktreePath,
                 lineage: thread.lineage,

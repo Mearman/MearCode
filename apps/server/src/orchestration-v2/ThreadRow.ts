@@ -1,9 +1,10 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_THREAD_FIELD_CLASSES,
   OrchestrationV2AppThreadJson,
   type OrchestrationV2AppThread,
 } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -81,6 +82,12 @@ export const describeBlockingFields = (fields: ReadonlyArray<string>): string =>
  * It cannot exist, because its parent is a file.
  */
 export const UNREADABLE_WORKTREE_PATH = "/dev/null/unreadable-folder";
+/** Why nothing accepts the stand-in as the folder of a thread, in words for a person. */
+export const UNREADABLE_FOLDER_REFUSAL =
+  "This thread's folder cannot be read, so no thread can work in it. Choose another folder.";
+export const UNREADABLE_PROJECT_ID = ProjectId.make("unreadable-project");
+const UNREADABLE_TITLE = "Unreadable title";
+const UNREADABLE_TIME = "1970-01-01T00:00:00.000Z";
 
 /**
  * What a client gets, as JSON, for an unreadable field that a contract requires or whose absence
@@ -89,8 +96,8 @@ export const UNREADABLE_WORKTREE_PATH = "/dev/null/unreadable-folder";
 const STAND_INS: Partial<Record<ThreadField, (threadId: ThreadId) => unknown>> = {
   createdBy: () => "system",
   creationSource: () => "server",
-  projectId: () => "unreadable-project",
-  title: () => "Unreadable title",
+  projectId: () => UNREADABLE_PROJECT_ID,
+  title: () => UNREADABLE_TITLE,
   providerInstanceId: () => "unreadable-provider",
   modelSelection: () => ({ instanceId: "unreadable-provider", model: "unreadable-model" }),
   runtimeMode: () => "approval-required",
@@ -106,8 +113,8 @@ const STAND_INS: Partial<Record<ThreadField, (threadId: ThreadId) => unknown>> =
     rootThreadId: threadId,
   }),
   forkedFrom: () => null,
-  createdAt: () => "1970-01-01T00:00:00.000Z",
-  updatedAt: () => "1970-01-01T00:00:00.000Z",
+  createdAt: () => UNREADABLE_TIME,
+  updatedAt: () => UNREADABLE_TIME,
   archivedAt: () => null,
   deletedAt: () => null,
 };
@@ -146,6 +153,13 @@ export const namesUnreadablePlace = (sql: SqlClient.SqlClient, prefix = "") => {
   ELSE 1 END`);
 };
 
+/** The part of `namesUnreadablePlace` that is about the folder. */
+export const namesUnreadableFolder = (sql: SqlClient.SqlClient) =>
+  sql.literal(`CASE WHEN json_valid(payload_json) THEN
+    CASE json_type(payload_json, '$.worktreePath') WHEN 'null' THEN 0
+      WHEN 'text' THEN trim(json_extract(payload_json, '$.worktreePath')) = '' ELSE 1 END
+  ELSE 1 END`);
+
 /**
  * SQL that is true while a live thread names a folder or fork source that cannot be read. It could
  * be any folder and any thread, so nothing that a live thread may still need is deleted meanwhile.
@@ -162,6 +176,13 @@ const encodeObject = Schema.encodeSync(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
 const decodeThread = Schema.decodeUnknownEffect(OrchestrationV2AppThreadJson);
+const decodeFolder = Schema.decodeUnknownOption(OrchestrationV2AppThreadJson.fields.worktreePath);
+const encodeIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+const readTime = (value: unknown) =>
+  typeof value === "string" ? DateTime.make(value) : Option.none();
+
+/** The folder that a stored value names, or null when this build cannot read it as one. */
+export const readFolder = (value: unknown) => Option.getOrNull(decodeFolder(value));
 
 /**
  * Whether nothing of the row can be read, so that the healer has to replace it. A row without its
@@ -252,6 +273,64 @@ export const readThreadRow = Effect.fnUntraced(function* (
   if (decoded._tag === "Success") return decoded.success;
   if (yield* isLostThreadRow(threadId, payloadJson)) return yield* decoded.failure;
   return yield* readInPart(sql, threadId, payloadJson);
+});
+
+/** Whether a stored value is text that an id or a title can hold as it is. */
+export const isStoredText = (value: unknown): value is string =>
+  typeof value === "string" && value !== "" && value.trim() === value;
+
+/** The columns that a list of threads reads instead of the threads. */
+interface ListedRow {
+  readonly thread_id: string;
+  readonly project_id: unknown;
+  readonly title?: unknown;
+  readonly updated_at?: unknown;
+}
+
+/**
+ * Reads the columns of listed threads. A column that does not decode takes its value from the rest
+ * of the row, as the thread itself does, and otherwise holds the stand-in: one row never fails the
+ * list for the other threads.
+ */
+export const readListedRows = Effect.fnUntraced(function* <Row extends ListedRow>(
+  sql: SqlClient.SqlClient,
+  rows: ReadonlyArray<Row>,
+) {
+  const damaged = rows.flatMap((row) =>
+    isStoredText(row.project_id) &&
+    (row.title === undefined || isStoredText(row.title)) &&
+    (row.updated_at === undefined || Option.isSome(readTime(row.updated_at)))
+      ? []
+      : [row.thread_id],
+  );
+  const threads = new Map<string, OrchestrationV2AppThread>();
+  const stored =
+    damaged.length === 0
+      ? []
+      : yield* sql<{ readonly thread_id: string; readonly payload_json: string }>`
+          SELECT thread_id, payload_json FROM orchestration_v2_projection_threads
+          WHERE thread_id IN (SELECT value FROM json_each(${encodeIds(damaged)}))
+        `;
+  for (const { thread_id, payload_json } of stored) {
+    // Only a read of the thread itself heals a row with nothing to read.
+    const thread = yield* Effect.option(readThreadRow(sql, ThreadId.make(thread_id), payload_json));
+    if (Option.isSome(thread)) threads.set(thread_id, thread.value);
+  }
+  return rows.map((row) => {
+    const thread = threads.get(row.thread_id);
+    return {
+      row,
+      id: ThreadId.make(row.thread_id),
+      projectId: isStoredText(row.project_id)
+        ? ProjectId.make(row.project_id)
+        : (thread?.projectId ?? UNREADABLE_PROJECT_ID),
+      title: isStoredText(row.title) ? row.title : (thread?.title ?? UNREADABLE_TITLE),
+      updatedAt: Option.getOrElse(
+        readTime(row.updated_at),
+        () => thread?.updatedAt ?? DateTime.makeUnsafe(UNREADABLE_TIME),
+      ),
+    };
+  });
 });
 
 /**

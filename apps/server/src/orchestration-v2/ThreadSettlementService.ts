@@ -281,9 +281,11 @@ export function worktreeUsedByOtherThread(
     >;
     readonly archivedThreads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>;
   },
+  /** Threads whose folder cannot be read, so that any of them may be working in the worktree. */
+  unplaced: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id" | "settledOverride" | "lineage">>,
 ): boolean {
   const ids = new Set([...worktree.threads, ...worktree.archivedThreads].map(({ id }) => id));
-  return worktree.threads.some(
+  return [...worktree.threads, ...unplaced].some(
     (other) =>
       other.id !== threadId &&
       other.settledOverride !== "settled" &&
@@ -975,8 +977,15 @@ export const make = Effect.gen(function* () {
         if (parent?.worktreePath === worktreePath) return yield* dequeue;
       }
       const worktree = yield* projections.getShellSnapshot({ worktreePath });
+      const unplacedIds = (yield* projections.getThreadWorktreePaths()).flatMap((binding) =>
+        binding.worktreePath === null ? [binding.threadId] : [],
+      );
+      const unplaced =
+        unplacedIds.length === 0
+          ? []
+          : (yield* projections.getShellSnapshot({ threadIds: unplacedIds })).threads;
       // Stays queued: the last thread to leave the worktree retries it.
-      if (worktreeUsedByOtherThread(threadId, worktree)) {
+      if (worktreeUsedByOtherThread(threadId, worktree, unplaced)) {
         heldSettleScripts.set(threadId, { worktreePath, settledAt: queuedAt });
         return;
       }

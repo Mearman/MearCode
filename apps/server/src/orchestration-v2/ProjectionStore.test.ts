@@ -2388,8 +2388,11 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
       { threadId: ThreadId.make("thread:archived"), worktreePath: "/worktrees/archived" },
     ],
   );
-  const queries = traced.statements.filter((statement) =>
-    statement.includes("FROM orchestration_v2_projection_threads"),
+  // The list of unreadable folders is pinned to an index that is empty while there are none.
+  const queries = traced.statements.filter(
+    (statement) =>
+      statement.includes("FROM orchestration_v2_projection_threads") &&
+      !statement.includes("INDEXED BY fork_threads_unreadable_place_idx"),
   );
   assert.lengthOf(queries, 2);
   for (const query of queries) {

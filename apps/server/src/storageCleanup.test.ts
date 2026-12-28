@@ -60,6 +60,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as EventSink from "./orchestration-v2/EventSink.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
+import { UNREADABLE_WORKTREE_PATH } from "./orchestration-v2/ThreadRow.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import { withTurnStartLease } from "./workspace/workspaceLease.ts";
@@ -441,6 +442,9 @@ const cleanupFixture = (
             projectRoots.map((workspaceRoot, index) => ({
               id: ProjectId.make(`project-${index + 1}`),
               workspaceRoot,
+              ...(workspaceRoot === UNREADABLE_WORKTREE_PATH
+                ? { unreadableFields: ["workspaceRoot"] }
+                : {}),
             })),
           ),
       } as unknown as ProjectStore.ProjectStoreV2["Service"]),
@@ -2780,6 +2784,39 @@ describe("deleted thread worktrees", () => {
       expect(report.entries).toEqual([
         expect.objectContaining({ path: folder, outcome: "removed" }),
       ]);
+      expect(yield* fixture.fs.exists(folder)).toBe(false);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("keeps every folder while a project's folder cannot be read", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeAfterDays: null,
+        worktreeOnDelete: true,
+        worktreeKeepWhen: "tracked-changes",
+      });
+      const scratchRoot = `${fixture.config.baseDir}/scratch`;
+      const folder = `${scratchRoot}/quiet-otter`;
+      yield* fixture.fs.makeDirectory(folder, { recursive: true });
+      fixture.setProjectRoots([scratchRoot, UNREADABLE_WORKTREE_PATH]);
+      fixture.setStoredWorktreePaths([]);
+      fixture.setThreads([]);
+      fixture.setDeletedThreads([
+        shell({ worktreePath: folder, branch: null, deletedAt: at(-DAY_MS) }),
+      ]);
+      const kept = yield* fixture.service.runNow;
+      expect(kept.entries).toEqual([
+        expect.objectContaining({
+          path: folder,
+          outcome: "kept",
+          reason: "A project's folder cannot be read",
+        }),
+      ]);
+      expect(yield* fixture.fs.exists(folder)).toBe(true);
+      fixture.setProjectRoots([scratchRoot]);
+      yield* fixture.service.runNow;
       expect(yield* fixture.fs.exists(folder)).toBe(false);
     }).pipe(Effect.provide(cleanupTestLayer)),
   );

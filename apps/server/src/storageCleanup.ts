@@ -129,6 +129,10 @@ class WorktreeDirectoryReadError extends Schema.TaggedError<WorktreeDirectoryRea
 
 const DAY_MS = 86_400_000;
 const UNREADABLE_PLACE_REASON = "part of a thread's stored details cannot be read";
+const UNREADABLE_PROJECT_REASON = "a project's folder cannot be read";
+const isProjectFolderUnreadable = (project: {
+  readonly unreadableFields?: ReadonlyArray<string> | undefined;
+}) => project.unreadableFields?.includes("workspaceRoot") === true;
 const formatNames = (names: Iterable<string>) => new Intl.ListFormat("en").format(names);
 const formatDays = (count: number | null) => (count === 1 ? "1 day" : `${count} days`);
 // Give settle scripts time to open terminals that protect the worktree.
@@ -708,11 +712,17 @@ const make = Effect.gen(function* () {
     return { projects, threads: [...snapshot.threads, ...snapshot.archivedThreads] };
   });
 
-  const containsProjectRoot = Effect.fn("StorageCleanup.containsProjectRoot")(function* (
+  /** Why the paths may hold a project's own folder, or null when they do not. */
+  const projectRootReason = Effect.fn("StorageCleanup.projectRootReason")(function* (
     worktreePaths: ReadonlyArray<string>,
-    projects: ReadonlyArray<{ readonly workspaceRoot: string }>,
+    projects: ReadonlyArray<{
+      readonly workspaceRoot: string;
+      readonly unreadableFields?: ReadonlyArray<string> | undefined;
+    }>,
     cachedRealPaths?: Map<string, string>,
   ) {
+    if (projects.some(isProjectFolderUnreadable)) return UNREADABLE_PROJECT_REASON;
+    const found = "contains a project checkout";
     const worktreeKeys = worktreePaths.map(pathKey);
     const contains = (projectPath: string) => {
       const projectKey = pathKey(projectPath);
@@ -722,7 +732,7 @@ const make = Effect.gen(function* () {
     };
     for (const project of projects) {
       const projectPath = path.resolve(project.workspaceRoot);
-      if (contains(projectPath)) return true;
+      if (contains(projectPath)) return found;
       // Touching a WSL share from Windows goes through WSL, and opens its install prompt once WSL is removed.
       if (isWslSharePath(project.workspaceRoot)) continue;
       let realPath = cachedRealPaths?.get(projectPath);
@@ -730,9 +740,9 @@ const make = Effect.gen(function* () {
         realPath = yield* fs.realPath(projectPath).pipe(Effect.orElseSucceed(() => projectPath));
         cachedRealPaths?.set(projectPath, realPath);
       }
-      if (contains(realPath)) return true;
+      if (contains(realPath)) return found;
     }
-    return false;
+    return null;
   });
 
   const unreadablePlaceNamed = sql<{ named: number }>`
@@ -744,13 +754,14 @@ const make = Effect.gen(function* () {
 
   const reportOrphanWorktrees = Effect.fn("StorageCleanup.reportOrphanWorktrees")(function* (
     roots: ReadonlyArray<string>,
-    projects: ReadonlyArray<{ readonly workspaceRoot: string }>,
+    projects: ReadonlyArray<ProjectStore.ProjectRow>,
     entries: StorageCleanupReportEntry[],
     scratchRoot: string | null,
     trigger: StorageCleanupReport["trigger"],
   ) {
     // Any folder without a thread could be the one that such a thread names.
     if (yield* unreadablePlaceNamed) return;
+    if (projects.some((row) => row.deletedAt === null && isProjectFolderUnreadable(row))) return;
     // Matches orchestration_v2_projection_threads_worktree_path_idx (migration 089).
     const rows = yield* sql<{ worktreePath: string | number }>`
       SELECT DISTINCT
@@ -2212,17 +2223,19 @@ const make = Effect.gen(function* () {
         // the lease reuses the sweep's snapshot; the check under the lease reads everything again.
         const blockedSinceCheck = Effect.fnUntraced(function* (fresh: boolean) {
           const latestProjects = fresh ? yield* projectStore.listShells() : snapshot.projects;
-          if (
-            yield* containsProjectRoot(
-              guardedPaths,
-              [project, ...latestProjects],
-              fresh ? undefined : projectRealPaths,
-            )
-          )
-            return "contains a project checkout";
-          const bindings = fresh
+          const rootReason = yield* projectRootReason(
+            guardedPaths,
+            [project, ...latestProjects],
+            fresh ? undefined : projectRealPaths,
+          );
+          if (rootReason !== null) return rootReason;
+          const stored = fresh
             ? yield* projections.getThreadWorktreePaths({ includeArchived: true })
             : [];
+          const bindings = stored.flatMap(({ threadId, worktreePath }) =>
+            worktreePath === null ? [] : [{ threadId, worktreePath }],
+          );
+          if (bindings.length < stored.length) return UNREADABLE_PLACE_REASON;
           const bindingKeys = yield* Effect.forEach(bindings, (binding) =>
             canonical(binding.worktreePath),
           );
@@ -2572,14 +2585,12 @@ const make = Effect.gen(function* () {
         if (dirtyReason !== undefined) return keep(dirtyReason);
         const pathReason = yield* worktreePathReason(worktreePath);
         if (pathReason !== null) return keep(pathReason);
-        if (
-          yield* containsProjectRoot(
-            worktreePaths,
-            [project, ...snapshot.projects],
-            projectRealPaths,
-          )
-        )
-          return keep("contains a project checkout");
+        const rootReason = yield* projectRootReason(
+          worktreePaths,
+          [project, ...snapshot.projects],
+          projectRealPaths,
+        );
+        if (rootReason !== null) return keep(rootReason);
         // Moving a project breaks its worktrees' Git link, which would read as a changed branch.
         if (!eligible && !(yield* fs.exists(path.resolve(project.workspaceRoot))))
           return keep("project folder is missing");

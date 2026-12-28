@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { UNREADABLE_WORKTREE_PATH } from "../orchestration-v2/ThreadRow.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -48,6 +49,8 @@ export interface TaskFoldersTestState {
   onForget?: Effect.Effect<void, TaskFolderError>;
   /** Folders of other registered projects. */
   otherProjectRoots?: ReadonlyArray<string>;
+  /** The title of one more project, whose folder cannot be read. */
+  unreadableProject?: string;
 }
 
 /** The real service, workflow, and stores over real Git, with hooks for concurrency tests. */
@@ -107,15 +110,27 @@ export const layerTaskFoldersWithGit = (
         ...store,
         get: () => Effect.succeedSome(project()),
         listShells: () =>
-          Effect.sync(() =>
-            [state.workspaceRoot, ...(state.otherProjectRoots ?? [])].map((workspaceRoot) => ({
+          Effect.sync(() => [
+            ...[state.workspaceRoot, ...(state.otherProjectRoots ?? [])].map((workspaceRoot) => ({
               ...project(),
               id: taskFoldersTestProjectId,
               title: workspaceRoot.split(/[\\/]/).at(-1)!,
               workspaceRoot,
               repositoryIdentity: null,
             })),
-          ),
+            ...(state.unreadableProject === undefined
+              ? []
+              : [
+                  {
+                    ...project(),
+                    id: taskFoldersTestProjectId,
+                    title: state.unreadableProject,
+                    workspaceRoot: UNREADABLE_WORKTREE_PATH,
+                    unreadableFields: ["workspaceRoot"],
+                    repositoryIdentity: null,
+                  },
+                ]),
+          ]),
         findActiveByWorkspaceRoot: (workspaceRoot) =>
           Effect.succeed(
             workspaceRoot === state.workspaceRoot ? Option.some(project()) : Option.none(),
