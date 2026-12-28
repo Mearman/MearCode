@@ -23,6 +23,7 @@ import {
   NodeId,
   ProjectId,
 } from "@t3tools/contracts/baseSchemas";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { pendingGuestMessageCount } from "@t3tools/contracts/guestShare";
 import {
   isIntermediateCheckpointBaseline,
@@ -7772,6 +7773,32 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             GROUP BY json_extract(payload_json, '$.messageId')
           `;
           for (const row of rows) messageOrdinals.set(row.message_id, row.ordinal);
+        }
+        const itemIdOf = (message: OrchestrationV2ConversationMessage) =>
+          IdAllocator.derive.userTurnItem({ messageId: message.id });
+        const itemOrdinals = new Map(turnItems.map((item) => [item.id, item.ordinal]));
+        const itemized = new Set(turnItems.map(messageIdForTurnItem));
+        // A notification's item does not name its message, and a window can leave the item of a user message out. The item's id follows from the message's.
+        const unplaced = messages.filter(
+          (message) =>
+            message.role === "user" &&
+            !messageOrdinals.has(message.id) &&
+            !itemized.has(message.id) &&
+            (window !== undefined || message.notification !== undefined),
+        );
+        const absent = unplaced.map(itemIdOf).filter((id) => !itemOrdinals.has(id));
+        if (messages.length > 1 && absent.length > 0) {
+          const rows = yield* sql<{ turn_item_id: string; ordinal: number }>`
+            SELECT item.turn_item_id, item.ordinal
+            FROM json_each(${encodeIdList(absent)}) AS wanted
+            CROSS JOIN orchestration_v2_projection_turn_items AS item
+              ON item.turn_item_id = wanted.value
+          `;
+          for (const row of rows) itemOrdinals.set(TurnItemId.make(row.turn_item_id), row.ordinal);
+        }
+        for (const message of unplaced) {
+          const ordinal = itemOrdinals.get(itemIdOf(message));
+          if (ordinal !== undefined) messageOrdinals.set(message.id, ordinal);
         }
         const orderedMessages = sortMessagesByTurnItemOrder(messages, turnItems, messageOrdinals);
         const projection = {

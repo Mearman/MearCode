@@ -25,9 +25,11 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Notification,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadShellSnapshot,
@@ -3346,7 +3348,11 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const threadId = ThreadId.make("thread:message-ordinals");
   yield* store.apply(recordsThreadCreated(threadId));
-  const conversation = (name: string, firstOrdinal: number) => {
+  const conversation = (
+    name: string,
+    firstOrdinal: number,
+    notification?: OrchestrationV2Notification,
+  ) => {
     const runId = RunId.make(`run:${name}`);
     const nodeId = NodeId.make(`node:${name}:root`);
     const user = MessageId.make(`message:${name}:user`);
@@ -3377,6 +3383,7 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
           nodeId,
           role,
           text: `${name} ${role}`,
+          ...(notification === undefined || role !== "user" ? {} : { notification }),
         }),
       );
     const turnItem = (index: number, payload: object) => ({
@@ -3389,15 +3396,24 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
     const events = [
       message(assistant, "assistant", 1),
       message(user, "user", 2),
-      turnItem(0, {
-        type: "user_message",
-        createdBy: "user",
-        creationSource: "web",
-        messageId: user,
-        inputIntent: "turn_start",
-        text: `${name} user`,
-        attachments: [],
-      }),
+      turnItem(
+        0,
+        notification !== undefined
+          ? {
+              id: IdAllocator.derive.userTurnItem({ messageId: user }),
+              type: "notification",
+              ...notification,
+            }
+          : {
+              type: "user_message",
+              createdBy: "user",
+              creationSource: "web",
+              messageId: user,
+              inputIntent: "turn_start",
+              text: `${name} user`,
+              attachments: [],
+            },
+      ),
       // A message streamed over two items keeps its first ordinal.
       ...[1, 2].map((index) =>
         turnItem(index, {
@@ -3417,7 +3433,12 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
     return { events, user, assistant };
   };
   const first = conversation("first", 1);
-  const second = conversation("second", 10);
+  // Its item does not name the message.
+  const second = conversation("second", 10, {
+    source: { kind: "system" },
+    outcome: "updated",
+    summary: "Server restarted",
+  });
   for (const event of [...first.events, ...second.events]) yield* store.apply(event as never);
 
   const { statements, tracer } = traceSqlStatements();
@@ -3430,6 +3451,11 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
   );
   assert.deepEqual(
     indexed.messages.map((message) => message.id),
+    [first.user, first.assistant, second.user, second.assistant],
+  );
+  const { projection } = yield* store.getThreadSnapshot(threadId);
+  assert.deepEqual(
+    projection.messages.map((message) => message.id),
     [first.user, first.assistant, second.user, second.assistant],
   );
   // A narrow read (ids, runs or one role) seeks only its own messages in the same index.
