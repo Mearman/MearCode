@@ -643,7 +643,8 @@ describe("Spec: Run liveness", () => {
     assert.equal(reason({ blockers: delegated, limited: true }), "usage_limit");
     assert.equal(reason({ blockers: { ...free, turnsLaneFull: true } }), "waiting_slot");
     const failing = { ...delegated, attempted: true, turnsLaneFull: true };
-    assert.equal(reason({ blockers: failing, limited: true }), "not_started");
+    assert.equal(reason({ blockers: failing }), "not_started");
+    assert.equal(reason({ blockers: failing, limited: true }), "usage_limit");
     const behind = { ...delegated, earlierStep: "provider-turn.interrupt", turnsLaneFull: true };
     assert.equal(reason({ blockers: behind, limited: true }), "not_started");
   });

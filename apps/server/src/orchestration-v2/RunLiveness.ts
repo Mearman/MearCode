@@ -289,8 +289,9 @@ const iso = ({ wallMs }: Moment) => isoMs(wallMs);
 type StartReason = Pick<OrchestrationV2RunLiveness, "state" | "phase" | "lastSeen">;
 
 /**
- * Why a start has not reached the provider. Only one that no worker has taken up yet waits for a
- * place; one that was tried and failed can fail for ever.
+ * Why a start has not reached the provider. A usage limit holds a delegate back whether or not its
+ * start was tried. Only one that no worker has taken up yet waits for a place; one that was tried
+ * and failed can fail for ever.
  */
 export function unclaimedReason(input: {
   readonly blockers: EffectOutbox.StartBlockers;
@@ -302,15 +303,15 @@ export function unclaimedReason(input: {
     const phase: RunStartPhase = "earlier_step";
     return { state: "not_started", phase, lastSeen: { type: earlierStep, running: true } };
   }
+  if (delegated && input.limited) return { state: "usage_limit" };
   if (attempted) {
     const phase: RunStartPhase = "retrying";
     return { state: "not_started", phase };
   }
-  if (delegated && input.limited) return { state: "usage_limit" };
   return { state: delegated || turnsLaneFull ? "waiting_slot" : "not_started" };
 }
 
-/** Whether a start has waited past its bound and no worker has taken it up. */
+/** Whether a start is past its bound with no progress noted: never taken up, or between tries. */
 const isOverdueUnclaimed = (run: ActiveRun, start: StartProgress | undefined, now: Moment) =>
   !run.started &&
   run.status === "starting" &&
@@ -427,7 +428,7 @@ export const layerWatch = Layer.effectDiscard(
       if (written.committed) run.recorded = liveness;
     });
 
-    /** Only asked of a start that no worker has taken up; a claimed one reports its own hold. */
+    /** Only asked of a start with no progress noted; one with progress reports its own hold. */
     const whyUnclaimed = Effect.fn("RunLiveness.whyUnclaimed")(function* (run: ActiveRun) {
       const blockers = yield* outbox.startBlockers(run.threadId, run.runId);
       const quotaBlocks = blockers.delegated ? yield* launches.quotaBlocks : [];
@@ -454,7 +455,7 @@ export const layerWatch = Layer.effectDiscard(
         liveness = undefined;
       }
       if (!sameLiveness(liveness, run.recorded)) yield* record(run, liveness);
-      // An unclaimed start tells nobody when it is taken up or its limit changes.
+      // Such a start tells nobody when a worker takes it up or its limit changes.
       if (liveness !== undefined && (run.started || start !== undefined)) return null;
       const dueAtMs = run.started
         ? run.last.atMs + RUN_QUIET_BOUND_MS
