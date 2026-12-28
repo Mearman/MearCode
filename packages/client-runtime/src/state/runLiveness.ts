@@ -23,8 +23,9 @@ type LivenessThread = Pick<EnvironmentThreadShell, "runtime"> & {
 
 /**
  * What the server says the active run is short of: it has not started, it is held back until a limit
- * ends or a slot is free, it is quiet, or it is quiet while a command or tool still runs. Null while it makes progress, for a server that says nothing
- * about it, and for a state this build does not know.
+ * ends or a slot is free, it is quiet, or it is quiet while a command or tool still runs. Null while
+ * it makes progress, for a server that says nothing about it, and for a state this build does not
+ * know.
  */
 export function runLivenessKind(thread: LivenessThread): RunLivenessState | "running_work" | null {
   const { runLiveness } = thread;
@@ -61,6 +62,39 @@ function lastSeenText(lastSeen: OrchestrationV2RunLiveness["lastSeen"], resolve:
       return label === undefined
         ? resolve(msg("Last seen: a step of the turn."))
         : resolve(msg`Last seen: ${{ label }}`);
+  }
+}
+
+/** What an unstarted run waits for. A Stop does not end an earlier step, so a retry waits too. */
+function notStartedText(
+  { phase, lastSeen }: Pick<OrchestrationV2RunLiveness, "phase" | "lastSeen">,
+  resolve: M,
+): string {
+  switch (phase) {
+    case "workspace":
+      return resolve(msg("The folder is still being prepared."));
+    case "session":
+      return resolve(msg("The provider did not open a session, so it has not seen the message."));
+    case "prompt":
+      return resolve(
+        msg(
+          "The provider did not confirm the message. It may have seen it, so a retry can repeat work.",
+        ),
+      );
+    case "earlier_step":
+      return lastSeen?.type === "provider-turn.interrupt"
+        ? resolve(
+            msg(
+              "Stopping earlier work of the thread has not finished. The message waits for it, and so does a retry.",
+            ),
+          )
+        : resolve(
+            msg(
+              "An earlier step of the thread has not finished. The message waits for it, and so does a retry.",
+            ),
+          );
+    default:
+      return resolve(msg("The server has not said what the message waits for."));
   }
 }
 
@@ -103,16 +137,7 @@ export function presentRunLiveness(
     return {
       ...base,
       title: resolve(msg`The agent has not started since ${{ time }}`),
-      description:
-        runLiveness.phase === "workspace"
-          ? resolve(msg("The folder is still being prepared."))
-          : runLiveness.phase === "session"
-            ? resolve(msg("The provider did not open a session, so it has not seen the message."))
-            : resolve(
-                msg(
-                  "The provider did not confirm the message. It may have seen it, so a retry can repeat work.",
-                ),
-              ),
+      description: notStartedText(runLiveness, resolve),
     };
   }
   if (kind === "running_work") {

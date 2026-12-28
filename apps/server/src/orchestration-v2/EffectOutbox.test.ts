@@ -122,6 +122,66 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
     }),
   );
 
+  it.effect(
+    "names what an unclaimed start waits behind, and says when the turns lane is full",
+    () =>
+      Effect.gen(function* () {
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const threadId = ThreadId.make("thread:outbox-start-blockers");
+        const runId = RunId.make("run:outbox-start-blockers");
+        const enqueue = (
+          name: string,
+          request: EffectOutbox.OrchestrationEffectRequestV2,
+          on = threadId,
+        ) =>
+          outbox.enqueue([
+            {
+              id: `effect:${name}`,
+              commandId: CommandId.make(`command:${name}`),
+              threadId: on,
+              request,
+            },
+          ]);
+        const blockers = outbox.startBlockers(threadId, runId);
+        const claim = (lane: EffectOutbox.EffectLane) =>
+          outbox.claimNext({ workerId: "worker", lane }).pipe(Effect.map(Option.getOrThrow));
+
+        yield* enqueue("title", { type: "thread-title.generate", kind: { type: "regenerate" } });
+        yield* enqueue("rename", { type: "provider-session.apply-thread-title", title: "Name" });
+        yield* enqueue("start", { type: "provider-turn.start", runId });
+        yield* enqueue("later", { type: "terminal.cleanup" });
+        const renaming = {
+          earlierStep: "provider-session.apply-thread-title",
+          turnsLaneFull: false,
+        };
+        assert.deepEqual(yield* blockers, renaming);
+        const rename = yield* claim("control");
+        assert.deepEqual(yield* blockers, renaming);
+        yield* outbox.succeed({ effectId: rename.id, workerId: "worker" });
+        assert.deepEqual(yield* blockers, { earlierStep: null, turnsLaneFull: false });
+
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE orchestration_v2_effect_outbox SET available_at = '9999-01-01T00:00:00.000Z' WHERE effect_id = 'effect:start'`;
+        yield* Effect.forEach(
+          Array.from({ length: EffectOutbox.TURNS_LANE_HARD_CAP }, (_, index) => `other-${index}`),
+          (name, index) =>
+            Effect.gen(function* () {
+              assert.isFalse((yield* blockers).turnsLaneFull, `with ${index} turns starting`);
+              const request = {
+                type: "provider-turn.start",
+                runId: RunId.make(`run:${name}`),
+              } as const;
+              yield* enqueue(name, request, ThreadId.make(`thread:${name}`));
+              yield* claim("turns");
+            }),
+        );
+        assert.deepEqual(yield* blockers, { earlierStep: null, turnsLaneFull: true });
+
+        yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'running' WHERE effect_id = 'effect:start'`;
+        assert.deepEqual(yield* blockers, { earlierStep: null, turnsLaneFull: false });
+      }).pipe(Effect.provide(layerIsolatedOutbox)),
+  );
+
   it.effect("interrupts a running process-bound effect when it is cancelled", () =>
     Effect.gen(function* () {
       const outbox = yield* EffectOutbox.EffectOutboxV2;

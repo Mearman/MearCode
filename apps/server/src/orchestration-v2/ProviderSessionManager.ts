@@ -3666,6 +3666,11 @@ export const layerWithOptions = (
                 yield* Effect.sleep(window);
               } while (activeSinceCheck.has(item.providerTurnId));
               yield* stopStalledRetry(item);
+              // A stop that worked ends the turn within this time.
+              yield* Effect.sleep(PROVIDER_INTERRUPT_TIMEOUT_MS);
+              if (runningRetries.get(item.providerTurnId) === item) {
+                yield* runActivity.retryStalled(item.threadId, item.id);
+              }
             }).pipe(Effect.forkChild({ startImmediately: true }));
             stallTimers.set(item.providerTurnId, timer);
           }),

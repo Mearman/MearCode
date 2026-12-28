@@ -1024,8 +1024,11 @@ export type QueueHoldCause = (typeof QUEUE_HOLD_CAUSES)[number];
 export const RUN_LIVENESS_STATES = ["not_started", "quiet", "usage_limit", "waiting_slot"] as const;
 export type RunLivenessState = (typeof RUN_LIVENESS_STATES)[number];
 
-/** Which step a run that has not started is on: its folder, its session, or its sent prompt. */
-export type RunStartPhase = "workspace" | "session" | "prompt";
+/**
+ * Which step a run that has not started is on: its folder, its session, or its sent prompt. In
+ * `earlier_step` it waits behind unfinished work on its thread, whose effect type is `lastSeen.type`.
+ */
+export type RunStartPhase = "earlier_step" | "workspace" | "session" | "prompt";
 
 /** An observation, never a verdict: nothing stops, retries or moves a run because of it. */
 export const OrchestrationV2RunLiveness = Schema.Struct({
@@ -1035,11 +1038,11 @@ export const OrchestrationV2RunLiveness = Schema.Struct({
   since: IsoDateTime,
   /** When the limit that holds a `usage_limit` run back ends, if that is known. */
   resetAt: Schema.optional(IsoDateTime),
-  /** A `RunStartPhase`, on a run that has not started. */
+  /** A `RunStartPhase`, on a run that has not started. Absent when nothing says what it waits for. */
   phase: Schema.optional(Schema.String),
   lastSeen: Schema.optional(
     Schema.Struct({
-      /** The turn item's type. */
+      /** The turn item's type; an effect type in the `earlier_step` phase. */
       type: Schema.String,
       label: Schema.optional(Schema.String),
       /** It has not ended, such as a long command. */

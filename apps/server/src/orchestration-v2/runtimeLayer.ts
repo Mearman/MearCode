@@ -414,6 +414,7 @@ const layerRunLivenessProvided = RunLiveness.layerWatch.pipe(
   Layer.provide(
     Layer.mergeAll(
       DelegateLaunches.layer,
+      EffectOutbox.layer,
       RunLiveness.layerActivity,
       layerEventSink,
       IdAllocator.layer,

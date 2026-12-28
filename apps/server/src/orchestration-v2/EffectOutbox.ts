@@ -218,6 +218,9 @@ const EFFECT_TYPES_BY_LANE: Record<
   return grouped;
 })();
 
+/** The most turns-lane effects the worker runs at once. */
+export const TURNS_LANE_HARD_CAP = 64;
+
 export const lanesForEffects = (
   effects: ReadonlyArray<{
     readonly request: { readonly type: OrchestrationEffectRequestV2["type"] };
@@ -286,6 +289,12 @@ export interface ClaimOptions {
   readonly delegateFilter?: "foreground" | readonly [string, string | null][] | undefined;
 }
 
+export interface StartBlockers {
+  /** The type of the unfinished effect on the thread that goes first, which can be one this build does not know. */
+  readonly earlierStep: string | null;
+  readonly turnsLaneFull: boolean;
+}
+
 export interface EffectOutboxV2Shape {
   readonly awaitAvailable: (lane: EffectLane) => Effect.Effect<void>;
   /** Wakes up to `count` idle workers in each given lane (every lane by default). */
@@ -306,6 +315,11 @@ export interface EffectOutboxV2Shape {
   readonly hasPendingRestartContinuation: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
+  /** What keeps a run's start unclaimed; neither once a worker has taken it up. */
+  readonly startBlockers: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<StartBlockers, EffectOutboxError>;
   /** With a message id, only the steers that deliver that message. */
   readonly listUnsettledSteerEffectIds: (
     threadId: ThreadId,
@@ -669,6 +683,48 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             Effect.mapError(
               (cause) =>
                 new EffectOutboxError({ operation: "has-unsettled-checkpoint-capture", cause }),
+            ),
+          ),
+      ),
+      startBlockers: Effect.fn("EffectOutbox.startBlockers")(
+        // The order in which `claimableCandidatePredicate` lets a thread's effects run.
+        (threadId, runId) =>
+          sql<{ readonly earlierStep: string | null; readonly turnsRunning: number }>`
+            SELECT
+              (
+                SELECT earlier.effect_type
+                FROM orchestration_v2_effect_outbox AS earlier
+                WHERE earlier.thread_id = own.thread_id
+                  AND earlier.effect_type != 'thread-title.generate'
+                  AND (
+                    earlier.status = 'running'
+                    OR (earlier.status = 'pending' AND earlier.rowid < own.rowid)
+                  )
+                ORDER BY earlier.status = 'running' DESC, earlier.rowid
+                LIMIT 1
+              ) AS "earlierStep",
+              (
+                SELECT COUNT(*)
+                FROM orchestration_v2_effect_outbox
+                WHERE status = 'running'
+                  AND effect_type IN ${sql.in(EFFECT_TYPES_BY_LANE.turns)}
+              ) AS "turnsRunning"
+            FROM orchestration_v2_effect_outbox AS own
+            WHERE own.thread_id = ${threadId}
+              AND own.status = 'pending'
+              AND own.effect_type IN ('provider-turn.start', 'provider-turn.restart')
+              AND json_extract(own.payload_json, '$.runId') = ${runId}
+            LIMIT 1
+          `,
+        (effect) =>
+          effect.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.map(([row]) => ({
+              earlierStep: row?.earlierStep ?? null,
+              turnsLaneFull: row !== undefined && row.turnsRunning >= TURNS_LANE_HARD_CAP,
+            })),
+            Effect.mapError(
+              (cause) => new EffectOutboxError({ operation: "start-blockers", cause }),
             ),
           ),
       ),

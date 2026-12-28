@@ -24,6 +24,7 @@ import * as Stream from "effect/Stream";
 
 import { DelegateLaunches, type LaunchHold } from "./DelegateLaunches.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -74,7 +75,10 @@ interface ActiveRun {
   /** Set on a delegated run: what its start can be held back by. */
   readonly delegateOf: readonly [ProviderInstanceId, string] | undefined;
   status: ActiveStatus;
+  /** A start is timed from here. Time spent waiting to be taken up moves it forward. */
   began: Moment;
+  /** Since when its start has waited for a worker to take it up. */
+  unclaimed: Moment | undefined;
   started: boolean;
   last: Moment;
   lastSeen: LastSeen | undefined;
@@ -170,6 +174,8 @@ export class RunActivity extends Context.Service<
       patch: { readonly hold?: LaunchHold | null; readonly opening?: true } | null,
     ) => Effect.Effect<void>;
     readonly starts: ReadonlyMap<RunId, StartProgress>;
+    /** An announced retry stayed silent and its turn outlived the stop, so nothing else ends it. */
+    readonly retryStalled: (threadId: ThreadId, itemId: TurnItemId) => Effect.Effect<void>;
     readonly now: Effect.Effect<Moment>;
   }
 >()("t3/orchestration-v2/RunLiveness/RunActivity") {}
@@ -201,9 +207,18 @@ export const layerActivity = Layer.sync(RunActivity, () => {
         hold: hold === null ? null : { ...hold, since: known?.hold?.since ?? at },
       });
       if (run === undefined) return;
+      if (run.unclaimed !== undefined) {
+        const waitedMs = at.atMs - run.unclaimed.atMs;
+        run.began = { atMs: run.began.atMs + waitedMs, wallMs: run.began.wallMs + waitedMs };
+        run.unclaimed = undefined;
+      }
       // The wait for a launch slot is not part of the start.
       if (patch.hold === null) run.began = at;
       yield* Queue.offer(run.wake, undefined);
+    }),
+    retryStalled: Effect.fnUntraced(function* (threadId, itemId) {
+      const run = runs.get(threadId);
+      if (run?.retrying.delete(itemId)) yield* Queue.offer(run.wake, undefined);
     }),
     // Runs for every provider event; a span would be per-event noise.
     note: Effect.fnUntraced(function* (event, sessionThreadIds) {
@@ -271,11 +286,36 @@ function noteItem(run: ActiveRun, item: OrchestrationV2TurnItem) {
 const isoMs = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 const iso = ({ wallMs }: Moment) => isoMs(wallMs);
 
+type StartReason = Pick<OrchestrationV2RunLiveness, "state" | "phase" | "lastSeen">;
+
+/** Why no worker has taken a start up. Only a wait that ends by itself is called one. */
+export function unclaimedReason(input: {
+  readonly blockers: EffectOutbox.StartBlockers;
+  readonly delegated: boolean;
+  /** The delegate's provider or model is at its usage limit. */
+  readonly limited: boolean;
+}): StartReason {
+  const { earlierStep, turnsLaneFull } = input.blockers;
+  if (earlierStep !== null) {
+    const phase: RunStartPhase = "earlier_step";
+    return { state: "not_started", phase, lastSeen: { type: earlierStep, running: true } };
+  }
+  if (input.limited) return { state: "usage_limit" };
+  return { state: input.delegated || turnsLaneFull ? "waiting_slot" : "not_started" };
+}
+
+/** Whether a start has waited past its bound and no worker has taken it up. */
+const isOverdueUnclaimed = (run: ActiveRun, start: StartProgress | undefined, now: Moment) =>
+  !run.started &&
+  run.status === "starting" &&
+  start === undefined &&
+  now.atMs - run.began.atMs >= RUN_START_BOUND_MS;
+
 /** Why a run without a provider turn has none; undefined while its start is within its bound. */
 function startLiveness(
   run: ActiveRun,
   start: StartProgress | undefined,
-  limited: boolean,
+  unclaimed: StartReason | null,
   now: Moment,
 ): OrchestrationV2RunLiveness | undefined {
   const hold = start?.hold;
@@ -285,10 +325,8 @@ function startLiveness(
   const began = hold?.since ?? run.began;
   if (now.atMs - began.atMs < RUN_START_BOUND_MS) return undefined;
   const since = iso(began);
-  // A start that nothing has taken up yet waits for the machine and not for its provider.
-  if (hold || (run.status === "starting" && start === undefined)) {
-    return { state: limited ? "usage_limit" : "waiting_slot", since };
-  }
+  if (hold) return { state: "waiting_slot", since };
+  if (unclaimed !== null) return { ...unclaimed, since };
   const phase: RunStartPhase =
     run.status === "running" ? "prompt" : start?.opening ? "session" : "workspace";
   return { state: "not_started", since, phase };
@@ -325,6 +363,7 @@ export const layerWatch = Layer.effectDiscard(
     const activity = yield* RunActivity;
     const { runs, starts } = activity;
     const launches = yield* DelegateLaunches;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
     const eventSink = yield* EventSink.EventSinkV2;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -382,24 +421,28 @@ export const layerWatch = Layer.effectDiscard(
       if (written.committed) run.recorded = liveness;
     });
 
+    /** Only asked of a start that no worker has taken up; a claimed one reports its own hold. */
+    const whyUnclaimed = Effect.fn("RunLiveness.whyUnclaimed")(function* (run: ActiveRun) {
+      const { delegateOf } = run;
+      const quotaBlocks = delegateOf === undefined ? [] : yield* launches.quotaBlocks;
+      return unclaimedReason({
+        blockers: yield* outbox.startBlockers(run.threadId, run.runId),
+        delegated: delegateOf !== undefined,
+        limited: quotaBlocks.some(
+          ([instanceId, model]) =>
+            instanceId === delegateOf?.[0] && (model === null || model === delegateOf[1]),
+        ),
+      });
+    });
+
     /** Brings the stored run in line; the time until it is due again, null until something changes. */
     const reconcile = Effect.fn("RunLiveness.reconcile")(function* (run: ActiveRun) {
       const now = yield* activity.now;
       const start = starts.get(run.runId);
-      // Only asked of a delegate that no worker has taken up; the start reports its own hold.
-      const limited =
-        !run.started &&
-        run.status === "starting" &&
-        start === undefined &&
-        run.delegateOf !== undefined &&
-        now.atMs - run.began.atMs >= RUN_START_BOUND_MS &&
-        (yield* launches.quotaBlocks).some(
-          ([instanceId, model]) =>
-            instanceId === run.delegateOf?.[0] && (model === null || model === run.delegateOf[1]),
-        );
+      const unclaimed = isOverdueUnclaimed(run, start, now) ? yield* whyUnclaimed(run) : null;
       let liveness = run.started
         ? quietLiveness(run, now)
-        : startLiveness(run, start, limited, now);
+        : startLiveness(run, start, unclaimed, now);
       const waits = liveness !== undefined && (yield* waitsForOthers(run));
       if (waits) {
         run.last = now;
@@ -445,6 +488,9 @@ export const layerWatch = Layer.effectDiscard(
         return;
       }
       if (known?.runId === stored.id && known.attemptId === stored.activeAttemptId) {
+        if (status === "starting" && known.status !== "starting" && !starts.has(stored.id)) {
+          known.unclaimed = yield* activity.now;
+        }
         known.status = status;
         known.recorded = stored.liveness;
         if (yield* FiberMap.has(watches, stored.threadId)) {
@@ -466,6 +512,7 @@ export const layerWatch = Layer.effectDiscard(
             ? undefined
             : [stored.providerInstanceId, stored.modelSelection.model],
         began: now,
+        unclaimed: status === "starting" && !starts.has(stored.id) ? now : undefined,
         started: false,
         last: now,
         lastSeen: undefined,
