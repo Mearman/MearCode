@@ -3,6 +3,7 @@ import { createRelayedQuestionsAtom } from "@t3tools/client-runtime/state/relaye
 import { environmentCatalog, environmentPresentations } from "./environments.ts";
 import { peerLinkEnvironment } from "./peerLinks.ts";
 import {
+  answeredHereAtom,
   childLoadFailedAtom,
   environmentThreadShells,
   threadEnvironment,
@@ -17,5 +18,6 @@ export const relayedQuestionsAtom = createRelayedQuestionsAtom({
   threadShellAtom: environmentThreadShells.threadShellAtom,
   pendingRequestsAtom: waitingRequestsAtom,
   loadFailedAtom: childLoadFailedAtom,
+  answeredAtom: answeredHereAtom,
   linkedThreadViewAtom: peerLinkEnvironment.threadView,
 });
