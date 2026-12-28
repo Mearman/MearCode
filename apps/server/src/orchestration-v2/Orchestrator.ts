@@ -3617,7 +3617,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // take turns outside the new conversation, so it ends; its release reports that work.
       const endsBusySessions = freshContext && queuedMessage.scheduledTaskId === undefined;
       const busySessionIds = new Set<ProviderSessionId>();
-      for (const session of endsBusySessions ? [] : releasableSessions) {
+      const checkedSessions = endsBusySessions
+        ? []
+        : uniqueSessions([
+            ...releasableSessions,
+            ...projection.providerSessions.filter((session) =>
+              switchPlan?.restartedInstanceSessionIds.includes(session.id),
+            ),
+          ]);
+      for (const session of checkedSessions) {
         if (yield* sessionHasBackgroundWork(session, projection.providerThreads)) {
           busySessionIds.add(session.id);
         }
@@ -6288,7 +6296,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           omitSettledSubagentRecords: true,
         })
         .pipe(mapDispatchError(command));
-      for (const session of liveSessions) {
+      const checkedSessions = uniqueSessions([
+        ...liveSessions,
+        ...(providerContext?.providerSessions ?? []).filter((session) =>
+          providerSwitchPlan?.restartedInstanceSessionIds.includes(session.id),
+        ),
+      ]);
+      for (const session of checkedSessions) {
         if (yield* sessionHasBackgroundWork(session, providerThreads)) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
@@ -10705,6 +10719,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
       ...(freshContext ? sessionsReleasedByFreshContext(projection, activeProviderThread) : []),
     ]);
+    // A fresh run resumes no native thread, so only the sessions it ends can refuse it.
+    const keptSessions = freshContext
+      ? []
+      : projection.providerSessions.filter(
+          (session) =>
+            providerSwitchPlan?.restartedInstanceSessionIds.includes(session.id) &&
+            !releasableSessions.includes(session),
+        );
+    for (const session of keptSessions) {
+      if (yield* sessionHasBackgroundWork(session, projection.providerThreads)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: BACKGROUND_WORK_REFUSALS.providerSwitch,
+        });
+      }
+    }
     const sessionsToDetach: Array<OrchestrationV2ProviderSession> = [];
     for (const detaching of releasableSessions) {
       if (yield* sessionHasBackgroundWork(detaching, projection.providerThreads)) {

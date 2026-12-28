@@ -18,6 +18,11 @@ import {
 export interface ProviderSwitchPlanV2 {
   readonly instanceChanged: boolean;
   readonly releaseProviderSessionIds: ReadonlyArray<ProviderSessionId>;
+  /**
+   * Every live session on the instance that a restart leaves, released or not. The restart resumes
+   * a native thread there, so it waits while any of them still works.
+   */
+  readonly restartedInstanceSessionIds: ReadonlyArray<ProviderSessionId>;
   readonly transition: ProviderSessionTransition;
 }
 
@@ -177,6 +182,10 @@ export const layer: Layer.Layer<
           return {
             instanceChanged,
             releaseProviderSessionIds,
+            restartedInstanceSessionIds:
+              transition.type === "restart_and_resume"
+                ? currentSessions.filter(isLiveProviderSession).map((session) => session.id)
+                : [],
             transition,
           };
         },
