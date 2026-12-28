@@ -16689,7 +16689,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             Effect.andThen(
               live.query.applyFlagSettings(claudeLiveSelectionFlagSettings(selection)),
             ),
-            Effect.tapError(() =>
+            // Also when a time limit interrupts it: Claude can have taken what it did not answer.
+            Effect.onError(() =>
               Effect.sync(() => {
                 live.selection = { ...live.selection, queryIdentity: "" };
                 autoCompactThresholds.delete(live.nativeThreadId);
@@ -16717,17 +16718,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             Effect.timeoutOrElse({
               duration: CLAUDE_LIVE_SELECTION_TIMEOUT_MS,
               orElse: () =>
-                Effect.sync(() => {
-                  live.selection = { ...live.selection, queryIdentity: "" };
-                  autoCompactThresholds.delete(live.nativeThreadId);
-                }).pipe(
-                  Effect.andThen(
-                    Effect.logWarning("orchestration-v2.claude-live-selection-timeout", {
-                      nativeThreadId: live.nativeThreadId,
-                      timeoutMs: CLAUDE_LIVE_SELECTION_TIMEOUT_MS,
-                    }),
-                  ),
-                ),
+                Effect.logWarning("orchestration-v2.claude-live-selection-timeout", {
+                  nativeThreadId: live.nativeThreadId,
+                  timeoutMs: CLAUDE_LIVE_SELECTION_TIMEOUT_MS,
+                }),
             }),
             Effect.catch((cause) =>
               Effect.logWarning("orchestration-v2.claude-live-selection-failed", { cause }),

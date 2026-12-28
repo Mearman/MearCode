@@ -5304,6 +5304,40 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("sends the options again after an update that was given up unanswered", () =>
+    Effect.gen(function* () {
+      const effort = (value: string): ModelSelection => ({
+        instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+        model: "claude-opus-5-5",
+        options: [{ id: "effort", value }],
+      });
+      const h = yield* makeClaudeHarness({
+        modelSelection: effort("high"),
+        query: {
+          onApplyFlagSettings: ({ effortLevel }) =>
+            effortLevel === "low" ? Effect.never : Effect.void,
+        },
+      });
+      yield* h.startTurn("One", { modelSelection: effort("high") });
+      const update = yield* h.runtime.applyModelSelection!({
+        providerThread: h.providerThread,
+        modelSelection: effort("low"),
+      }).pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Effect.yieldNow;
+      const efforts = () =>
+        h.claude
+          .selectionWrites()
+          .flatMap((write) => ("effortLevel" in write ? [write.effortLevel] : []));
+      assert.deepEqual(efforts(), ["low"]);
+      yield* Fiber.interrupt(update);
+      yield* h.finishTurn();
+
+      // Claude can have taken the update it never answered.
+      yield* h.startTurn("Two", { modelSelection: effort("high") });
+      assert.deepEqual(efforts(), ["low", "high"]);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("restarts after a Claude Code binary update only when the model changes", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
