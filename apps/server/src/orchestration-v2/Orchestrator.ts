@@ -22113,7 +22113,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const run = stored.event.payload;
         // Stop holds a queued run, delegated or not, which can leave the parent's task settled.
         const held = run.status === "queued" && run.queueHeld === true;
-        if (String(stored.commandId).startsWith("command:runtime-reconcile:")) return held;
+        // Recovery ends a run as done only to let its queue go on, which this reaction starts.
+        if (String(stored.commandId).startsWith("command:runtime-reconcile:"))
+          return held || run.status === "completed";
         return (
           held ||
           (run.delegatedTaskId !== undefined &&
