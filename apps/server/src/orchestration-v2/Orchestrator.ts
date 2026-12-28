@@ -21813,6 +21813,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       ),
     );
+    // A server can die after the worker stores a continuation's result and before it settles it.
+    yield* projectionStore.getRecoveryThreadIds("unsettled-continuations").pipe(
+      Effect.flatMap((threadIds) =>
+        Effect.forEach(
+          threadIds,
+          (threadId) =>
+            Effect.gen(function* () {
+              const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+              for (const run of runs) {
+                if (run.restartRetryPending !== true || (yield* awaitsRestartContinuation(run)))
+                  continue;
+                yield* settleRestartContinuation({ threadId, sourceRunId: run.id });
+              }
+            }).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed to settle a restart continuation during recovery", {
+                  threadId,
+                  cause,
+                }),
+              ),
+            ),
+          { discard: true },
+        ),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to inspect restart continuations during recovery", { cause }),
+      ),
+    );
   });
 
   const delegatedTaskResultPending = Effect.fn("Orchestrator.delegatedTaskResultPending")(
@@ -21864,6 +21892,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             yield* writeSystemEvents([yield* restartRetryPendingEvent(source, false)]);
           }
           if (thread.archivedAt !== null) return;
+          // A newer continuation goes ahead of the queue.
+          if (yield* effectOutbox.hasPendingRestartContinuation(input.threadId)) return;
           // Only a turn cut short, or a failed continuation of one, left the queue waiting here.
           // Lost background work queues the same effect for runs that merely ended or failed.
           const cut =

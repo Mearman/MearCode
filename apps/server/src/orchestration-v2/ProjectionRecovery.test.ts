@@ -644,6 +644,7 @@ it.effect("selects unfinished recovery work without reading settled thread histo
       ],
       ["queued-runs", [queued], "runs_recovery_idx"],
       ["restart-continuations", [], "turn_items_recovery_idx", "runs_recovery_idx"],
+      ["unsettled-continuations", [], "sqlite_autoindex_orchestration_v2_effect_outbox_1"],
       ["unread-steers", [unread], "turn_items_active_run_idx"],
       ["delegated-completions", [delivery], "runs_delegated_delivery_idx"],
       [

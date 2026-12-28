@@ -259,6 +259,7 @@ export type ProjectionRecoveryKind =
   | "queued-runs"
   | "runtime"
   | "restart-continuations"
+  | "unsettled-continuations"
   | "subagent-results"
   | "delegated-completions"
   | "unread-steers";
@@ -8433,6 +8434,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE status = 'starting'
                   AND CASE WHEN json_valid(payload_json)
                     THEN json_extract(payload_json, '$.restartContinuationOfRunId') IS NOT NULL
+                    ELSE 0 END
+              `;
+            case "unsettled-continuations":
+              return sql`
+                -- GLOB on the primary key reads only continuations, never every run's payload.
+                SELECT run.thread_id
+                FROM orchestration_v2_effect_outbox AS effect
+                CROSS JOIN orchestration_v2_projection_runs AS run
+                  ON run.run_id = substr(effect.effect_id, length('effect:restart-continuation:') + 1)
+                WHERE effect.effect_id GLOB 'effect:restart-continuation:*'
+                  AND effect.status NOT IN ('pending', 'running')
+                  AND CASE WHEN json_valid(run.payload_json)
+                    THEN json_extract(run.payload_json, '$.restartRetryPending') IS 1
                     ELSE 0 END
               `;
             case "runtime":
