@@ -504,6 +504,7 @@ describe("large text preview recovery", () => {
     const changed = URL.createObjectURL(new Blob(["changed\n".repeat(1000)]));
     const workers: Worker[] = [];
     const indexed: Promise<void>[] = [];
+    const downloadFailed = Promise.withResolvers<void>();
     using _worker = stubGlobal(
       "Worker",
       class extends Worker {
@@ -514,6 +515,7 @@ describe("large text preview recovery", () => {
             new Promise((resolve) =>
               this.addEventListener("message", (event: MessageEvent<TextPreviewResult>) => {
                 if (event.data.type === "meta" && event.data.complete) resolve();
+                if (event.data.type === "error") downloadFailed.resolve();
               }),
             ),
           );
@@ -606,6 +608,8 @@ describe("large text preview recovery", () => {
       const alert = () => screen.container.querySelector('[role="alert"]');
       state("blob:gone", "three");
       await screen.rerender(preview("cut", 1));
+      // A cold worker reports the failure, as above.
+      await downloadFailed.promise;
       await vi.waitFor(() => expect(alert()).not.toBeNull());
       assetUrlState.mockReturnValue({ _tag: "Loading" });
       await screen.rerender(preview("cut", 1));
