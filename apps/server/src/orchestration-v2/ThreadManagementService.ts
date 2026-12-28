@@ -235,6 +235,22 @@ export interface ThreadManagementSendInput {
   readonly creationSource: OrchestrationV2CreationSource;
 }
 
+/** How an accepted message reached its thread, from the item dispatch wrote for it (null while it is queued). */
+export const sentMessageDelivery = (
+  item: Pick<
+    Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>,
+    "inputIntent"
+  > | null,
+  mode: ThreadManagementSendInput["mode"],
+): ThreadManagementSendResult["delivery"] =>
+  item === null || item.inputIntent === "queued_turn"
+    ? "queued"
+    : item.inputIntent === "turn_start"
+      ? "started"
+      : mode === "restart"
+        ? "restarted"
+        : "steered";
+
 export interface ThreadManagementSendResult {
   readonly dispatch: Orchestrator.OrchestratorV2DispatchResult;
   readonly message: OrchestrationV2ConversationMessage;
@@ -1196,6 +1212,7 @@ const make = Effect.gen(function* () {
       ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
       dispatchMode,
       ...(deliveryIntent === "auto" || deliveryIntent === "steer" ? { deliveryIntent } : {}),
+      ...(mode === "steer" && deliveryIntent === "auto" ? { steerRequested: true as const } : {}),
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,
@@ -1239,13 +1256,7 @@ const make = Effect.gen(function* () {
       );
     const delivery: ThreadManagementSendResult["delivery"] = restartedAsNextTurn
       ? "restarted"
-      : turnItem === null || turnItem.inputIntent === "queued_turn"
-        ? "queued"
-        : turnItem.inputIntent === "turn_start"
-          ? "started"
-          : mode === "restart"
-            ? "restarted"
-            : "steered";
+      : sentMessageDelivery(turnItem, mode);
     // Dispatch writes a steer as completed at once; only a provider's later completion is a read.
     const read =
       delivery !== "steered" || turnItem === null

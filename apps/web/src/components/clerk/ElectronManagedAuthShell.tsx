@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { ManagedRelayAuthProvider } from "../../cloud/managedAuth";
 import { clerkAppearance } from "./clerkAppearance";
 import { preloadClerkScript } from "./preloadClerkScript";
+import { offeredPasskeys } from "./signInMethods";
 
 /** Load only lazily inside desktop; clerk-js is statically bundled and would otherwise enter every
  * client's startup graph. */
@@ -18,7 +19,11 @@ export default function ElectronManagedAuthShell({
 }) {
   preloadClerkScript(clerkUIScriptUrl({ publishableKey }));
   return (
-    <ClerkProvider appearance={clerkAppearance} publishableKey={publishableKey} passkeys={passkeys}>
+    <ClerkProvider
+      appearance={clerkAppearance}
+      publishableKey={publishableKey}
+      passkeys={offeredPasskeys(passkeys)}
+    >
       <ManagedRelayAuthProvider>{children}</ManagedRelayAuthProvider>
     </ClerkProvider>
   );

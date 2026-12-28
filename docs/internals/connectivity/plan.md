@@ -507,7 +507,7 @@ Serves #132, #121 and #55. M2 comes first because the order and budget are chose
 - **Blocked by:** M2, L2
 - **Do:** Let the thread subscription use the opening session when the descriptor names paging support, as the shell does. Add one planner in `client-runtime` that orders work across environments by the tiers on the load page. Let each machine fill in by itself where a view waits for every machine: on web these are the consumers of `allEnvironmentShellsBootstrappedAtom` (pull request list, first-run gate, start page). From M2's figures, decide here whether clients may ask for a smaller first page.
 - **Accepted when:**
-  - The open thread's request is sent first, then waiting requests, then lists and mounted extras. (#121.1, #121.2)
+  - The open thread's request is sent first, then the list, then waiting requests together with mounted extras. (#121.1, #121.2)
   - With one connected machine that never sends its list, the others' lists show and those views are usable. (#121.3)
   - History is fetched newest first, after both. (#55.3)
   - Round trips to the open thread fall against M2's baseline.
@@ -1323,7 +1323,7 @@ Serves #118, #111, #140, #110, #109 and #115.
   - MearCode and upstream's app on one computer appear as two environments, with the host slots used recorded. (#109.6)
   - Neither a passkey nor a provider sign-in is offered. (#109.7)
   - With T3 Connect unavailable, everything that does not name it works. (#71.5, #109.9)
-- **Fails without it:** Test over every sign-in surface of a MearCode build. It passes from the start and guards the merge from upstream: removing the fork check in `DesktopSignInStep.tsx` or `clerkAppearance.ts` fails it.
+- **Fails without it:** Test over every sign-in surface of a MearCode build. It fails where Clerk's dialog still offers a passkey, which the hidden provider buttons do not cover, and it guards the merge from upstream: removing the fork check in `signInMethods.ts`, `clerkAppearance.ts` or mobile's `AccountView.tsx` fails it.
 - **Surfaces:** Desktop, CLI, mobile and mobile-nitro.
 - **Upstream has the gap:** No: upstream's builds have it on.
 - **Only the user:** Sign in on a release build and on a second device that is on another network.
