@@ -37,7 +37,7 @@ const btn = (name: string | RegExp) => page.getByRole("button", { name, exact: t
 if (desktop) { await page.locator("[data-thread-item]").first().waitFor({ timeout: 120000 }); console.log("DESKTOP", page.url()); await sleep(3000); } else { await startServer(port);
 await page.goto(pairingUrl(port)); await page.waitForURL((u) => !u.pathname.startsWith("/pair"), { timeout: 60000 }).catch(() => {}); await sleep(3000); }
 const same = (a: string[], b: string[]) => a.join() === b.join();
-const pick = async () => { await page.getByText("First", { exact: true }).last().click(); await sleep(800); if (await btn("Submit answer").count()) await btn("Submit answer").click(); };
+const pick = async () => { await page.getByText("First", { exact: true }).last().click(); await sleep(800); await btn(/^Submit/).last().click(); };
 const asked = async (id: string, runs: string[], requests: string[]) => { const ok = await until(() => same(runLine(id), runs) && same(pending(id), requests)); await sleep(2500); return ok; };
 for (const [key, id] of Object.entries(T)) console.log("RESTARTED", key, JSON.stringify(state(id as string)));
 await section("approval", async () => {
