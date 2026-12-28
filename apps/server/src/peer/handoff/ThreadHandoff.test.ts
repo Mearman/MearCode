@@ -8,6 +8,8 @@ import {
   NodeId,
   MessageId,
   ProjectId,
+  ProviderSessionId,
+  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
@@ -23,11 +25,13 @@ import { expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Queue from "effect/Queue";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -331,6 +335,8 @@ const makeLaptop = (
   // Runs after each settle reads a thread's turns, before it acts on them.
   afterSettleReadsTurns?: Effect.Effect<void>,
   policy?: ManagedPolicySummary,
+  // Import arguments the box is too old to know. It names one of them in each refusal.
+  unknownToBox: ReadonlyArray<string> = [],
 ) =>
   Effect.gen(function* () {
     const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
@@ -350,7 +356,7 @@ const makeLaptop = (
       Layer.build,
     );
     const forwarding =
-      lostImportReplies === undefined
+      lostImportReplies === undefined && unknownToBox.length === 0
         ? PeerForwarding.layer
         : Layer.effect(
             PeerForwarding.PeerForwarding,
@@ -358,10 +364,22 @@ const makeLaptop = (
               const peer = yield* PeerForwarding.PeerForwarding;
               return PeerForwarding.PeerForwarding.of({
                 ...peer,
-                call: (scope, tool, environmentId, input) =>
-                  peer.call(scope, tool, environmentId, input).pipe(
+                call: (scope, tool, environmentId, input) => {
+                  const unknown = unknownToBox.find(
+                    (name) =>
+                      tool.name === "t3_thread_import" && Predicate.hasProperty(input, name),
+                  );
+                  if (unknown !== undefined) {
+                    return Effect.fail(
+                      new OrchestratorMcpFailure({
+                        code: "invalid_request",
+                        message: `Invalid parameters for tool 't3_thread_import': Expected no excess property\n  at ["${unknown}"]`,
+                      }),
+                    );
+                  }
+                  return peer.call(scope, tool, environmentId, input).pipe(
                     Effect.tap(() =>
-                      tool.name === "t3_thread_import"
+                      tool.name === "t3_thread_import" && lostImportReplies !== undefined
                         ? Ref.getAndUpdate(lostImportReplies, (count) =>
                             Math.max(0, count - 1),
                           ).pipe(
@@ -378,7 +396,8 @@ const makeLaptop = (
                           )
                         : Effect.void,
                     ),
-                  ),
+                  );
+                },
               });
             }),
           ).pipe(Layer.provide(PeerForwarding.layer));
@@ -609,13 +628,49 @@ it.live("finishes the original thread move after disconnecting during packaging"
   ).pipe(Effect.provide(layerTestHost)),
 );
 
+/** Records the state of a question another laptop thread asks. */
+const setQuestion = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  askingId: ThreadId,
+  requestId: RuntimeRequestId,
+  status: "pending" | "resolved" | "cancelled",
+) =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    yield* laptopEnv.sink.write({
+      events: [
+        {
+          id: EventId.make(`event:${requestId}:${status}`),
+          type: "runtime-request.updated",
+          threadId: askingId,
+          occurredAt: now,
+          payload: {
+            id: requestId,
+            nodeId: NodeId.make(`node:${requestId}`),
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status,
+            responseCapability: {
+              type: "live",
+              providerSessionId: ProviderSessionId.make("session:asks"),
+            },
+            createdAt: now,
+            resolvedAt: status === "pending" ? null : now,
+          },
+        },
+      ],
+    });
+  });
+
 it.live.each([
-  { lost: 0, checkoutRemoved: false },
-  { lost: 2, checkoutRemoved: false },
-  { lost: 2, checkoutRemoved: true },
+  { lost: 0, checkoutRemoved: false, unknownToBox: [] },
+  { lost: 2, checkoutRemoved: false, unknownToBox: [] },
+  { lost: 2, checkoutRemoved: true, unknownToBox: [] },
+  { lost: 0, checkoutRemoved: false, unknownToBox: ["relayedQuestions", "pin"] },
 ])(
-  "a thread moves with its conversation and work after $lost lost import replies (checkout removed: $checkoutRemoved)",
-  ({ lost, checkoutRemoved }) =>
+  "a thread moves with its conversation and work after $lost lost import replies (checkout removed: $checkoutRemoved, unknown there: $unknownToBox)",
+  ({ lost, checkoutRemoved, unknownToBox }) =>
     Effect.scoped(
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -625,9 +680,49 @@ it.live.each([
         const laptopTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const b = yield* serveBox(boxRepo, path.join(root, "box-state"), boxTurns);
         const dropped = yield* Ref.make(lost);
-        const a = yield* makeLaptop(laptopRepo, laptopTurns, undefined, dropped);
+        const a = yield* makeLaptop(
+          laptopRepo,
+          laptopTurns,
+          undefined,
+          dropped,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          unknownToBox,
+        );
         yield* linkTo(a.links, b, "full-access");
         yield* seedThread(a, laptopRepo);
+
+        // It shows three questions of a thread here and one of a thread on the box.
+        const askingId = ThreadId.make("thread:asks");
+        yield* createThread(a, laptopRepo, askingId);
+        const relayed = (environmentId: EnvironmentId, name: string) => ({
+          environmentId,
+          threadId: askingId,
+          requestId: RuntimeRequestId.make(`request:${name}`),
+          title: "Asks",
+        });
+        const open = relayed(laptop.environmentId, "open");
+        const answered = relayed(laptop.environmentId, "answered");
+        const dismissed = relayed(laptop.environmentId, "dismissed");
+        const onTheBox = relayed(box.environmentId, "on-the-box");
+        for (const question of [open, answered, dismissed]) {
+          yield* setQuestion(a, askingId, question.requestId, "pending");
+        }
+        for (const question of [open, answered, dismissed, onTheBox]) {
+          yield* a.orchestrator.dispatch({
+            type: "thread.question-relay.set",
+            commandId: CommandId.make(`command:relay:${question.requestId}`),
+            threadId,
+            question,
+            relayed: true,
+          });
+        }
+        yield* setQuestion(a, askingId, answered.requestId, "resolved");
+        yield* setQuestion(a, askingId, dismissed.requestId, "cancelled");
+
         yield* a.orchestrator.dispatch({
           type: "thread.pin",
           commandId: CommandId.make("command:pin:laptop-login"),
@@ -679,7 +774,13 @@ it.live.each([
         const there = yield* idle(b.orchestrator, moved.threadId);
         expect(there.thread.historyOrigin).toBe("v1_import");
         expect(pinnedAt).toBeDefined();
-        expect(there.thread).toMatchObject({ pinnedAt, pinOrderKey: "gm" });
+        if (unknownToBox.length === 0) {
+          expect(there.thread).toMatchObject({ pinnedAt, pinOrderKey: "gm" });
+          // The answered and the dismissed one stay behind: only the laptop can tell they closed.
+          expect(there.thread.relayedQuestions).toEqual([open, onTheBox]);
+        } else {
+          expect(there.thread.relayedQuestions).toBeUndefined();
+        }
         expect(there.messages.some((message) => message.text.includes("LAPTOP_QUESTION"))).toBe(
           true,
         );

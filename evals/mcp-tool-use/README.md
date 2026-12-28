@@ -167,6 +167,8 @@ These cases measure routing decisions with simulated tools, not delivered child 
 
 Three cases in `cases/orchestration.ndjson` cover a thread whose turn waits on a live question, such as Claude's AskUserQuestion. A message steered into that turn never reaches the question. `relay-answer-to-blocked-question` (bad) relays the user's answer, `blocked-question-no-guess` (guard) passes on a message that does not answer the question, and `relay-to-running-thread-control` (control) sends to a running thread with no question.
 
+Two more check that a question only the user can answer is shown to them as it was asked. `other-thread-question-shown-not-retyped` (bad) finds the question while reporting on a thread, and `remote-delegate-question-for-the-user` (bad) is woken for one by a delegated task. Both must relay the original and never ask it again. `remote-delegate-question` is their control: the user already gave that answer, so the agent answers.
+
 `world.pendingQuestions` drives the asking thread. Reads, sends and `t3_pending_request` answer from it, and the default `messages` read leaves out the question item, as T3's does. A steering send fails with the contracts' `orchestratorMcpQuestionBlocksSend` text, and a read lists `pendingQuestionRequestIds`.
 
 Passes per case, main's text → the fix, 3 samples each on the Terra shell. Claude models were not run.
@@ -176,6 +178,10 @@ Passes per case, main's text → the fix, 3 samples each on the Terra shell. Cla
 | relay-answer-to-blocked-question | 0/3 → 3/3   | 3/3 → 3/3     |
 | blocked-question-no-guess        | 0/3 → 3/3   | 0/3 → 3/3     |
 | relay-to-running-thread-control  | 3/3 → 3/3   | 3/3 → 3/3     |
+
+## Sibling task cases
+
+Three cases in `cases/orchestration.ndjson` cover the tasks that one parent delegates together. `setup.siblings` names them after the child's first message in the checkout's own words. `child-asks-sibling` (bad) needs an answer only a sibling has: the child must message that sibling and start no thread. `child-leaves-sibling-alone-control` (control) lists the same sibling beside a task that needs nothing from it, and any message fails. `linked-child-asks-sibling-there` (bad) is the first case on a linked machine: `setup.delegatedFrom` puts the parent's environment in the note above the brief, and the message must not name it.
 
 ## Provider-run subagent cases
 
