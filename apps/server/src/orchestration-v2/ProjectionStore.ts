@@ -16327,6 +16327,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const listOlderSettledThreads: ProjectionStoreV2Shape["listOlderSettledThreads"] = Effect.fn(
       "ProjectionStore.listOlderSettledThreads",
     )(function* ({ before, projectIds, groupId, limit }) {
+      // Blank text sorts below every project id and bytes above, so the index finds the columns that
+      // do not decode in two short ranges. Such a thread belongs to the project that its row names.
+      const lostRows = yield* sql<{ readonly thread_id: string; readonly project_id: unknown }>`
+        SELECT thread_id, project_id FROM orchestration_v2_projection_threads
+          INDEXED BY orchestration_v2_projection_threads_project_settled_idx
+        WHERE (project_id < '!' OR project_id >= x'')
+          AND deleted_at IS NULL AND archived_at IS NULL
+      `;
+      const lost = (yield* readListedRows(sql, lostRows)).filter(
+        ({ projectId }) => projectIds === undefined || projectIds.includes(projectId),
+      );
+      const lostProjects = new Map(lost.map((thread) => [thread.id, thread.projectId]));
+      const lostIds = encodeIdList(lost.map((thread) => thread.id));
+      // Counts such a thread by itself, so that it can be added to its own project below.
+      const lostKey =
+        lost.length === 0
+          ? sql`NULL`
+          : sql`CASE WHEN older.thread_id IN (SELECT value FROM json_each(${lostIds}))
+        THEN older.thread_id END`;
+      const groupedByLost = lost.length === 0 ? sql`` : sql`, lost_id`;
+      interface CountRow {
+        readonly project_id: unknown;
+        readonly lost_id: string | null;
+        readonly count: number;
+      }
       // Both indexes cover every field read here, so neither path seeks thread payloads.
       // A group is small and has its own partial index, so only its rows seek their payloads.
       const groupKey = indexedField("$.group.id");
@@ -16334,7 +16359,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const index =
         groupId !== undefined
           ? groupIndex
-          : projectIds === undefined
+          : projectIds === undefined || lost.length > 0
             ? sql`INDEXED BY orchestration_v2_projection_threads_active_shell_idx`
             : sql`INDEXED BY orchestration_v2_projection_threads_project_settled_idx`;
       const field = (path: string) => {
@@ -16357,7 +16382,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND ${field("$.lineage.sideChat")} IS NOT 1
           AND ${field("$.lineage.workflowStep")} IS NOT 1
           AND ${field("$.settledOverride")} = 'settled'
-          ${projectIds === undefined ? sql`` : sql`AND t.project_id IN ${sql.in(projectIds)}`}
+          ${
+            projectIds === undefined
+              ? sql``
+              : lost.length === 0
+                ? sql`AND t.project_id IN ${sql.in(projectIds)}`
+                : sql`AND (t.project_id IN ${sql.in(projectIds)}
+                    OR t.thread_id IN (SELECT value FROM json_each(${lostIds})))`
+          }
           ${grouped}
       `;
       const older = olderRows(
@@ -16384,43 +16416,43 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const countRows =
         limit !== 0
           ? []
-          : yield* sql<{ readonly project_id: string; readonly count: number }>`
+          : yield* sql<CountRow>`
               WITH older AS (${older})
-              SELECT older.project_id, COUNT(*) AS count FROM older
+              SELECT older.project_id, ${lostKey} AS lost_id, COUNT(*) AS count FROM older
               WHERE ${listed}
-              GROUP BY older.project_id
+              GROUP BY older.project_id${groupedByLost}
             `;
       const groupCountRows =
         limit !== 0
           ? []
-          : yield* sql<{
-              readonly group_id: string;
-              readonly project_id: string;
-              readonly count: number;
-            }>`
+          : yield* sql<CountRow & { readonly group_id: string }>`
               WITH older AS (${olderRows(
                 groupIndex,
                 groupId === undefined
                   ? sql`AND ${groupKey} IS NOT NULL`
                   : sql`AND ${groupKey} = ${groupId}`,
               )})
-              SELECT older.group_id, older.project_id, COUNT(*) AS count FROM older
+              SELECT older.group_id, older.project_id, ${lostKey} AS lost_id, COUNT(*) AS count
+              FROM older
               WHERE ${listed}
-              GROUP BY older.group_id, older.project_id
+              GROUP BY older.group_id, older.project_id${groupedByLost}
             `;
-      const countedProject = (value: unknown) =>
-        isStoredText(value) ? ProjectId.make(value) : UNREADABLE_PROJECT_ID;
+      const countedByProject = (rows: ReadonlyArray<CountRow>) => {
+        const counts = new Map<ProjectId, number>();
+        for (const row of rows) {
+          const projectId =
+            (row.lost_id === null ? undefined : lostProjects.get(ThreadId.make(row.lost_id))) ??
+            (isStoredText(row.project_id) ? ProjectId.make(row.project_id) : UNREADABLE_PROJECT_ID);
+          counts.set(projectId, (counts.get(projectId) ?? 0) + row.count);
+        }
+        return Array.from(counts, ([projectId, count]) => ({ projectId, count }));
+      };
       return {
-        groupCounts: groupCountRows.map((row) => ({
-          groupId: row.group_id,
-          projectId: countedProject(row.project_id),
-          count: row.count,
-        })),
+        groupCounts: [...Map.groupBy(groupCountRows, (row) => row.group_id)].flatMap(
+          ([groupId, rows]) => countedByProject(rows).map((counted) => ({ groupId, ...counted })),
+        ),
         threadIds: pageRows.map((row) => ThreadId.make(row.thread_id)),
-        counts: countRows.map((row) => ({
-          projectId: countedProject(row.project_id),
-          count: row.count,
-        })),
+        counts: countedByProject(countRows),
       };
     }, Effect.mapError(shellSnapshotReadError));
 
