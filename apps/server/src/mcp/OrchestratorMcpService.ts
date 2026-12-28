@@ -396,6 +396,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
         ? "running"
         : task.lastRunStatus,
     ...(task.lastRunQueued ? { lastRunQueued: true } : {}),
+    ...(task.lastSkippedRun === undefined ? {} : { lastSkippedRun: task.lastSkippedRun }),
     ...(task.webhook?.url == null || !mayRun || task.blockedByPolicy !== undefined
       ? {}
       : { webhookUrl: task.webhook.url }),

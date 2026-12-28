@@ -4,11 +4,13 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   ProjectId,
   ProviderThreadId,
   RunId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { OrchestrationV2ThreadHandoff } from "@t3tools/contracts/orchestrationV2";
@@ -17,9 +19,11 @@ import {
   type ScheduledTaskError,
   ScheduledTaskUpsertInput,
 } from "@t3tools/contracts/scheduledTask";
+import { queuedRunsInDeliveryOrder } from "@t3tools/shared/queuedRunOrder";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -51,6 +55,668 @@ import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
 
+/** The live runs that still wait in a thread, in the order they would start. */
+const waitingRuns = (
+  threadManagement: ThreadManagementService.ThreadManagementService["Service"],
+  threadId: ThreadId,
+) =>
+  threadManagement.getThreadRecords(threadId, ["runs", "messages"]).pipe(
+    Effect.map((records) =>
+      queuedRunsInDeliveryOrder(records).map((run) => ({
+        run,
+        message: records.messages.find((message) => message.id === run.userMessageId)!,
+      })),
+    ),
+  );
+
+/** Runs `work` and waits until this many task runs it started have ended and freed their tasks. */
+const untilRunsEnd = <A, E, R>(work: Effect.Effect<A, E, R>, count: number) =>
+  Effect.gen(function* () {
+    const ended = yield* Deferred.make<void>();
+    let remaining = count;
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        const end = span.end.bind(span);
+        span.end = (...args) => {
+          end(...args);
+          if (span.name === "ScheduledTaskService.runTask" && --remaining === 0) {
+            Deferred.doneUnsafe(ended, Effect.void);
+          }
+        };
+        return span;
+      },
+    });
+    yield* work.pipe(Effect.withTracer(tracer));
+    yield* Deferred.await(ended);
+  });
+
+/** The service over `sql`, with its poll pass in hand so that a test drives each due time. */
+const polledService = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
+  const poll = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+  const serviceLayer = makeScheduledTaskServiceLayer({
+    sql,
+    scheduler: {
+      register: (name, work) =>
+        name !== "scheduled-tasks"
+          ? Effect.void
+          : Effect.context<Effect.Services<typeof work>>().pipe(
+              Effect.flatMap((context) =>
+                Ref.set(poll, work.pipe(Effect.provideContext(context), Effect.ignore)),
+              ),
+            ),
+    },
+  });
+  return { serviceLayer, runDueWork: Effect.flatten(Ref.get(poll)) };
+});
+
+/** Creates a thread whose turn runs until a test ends it. */
+const seedRunningTurn = Effect.fnUntraced(function* (threadId: ThreadId, projectId: ProjectId) {
+  const eventSink = yield* EventSink.EventSinkV2;
+  const now = yield* DateTime.now;
+  const providerThread = makeProviderThread(
+    threadId,
+    ProviderThreadId.make(`provider-thread:${threadId}`),
+    now,
+  );
+  const activeRun = makeRun(threadId, RunId.make(`run:${threadId}:active`), now, {
+    status: "running",
+    providerThreadId: providerThread.id,
+    rootNodeId: NodeId.make(`node:${threadId}:active`),
+  });
+  yield* eventSink.write({
+    events: [
+      {
+        id: EventId.make(`seed:${threadId}`),
+        type: "thread.created",
+        threadId,
+        occurredAt: now,
+        payload: makeThread(threadId, now, {
+          projectId,
+          activeProviderThreadId: providerThread.id,
+        }),
+      },
+      {
+        id: EventId.make(`seed:${threadId}:provider-thread`),
+        type: "provider-thread.updated",
+        threadId,
+        occurredAt: now,
+        payload: providerThread,
+      },
+      {
+        id: EventId.make(`seed:${threadId}:active`),
+        type: "run.created",
+        threadId,
+        runId: activeRun.id,
+        occurredAt: now,
+        payload: activeRun,
+      },
+    ],
+  });
+  return { activeRun, providerThread };
+});
+
+it.effect("a timed run takes the place of the one before it that has not started", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+    const threadId = ThreadId.make("thread:replaced");
+    const otherThreadId = ThreadId.make("thread:replaced:other");
+    const projectId = ProjectId.make("project-replaced");
+    const sql = yield* SqlClient.SqlClient;
+    const { serviceLayer, runDueWork } = yield* polledService(sql);
+
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const startAt = yield* DateTime.now;
+      const { activeRun, providerThread } = yield* seedRunningTurn(threadId, projectId);
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("seed:replaced:other-thread"),
+            type: "thread.created",
+            threadId: otherThreadId,
+            occurredAt: startAt,
+            payload: makeThread(otherThreadId, startAt, { projectId }),
+          },
+        ],
+      });
+      const addTask = (
+        name: string,
+        schedule: Record<string, unknown>,
+        changes: Record<string, unknown> = {},
+      ) =>
+        decodeUpsertInput({
+          id: `scheduled-task:${name}`,
+          title: name,
+          prompt: name,
+          enabled: true,
+          schedule,
+          projectId,
+          threadId,
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          ...changes,
+        }).pipe(
+          Effect.flatMap(service.upsert),
+          Effect.map(({ task }) => task),
+        );
+      const first = yield* addTask("first", { type: "interval", everyMs: 60_000 });
+      const second = yield* addTask("second", { type: "interval", everyMs: 60_000 });
+      const hook = yield* addTask("hook", { type: "webhook" });
+      const waiting = waitingRuns(threadManagement, threadId);
+      const taskNamed = (id: ScheduledTaskId) =>
+        service.list().pipe(Effect.map(({ tasks }) => tasks.find((task) => task.id === id)!));
+      /** Lets both tasks fall due once. */
+      const nextInterval = TestClock.adjust("60 seconds").pipe(
+        Effect.andThen(untilRunsEnd(runDueWork, 2)),
+        Effect.andThen(waiting),
+      );
+
+      const before = yield* nextInterval;
+      expect(before.map(({ message }) => message.text).toSorted()).toEqual(["first", "second"]);
+      yield* service.runNow({ id: first.id });
+      yield* untilRunsEnd(
+        Effect.forEach(["a", "b"], (body) =>
+          service.triggerWebhook({
+            hookId: hook.id,
+            token: hook.webhook?.path.split("/").at(-1) ?? "",
+            method: "POST",
+            path: `/api/hooks/${hook.id}`,
+            query: "",
+            headers: {},
+            body: new TextEncoder().encode(body),
+            bodyText: body,
+          }),
+        ),
+        2,
+      );
+
+      // The same prompt still waits, so a further interval adds nothing to the thread.
+      const kept = yield* nextInterval;
+      expect(kept.map(({ message }) => message.text)).toEqual([
+        ...before.map(({ message }) => message.text),
+        "first",
+        "hook",
+        "hook",
+      ]);
+      expect(kept.slice(0, 2).map(({ message }) => message.id)).toEqual(
+        before.map(({ message }) => message.id),
+      );
+      expect((yield* threadManagement.getThreadRecords(threadId, ["runs"])).runs).toHaveLength(6);
+      expect((yield* taskNamed(first.id)).lastSkippedRun).toEqual({
+        at: "2026-07-01T09:02:00.000Z",
+        reason: "previous_run_waiting",
+      });
+
+      // A changed prompt takes the place and the waiting time of the old one. A waiting run that a
+      // person edited is that person's request from then on, so the schedule sends its own beside it.
+      yield* addTask("first", { type: "interval", everyMs: 60_000 }, { prompt: "changed" });
+      yield* threadManagement.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make("command:replaced:edit"),
+        threadId,
+        runId: kept.find(({ message }) => message.scheduledTaskId === second.id)!.run.id,
+        text: "edited by a person",
+      });
+      const changed = yield* nextInterval;
+      const waitingTexts = [
+        ...before.map(({ message }) =>
+          message.text === "first" ? "changed" : "edited by a person",
+        ),
+        "first",
+        "hook",
+        "hook",
+        "second",
+      ];
+      expect(changed.map(({ message }) => message.text)).toEqual(waitingTexts);
+      expect(changed.slice(0, 2).map(({ run }) => DateTime.formatIso(run.requestedAt))).toEqual(
+        before.map(({ run }) => DateTime.formatIso(run.requestedAt)),
+      );
+      const replaced = yield* taskNamed(first.id);
+      expect(replaced.lastSkippedRun).toEqual({
+        at: "2026-07-01T09:01:00.000Z",
+        reason: "next_run_due",
+      });
+      // The skipped run is not counted: one waits from the schedule and one from "Run now".
+      expect(replaced.runCount).toBe(2);
+      expect((yield* taskNamed(second.id)).lastSkippedRun).toBeUndefined();
+
+      // The skipped run is no longer the one before the latest.
+      yield* service.runNow({ id: first.id });
+      expect((yield* taskNamed(first.id)).lastSkippedRun).toBeUndefined();
+      waitingTexts.push("changed");
+
+      // Stock T3 Code edits the message and knows no table of timed runs.
+      const { message: stockEdited } = changed.find(({ message }) => message.text === "second")!;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("seed:replaced:stock-edit"),
+            type: "message.updated",
+            threadId,
+            occurredAt: yield* DateTime.now,
+            payload: { ...stockEdited, text: "edited in stock T3 Code" },
+          },
+        ],
+      });
+      waitingTexts[waitingTexts.indexOf("second")] = "edited in stock T3 Code";
+      waitingTexts.push("second");
+      expect((yield* nextInterval).map(({ message }) => message.text)).toEqual(waitingTexts);
+
+      // The thread's turn reaches a usage limit. Nothing holds the queue, but nothing can start.
+      const limitedAt = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("seed:replaced:limit"),
+            type: "turn-item.updated",
+            threadId,
+            runId: activeRun.id,
+            occurredAt: limitedAt,
+            payload: {
+              id: TurnItemId.make("turn-item:replaced:limit"),
+              threadId,
+              runId: activeRun.id,
+              nodeId: activeRun.rootNodeId!,
+              providerThreadId: providerThread.id,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "failed",
+              title: null,
+              startedAt: limitedAt,
+              completedAt: limitedAt,
+              updatedAt: limitedAt,
+              type: "error",
+              failure: {
+                class: "usage_limit",
+                message: "Usage limit reached",
+                code: null,
+                retryable: null,
+                resetAt: "2026-07-01T12:00:00.000Z",
+              },
+            },
+          },
+          {
+            id: EventId.make("seed:replaced:limited"),
+            type: "run.updated",
+            threadId,
+            runId: activeRun.id,
+            occurredAt: limitedAt,
+            payload: { ...activeRun, status: "failed", completedAt: limitedAt },
+          },
+        ],
+      });
+      const limited = yield* nextInterval;
+      expect(limited.map(({ message }) => message.text)).toEqual(waitingTexts);
+      expect(limited.map(({ message }) => message.id)).toEqual(
+        expect.arrayContaining(changed.map(({ message }) => message.id)),
+      );
+      expect(limited.some(({ run }) => run.queueHeld === true)).toBe(false);
+
+      // Pointed at another thread, the task takes its waiting run out of the old one.
+      yield* addTask("second", { type: "interval", everyMs: 60_000 }, { threadId: otherThreadId });
+      const moved = yield* nextInterval;
+      expect(moved.map(({ message }) => message.text)).toEqual(
+        waitingTexts.filter((text) => text !== "second"),
+      );
+      expect((yield* taskNamed(second.id)).lastSkippedRun?.reason).toBe("next_run_due");
+
+      // The turn in the other thread ends without reading a steer, and its outcome is settled. The
+      // item stays unread for good and must not block the schedule.
+      const elsewhere = yield* threadManagement.getThreadRecords(otherThreadId, [
+        "runs",
+        "messages",
+        "turnItems",
+      ]);
+      const orphan = elsewhere.turnItems.find((item) => item.type === "user_message")!;
+      const orphanedAt = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("seed:replaced:orphan-run"),
+            type: "run.updated",
+            threadId: otherThreadId,
+            runId: elsewhere.runs[0]!.id,
+            occurredAt: orphanedAt,
+            payload: { ...elsewhere.runs[0]!, status: "interrupted", completedAt: orphanedAt },
+          },
+        ],
+      });
+      yield* addTask(
+        "second",
+        { type: "interval", everyMs: 60_000 },
+        { threadId: otherThreadId, sendMode: "auto" },
+      );
+      // Only the payload, which the scheduler reads. The status column would have it sent again.
+      yield* sql`UPDATE orchestration_v2_projection_turn_items
+        SET payload_json = json_set(payload_json, '$.inputIntent', 'steer', '$.status', 'pending')
+        WHERE turn_item_id = ${orphan.id}`;
+      yield* sql`UPDATE scheduled_tasks
+        SET pending_outcome_thread_id = NULL, pending_outcome_message_id = NULL
+        WHERE task_id = ${second.id}`;
+
+      // Stop holds everything that waits. The schedule still runs at its next time.
+      const stoppedAt = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("seed:replaced:stopped"),
+            type: "run.updated",
+            threadId,
+            runId: activeRun.id,
+            occurredAt: stoppedAt,
+            payload: { ...activeRun, status: "interrupted", completedAt: stoppedAt },
+          },
+          ...moved.map(({ run }) => ({
+            id: EventId.make(`seed:replaced:held:${run.id}`),
+            type: "run.updated" as const,
+            threadId,
+            runId: run.id,
+            occurredAt: stoppedAt,
+            payload: { ...run, queueHeld: true, queueHoldCause: "stopped" },
+          })),
+        ],
+      });
+      yield* nextInterval;
+      const { runs, messages } = yield* threadManagement.getThreadRecords(threadId, [
+        "runs",
+        "messages",
+      ]);
+      const started = runs.filter(
+        (run) => run.id !== activeRun.id && run.status !== "queued" && run.status !== "cancelled",
+      );
+      expect(started).toHaveLength(1);
+      const startedMessage = messages.find((message) => message.id === started[0]?.userMessageId);
+      expect(moved.map(({ message }) => message.id)).not.toContain(startedMessage?.id);
+      expect((yield* taskNamed(startedMessage!.scheduledTaskId!)).lastSkippedRun?.reason).toBe(
+        "next_run_due",
+      );
+      expect(
+        (yield* threadManagement.getThreadRecords(otherThreadId, ["messages"])).messages,
+      ).toHaveLength(elsewhere.messages.length + 1);
+    }).pipe(Effect.provide(serviceLayer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each([
+  { reset: "has passed", resetAt: "2026-07-01T09:02:30.000Z", waits: 1 },
+  { reset: "is unknown", resetAt: null, waits: 0 },
+] as const)("a waiting timed run starts alone once the thread's limit reset $reset", (limit) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+    const threadId = ThreadId.make("thread:limited");
+    const projectId = ProjectId.make("project-limited");
+    const sql = yield* SqlClient.SqlClient;
+    const { serviceLayer, runDueWork } = yield* polledService(sql);
+
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const { activeRun } = yield* seedRunningTurn(threadId, projectId);
+      yield* threadManagement.sendToThread({
+        commandId: CommandId.make("command:limited:person"),
+        projectId,
+        threadId,
+        messageId: MessageId.make("message:limited:person"),
+        text: "from a person",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        mode: "queue",
+      });
+      yield* decodeUpsertInput({
+        id: "scheduled-task:limited",
+        title: "Check progress",
+        prompt: "from the schedule",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId,
+        threadId,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      }).pipe(Effect.flatMap(service.upsert));
+      const nextInterval = TestClock.adjust("60 seconds").pipe(
+        Effect.andThen(untilRunsEnd(runDueWork, 1)),
+        Effect.andThen(waitingRuns(threadManagement, threadId)),
+        Effect.map((queue) =>
+          queue.map(({ run, message }) => ({ text: message.text, held: run.queueHeld === true })),
+        ),
+      );
+      const person = { text: "from a person", held: false };
+      const queue = [person, { text: "from the schedule", held: false }];
+      expect(yield* nextInterval).toEqual(queue);
+
+      const limitedAt = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("seed:limited:error"),
+            type: "turn-item.updated",
+            threadId,
+            runId: activeRun.id,
+            occurredAt: limitedAt,
+            payload: {
+              id: TurnItemId.make("turn-item:limited:error"),
+              threadId,
+              runId: activeRun.id,
+              nodeId: activeRun.rootNodeId!,
+              providerThreadId: activeRun.providerThreadId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "failed",
+              title: null,
+              startedAt: limitedAt,
+              completedAt: limitedAt,
+              updatedAt: limitedAt,
+              type: "error",
+              failure: {
+                class: "usage_limit",
+                message: "Usage limit reached",
+                code: null,
+                retryable: null,
+                resetAt: limit.resetAt,
+              },
+            },
+          },
+          {
+            id: EventId.make("seed:limited:run"),
+            type: "run.updated",
+            threadId,
+            runId: activeRun.id,
+            occurredAt: limitedAt,
+            payload: { ...activeRun, status: "failed", completedAt: limitedAt },
+          },
+        ],
+      });
+      for (let interval = 0; interval < limit.waits; interval++) {
+        expect(yield* nextInterval).toEqual(queue);
+        expect((yield* service.list()).tasks[0]?.lastSkippedRun?.reason).toBe(
+          "previous_run_waiting",
+        );
+      }
+      expect(yield* nextInterval).toEqual([person]);
+      expect((yield* service.list()).tasks[0]?.lastSkippedRun).toBeUndefined();
+    }).pipe(Effect.provide(serviceLayer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("an open list drops the skip note when a run older than the task's last one starts", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+    const threadId = ThreadId.make("thread:open-list");
+    const projectId = ProjectId.make("project-open-list");
+    const sql = yield* SqlClient.SqlClient;
+    const { serviceLayer, runDueWork } = yield* polledService(sql);
+
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* seedRunningTurn(threadId, projectId);
+      const { task } = yield* decodeUpsertInput({
+        id: "scheduled-task:open-list",
+        title: "Check progress",
+        prompt: "Check progress",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId,
+        threadId,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      }).pipe(Effect.flatMap(service.upsert));
+      const nextInterval = TestClock.adjust("60 seconds").pipe(
+        Effect.andThen(untilRunsEnd(runDueWork, 1)),
+      );
+      yield* nextInterval;
+      yield* service.runNow({ id: task.id });
+      yield* nextInterval;
+      const waiting = yield* waitingRuns(threadManagement, threadId);
+      const move = Effect.fnUntraced(function* (
+        run: (typeof waiting)[number]["run"],
+        status: "completed" | "running",
+      ) {
+        const at = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`seed:open-list:${run.id}:${status}`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: at,
+              payload: {
+                ...run,
+                status,
+                queuePosition: null,
+                startedAt: at,
+                completedAt: status === "completed" ? at : null,
+              },
+            },
+          ],
+        });
+      });
+      const listed = service.subscribeList().pipe(Stream.map(({ tasks }) => tasks[0]));
+
+      // "Run now" is the task's last run. Once it has ended, nothing follows the older timed run.
+      yield* move(waiting.find(({ message }) => message.id.endsWith(":manual"))!.run, "completed");
+      yield* listed.pipe(
+        Stream.filter((current) => current?.lastRunInProgress !== true),
+        Stream.runHead,
+      );
+
+      const opened = yield* Deferred.make<void>();
+      const dropped = yield* listed.pipe(
+        Stream.tap((current) =>
+          current?.lastSkippedRun?.reason === "previous_run_waiting"
+            ? Deferred.succeed(opened, undefined)
+            : Effect.void,
+        ),
+        Stream.filter((current) => current?.lastSkippedRun === undefined),
+        Stream.runHead,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(opened);
+      yield* move(waiting.find(({ message }) => message.id.endsWith(":scheduled"))!.run, "running");
+      yield* Fiber.join(dropped);
+    }).pipe(Effect.provide(serviceLayer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a timed run that replaces a held one right after Stop does not start", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+    const threadId = ThreadId.make("thread:stopping");
+    const projectId = ProjectId.make("project-stopping");
+    const sql = yield* SqlClient.SqlClient;
+    const { serviceLayer, runDueWork } = yield* polledService(sql);
+
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const { activeRun } = yield* seedRunningTurn(threadId, projectId);
+      const save = (prompt: string) =>
+        decodeUpsertInput({
+          id: "scheduled-task:stopping",
+          title: "Check progress",
+          prompt,
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId,
+          threadId,
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        }).pipe(Effect.flatMap(service.upsert));
+      const nextInterval = TestClock.adjust("60 seconds").pipe(
+        Effect.andThen(untilRunsEnd(runDueWork, 1)),
+        Effect.andThen(waitingRuns(threadManagement, threadId)),
+      );
+      yield* save("before Stop");
+      const [waiting] = yield* nextInterval;
+
+      // Stop is recorded and holds the queue at once. The turn goes on until its provider ends it.
+      const stoppedAt = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("seed:stopping:request"),
+            type: "turn-item.updated",
+            threadId,
+            runId: activeRun.id,
+            occurredAt: stoppedAt,
+            payload: {
+              id: TurnItemId.make("turn-item:stopping:request"),
+              threadId,
+              runId: activeRun.id,
+              nodeId: activeRun.rootNodeId!,
+              providerThreadId: activeRun.providerThreadId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "completed",
+              title: "Interrupt requested",
+              startedAt: stoppedAt,
+              completedAt: stoppedAt,
+              updatedAt: stoppedAt,
+              type: "run_interrupt_request",
+              message: "Stopped by user",
+            },
+          },
+          {
+            id: EventId.make("seed:stopping:held"),
+            type: "run.updated",
+            threadId,
+            runId: waiting!.run.id,
+            occurredAt: stoppedAt,
+            payload: { ...waiting!.run, queueHeld: true, queueHoldCause: "stopped" },
+          },
+        ],
+      });
+      yield* save("after Stop");
+
+      const replaced = yield* nextInterval;
+      expect(replaced.map(({ message }) => message.text)).toEqual(["after Stop"]);
+      expect(replaced[0]?.run).toMatchObject({ queueHeld: true, queueHoldCause: "stopped" });
+    }).pipe(Effect.provide(serviceLayer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("keeps one queued occurrence of a recurring task while its bound thread is busy", () =>
   Effect.gen(function* () {
     const startIso = "2026-07-01T09:00:00.000Z";
@@ -61,7 +727,6 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
     const projectId = ProjectId.make("project-busy-thread");
 
     const runDueWork = yield* Ref.make<Effect.Effect<void>>(Effect.void);
-    const outcomeDuringLookup = yield* Ref.make(false);
     const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
     const sentNow: Array<RunId> = [];
     const sql = yield* SqlClient.SqlClient;
@@ -104,18 +769,6 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
                 steered ? Effect.sync(() => void sentNow.push(input.queuedRunId)) : Effect.void,
               ),
             ),
-        getThreadRecords: (id, fields, filter) =>
-          Effect.gen(function* () {
-            if (
-              fields.some((field) => field === "messages") &&
-              (yield* Ref.get(outcomeDuringLookup))
-            ) {
-              yield* Ref.set(outcomeDuringLookup, false);
-              yield* sql`UPDATE scheduled_tasks SET last_run_status = 'failed',
-                last_run_error = 'Provider failed' WHERE task_id = 'scheduled-task:busy-thread'`;
-            }
-            return yield* real.getThreadRecords(id, fields, filter);
-          }).pipe(Effect.orDie),
       }),
     });
 
@@ -217,8 +870,8 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
           ),
         );
       const queuedOccurrences = queuedOccurrencesOf(task.id);
-      expect(yield* queuedOccurrences).toBe(1);
       // Skipped intervals still move the schedule forward.
+      expect(yield* queuedOccurrences).toBe(1);
       const [listed] = (yield* service.list()).tasks;
       expect(Date.parse(listed?.nextRunAt ?? "")).toBeGreaterThan(
         Date.parse("2026-07-01T09:03:03.000Z"),
@@ -234,24 +887,31 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
         (provider_turn_id, provider_thread_id, thread_id, node_id, ordinal, status, payload_json)
         VALUES ('provider-turn:old', 'provider-thread:old', ${threadId}, 'node:old', 0, 'completed', '{}')`;
-      yield* runPoll();
+      yield* untilRunsEnd(Effect.flatten(Ref.get(runDueWork)), 1);
       yield* sql`DELETE FROM orchestration_v2_projection_provider_turns
         WHERE provider_turn_id = 'provider-turn:old'`;
       expect(sentNow).toHaveLength(1);
+      // The skip said that this copy still waited, which it no longer does.
+      expect(listed?.lastSkippedRun?.reason).toBe("previous_run_waiting");
+      expect((yield* service.list()).tasks[0]?.lastSkippedRun).toBeUndefined();
 
       // Promotion removed the queued run while the unread steer is still in flight; the next
-      // interval sees the unread steer and does not enqueue a second copy.
+      // interval sees the unread steer and does not enqueue a second copy, also after a "Run now".
+      yield* service.runNow({ id: task.id });
       yield* TestClock.adjust("61 seconds");
       yield* runPoll();
       const recordsAfterSteer = yield* threadManagement.getThreadRecords(threadId, ["messages"]);
       expect(
         recordsAfterSteer.messages.filter((message) => message.scheduledTaskId === task.id),
-      ).toHaveLength(1);
+      ).toHaveLength(2);
+      expect((yield* service.list()).tasks[0]?.lastSkippedRun?.reason).toBe(
+        "previous_steer_unread",
+      );
 
       // The provider declines the steer and its message returns to a held queue.
       yield* effectWorker.drain();
-      const declinedMessage = recordsAfterSteer.messages.find(
-        (message) => message.scheduledTaskId === task.id,
+      const declinedMessage = recordsAfterSteer.messages.find((message) =>
+        message.id.endsWith(":scheduled"),
       )!;
       const heldRunId = RunId.make("run:held-requeued");
       yield* eventSink.write({
@@ -262,39 +922,36 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
             threadId,
             occurredAt: yield* DateTime.now,
             payload: makeRun(threadId, heldRunId, yield* DateTime.now, {
-              ordinal: 3,
+              ordinal: 10,
               status: "queued",
               queuePosition: 1,
               queueHeld: true,
               userMessageId: declinedMessage.id,
             }),
           },
+          {
+            id: EventId.make("seed:busy:steer-requeued-message"),
+            type: "message.updated",
+            threadId,
+            occurredAt: yield* DateTime.now,
+            payload: { ...declinedMessage, runId: heldRunId },
+          },
         ],
       });
       yield* service.upsert({ ...input, sendMode: "queue" });
       yield* TestClock.adjust("61 seconds");
-      yield* runPoll();
+      yield* untilRunsEnd(Effect.flatten(Ref.get(runDueWork)), 1);
       const [blocked] = (yield* service.list()).tasks;
-      expect(blocked?.lastRunStatus).toBe("failed");
-      expect(blocked?.lastRunError).toBe(
-        "A previous occurrence is held in the thread queue. Resume or remove it to run this task again.",
-      );
+      // A newer copy would wait behind the same turn, so the held one stays until that ends.
+      expect(blocked?.lastRunStatus).toBe("succeeded");
+      expect(blocked?.lastRunError).toBeNull();
+      expect(blocked?.lastSkippedRun?.reason).toBe("previous_run_waiting");
+      expect(
+        (yield* waitingRuns(threadManagement, threadId)).map(({ message }) => message.id),
+      ).toEqual([declinedMessage.id]);
       expect(yield* queuedOccurrences).toBe(1);
 
-      // The prior run can finish while the poll is looking up its held occurrence.
-      yield* sql`UPDATE scheduled_tasks SET last_run_status = 'succeeded', last_run_error = NULL
-        WHERE task_id = ${task.id}`;
-      yield* Ref.set(outcomeDuringLookup, true);
-      yield* TestClock.adjust("61 seconds");
-      yield* runPoll();
-      const [raced] = (yield* service.list()).tasks;
-      expect(raced?.lastRunStatus).toBe("failed");
-      expect(raced?.lastRunError).toBe("Provider failed");
-      expect(Date.parse(raced?.nextRunAt ?? "")).toBeGreaterThan(
-        Date.parse(blocked?.nextRunAt ?? ""),
-      );
-
-      // Run now is an explicit request, so it still queues behind the held one.
+      // Run now is an explicit request, so it still queues behind the waiting one.
       yield* service.runNow({ id: task.id });
       expect(yield* queuedOccurrences).toBe(2);
 
@@ -645,9 +1302,12 @@ it.effect(
         );
 
         yield* TestClock.adjust("61 seconds");
-        yield* Effect.flatten(Ref.get(runDueWork));
+        yield* untilRunsEnd(Effect.flatten(Ref.get(runDueWork)), 1);
 
         expect(yield* Ref.get(sends)).toBe(0);
+        expect((yield* service.list()).tasks[0]?.lastSkippedRun?.reason).toBe(
+          "previous_run_background_work",
+        );
       }).pipe(Effect.provide(serviceLayer));
     }),
 );

@@ -72,10 +72,43 @@ const peerSendUploads: ForkMigration = [
   ),
 ];
 
+// The runs that a task's schedule sent. One with no row was sent some other way, or a person edited
+// it while it waited. `thread_id` is empty for one that made its own thread. `skipped_by` is the message
+// that runs in place of one that was skipped, which may never have been sent. `prompt` is the text sent:
+// stock T3 Code edits a message without touching this table.
+const timedOccurrences: ForkMigration = [
+  11,
+  "TimedOccurrences",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE fork_timed_occurrences (
+        message_id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        thread_id TEXT,
+        sent_at TEXT NOT NULL,
+        prompt TEXT,
+        skipped_by TEXT,
+        skip_reason TEXT
+      )
+    `;
+    yield* sql`
+      CREATE INDEX fork_timed_occurrences_task_idx ON fork_timed_occurrences(task_id, sent_at)
+    `;
+    yield* sql`
+      CREATE TRIGGER fork_timed_occurrences_forget
+      AFTER DELETE ON scheduled_tasks
+      BEGIN
+        DELETE FROM fork_timed_occurrences WHERE task_id = OLD.task_id;
+      END
+    `;
+  }),
+];
+
 /** The fork's own migrations, in id order. A reference so that tests can supply their own. */
 export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
   "t3/persistence/ForkMigrations",
-  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads] },
+  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads, timedOccurrences] },
 );
 
 /**

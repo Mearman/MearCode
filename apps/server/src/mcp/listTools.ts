@@ -147,6 +147,7 @@ const LIST_TOOLS = {
       nextRunAt: "shown",
       lastRunStatus: "shown",
       lastRunQueued: "set",
+      lastSkippedRun: "set",
       // A bearer URL.
       webhookUrl: "withheld",
       webhookSignature: "shown",

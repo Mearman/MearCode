@@ -76,6 +76,7 @@ import {
   SCHEDULED_TASK_SEND_MODE_COPY,
   SCHEDULED_TASK_SEND_MODES,
 } from "@t3tools/client-runtime/scheduled-task-send-mode";
+import { scheduledTaskSkippedRunNote } from "@t3tools/client-runtime/scheduled-task-skipped-run";
 import {
   isAtomCommandInterrupted,
   atomCommandFailureMessage,
@@ -1085,6 +1086,9 @@ function ScheduledTaskRow({
             </span>
           ) : null}
           {task.lastRunError ? <span className="text-destructive">{task.lastRunError}</span> : null}
+          {task.lastSkippedRun ? (
+            <span>{scheduledTaskSkippedRunNote(task.lastSkippedRun, messages)}</span>
+          ) : null}
         </div>
       }
       control={
