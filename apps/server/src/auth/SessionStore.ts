@@ -854,9 +854,7 @@ const make = Effect.gen(function* () {
   const lacksValidSignature: SessionStore["Service"]["lacksValidSignature"] = (token) =>
     devAuth?.matches(token)
       ? Effect.succeed(false)
-      : openToken(token, { malformed: () => true, badlySigned: () => true }).pipe(
-          Effect.match({ onFailure: () => true, onSuccess: () => false }),
-        );
+      : openToken(token, { malformed: () => true, badlySigned: () => true }).pipe(Effect.isFailure);
 
   const verify: SessionStore["Service"]["verify"] = Effect.fn("SessionStore.verify")(
     function* (token) {

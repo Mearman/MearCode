@@ -44,11 +44,15 @@ const makeFindEarlyAnswer = (config: Partial<FindMyWay.RouterConfig>) => {
   const routes = FindMyWay.make<EarlyAnswer>(config);
   HttpApi.reflect(EnvironmentHttpApi, {
     onGroup: () => {},
-    onEndpoint: ({ group, endpoint, middleware }) =>
+    onEndpoint: ({ group, endpoint }) =>
       routes.on(
         endpoint.method,
         routerPath(endpoint.path),
-        earlyAnswerOf(group.identifier, endpoint, middleware.has(EnvironmentAuthenticatedAuth)),
+        earlyAnswerOf(
+          group.identifier,
+          endpoint,
+          endpoint.middlewares.has(EnvironmentAuthenticatedAuth),
+        ),
       ),
   });
   routes.on("GET", "/ws", "refuse-upgrade");
