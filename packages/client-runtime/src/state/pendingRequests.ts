@@ -487,6 +487,16 @@ export function createPendingRequestAtoms<R, E>(input: {
     }),
   );
 
+  /** Whether a request of the thread was answered on this device since the last read. */
+  const answeredAtomFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    return Atom.make((get) => {
+      const answered = get(answeredRequestsAtom);
+      const readSequence = get(answerAtomFamily(key))?.snapshotSequence ?? 0;
+      return (requestId: string) => answeredSince(answered, ref, requestId, readSequence);
+    });
+  });
+
   // The thread's stream wins once it has applied everything the read saw.
   const pendingRequestsAtomFamily = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
@@ -585,6 +595,7 @@ export function createPendingRequestAtoms<R, E>(input: {
     },
     pendingReadAtom: (ref: ScopedThreadRef) => readAtomFamily(threadKey(ref)),
     waitingRequestsAtom: (ref: ScopedThreadRef) => waitingRequestsAtomFamily(threadKey(ref)),
+    answeredAtom: (ref: ScopedThreadRef) => answeredAtomFamily(threadKey(ref)),
     pendingRequestsAtom: (ref: ScopedThreadRef) => pendingRequestsAtomFamily(threadKey(ref)),
     waitingCardsAtom: (ref: ScopedThreadRef) => waitingCardsAtomFamily(threadKey(ref)),
   };
