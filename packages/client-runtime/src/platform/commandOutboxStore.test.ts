@@ -159,6 +159,7 @@ it.effect("adds each run of the server that is reached to attempted entries only
     yield* before.update(() => [
       entry("sent", { state: "attempted", cursors: [{ eventLogId: "one", sequence: 5 }] }),
       entry("waiting"),
+      entry("imported", { state: "attempted" }),
       entry("elsewhere", { state: "attempted", environmentId: EnvironmentId.make("other") }),
     ]);
     yield* before.recordReached(ENVIRONMENT, { eventLogId: "one", snapshotSequence: 7 });
@@ -177,12 +178,13 @@ it.effect("adds each run of the server that is reached to attempted entries only
       ],
       [],
       [],
+      [],
     ]);
 
     // Later attempts of an entry that went back to waiting start from nothing.
     yield* store.update((stored) =>
       stored.map((stale) => ({ ...stale, state: "waiting" as const, cursors: [] })),
     );
-    expect((yield* read(start())).entries.map(({ cursors }) => cursors)).toEqual([[], [], []]);
+    expect((yield* read(start())).entries.map(({ cursors }) => cursors)).toEqual([[], [], [], []]);
   }),
 );

@@ -996,6 +996,8 @@ describe("settle and snooze while the environment is offline", () => {
   it.effect.each([
     ["names a finished run that the list leaves out", "completed", HIDDEN, true],
     ["names it on stock too", "completed", HIDDEN, false],
+    ["names a run queued behind the one shown, for the server to decide", "queued", HIDDEN, true],
+    ["names that run on stock too", "queued", HIDDEN, false],
     ["is dropped when a run has started that the list does not show yet", "running", null, true],
     ["is dropped then on stock too", "running", null, false],
   ] as const)("a settle %s", ([, status, expected, own]) =>
