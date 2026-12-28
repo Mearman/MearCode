@@ -373,6 +373,13 @@ export function applyServerConfigProjection(
         if (payload.refusedUpdates !== undefined) {
           next = { ...next, refusedUpdates: payload.refusedUpdates };
         }
+        if (payload.blockedPaths !== undefined) {
+          const { blockedPaths: _previous, ...rest } = next;
+          next =
+            payload.blockedPaths.length === 0
+              ? rest
+              : { ...rest, blockedPaths: payload.blockedPaths };
+        }
         if (payload.remoteOpenTargets !== undefined) {
           next = {
             ...next,

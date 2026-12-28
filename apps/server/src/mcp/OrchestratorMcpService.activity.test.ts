@@ -691,6 +691,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           | "activeRunId"
           | "activityRunStatus"
           | "lastErrorClass"
+          | "runLiveness"
           | "usageLimitResetAt"
         > = {
           status: "running",
@@ -863,6 +864,21 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           const awaiting = yield* service.readThread(makeScope(), { threadId: parentThreadId });
           expect(awaiting.thread.status).toBe("waiting");
           expect(awaiting.thread.latestRunId).toBe(activeRunId);
+
+          const runLiveness = {
+            state: "quiet",
+            since: "2026-03-09T10:00:00.000Z",
+            lastSeen: { type: "command_execution", label: "make all", running: true as const },
+          };
+          shellState = {
+            status: "running",
+            latestRunId: activeRunId,
+            activeRunId,
+            activityRunStatus: "running",
+            runLiveness,
+          };
+          const quiet = yield* service.readThread(makeScope(), { threadId: parentThreadId });
+          expect(quiet.thread.liveness).toEqual(runLiveness);
 
           currentRuns = [makeRun({ id: activeRunId, ordinal: 1, status: "failed" })];
           shellState = {

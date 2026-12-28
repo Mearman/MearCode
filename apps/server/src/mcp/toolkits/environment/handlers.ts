@@ -13,6 +13,7 @@ import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
+import * as BlockedPaths from "../../../process/blockedPaths.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
@@ -21,7 +22,8 @@ import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { readCaller, unavailable } from "../../threadAccess.ts";
+import { assertNotLinked } from "../../linkOrigin.ts";
+import { assertFullAccess, readCaller, settingsFailure, unavailable } from "../../threadAccess.ts";
 import { EnvironmentToolkit } from "./tools.ts";
 
 function cutInstructions(text: string, limit: number) {
@@ -309,7 +311,16 @@ const access = Effect.gen(function* () {
 export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
   t3_environment_read: McpToolAccess.reads(() =>
     Effect.gen(function* () {
-      const { descriptor, settings } = yield* access;
+      const { descriptor, settings, ...caller } = yield* access;
+      // The same callers as may change the environment.
+      const seesPaths = yield* assertNotLinked(caller, "see blocked paths").pipe(
+        Effect.andThen(assertFullAccess(caller, "Blocked paths need full access.")),
+        Effect.isSuccess,
+      );
+      const blockedPaths = BlockedPaths.visibleTo(
+        seesPaths,
+        (yield* BlockedPaths.BlockedPaths).current(),
+      );
       const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
       return {
         environmentId: descriptor.environmentId,
@@ -318,6 +329,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         platform: descriptor.platform,
         preferences: preferences(current),
         machine: yield* machine,
+        ...(blockedPaths.length === 0 ? {} : { blockedPaths }),
       };
     }),
   ),
@@ -330,7 +342,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         yield* check;
         const { settings } = yield* access;
         return preferences(
-          yield* settings.updateSettings(patch).pipe(Effect.mapError(unavailable)),
+          yield* settings.updateSettings(patch).pipe(Effect.mapError(settingsFailure)),
         );
       });
       return yield* scope.thread === undefined
@@ -372,7 +384,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
                 );
           const saved = yield* settings
             .updateProjectMcpServer(projectId, name, entry)
-            .pipe(Effect.mapError(unavailable));
+            .pipe(Effect.mapError(settingsFailure));
           return mcpServersView(saved, projectId);
         }
         const config =
@@ -385,7 +397,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
             Effect.mapError((error) =>
               error._tag === "ProviderMcpSignInError"
                 ? new OrchestratorMcpFailure({ code: "orchestration_error", message: error.detail })
-                : unavailable(),
+                : settingsFailure(error),
             ),
           );
         return mcpServersView(saved, undefined);

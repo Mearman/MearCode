@@ -26,9 +26,11 @@ import type { DeviceListInput } from "@t3tools/contracts/device";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,
+  type OrchestrationV2ResolveCommandInput,
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProjectMutation } from "@t3tools/contracts/project";
+import { McpGatewaySignOutInput } from "@t3tools/contracts/provider";
 import { ProviderInstanceMutation } from "@t3tools/contracts/providerInstance";
 import { RpcScopeAuthorization, WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
 import { SecretRequestAnswerInput, SecretStorePastedInput } from "@t3tools/contracts/secretRequest";
@@ -42,13 +44,17 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
-import { isProviderSignOutPrompt } from "../orchestration-v2/CommandPolicy.ts";
+import {
+  commandSignsProviderOut,
+  isProviderSignOutPrompt,
+} from "../orchestration-v2/CommandPolicy.ts";
 
 type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 
 export const RPC_REQUIRED_SCOPES = {
   ...CLIENT_GUARDED_RPC_SCOPES,
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: AuthOrchestrationOperateScope,
+  [ORCHESTRATION_V2_WS_METHODS.resolveCommand]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,
@@ -313,6 +319,7 @@ const requiredScopesForSettingsUpdate = (payload: unknown) => {
     : [...new Set([...scopes, AuthProvidersManageScope])];
 };
 
+const decodeGatewaySignOut = Schema.decodeUnknownSync(Schema.toType(McpGatewaySignOutInput));
 const decodeProjectMutation = Schema.decodeUnknownSync(ProjectMutation);
 const decodeAssetCreateUrlInput = Schema.decodeUnknownSync(AssetCreateUrlInput);
 const decodeSecretRequestAnswer = Schema.decodeUnknownSync(SecretRequestAnswerInput);
@@ -327,21 +334,10 @@ const sendsProviderSignOutPrompt = (method: string, payload: unknown): boolean =
     const message = (payload as OrchestrationV2ThreadLaunchInput).initialMessage;
     return message !== undefined && isProviderSignOutPrompt(message);
   }
-  if (method !== ORCHESTRATION_V2_WS_METHODS.dispatchCommand) return false;
-  const command = payload as OrchestrationV2Command;
-  switch (command.type) {
-    case "message.dispatch":
-      return isProviderSignOutPrompt(command);
-    case "queued-run.edit":
-      return (
-        command.attachments !== undefined &&
-        isProviderSignOutPrompt({ text: command.text, attachments: command.attachments })
-      );
-    case "delegated_task.request":
-      return isProviderSignOutPrompt({ text: command.task, attachments: [] });
-    default:
-      return false;
-  }
+  return (
+    method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand &&
+    commandSignsProviderOut(payload as OrchestrationV2Command)
+  );
 };
 
 const requiredScopesForRpcCall = (
@@ -366,6 +362,13 @@ const requiredScopesForRpcCall = (
     ];
   }
   if (method === WS_METHODS.serverUpdateSettings) return requiredScopesForSettingsUpdate(payload);
+  // Without what the save needs, the sign-in would be gone and the save refused.
+  if (method === WS_METHODS.mcpGatewaySignOut) {
+    const { forSave } = decodeGatewaySignOut(payload);
+    const forSaveScopes =
+      forSave === undefined ? [] : requiredScopesForServerSettingsPatch(forSave);
+    return [...new Set([AuthProvidersManageScope, ...forSaveScopes])];
+  }
   // These send the credential they are given to a URL the caller names, as a saved setting would.
   if (
     (method === WS_METHODS.deviceSimlockIdentity ||
@@ -388,6 +391,13 @@ const requiredScopesForRpcCall = (
   }
   if (method === WS_METHODS.projectsMutate) {
     return requiredScopesForProjectMutation(decodeProjectMutation(payload));
+  }
+  // Refused before the id is read, so the answer says nothing about it.
+  if (method === ORCHESTRATION_V2_WS_METHODS.resolveCommand) {
+    const { extraScope } = payload as OrchestrationV2ResolveCommandInput;
+    return extraScope === undefined
+      ? [AuthOrchestrationOperateScope]
+      : [AuthOrchestrationOperateScope, extraScope];
   }
   const guarded = clientRpcRequiredScopes(method, payload);
   const scopes = guarded.length > 0 ? guarded : [requiredScopeForRpcMethod(method)];

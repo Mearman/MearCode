@@ -7,6 +7,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -14,6 +15,14 @@ import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import {
+  afterCall,
+  type BlockedListing,
+  BlockedPaths,
+  isAtOrBelow,
+  type PlaceState,
+  stateOfCode,
+} from "../process/blockedPaths.ts";
 import {
   decodeInfo,
   type encodeInfo,
@@ -71,6 +80,11 @@ export const AnswerDeadline = Context.Reference<Effect.Effect<void>>(
   },
 );
 
+/** How long a path that a read timed out on has to answer. Counts real time, as disks do. */
+const pathDeadline = Effect.sleep("5 seconds").pipe(
+  Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+);
+
 /** The file system of the server's own folders, when the scanner's reads another way. */
 export const OwnFileSystem = Context.Reference<FileSystem.FileSystem | undefined>(
   "t3/project/ScannerFiles/OwnFileSystem",
@@ -115,6 +129,8 @@ const START_RETRY_MS = 60_000;
 const MAX_UNREAPED_HELPERS = 4;
 const START_DEADLINE_MS = 30_000;
 const IDLE_TIMEOUT_MS = 60_000;
+// Each dead path keeps a thread of the process that waits for it, and must not hold up the others.
+const PROBER_ENVIRONMENT = { UV_THREADPOOL_SIZE: "64" };
 
 interface Helper {
   readonly process: NodeChildProcess.ChildProcess;
@@ -130,6 +146,9 @@ export const makeHelperClient = (host: {
   readonly executable: string;
   readonly isExecutable: boolean;
   readonly environment: NodeJS.ProcessEnv;
+  readonly platform: NodeJS.Platform;
+  readonly blockedPaths: BlockedPaths;
+  readonly startDeadlineMs: number;
 }) => {
   // In a bundle import.meta.url is bin.mjs; development and tests use this source module.
   const entry = NodeURL.fileURLToPath(
@@ -143,7 +162,7 @@ export const makeHelperClient = (host: {
   let closed = false;
   const stalledPaths = new Map<string, number>();
 
-  const start = (): Helper => {
+  const start = (extraEnvironment: NodeJS.ProcessEnv = {}): Helper => {
     const child = NodeChildProcess.spawn(
       host.executable,
       [...(host.isExecutable ? [] : [entry]), "__scanner-files"],
@@ -151,16 +170,17 @@ export const makeHelperClient = (host: {
         stdio: ["ignore", "ignore", "ignore", "ipc"],
         serialization: "advanced",
         windowsHide: true,
-        env: { ...host.environment, ELECTRON_RUN_AS_NODE: "1" },
+        env: { ...host.environment, ...extraEnvironment, ELECTRON_RUN_AS_NODE: "1" },
       },
     );
     const asked: Helper["asked"] = new Map();
     const ready = Promise.withResolvers<boolean>();
-    const startTimer = setTimeout(() => ready.resolve(false), START_DEADLINE_MS);
+    const startTimer = setTimeout(() => ready.resolve(false), host.startDeadlineMs);
     startTimer.unref();
     const started: Helper = { process: child, ready: ready.promise, asked };
     const ended = () => {
       if (helper === started) helper = undefined;
+      if (prober === started) prober = undefined;
       clearTimeout(startTimer);
       ready.resolve(false);
       for (const waiting of asked.values()) waiting(undefined);
@@ -221,6 +241,94 @@ export const makeHelperClient = (host: {
     }
     return false;
   };
+
+  // A read that timed out went with its helper, and may have been slow rather than stuck: a query
+  // that takes long, or a large file. So the path itself is asked for in a helper of its own, which
+  // is not killed: an answer that takes until the path works again is what ends the listing.
+  let prober: Helper | undefined;
+  let proberIdleTimer: ReturnType<typeof setTimeout> | undefined;
+  const discardProber = (failed: Helper) => {
+    if (prober === failed) prober = undefined;
+    failed.process.kill("SIGKILL");
+    if (failed.process.connected) failed.process.disconnect();
+    failed.process.unref();
+  };
+  // Kept between the rechecks of a path that answers with an error: each start loads the server.
+  const scheduleProberStop = () => {
+    clearTimeout(proberIdleTimer);
+    proberIdleTimer = setTimeout(() => {
+      if (prober !== undefined && prober.asked.size === 0) discardProber(prober);
+    }, IDLE_TIMEOUT_MS);
+    proberIdleTimer.unref();
+  };
+  const probing = new Set<string>();
+  // Untraced: a recheck repeats it for as long as the path is blocked.
+  const touch = Effect.fnUntraced(function* (path: string) {
+    if (closed) return "usable" as const;
+    const current = (prober ??= start(PROBER_ENVIRONMENT));
+    const reply = yield* Effect.callback<ScannerFileReply | undefined>((resume) => {
+      const id = nextId++;
+      current.asked.set(id, (answer) => resume(Effect.succeed(answer)));
+      void current.ready.then((ready) => {
+        if (!ready) {
+          current.asked.delete(id);
+          discardProber(current);
+          return resume(Effect.undefined);
+        }
+        if (current.asked.has(id)) {
+          current.process.send({ id, request: { op: "touch", path } }, () => {});
+        }
+      });
+      return Effect.sync(() => void current.asked.delete(id));
+    });
+    if (current.asked.size === 0) scheduleProberStop();
+    if (closed) return "usable" as const;
+    if (reply === undefined || "ready" in reply) return "unknown" as const;
+    if (!("error" in reply)) return "usable" as const;
+    return reply.error.tag === "NotFound"
+      ? ("usable" as const)
+      : stateOfCode(reply.error.code, host.platform);
+  });
+
+  const listIfStuck = Effect.fnUntraced(
+    function* (path: string) {
+      if ([...probing].some((other) => isAtOrBelow(path, other))) return;
+      probing.add(path);
+      const place = { path, operation: "find-sessions" as const };
+      let listed: BlockedListing | undefined;
+      const asked = touch(path);
+      const answer = yield* Effect.forkChild(asked, { startImmediately: true });
+      const waited = Effect.promise(() => prober?.ready ?? Promise.resolve(false)).pipe(
+        Effect.flatMap((ready) => (ready ? pathDeadline : Effect.never)),
+        Effect.andThen(
+          Effect.sync(() => {
+            listed = host.blockedPaths.report({ ...place, cause: "stalled" });
+          }),
+        ),
+        Effect.andThen(Effect.never),
+      );
+      const state = yield* Effect.raceFirst(Fiber.join(answer), waited);
+      // A path that was stuck and is not any more may be read again at once. One that was only slow
+      // stays skipped: another slow read would end the helper that others read with.
+      const answered = (next: PlaceState) =>
+        Effect.sync(() => {
+          if (next === "usable") stalledPaths.delete(path);
+        });
+      yield* Effect.suspend(() => (listed === undefined ? Effect.void : answered(state)));
+      yield* afterCall({
+        place,
+        state,
+        listed,
+        listsRefusals: false,
+        recheck: Effect.tap(asked, answered),
+      }).pipe(Effect.provideService(BlockedPaths, host.blockedPaths));
+    },
+    (effect, path) =>
+      Effect.ensuring(
+        effect,
+        Effect.sync(() => void probing.delete(path)),
+      ),
+  );
 
   /** Fails a read of `path` as stalled, and says so to whoever asked. */
   const stalled = (path: string, method: string) =>
@@ -294,6 +402,7 @@ export const makeHelperClient = (host: {
               return "timedOut" as const;
             }),
           ),
+          Effect.tap(() => Effect.forkDetach(listIfStuck(path), { startImmediately: true })),
           Effect.interruptible,
         ),
       ),
@@ -335,6 +444,8 @@ export const makeHelperClient = (host: {
     const current = helper;
     helper = undefined;
     current?.process.kill("SIGKILL");
+    clearTimeout(proberIdleTimer);
+    if (prober !== undefined) discardProber(prober);
   };
 
   return {
@@ -476,6 +587,9 @@ export const layer = Layer.effectContext(
       executable: yield* HostProcess.ExecutablePath,
       isExecutable: yield* HostProcess.IsExecutable,
       environment: yield* HostProcess.Environment,
+      platform: yield* HostProcess.Platform,
+      blockedPaths: yield* BlockedPaths,
+      startDeadlineMs: START_DEADLINE_MS,
     });
     yield* Effect.addFinalizer(() => Effect.sync(client.close));
     return Context.make(FileSystem.FileSystem, makeFileSystem(client, inProcess)).pipe(

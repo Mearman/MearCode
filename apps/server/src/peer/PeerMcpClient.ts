@@ -307,9 +307,9 @@ const make = Effect.gen(function* () {
       return sessionId;
     },
     // Only the handshake is bounded: a forwarded tool call may wait for minutes.
-    (effect, { url }) =>
+    (effect) =>
       effect.pipe(
-        Effect.timeout(PeerLinks.probeTimeout(url)),
+        Effect.timeout(PeerLinks.PROBE_TIMEOUT),
         Effect.catchTags({
           HttpClientError: (cause) => Effect.fail(new PeerSessionNotStarted({ cause })),
           TimeoutError: (cause) => Effect.fail(new PeerSessionNotStarted({ cause })),

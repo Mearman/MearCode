@@ -1,3 +1,4 @@
+import { isProvisionalTurnItem } from "@t3tools/client-runtime/state/opening-thread";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
@@ -1145,6 +1146,7 @@ function UserTimelineRow({
   // Touch shows actions all the time, and narrow lanes have no room beside the
   // bubble, so both keep the actions on their own line.
   const floatActions = row.groupedWithNext === true && !coarsePointer;
+  const provisional = isProvisionalTurnItem(row.projectedItem?.item);
   const messageActions = (
     <div
       className={cn(
@@ -1168,7 +1170,7 @@ function UserTimelineRow({
         {typeof revertTurnCount === "number" && (
           <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
         )}
-        {copyText && (
+        {copyText && !provisional && (
           <MessageCopyButton
             text={contextClipboardFragment ? copyText : plainText}
             {...(contextClipboardFragment
@@ -1182,8 +1184,10 @@ function UserTimelineRow({
           />
         )}
         <MessageLinkButton messageId={row.message.id} />
-        {fileCardsOnly || audioOnly ? null : <UserMessageReplyButton row={row} text={body.text} />}
-        {promptLink !== null && (
+        {fileCardsOnly || audioOnly || provisional ? null : (
+          <UserMessageReplyButton row={row} text={body.text} />
+        )}
+        {promptLink !== null && !provisional && (
           <MessageCopyButton
             text={promptLink}
             label={gt`Copy prompt link`}
@@ -1712,6 +1716,7 @@ const UserMessageBody = memo(function UserMessageBody(props: {
     <AssistantCitationSource
       messageId={props.row.message.id}
       {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
+      provisional={isProvisionalTurnItem(props.row.projectedItem?.item)}
       itemKey={props.row.id}
       request={ctx.citationRequest}
       listRef={ctx.listRef}

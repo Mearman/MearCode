@@ -10,6 +10,7 @@ const notice =
   "MearCode is an unofficial fork based on the T3 Code source code, not affiliated with, endorsed by or maintained by T3 Tools, Inc. The macOS builds are signed ad hoc and are not notarised.";
 
 export default {
+  // mearcode-release.yml passes its own release branch when it publishes.
   branches: ["main"],
   plugins: [
     [

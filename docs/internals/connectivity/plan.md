@@ -507,7 +507,7 @@ Serves #132, #121 and #55. M2 comes first because the order and budget are chose
 - **Blocked by:** M2, L2
 - **Do:** Let the thread subscription use the opening session when the descriptor names paging support, as the shell does. Add one planner in `client-runtime` that orders work across environments by the tiers on the load page. Let each machine fill in by itself where a view waits for every machine: on web these are the consumers of `allEnvironmentShellsBootstrappedAtom` (pull request list, first-run gate, start page). From M2's figures, decide here whether clients may ask for a smaller first page.
 - **Accepted when:**
-  - The open thread's request is sent first, then waiting requests, then lists and mounted extras. (#121.1, #121.2)
+  - The open thread's request is sent first, then the list, then waiting requests together with mounted extras. (#121.1, #121.2)
   - With one connected machine that never sends its list, the others' lists show and those views are usable. (#121.3)
   - History is fetched newest first, after both. (#55.3)
   - Round trips to the open thread fall against M2's baseline.
@@ -536,7 +536,7 @@ Serves #132, #121 and #55. M2 comes first because the order and budget are chose
 
 - **Closes:** #132.8
 - **Blocked by:** L1
-- **Do:** Show title, state and `latestVisibleMessage` from the shell as a provisional row, then replace it.
+- **Do:** Have the server fill the shell's `latestVisibleMessage`, which a stock server always sends as null, with the newest finished message, cut short. Show title, state and that message as a provisional row, then replace it.
 - **Accepted when:**
   - The title, state and newest message text are on screen before any thread frame. (#132.8)
   - The provisional row is replaced without a jump or a duplicate.
@@ -551,7 +551,7 @@ Serves #132, #121 and #55. M2 comes first because the order and budget are chose
 - **Blocked by:** M2
 - **Do:** One link-quality service in `client-runtime`, fed by existing pings and request round trips, with hysteresis. Expose it on connection state and show it on connection rows and the open thread.
 - **Accepted when:**
-  - A link with high delay or loss is shown as slow and stays connected. (#50.11)
+  - A link with high delay, or with loss heavy enough to hold replies up for a second, is shown as slow and stays connected. Milder loss is not shown, because the rules that catch it also label healthy links. (#50.11)
   - A brief spike does not change the state.
   - No extra traffic is sent to measure.
 - **Fails without it:** Fake clock and delays around the threshold: no flapping. Removing the margin fails it.

@@ -1,4 +1,4 @@
-name: Stock clients, newest upstream build
+name: Stock checks, newest upstream build
 
 # Early warning of what the next upstream release changes. It is a workflow of its own because it
 # must not block: CI's `Check` job requires every job beside it. It runs on a schedule because
@@ -11,9 +11,11 @@ on:
   pull_request:
     paths:
       - .github/workflows/stock-newest.yml
-      - .github/actions/stock-clients/**
+      - .github/actions/stock-check/**
       - scripts/stock-client/**
       - scripts/stock-client-check.ts
+      - scripts/stock-link-check.ts
+      - scripts/stock-links/**
       - scripts/stock-decode/**
       - apps/server/testkit/topology/**
 
@@ -30,12 +32,13 @@ concurrency:
 
 jobs:
   newest:
-    name: Newest upstream build (features ${{ matrix.features }})
+    name: Newest upstream build (${{ matrix.check }}, features ${{ matrix.features }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
+        check: [clients, links]
         features: ["off", "on"]
     steps:
       - name: Checkout
@@ -47,8 +50,9 @@ jobs:
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
           sparse-checkout-cone-mode: false
 
-      - name: Drive each web client against the other server
-        uses: ./.github/actions/stock-clients
+      - name: Run this build beside it
+        uses: ./.github/actions/stock-check
         with:
+          check: ${{ matrix.check }}
           release: newest
           features: ${{ matrix.features }}

@@ -47,6 +47,11 @@ export function resolveThreadSyncPhase(input: {
 export interface EnvironmentThreadState {
   readonly data: Option.Option<OrchestrationV2ThreadProjection>;
   readonly status: EnvironmentThreadStatus;
+  /**
+   * False until this device's saved copy, if it has one, has been read. An `empty` status does not
+   * tell: it is also what a thread with nothing saved returns to while its machine is away.
+   */
+  readonly savedCopyRead: boolean;
   readonly error: Option.Option<ThreadSyncError>;
   /**
    * Errors here are thread/history-local and must not be promoted into the environment
@@ -65,6 +70,7 @@ export interface EnvironmentThreadState {
 export const EMPTY_ENVIRONMENT_THREAD_STATE: EnvironmentThreadState = {
   data: Option.none(),
   status: "empty",
+  savedCopyRead: false,
   error: Option.none(),
   history: EMPTY_THREAD_HISTORY_META,
   sequence: 0,

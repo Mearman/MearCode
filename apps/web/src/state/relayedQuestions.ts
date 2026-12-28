@@ -4,6 +4,7 @@ import { environmentCatalog } from "../connection/catalog";
 import { peerLinkEnvironment } from "./peerLinks";
 import { environmentPresentations } from "./presentation";
 import {
+  answeredHereAtom,
   childLoadFailedAtom,
   environmentThreadShells,
   threadEnvironment,
@@ -18,5 +19,6 @@ export const relayedQuestionsAtom = createRelayedQuestionsAtom({
   threadShellAtom: environmentThreadShells.threadShellAtom,
   pendingRequestsAtom: waitingRequestsAtom,
   loadFailedAtom: childLoadFailedAtom,
+  answeredAtom: answeredHereAtom,
   linkedThreadViewAtom: peerLinkEnvironment.threadView,
 });

@@ -902,9 +902,15 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
           startedAt: DateTime.makeUnsafe("2026-10-03T10:06:00Z"),
           restartContinuationOfRunId: cutRunId,
         });
-        yield* seedRuns(continuationRun);
+        const liveness = {
+          state: "not_started",
+          since: "2026-10-03T10:06:00.000Z",
+          phase: "prompt",
+        };
+        yield* seedRuns({ ...continuationRun, liveness });
         const continuing = yield* service.taskStatus(scope, taskId);
         assert.equal(continuing.status, "running");
+        assert.deepEqual(continuing.liveness, liveness);
         assert.isNull(continuing.latestTerminalRunId);
         assert.isNull(continuing.latestTerminalStatus);
 
@@ -917,6 +923,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         awaitsRestart = false;
         const settled = yield* service.taskStatus(scope, taskId);
         assert.equal(settled.status, "cancelled");
+        assert.isUndefined(settled.liveness);
         assert.equal(settled.latestTerminalRunId, continuationRunId);
         assert.equal(settled.latestTerminalStatus, "cancelled");
         assert.equal(yield* Ref.get(dispatched), 1);
@@ -4895,7 +4902,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
       ...shell("thread:a-awake", "project:a", false),
       title: "Re\u0301sume\u0301 parser fix",
     },
-    shell("thread:b-snoozed", "project:b", true, true, true),
+    {
+      ...shell("thread:b-snoozed", "project:b", true, true, true),
+      runLiveness: { state: "quiet", since: "2026-01-01T00:00:00.000Z" },
+    },
     {
       ...shell("thread:a-awaiting-command", "project:a", false),
       activityRunStatus: null,
@@ -5034,6 +5044,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
       assert.deepStrictEqual(
         listed.threads.map((thread) => thread.pinned),
         [false, true],
+      );
+      assert.deepStrictEqual(
+        listed.threads.map((thread) => thread.liveness?.state),
+        [undefined, "quiet"],
       );
       assert.deepStrictEqual(
         listed.threads.map((thread) => [thread.blockedOnThreadWait, thread.pendingBackgroundTasks]),

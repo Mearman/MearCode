@@ -42,6 +42,8 @@ export interface StoryProviderConfig {
   readonly backgroundTasksEndWithProcess?: true;
   readonly rollbackKeepsBackgroundWork?: true;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
+  /** As Claude and Codex answer for one thread. A settle leaves the thread's task list while true. */
+  readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
   readonly hasRunningDetachedCommand?: Effect.Effect<boolean>;
   readonly idleTimeoutMs?: number;
   readonly continuationKey?: string;
@@ -193,6 +195,12 @@ export const make = (input: {
         ...(input.config.hasPendingBackgroundWork === undefined
           ? {}
           : { hasPendingBackgroundWork: input.config.hasPendingBackgroundWork }),
+        ...(input.config.hasPendingBackgroundWorkForThread === undefined
+          ? {}
+          : {
+              hasPendingBackgroundWorkForThread: () =>
+                input.config.hasPendingBackgroundWorkForThread!,
+            }),
         ...(input.config.hasRunningDetachedCommand === undefined
           ? {}
           : { hasRunningDetachedCommand: input.config.hasRunningDetachedCommand }),

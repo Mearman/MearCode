@@ -66,6 +66,7 @@ import {
   newCommandId,
   readCaller,
   resolveProjectId,
+  settingsFailure,
   unavailable,
 } from "../../threadAccess.ts";
 import { ThreadToolkit } from "../thread/tools.ts";
@@ -74,7 +75,7 @@ import { ProjectToolkit } from "./tools.ts";
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
 
 function projectFailure(error: Project.ProjectServiceError) {
-  if (error._tag === "ProjectOperationError") return unavailable();
+  if (error._tag === "ProjectOperationError") return settingsFailure(error);
   const message =
     error._tag === "ProjectInvalidError"
       ? error.detail

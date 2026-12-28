@@ -1,9 +1,8 @@
-import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import {
   pullRequestProjectRefKey,
   type EnvironmentPullRequestEntry,
   type MergedPullRequestList,
-  pullRequestProjectQueries,
+  pullRequestQueriesWhileListing,
   type PullRequestHostAvailability,
 } from "@t3tools/client-runtime/pull-request-list-merge";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
@@ -21,7 +20,11 @@ import type {
 } from "@t3tools/contracts/pullRequest";
 import { useEffect, useState } from "react";
 
-import { useAllEnvironmentShellsBootstrapped, useProjects } from "~/state/entities";
+import {
+  useAllEnvironmentShellsAnswered,
+  useListedEnvironmentIds,
+  useProjects,
+} from "~/state/entities";
 import { useEnvironments } from "~/state/environments";
 import {
   applyPullRequestOverrides,
@@ -60,12 +63,7 @@ export interface PullRequestsSearch extends PullRequestListPreferences {
 }
 
 const SEARCH_DEBOUNCE_MS = 250;
-const UNREACHABLE_PHASES: ReadonlySet<EnvironmentConnectionPhase> = new Set([
-  "offline",
-  "reconnecting",
-  "error",
-  "unsupported",
-]);
+const NO_ENVIRONMENT_IDS: ReadonlySet<EnvironmentId> = new Set();
 
 /** Which servers and projects the page reads, from the URL and what this client knows. */
 export function usePullRequestScope(
@@ -74,7 +72,9 @@ export function usePullRequestScope(
 ) {
   const { environments } = useEnvironments();
   const allProjects = useProjects();
-  const projectsKnown = useAllEnvironmentShellsBootstrapped();
+  const projectsKnown = useAllEnvironmentShellsAnswered();
+  const listedEnvironmentIds = useListedEnvironmentIds();
+  const [askedEnvironmentIds, setAskedEnvironmentIds] = useState(NO_ENVIRONMENT_IDS);
   const capableEnvironments = environments
     .filter((environment) => environment.serverConfig !== null)
     .toSorted((left, right) => left.environmentId.localeCompare(right.environmentId));
@@ -132,24 +132,44 @@ export function usePullRequestScope(
     scopedProjectId,
     projectsKnown,
   );
-  const unreachable = new Set(
-    environments.flatMap((environment) =>
-      UNREACHABLE_PHASES.has(environment.connection.phase) ? [environment.environmentId] : [],
-    ),
-  );
+  const machines = environments
+    .filter(
+      ({ environmentId }) => scopedEnvironmentId === null || environmentId === scopedEnvironmentId,
+    )
+    .toSorted((left, right) => left.environmentId.localeCompare(right.environmentId))
+    .map(({ environmentId, connection, serverConfig }) => ({
+      environmentId,
+      phase: connection.phase,
+      configured: serverConfig !== null,
+    }));
   const queriesFor = (
     availability?: PullRequestHostAvailability,
-  ): ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly projectIds?: ReadonlyArray<ProjectId>;
-  }> => {
-    const plain = queryEnvironmentIds.map((environmentId) => ({ environmentId }));
-    if (!projectsKnown || scopedProjectId !== undefined) return plain;
-    return pullRequestProjectQueries(projects, queryEnvironmentIds, availability, unreachable);
-  };
-  const environmentQueries = queriesFor(hostAvailability);
+  ): ReturnType<typeof pullRequestQueriesWhileListing> =>
+    scopedProjectId !== undefined
+      ? {
+          queries: queryEnvironmentIds.map((environmentId) => ({ environmentId })),
+          askedEnvironmentIds,
+          awaitedEnvironmentIds: [],
+          missingEnvironmentIds: [],
+        }
+      : pullRequestQueriesWhileListing({
+          projects,
+          machines,
+          listedEnvironmentIds,
+          askedEnvironmentIds,
+          hostAvailability: availability,
+        });
+  const {
+    queries: environmentQueries,
+    askedEnvironmentIds: nextAskedEnvironmentIds,
+    awaitedEnvironmentIds,
+    missingEnvironmentIds,
+  } = queriesFor(hostAvailability);
+  if (nextAskedEnvironmentIds !== askedEnvironmentIds) {
+    setAskedEnvironmentIds(nextAskedEnvironmentIds);
+  }
   // What the page reads once a refresh forgets host reads; refresh must refetch these too.
-  const preferredEnvironmentQueries = queriesFor();
+  const { queries: preferredEnvironmentQueries } = queriesFor();
   const assignmentKey = environmentQueries
     .map(({ environmentId, projectIds }) => `${environmentId}#${projectIds?.join("+") ?? "*"}`)
     .join("|");
@@ -206,6 +226,8 @@ export function usePullRequestScope(
     linkedSelection,
     expectedHosts,
     projectsKnown,
+    awaitedEnvironmentIds,
+    missingEnvironmentIds,
   };
 }
 

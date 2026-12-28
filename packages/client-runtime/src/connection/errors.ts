@@ -36,6 +36,22 @@ export function credentialMissingError(connectionId: string): ConnectionBlockedE
   });
 }
 
+/**
+ * The host itself sent this failure. `hop` alone only says where the attempt stopped: a refused
+ * connection, a timeout and an answer from another web server there name the server too. So do the
+ * relay's reports of no answer, or not T3 Code's, behind the tunnel, whose trace ID is the relay's.
+ */
+export function isHostReply(error: ConnectionAttemptError): boolean {
+  return (
+    error.hop === "server" &&
+    error.failureCause !== "origin_unreachable" &&
+    error.failureCause !== "invalid_response" &&
+    (error._tag === "ConnectionBlockedError" ||
+      error.traceId !== undefined ||
+      error.failureCause === "server_error")
+  );
+}
+
 /** The host itself answered and refused this device's credential, which pairing again fixes. */
 export function isHostCredentialRefusal(error: ConnectionAttemptError): boolean {
   return (
