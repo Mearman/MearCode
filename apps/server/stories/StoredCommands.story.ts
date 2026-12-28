@@ -743,6 +743,7 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     })(
       Story.runningTurn(t, "first"),
       Story.when(Thread.forceStop(t, { meanwhile: [] })),
+      ...processEnds(t),
       Story.runs(t, ["interrupted"]),
       Story.projection(t, () => assert.deepEqual(order, ["agent ended", "captured"])),
     );
