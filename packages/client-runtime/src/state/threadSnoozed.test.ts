@@ -192,6 +192,23 @@ describe("hasUnseenRunFailure", () => {
       hasUnseenRunFailure({ latestRun: undated, lastVisitedAt: "2026-04-10T09:00:30.000Z" }),
     ).toBe(true);
   });
+
+  it("counts a cut run from when the server gave up on continuing it", () => {
+    const run = {
+      runId: RunId.make("run-cut"),
+      status: "cancelled" as const,
+      requestedAt: "2026-04-10T09:00:00.000Z",
+      startedAt: "2026-04-10T09:01:00.000Z",
+      completedAt: "2026-04-10T09:05:00.000Z",
+      assistantMessageId: null,
+    };
+    const source = { latestRunGivenUpAt: DateTime.makeUnsafe("2026-04-10T09:10:00.000Z") };
+    const unseen = (lastVisitedAt: string) =>
+      hasUnseenRunFailure({ latestRun: run, lastVisitedAt, source });
+    expect(unseen("2026-04-10T09:06:00.000Z")).toBe(true);
+    expect(unseen("2026-04-10T09:11:00.000Z")).toBe(false);
+    expect(hasUnseenRunFailure({ latestRun: run, lastVisitedAt: null })).toBe(false);
+  });
 });
 
 describe("canSnooze", () => {

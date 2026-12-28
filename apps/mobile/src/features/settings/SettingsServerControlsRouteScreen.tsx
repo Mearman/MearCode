@@ -19,8 +19,6 @@ import {
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { AppText as Text } from "../../components/ui/AppText";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { serverEnvironment } from "../../state/server";
 import { useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -42,6 +40,7 @@ import { SourceControlProvidersSection } from "./components/SourceControlProvide
 import { SettingsProjectOverridesSection } from "./components/SettingsProjectOverridesSection";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import { useSettingsWriter } from "./useSettingsWriter";
+import { useSaveEnvironmentSettings } from "./useSaveEnvironmentSettings";
 import {
   managedSettingReason,
   planMobileScopedSettingsClear,
@@ -693,7 +692,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                       label={gt`Continue after restart`}
                       subtitle={managedSubtitle(
                         "continueThreadsAfterServerUpdate",
-                        gt`Resume interrupted threads after an update or restart.`,
+                        gt`Resume interrupted threads after an update, a restart, or a lost provider connection.`,
                       )}
                       value={uniform("continueThreadsAfterServerUpdate")}
                       disabled={disabledFor("continueThreadsAfterServerUpdate")}
@@ -759,10 +758,7 @@ function AgentFeedbackSection({
   const supported = targets.filter(
     (environment) => environment.serverConfig.environment.capabilities.agentFeedback === true,
   );
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    label: "agentFeedback update",
-    reportFailure: true,
-  });
+  const save = useSaveEnvironmentSettings();
   if (supported.length === 0) return null;
   return (
     <View className="gap-3">
@@ -791,10 +787,7 @@ function AgentFeedbackSection({
                 separated={index > 0}
                 disabled={managed || !writable.has(environment.environmentId)}
                 onPress={() =>
-                  void updateSettings({
-                    environmentId: environment.environmentId,
-                    input: { patch: { agentFeedback: { mode: choice.mode } } },
-                  })
+                  void save(environment.environmentId, { agentFeedback: { mode: choice.mode } })
                 }
               />
             ))}

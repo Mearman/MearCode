@@ -64,6 +64,15 @@ export type ProjectCommandReceiptV2 = typeof ProjectCommandReceiptV2.Type;
 
 type AnyCommandReceiptV2 = CommandReceiptV2 | ProjectCommandReceiptV2;
 
+/** The id under which a launch into a thread that exists sends its first message. */
+export const initialMessageCommandId = (launchCommandId: CommandId) =>
+  CommandId.make(`${launchCommandId}:initial-message`);
+
+/**
+ * Receipts live as long as the thread's history. A client can hold a stored command for any length
+ * of time and repeats it by id, so a pruned receipt would let it run twice. Pruning them first
+ * needs a way to tell clients which ids were forgotten.
+ */
 export interface CommandReceiptStoreV2Shape {
   readonly insertIfAbsent: (
     receipt: AnyCommandReceiptV2,

@@ -174,6 +174,7 @@ export const FxDriver: ProviderDriver<FxSettings, FxDriverEnv> = {
     const orchestrationAdapter = yield* makeLazyProviderAdapter({
       instanceId,
       driver: FX_DRIVER_KIND,
+      sessionMove: "unsupported",
       getCapabilities: () => Effect.succeed(FxProviderCapabilities),
       planSelectionTransition: (transition) => Effect.succeed(acpSelectionTransition(transition)),
       loadModule: () => import("./adapter.ts"),

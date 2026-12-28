@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -6,13 +6,17 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
 import type {
-  PendingThreadTriage,
-  PendingThreadTriages,
-} from "../platform/threadTriageOutboxStore.ts";
+  CommandOutboxContents,
+  CommandOutboxStorageError,
+  OutboxKeeping,
+} from "../platform/commandOutboxStore.ts";
+import type { CommandOutboxEntries, TriageAction } from "../platform/storedAction.ts";
 import {
   isBranchPullRequestLinkedElsewhere,
   shareBranchPullRequestLinks,
 } from "../threadPullRequests.ts";
+import { applyStoredTriage, queuedThreadIds } from "./commandOutbox.ts";
+import { type ClosedOutboxNotice, outboxNotices } from "./outboxNotices.ts";
 import { type AtomCommand, provideAtomRuntime } from "./runtime.ts";
 import { getShellArrayReplacementIndex, replaceShellArrayAt } from "./shellReducer.ts";
 import {
@@ -22,12 +26,12 @@ import {
   ThreadCommandQueue,
   type ThreadShellUpdate,
 } from "./threadCommandQueue.ts";
-import { applyQueuedTriages, queuedThreadIds } from "./threadTriageOutbox.ts";
 
 type Target<Input> = { readonly environmentId: EnvironmentId; readonly input: Input };
 
 const EMPTY_PENDING: ReadonlyArray<PendingThreadUpdate> = [];
-const EMPTY_QUEUED: PendingThreadTriages = [];
+const EMPTY_QUEUED: CommandOutboxEntries = [];
+const EMPTY_STORED: CommandOutboxContents = { entries: [], unreadable: [] };
 
 type Threads = OrchestrationV2ShellSnapshot["threads"];
 type Thread = Threads[number];
@@ -128,7 +132,7 @@ export function createOptimisticThreadLifecycle<R, E>(
         return snapshot;
       }
       const shown = applyPendingThreadUpdates(
-        applyQueuedTriages(snapshot, get(queuedAtom(environmentId))),
+        applyStoredTriage(snapshot, get(queuedAtom(environmentId))),
         get(pendingAtom(environmentId)),
       );
       const threads = withoutBranchPullRequestsLinkedElsewhere(shown.threads, previous);
@@ -149,19 +153,44 @@ export function createOptimisticThreadLifecycle<R, E>(
     Atom.make((get) => queuedThreadIds(get(queuedAtom(environmentId)))),
   );
 
+  const storedAtom = streamAtom<CommandOutboxContents>((queue) => queue.stored, EMPTY_STORED);
+  /** What is stored on the device and will not be sent, for every environment. */
+  const outboxNoticesAtom = Atom.make((get) => outboxNotices(get(storedAtom)));
+  /** How long the device keeps the changes that wait. */
+  const outboxKeepingAtom = streamAtom<OutboxKeeping>((queue) => queue.keeping, "kept");
+  /** Takes back a stored change that was never sent. */
+  const discardStored: AtomCommand<CommandId, boolean, CommandOutboxStorageError | E> = {
+    label: "environment-data:commands:thread:discard-stored",
+    run: (registry, commandId) =>
+      ThreadCommandQueue.use((queue) => queue.discard(commandId)).pipe(
+        provideAtomRuntime(registry, runtime),
+      ),
+  };
+
+  /** Applies the person's answer to a notice, after which it is not shown again. */
+  const closeOutboxNotice: AtomCommand<ClosedOutboxNotice, void, CommandOutboxStorageError | E> = {
+    label: "environment-data:commands:thread:close-outbox-notice",
+    run: (registry, { about, answer }) =>
+      ThreadCommandQueue.use((queue) =>
+        about.type === "failed"
+          ? Effect.asVoid(queue.dismiss(about.commandId))
+          : queue.settleUnreadable(about.ids, answer === "delete" ? "delete" : "keep"),
+      ).pipe(provideAtomRuntime(registry, runtime)),
+  };
+
   const through = <Input extends { readonly threadId: ThreadId }, A, CE, B, BE>(
     command: AtomCommand<Target<Input>, A, CE>,
     run: (
       queue: ThreadCommandQueue["Service"],
       target: Target<Input>,
-      sent: Effect.Effect<A, CE>,
+      send: (target: Target<Input>) => Effect.Effect<A, CE>,
     ) => Effect.Effect<B, BE>,
   ): AtomCommand<Target<Input>, B, BE | E> => ({
     label: command.label,
     run: (registry, target) =>
-      ThreadCommandQueue.use((queue) => run(queue, target, command.run(registry, target))).pipe(
-        provideAtomRuntime(registry, runtime),
-      ),
+      ThreadCommandQueue.use((queue) =>
+        run(queue, target, (sent) => command.run(registry, sent)),
+      ).pipe(provideAtomRuntime(registry, runtime)),
   });
   const threadOf = (target: Target<{ readonly threadId: ThreadId }>) => ({
     environmentId: target.environmentId,
@@ -176,20 +205,22 @@ export function createOptimisticThreadLifecycle<R, E>(
     command: AtomCommand<Target<Input>, A, CE>,
     update: (input: Input) => ThreadShellUpdate,
   ) =>
-    through(command, (queue, target, sent) =>
-      queue.optimistic(threadOf(target), update(target.input), sent),
+    through(command, (queue, target, send) =>
+      queue.optimistic(threadOf(target), update(target.input), send(target)),
     );
 
   const queueWhenOffline = <
-    Input extends { readonly threadId: ThreadId },
+    Input extends { readonly threadId: ThreadId; readonly commandId?: CommandId },
     A extends { readonly sequence: number },
     CE,
   >(
     command: AtomCommand<Target<Input>, A, CE>,
-    toAction: (input: Input) => PendingThreadTriage["action"],
+    toAction: (input: Input) => TriageAction,
   ) =>
-    through(command, (queue, target, sent) =>
-      queue.queueWhenOffline(threadOf(target), toAction(target.input), sent),
+    through(command, (queue, target, send) =>
+      queue.queueWhenOffline(threadOf(target), toAction(target.input), (commandId) =>
+        send({ ...target, input: { ...target.input, commandId } }),
+      ),
     );
 
   const cancelQueued = <
@@ -198,14 +229,20 @@ export function createOptimisticThreadLifecycle<R, E>(
     CE,
   >(
     command: AtomCommand<Target<Input>, A, CE>,
-    cancels: PendingThreadTriage["action"]["type"],
+    cancels: TriageAction["type"],
   ) =>
-    through(command, (queue, target, sent) => queue.cancelQueued(threadOf(target), cancels, sent));
+    through(command, (queue, target, send) =>
+      queue.cancelQueued(threadOf(target), cancels, send(target)),
+    );
 
   return {
     snapshotAtom,
     pendingThreadIdsAtom,
     pendingSyncAtom,
+    outboxNoticesAtom,
+    outboxKeepingAtom,
+    discardStored,
+    closeOutboxNotice,
     wrap,
     queueWhenOffline,
     cancelQueued,

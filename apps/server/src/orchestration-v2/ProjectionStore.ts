@@ -1,3 +1,4 @@
+import { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
   isSilentRunForShell,
   latestCompletedRunRequestedAt,
@@ -60,6 +61,7 @@ import {
   type OrchestrationV2SendPoint,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2ThreadHistoryPage,
+  UNKNOWN_QUEUE_HOLD_CAUSE,
   type OrchestrationV2AppThread,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2CheckpointScope,
@@ -80,6 +82,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2ThreadForkSourcePoint,
+  OrchestrationV2RunLiveness,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2RuntimeRequest,
@@ -137,6 +140,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 import type * as Statement from "effect/sql/Statement";
 
+import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import {
   homeWidgetIdFromToolItem,
@@ -151,7 +155,11 @@ import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
   JAVASCRIPT_TRIM_WHITESPACE,
 } from "./deferredCommandMessage.ts";
-import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
+import {
+  cjkSearchPairs,
+  nonPlaceholderMessageCondition,
+  readableSearchText,
+} from "./messageSearchIndex.ts";
 import { PULL_REQUEST_WATCH_CANDIDATE_CONDITION } from "./pullRequestWatch.ts";
 import {
   OPEN_REMOTE_DELEGATED_TASK,
@@ -200,6 +208,7 @@ import {
   type TurnFoldCandidateRun,
 } from "./threadHistoryPaging.ts";
 import { resumingMessageCondition } from "./resumingMessage.ts";
+import { readThreadChanges } from "./ThreadChanges.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
 export class ProjectionStoreApplyEventError extends Schema.TaggedError<ProjectionStoreApplyEventError>()(
@@ -260,6 +269,7 @@ export type ProjectionRecoveryKind =
   | "queued-runs"
   | "runtime"
   | "restart-continuations"
+  | "unsettled-continuations"
   | "subagent-results"
   | "delegated-completions"
   | "unread-steers";
@@ -1654,6 +1664,9 @@ function preserveRunRecordedFields(
     ...(next.explicitQueue === undefined && current.explicitQueue !== undefined
       ? { explicitQueue: current.explicitQueue }
       : {}),
+    ...(next.queuedBecause === undefined && current.queuedBecause !== undefined
+      ? { queuedBecause: current.queuedBecause }
+      : {}),
     // Only a submission sets the output; a lifecycle write carries it as it was when read.
     ...(current.output !== undefined ? { output: current.output } : {}),
   };
@@ -1970,13 +1983,16 @@ type ShellThreadRow = {
   readonly latest_run_started_at: string | null;
   readonly latest_run_completed_at: string | null;
   readonly latest_run_stop_requested: number;
+  readonly latest_run_given_up_at: string | null;
   readonly latest_run_background_wake: number;
   readonly latest_run_quiet_tools_json: string | null;
   readonly active_run_id: string | null;
   readonly active_run_status: string | null;
   readonly handoff_blocked: number;
+  readonly queue_hold_causes: string | null;
   readonly activity_run_status: string | null;
   readonly activity_run_started_at: string | null;
+  readonly activity_run_liveness_json: string | null;
   readonly runless_work_status: string | null;
   readonly runless_work_started_at: string | null;
   readonly last_error: string | null;
@@ -1996,6 +2012,7 @@ type ShellThreadRow = {
   readonly waiting_link_rows_json: string;
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
+  readonly latest_visible_message_json: string | null;
   readonly has_actionable_proposed_plan: number;
 };
 
@@ -2066,6 +2083,9 @@ const shellIndexLineage = (row: {
   ...(row.workflow_step === null ? {} : { workflowStep: row.workflow_step === 1 }),
 });
 
+const decodeRunLiveness = Schema.decodeUnknownOption(
+  Schema.fromJsonString(OrchestrationV2RunLiveness),
+);
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeRowIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.Number)));
 // Bucket sizes must match the `>> 10` / `>> 26` trigger shifts in 161_TimelineHistoryReadIndexes.ts.
@@ -2610,6 +2630,170 @@ const decodeWaitingLinks = Schema.decodeSync(
   Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, askedAt: Schema.String }))),
 );
 
+/** Longest message text a shell row carries, in code points. The thread's detail holds the rest. */
+export const SHELL_LATEST_MESSAGE_MAX_CHARS = 280;
+
+/** How far before the cut a Markdown link is looked for. Read from SQL, never sent. */
+const SHELL_MESSAGE_LINK_LOOKBACK_CHARS = 4096;
+const SHELL_MESSAGE_WINDOW_CHARS =
+  SHELL_LATEST_MESSAGE_MAX_CHARS + 1 + SHELL_MESSAGE_LINK_LOOKBACK_CHARS;
+/** A row far down a longer list of files is below the edge of any screen. */
+const SHELL_LATEST_MESSAGE_MAX_ATTACHMENTS = 20;
+
+/**
+ * The end of a message, since a thread opens at its end: the loaded message then fills in above
+ * the text already on screen. `trimmed` is the message without the whitespace around it, or its
+ * last `SHELL_MESSAGE_WINDOW_CHARS` code points. Those can start with whitespace, so they must not
+ * be trimmed again.
+ */
+function clipShellMessageText(trimmed: string): string {
+  // A code point is at most two UTF-16 units, so a huge body is never spread whole.
+  const points = Array.from(trimmed.slice(-2 * SHELL_MESSAGE_WINDOW_CHARS)).slice(
+    -SHELL_MESSAGE_WINDOW_CHARS,
+  );
+  if (points.length <= SHELL_LATEST_MESSAGE_MAX_CHARS) return trimmed;
+  const before = points.slice(0, -SHELL_LATEST_MESSAGE_MAX_CHARS).join("");
+  const tail = points.slice(-SHELL_LATEST_MESSAGE_MAX_CHARS).join("");
+  // From a whole line, so Markdown keeps its shape, unless that drops most of the text.
+  const line = tail.indexOf("\n");
+  const fromLine = line >= 0 && line <= tail.length / 2;
+  const word = tail.indexOf(" ");
+  const cut = fromLine ? line + 1 : word < 0 || word > tail.length / 2 ? 0 : word + 1;
+  const shown = tail.slice(cut);
+  // An odd fence closes a code block whose opening was cut.
+  if ((shown.match(/^\s*```/gm)?.length ?? 0) % 2 === 1) {
+    return `…\n\n\`\`\`\n${fromLine ? shown.trimStart() : shown}`;
+  }
+  const text = withoutCutLinks(before + tail, before.length + cut);
+  return `…${fromLine ? "\n\n" : ""}${text.trimStart()}`;
+}
+
+// The rest of an inline link after its label: a destination, then maybe a title.
+const LINK_TARGET =
+  /\]\(\s*(?:<[^<>\n]*>|(?:[^\s()\\]|\\.|\((?:[^\s()\\]|\\.)*\))*)(?:\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?\s*\)/y;
+
+/**
+ * `text` from `cut` on, with every link that starts before the cut and ends after it made
+ * readable. What is left of its label stays, as plain text, and the target after it goes. A cut
+ * past the label starts after the link. An image in a link is two links, one in the other.
+ */
+function withoutCutLinks(text: string, cut: number): string {
+  const opened: Array<number> = [];
+  const across: Array<{ readonly label: number; readonly target: number; readonly end: number }> =
+    [];
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "\\") index += 1;
+    else if (char === "[") opened.push(index);
+    else if (char === "]") {
+      const open = opened.pop();
+      if (open === undefined) continue;
+      LINK_TARGET.lastIndex = index;
+      const target = LINK_TARGET.exec(text)?.[0];
+      if (target === undefined) continue;
+      const end = index + target.length;
+      const start = text[open - 1] === "!" ? open - 1 : open;
+      if (start < cut && cut < end) across.push({ label: open + 1, target: index, end });
+      index = end - 1;
+    }
+  }
+  // Inner links close first, so each one sees the cut its inner link left.
+  let from = cut;
+  const removed: Array<{ readonly target: number; readonly end: number }> = [];
+  for (const link of across) {
+    if (from > link.target) from = Math.max(from, link.end);
+    else {
+      from = Math.max(from, link.label);
+      removed.push(link);
+    }
+  }
+  let kept = "";
+  for (const { target, end } of removed) {
+    kept += text.slice(from, target);
+    from = end;
+  }
+  kept += text.slice(from);
+  // A message that is one long link shows the end of its label.
+  const outer = across.at(-1);
+  return kept.trim() === "" && outer !== undefined
+    ? Array.from(text.slice(outer.label, outer.target))
+        .slice(-SHELL_LATEST_MESSAGE_MAX_CHARS)
+        .join("")
+    : kept;
+}
+
+/** What gives a reply's attachments their place and size below its text, without their source. */
+const shellMessageAttachments = (attachments: ReadonlyArray<ChatAttachment> | null | undefined) =>
+  attachments && attachments.length > 0
+    ? {
+        attachments: attachments
+          .slice(0, SHELL_LATEST_MESSAGE_MAX_ATTACHMENTS)
+          .map((attachment): ChatAttachment => {
+            if (!("source" in attachment)) return attachment;
+            const { source: _source, ...listed } = attachment;
+            return listed;
+          }),
+      }
+    : {};
+
+/** Starts the message id of an answer to an agent's question; the question's request id follows. */
+const QUESTION_ANSWER_MESSAGE_PREFIX = "async-answer:";
+
+/**
+ * The newest finished message the timeline shows as the user's or the agent's own. Streaming text
+ * would change every client's row with each delta, a message from anyone else needs attribution a
+ * row does not carry, and an answer given during its question's run is part of the question card.
+ */
+function latestVisibleMessageForShell(
+  projection: Pick<OrchestrationV2ThreadProjection, "visibleTurnItems">,
+): OrchestrationV2ThreadShell["latestVisibleMessage"] {
+  const row = projection.visibleTurnItems.findLast(({ item, visibility }) => {
+    if (visibility !== "local") return false;
+    if (item.type === "assistant_message") return !item.streaming && item.text.trim() !== "";
+    return (
+      item.type === "user_message" &&
+      item.createdBy === "user" &&
+      item.scheduledTaskId === undefined &&
+      item.linkedSender === undefined &&
+      item.workflowScript !== true &&
+      item.context?.guest === undefined &&
+      item.text.trim() !== "" &&
+      !isAttachmentOnlyBootstrapPrompt(item.text) &&
+      idleCompactionOf({ ...item, role: "user" }) === undefined &&
+      !(
+        item.messageId.startsWith(QUESTION_ANSWER_MESSAGE_PREFIX) &&
+        projection.visibleTurnItems.some(
+          ({ item: card }) =>
+            card.type === "user_input_request" &&
+            card.runId === item.runId &&
+            card.questionAnswer !== undefined &&
+            item.messageId === `${QUESTION_ANSWER_MESSAGE_PREFIX}${card.questionAnswer.requestId}`,
+        )
+      )
+    );
+  })?.item;
+  if (row?.type !== "assistant_message" && row?.type !== "user_message") return null;
+  return {
+    id: row.messageId,
+    role: row.type === "user_message" ? "user" : "assistant",
+    text: clipShellMessageText(row.text.trim()),
+    ...(row.type === "assistant_message" ? shellMessageAttachments(row.attachments) : {}),
+    updatedAt: row.updatedAt,
+  };
+}
+
+const decodeShellLatestMessage = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      id: MessageId,
+      role: Schema.Literals(["user", "assistant"]),
+      text: Schema.String,
+      attachments: Schema.NullOr(Schema.Array(ChatAttachment)),
+      updatedAt: Schema.String,
+    }),
+  ),
+);
+
 const withOpenIds = (
   summary: OrchestrationV2PendingRuntimeRequestSummary | null,
   openIds: ReadonlyArray<string>,
@@ -2750,6 +2934,14 @@ export function threadShellFromProjection(
     activeProviderThreadId: projection.thread.activeProviderThreadId,
     runs,
   });
+  const latestRunStopRequested =
+    latestRun != null &&
+    projection.turnItems.some(
+      (item) =>
+        item.runId === latestRun.id &&
+        item.type === "run_interrupt_request" &&
+        item.status !== "cancelled",
+    );
   return {
     createdBy: projection.thread.createdBy,
     creationSource: projection.thread.creationSource,
@@ -2796,14 +2988,10 @@ export function threadShellFromProjection(
     latestRunRequestedAt: latestRun?.requestedAt ?? null,
     latestRunStartedAt: latestRun?.startedAt ?? null,
     latestRunCompletedAt: latestRun?.completedAt ?? null,
-    latestRunStopRequested:
-      latestRun != null &&
-      projection.turnItems.some(
-        (item) =>
-          item.runId === latestRun.id &&
-          item.type === "run_interrupt_request" &&
-          item.status !== "cancelled",
-      ),
+    latestRunStopRequested,
+    ...(latestRunStopRequested || latestRun?.continuationGivenUpAt === undefined
+      ? {}
+      : { latestRunGivenUpAt: latestRun.continuationGivenUpAt }),
     latestRunBackgroundWake:
       latestRun != null && isBackgroundWakeRunForShell(latestRun, projection),
     latestRunQuiet: latestRun != null && isQuietRunForShell(latestRun, projection),
@@ -2822,6 +3010,7 @@ export function threadShellFromProjection(
         : runlessWorkStatus === null
           ? null
           : (runlessWork?.startedAt ?? null),
+    ...(activityRun?.liveness === undefined ? {} : { runLiveness: activityRun.liveness }),
     status: latestRun?.status ?? "idle",
     ...threadErrorSummary(
       latestRootProviderFailure(latestRun, projection.turnItems),
@@ -2829,9 +3018,9 @@ export function threadShellFromProjection(
     ),
     pendingRuntimeRequest,
     pendingGuestMessageCount: pendingGuestMessageCount(projection.thread.guestShare),
-    // Thread detail owns message bodies. Keeping them out of shell rows makes
-    // initial hydration and streaming updates independent of transcript size.
-    latestVisibleMessage: null,
+    // Thread detail owns message bodies. A shell row carries one clipped, finished message, so
+    // hydration and streaming updates stay independent of transcript size.
+    latestVisibleMessage: latestVisibleMessageForShell(projection),
     latestUserMessageAt: latestUserMessage?.updatedAt ?? null,
     latestUserAuthoredMessageAt: userAuthoredAt,
     hasActionableProposedPlan: projection.plans.some(
@@ -3002,6 +3191,7 @@ type ShellThreadState = {
   readonly latestRunStartedAt: DateTime.Utc | null;
   readonly latestRunCompletedAt: DateTime.Utc | null;
   readonly latestRunStopRequested: boolean;
+  readonly latestRunGivenUpAt: DateTime.Utc | null;
   readonly latestRunBackgroundWake: boolean;
   readonly latestRunQuiet: boolean;
   readonly activeRunId: RunId | null;
@@ -3009,6 +3199,7 @@ type ShellThreadState = {
   readonly handoffBlocked: boolean;
   readonly activityRunStatus: ShellActivityRunStatus | null;
   readonly activityRunStartedAt: DateTime.Utc | null;
+  readonly runLiveness: OrchestrationV2RunLiveness | undefined;
   readonly lastError: string | null;
   readonly lastErrorClass: OrchestrationV2ThreadShell["lastErrorClass"];
   readonly lastErrorCode: OrchestrationV2ThreadShell["lastErrorCode"];
@@ -3016,6 +3207,7 @@ type ShellThreadState = {
   readonly pendingRuntimeRequest: OrchestrationV2PendingRuntimeRequestSummary | null;
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
+  readonly latestVisibleMessage: OrchestrationV2ThreadShell["latestVisibleMessage"];
   readonly hasActionableProposedPlan: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   readonly runningSubagentCount: number;
@@ -3096,6 +3288,9 @@ function shellFromState(input: {
     latestRunStartedAt: input.state.latestRunStartedAt,
     latestRunCompletedAt: input.state.latestRunCompletedAt,
     latestRunStopRequested: input.state.latestRunStopRequested,
+    ...(input.state.latestRunGivenUpAt === null
+      ? {}
+      : { latestRunGivenUpAt: input.state.latestRunGivenUpAt }),
     latestRunBackgroundWake: input.state.latestRunBackgroundWake,
     latestRunQuiet: input.state.latestRunQuiet,
     activeRunId: input.state.activeRunId,
@@ -3103,6 +3298,7 @@ function shellFromState(input: {
     ...(input.state.handoffBlocked ? { handoffBlocked: true as const } : {}),
     activityRunStatus: input.state.activityRunStatus,
     activityRunStartedAt: input.state.activityRunStartedAt,
+    ...(input.state.runLiveness === undefined ? {} : { runLiveness: input.state.runLiveness }),
     status: input.state.latestRunStatus,
     lastError: input.state.lastError,
     lastErrorClass: input.state.lastErrorClass,
@@ -3110,7 +3306,7 @@ function shellFromState(input: {
     usageLimitResetAt: input.state.usageLimitResetAt,
     pendingRuntimeRequest: input.state.pendingRuntimeRequest,
     pendingGuestMessageCount: pendingGuestMessageCount(input.state.thread.guestShare),
-    latestVisibleMessage: null,
+    latestVisibleMessage: input.state.latestVisibleMessage,
     latestUserMessageAt: input.state.latestUserMessageAt,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
@@ -3775,10 +3971,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 payload_json = ${keepRecordedRunOutput(
                   keepRecordedRunField(
                     keepRecordedRunField(
-                      keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                      "$.restartCancelledBackgroundWork",
+                      keepRecordedRunField(
+                        keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
+                        "$.restartCancelledBackgroundWork",
+                      ),
+                      "$.explicitQueue",
                     ),
-                    "$.explicitQueue",
+                    "$.queuedBecause",
                   ),
                 )}
             `);
@@ -8460,6 +8659,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND CASE WHEN json_valid(payload_json)
                     THEN json_extract(payload_json, '$.restartContinuationOfRunId') IS NOT NULL
                     ELSE 0 END
+              `;
+            case "unsettled-continuations":
+              return sql`
+                -- GLOB on the primary key reads only continuations, never every run's payload.
+                SELECT run.thread_id
+                FROM orchestration_v2_effect_outbox AS effect
+                CROSS JOIN orchestration_v2_projection_runs AS run
+                  ON run.run_id = substr(effect.effect_id, length('effect:restart-continuation:') + 1)
+                WHERE effect.effect_id GLOB 'effect:restart-continuation:*'
+                  AND effect.status NOT IN ('pending', 'running')
+                  AND (
+                    CASE WHEN json_valid(run.payload_json)
+                      THEN json_extract(run.payload_json, '$.restartRetryPending') IS 1
+                      ELSE 0 END
+                    -- Only a cut run carries that mark; a stored result carries its own.
+                    OR CASE WHEN json_valid(effect.payload_json)
+                      THEN json_extract(effect.payload_json, '$.unsettled') IS 1
+                      ELSE 0 END
+                  )
               `;
             case "runtime":
               return sql`
@@ -14275,6 +14493,64 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     )`;
     const latestUserMessageAt = latestUserMessage(false);
     const latestUserAuthoredMessageAt = latestUserMessage(true);
+    // Mirrors latestVisibleMessageForShell. The conversation index finds the row without walking
+    // the tool calls after it.
+    const latestVisibleMessage = sql`(
+      SELECT json_object(
+        'id', json_extract(shown.payload_json, '$.messageId'),
+        'role', CASE shown.type WHEN 'user_message' THEN 'user' ELSE 'assistant' END,
+        'text', substr(
+          ${trimmedMessageText("shown")}, ${-SHELL_MESSAGE_WINDOW_CHARS}
+        ),
+        'attachments', CASE WHEN shown.type = 'assistant_message'
+          THEN json(shown.payload_json -> '$.attachments') END,
+        'updatedAt', shown.updated_at
+      )
+      FROM orchestration_v2_projection_turn_items shown
+        INDEXED BY orchestration_v2_projection_turn_items_conversation_idx
+      LEFT JOIN orchestration_v2_projection_runs shown_run ON shown_run.run_id = shown.run_id
+      WHERE shown.thread_id = t.thread_id
+        AND shown.type NOT IN ${CONVERSATION_INDEX_EXCLUDED_TYPES}
+        AND shown.type IN ('user_message', 'assistant_message')
+        AND shown_run.status IS NOT 'rolled_back'
+        AND CASE WHEN shown.type = 'assistant_message'
+          THEN json_extract(shown.payload_json, '$.streaming') IS NOT 1
+          ELSE json_extract(shown.payload_json, '$.createdBy') = 'user'
+            AND json_extract(shown.payload_json, '$.scheduledTaskId') IS NULL
+            AND json_type(shown.payload_json, '$.linkedSender') IS NULL
+            AND json_extract(shown.payload_json, '$.workflowScript') IS NOT 1
+            AND json_type(shown.payload_json, '$.context.guest') IS NULL
+            AND ${nonPlaceholderMessageCondition(sql, "shown")}
+            AND NOT (
+              json_extract(shown.payload_json, '$.messageId') GLOB ${`${QUESTION_ANSWER_MESSAGE_PREFIX}*`}
+              AND EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_turn_items card
+                  INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+                WHERE card.thread_id = shown.thread_id
+                  AND card.type = 'user_input_request'
+                  AND card.run_id IS shown.run_id
+                  AND json_extract(shown.payload_json, '$.messageId') =
+                    ${QUESTION_ANSWER_MESSAGE_PREFIX} || json_extract(card.payload_json, '$.questionAnswer.requestId')
+              )
+            )
+            AND NOT (
+              json_extract(shown.payload_json, '$.inputIntent') = 'queued_turn'
+              AND COALESCE(
+                shown_run.status = 'queued' OR (
+                  shown_run.status = 'cancelled'
+                  AND json_extract(shown_run.payload_json, '$.startedAt') IS NULL
+                ), 0)
+            )
+            AND NOT (
+              json_extract(shown.payload_json, '$.idleCompaction') IS NOT NULL
+              AND lower(${trimmedMessageText("shown")}) = ${IDLE_COMPACTION_TEXT}
+              AND coalesce(json_array_length(shown.payload_json, '$.attachments'), 0) = 0
+            )
+        END
+        AND ${trimmedMessageText("shown")} <> ''
+      ORDER BY shown.ordinal DESC
+      LIMIT 1
+    )`;
     const linkReplyAt = sql`CASE WHEN EXISTS (
       SELECT 1 FROM orchestration_v2_projection_turn_items link
         INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
@@ -14428,6 +14704,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE stop_request.thread_id = t.thread_id AND stop_request.run_id = presented.run_id
                   AND stop_request.type = 'run_interrupt_request' AND stop_request.status <> 'cancelled'
               ) AS latest_run_stop_requested,
+              json_extract(presented.payload_json, '$.continuationGivenUpAt') AS latest_run_given_up_at,
               ${isBackgroundWakeShellRun("presented")} AS latest_run_background_wake,
               ${quietShellRunTools("presented")} AS latest_run_quiet_tools_json,
               active.run_id AS active_run_id,
@@ -14439,6 +14716,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE r.thread_id = t.thread_id
                   AND r.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
               ) AS handoff_blocked,
+              (
+                SELECT group_concat(DISTINCT COALESCE(
+                  json_extract(r.payload_json, '$.queueHoldCause'), ${UNKNOWN_QUEUE_HOLD_CAUSE}
+                ))
+                FROM orchestration_v2_projection_runs r
+                  INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+                WHERE r.thread_id = t.thread_id AND r.status = 'queued'
+                  AND json_extract(r.payload_json, '$.queueHeld') IS 1
+              ) AS queue_hold_causes,
               activity.status AS activity_run_status,
               -- Mirrors orchestrationV2RunWorkStartedAt.
               COALESCE(
@@ -14446,6 +14732,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 json_extract(activity.payload_json, '$.startedAt'),
                 activity.requested_at
               ) AS activity_run_started_at,
+              json_extract(activity.payload_json, '$.liveness') AS activity_run_liveness_json,
               ${runlessWorkShellColumn("status")} AS runless_work_status,
               ${runlessWorkShellColumn("started_at")} AS runless_work_started_at,
               (
@@ -14571,6 +14858,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ) AS waiting_link_rows_json,
               ${awarenessOnly ? sql`NULL` : latestUserMessageAt} AS latest_user_message_at,
               ${awarenessOnly ? linkReplyAt : latestUserAuthoredMessageAt} AS latest_user_authored_message_at,
+              ${awarenessOnly ? sql`NULL` : latestVisibleMessage} AS latest_visible_message_json,
               EXISTS (
                 SELECT 1
                 FROM orchestration_v2_projection_plans plan
@@ -15228,6 +15516,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           row.latest_user_authored_message_at === null
             ? null
             : DateTime.makeUnsafe(row.latest_user_authored_message_at);
+        const latestMessage =
+          row.latest_visible_message_json === null
+            ? null
+            : yield* decodeShellLatestMessage(row.latest_visible_message_json);
         const waitingCards = [
           row.pending_secret_request_payload_json === null
             ? null
@@ -15301,6 +15593,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ? null
             : DateTime.makeUnsafe(row.latest_run_completed_at);
         let latestRunStopRequested = row.latest_run_stop_requested === 1;
+        let latestRunGivenUpAt =
+          latestRunStopRequested || row.latest_run_given_up_at === null
+            ? null
+            : DateTime.makeUnsafe(row.latest_run_given_up_at);
         let latestRunBackgroundWake = row.latest_run_background_wake === 1;
         let latestRunQuiet = yield* quietRunFromToolsJson(row.latest_run_quiet_tools_json);
         if (row.blocking_run_id !== null && row.blocking_failure_payload_json !== null) {
@@ -15316,6 +15612,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             terminalFailureItem = blockingFailure;
             latestRunId = RunId.make(row.blocking_run_id);
             latestRunStopRequested = row.blocking_run_stop_requested === 1;
+            latestRunGivenUpAt = null;
             latestRunBackgroundWake = row.blocking_run_background_wake === 1;
             latestRunQuiet = false;
             latestRunStatus = "failed";
@@ -15367,6 +15664,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           latestRunStartedAt,
           latestRunCompletedAt,
           latestRunStopRequested,
+          latestRunGivenUpAt,
           latestRunBackgroundWake,
           latestRunQuiet,
           activeRunId: row.active_run_id === null ? null : RunId.make(row.active_run_id),
@@ -15389,6 +15687,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ? null
               : DateTime.makeUnsafe(row.latest_user_message_at),
           latestUserAuthoredMessageAt,
+          latestVisibleMessage:
+            latestMessage === null
+              ? null
+              : {
+                  id: latestMessage.id,
+                  role: latestMessage.role,
+                  text: clipShellMessageText(latestMessage.text),
+                  ...shellMessageAttachments(latestMessage.attachments),
+                  updatedAt: DateTime.makeUnsafe(latestMessage.updatedAt),
+                },
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
           pendingBackgroundTasks,
           runningSubagentCount,
@@ -15420,6 +15728,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return {
         activityRunStatus: runStatus ?? runlessStatus,
         activityRunStartedAt: startedAt === null ? null : DateTime.makeUnsafe(startedAt),
+        runLiveness: Option.getOrUndefined(decodeRunLiveness(row.activity_run_liveness_json)),
       };
     };
 
@@ -15466,6 +15775,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         shellItemCountRows: yield* selectShellItemCounts(threadIds),
         providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
         pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
+        changes: yield* readThreadChanges(sql, threadIds).pipe(
+          Effect.mapError(shellSnapshotReadError),
+        ),
       };
     });
 
@@ -15512,7 +15824,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             id = fork.sourceId;
           }
         }
-        shells.push(shellFromState({ state, visibleItemCount }));
+        const changes = rows.changes.get(state.thread.id);
+        const holdCauses = row.queue_hold_causes?.split(",").toSorted();
+        shells.push({
+          ...shellFromState({ state, visibleItemCount }),
+          ...(changes === undefined && holdCauses === undefined
+            ? {}
+            : {
+                sendState: { ...changes?.ids, ...(holdCauses === undefined ? {} : { holdCauses }) },
+              }),
+        });
       }
       return shells;
     });

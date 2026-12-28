@@ -471,6 +471,17 @@ it.effect("a queued /logout edit without provider management must keep an attach
       ]);
       expect(captured[1]).not.toHaveProperty("attachments");
       expect(captured[2]).not.toHaveProperty("attachments");
+
+      // A withdrawn id has a receipt too, but that says nothing of what the sender may do.
+      yield* sink.commitRejectedCommand({
+        commandId: CommandId.make("edit-bare-false"),
+        threadId,
+        commandType: "queued-run.edit",
+        rejectedAt: now,
+        error: "Withdrawn before it arrived.",
+        reason: "withdrawn",
+      });
+      expect((yield* edit("bare", false))._tag).toBe("EnvironmentAuthorizationError");
     }).pipe(Effect.provide(makeIntakeRuntime(captured)));
   }).pipe(Effect.provide(layerIntakeTest)),
 );

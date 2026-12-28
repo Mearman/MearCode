@@ -8,7 +8,7 @@ Configure under **Settings → Maintenance** (per environment):
 
 - **Background activity**: Choose **Balanced**, **Performance**, or **Battery saver**—or expand **Advanced** to customize pausing on host lock / low-power / battery, **Git fetch interval**, and provider health check intervals.
 - **Keep awake while agents work**: Prevents the host OS from sleeping while an agent turn or background agent is running, or while a pull request watch waits on running checks to resume its thread.
-- **Continue threads after restarts**: Automatically resumes supported active threads after an update, crash, or reboot ([details](./updating.md#continue-threads-after-restarts)).
+- **Continue threads after restarts**: Automatically resumes supported active threads after an update, crash, reboot, or lost provider connection ([details](./updating.md#continue-threads-after-restarts)).
 - **Provider update checks**: Enables checking for newer provider CLIs and updated model catalogs.
 - **Artifacts and logs / Delete now**: Manage disk cleanup ([Storage cleanup](./project-settings.md#storage-cleanup)) and database compaction ([Reclaim database space](./background-service.md#reclaim-database-space)).
 
@@ -22,6 +22,14 @@ Open **Settings → Maintenance → Diagnostics** (select an environment) to ins
 - **OpenTelemetry export** (OTLP HTTP endpoints; see [Export diagnostics](./telemetry.md#export-diagnostics-to-your-own-opentelemetry-receiver))
 
 On mobile, startup crashes from the last 7 days are recorded under **Settings → Diagnostics** for bug reports.
+
+## When a machine cannot read a folder
+
+When MearCode cannot read a project folder, a disk or a saved secret, it says so with the path and what to do about it. For the machine you are on, look under **Settings → Sharing & access**. For another machine, look at its row in the environment list. The usual causes are a disconnected network drive and a macOS privacy permission that was never granted. The notice goes away by itself once the path can be read again. If one drive never answers, notices for other paths that work again stay until that drive answers or MearCode is restarted there.
+
+What macOS has to allow depends on how MearCode was started there: the desktop app, the terminal app, SSH or the [background service](./background-service.md). The notice names the right one.
+
+Only devices with permission to maintain that environment see the path. Other devices see that something is blocked.
 
 ## Inspect local trace files (`mearcode trace`)
 

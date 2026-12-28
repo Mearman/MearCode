@@ -5,11 +5,19 @@ export type FirstRunDecision = "pending" | "app" | "wizard";
 export interface FirstRunGateState {
   readonly decision: FirstRunDecision;
   readonly stalled: boolean;
+  /** The app was opened without waiting for a silent machine. */
+  readonly overSilence?: true;
 }
 
 type FirstRunGateEvent =
-  | { readonly type: "evidence"; readonly decision: FirstRunDecision }
-  | { readonly type: "timeout" };
+  /** `overSilence` when a connected machine had not answered. */
+  | {
+      readonly type: "evidence";
+      readonly decision: FirstRunDecision;
+      readonly overSilence: boolean;
+    }
+  /** `listDue` while a connected machine still has time to send its list. */
+  | { readonly type: "timeout"; readonly listDue: boolean };
 
 interface FirstRunWorkspaceInput {
   readonly primaryEnvironmentId: string | null;
@@ -37,6 +45,9 @@ interface FirstRunDecisionInput {
   readonly enabled: boolean;
   readonly hydrated: boolean;
   readonly completed: boolean;
+  /** Every machine's list is here or will not come. */
+  readonly answered: boolean;
+  /** As `answered`, except for machines that are connected and silent. */
   readonly bootstrapped: boolean;
   readonly authoritative: boolean;
   readonly workspaceAuthoritative: boolean;
@@ -60,14 +71,23 @@ export function transitionFirstRunGateState(
   event: FirstRunGateEvent,
 ): FirstRunGateState {
   if (event.type === "timeout") {
-    return state.decision === "pending" && !state.stalled ? { ...state, stalled: true } : state;
+    return state.decision === "pending" && !state.stalled && !event.listDue
+      ? { ...state, stalled: true }
+      : state;
   }
 
   if (event.decision === "pending" || state.decision === event.decision) {
     return state;
   }
 
-  return { decision: event.decision, stalled: false };
+  // Setup would replace what the person has begun since. It opens at the next start instead.
+  if (state.overSilence && event.decision === "wizard") return state;
+
+  return {
+    decision: event.decision,
+    stalled: false,
+    ...(event.overSilence ? { overSilence: true as const } : {}),
+  };
 }
 
 export function isFreshFirstRunWorkspace(input: FirstRunWorkspaceInput): boolean {
@@ -122,7 +142,7 @@ export function resolveFirstRunDecision(input: FirstRunDecisionInput): {
     return {
       decision: "app",
       persistCompletion:
-        input.bootstrapped &&
+        input.answered &&
         input.authoritative &&
         input.workspaceAuthoritative &&
         input.catalogReady &&
@@ -130,8 +150,13 @@ export function resolveFirstRunDecision(input: FirstRunDecisionInput): {
     };
   }
 
+  // A silent machine may hold this person's work, so the app opens and nothing is concluded.
+  if (input.bootstrapped && !input.answered) {
+    return { decision: "app", persistCompletion: false };
+  }
+
   if (
-    !input.bootstrapped ||
+    !input.answered ||
     !input.authoritative ||
     !input.workspaceProvenanceAuthoritative ||
     !input.catalogReady ||

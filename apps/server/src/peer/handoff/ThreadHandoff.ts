@@ -7,7 +7,9 @@ import {
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import {
+  isDeliveredProviderTurn,
   isMovedThreadId,
+  latestProviderTurnForAttempt,
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   type OrchestrationV2AppThread,
   type OrchestrationV2ThreadHandoff,
@@ -15,6 +17,7 @@ import {
 import {
   OrchestratorMcpFailure,
   type OrchestratorMcpImportedMessage,
+  type OrchestratorMcpNativeSession,
   type OrchestratorMcpThreadImportInput,
 } from "@t3tools/contracts/orchestratorMcp";
 import { ThreadHandoffError, type PeerLinkSummary } from "@t3tools/contracts/peerLink";
@@ -30,8 +33,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import { ProviderSessionMoveError } from "@t3tools/provider-core/server/ProviderAdapter";
 import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
 
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
@@ -40,7 +45,9 @@ import { refusesArgument } from "../../mcp/unknownArguments.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
 import { type ProjectListRow, ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
+import { MOVED_FOLDER_NOTE_ROOM, movePrompt } from "../../orchestration-v2/movePrompt.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import { openRelayedQuestions } from "../../orchestration-v2/relayedQuestions.ts";
 import { importedThreadId } from "../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
@@ -149,6 +156,9 @@ const MAX_SUBAGENTS_CARRIED = 500;
 const MAX_SUBAGENT_REPORT_CHARS = 8_000;
 const MAX_SUBAGENT_REPORTS_CHARS = 150_000;
 const MAX_SUBAGENT_LISTING_CHARS = 190_000;
+const MAX_CARRIED_REPORT_CHARS = 12_000;
+/** A thread that moves without its session cannot get it later, so a lost request is repeated. */
+const BRIEF_FAILURE_RETRY = { times: 2, schedule: Schedule.spaced("1 second") };
 
 /** A branch name there for a subagent's work, distinct per move and per subagent checkout. */
 const movedBranch = (handoffId: string, index: number, from: string | null) => {
@@ -242,6 +252,7 @@ const make = Effect.gen(function* () {
   const maxRuntimeMode = linkCeilingOf(yield* ServerSettings.ServerSettingsService);
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const adapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const projects = yield* ProjectService.ProjectService;
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
@@ -607,19 +618,24 @@ const make = Effect.gen(function* () {
         ),
       );
 
-  /** Uploads the bundle there through its signed upload route. */
+  /** Uploads one of the move's files there through its signed upload route. */
   const upload = Effect.fn("ThreadHandoff.upload")(function* (
     scope: McpInvocationContext.McpThreadInvocationScope,
     environmentId: EnvironmentId,
     packed: Pick<HandoffGit.HandoffPackage, "bundlePath" | "bundleBytes"> & {
       readonly snapshot?: string;
+      readonly file?: { readonly name: string; readonly mimeType: string };
     },
     beforeSend?: (attachmentId: string) => Effect.Effect<void, ThreadHandoffError>,
   ) {
-    const mimeType =
-      packed.snapshot === undefined ? "application/x-tar" : "application/x-git-bundle";
-    const name =
-      packed.snapshot === undefined ? "scratch.tar" : `${packed.snapshot.slice(0, 12)}.bundle`;
+    const { name, mimeType } =
+      packed.file ??
+      (packed.snapshot === undefined
+        ? { name: "scratch.tar", mimeType: "application/x-tar" }
+        : {
+            name: `${packed.snapshot.slice(0, 12)}.bundle`,
+            mimeType: "application/x-git-bundle",
+          });
     const bytes = fileSystem.stream(packed.bundlePath).pipe(
       Stream.mapError(
         (cause) =>
@@ -645,6 +661,89 @@ const make = Effect.gen(function* () {
       );
   });
 
+  /**
+   * Uploads the agent's own session there, or says why it stays. Undefined when there is nothing to
+   * say: the machine there does not take sessions, or the agent has none yet.
+   */
+  const sendSession = Effect.fn("ThreadHandoff.sendSession")(function* (
+    scope: McpInvocationContext.McpThreadInvocationScope,
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    directory: string,
+  ): Effect.fn.Return<OrchestratorMcpNativeSession | undefined> {
+    const peer = yield* links
+      .resolve(environmentId)
+      .pipe(Effect.retry(BRIEF_FAILURE_RETRY), Effect.option);
+    if (Option.isNone(peer) || peer.value.capabilities.threadSessionImport !== true) {
+      return undefined;
+    }
+    return yield* Effect.gen(function* () {
+      const { thread, runs, providerThreads, providerTurns } = yield* threads.getThreadRecords(
+        threadId,
+        ["runs", "providerThreads", "providerTurns"],
+      );
+      const instanceId = thread.modelSelection.instanceId;
+      const { driver, sessionMove } = yield* adapters.get(instanceId);
+      const native = providerThreads.find(({ id }) => id === thread.activeProviderThreadId);
+      const nativeThreadId = native?.nativeThreadRef?.nativeId;
+      if (sessionMove === undefined || native === undefined || nativeThreadId == null) {
+        return undefined;
+      }
+      if (sessionMove === "unsupported") {
+        return { left: "This agent's sessions cannot move to another machine." };
+      }
+      // A queued message that was cancelled leaves a run that never started, and nothing to miss.
+      const lastRun = runs.findLast(
+        (run) =>
+          run.status !== "rolled_back" && !(run.status === "cancelled" && run.startedAt === null),
+      );
+      const lastTurn = latestProviderTurnForAttempt(providerTurns, lastRun?.activeAttemptId);
+      // A failed or stopped start, or a change of agent, leaves the session behind the thread.
+      const complete =
+        native.status !== "error" &&
+        native.providerInstanceId === instanceId &&
+        (lastRun === undefined ||
+          (lastRun.providerThreadId === native.id &&
+            lastTurn !== undefined &&
+            isDeliveredProviderTurn(lastTurn)));
+      if (!complete) return { left: "It does not hold the latest messages of this thread." };
+      const headId = native.nativeConversationHeadRef?.nativeId ?? undefined;
+      const lastNativeTurnId = lastTurn?.nativeTurnRef?.nativeId ?? undefined;
+      // A folder of its own, as one move can send the session more than once.
+      const folder = yield* fileSystem.makeTempDirectory({ directory, prefix: "session-" });
+      const file = yield* sessionMove.exportSession({
+        nativeThreadId,
+        ...(headId === undefined ? {} : { headId }),
+        ...(lastNativeTurnId === undefined ? {} : { lastNativeTurnId }),
+        directory: folder,
+        maxBytes: HandoffGit.MAX_HANDOFF_BUNDLE_BYTES,
+      });
+      const attachmentId = yield* upload(scope, environmentId, {
+        bundlePath: file.path,
+        bundleBytes: file.sizeBytes,
+        file: { name: "session.jsonl", mimeType: "application/x-ndjson" },
+      }).pipe(Effect.retry(BRIEF_FAILURE_RETRY));
+      return {
+        attachmentId,
+        driver,
+        format: sessionMove.format,
+        version: sessionMove.version,
+        sha256: file.sha256,
+        ...(headId === undefined ? {} : { headId }),
+      };
+    }).pipe(
+      // What breaks on a session keeps the session here, not the thread.
+      Effect.catchDefect((cause) =>
+        Effect.fail(new ProviderSessionMoveError({ reason: "It could not be read.", cause })),
+      ),
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not move the agent's own session.", { threadId, cause }).pipe(
+          Effect.as({ left: cause.message.trim().slice(0, 500).trim() || "It could not be read." }),
+        ),
+      ),
+    );
+  });
+
   type Departing = Extract<OrchestrationV2ThreadHandoff, { state: "departing" }>;
   // Subagent snapshot commits belong to a particular upload. Repacking can change their ids.
   interface Recovery {
@@ -654,6 +753,8 @@ const make = Effect.gen(function* () {
       readonly extras: ReadonlyArray<HandoffGit.HandoffExtra>;
       readonly lfs: boolean;
     };
+    /** The session that is there already. One that could not be sent is tried again. */
+    session?: Extract<OrchestratorMcpNativeSession, { readonly attachmentId: string }>;
   }
   const recovering = new Map<ThreadId, Recovery>();
   /** The move itself, from `departing`: package, send, import, then mark departed. */
@@ -857,6 +958,20 @@ const make = Effect.gen(function* () {
           : extras.some((extra) => extra.commit !== null && extra.lfs)
             ? ` Some moved subagent branches contain Git LFS pointers. ${LFS_DOWNLOAD_GUIDANCE}`
             : "";
+      const sessionToImport = Effect.gen(function* () {
+        const session =
+          recovery.session ?? (yield* sendSession(scope, handoff.environmentId, threadId, tempDir));
+        if (session !== undefined && "attachmentId" in session) recovery.session = session;
+        return session;
+      });
+      let nativeSession = yield* sessionToImport;
+      const reports = subagentReports(subagents, extras);
+      // An agent that goes on from its own session does not read the imported messages.
+      const carried =
+        nativeSession !== undefined && "attachmentId" in nativeSession && reports[0] !== undefined
+          ? `\n\n${reports[0].slice(0, MAX_CARRIED_REPORT_CHARS)}\n\nRead the imported conversation with t3_thread_read on this thread.`
+          : "";
+      const notes = lfsNotice + carried;
       const importArgs = {
         source: {
           environmentId: hereId,
@@ -868,8 +983,8 @@ const make = Effect.gen(function* () {
         modelSelection: thread.modelSelection,
         runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
         interactionMode: thread.interactionMode,
-        messages: yield* conversation(threadId, subagentReports(subagents, extras)),
-        continuationPrompt: continuation.slice(0, 120_000 - lfsNotice.length) + lfsNotice,
+        messages: yield* conversation(threadId, reports),
+        continuationPrompt: movePrompt(continuation, notes, MOVED_FOLDER_NOTE_ROOM),
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
         ...(bundle === undefined ? {} : { bundle }),
       };
@@ -896,12 +1011,11 @@ const make = Effect.gen(function* () {
       };
       const importWith = (args: typeof importArgs & Placement) =>
         Effect.suspend(() =>
-          forwarding.call(
-            scope,
-            ProjectToolkit.tools.t3_thread_import,
-            handoff.environmentId,
-            scratch === undefined ? args : { ...args, scratch },
-          ),
+          forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, {
+            ...args,
+            ...(scratch === undefined ? {} : { scratch }),
+            ...(nativeSession === undefined ? {} : { nativeSession }),
+          }),
         );
       // Some older peers name only the first argument they do not know, so each refusal drops what
       // it names and asks again.
@@ -1020,6 +1134,9 @@ const make = Effect.gen(function* () {
           return yield* replacement.failure;
         }
         scratch = replacement.success;
+        // The session was uploaded beside the folder, and is forgotten with it.
+        delete recovery.session;
+        nativeSession = yield* sessionToImport;
         reply = yield* Effect.result(importThere);
       }
       if (reply._tag === "Success") return reply.success;
@@ -1033,6 +1150,7 @@ const make = Effect.gen(function* () {
             reply.failure.message === "The upload was not found. Upload it again.")
       ) {
         delete recovery.upload;
+        delete recovery.session;
         // Only a confirmed miss lets a missing checkout end the move. A second
         // lost upload stays scheduled until the next sweep.
         uncertain =

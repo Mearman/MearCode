@@ -1298,6 +1298,10 @@ describe("AcpAdapter", () => {
       const terminal = yield* turn.awaitTerminal();
       assert.equal(terminal.status, agentExits ? "failed" : "cancelled");
       assert.equal(terminal.failure?.class, agentExits ? "transport_error" : undefined);
+      assert.equal(
+        terminal.status === "failed" ? terminal.runtimeLost : undefined,
+        agentExits ? true : undefined,
+      );
       const statuses = acp
         .items()
         .flatMap((i) => (i.nativeItemRef?.nativeId === "orphaned-tool" ? [i.status] : []));
@@ -2051,6 +2055,17 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  const taskInput = { prompt: "Triage" };
+  const wrappedCalls: ReadonlyArray<{
+    readonly args: Record<string, unknown>;
+    readonly input: unknown;
+  }> = [
+    { args: { arguments: taskInput }, input: taskInput },
+    { args: { arguments: JSON.stringify(taskInput) }, input: taskInput },
+    { args: { tool_input: taskInput }, input: taskInput },
+    { args: { arguments: "{cut" }, input: "{cut" },
+  ];
+
   it.effect("keeps Devin parent paragraphs intact while projecting native child work", () =>
     Effect.gen(function* () {
       const childMeta = { "cognition.ai/subagent_context": { parentAgentId: "child-a" } };
@@ -2107,6 +2122,15 @@ describe("AcpAdapter", () => {
                 },
                 _meta: { is_mcp_tool_call: true, ...childMeta },
               }),
+              ...(["child", "parent"] as const).flatMap((owner) =>
+                wrappedCalls.map(({ args }, index) =>
+                  u.tc(`${owner}-wrapped-${index}`, "Schedule", "other", "completed", {
+                    rawInput: { server: "t3-code", tool: "schedule_task", ...args },
+                    rawOutput: { content: [{ type: "text", text: "Saved" }] },
+                    _meta: { is_mcp_tool_call: true, ...(owner === "child" ? childMeta : {}) },
+                  }),
+                ),
+              ),
               u.tc("child-mcp-fallback", "Ran command", "execute", "completed", {
                 content: [{ type: "terminal", terminalId: fallback.terminalId }],
                 _meta: childMeta,
@@ -2195,6 +2219,17 @@ describe("AcpAdapter", () => {
           icon: { _tag: "themed-logo", logoUrl: "https://example.com/weather.png" },
         });
         assert.deepEqual(mcp?.toolIcon, mcp?.toolSource?.icon);
+        // What a call sent, whatever the agent wrapped it in, so that readers can judge it.
+        assert.deepEqual(
+          items.flatMap((i) =>
+            i.threadId === tid &&
+            i.type === "dynamic_tool" &&
+            i.toolName === "t3-code.schedule_task"
+              ? [i.input]
+              : [],
+          ),
+          wrappedCalls.map(({ input }) => input),
+        );
       }
       assert.isTrue(
         items.some(
@@ -2226,7 +2261,7 @@ describe("AcpAdapter", () => {
       const parentTools = items.filter(
         (i) => i.threadId === acp.threadId && i.type === "dynamic_tool",
       );
-      assert.equal(parentTools.length, 2);
+      assert.equal(parentTools.length, 2 + wrappedCalls.length);
       assert.equal(parentTools[0]?.title, "Parent tool finished");
     }).pipe(Effect.provide(layerTest)),
   );
@@ -4003,6 +4038,41 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("reports the subagent an agent process exit took before it ends the turn", () =>
+    Effect.gen(function* () {
+      const acp = yield* openAcpHarness({
+        flavor: { extractSubagentUpdate: makeBgSubagentExtractor(() => "spawn") },
+        runtime: {
+          onPrompt: Effect.fn("lostSubagent.onPrompt")(function* (_p, _o, ctrl) {
+            yield* ctrl.emitSessionUpdate(
+              u.tcu("tool-call-generic-1", {
+                title: "Subagent",
+                kind: "other",
+                status: "in_progress",
+                rawInput: {},
+              }),
+            );
+            return yield* Effect.never;
+          }),
+        },
+      });
+      const turn = yield* acp.thread.startTurn("turn 1");
+      yield* acp.harness.awaitEventOf("turn_item.updated", (e) => e.turnItem.type === "subagent");
+      yield* acp.controller().terminate(new EffectAcpErrors.AcpProcessExitedError({ code: 9 }));
+      yield* turn.awaitTerminal();
+      const events = acp.harness.events();
+      const terminalAt = events.findIndex((event) => event.type === "turn.terminal");
+      assert.deepStrictEqual(
+        events
+          .slice(0, terminalAt)
+          .flatMap((event) =>
+            event.type === "background_work.lost" ? event.tasks.map((task) => task.kind) : [],
+          ),
+        ["subagent"],
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   // regression: #37368 open tool call must end as failed when agent exits or prompt RPC fails.
   it.effect.each(
     [false, true].flatMap((followAgentWorkState) => [
@@ -4036,8 +4106,16 @@ describe("AcpAdapter", () => {
           "turn_item.updated",
           (e) => e.turnItem.nativeItemRef?.nativeId === "tracked-tool-call",
         );
-        if (agentExits) yield* acp.controller().terminate(acpTransportError("exited"));
-        assert.equal((yield* t1.awaitTerminal()).status, "failed");
+        if (agentExits) {
+          yield* acp.controller().terminate(new EffectAcpErrors.AcpProcessExitedError({ code: 9 }));
+        }
+        const terminal = yield* t1.awaitTerminal();
+        assert.equal(terminal.status, "failed");
+        // An error the running agent answered with is its own failure, not a lost process.
+        assert.equal(
+          terminal.status === "failed" ? terminal.runtimeLost : undefined,
+          agentExits ? true : undefined,
+        );
         assert.equal(
           acp
             .items()

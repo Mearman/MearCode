@@ -625,6 +625,43 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     },
   );
 
+  it.effect("a child's usage limit reaches the parent as a failure, not as its answer", () => {
+    const parent = Thread.ref("limited-parent");
+    const child = Thread.ref("limited-child");
+    return noContinueStory(
+      Story.runningTurn(parent, "Delegate the audit"),
+      Story.when(Thread.delegate(parent, "Audit", { as: child, completionWake: "always" })),
+      Story.turnStarts(child),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.emit(Provider.assistantMessage(child, "HALF_THE_AUDIT")),
+      Story.emit(
+        Provider.turnFailed(child, {
+          message: "You have used your allowance.",
+          class: "usage_limit",
+          code: "usage_limit",
+          resetInMs: 60 * 60_000,
+        }),
+      ),
+      // The wake says which it is and when the limit ends, and keeps the text apart from both.
+      Story.turnStarts(
+        parent,
+        /a failure, not an answer: usage_limit, resets at \d{4}-[^\n]*\nYou have used your allowance\.\n\nLast assistant message before the run failed:\n\nHALF_THE_AUDIT/,
+      ),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.projection(parent, (p) => {
+        const task = p.subagents[0];
+        assert.isDefined(task);
+        assert.equal(task.status, "failed");
+        assert.equal(task.failure?.class, "usage_limit");
+        assert.equal(task.failure?.message, "You have used your allowance.");
+        assert.isString(task.failure?.resetAt);
+        assert.isFalse(task.failure?.retryable);
+        const item = p.turnItems.find((row) => row.type === "subagent");
+        assert.deepEqual(item?.type === "subagent" ? item.failure : undefined, task.failure);
+      }),
+    );
+  });
+
   it.effect("a delegated child that fails to start reaches its parent after a failed read", () => {
     const parent = Thread.ref("terminal-retry-parent");
     const child = Thread.ref("terminal-retry-child");

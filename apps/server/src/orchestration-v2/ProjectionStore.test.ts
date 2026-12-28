@@ -3,7 +3,9 @@ import * as NodeSqlite from "node:sqlite";
 import { assert, it, vi } from "@effect/vitest";
 import {
   EnvironmentId,
+  ScheduledTaskId,
   EventId,
+  GuestMessageId,
   GuestShareId,
   CommandId,
   CheckpointId,
@@ -24,12 +26,19 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import {
+  type ChatAttachment,
+  ChatAttachmentId,
+  type ChatImageAttachment,
+} from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Notification,
+  type OrchestrationV2LinkedSender,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadShellSnapshot,
@@ -53,6 +62,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import { historicalMessage, limitCommandOutput } from "@t3tools/provider-core/server/handoffBudget";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
+import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -3494,6 +3504,7 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
     );
     yield* assertReadsThroughMessageOrdinalIndex(bounded, ["thread_id=?", "<expr>=?"]);
   }
+
 });
 
 it.effect("reads message ordinals through their index", () =>
@@ -10201,6 +10212,503 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           [thread?.pendingRuntimeRequest?.userOnly, memoryShell.pendingRuntimeRequest?.userOnly],
           terminal ? [undefined, undefined] : [true, true],
         );
+      }
+    }),
+  );
+
+  it.effect("a shell carries the thread's newest finished message, clipped", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:shell-latest-message");
+      const oldRunId = RunId.make("run:shell-latest-message:old");
+      const newRunId = RunId.make("run:shell-latest-message:new");
+      const queuedRunId = RunId.make("run:shell-latest-message:queued");
+      const applyRun = (
+        runId: RunId,
+        ordinal: number,
+        status: "completed" | "running" | "queued" | "rolled_back",
+      ) =>
+        projectionStore.apply(
+          runEvent(
+            `event:${runId}:${status}`,
+            "run.updated",
+            makeRun(threadId, runId, now, {
+              ordinal,
+              userMessageId: MessageId.make(`message:${runId}`),
+              rootNodeId: NodeId.make(`node:${runId}`),
+              status,
+              startedAt: status === "queued" ? null : now,
+              completedAt: status === "queued" || status === "running" ? null : now,
+            }),
+          ),
+        );
+      const applyItem = (
+        name: string,
+        ordinal: number,
+        runId: RunId,
+        fields:
+          | {
+              readonly type: "assistant_message";
+              readonly text: string;
+              readonly streaming: boolean;
+            }
+          | {
+              readonly type: "user_message";
+              readonly text: string;
+              readonly createdBy: "user" | "agent";
+              readonly inputIntent: "turn_start" | "queued_turn";
+              readonly idleCompaction?: "beforeCacheExpires";
+            },
+      ) => {
+        const base = { runId, ordinal, messageId: MessageId.make(`message:${name}`) };
+        return projectionStore.apply({
+          id: EventId.make(`event:shell-latest-message:${name}:${ordinal}`),
+          type: "turn-item.updated",
+          threadId,
+          runId,
+          occurredAt: now,
+          payload: makeTurnItem(
+            threadId,
+            TurnItemId.make(`turn-item:${name}`),
+            now,
+            fields.type === "assistant_message"
+              ? { ...base, ...fields }
+              : { ...base, ...fields, creationSource: "web", attachments: [] },
+          ),
+        });
+      };
+      /** The row both builders give, which have to agree. */
+      const latest = Effect.gen(function* () {
+        const shell = yield* projectionStore.getThreadShell(threadId);
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        assert.deepEqual(
+          ProjectionStore.threadShellFromProjection(projection).latestVisibleMessage,
+          shell?.latestVisibleMessage,
+        );
+        const message = shell?.latestVisibleMessage;
+        return message == null ? null : { id: message.id, role: message.role, text: message.text };
+      });
+
+      yield* projectionStore.apply(
+        threadCreatedEvent("event:shell-latest-message", makeThread(threadId, now, {})),
+      );
+      assert.isNull(yield* latest);
+
+      yield* applyRun(oldRunId, 1, "completed");
+      yield* applyItem("prompt", 1, oldRunId, {
+        type: "user_message",
+        text: "Fix the build",
+        createdBy: "user",
+        inputIntent: "turn_start",
+      });
+      assert.deepEqual(yield* latest, {
+        id: MessageId.make("message:prompt"),
+        role: "user",
+        text: "Fix the build",
+      });
+
+      const limit = ProjectionStore.SHELL_LATEST_MESSAGE_MAX_CHARS;
+      yield* applyRun(newRunId, 2, "running");
+      yield* applyItem("reply", 2, newRunId, {
+        type: "assistant_message",
+        text: "🙂".repeat(limit + 1),
+        streaming: false,
+      });
+      const reply = {
+        id: MessageId.make("message:reply"),
+        role: "assistant" as const,
+        text: `…${"🙂".repeat(limit)}`,
+      };
+      assert.deepEqual(yield* latest, reply);
+
+      yield* applyItem("compaction", 3, newRunId, {
+        type: "user_message",
+        text: "/compact",
+        createdBy: "user",
+        inputIntent: "turn_start",
+        idleCompaction: "beforeCacheExpires",
+      });
+      yield* applyItem("agent", 4, newRunId, {
+        type: "user_message",
+        text: "From another agent",
+        createdBy: "agent",
+        inputIntent: "turn_start",
+      });
+      yield* applyItem("streaming", 5, newRunId, {
+        type: "assistant_message",
+        text: "Half a sen",
+        streaming: true,
+      });
+      yield* applyRun(queuedRunId, 3, "queued");
+      yield* applyItem("queued", 6, queuedRunId, {
+        type: "user_message",
+        text: "Next, please",
+        createdBy: "user",
+        inputIntent: "queued_turn",
+      });
+      assert.deepEqual(yield* latest, reply);
+
+      yield* applyItem("streaming", 5, newRunId, {
+        type: "assistant_message",
+        text: "Half a sentence, finished.",
+        streaming: false,
+      });
+      assert.equal((yield* latest)?.text, "Half a sentence, finished.");
+
+      const opening = "Opening line. ".repeat(limit);
+      for (const [text, shown] of [
+        [`${opening}\n\n- one\n- two`, "- one\n- two"],
+        [`${opening}\n${"x".repeat(200)}\n\n- one`, `…\n\n${"x".repeat(200)}\n\n- one`],
+        [
+          `\`\`\`ts\n${opening}\n${"y".repeat(200)}\n\`\`\`\nThat is it.`,
+          `…\n\n\`\`\`\n${"y".repeat(200)}\n\`\`\`\nThat is it.`,
+        ],
+        [
+          `\`\`\`ts\n${"call(x); ".repeat(limit)}\n\`\`\``,
+          `…\n\n\`\`\`\n${"call(x); ".repeat(30)}\n\`\`\``,
+        ],
+      ] as const) {
+        yield* applyItem("streaming", 5, newRunId, {
+          type: "assistant_message",
+          text,
+          streaming: false,
+        });
+        const clipped = (yield* latest)?.text ?? "";
+        if (shown.startsWith("…")) assert.equal(clipped, shown);
+        // The last lines are too short to stand alone, so the cut falls on a word before them.
+        else assert.match(clipped, /^…(Opening )?line\. (.|\n)*- one\n- two$/);
+      }
+
+      // The word right after the cut, whatever it looks like: ordinary text is never dropped.
+      const filler = "It is done. ".repeat(limit);
+      for (const word of ["src/foo/bar.ts)", "10:30)", "https://example.com/a)", 'said")']) {
+        for (const separator of [" ", "\n"]) {
+          const after = `${word} and then ${filler}`;
+          const text = `${"x".repeat(limit)} (see${separator}${after}`;
+          const kept = after.slice(0, limit - 4).trimEnd();
+          yield* applyItem("streaming", 5, newRunId, {
+            type: "assistant_message",
+            text: `${text.slice(0, text.indexOf(after))}${kept}`,
+            streaming: false,
+          });
+          assert.equal(
+            (yield* latest)?.text,
+            separator === " " ? `…${kept}` : `…\n\n${kept}`,
+            `${word} after a cut at ${separator === " " ? "a word" : "a line"}`,
+          );
+        }
+      }
+
+      const rest = "It is done. ".repeat(18).trim();
+      const long = "path/".repeat(60);
+      for (const [name, text, shown] of [
+        [
+          "a label",
+          `${opening}[${"the parser notes ".repeat(4)}](https://example.com/a_(b)) ${rest}`,
+          new RegExp(`^…[a-z ]+ ${rest}$`),
+        ],
+        [
+          "a context link's label",
+          `${opening}[${"a dropped file ".repeat(4)}](t3-context://v1/file/abc) ${rest}`,
+          new RegExp(`^…[a-z ]+ ${rest}$`),
+        ],
+        ["a destination", `[notes](https://example.com/${long}) Read them.`, /^…Read them\.$/],
+        [
+          "a title",
+          `${opening}[notes](https://example.com "${"all the notes ".repeat(5)}") ${rest}`,
+          new RegExp(`^…${rest}$`),
+        ],
+        [
+          "the label of a link with a title",
+          `${opening}[${"the parser notes ".repeat(4)}](https://example.com "Notes (old)") ${rest}`,
+          new RegExp(`^…[a-z ]+ ${rest}$`),
+        ],
+        [
+          "a badge's alternative text",
+          `${opening}[![${"build is passing ".repeat(4)}](https://example.com/a.svg)](https://example.com) ${rest}`,
+          new RegExp(`^…[a-z ]+ ${rest}$`),
+        ],
+        [
+          "a badge's image address",
+          `[![build](https://example.com/${long}.svg)](https://example.com) Read them.`,
+          /^…Read them\.$/,
+        ],
+        [
+          "a badge's own address",
+          `[![build](https://example.com/a.svg)](https://example.com/${long}) Read them.`,
+          /^…Read them\.$/,
+        ],
+        [
+          "a message that is one link",
+          `See [the build notes](https://example.com/${long})`,
+          /^…the build notes$/,
+        ],
+        [
+          "a whole link after the cut",
+          `${opening}Read the notes in [the docs](https://example.com/a) first. ${rest}`,
+          /\[the docs\]\(https:\/\/example\.com\/a\) first\./,
+        ],
+        [
+          "brackets that are no link",
+          `${opening}items] stay (as they are) here. ${rest}`,
+          /items\] stay \(as they are\) here\./,
+        ],
+      ] as const) {
+        yield* applyItem("streaming", 5, newRunId, {
+          type: "assistant_message",
+          text,
+          streaming: false,
+        });
+        assert.match((yield* latest)?.text ?? "", shown, `a cut in ${name}`);
+      }
+      yield* applyRun(newRunId, 2, "rolled_back");
+      assert.equal((yield* latest)?.text, "Fix the build");
+    }),
+  );
+
+  it.effect(
+    "a shell's newest message is one the thread shows as the user's or the agent's own",
+    () =>
+      Effect.gen(function* () {
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread:shell-own-message");
+        const runId = RunId.make("run:shell-own-message:1");
+        const laterRunId = RunId.make("run:shell-own-message:2");
+        let ordinal = 0;
+        const apply = (item: OrchestrationV2TurnItem) =>
+          projectionStore.apply(turnItemUpdatedEvent(`event:${item.id}`, item));
+        const applyMessage = (
+          messageId: string,
+          text: string,
+          fields: {
+            readonly runId?: RunId | null;
+            readonly scheduledTaskId?: ScheduledTaskId;
+            readonly linkedSender?: OrchestrationV2LinkedSender;
+            readonly workflowScript?: boolean;
+            readonly context?: OrchestrationMessageContext;
+            readonly attachments?: ReadonlyArray<ChatAttachment>;
+          } = {},
+        ) =>
+          apply(
+            makeTurnItem(threadId, TurnItemId.make(`item:${messageId}`), now, {
+              type: "user_message",
+              runId,
+              ordinal: ++ordinal,
+              messageId: MessageId.make(messageId),
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "turn_start",
+              text,
+              attachments: [],
+              ...fields,
+            }),
+          );
+        const applyCard = (requestId: string, cardRunId: RunId | null, answered: boolean) =>
+          apply(
+            makeTurnItem(threadId, TurnItemId.make(`item:card:${requestId}`), now, {
+              type: "user_input_request",
+              runId: cardRunId,
+              ordinal: ++ordinal,
+              requestId: RuntimeRequestId.make(requestId),
+              questions: [],
+              ...(answered
+                ? { questionAnswer: { requestId, answers: {}, attachmentsByQuestionId: {} } }
+                : {}),
+            }),
+          );
+        /** The text both builders give, which have to agree. */
+        const latest = Effect.gen(function* () {
+          const shell = yield* projectionStore.getThreadShell(threadId);
+          const projection = yield* projectionStore.getThreadProjection(threadId);
+          assert.deepEqual(
+            ProjectionStore.threadShellFromProjection(projection).latestVisibleMessage,
+            shell?.latestVisibleMessage,
+          );
+          return shell?.latestVisibleMessage?.text;
+        });
+
+        yield* projectionStore.apply(
+          threadCreatedEvent("event:shell-own-message", makeThread(threadId, now, {})),
+        );
+        for (const [index, id] of [runId, laterRunId].entries()) {
+          yield* projectionStore.apply(
+            runEvent(
+              `event:${id}`,
+              "run.updated",
+              makeRun(threadId, id, now, {
+                ordinal: index + 1,
+                userMessageId: MessageId.make(`message:${id}`),
+                rootNodeId: NodeId.make(`node:${id}`),
+                status: "completed",
+                startedAt: now,
+                completedAt: now,
+              }),
+            ),
+          );
+        }
+
+        yield* applyMessage("own", "Fix the build");
+        assert.equal(yield* latest, "Fix the build");
+
+        for (const [name, fields] of [
+          ["an automation's prompt", { scheduledTaskId: ScheduledTaskId.make("nightly") }],
+          [
+            "a message from another machine",
+            {
+              linkedSender: {
+                environmentId: EnvironmentId.make("other-machine"),
+                threadId: ThreadId.make("other-thread"),
+                title: "Other thread",
+              },
+            },
+          ],
+          ["a workflow's script", { workflowScript: true }],
+        ] as const) {
+          yield* applyMessage(`not-own-${name}`, "Written by something else", fields);
+          assert.equal(yield* latest, "Fix the build", name);
+        }
+
+        yield* applyMessage("guest", "Sam (guest): Try the other branch", {
+          context: {
+            version: 1,
+            records: [],
+            guest: {
+              guestMessageId: GuestMessageId.make("guest-message"),
+              name: "Sam",
+              text: "Try the other branch",
+            },
+          },
+        });
+        assert.equal(yield* latest, "Fix the build", "a guest's message");
+
+        for (const [name, text] of [
+          ["files", ATTACHMENT_ONLY_BOOTSTRAP_PROMPT],
+          ["ultrathink", `Ultrathink:\n${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT}`],
+        ] as const) {
+          yield* applyMessage(name, text, {
+            attachments: [
+              {
+                type: "image",
+                id: ChatAttachmentId.make(name),
+                name: "screen.png",
+                mimeType: "image/png",
+                sizeBytes: 1,
+              },
+            ],
+          });
+          assert.equal(yield* latest, "Fix the build", "a message of files alone");
+        }
+
+        const chart: ChatImageAttachment = {
+          type: "image",
+          id: ChatAttachmentId.make("chart"),
+          name: "chart.png",
+          mimeType: "image/png",
+          sizeBytes: 1,
+        };
+        const captured: ChatAttachment = {
+          ...chart,
+          source: {
+            kind: "snap-shot",
+            capturedAt: "2026-01-01T00:00:00.000Z",
+            appName: "Editor",
+            windowTitle: "notes",
+            accessibleText: "Everything the window said",
+          },
+        };
+        const applyReply = (attachments: ReadonlyArray<ChatAttachment>) =>
+          apply(
+            makeTurnItem(threadId, TurnItemId.make("item:reply"), now, {
+              type: "assistant_message",
+              runId,
+              ordinal: ordinal + 1,
+              messageId: MessageId.make("reply"),
+              text: "Here is the chart",
+              streaming: false,
+              attachments,
+            }),
+          );
+        for (const [attachments, listed] of [
+          [[chart], [chart]],
+          [[captured], [chart]],
+          [Array.from({ length: 50 }, () => chart), Array.from({ length: 20 }, () => chart)],
+          [[], []],
+        ] as const) {
+          yield* applyReply(attachments);
+          assert.equal(yield* latest, "Here is the chart");
+          const shell = yield* projectionStore.getThreadShell(threadId);
+          assert.deepEqual(shell?.latestVisibleMessage?.attachments ?? [], listed);
+        }
+        ordinal += 1;
+
+        yield* applyCard("same-run", runId, true);
+        yield* applyMessage("async-answer:same-run", "Folded into its card");
+        assert.equal(yield* latest, "Here is the chart", "an answer its card shows");
+
+        yield* applyCard("no-run", null, true);
+        yield* applyMessage("async-answer:no-run", "Folded without a run", { runId: null });
+        assert.equal(yield* latest, "Here is the chart", "an answer its card shows outside a run");
+
+        yield* applyCard("later-run", runId, true);
+        yield* applyMessage("async-answer:later-run", "Started a run", { runId: laterRunId });
+        assert.equal(yield* latest, "Started a run");
+
+        yield* applyCard("unanswered", laterRunId, false);
+        yield* applyMessage("async-answer:unanswered", "Its card shows no answer", {
+          runId: laterRunId,
+        });
+        assert.equal(yield* latest, "Its card shows no answer");
+      }),
+  );
+
+  it.effect("a shell's message reads the same from both builders wherever it is cut", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:shell-message-cut");
+      yield* projectionStore.apply(
+        threadCreatedEvent("event:shell-message-cut", makeThread(threadId, now, {})),
+      );
+      const limit = ProjectionStore.SHELL_LATEST_MESSAGE_MAX_CHARS;
+      // Every kind of character a cut can land on, with a code block around some of them.
+      const sample = Array.from(
+        "a  b\tc\u00a0d\u3000🙂\n\n```ts\nlet x;\n\n  y 🙂\n```\n \n- z\ufeff.",
+      );
+      const endings = {
+        "in one line": "word ".repeat(limit).slice(0, limit - 1) + ".",
+        "in short lines": "one line\n".repeat(limit).slice(0, limit - 1) + ".",
+      };
+      let ordinal = 0;
+      for (const [name, ending] of Object.entries(endings)) {
+        for (let kept = 0; kept <= sample.length; kept += 1) {
+          // The cut keeps `kept` of the sample's last characters.
+          const text = `Start. ${sample.join("")}${Array.from(ending).slice(kept).join("")}`;
+          const id = `${name}:${kept}`;
+          ordinal += 1;
+          yield* projectionStore.apply(
+            turnItemUpdatedEvent(
+              `event:shell-message-cut:${id}`,
+              makeTurnItem(threadId, TurnItemId.make("item:shell-message-cut"), now, {
+                type: "assistant_message",
+                ordinal,
+                messageId: MessageId.make("message:shell-message-cut"),
+                text,
+                streaming: false,
+              }),
+            ),
+          );
+          const listed = (yield* projectionStore.getThreadShell(threadId))?.latestVisibleMessage;
+          const projection = yield* projectionStore.getThreadProjection(threadId);
+          assert.deepEqual(
+            listed,
+            ProjectionStore.threadShellFromProjection(projection).latestVisibleMessage,
+            id,
+          );
+          assert.isTrue(listed?.text.startsWith("…"), `${id} shows that it was cut`);
+          assert.equal((listed?.text.match(/^```/gm)?.length ?? 0) % 2, 0, `${id} closes its code`);
+        }
       }
     }),
   );

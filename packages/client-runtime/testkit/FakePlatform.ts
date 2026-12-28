@@ -38,6 +38,12 @@ import {
 import * as Connectivity from "../src/connection/connectivity.ts";
 import * as ConnectionWakeups from "../src/connection/wakeups.ts";
 import * as ClientCapabilities from "../src/platform/capabilities.ts";
+import {
+  CommandOutboxStore,
+  type CommandOutboxStoreShape,
+  makeCommandOutboxStore,
+  memoryCommandOutboxStorage,
+} from "../src/platform/commandOutboxStore.ts";
 import * as Persistence from "../src/platform/persistence.ts";
 import type { SyncStamp } from "../src/platform/syncStamp.ts";
 import * as PlatformConnectionSource from "../src/platform/source.ts";
@@ -74,6 +80,7 @@ export interface InMemoryStorage {
   readonly vcsRefsCache: Map<string, VcsListRefsResult>;
   readonly queryCache: Map<string, string>;
   readonly ownedDataCleared: Array<EnvironmentId>;
+  readonly commandOutbox: CommandOutboxStoreShape;
   readonly counters: {
     shellSaves: number;
     serverConfigSaves: number;
@@ -178,6 +185,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
   const vcsRefsCache = new Map<string, VcsListRefsResult>();
   const queryCache = new Map<string, string>();
   const ownedDataCleared: Array<EnvironmentId> = [];
+  const commandOutbox = makeCommandOutboxStore(memoryCommandOutboxStorage());
   const counters = {
     shellSaves: 0,
     serverConfigSaves: 0,
@@ -204,6 +212,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
     vcsRefsCache,
     queryCache,
     ownedDataCleared,
+    commandOutbox,
     counters,
     prRoutingPermissions: [],
     makeLayer: () => {
@@ -556,6 +565,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
         cacheStore,
         queryStore,
         ownedDataCleanup,
+        Layer.succeed(CommandOutboxStore, commandOutbox),
         prPermissions,
       );
     },

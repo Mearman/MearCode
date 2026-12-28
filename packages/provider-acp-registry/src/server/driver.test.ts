@@ -699,6 +699,7 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
         installed: false,
         message: "Checking ACP Registry agent readiness...",
       });
+      expect(instance.orchestrationAdapter.steeringNeverNegotiated).toBe(true);
     }),
   );
 

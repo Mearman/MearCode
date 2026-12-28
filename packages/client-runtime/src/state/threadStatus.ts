@@ -1,4 +1,5 @@
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
+import { runLivenessKind } from "./runLiveness.ts";
 import { hasUnseenRunFailure } from "./threadSettled.ts";
 
 export type ThreadListStatus =
@@ -12,6 +13,8 @@ export type ThreadListStatus =
   | "preparing"
   | "working"
   | "waiting"
+  | "quiet"
+  | "not_started"
   | "failed"
   | "limited"
   | "ready";
@@ -24,17 +27,23 @@ export type ThreadListStatusInput = Pick<
   | "pendingGuestMessageCount"
   | "runtime"
   | "blockedOnThreadWait"
+  | "runLiveness"
   | "connectionPhase"
   | "remoteWorking"
 > & {
   readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
-  readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest"> | undefined;
+  readonly source?:
+    | Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest" | "latestRunGivenUpAt">
+    | undefined;
 };
 
 export type ThreadUnseenCompletionInput = Pick<EnvironmentThreadShell, "latestRun"> & {
   readonly lastVisitedAt?: string | null | undefined;
   readonly source?:
-    | Pick<EnvironmentThreadShell["source"], "latestRunQuiet" | "lastResultAt">
+    | Pick<
+        EnvironmentThreadShell["source"],
+        "latestRunQuiet" | "lastResultAt" | "latestRunGivenUpAt"
+      >
     | undefined;
 };
 
@@ -92,6 +101,10 @@ export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadLi
   if (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) {
     return "waiting";
   }
+  // A long command is still work, so only the notice above the composer names it.
+  const liveness = runLivenessKind(thread);
+  if (liveness === "quiet" || liveness === "not_started") return liveness;
+  if (liveness === "usage_limit" || liveness === "waiting_slot") return "waiting";
   if (thread.runtime?.status === "preparing") {
     return "preparing";
   }
@@ -108,6 +121,7 @@ export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadLi
   if (thread.runtime?.status === "failed") {
     return thread.runtime.lastErrorClass === "usage_limit" ? "limited" : "failed";
   }
+  if (thread.source?.latestRunGivenUpAt !== undefined) return "failed";
   return "ready";
 }
 
@@ -115,7 +129,11 @@ export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadLi
 export function resolveThreadListRowStatus(thread: ThreadListRowStatusInput): ThreadListStatus {
   const status = resolveThreadListStatus(thread);
   // A runtime failure without a failed run has nothing to date it, so it stays.
-  if (status !== "failed" || thread.latestRun?.status !== "failed") return status;
+  if (
+    status !== "failed" ||
+    (thread.latestRun?.status !== "failed" && thread.source?.latestRunGivenUpAt === undefined)
+  )
+    return status;
   return hasUnseenRunFailure(thread) ? status : "ready";
 }
 
@@ -132,6 +150,8 @@ export function shouldRecedeThreadListRow(input: {
     input.isSelected ||
     input.status === "input" ||
     input.status === "action" ||
+    input.status === "quiet" ||
+    input.status === "not_started" ||
     input.status === "request"
   ) {
     return false;

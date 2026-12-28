@@ -5,6 +5,7 @@ import {
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { msg } from "gt-react";
 
+import type { MessageResolver } from "~/i18n/messages";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import {
@@ -643,6 +644,37 @@ export const pullRequestEnvironmentSetKey = (environmentIds: ReadonlyArray<strin
 export interface PullRequestPartitionsSnapshot {
   readonly authored: ReadonlyArray<EnvironmentPullRequestEntry>;
   readonly reviewing: ReadonlyArray<EnvironmentPullRequestEntry>;
+}
+
+/** Names the machines a list is missing, or null when it is missing none. */
+export function missingPullRequestMachinesText(
+  environmentIds: ReadonlyArray<EnvironmentId>,
+  labels: ReadonlyMap<EnvironmentId, string>,
+  resolve: MessageResolver,
+): string | null {
+  if (environmentIds.length === 0) return null;
+  return environmentIds
+    .map((id) => resolve(msg`${{ environment: labels.get(id) ?? id }} is not connected.`))
+    .join(" ");
+}
+
+/**
+ * Whether a list with no rows may still get some: another question is on its way, or a machine has
+ * yet to answer this one. An empty answer from one machine says nothing about the others.
+ */
+export function isEmptyPullRequestListProvisional(input: {
+  readonly searching: boolean;
+  readonly querySettled: boolean;
+  /** The rows belong to an earlier question. */
+  readonly showingCarried: boolean;
+  readonly isPending: boolean;
+  readonly awaitingFirstAnswer: boolean;
+}): boolean {
+  return (
+    !input.querySettled ||
+    input.awaitingFirstAnswer ||
+    (input.showingCarried && (input.searching || input.isPending))
+  );
 }
 
 /** Retain project scope during reconnect until projects arrive. */

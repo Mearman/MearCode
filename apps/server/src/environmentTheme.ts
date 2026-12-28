@@ -145,6 +145,8 @@ export class EnvironmentThemeNotSelectedError extends Schema.TaggedError<Environ
   },
 ) {
   override get message(): string {
+    const refusal = ServerSettings.invalidEntryRefusal(this.cause);
+    if (refusal !== undefined) return refusal;
     const subject = this.themeId === undefined ? "The change" : `Theme "${this.themeId}"`;
     return `${subject} was not applied, because the settings could not be saved.`;
   }

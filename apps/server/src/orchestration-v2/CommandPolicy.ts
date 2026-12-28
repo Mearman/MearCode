@@ -6,6 +6,8 @@ import {
   type OrchestrationV2GoalCommand,
   type OrchestrationV2ProviderGoalStatus,
   type OrchestrationV2Run,
+  type OrchestrationV2ServerCommand,
+  type QueuedSendReason,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
@@ -77,6 +79,30 @@ export function isProviderSignOutPrompt(message: {
   return message.attachments.length === 0 && message.text.trim().toLowerCase() === "/logout";
 }
 
+/**
+ * Whether the command's own payload is a provider sign-out. A queued edit that omits `attachments`
+ * keeps the queued ones, which its payload does not show; it counts as none here.
+ */
+export function commandSignsProviderOut(command: OrchestrationV2ServerCommand): boolean {
+  switch (command.type) {
+    case "message.dispatch":
+      return isProviderSignOutPrompt(command);
+    case "thread.create":
+      return (
+        command.initialMessage !== undefined && isProviderSignOutPrompt(command.initialMessage)
+      );
+    case "queued-run.edit":
+      return (
+        command.attachments !== undefined &&
+        isProviderSignOutPrompt({ text: command.text, attachments: command.attachments })
+      );
+    case "delegated_task.request":
+      return isProviderSignOutPrompt({ text: command.task, attachments: [] });
+    default:
+      return false;
+  }
+}
+
 export function isNativeMaintenanceCommand(message: {
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
@@ -110,13 +136,18 @@ export function goalCommandStopsActiveRun(
   }
 }
 
+/** A dispatch mode that, when it queues, says why the message did not steer. Null: it was asked to queue. */
+export type ResolvedDispatchMode =
+  | Exclude<MessageDispatchMode, { readonly type: "queue_after_active" }>
+  | { readonly type: "queue_after_active"; readonly because: QueuedSendReason | null };
+
 export function resolveMessageDispatch(
   projection: OrchestrationV2ThreadProjection,
   message: Pick<
     Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     "dispatchMode" | "deliveryIntent" | "text" | "attachments"
   >,
-): MessageDispatchMode {
+): ResolvedDispatchMode {
   const mode = resolveMessageDispatchIntent(
     projection,
     message.dispatchMode,
@@ -124,7 +155,7 @@ export function resolveMessageDispatch(
   );
   // A provider runs a steered command in place of the turn's task, so commands wait.
   return mode.type === "steer_active" && isSlashCommand(message)
-    ? { type: "queue_after_active" }
+    ? { type: "queue_after_active", because: "slash_command" }
     : mode;
 }
 
@@ -133,14 +164,14 @@ export function resolveMessageDispatchIntent(
   projection: OrchestrationV2ThreadProjection,
   requestedMode: MessageDispatchMode,
   deliveryIntent?: "auto" | "steer" | "restart",
-): MessageDispatchMode {
+): ResolvedDispatchMode {
   const mode = resolveDeliveryIntent(projection, requestedMode, deliveryIntent);
   if (mode.type !== "steer_active") return mode;
   // Compaction and sign-out cannot accept steers; queue follow-ups.
   const target = projection.runs.find((run) => run.id === mode.targetRunId);
   const targetMessage = projection.messages.find((message) => message.id === target?.userMessageId);
   if (targetMessage !== undefined && isNativeMaintenanceCommand(targetMessage)) {
-    return { type: "queue_after_active" };
+    return { type: "queue_after_active", because: "maintenance_turn" };
   }
   // A provider that can neither steer nor restart its turn takes the message after the turn.
   const turns =
@@ -148,7 +179,7 @@ export function resolveMessageDispatchIntent(
       ? undefined
       : providerTurnCapabilities(projection, target);
   return turns !== undefined && !turns.supportsActiveSteering && providerSwitchWaitsForTurn(turns)
-    ? { type: "queue_after_active" }
+    ? { type: "queue_after_active", because: "provider_cannot_steer" }
     : mode;
 }
 
@@ -192,6 +223,19 @@ export function providerSwitchWaitsForTurn(
   return (
     turns.supportsQueuedMessages &&
     !(turns.supportsInterrupt && turns.supportsSteeringByInterruptRestart)
+  );
+}
+
+/** Whether a provider can take a message sent with this intent while its turn runs, whatever the turn is doing now. */
+export function canJoinRunningTurn(
+  turns: OrchestrationV2ProviderCapabilities["turns"],
+  deliveryIntent: "auto" | "steer",
+): boolean {
+  return (
+    turns.supportsActiveSteering ||
+    (deliveryIntent === "steer"
+      ? !providerSwitchWaitsForTurn(turns)
+      : !turns.supportsQueuedMessages && turns.supportsSteeringByInterruptRestart)
   );
 }
 
@@ -254,8 +298,12 @@ function resolveDeliveryIntent(
   projection: OrchestrationV2ThreadProjection,
   requestedMode: MessageDispatchMode,
   deliveryIntent?: "auto" | "steer" | "restart",
-): MessageDispatchMode {
-  if (deliveryIntent === undefined) return requestedMode;
+): ResolvedDispatchMode {
+  if (deliveryIntent === undefined) {
+    return requestedMode.type === "queue_after_active"
+      ? { type: "queue_after_active", because: null }
+      : requestedMode;
+  }
 
   const activeRun = projection.runs.findLast(isActiveRun);
   if (activeRun === undefined) return { type: "start_immediately" };
@@ -274,7 +322,13 @@ function resolveDeliveryIntent(
       (turn) => turn.runAttemptId === activeRun.activeAttemptId && turn.status === "running",
     )
   ) {
-    return { type: "queue_after_active" };
+    const turnEnded = projection.providerTurns.some(
+      (turn) =>
+        turn.runAttemptId === activeRun.activeAttemptId &&
+        turn.status !== "pending" &&
+        turn.status !== "running",
+    );
+    return { type: "queue_after_active", because: turnEnded ? "turn_ending" : "turn_starting" };
   }
 
   const capabilities = providerTurnCapabilities(projection, activeRun);
@@ -282,12 +336,16 @@ function resolveDeliveryIntent(
     return { type: "steer_active", targetRunId: activeRun.id };
   }
   if (capabilities?.supportsQueuedMessages === true) {
-    return { type: "queue_after_active" };
+    return { type: "queue_after_active", because: "provider_cannot_steer" };
   }
   if (capabilities?.supportsSteeringByInterruptRestart === true) {
     return { type: "restart_active", targetRunId: activeRun.id };
   }
-  return { type: "queue_after_active" };
+  return {
+    type: "queue_after_active",
+    // A running turn whose session is already detached is about to end.
+    because: capabilities === undefined ? "turn_ending" : "provider_cannot_steer",
+  };
 }
 
 interface CapabilityCheckInput {

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { isProvisionalTurnItem } from "@t3tools/client-runtime/state/opening-thread";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import type * as Effect from "effect/Effect";
@@ -101,7 +102,10 @@ export function resolveCitationPhase(input: {
   if (input.history._tag === "failed") return { _tag: "failed" };
   const source = input.entries.find(
     (entry) =>
-      (entry.kind === "message" && entry.message.id === input.messageId) ||
+      (entry.kind === "message" &&
+        entry.message.id === input.messageId &&
+        // Its text can be cut before the quote, and the loaded row replaces it.
+        !isProvisionalTurnItem(entry.projectedItem?.item)) ||
       ((entry.kind === "html-render" ||
         entry.kind === "sent-message" ||
         entry.kind === "proposed-plan") &&
