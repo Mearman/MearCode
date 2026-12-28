@@ -67,6 +67,7 @@ import {
   branchForNewThread,
   readableThreadPlace,
 } from "@t3tools/client-runtime/state/thread-place";
+import { threadHasUnreadableSettings } from "@t3tools/client-runtime/state/unreadable-thread";
 import { memo, type ReactNode, useRef } from "react";
 import { useNavigation } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
@@ -1515,6 +1516,7 @@ function ThreadListRowView(props: ThreadRowData) {
       canTurnIntoProject:
         thread.lineage.sideChat !== true &&
         thread.worktreePath !== null &&
+        !threadHasUnreadableSettings(thread) &&
         project?.isScratch === true &&
         config?.environment.capabilities.threadProjectFromScratch === true,
       canGroupThreads,

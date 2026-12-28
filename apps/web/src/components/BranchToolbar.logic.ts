@@ -1,4 +1,4 @@
-import { readableThreadPlace } from "@t3tools/client-runtime/state/thread-place";
+import { isUnreadable, readableThreadPlace } from "@t3tools/client-runtime/state/thread-place";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind, WorktreeSubmodules } from "@t3tools/contracts/environment";
 import type { VcsRef } from "@t3tools/contracts/git";
@@ -136,12 +136,29 @@ export function resolveLockedWorkspaceLabel(
   activeWorktreePath: string | null,
   effectiveEnvMode: EnvMode,
   resolve: MessageResolver = mSource,
+  isFolderReadable = true,
 ): string {
-  if (activeWorktreePath)
-    return activeWorktreePath.split(/[\\/]/).findLast(Boolean) ?? resolve(msg("Worktree"));
+  if (activeWorktreePath) {
+    const name = isFolderReadable && activeWorktreePath.split(/[\\/]/).findLast(Boolean);
+    return name || resolve(msg("Worktree"));
+  }
   return effectiveEnvMode === "worktree"
     ? resolveEnvModeLabel("worktree", resolve)
     : resolve(msg("Local checkout"));
+}
+
+/** The folder to show or copy, or null when it does not exist yet or cannot be read. */
+export function resolveShownWorkspacePath(input: {
+  forceNewWorktree: boolean;
+  effectiveEnvMode: EnvMode;
+  activeWorktreePath: string | null;
+  workspaceRoot: string | undefined;
+  isFolderReadable: boolean;
+}): string | undefined | null {
+  const { activeWorktreePath } = input;
+  const isPlanned = input.effectiveEnvMode === "worktree" && !activeWorktreePath;
+  if (input.forceNewWorktree || isPlanned || !input.isFolderReadable) return null;
+  return activeWorktreePath ?? input.workspaceRoot;
 }
 
 export interface PreviousWorktreeSeed {
@@ -155,6 +172,7 @@ export function resolvePreviousWorktreeSeed(input: {
     worktreePath: string | null;
     updatedAt: string;
     archivedAt?: string | null;
+    unreadableFields?: ReadonlyArray<string> | undefined;
   }>;
   currentWorktreePath: string | null;
 }): PreviousWorktreeSeed | null {
@@ -162,6 +180,7 @@ export function resolvePreviousWorktreeSeed(input: {
   for (const thread of input.threads) {
     if (
       !thread.worktreePath ||
+      isUnreadable(thread, "worktreePath") ||
       thread.worktreePath === input.currentWorktreePath ||
       (thread.archivedAt ?? null) !== null
     ) {
@@ -173,7 +192,7 @@ export function resolvePreviousWorktreeSeed(input: {
     }
     if (latest === null || updatedAt > latest.updatedAt) {
       latest = {
-        branch: thread.branch,
+        branch: readableThreadPlace(thread).branch,
         worktreePath: thread.worktreePath,
         updatedAt,
       };

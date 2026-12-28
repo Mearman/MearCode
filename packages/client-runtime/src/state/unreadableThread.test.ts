@@ -5,8 +5,10 @@ import {
   type OrchestrationV2AppThread,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { msg, type M } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
+import { errorDisplayMessage, thrownErrorMessage } from "../errors/index.ts";
 import { readableThreadPlace, shownThreadFolder } from "./threadPlace.ts";
 import {
   savesModelPickAtOnce,
@@ -55,6 +57,28 @@ const named = (name: string) =>
   Object.entries(ORCHESTRATION_V2_THREAD_FIELD_CLASSES).flatMap(([field, fieldClass]) =>
     fieldClass === name ? [field] : [],
   );
+
+it("a refusal for unreadable settings is shown in the reader's language", () => {
+  const refused = {
+    commandId: CommandId.make("resume"),
+    commandType: "queue.resume",
+    message: "This version cannot read some settings of this thread.",
+  };
+  const error = new OrchestrationV2DispatchCommandError({
+    ...refused,
+    reason: "unreadable-settings",
+  });
+  const translated = "Einige Einstellungen dieses Threads können nicht gelesen werden";
+  const catalogue = new Map<unknown, string>([
+    [msg("Some settings of this thread cannot be read"), translated],
+  ]);
+  // The overloads of `M` cannot be inferred from one function.
+  const german = ((message: unknown) => catalogue.get(message) ?? String(message)) as M;
+  expect(errorDisplayMessage(error, german)).toBe(translated);
+  expect(thrownErrorMessage(error, german)).toBe(translated);
+  const other = new OrchestrationV2DispatchCommandError({ ...refused, reason: "moved" });
+  expect(errorDisplayMessage(other, german)).toBe(refused.message);
+});
 
 describe("unreadableThreadNotice", () => {
   it.each(named("setting"))("offers a way to set %s again", (field) => {

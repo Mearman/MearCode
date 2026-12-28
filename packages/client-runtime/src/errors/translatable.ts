@@ -1,4 +1,8 @@
-import { isMsg, mSource, type M, type Msg } from "gt-i18n";
+import {
+  OrchestrationV2DispatchCommandError,
+  type OrchestrationV2RefusalReason,
+} from "@t3tools/contracts/orchestrationV2";
+import { isMsg, msg, mSource, type M, type Msg } from "gt-i18n";
 import * as Schema from "effect/Schema";
 
 /** What `msg()` returns: plain text, or an object that carries the text's values or context. */
@@ -38,7 +42,17 @@ export function translatableMessage(...text: MarkedText): {
   return { message: markedTextEnglish(text), i18nMessage: text };
 }
 
+const isDispatchCommandError = Schema.is(OrchestrationV2DispatchCommandError);
+const UNREADABLE_SETTINGS: OrchestrationV2RefusalReason = "unreadable-settings";
+
+/** Whether the server refused the command because settings of its thread cannot be read. */
+export const isUnreadableSettingsRefusal = (error: unknown): boolean =>
+  isDispatchCommandError(error) && error.reason === UNREADABLE_SETTINGS;
+
 export function errorI18nMessage(error: unknown): MarkedText | undefined {
+  // The server's own text is English, and any command on such a thread can be refused.
+  if (isUnreadableSettingsRefusal(error))
+    return [msg("Some settings of this thread cannot be read")];
   if (typeof error !== "object" || error === null || !("i18nMessage" in error)) return undefined;
   const text = error.i18nMessage;
   return isMarkedText(text) ? text : undefined;

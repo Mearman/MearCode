@@ -1,6 +1,7 @@
 import { savedCopyHeaderLabel } from "@t3tools/client-runtime/state/saved-copy";
 import { useNowMinuteMs } from "../usage/UsageLimits";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
+import { isUnreadable } from "@t3tools/client-runtime/state/thread-place";
 import { cutOffRun } from "@t3tools/client-runtime/state/thread-history-merge";
 import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workflows";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -755,7 +756,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         ?.workspacePreparation?.type === "worktree",
     [projection],
   );
-  const editorCwd = requiresWorktreePath ? (worktreePath ?? shell?.worktreePath ?? null) : cwd;
+  const threadFolder = requiresWorktreePath ? (worktreePath ?? shell?.worktreePath ?? null) : cwd;
+  const editorCwd = shell && isUnreadable(shell, "worktreePath") ? null : threadFolder;
   const openInDevin = async () => {
     if (editorCwd === null || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
       return;

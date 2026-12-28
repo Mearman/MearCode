@@ -32,6 +32,7 @@ interface BranchToolbarEnvModeSelectorProps {
   envLocked: boolean;
   effectiveEnvMode: EnvMode;
   activeWorktreePath: string | null;
+  isFolderReadable: boolean;
   onEnvModeChange: (mode: EnvMode) => void;
   previousWorktreeLabel?: string | null;
   previousWorktreeBranch?: string | null;
@@ -43,6 +44,7 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
   envLocked,
   effectiveEnvMode,
   activeWorktreePath,
+  isFolderReadable,
   onEnvModeChange,
   previousWorktreeLabel,
   previousWorktreeBranch = null,
@@ -74,6 +76,12 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
   };
 
   if (envLocked || forceNewWorktree) {
+    const lockedLabel = resolveLockedWorkspaceLabel(
+      activeWorktreePath,
+      effectiveEnvMode,
+      m,
+      isFolderReadable,
+    );
     const lockedRow = (
       <span
         className="inline-flex h-7 min-w-0 items-center gap-1.5 border border-transparent px-1.75 font-normal text-muted-foreground/70 text-sm sm:h-6 sm:text-xs"
@@ -87,11 +95,7 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
           <FolderIcon className="size-3" />
         )}
         <ComposerContextLabel>
-          <bdi dir="ltr">
-            {forceNewWorktree
-              ? resolveEnvModeLabel("worktree", m)
-              : resolveLockedWorkspaceLabel(activeWorktreePath, effectiveEnvMode, m)}
-          </bdi>
+          <bdi dir="ltr">{forceNewWorktree ? resolveEnvModeLabel("worktree", m) : lockedLabel}</bdi>
         </ComposerContextLabel>
       </span>
     );
@@ -102,10 +106,10 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
         label={
           forceNewWorktree ? (
             gt`Each model starts in its own worktree.`
-          ) : activeWorktreePath ? (
+          ) : activeWorktreePath && isFolderReadable ? (
             <bdi dir="ltr">{activeWorktreePath}</bdi>
           ) : (
-            resolveLockedWorkspaceLabel(activeWorktreePath, effectiveEnvMode, m)
+            lockedLabel
           )
         }
       />

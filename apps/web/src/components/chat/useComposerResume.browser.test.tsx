@@ -1,18 +1,23 @@
-import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
+import { OrchestrationV2DispatchCommandError } from "@t3tools/contracts/orchestrationV2";
+import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({
   startedTurn: null as ReturnType<typeof deferred<unknown>> | null,
+  failure: null as Error | null,
 }));
 
 vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) => ({
   ...(await importOriginal()),
   useOrchestrationCommand: (() => async (value: { readonly input: unknown }) => {
     state.startedTurn?.resolve(value.input);
-    return AsyncResult.success(undefined);
+    return state.failure === null
+      ? AsyncResult.success(undefined)
+      : AsyncResult.failure(Cause.fail(state.failure));
   }) as never,
 }));
 
@@ -31,6 +36,7 @@ function deferred<T>() {
 function setup() {
   const startedTurn = deferred<unknown>();
   state.startedTurn = startedTurn;
+  state.failure = null;
   return { startedTurn };
 }
 
@@ -45,12 +51,13 @@ function composerShowing(selectedModelSelection: typeof threadAModel) {
 function ResumeButton(props: {
   readonly composerRef: ComposerHandleRef;
   readonly persistSettings: () => Promise<AtomCommandResult<void, unknown>>;
+  readonly setThreadError?: Parameters<typeof useComposerResume>[0]["setThreadError"];
 }) {
   const { onResume } = useComposerResume({
     environmentId: EnvironmentId.make("environment:test"),
     routeThreadKey: "environment:test:thread:a",
     currentRouteThreadKeyRef: { current: "environment:test:thread:a" },
-    activeThread: { id: threadA } as never,
+    activeThread: { id: threadA, unreadableFields: ["runtimeMode"] } as never,
     resumableRunId: RunId.make("run:interrupted"),
     hasHeldQueuedRuns: false,
     canResume: true,
@@ -64,7 +71,7 @@ function ResumeButton(props: {
     persistThreadSettingsForNextTurn: props.persistSettings,
     clearUsageLimitsFor: () => undefined,
     scrollToEnd: () => undefined,
-    setThreadError: () => undefined,
+    setThreadError: props.setThreadError ?? (() => undefined),
   });
   return (
     <button type="button" onClick={() => void onResume()}>
@@ -91,4 +98,30 @@ it("continues on the resumed thread's model after the composer moves to another 
     manualContinuationOfRunId: "run:interrupted",
     modelSelection: threadAModel,
   });
+});
+
+it("says why an unreadable thread does not resume, only while it stays unreadable", async () => {
+  setup();
+  state.failure = new OrchestrationV2DispatchCommandError({
+    commandId: CommandId.make("resume"),
+    commandType: "message.dispatch",
+    message: "This version cannot read some settings of this thread. Set them again: tools.",
+    reason: "unreadable-settings",
+  });
+  const setThreadError = vi.fn();
+  await using screen = await render(
+    <ResumeButton
+      composerRef={{ current: composerShowing(threadAModel) }}
+      persistSettings={async () => AsyncResult.success(undefined)}
+      setThreadError={setThreadError}
+    />,
+  );
+  await screen.getByRole("button", { name: "Resume" }).click();
+  await vi.waitFor(() =>
+    expect(setThreadError).toHaveBeenLastCalledWith(
+      threadA,
+      "Some settings of this thread cannot be read",
+      { whileUnreadable: true },
+    ),
+  );
 });

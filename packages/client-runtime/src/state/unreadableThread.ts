@@ -3,13 +3,10 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   blockingUnreadableFields,
   canSetUnreadableFields,
-  OrchestrationV2DispatchCommandError,
-  type OrchestrationV2RefusalReason,
   type OrchestrationV2AppThread,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { formatModelSlugName } from "@t3tools/shared/model";
-import * as Schema from "effect/Schema";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { type M, mSource, msg } from "gt-i18n";
 
@@ -19,6 +16,7 @@ import type {
   SetThreadToolOverridesInput,
   UpdateThreadMetadataInput,
 } from "../operations/index.ts";
+import { isUnreadableSettingsRefusal } from "../errors/translatable.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import { threadCanChangeProject } from "./peerLinks.ts";
 import { type AtomCommand, runAtomCommand } from "./runtime.ts";
@@ -47,9 +45,6 @@ export const savesModelPickAtOnce = (
   isUnreadable(thread, "modelSelection") ||
   isUnreadable(thread, "providerInstanceId");
 
-const isDispatchCommandError = Schema.is(OrchestrationV2DispatchCommandError);
-const UNREADABLE_SETTINGS: OrchestrationV2RefusalReason = "unreadable-settings";
-
 /** Whether a refusal of `unreadableThreadRefusal` still holds. */
 export const threadHasUnreadableSettings = (thread: UnreadableThread): boolean =>
   blockingUnreadableFields(thread).length > 0;
@@ -64,7 +59,7 @@ export function unreadableThreadRefusal(
   thread: UnreadableThread | null | undefined,
   resolve: M = mSource,
 ): string | null {
-  if (!isDispatchCommandError(error) || error.reason !== UNREADABLE_SETTINGS) return null;
+  if (!isUnreadableSettingsRefusal(error)) return null;
   if (!thread || !threadHasUnreadableSettings(thread)) return null;
   return canSetUnreadableFields(thread)
     ? resolve(msg("The message was not sent. Set the thread's settings again first."))

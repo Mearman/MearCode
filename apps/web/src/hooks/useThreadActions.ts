@@ -73,6 +73,7 @@ import { formatWorktreePathForDisplay, getOrphanedWorktreePathForThread } from "
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useClientSettings } from "./useSettings";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
+import { threadHasUnreadableSettings } from "@t3tools/client-runtime/state/unreadable-thread";
 import { showThreadUndoNotice } from "./showThreadUndoNotice";
 import { useAtomCommand } from "../state/use-atom-command";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -337,6 +338,7 @@ export function canTurnThreadIntoProject(threadRef: ScopedThreadRef): boolean {
   const config = appAtomRegistry.get(environmentServerConfigsAtom).get(threadRef.environmentId);
   if (
     !thread?.worktreePath ||
+    threadHasUnreadableSettings(thread) ||
     thread.lineage.sideChat ||
     config?.environment.capabilities.threadProjectFromScratch !== true
   ) {

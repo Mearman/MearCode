@@ -54,6 +54,7 @@ import {
   resolveCurrentWorkspaceLabel,
   resolveEnvModeLabel,
   resolveLockedWorkspaceLabel,
+  resolveShownWorkspacePath,
   resolvePreviousWorktreeLabel,
   resolvePreviousWorktreeSeed,
   shouldShowEnvironmentIndicator,
@@ -147,6 +148,8 @@ interface BranchToolbarProps {
   threadId: ThreadId;
   projectId: ProjectId;
   worktreePath: string | null;
+  /** False while `worktreePath` only stands in for a folder that cannot be read. */
+  isFolderReadable: boolean;
   isServerThread: boolean;
   /** Offers the workspace choice: the project folder is a repository or tracks one. */
   showGitControls: boolean;
@@ -224,6 +227,7 @@ interface RunContextSelectorProps {
   onEnvironmentChange: ((environmentId: EnvironmentId) => void) | undefined;
   effectiveEnvMode: EnvMode;
   activeWorktreePath: string | null;
+  isFolderReadable: boolean;
   onEnvModeChange: (mode: EnvMode) => void;
   previousWorktreeLabel: string | null;
   previousWorktreeBranch: string | null;
@@ -249,6 +253,7 @@ const RunContextSelector = memo(function RunContextSelector({
   onEnvironmentChange,
   effectiveEnvMode: requestedEnvMode,
   activeWorktreePath,
+  isFolderReadable,
   onEnvModeChange,
   previousWorktreeLabel,
   previousWorktreeBranch,
@@ -282,7 +287,7 @@ const RunContextSelector = memo(function RunContextSelector({
   const workspaceLabel = forceNewWorktree
     ? resolveEnvModeLabel("worktree", m)
     : envModeLocked
-      ? resolveLockedWorkspaceLabel(activeWorktreePath, effectiveEnvMode, m)
+      ? resolveLockedWorkspaceLabel(activeWorktreePath, effectiveEnvMode, m, isFolderReadable)
       : effectiveEnvMode === "worktree"
         ? resolveEnvModeLabel("worktree", m)
         : resolveCurrentWorkspaceLabel(activeWorktreePath, m);
@@ -296,10 +301,13 @@ const RunContextSelector = memo(function RunContextSelector({
   const machineLabel = autoEnvironmentLabel ?? activeEnvironment?.label ?? gt`Run on`;
   const context = showEnvironmentIndicator ? machineLabel : workspaceLabel;
   const panelLabel = isPanel ? gt`Run context: ${{ context }}` : undefined;
-  const workspacePath =
-    forceNewWorktree || (effectiveEnvMode === "worktree" && !activeWorktreePath)
-      ? null
-      : (activeWorktreePath ?? workspaceRoot);
+  const workspacePath = resolveShownWorkspacePath({
+    forceNewWorktree,
+    effectiveEnvMode,
+    activeWorktreePath,
+    workspaceRoot,
+    isFolderReadable,
+  });
   const handleContextMenu = (event: ReactMouseEvent) => {
     if (isPanel && workspacePath) {
       showWorkspaceContextMenu(event, workspacePath, m);
@@ -746,6 +754,7 @@ export const BranchToolbar = memo(function BranchToolbar({
   threadId,
   projectId,
   worktreePath,
+  isFolderReadable,
   isServerThread,
   showGitControls,
   showBranchControls = showGitControls,
@@ -862,6 +871,7 @@ export const BranchToolbar = memo(function BranchToolbar({
     onEnvironmentChange,
     effectiveEnvMode,
     activeWorktreePath,
+    isFolderReadable,
     onEnvModeChange,
     previousWorktreeLabel,
     previousWorktreeBranch: previousWorktreeSeed?.branch ?? null,
@@ -961,6 +971,7 @@ export const BranchToolbar = memo(function BranchToolbar({
               envLocked={envModeLocked}
               effectiveEnvMode={effectiveEnvMode}
               activeWorktreePath={activeWorktreePath}
+              isFolderReadable={isFolderReadable}
               onEnvModeChange={onEnvModeChange}
               previousWorktreeLabel={previousWorktreeLabel}
               previousWorktreeBranch={previousWorktreeSeed?.branch ?? null}

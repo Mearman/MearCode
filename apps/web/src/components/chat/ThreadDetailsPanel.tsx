@@ -64,6 +64,7 @@ interface ThreadDetailsPanelProps extends Pick<
   threadId: ThreadId;
   projectId: ProjectId;
   worktreePath: string | null;
+  isFolderReadable: boolean;
   isServerThread: boolean;
   draftId?: DraftId;
   composerDraftTarget: ComposerThreadTarget;
@@ -155,6 +156,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
     threadId: props.threadId,
     projectId: props.projectId,
     worktreePath: props.worktreePath,
+    isFolderReadable: props.isFolderReadable,
     isServerThread: props.isServerThread,
     ...(props.draftId ? { draftId: props.draftId } : {}),
     onEnvModeChange: props.onEnvModeChange,
@@ -256,7 +258,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               )}
               environmentId={props.environmentId}
               availableEditors={props.availableEditors}
-              openInCwd={props.gitCwd}
+              openInCwd={props.isFolderReadable ? props.gitCwd : null}
               enableShortcut={props.openInShortcutEnabled}
               displayMode="panel"
             />

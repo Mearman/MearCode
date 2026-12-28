@@ -329,7 +329,7 @@ import { type TerminalContextDraft } from "../lib/terminalContext";
 import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/terminalSessions";
-import { readableThreadPlace } from "@t3tools/client-runtime/state/thread-place";
+import { isUnreadable, readableThreadPlace } from "@t3tools/client-runtime/state/thread-place";
 import { threadHasUnreadableSettings } from "@t3tools/client-runtime/state/unreadable-thread";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { filesystemEnvironment } from "../state/filesystem";
@@ -2118,12 +2118,13 @@ export default function ChatView(props: ChatViewProps) {
     hostEnvironmentId,
     remoteOpenMode: remoteOpenState.mode,
   });
+  const isFolderReadable = !activeThread || !isUnreadable(activeThread, "worktreePath");
   useOpenFavoriteEditorShortcut({
     enabled: showOpenInPicker && !backgroundThread,
     environmentId: openInEnvironmentId,
     keybindings,
     availableEditors,
-    openInCwd: gitCwd,
+    openInCwd: isFolderReadable ? gitCwd : null,
   });
   const manualCompactionProviderAvailable = hasAvailableCompactionProvider({
     providers: providerInstanceEntries,
@@ -2176,7 +2177,9 @@ export default function ChatView(props: ChatViewProps) {
   const hasTimelineTopBanner = Boolean(timelineThreadError) || visibleProviderStatus !== null;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const activeThreadWorktreePath = activeThread?.worktreePath ?? null;
-  const activeWorkspaceRoot = activeThreadWorktreePath ?? activeProjectCwd ?? undefined;
+  const activeWorkspaceRoot = isFolderReadable
+    ? (activeThreadWorktreePath ?? activeProjectCwd ?? undefined)
+    : undefined;
   const activeTerminalLaunchContext =
     terminalUiLaunchContext?.threadId === activeThreadId ? terminalUiLaunchContext : null;
   const liveIsGitRepo = gitStatusQuery.data?.isRepo;
@@ -2191,8 +2194,6 @@ export default function ChatView(props: ChatViewProps) {
   const isBranchReadable =
     !activeThread || readableThreadPlace(activeThread).branch === activeThread.branch;
   // The branch picker lists the project's branches while the thread's own folder cannot be read.
-  const isFolderReadable =
-    !activeThread || readableThreadPlace(activeThread).worktreePath === activeThread.worktreePath;
   const projectStatusQuery = useEnvironmentQuery(
     isFolderReadable || activeProjectCwd === null
       ? null
@@ -4777,6 +4778,7 @@ export default function ChatView(props: ChatViewProps) {
                                   threadId={activeThread.id}
                                   projectId={activeThread.projectId}
                                   worktreePath={activeThread.worktreePath}
+                                  isFolderReadable={isFolderReadable}
                                   isServerThread={isServerThread}
                                   showGitControls={workspaceModesOffered}
                                   showBranchControls={branchesOffered}
@@ -4883,6 +4885,7 @@ export default function ChatView(props: ChatViewProps) {
                   threadId={detailsThreadId}
                   projectId={detailsProjectId}
                   worktreePath={detailsWorktreePath}
+                  isFolderReadable={isFolderReadable}
                   isServerThread={isServerThread}
                   {...(draftId ? { draftId } : {})}
                   composerDraftTarget={composerDraftTarget}
