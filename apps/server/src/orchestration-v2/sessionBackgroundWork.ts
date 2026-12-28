@@ -10,7 +10,9 @@ import * as Option from "effect/Option";
 import type { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 
 /** Asks live provider sessions for the background work that a projection does not always list. */
-export function makeSessionBackgroundWork(getSession: ProviderSessionManagerV2["Service"]["get"]) {
+export function makeSessionBackgroundWork(
+  sessions: Pick<ProviderSessionManagerV2["Service"], "get">,
+) {
   // Detaching kills background work running inside the provider process.
   // Probe even with an empty roster: Claude's native subagents never reach
   // pendingBackgroundTasks. Sessions shared across threads probe per thread.
@@ -20,9 +22,9 @@ export function makeSessionBackgroundWork(getSession: ProviderSessionManagerV2["
       providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>,
       options?: { readonly includeDetachedCommands?: boolean },
     ) {
-      const session = yield* getSession(detaching.id).pipe(
-        Effect.orElseSucceed(() => Option.none()),
-      );
+      const session = yield* sessions
+        .get(detaching.id)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
       if (Option.isNone(session)) return false;
       const runtime = session.value;
       const probes =

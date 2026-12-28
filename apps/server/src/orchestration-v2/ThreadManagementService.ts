@@ -812,7 +812,7 @@ const make = Effect.gen(function* () {
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
-  const { busyProviderThreads } = makeSessionBackgroundWork(sessions.get);
+  const { busyProviderThreads } = makeSessionBackgroundWork(sessions);
   const commandOutput = yield* CommandOutputHub.CommandOutputHub;
   const withLiveRows = (rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>) =>
     Effect.forEach(rows, (row) =>

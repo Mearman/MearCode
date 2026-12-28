@@ -2254,9 +2254,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return withId;
       });
 
-  const { sessionHasBackgroundWork, busyProviderThreads } = makeSessionBackgroundWork(
-    providerSessions.get,
-  );
+  const { sessionHasBackgroundWork, busyProviderThreads } =
+    makeSessionBackgroundWork(providerSessions);
 
   // A delegate can deliver its result while a silent command still runs in the provider.
   // Allow one idle interval after the provider drops the wait. A command blocked on
