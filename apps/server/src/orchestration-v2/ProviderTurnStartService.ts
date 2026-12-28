@@ -1764,12 +1764,9 @@ export const layer: Layer.Layer<
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
       );
-      // A run that ended without completing can leave its provider turn projected as
-      // running when the agent ignored Stop or an interrupt timed out. Every attempt
-      // of such a run owns a possible abandoned turn, including attempts a steering
-      // restart superseded, and the session cannot be reused until those turns stop.
-      // A compaction that ended as done although it failed is one of them. The turn that another
-      // completed run still has open is the provider's own continuation.
+      // An ignored Stop, a timed out interrupt or a failed start can leave a turn running, in any
+      // attempt of the run. The session cannot be reused until it stops. A completed run's open
+      // turn is the provider's own continuation, unless the run was a compaction ended as done.
       const abandonedTurns = yield* Effect.filter(
         abandonedProviderTurns(projection, run, providerThread.id),
         ({ run: previous }) =>

@@ -43,14 +43,14 @@ export const endsAsDone = Effect.fn("SelfSentCompaction.endsAsDone")(
   },
   (effect, _projections, run) =>
     effect.pipe(
-      Effect.catchCauseIf(
-        (cause) => !Cause.hasInterruptsOnly(cause),
-        (cause) =>
-          Effect.logWarning("Could not read whether an ended run was a compaction T3 Code sent", {
-            threadId: run.threadId,
-            runId: run.id,
-            cause,
-          }).pipe(Effect.as(false)),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("Could not read whether an ended run was a compaction T3 Code sent", {
+              threadId: run.threadId,
+              runId: run.id,
+              cause,
+            }).pipe(Effect.as(false)),
       ),
     ),
 );
