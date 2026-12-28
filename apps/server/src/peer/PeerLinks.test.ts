@@ -32,6 +32,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import {
   descriptorOf,
   layerLinkingEnvironment,
+  layerTailscaleCli,
   servePeer,
   type ServedPeer,
 } from "./PeerLinks.testkit.ts";
@@ -83,8 +84,9 @@ const serveB = (descriptor: ExecutionEnvironmentDescriptor) =>
 const makeA = (
   descriptor: ExecutionEnvironmentDescriptor,
   secrets?: typeof ServerSecretStore.layer,
+  tailscale?: ReturnType<typeof layerTailscaleCli>,
 ) =>
-  layerLinkingEnvironment(descriptor, secrets).pipe(
+  layerLinkingEnvironment(descriptor, secrets, undefined, undefined, tailscale).pipe(
     Layer.build,
     Effect.map((context) => ({
       links: Context.get(context, PeerLinks.PeerLinks),
@@ -421,6 +423,58 @@ const linkAlso = (a: Effect.Success<ReturnType<typeof makeA>>, url: string, labe
     linked_at, expires_at, last_reached_at, last_error, fenced
   FROM peer_environment_links WHERE environment_id = ${box.environmentId}
 `;
+
+const BOX_ON_TAILNET = "box.example.ts.net";
+
+/** What `tailscale status --json` says while Box is another machine on the tailnet. */
+const boxOnTailnet = () => ({
+  BackendState: "Running",
+  TUN: true,
+  Self: { DNSName: "laptop.example.ts.net.", TailscaleIPs: ["100.64.0.1"] },
+  Peer: { box: { DNSName: `${BOX_ON_TAILNET}.`, TailscaleIPs: ["127.0.0.1"] } },
+});
+
+/** A links to B, and from then on knows only `url` for it. */
+const linkedAt = Effect.fnUntraced(function* (
+  a: Effect.Success<ReturnType<typeof makeA>>,
+  b: ServedPeer,
+  url: string,
+) {
+  const pairing = yield* b.auth.issuePairingCredential();
+  yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+  yield* a.sql`UPDATE peer_environment_links SET urls_json = ${JSON.stringify([url])}`;
+  yield* Ref.set(b.bearers, []);
+});
+
+/** Ends the link where its access was given, as a person does in Sharing & access. */
+const revokeAt = Effect.fnUntraced(function* (b: ServedPeer) {
+  for (const session of yield* linkedSessions(b)) yield* b.auth.revokeSession(session.sessionId);
+});
+
+it.effect("says that a link was revoked as soon as it is listed", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop, undefined, layerTailscaleCli(boxOnTailnet)).pipe(
+        Effect.provideService(PeerNameLookup.Resolver, {
+          concurrent: 4,
+          lookup: () => Promise.resolve(LOOPBACK),
+        }),
+      );
+      yield* linkedAt(a, b, underName(b, BOX_ON_TAILNET));
+      expect(yield* a.links.list).toMatchObject([{ status: "reachable", lastError: null }]);
+
+      yield* revokeAt(b);
+      // Nothing was called over the link in between, and Box still answers.
+      expect(yield* a.links.list).toMatchObject([
+        {
+          status: "unreachable",
+          lastError: expect.stringContaining("no longer accepts this link"),
+        },
+      ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("reaches a peer saved under a host name while other peers' names do not resolve", () =>
   Effect.scoped(
