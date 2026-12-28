@@ -69,6 +69,21 @@ export type CommandBuilder =
       readonly build: (ctx: CommandContext, threadId: ThreadId, peerId: ThreadId) => Built;
     });
 
+/** A Force stop, which clients ask for with a method of its own instead of a command. */
+export interface ForceStopBuilder {
+  readonly _tag: "ForceStopBuilder";
+  readonly label: string;
+  readonly threadId: ThreadId;
+  /** Declared so that a `StoryCommand` written in place still tells the two kinds of command apart. */
+  readonly peerId?: undefined;
+  /** Commands that arrive as the agent is killed, when a due effect such as a continuation runs too. */
+  readonly meanwhile?: ReadonlyArray<CommandBuilder>;
+  /** Checks the thread as the agent is killed: its work is settled, and its session not yet released. */
+  readonly atKill?: (projection: OrchestrationV2ThreadProjection) => void;
+}
+
+export type StoryCommand = CommandBuilder | ForceStopBuilder;
+
 export const projectionOf = (
   orchestrator: Orchestrator.OrchestratorV2["Service"],
   threadId: ThreadId,
@@ -327,6 +342,24 @@ export const Thread = {
     } as CommandBuilder;
   },
 
+  /** Sends a message or an answer as one that waited on a device, with what `fields` holds by then. */
+  stored: (
+    command: CommandBuilder,
+    fields: () => Pick<
+      Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+      "seen" | "runtimeMode" | "interactionMode"
+    >,
+  ): CommandBuilder => {
+    const build: (ctx: CommandContext, threadId: ThreadId, peerId: ThreadId) => Built =
+      command.build;
+    return {
+      ...command,
+      label: `${command.label} (stored)`,
+      build: (ctx: CommandContext, threadId: ThreadId, peerId: ThreadId) =>
+        build(ctx, threadId, peerId).pipe(Effect.map((built) => ({ ...built, ...fields() }))),
+    } as CommandBuilder;
+  },
+
   /** Steers or restarts a named run, or the run at `run` in `runs`, in any state. */
   steerRun: (
     threadId: ThreadId,
@@ -347,6 +380,22 @@ export const Thread = {
           : run;
       return dispatchMessage(ctx, tid, "steer", text, { type, targetRunId: runId }, {});
     }),
+  }),
+
+  setInteractionMode: (
+    threadId: ThreadId,
+    interactionMode: ProviderInteractionMode,
+  ): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `setInteractionMode (${interactionMode})`,
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.interaction-mode.set",
+        commandId: ctx.nextCommandId("set-interaction-mode"),
+        threadId: tid,
+        interactionMode,
+      }),
   }),
 
   /** Marks the thread as leaving for a linked environment. */
@@ -375,6 +424,16 @@ export const Thread = {
     threadId,
     build: (ctx, tid) =>
       Effect.succeed({ type: "thread.stop", commandId: ctx.nextCommandId("stop"), threadId: tid }),
+  }),
+
+  forceStop: (
+    threadId: ThreadId,
+    options: Pick<ForceStopBuilder, "meanwhile" | "atKill"> = {},
+  ): ForceStopBuilder => ({
+    _tag: "ForceStopBuilder",
+    label: "force stop",
+    threadId,
+    ...options,
   }),
 
   stopSubagent: (parentThreadId: ThreadId, child: ThreadId): CommandBuilder => ({

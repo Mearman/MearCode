@@ -551,6 +551,7 @@ export interface ThreadManagementServiceShape {
   }) => Effect.Effect<OrchestrationV2GetTurnItemResult, Orchestrator.OrchestratorV2Error>;
   readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
   readonly getDelegatedTaskState: Orchestrator.OrchestratorV2["Service"]["getDelegatedTaskState"];
+  readonly resolveCommand: Orchestrator.OrchestratorV2["Service"]["resolveCommand"];
   readonly getPendingRequestRecords: Orchestrator.OrchestratorV2["Service"]["getPendingRequestRecords"];
   readonly getWorkspaceMoveBlocker: Orchestrator.OrchestratorV2["Service"]["getWorkspaceMoveBlocker"];
   readonly hasUnsettledCheckpointCapture: Orchestrator.OrchestratorV2["Service"]["hasUnsettledCheckpointCapture"];
@@ -646,7 +647,11 @@ export interface ThreadManagementServiceShape {
     readonly projectId: ProjectId;
     readonly instanceId: ProviderInstanceId;
   }) => Effect.Effect<boolean>;
-  /** Receipt replays start no work; skip enablement checks with the same command id so settings cannot reject accepted retries. */
+  /**
+   * Receipt replays start no work; skip enablement checks with the same command id so settings cannot
+   * reject accepted retries. False for a withdrawn id: its receipt gives way to a command that the
+   * withdrawal was not about.
+   */
   readonly hasReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
   /** Only accepted commands made a message and a run; dispatch replays a rejected one. */
   readonly hasAcceptedReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
@@ -824,12 +829,23 @@ const make = Effect.gen(function* () {
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
 
+  const hasReceipt: ThreadManagementServiceShape["hasReceipt"] = (commandId) =>
+    receipts.getByCommandId(commandId).pipe(
+      Effect.orElseSucceed(() => Option.none()),
+      Effect.flatMap((receipt) =>
+        Option.isNone(receipt)
+          ? Effect.succeed(false)
+          : receipt.value.status === "accepted"
+            ? Effect.succeed(true)
+            : Effect.map(orchestrator.wasWithdrawn(commandId), (withdrawn) => !withdrawn),
+      ),
+    );
+
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
     (input) =>
-      receipts.getByCommandId(input.commandId).pipe(
-        Effect.orElseSucceed(() => Option.none()),
-        Effect.flatMap((receipt) =>
-          Option.isSome(receipt)
+      hasReceipt(input.commandId).pipe(
+        Effect.flatMap((replays) =>
+          replays
             ? Effect.void
             : serverSettings.getSettings.pipe(
                 Effect.orDie,
@@ -853,12 +869,6 @@ const make = Effect.gen(function* () {
           resolveProjectProviderInstanceEnabled(current, input.projectId, input.instanceId),
         ),
       );
-
-  const hasReceipt: ThreadManagementServiceShape["hasReceipt"] = (commandId) =>
-    receipts.getByCommandId(commandId).pipe(
-      Effect.orElseSucceed(() => Option.none()),
-      Effect.map(Option.isSome),
-    );
 
   const hasAcceptedReceipt: ThreadManagementServiceShape["hasAcceptedReceipt"] = (commandId) =>
     receipts.getByCommandId(commandId).pipe(
@@ -2205,9 +2215,8 @@ const make = Effect.gen(function* () {
     "ThreadManagementService.forceStopThread",
   )(
     function* (input) {
-      // Under the thread lock no new run can be created between the check and the kill. The
-      // settlement below dispatches, which takes that lock itself, so it runs after release.
-      const { providerThreads, providerTurn, target, killed } = yield* threadDispatch.withLock(
+      // Under the thread lock no new run can be created between the check and the kill.
+      const { providerThreads, target, killed } = yield* threadDispatch.withLock(
         input.threadId,
         Effect.gen(function* () {
           const records = yield* orchestrator.getThreadRecords(
@@ -2254,9 +2263,37 @@ const make = Effect.gen(function* () {
                 })).providerTurns.findLast(
                   (turn) => !isActiveRun(target) || turn.status === "running",
                 );
-          // Shared scopes are never tracked per thread, so this only kills the thread's own agent.
-          const killed = yield* agentScope.kill(input.threadId);
-          return { providerThreads: records.providerThreads, providerTurn, target, killed };
+          const command = {
+            commandId: CommandId.make(
+              `server:force-stop:${input.threadId}:${yield* Clock.currentTimeMillis}`,
+            ),
+            threadId: input.threadId,
+            reason: FORCE_STOP_REASON,
+          };
+          const killed = yield* orchestrator.forceStop({
+            command: { ...command, type: "run.interrupt" },
+            // A run that already ended may still hold background work; settling it is a no-op otherwise.
+            settle:
+              providerTurn !== undefined
+                ? {
+                    ...command,
+                    type: "thread.background-work.settle",
+                    providerThreadId: providerTurn.providerThreadId,
+                    providerTurnId: providerTurn.id,
+                    forceStop: true,
+                  }
+                : target !== undefined && isActiveRun(target)
+                  ? {
+                      ...command,
+                      type: "run.interrupt",
+                      runId: target.id,
+                      allowAlreadySettled: true,
+                    }
+                  : undefined,
+            // Shared scopes are never tracked per thread, so this only kills the thread's own agent.
+            kill: agentScope.kill(input.threadId),
+          });
+          return { providerThreads: records.providerThreads, target, killed };
         }),
       );
       const sessionIds = new Set(
@@ -2266,33 +2303,6 @@ const make = Effect.gen(function* () {
             : [],
         ),
       );
-      // A run that already ended may still hold background work; settling it is a no-op otherwise.
-      const run = target;
-      if (run !== undefined) {
-        const active = isActiveRun(run);
-        const commandId = CommandId.make(
-          `server:force-stop:${run.id}:${yield* Clock.currentTimeMillis}`,
-        );
-        yield* providerTurn === undefined && !active
-          ? Effect.void
-          : providerTurn === undefined
-            ? orchestrator.dispatch({
-                type: "run.interrupt",
-                commandId,
-                threadId: input.threadId,
-                runId: run.id,
-                reason: FORCE_STOP_REASON,
-                allowAlreadySettled: true,
-              })
-            : orchestrator.dispatch({
-                type: "thread.background-work.settle",
-                commandId,
-                threadId: input.threadId,
-                providerThreadId: providerTurn.providerThreadId,
-                providerTurnId: providerTurn.id,
-                reason: FORCE_STOP_REASON,
-              });
-      }
       const ownProviderThreadIds = providerThreads.flatMap((providerThread) =>
         providerThread.appThreadId === input.threadId ? [providerThread.id] : [],
       );
@@ -2779,6 +2789,7 @@ const make = Effect.gen(function* () {
       );
     }),
     dispatch,
+    resolveCommand: orchestrator.resolveCommand,
     getThreadHistoryPage: Effect.fn("ThreadManagementService.getThreadHistoryPage")(
       function* (threadId, cursor, throughEntryId, conversationOnly, workMode, throughStart) {
         yield* ensureProjectionTranscript(threadId);

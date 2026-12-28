@@ -511,6 +511,28 @@ it.effect.each(DAMAGED)("lists and starts with $kind in every table", ({ payload
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect.each([
+  { kind: "its row", set: "updated_at = 'nonsense'" },
+  { kind: "its record", set: "payload_json = json_set(payload_json, '$.updatedAt', 'nonsense')" },
+])("lists every thread while the newest message of one has no time in $kind", ({ set }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadIds = [ThreadId.make("thread:healthy"), ThreadId.make("thread:damaged")];
+    for (const threadId of threadIds) {
+      yield* createThread(threadId);
+      yield* storeTurn(threadId);
+    }
+    yield* sql`UPDATE orchestration_v2_projection_turn_items SET ${sql.literal(set)}
+      WHERE turn_item_id = ${turnIds(ThreadId.make("thread:damaged"), 1).answerItem}`;
+    const shells = yield* orchestrator.getShellSnapshot();
+    assert.sameMembers(
+      shells.threads.map((thread) => thread.id),
+      threadIds,
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect.each(DAMAGED)("starts and reads usage limits past $kind", ({ payload }) =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;

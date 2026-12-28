@@ -1,3 +1,13 @@
+import {
+  openingThreadLabel,
+  openingThreadRows,
+  provisionalFeedMessageId,
+} from "@t3tools/client-runtime/state/opening-thread";
+import {
+  type ProvisionalAnchor,
+  stepProvisionalAnchor,
+  visibleProvisionalSpace,
+} from "@t3tools/client-runtime/state/provisional-row-hold";
 import { savedCopyHeaderLabel } from "@t3tools/client-runtime/state/saved-copy";
 import { useNowMinuteMs } from "../usage/UsageLimits";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
@@ -98,6 +108,7 @@ import {
   List,
   type ListItem,
   type ListRenderers,
+  type ScrollEvent,
   Text,
   View,
 } from "nitro-ui-renderer";
@@ -174,7 +185,7 @@ import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
 import { RelayedQuestions } from "./RelayedQuestions.tsx";
 import { WaitingRequestCards } from "./WaitingRequestCards.tsx";
 import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
-import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
+import { useScreenSize, useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
 import { useThreadGitMenu } from "./git/useThreadGitMenu.ts";
 import { useThreadTitleMenu } from "./useThreadTitleMenu.ts";
@@ -289,6 +300,8 @@ type Rows = { [Type in EntryCellType]: TimelineRow } & {
   worktreeSetup: { readonly setup: WorktreeSetupCardProps | null; readonly chipCarried: boolean };
   pendingGuest: { readonly guestName: string; readonly message: ThreadGuestMessage };
   mergeBack: null;
+  /** Blank space above a provisional row, which the list, pinned to its end, scrolls out of view. */
+  provisionalSpace: { readonly height: number };
   lifecycle: { readonly threadRef: ScopedThreadRef; readonly lifecycle: ThreadLifecycle };
 };
 
@@ -349,6 +362,9 @@ const renderers = {
     <PendingGuestMessageRow guestName={item.data.guestName} message={item.data.message} />
   ),
   mergeBack: () => <PendingMergeBackRow />,
+  provisionalSpace: ({ item }: { readonly item: { readonly data: Rows["provisionalSpace"] } }) => (
+    <View layout={{ height: item.data.height }} />
+  ),
   lifecycle: ({ item }: { readonly item: { readonly data: Rows["lifecycle"] } }) => (
     <ThreadLifecycleRow {...item.data} />
   ),
@@ -485,6 +501,26 @@ function useSyncingMessages(threadRef: ScopedThreadRef, hasDetail: boolean) {
   return checkingIn && shown;
 }
 
+/** The thread's state from the thread list, while a thread with nothing saved here loads. */
+function useOpeningThreadLabel(threadRef: ScopedThreadRef) {
+  const m = useMessages();
+  const opening = useAtomValue(environmentThreadDetails.openingThreadAtom(threadRef));
+  const connected =
+    useAtomValue(environmentPresentations.connectionPhaseAtom(threadRef.environmentId)) ===
+    "connected";
+  const waiting = opening !== null;
+  const [shown, setShown] = useState(false);
+  if (!waiting && shown) setShown(false);
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => setShown(true), SYNCING_SHOW_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [waiting]);
+  return opening !== null && shown
+    ? openingThreadLabel(opening, connected ? m(msg("Loading messages…")) : null, m)
+    : null;
+}
+
 /** Names the messages a copy, with when it was last in step, while its machine is not connected. */
 function useSavedThreadCopyLabel(threadRef: ScopedThreadRef, hasDetail: boolean) {
   const m = useMessages();
@@ -534,6 +570,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const thread = useAtomValue(environmentThreadDetails.threadOutlineAtom(threadRef));
   const syncingMessages = useSyncingMessages(threadRef, thread !== null);
   const savedCopy = useSavedThreadCopyLabel(threadRef, thread !== null);
+  const openingLabel = useOpeningThreadLabel(threadRef);
   const slowLink = useAtomValue(
     environmentPresentations.connectionAtom(environmentId),
     (connection) => connection?.slow,
@@ -1282,6 +1319,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const subtitle =
     gitMenu.busy ??
     savedCopy ??
+    openingLabel ??
     (syncingMessages ? m(msg("Syncing messages…")) : slowConnectionLabel(slowLink, m)) ??
     [projectTitle, environmentLabel].filter(Boolean).join(" · ");
   const header =
@@ -1629,6 +1667,8 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const items = useAtomValue(
     environmentThreadDetails.isolatedTimelineVisibleTurnItemsAtom(threadRef),
   );
+  const opening = useAtomValue(environmentThreadDetails.openingThreadAtom(threadRef));
+  const { height: screenHeight } = useScreenSize();
   const windowsHost =
     useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.platform.os ===
     "windows";
@@ -1696,6 +1736,10 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     pendingThreadMessageJump(threadKey),
   );
   const [jumpAnchor, setJumpAnchor] = useState<JumpAnchor | null>(null);
+  const [provisionalAnchor, setProvisionalAnchor] =
+    useState<ProvisionalAnchor<EntryCellType> | null>(null);
+  /** Blank space kept above the first row of a thread that loaded over its provisional row. */
+  const [provisionalSpace, setProvisionalSpace] = useState(0);
   const revealedMessageId = jumpId ?? jumpAnchor?.sourceId ?? null;
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(new Set());
   const [expandedRows, setExpandedRows] = useState<ReadonlySet<string>>(new Set());
@@ -1715,6 +1759,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           worktreeSetup: sameWorktreeSetupRow,
           pendingGuest: samePendingGuestRow,
           mergeBack: () => true,
+          provisionalSpace: (left, right) => left.data.height === right.data.height,
           lifecycle: (left, right) => left.data.lifecycle === right.data.lifecycle,
         },
       }),
@@ -1802,7 +1847,11 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
 
   // The native List owns its rows outside React; the feed builder reuses its unchanged prefix.
   useEffect(() => {
-    const feed = buildThreadFeed(items, {
+    const feedItems =
+      opening === null
+        ? items
+        : openingThreadRows(opening, pendingEntry === null ? [] : [{ messageId: pendingEntry.id }]);
+    const feed = buildThreadFeed(feedItems, {
       ...(projection ? { attempts: projection.attempts, nodes: projection.nodes } : {}),
       cache: feedCache,
       resolve: m,
@@ -1906,7 +1955,8 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         data: { setup: worktreeSetupProps, chipCarried: setupFoldRowId !== undefined },
       });
     }
-    if (pendingEntry !== null && presented.length === 0) {
+    // A thread's first message, so it goes above a provisional reply to it.
+    if (pendingEntry !== null && (presented.length === 0 || feedItems !== items)) {
       listed.unshift({
         type: "user-message",
         key: pendingEntry.id,
@@ -1962,10 +2012,37 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     }
 
     const lastUserMessage = listed.findLast((item) => item.type === "user-message");
+    const provisionalId = provisionalFeedMessageId(feed);
+    const provisionalEntry = presented.find((entry) => entry.id === provisionalId);
+    // Last, so it counts every row after the message: "Settled", merged context and guests too.
+    const step = stepProvisionalAnchor({
+      anchor: provisionalAnchor,
+      provisional:
+        provisionalEntry === undefined
+          ? null
+          : { type: entryCellType(provisionalEntry), key: provisionalEntry.id },
+      loadedKeys:
+        provisionalId === null && presented.length > 0 ? listed.map(({ key }) => key) : [],
+      hasMoreHistory,
+      lastUserMessageKey: lastUserMessage?.key ?? null,
+      now: Date.now(),
+    });
+    // oxlint-disable-next-line react/set-state-in-effect -- The feed is built here for the native List, and only its built rows say what follows the message.
+    if (step.anchor !== provisionalAnchor) setProvisionalAnchor(step.anchor);
+    // The list rests short content at its top, but the loaded thread opens at its end.
+    const space =
+      step.space === "full" ? screenHeight : step.space === "none" ? 0 : provisionalSpace;
+    if (space !== provisionalSpace) setProvisionalSpace(space);
+    if (space > 0) {
+      listed.unshift({
+        type: "provisionalSpace",
+        key: "provisional-space",
+        data: { height: space },
+      });
+    }
     // Setup and pending rows can arrive before the feed; only its own rows decide the anchor.
-    if (openAnchorKey === undefined && presented.length > 0) {
+    if (openAnchorKey === undefined && presented.length > 0 && feedItems === items) {
       const anchor = openAtLastUserMessage ? lastUserMessage : undefined;
-      // oxlint-disable-next-line react/set-state-in-effect -- The feed is built here for the native List; its first rows decide the opening anchor once.
       setOpenAnchorKey(anchor?.key ?? null);
       // The anchor reaches the list before its first rows, so it never paints the end first.
       if (anchor) return;
@@ -1978,12 +2055,12 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       setOpenAnchorKey(lastUserMessage.key);
     }
     if (jumpId !== null) {
-      const step = threadMessageJumpStep({ sourceId: jumpId, feed, presented, latestRun });
-      if (step._tag === "show") {
-        const { id: key } = step.entry;
+      const jumpStep = threadMessageJumpStep({ sourceId: jumpId, feed, presented, latestRun });
+      if (jumpStep._tag === "show") {
+        const { id: key } = jumpStep.entry;
         setOpenAnchorKey(null);
         setJumpAnchor((previous) => ({
-          type: entryCellType(step.entry),
+          type: entryCellType(jumpStep.entry),
           key,
           // The list only moves for a changed anchor, so a repeated jump to one row must differ.
           alignment: previous?.key === key && previous.alignment === 0 ? 0.001 : 0,
@@ -1991,12 +2068,12 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           lastUserMessageKey: lastUserMessage?.key,
         }));
         finishThreadMessageJump(threadKey);
-      } else if (step._tag === "unfold") {
-        foldExpansion.toggle(step.fold.runId, step.fold.deferredWorkItemIds);
-      } else if (step._tag === "load" && (projection === null || historyLoading)) {
+      } else if (jumpStep._tag === "unfold") {
+        foldExpansion.toggle(jumpStep.fold.runId, jumpStep.fold.deferredWorkItemIds);
+      } else if (jumpStep._tag === "load" && (projection === null || historyLoading)) {
         // The rows that arrive run this again.
       } else if (
-        step._tag === "load" &&
+        jumpStep._tag === "load" &&
         historyError === null &&
         (hasMoreHistory || items.some((row) => row.item.deferredWork?.deferredTurn === true))
       ) {
@@ -2095,6 +2172,13 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           );
         }
         if (previous.type === "mergeBack" || item.type === "mergeBack") return false;
+        if (previous.type === "provisionalSpace" || item.type === "provisionalSpace") {
+          return (
+            previous.type !== "provisionalSpace" ||
+            item.type !== "provisionalSpace" ||
+            previous.data.height !== item.data.height
+          );
+        }
         if (previous.type === "lifecycle" || item.type === "lifecycle") {
           return (
             previous.type !== "lifecycle" ||
@@ -2143,14 +2227,18 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     items,
     jumpAnchor,
     jumpId,
+    provisionalSpace,
+    provisionalAnchor,
     openAnchorKey,
     openAtLastUserMessage,
+    opening,
     latestRun,
     lifecycle,
     loadError,
     locale,
     m,
     mergeBackPending,
+    screenHeight,
     pendingEntry,
     pendingGuestMessages,
     preparingWorktree,
@@ -2250,7 +2338,16 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           ? { anchorItem: jumpAnchor }
           : openAnchorKey
             ? { anchorItem: { type: "user-message" as const, key: openAnchorKey } }
-            : {})}
+            : provisionalAnchor
+              ? { anchorItem: provisionalAnchor }
+              : {})}
+        {...(provisionalSpace > 0 && projection !== null
+          ? {
+              // A thread long enough to scroll past the space does not need it.
+              onScroll: ({ contentOffset }: ScrollEvent) =>
+                setProvisionalSpace((current) => visibleProvisionalSpace(current, contentOffset.y)),
+            }
+          : {})}
         // UIKit insets top/bottom safe area; KeyboardInset covers the composer up to its top edge.
         contentPadding={{
           left: contentSidesLeft,
@@ -2261,7 +2358,16 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         layout={{ flex: 1 }}
       />
     ),
-    [rows, jumpAnchor, openAnchorKey, contentSidesLeft, contentSidesRight],
+    [
+      rows,
+      jumpAnchor,
+      openAnchorKey,
+      provisionalAnchor,
+      provisionalSpace,
+      projection,
+      contentSidesLeft,
+      contentSidesRight,
+    ],
   );
 
   const showEmptyPlaceholder =

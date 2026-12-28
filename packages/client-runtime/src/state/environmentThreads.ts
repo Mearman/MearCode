@@ -472,6 +472,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     : {
         data: cachedThread,
         status: statusWithoutLiveData(cachedThread),
+        savedCopyRead: true,
         error: Option.none(),
         history: Option.match(cached, {
           onNone: () => EMPTY_THREAD_HISTORY_META,
@@ -788,6 +789,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       return {
         data: Option.none(),
         status: "deleted" as const,
+        savedCopyRead: true,
         error: Option.none(),
         history: EMPTY_THREAD_HISTORY_META,
         sequence,

@@ -35,6 +35,7 @@ const WAITING: Record<Exclude<QueueWaitReason, "held">, string> = {
   runtime_mode: msg("The permission mode is above what is allowed"),
   provider_disabled: msg("The provider is disabled"),
   rewinding: msg("Waiting for the rewind"),
+  continuing_turn: msg("Waiting for the interrupted turn to continue"),
   behind_queue: msg("Waiting for earlier messages"),
   starting: msg("Starting"),
 };

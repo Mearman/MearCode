@@ -4171,6 +4171,7 @@
   "7ccaa7c2f9057af6": "Le mode d’autorisation dépasse ce qui est permis",
   "ffee8fb1405f7c18": "Le fournisseur est désactivé",
   "ea843aaaed8bb048": "En attente du retour en arrière",
+  "e4b7bbdc7a0b6441": "En attente de la reprise du tour interrompu",
   "b3cfbf15f9188924": "En attente des messages précédents",
   "bc5b3e98befaf0e5": ["L’environnement ", ["environmentId"], " est hors ligne."],
   "a73d2c3ed489108b": ["L’environnement ", ["environmentId"], " est bloqué."],
