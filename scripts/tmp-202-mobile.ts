@@ -140,6 +140,7 @@ await section("approval", async () => {
 await section("question", async () => {
   const ok = await until(ends("question", ["cancelled"], ["question pending message"]));
   await show("question"); const seen = await cap("question-kept"); check("question: open once, and nothing runs, without Resume beside it", ok && has(seen, ASKED) && !has(seen, RESUME), state(T.question));
+  check("question: the thread says that it waits for the answer", has(seen, /waits for your answer/));
   const presses = await answer("question", ends("question", ["cancelled", "completed"], [])); await cap("question-answered");
   check("question: the answer starts one run that finishes", presses > 0, { presses, ...state(T.question) }); });
 await section("both", async () => {
