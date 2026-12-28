@@ -8,16 +8,16 @@ import type {
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as Duration from "effect/Duration";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import type * as PlatformError from "effect/PlatformError";
 
 import type { OrchestrationEffectRequestV2 } from "../../src/orchestration-v2/EffectOutbox.ts";
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
-import type { CallMatcher, CallOutcome, Calls } from "./Calls.ts";
+import { type CallMatcher, type CallOutcome, type Calls, describeCall } from "./Calls.ts";
 import { summarize } from "./Match.ts";
 import { type ProviderEventBuilder, ProviderEvents } from "./ProviderEvents.ts";
-import type { StepFailed } from "./Report.ts";
+import { StepFailed } from "./Report.ts";
 import {
   type CallReply,
   type CallView,
@@ -150,6 +150,20 @@ export const call = <Name extends ProviderOpName>(
   op: ProviderOp<Name>,
   args?: CallMatcher<Name>,
 ): Step => ({ _tag: "Call", op, ...(args === undefined ? {} : { args }) });
+
+/** Checks that no call of `op` is pending. */
+export const notCalled = (op: ProviderOp): Step => ({
+  _tag: "Answer",
+  op,
+  summary: "not called",
+  answer: (calls) =>
+    Effect.suspend(() => {
+      const made = calls.pending().find((pending) => pending.op === op.op);
+      return made === undefined
+        ? Effect.void
+        : Effect.fail(new StepFailed({ message: `unexpected ${describeCall(made)}` }));
+    }),
+});
 
 /** Names one call of `op`, for answering concurrent calls out of order. */
 export const tag = <Name extends ProviderOpName>(

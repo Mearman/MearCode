@@ -116,11 +116,6 @@ const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
 /** Past adapters' own 10 s stop fallbacks, so they settle first when the provider answers at all. */
 const PROVIDER_INTERRUPT_TIMEOUT_MS = 15 * 1000;
-/**
- * A provider that ignored Stop may ignore this one too. Half of `FORCE_STOP_RELEASE_WAIT`, so the
- * unload starts before a queued message can attach the thread again.
- */
-const STOPPED_TURN_INTERRUPT_TIMEOUT_MS = 5 * 1000;
 
 const busyTurnPrefix = (providerThreadId: ProviderThreadId) => `${providerThreadId}#`;
 const busyTurnKey = (providerThreadId: ProviderThreadId, runOrdinal: number) =>
@@ -350,14 +345,6 @@ export interface ProviderSessionManagerV2Shape {
     readonly detail?: string;
     readonly revokeMcpCredential?: boolean;
     readonly handoffProviderThread?: OrchestrationV2ProviderThread;
-    /**
-     * A turn of this thread that the caller already stored as ended, while the provider may still
-     * work on it. A shared provider is told to stop it and its background work before the unload.
-     */
-    readonly stoppedTurn?: Pick<
-      ProviderAdapter.ProviderAdapterInterruptInput,
-      "providerThread" | "providerTurnId"
-    >;
   }) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   /**
    * Holds the session busy for the run's turn while `effect` runs, so a start still waiting on
@@ -4580,21 +4567,6 @@ export const layerWithOptions = (
             const key = sessionKey(input.providerSessionId);
             const currentEntry = (yield* Ref.get(sessions)).get(key);
             let detachedProviderThreads: ReadonlyArray<OrchestrationV2ProviderThread> = [];
-            const { stoppedTurn } = input;
-            const logInterruptFailure = <E>(
-              interrupt: Effect.Effect<void, E>,
-              providerTurnId: ProviderTurnId,
-            ) =>
-              interrupt.pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("orchestration-v2.driver-session.detach-interrupt-failed", {
-                    providerSessionId: input.providerSessionId,
-                    threadId: input.threadId,
-                    providerTurnId,
-                    cause,
-                  }),
-                ),
-              );
             if (currentEntry?.supportsMultipleProviderThreads === true) {
               const projection = yield* Effect.option(
                 projectionStore.getThreadRecords(
@@ -4611,21 +4583,29 @@ export const layerWithOptions = (
                 );
                 detachedProviderThreads = [...providerThreads.values()];
                 const activeTurns = projection.value.providerTurns.filter(
-                  (turn) =>
-                    turn.status === "running" &&
-                    turn.id !== stoppedTurn?.providerTurnId &&
-                    providerThreads.has(turn.providerThreadId),
+                  (turn) => turn.status === "running" && providerThreads.has(turn.providerThreadId),
                 );
                 yield* Effect.forEach(
                   activeTurns,
                   (turn) =>
-                    logInterruptFailure(
-                      currentEntry.exposedRuntime.interruptTurn({
+                    currentEntry.exposedRuntime
+                      .interruptTurn({
                         providerThread: providerThreads.get(turn.providerThreadId)!,
                         providerTurnId: turn.id,
-                      }),
-                      turn.id,
-                    ),
+                      })
+                      .pipe(
+                        Effect.catchCause((cause) =>
+                          Effect.logWarning(
+                            "orchestration-v2.driver-session.detach-interrupt-failed",
+                            {
+                              providerSessionId: input.providerSessionId,
+                              threadId: input.threadId,
+                              providerTurnId: turn.id,
+                              cause,
+                            },
+                          ),
+                        ),
+                      ),
                   { concurrency: 1, discard: true },
                 );
               }
@@ -4731,20 +4711,6 @@ export const layerWithOptions = (
             // Plain detaches preserve credentials held by live shared providers across workspace handoffs.
             if (input.revokeMcpCredential === true) {
               yield* clearMcpSession(input.threadId);
-            }
-            // The stored turn has ended, so the loop above does not see it. The provider can take
-            // seconds to answer; as the thread is detached by now, one that attaches again
-            // meanwhile is kept.
-            if (
-              stoppedTurn !== undefined &&
-              currentEntry?.supportsMultipleProviderThreads === true
-            ) {
-              yield* logInterruptFailure(
-                currentEntry.exposedRuntime
-                  .interruptTurn({ ...stoppedTurn, requestRuntimeRestart: true })
-                  .pipe(Effect.timeout(STOPPED_TURN_INTERRUPT_TIMEOUT_MS)),
-                stoppedTurn.providerTurnId,
-              );
             }
             if (Option.isNone(detachResult)) {
               return;

@@ -61,10 +61,12 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import {
   derivePendingBackgroundWork,
+  pendingBackgroundTurnItems,
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -91,6 +93,7 @@ import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import { projectedRowEncodedBytes } from "./threadHistoryPaging.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { latestBackgroundTurns } from "./latestBackgroundTurns.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
 import { isToolOutputExpired, projectTurnItemForDetail } from "./WireProjection.ts";
@@ -804,9 +807,11 @@ const waitWindowDecides = (
 };
 const AFTER_RUN_WAIT_MS = 24 * 60 * 60 * 1_000;
 const FORCE_STOP_REASON = "Force stopped by user";
-type StoppedTurn = NonNullable<
-  Parameters<ProviderSessionManager.ProviderSessionManagerV2Shape["detach"]>[0]["stoppedTurn"]
->;
+/**
+ * An agent that ignored Stop may ignore this one too. Half of `FORCE_STOP_RELEASE_WAIT`, so a detach
+ * starts before a queued message can attach the thread again.
+ */
+const FORCE_STOP_INTERRUPT_WAIT = "5 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 const isRuntimeRequestId = Schema.is(RuntimeRequestId);
 
@@ -2220,15 +2225,20 @@ const make = Effect.gen(function* () {
       providerThreads,
       sessionIds,
       throughRunOrdinal,
-      stoppedTurn,
+      stoppedTurns,
+      killed,
       ending,
     }: {
       readonly threadId: ThreadId;
       readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>;
       readonly sessionIds: ReadonlySet<ProviderSessionId>;
       readonly throughRunOrdinal: number;
-      /** The turn the Force stop settled, which a provider that others use may still work on. */
-      readonly stoppedTurn: StoppedTurn | undefined;
+      /** What the Force stop ended, one turn per provider thread. An agent may still work on it. */
+      readonly stoppedTurns: ReadonlyArray<
+        Pick<ProviderAdapter.ProviderAdapterInterruptInput, "providerThread" | "providerTurnId">
+      >;
+      /** Whether the thread's own agent process was killed. */
+      readonly killed: boolean;
       /** Collects what is ending the sessions, which can outlast this effect. */
       readonly ending: Array<Fiber.Fiber<unknown, unknown>>;
     }) {
@@ -2260,26 +2270,57 @@ const make = Effect.gen(function* () {
             }),
             Effect.orElseSucceed(() => true),
           );
+      const inBackground = (effect: Effect.Effect<void>) =>
+        effect.pipe(
+          Effect.forkIn(layerScope),
+          Effect.tap((fiber) => Effect.sync(() => ending.push(fiber))),
+        );
+      // The stored turns have ended, so a session that stays open is told here to stop them.
+      const interruptStoppedTurns = Effect.fn("ThreadManagementService.interruptStoppedTurns")(
+        function* (providerSessionId: ProviderSessionId) {
+          const session = yield* sessions.get(providerSessionId);
+          if (Option.isNone(session)) return;
+          const { supportsMultipleProviderThreadsPerSession } =
+            session.value.providerSession.capabilities.sessions;
+          // The kill ended the agent of such a session. A shared one is never killed.
+          if (killed && !supportsMultipleProviderThreadsPerSession) return;
+          yield* Effect.forEach(
+            stoppedTurns.filter(
+              (turn) => turn.providerThread.providerSessionId === providerSessionId,
+            ),
+            (turn) =>
+              session.value.interruptTurn({ ...turn, requestRuntimeRestart: true }).pipe(
+                Effect.timeout(FORCE_STOP_INTERRUPT_WAIT),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("orchestration-v2.force-stop-interrupt-failed", {
+                    threadId,
+                    providerSessionId,
+                    providerTurnId: turn.providerTurnId,
+                    cause,
+                  }),
+                ),
+              ),
+            { concurrency: "unbounded", discard: true },
+          );
+        },
+        Effect.catchCause((cause) =>
+          Effect.logWarning("orchestration-v2.force-stop-interrupt-failed", { threadId, cause }),
+        ),
+      );
       const detach = (providerSessionId: ProviderSessionId) =>
-        sessions
-          .detach({
-            providerSessionId,
-            threadId,
-            detail: FORCE_STOP_REASON,
-            ...(stoppedTurn?.providerThread.providerSessionId === providerSessionId
-              ? { stoppedTurn }
-              : {}),
-          })
-          .pipe(
+        inBackground(
+          interruptStoppedTurns(providerSessionId).pipe(
+            Effect.andThen(
+              sessions.detach({ providerSessionId, threadId, detail: FORCE_STOP_REASON }),
+            ),
             Effect.catchCause((cause) =>
               Effect.logWarning("orchestration-v2.force-stop-detach-failed", {
                 threadId,
                 cause,
               }),
             ),
-            Effect.forkIn(layerScope),
-            Effect.tap((fiber) => Effect.sync(() => ending.push(fiber))),
-          );
+          ),
+        );
       let shared = false;
       const sharedWith = new Set<ThreadId>();
       const releases: Array<{
@@ -2324,9 +2365,14 @@ const make = Effect.gen(function* () {
         );
         if (Option.isNone(released)) {
           releasing = true;
-        } else if (!released.value && !(yield* laterRunActive(release.providerSessionId))) {
-          shared = true;
-          yield* detach(release.providerSessionId);
+        } else if (!released.value) {
+          if (yield* laterRunActive(release.providerSessionId)) {
+            // The later run keeps the session and waits for this before it starts its turn.
+            yield* inBackground(interruptStoppedTurns(release.providerSessionId));
+          } else {
+            shared = true;
+            yield* detach(release.providerSessionId);
+          }
         }
       }
       return { shared, releasing, sharedWithThreadIds: [...sharedWith] };
@@ -2385,9 +2431,41 @@ const make = Effect.gen(function* () {
                 })).providerTurns.findLast(
                   (turn) => !isActiveRun(target) || turn.status === "running",
                 );
-          const stoppedProviderThread = records.providerThreads.find(
-            (providerThread) => providerThread.id === providerTurn?.providerThreadId,
+          // Work left on other provider threads, such as before a fresh context, ends too.
+          const { turnItems } = yield* orchestrator.getThreadRecords(
+            input.threadId,
+            ["turnItems"],
+            {
+              turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+              turnItemStatuses: ["pending", "running", "waiting"],
+            },
           );
+          const backgroundItems = pendingBackgroundTurnItems({ turnItems, runs: records.runs });
+          const { providerTurns: backgroundTurns } = yield* orchestrator.getThreadRecords(
+            input.threadId,
+            ["providerTurns"],
+            {
+              providerTurnIds: backgroundItems.flatMap((item) =>
+                item.providerTurnId === null ? [] : [item.providerTurnId],
+              ),
+            },
+          );
+          const stoppedTurns = [
+            ...(providerTurn === undefined ? [] : [providerTurn]),
+            ...latestBackgroundTurns({
+              items: backgroundItems,
+              turns: backgroundTurns,
+              runs: records.runs,
+              exceptProviderThreadId: providerTurn?.providerThreadId,
+            }),
+          ].flatMap((turn) => {
+            const providerThread = records.providerThreads.find(
+              (candidate) => candidate.id === turn.providerThreadId,
+            );
+            return providerThread === undefined
+              ? []
+              : [{ providerThread, providerTurnId: turn.id }];
+          });
           const command = {
             commandId: CommandId.make(
               `server:force-stop:${input.threadId}:${yield* Clock.currentTimeMillis}`,
@@ -2438,10 +2516,8 @@ const make = Effect.gen(function* () {
               providerThreads: records.providerThreads,
               sessionIds,
               throughRunOrdinal: target?.ordinal ?? 0,
-              stoppedTurn:
-                providerTurn === undefined || stoppedProviderThread === undefined
-                  ? undefined
-                  : { providerThread: stoppedProviderThread, providerTurnId: providerTurn.id },
+              stoppedTurns,
+              killed,
               ending,
             }).pipe(Effect.forkIn(layerScope));
             yield* Fiber.await(sessionsEnded).pipe(

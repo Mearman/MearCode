@@ -572,6 +572,13 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     Story.succeed(Provider.interruptTurn),
   ];
 
+  // A prompt sent to an agent that still works would join the turn that the Force stop ended.
+  const stoppedBeforeStart = (t: ThreadId) => [
+    Story.call(Provider.interruptTurn, { threadId: t, requestRuntimeRestart: true }),
+    Story.notCalled(Provider.startTurn),
+    Story.succeed(Provider.interruptTurn),
+  ];
+
   it.effect("ends the cut turn at a Force stop, and refuses what was written before", () => {
     const t = Thread.ref("stored-force-stop");
     const device = deviceOn(t);
@@ -776,6 +783,30 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     },
   );
 
+  it.effect("tells a shared agent to stop what a turn before a fresh context left running", () => {
+    const t = Thread.ref("stored-force-stop-older-thread");
+    const other = Thread.ref("stored-force-stop-older-thread-other");
+    return story(
+      Story.runningTurn(other, "other work"),
+      Story.runningTurn(t, "first"),
+      Story.emit(Provider.commandItem(t, { id: "cmd:dev-server", command: "vp dev" })),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "second", { freshContext: true })),
+      Story.turnStarts(t, "second"),
+      Story.when(Thread.forceStop(t)),
+      Story.call(Provider.interruptTurn, { threadId: t, requestRuntimeRestart: true }),
+      Story.call(Provider.interruptTurn, { threadId: t, requestRuntimeRestart: true }),
+      Story.succeed(Provider.interruptTurn),
+      Story.succeed(Provider.interruptTurn),
+      Story.call(Provider.unloadThread, { threadId: t }),
+      Story.succeed(Provider.unloadThread),
+      Story.call(Provider.unloadThread, { threadId: t }),
+      Story.succeed(Provider.unloadThread),
+      Story.emit(Provider.turnCompleted(other)),
+      Story.runs(t, ["completed", "interrupted"]),
+    );
+  });
+
   it.effect("unloads a shared agent's thread that ignores the Stop, then starts its queue", () => {
     const t = Thread.ref("stored-force-stop-ignored");
     const other = Thread.ref("stored-force-stop-ignored-other");
@@ -801,6 +832,7 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
       Story.runningTurn(t, "first"),
       Story.when(Thread.queue(t, "waiting")),
       Story.when(Thread.forceStop(t)),
+      ...stoppedBeforeStart(t),
       Story.turnStarts(t, /waiting$/),
       Story.emit(Provider.turnCompleted(t)),
       Story.runs(t, ["interrupted", "completed"]),
@@ -835,6 +867,7 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
         beforeEffects: [device.stored(Thread.send(t, "stored")), Thread.forceStop(t)],
       }),
       // The message's turn keeps the session.
+      ...stoppedBeforeStart(t),
       Story.turnStarts(t, /stored$/),
       Story.emit(Provider.turnCompleted(t)),
       Story.runs(t, ["cancelled", "completed"]),

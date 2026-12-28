@@ -15,6 +15,7 @@ export const Story = {
   rejected: Step.rejected,
   diff: Step.diff,
   call: Step.call,
+  notCalled: Step.notCalled,
   tag: Step.tag,
   succeed: Step.succeed,
   fail: Step.fail,
