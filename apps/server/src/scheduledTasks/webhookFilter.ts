@@ -79,13 +79,14 @@ export function describeFailedWebhookFilter(failed: FailedWebhookFilter): string
 
 const CREDENTIAL_NAME =
   /token|secret|signature|sig(?![nh])|key|password|passwd|passphrase|passcode|pwd|auth|credential|cookie|bearer|hmac|jwt|assertion|clientstate/;
-const ONE_TIME_CODE = /(?:^|-)t?otp|otps?(?:-|$)/;
+/** Too short to look for inside other words. */
+const SHORT_CREDENTIAL_WORD = /(?:^|-)t?otp|otps?(?:-|$)|(?:^|-)sig(?:-|$)/;
 /** Whole words that only look like a credential. */
 const ORDINARY_WORDS =
   /(?<=^|-)(?:(?:co)?authors?|authored|authority|authorities|secretary|secretaries|keyboards?|keywords?|monkeys?)(?=-|$)/g;
 /** A key that identifies a thing. Any other qualifier, known or not, makes it a credential. */
 const ORDINARY_KEY =
-  /^(?:(?:issue|project|epic|parent|subtask|sprint|board|ticket|incident|component|space|object|group|sort|primary|foreign|partition|idempotency|dedup|cache|public)s?)*key$/;
+  /^(?:(?:issue|project|epic|parent|subtask|sprint|board|ticket|incident|component|space|object|group|sort|foreign|partition|idempotency|dedup|cache|public)s?)*key$/;
 
 /** The words of a name such as `x-api-key` or `accessToken`, with a hyphen between them. */
 const wordsOf = (name: string) =>
@@ -114,7 +115,7 @@ const isCredentialPath = (path: string): boolean => {
     const words = wordsOf(name);
     return (
       CREDENTIAL_NAME.test(words.replace(ORDINARY_WORDS, "/").replaceAll("-", "")) ||
-      ONE_TIME_CODE.test(words) ||
+      SHORT_CREDENTIAL_WORD.test(words) ||
       /^x-t3-relay-/i.test(name)
     );
   });
