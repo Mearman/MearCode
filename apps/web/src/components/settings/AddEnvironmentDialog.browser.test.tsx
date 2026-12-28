@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { render, stubGlobal } from "../../../test/render";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { ToastProvider } from "../ui/toast";
 
 const mocks = vi.hoisted(() => ({
   connectSshEnvironment: vi.fn<(input: unknown) => Promise<AtomCommandResult<void, Error>>>(
@@ -158,5 +159,37 @@ describe("AddEnvironmentDialog", () => {
     expect(mocks.connectSshEnvironment).toHaveBeenCalledOnce();
 
     await expectDefaultModeAfterReopen();
+  });
+
+  it("leaves the form usable after closing it on a slow SSH attempt, and reports how that ends", async () => {
+    using _bridge = setup();
+    let fail: (result: AtomCommandResult<void, Error>) => void = () => {};
+    mocks.connectSshEnvironment.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          fail = resolve;
+        }),
+    );
+    await using _screen = await render(
+      <ToastProvider>
+        <Owner />
+      </ToastProvider>,
+    );
+
+    await openDialogOnSsh();
+    await userEvent.fill(page.getByPlaceholder("Search hosts or type devbox"), "devbox");
+    await userEvent.click(
+      page.getByRole("dialog").getByRole("button", { name: "Add environment" }),
+    );
+    await expect.element(page.getByText("A slow machine can take several minutes.")).toBeVisible();
+    await userEvent.click(page.getByRole("dialog").getByRole("button", { name: "Close" }));
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+
+    await openDialogOnSsh();
+    await expect.element(page.getByPlaceholder("Search hosts or type devbox")).toBeEnabled();
+    fail(AsyncResult.fail(new Error("devbox did not answer")));
+    await expect.element(page.getByText("Could not add backend")).toBeInTheDocument();
+    // The error belongs to the closed attempt, not to the form that is open now.
+    await expect.element(page.getByPlaceholder("Search hosts or type devbox")).toBeEnabled();
   });
 });
