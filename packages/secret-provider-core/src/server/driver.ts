@@ -1,5 +1,6 @@
 import type { SecretProviderKind } from "@t3tools/contracts/settings";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
@@ -13,12 +14,19 @@ export type SecretProviderDriverServices =
   | FileSystem.FileSystem
   | SecureRandom.SecureRandom;
 
+/**
+ * How long one driver read may take. Long enough to reach for a fingerprint reader, short enough
+ * not to wedge a provider rebuild.
+ */
+export const SECRET_READ_LIMIT = Duration.seconds(45);
+
 export interface SecretProviderDriver {
   readonly kind: SecretProviderKind;
   readonly definition: SecretProviderDefinition;
   /**
    * Values in input order; `undefined` marks a reference that could not be read. `config` has
    * decoded with the definition's `configSchema` and every reference passed its `isReference`.
+   * Answers within `SECRET_READ_LIMIT`.
    */
   readonly read: (
     config: unknown,

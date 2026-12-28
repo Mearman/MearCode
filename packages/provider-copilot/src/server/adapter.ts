@@ -930,6 +930,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         turn: ActiveTurn,
         status: "completed" | "interrupted" | "failed",
         failure?: OrchestrationV2ProviderFailure,
+        runtimeLost?: true,
       ) {
         if (state.turn !== turn) return;
         yield* cancelTurnRequests(turn);
@@ -982,6 +983,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                 status,
                 failure: failure ?? makeProviderFailure({ class: "provider_error" }),
                 failureItemOrdinal: laneOrdinal(turn.lane, "terminal-failure"),
+                ...(runtimeLost === undefined ? {} : { runtimeLost }),
                 ...(turn.rateLimited ? { rateLimited: true } : {}),
                 ...(turn.retry === undefined
                   ? {}
@@ -1769,14 +1771,33 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         lost = true;
         const failure = makeProviderFailure({
           class: "transport_error",
-          message: "GitHub Copilot stopped unexpectedly. Send a message to continue.",
+          message: "GitHub Copilot stopped unexpectedly.",
         });
         for (const state of threads.values()) {
+          // Said before the turn ends, which empties the roster and starts the continuation.
+          const tasks = [
+            ...(state.providerThread.pendingBackgroundTasks ?? []),
+            ...[...state.agents].map(([taskId, agent]) => ({
+              taskId,
+              kind: "subagent" as const,
+              ...(agent.task.title ? { description: agent.task.title } : {}),
+            })),
+          ];
+          const threadId = state.providerThread.appThreadId;
+          if (tasks.length > 0 && threadId !== null) {
+            yield* emit({
+              type: "background_work.lost",
+              driver: COPILOT_PROVIDER,
+              threadId,
+              providerThreadId: state.providerThread.id,
+              tasks,
+            });
+          }
           state.session = null;
           state.wake = null;
           yield* interruptCommands(state);
           state.shells.clear();
-          if (state.turn !== null) yield* finalizeTurn(state, state.turn, "failed", failure);
+          if (state.turn !== null) yield* finalizeTurn(state, state.turn, "failed", failure, true);
           yield* settleAgents(state, "interrupted");
         }
         yield* Queue.fail(

@@ -1,4 +1,5 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
+import { withoutRetryAdviceText } from "@t3tools/shared/orchestrationV2ThreadError";
 
 import type {
   NodeId,
@@ -499,6 +500,17 @@ export function makeProviderFailure(input: {
       : {}),
     ...(verificationUrl === undefined ? {} : { verificationUrl }),
   };
+}
+
+/**
+ * The failure of a turn that is continued, without T3's own "retry the turn". Returns the same
+ * object when it gives no such advice.
+ */
+export function withoutRetryAdvice(
+  failure: OrchestrationV2ProviderFailure,
+): OrchestrationV2ProviderFailure {
+  const message = withoutRetryAdviceText(failure.message);
+  return message === failure.message ? failure : { ...failure, message };
 }
 
 export function makeProviderFailureTurnItem(input: {

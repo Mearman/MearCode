@@ -2,6 +2,7 @@ import {
   backgroundWorkHoldsCompletion,
   backgroundWorkNeedsUserAction,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { runErrorSummary } from "@t3tools/shared/orchestrationV2ThreadError";
 import { isThreadPullRequestDismissed, threadPullRequestsOf } from "../threadPullRequests.ts";
 import type {
   EnvironmentId,
@@ -131,6 +132,8 @@ export interface ThreadRunSummary {
 export interface ThreadRuntimeSummary {
   readonly status: OrchestrationV2RunStatus | "idle";
   readonly activeRunId: RunId | null;
+  /** An ended run waiting to be continued, which a Stop still reaches. */
+  readonly retryingRunId?: RunId | undefined;
   readonly activityStartedAt?: string | null | undefined;
   readonly providerInstanceId: ProviderInstanceId;
   readonly providerName: string | null;
@@ -338,10 +341,12 @@ export function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeS
         : nullableIso(thread.activityRunStartedAt),
     providerInstanceId: thread.providerInstanceId,
     providerName: null,
-    lastError: thread.lastError ?? null,
-    lastErrorClass: thread.lastErrorClass ?? null,
-    lastErrorCode: thread.lastErrorCode ?? null,
-    usageLimitResetAt: thread.usageLimitResetAt ?? null,
+    ...runErrorSummary(thread.status, {
+      lastError: thread.lastError ?? null,
+      lastErrorClass: thread.lastErrorClass ?? null,
+      lastErrorCode: thread.lastErrorCode ?? null,
+      usageLimitResetAt: thread.usageLimitResetAt ?? null,
+    }),
     updatedAt: iso(thread.updatedAt),
   };
 }

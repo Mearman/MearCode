@@ -595,7 +595,13 @@ describe("MuseAdapter", () => {
       yield* fake.disconnect();
       const terminal = yield* second.turn.awaitTerminal();
       assert.strictEqual(terminal.status, "failed");
+      assert.strictEqual(terminal.status === "failed" && terminal.runtimeLost, true);
       assert.strictEqual(terminal.threadDisposition, "broken");
+      // The continuation is told what the dead host took, before the turn ends.
+      assert.deepStrictEqual(
+        harness.eventsOf("background_work.lost").flatMap((event) => event.tasks.map((t) => t.kind)),
+        ["subagent"],
+      );
       assert.isTrue(harness.requests().some((request) => request.status === "cancelled"));
       assert.strictEqual((yield* harness.awaitStreamExit())._tag, "Failure");
       assert.isTrue(
@@ -633,6 +639,8 @@ describe("MuseAdapter", () => {
       yield* fake.emit("view/gap", {});
       const terminal = yield* turn.awaitTerminal();
       assert.strictEqual(terminal.status, "failed");
+      // The provider is still running: it sent something unusable.
+      assert.isUndefined(terminal.status === "failed" ? terminal.runtimeLost : undefined);
       assert.strictEqual(terminal.threadDisposition, "broken");
       yield* Effect.promise(() => fake.host.exited);
       assert.strictEqual(fake.closeCount(), 1);
