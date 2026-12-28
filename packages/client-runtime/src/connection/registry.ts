@@ -63,6 +63,7 @@ import {
   routesWithLabel,
   signsInThroughConnect,
   upsertRoute,
+  withOwnRouteId,
   handOrderedRoute,
   type ReportedEndpoint,
 } from "./routes.ts";
@@ -104,6 +105,8 @@ export class PlatformEnvironmentRemovalError extends Schema.TaggedError<Platform
 
 interface RegistrationOptions {
   readonly knownAddressOnly?: boolean;
+  /** Moves the saved route with the same id to this address, instead of adding a route. */
+  readonly editsRoute?: boolean;
   /** Dropped in the write that adds this route; see `findRefusedRoutes`. */
   readonly refusedRouteIds?: ReadonlySet<string>;
   readonly sshTunnelClaim?: string;
@@ -754,11 +757,9 @@ export const make = Effect.gen(function* () {
     registration: ConnectionRegistration,
     options?: RegistrationOptions,
   ) {
-    const registered = connectionRegistrationCatalogEntry(registration);
-    const environmentId = registered.target.environmentId;
-    const incoming: ConnectionRoute = { target: registered.target, profile: registered.profile };
+    const environmentId = registration.target.environmentId;
     // A registration's label is the name the server reported.
-    const reported = registered.target.label;
+    const reported = registration.target.label;
     const refusedRouteIds = options?.refusedRouteIds;
     const save = withLeaseLock(
       environmentId,
@@ -766,10 +767,18 @@ export const make = Effect.gen(function* () {
         if ((yield* Ref.get(platformEnvironmentIds)).has(environmentId)) {
           return false;
         }
+        const previous = (yield* SubscriptionRef.get(entries)).get(environmentId);
+        const existing = previous === undefined ? [] : connectionRoutes(previous);
+        const placed =
+          options?.editsRoute === true ? registration : withOwnRouteId(registration, existing);
+        const registered = connectionRegistrationCatalogEntry(placed);
+        const incoming: ConnectionRoute = {
+          target: registered.target,
+          profile: registered.profile,
+        };
         if (options?.knownAddressOnly === true) {
           yield* requireKnownAddress(incoming, false);
         }
-        const previous = (yield* SubscriptionRef.get(entries)).get(environmentId);
         if (
           options?.adopt !== undefined &&
           (options.adopt !== (yield* Ref.get(relayGeneration)) ||
@@ -778,7 +787,6 @@ export const make = Effect.gen(function* () {
         ) {
           return false;
         }
-        const existing = previous === undefined ? [] : connectionRoutes(previous);
         const sameAddress = findRouteToSameAddress(existing, incoming);
         const pairing = options?.directPairing;
         if (pairing !== undefined) {
@@ -814,11 +822,7 @@ export const make = Effect.gen(function* () {
           }
           entry = entryWithLabel(next.entry, reported);
         }
-        yield* registrations.register(
-          registration,
-          persistedRoutes(entry),
-          options?.sshTunnelClaim,
-        );
+        yield* registrations.register(placed, persistedRoutes(entry), options?.sshTunnelClaim);
         yield* Ref.update(persistedEnvironmentIds, (current) =>
           new Set(current).add(environmentId),
         );

@@ -12,8 +12,12 @@ import * as Option from "effect/Option";
 
 import {
   BearerConnectionProfile,
+  BearerConnectionRegistration,
   type ConnectionCatalogEntry,
+  type ConnectionRegistration,
   type ConnectionRoute,
+  SshConnectionProfile,
+  SshConnectionRegistration,
 } from "./catalog.ts";
 import {
   BearerConnectionTarget,
@@ -253,6 +257,38 @@ export function upsertRoute(
     : // A route paired at a new address, such as localhost beside a saved
       // 127.0.0.1, goes first among its kind so its fresh credential connects.
       insertRoute(routes, route, { aheadOfSameKind: true });
+}
+
+/**
+ * `registration` with an id of its own when a saved route at another address has its id. Editing a
+ * route's address keeps the id, which names the address it was first paired at.
+ */
+export function withOwnRouteId(
+  registration: ConnectionRegistration,
+  routes: ReadonlyArray<ConnectionRoute>,
+): ConnectionRegistration {
+  if (registration._tag === "RelayConnectionRegistration") return registration;
+  const { target, profile } = registration;
+  const taken = routes.find((route) => connectionRouteId(route.target) === target.connectionId);
+  const incoming = { target, profile: Option.some(profile) };
+  if (taken === undefined || findRouteToSameAddress([taken], incoming) !== undefined) {
+    return registration;
+  }
+  const ids = new Set(routes.map((route) => connectionRouteId(route.target)));
+  let copy = 2;
+  while (ids.has(`${target.connectionId}#${copy}`)) copy += 1;
+  const connectionId = `${target.connectionId}#${copy}`;
+  return registration._tag === "BearerConnectionRegistration"
+    ? new BearerConnectionRegistration({
+        ...registration,
+        target: new BearerConnectionTarget({ ...registration.target, connectionId }),
+        profile: new BearerConnectionProfile({ ...registration.profile, connectionId }),
+      })
+    : new SshConnectionRegistration({
+        ...registration,
+        target: new SshConnectionTarget({ ...registration.target, connectionId }),
+        profile: new SshConnectionProfile({ ...registration.profile, connectionId }),
+      });
 }
 
 export function findRouteToSameAddress(
