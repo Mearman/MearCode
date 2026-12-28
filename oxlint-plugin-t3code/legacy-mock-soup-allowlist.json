@@ -170,7 +170,6 @@
   "apps/mobile/src/state/thread-outbox-removal.test.ts",
   "apps/mobile/src/state/thread-outbox.test.ts",
   "apps/mobile/src/state/thread-task-permissions.test.ts",
-  "apps/mobile/src/state/thread-triage-outbox-storage.test.ts",
   "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
   "apps/mobile/src/state/threadOutboxDelivery.test.ts",
   "apps/mobile/src/state/threads.test.ts",
