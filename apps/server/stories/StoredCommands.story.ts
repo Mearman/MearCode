@@ -907,6 +907,42 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     );
   });
 
+  it.effect(
+    "captures the stopped turn's files once a shared agent has let go of its thread",
+    () => {
+      const t = Thread.ref("stored-force-stop-capture-shared");
+      const other = Thread.ref("stored-force-stop-capture-shared-other");
+      const order: Array<string> = [];
+      return Story.make({
+        name: "stored-force-stop-capture-shared",
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getCheckpointCaptureContext: (...args) =>
+            Effect.suspend(() => {
+              if (args[0] === t) order.push("captured");
+              return store.getCheckpointCaptureContext(...args);
+            }),
+        }),
+        providers: { codex },
+      })(
+        Story.runningTurn(other, "other work"),
+        Story.runningTurn(t, "first"),
+        Story.when(Thread.forceStop(t)),
+        Story.runs(t, ["interrupted"]),
+        Story.call(Provider.interruptTurn, { threadId: t }),
+        Story.succeed(Provider.interruptTurn),
+        Story.call(Provider.unloadThread, { threadId: t }),
+        Story.projection(t, () => {
+          order.push("let go");
+        }),
+        Story.succeed(Provider.unloadThread),
+        Story.projection(t, () => assert.deepEqual(order, ["let go", "captured"])),
+        Story.emit(Provider.turnCompleted(other)),
+        Story.runs(other, ["completed"]),
+      );
+    },
+  );
+
   it.effect("starts the queued message once a Force stop ended the running turn", () => {
     const t = Thread.ref("stored-force-stop-queue");
     return story(
