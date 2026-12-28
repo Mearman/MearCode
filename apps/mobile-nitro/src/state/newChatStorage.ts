@@ -70,6 +70,7 @@ const decodeOldFile = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ chats: Schema.Array(Schema.Unknown) })),
 );
 const decodeOldChat = Schema.decodeUnknownOption(QueuedNewChat);
+const isStoredEntry = Schema.is(Schema.Struct({ commandId: Schema.String }));
 
 const storedChat = (chat: QueuedNewChat) => ({
   type: "new-thread-draft" as const,
@@ -94,45 +95,85 @@ const chatOfEntry = (entry: CommandOutboxEntry): QueuedNewChat | undefined => {
   return { ...stored.message, modelSelection, runtimeMode, interactionMode, ...local };
 };
 
+/** For the store: whether this version can read a message that this app stored. */
+export const canReadNewChat = (entry: CommandOutboxEntry) => chatOfEntry(entry) !== undefined;
+
+const entryOfOldChat = (raw: unknown) =>
+  decodeOldChat(raw).pipe(Option.flatMap((chat) => encodeUnsentMessage(storedChat(chat))));
+const chatsInOldFile = (text: string) =>
+  Option.map(decodeOldFile(text), ({ chats }) =>
+    chats.map((raw) => Option.getOrElse(entryOfOldChat(raw), () => raw)),
+  );
+/** The entries of a chat, or of a whole old file, that was imported before it could be read. */
+const readOldRecord = (raw: unknown): ReadonlyArray<unknown> | undefined =>
+  Option.getOrUndefined(
+    typeof raw === "string"
+      ? chatsInOldFile(raw)
+      : Option.map(entryOfOldChat(raw), (entry) => [entry]),
+  );
+
+interface LoadedNewChats {
+  readonly chats: ReadonlyArray<QueuedNewChat>;
+  /** The old file could not be removed, so its chats are left out: it would bring them back. */
+  readonly held: boolean;
+}
+
 /** The unsent new chats among the entries of the outbox that all stored actions share. */
 export function createNewChatStorage(store: CommandOutboxStoreShape, files: CommandOutboxFiles) {
+  /** Entries that an old file still has. */
+  let held: ReadonlySet<string> = new Set();
+  const isHeld = ({ commandId }: CommandOutboxEntry) => held.has(commandId);
   /**
    * Moves the old file into the outbox, once: it is removed only after its chats are stored. A chat
-   * that cannot be read is stored as it is, and the outbox tells the person of it.
+   * that cannot be read is stored as it is. The outbox tells the person of it, and each start tries
+   * it again.
    */
   const importOldFile = async () => {
     const text = await files.read(OLD_FILE);
-    if (text === null) return;
-    const raws = Option.match(decodeOldFile(text), {
-      onNone: (): ReadonlyArray<unknown> => [text],
-      onSome: ({ chats }) => chats,
-    });
-    await Effect.runPromise(
-      store.importEntries(
-        raws.map((raw) =>
-          decodeOldChat(raw).pipe(
-            Option.flatMap((chat) => encodeUnsentMessage(storedChat(chat))),
-            Option.getOrElse(() => raw),
-          ),
-        ),
-      ),
-    );
-    await files.remove(OLD_FILE);
+    if (text === null) {
+      held = new Set();
+      return;
+    }
+    const raws =
+      text.trim() === ""
+        ? []
+        : Option.getOrElse(chatsInOldFile(text), (): ReadonlyArray<unknown> => [text]);
+    await Effect.runPromise(store.importEntries(raws));
+    try {
+      await files.remove(OLD_FILE);
+    } catch {
+      held = new Set(raws.flatMap((raw) => (isStoredEntry(raw) ? raw.commandId : [])));
+      return;
+    }
+    held = new Set();
   };
 
+  const read = () => Effect.runPromise(store.update((stored) => stored));
+  const loaded = (entries: ReadonlyArray<CommandOutboxEntry>): LoadedNewChats => ({
+    chats: entries.flatMap((entry) => (isHeld(entry) ? [] : (chatOfEntry(entry) ?? []))),
+    held: held.size > 0,
+  });
+
   return {
-    /** Fails, and shows nothing, while the old file cannot be removed: it would bring chats back. */
-    load: async (): Promise<ReadonlyArray<QueuedNewChat>> => {
+    /** Fails while the old file cannot be read or its chats cannot be stored. */
+    load: async (): Promise<LoadedNewChats> => {
       await importOldFile();
-      const { entries } = await Effect.runPromise(store.update((stored) => stored));
-      return entries.flatMap((entry) => chatOfEntry(entry) ?? []);
+      await Effect.runPromise(store.reviseUnreadable(readOldRecord));
+      return loaded((await read()).entries);
+    },
+    /** Tries the old file again, and returns the chats that it no longer holds back. */
+    loadHeld: async (): Promise<LoadedNewChats> => {
+      // Read first: once released, a chat that the caller does not get is dropped by its next save.
+      const waiting = (await read()).entries.filter(isHeld);
+      await importOldFile();
+      return loaded(waiting);
     },
     /** Replaces every chat that `load` returns with `chats`. */
     save: async (chats: ReadonlyArray<QueuedNewChat>): Promise<void> => {
       const next = chats.map((chat) => unsentMessageEntry(storedChat(chat)));
       await Effect.runPromise(
         store.update((stored) => [
-          ...stored.filter((entry) => chatOfEntry(entry) === undefined),
+          ...stored.filter((entry) => isHeld(entry) || !canReadNewChat(entry)),
           ...next,
         ]),
       );
