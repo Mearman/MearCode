@@ -423,7 +423,8 @@ const isSocketErrorReason = Schema.is(Socket.SocketErrorReason);
 const PING_TIMEOUT_DURATION = Duration.fromInputUnsafe(PING_TIMEOUT);
 const PING_TIMEOUT_SECONDS = Duration.toSeconds(PING_TIMEOUT);
 
-function mapSessionRpcError(
+/** @public */
+export function mapSessionRpcError(
   error: InitialConfigError | ProbeError | ServerConfigSubscriptionError | ConnectionAttemptError,
   via: "relay" | "direct",
   socketFailure: () => ConnectionTransientError,
@@ -446,6 +447,7 @@ function mapSessionRpcError(
         detail: error.message,
         hop: "server",
         via,
+        failureCause: "server_error",
       });
     case "RpcClientError":
       return isSocketErrorReason(error.reason)

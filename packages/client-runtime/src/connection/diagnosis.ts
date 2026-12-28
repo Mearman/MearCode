@@ -285,9 +285,14 @@ function steps(
     case "server_error":
       return [
         resolve(msg`Retry. If it keeps failing, restart T3 Code on ${{ host }}.`),
-        resolve(
-          msg`If that doesn't help, copy the diagnostics and check T3 Code's log on ${{ host }} for the trace ID.`,
-        ),
+        // An error sent over the socket has no trace ID to look for.
+        ...(failure?.traceId === undefined
+          ? []
+          : [
+              resolve(
+                msg`If that doesn't help, copy the diagnostics and check T3 Code's log on ${{ host }} for the trace ID.`,
+              ),
+            ]),
       ];
     case "tunnel_not_enabled":
       return [

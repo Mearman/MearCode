@@ -11,7 +11,7 @@ For each route: where it came from (typed in, a pairing link, reported by the ma
 A machine can have many saved routes of which one works: addresses of networks the device has left, addresses only the machine itself could use, a sleeping relay. The number of dead routes must not decide whether, or how soon, the live one is found.
 
 - **What worked last leads,** on every attempt and not only the first one after a connection was lost, until another route works. The saved order decides between routes nothing is known about.
-- **Routes are tried beside each other,** a few at a time and each a little after the one before. A dead route costs the others nothing. Every route gets its turn within one attempt, so waiting between attempts never multiplies with the number of routes.
+- **Routes are tried beside each other.** All are asked for the public description at once. Those that answer are signed in to a few at a time, each a little after the one before. A dead route costs the others nothing. Every route gets its turn within one attempt, so waiting between attempts never multiplies with the number of routes.
 - **A slow machine is not an absent one.** A machine under load can take seconds to answer. A short wait decides only which route is preferred while others are checked. An answer that comes later still counts, and patience grows with each attempt that ended in silence. A refused or impossible connection is given up at once.
 - **A refusal outranks silence.** If one route reached the machine and was refused, that is the result, whatever other routes timed out.
 

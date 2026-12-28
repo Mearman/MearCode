@@ -10,6 +10,20 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   transport retries. Endpoint resolution and opening an RPC session are single attempts. Transient
   failures use jittered, capped exponential backoff that resets only after a connection stays up;
   offline and auth failures wait for an explicit wakeup.
+- One attempt gives every saved route its turn. All are asked for the public description at once,
+  which sends no credential, and a few at a time of those that answer are signed in to. Silence
+  only costs a route its place in the order, because a busy machine is silent too: patience grows
+  while attempts end in silence. Do not add a short limit for one kind of address. Once the machine
+  has answered on one route, the first attempt soon gives up the silent ones. Later attempts give
+  each its whole limit, because the route that answers may never connect. A route
+  that failed is asked again while another is silent, so that a long attempt does not miss a server
+  that restarts. A refusal ends the retries only once the silent routes had the longest wait.
+- Only a reply from its own server shows that the machine is awake. A refused connection, a timeout,
+  another web server's answer and the relay's reports about the tunnel do not, though their failures
+  name the server as the hop too.
+- The route that worked last leads every attempt, with two exceptions. A T3 Connect or SSH route
+  saved above it stays first: nothing checks those beside a live session, so they would never be
+  moved back to. A route cooling down after it connected and soon dropped goes behind all others.
 - A better route connects beside the live session, which ends only once the new one is ready. That
   is what makes it safe to reconnect over the last working route first, whatever the saved order:
   otherwise a LAN address the device has left delays every reconnect.

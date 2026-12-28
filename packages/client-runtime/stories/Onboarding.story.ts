@@ -1,5 +1,8 @@
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
-import { describe, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as Story from "../testkit/story/Story.ts";
 
@@ -54,6 +57,31 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
       );
     },
   );
+
+  it.effect("pairs with a machine that takes 12s over every answer", () => {
+    const busy = Story.Host.define("env-pair-busy", {
+      label: "Busy Box",
+      httpBaseUrl: "https://busy.example.test",
+    });
+
+    return Story.make({ name: "pairing-with-a-busy-machine", hosts: [busy] })(
+      Connection.setEndpoint(busy, { httpDelay: "12 seconds" }),
+      Story.do("pair while the clock runs", (state) =>
+        Effect.gen(function* () {
+          const pairing = yield* state
+            .onboarding()
+            .registerPairing({ host: busy.options.httpBaseUrl, pairingCode: "one-time" })
+            .pipe(Effect.forkChild);
+          for (let answers = 0; answers < 3; answers += 1) yield* TestClock.adjust("12 seconds");
+          expect(yield* Fiber.join(pairing)).toBe(busy.environmentId);
+          // The one-time code is spent by the first request that arrives.
+          expect(
+            state.host(busy).httpRequests.filter(({ pathname }) => pathname === "/oauth/token"),
+          ).toHaveLength(1);
+        }),
+      ),
+    );
+  });
 
   it.effect(
     "blocks pairing for protocol-incompatible, hijacked, or 401-rejected hosts while allowing self-updatable outdated hosts",
