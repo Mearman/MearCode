@@ -1521,21 +1521,26 @@ export const layer = Layer.effect(
 
     // The task's skip note shows while this run waits. The outcome watch follows only the last run,
     // which a "Run now" can be, so an open list hears of this one here.
+    const followWaitingRun = Effect.fn("ScheduledTaskService.followWaitingRun")(function* (
+      threadId: ThreadId,
+      runId: RunId,
+    ) {
+      const shell = yield* threadManagement.getThreadShell(threadId);
+      if (shell === null) return;
+      while (true) {
+        const { timedOut } = yield* threadManagement.waitForThread({
+          projectId: shell.projectId,
+          threadId,
+          runId,
+          timeoutMs: RUN_OUTCOME_WAIT_MS,
+          untilStarted: true,
+        });
+        if (!timedOut) return yield* notifyChanged;
+      }
+    });
+
     const watchWaitingRun = (taskId: ScheduledTaskId, threadId: ThreadId, runId: RunId) =>
-      Effect.gen(function* () {
-        const shell = yield* threadManagement.getThreadShell(threadId);
-        if (shell === null) return;
-        while (true) {
-          const { timedOut } = yield* threadManagement.waitForThread({
-            projectId: shell.projectId,
-            threadId,
-            runId,
-            timeoutMs: RUN_OUTCOME_WAIT_MS,
-            untilStarted: true,
-          });
-          if (!timedOut) return yield* notifyChanged;
-        }
-      }).pipe(
+      followWaitingRun(threadId, runId).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not follow a waiting schedule task run", { taskId, cause }),
         ),
