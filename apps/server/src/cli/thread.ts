@@ -25,8 +25,10 @@ import {
   type OrchestratorMcpThreadTimelineItem,
   OrchestratorMcpThreadMoved,
 } from "@t3tools/contracts/orchestratorMcp";
+import type { QueueHoldCause } from "@t3tools/contracts/orchestrationV2";
 import { ProjectTrackedFolders } from "@t3tools/contracts/project";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import type { QueueReleaseStep } from "@t3tools/shared/queueHold";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -1485,6 +1487,45 @@ const QueuedMessagePage = Schema.Struct({
   ),
   nextCursor: Schema.NullOr(OrchestratorMcpRowCursor),
 });
+const HELD_BY: Readonly<Record<string, string>> = {
+  stopped: "after Stop",
+  provider_failed: "after the provider failed",
+  provider_disabled: "because the provider is disabled",
+  worktree_missing: "because the worktree is missing",
+  background_work: "because background work was running",
+  restart: "after a restart",
+  steer_unconfirmed: "because a message may already have reached the agent",
+} satisfies Record<QueueHoldCause, string>;
+const PERSON_MUST: Readonly<Record<string, string>> = {
+  resume: "resume the queue",
+  continue_limited_run: "continue the thread",
+  retry_worktree: "retry the worktree setup",
+  restore_workspace: "restore the workspace folder, then resume the queue",
+  enable_provider:
+    "enable the provider or choose another model for the message, then resume the queue",
+  end_background_work: "stop the background work or wait for it to finish, then resume the queue",
+} satisfies Record<QueueReleaseStep["kind"], string>;
+
+/** Why the queue is held and what a person has to do. A newer server can send codes this build does not know. */
+function holdSentence({
+  reason,
+  cause,
+  messageCount,
+  personMust,
+}: NonNullable<(typeof QueuedMessagePage.Type)["hold"]>): string {
+  const held =
+    reason === "usage_limit"
+      ? "Queue waiting for the usage limit"
+      : cause === undefined
+        ? "Queue held"
+        : `Queue held ${HELD_BY[cause] ?? `for a reason this version does not know ("${cause}")`}`;
+  const waiting =
+    messageCount === 0 ? "" : `, ${messageCount} message${messageCount === 1 ? "" : "s"} waiting`;
+  const step =
+    PERSON_MUST[personMust] ?? `take a step this version does not know ("${personMust}")`;
+  return `${held}${waiting}. A person must ${step} in the app.`;
+}
+
 const QueueChanged = Schema.Struct({ sequence: NonNegativeInt });
 const QueueSteered = Schema.Struct({ delivery: Schema.Literal("steered") });
 
@@ -1517,10 +1558,7 @@ const queueListCommand = Command.make("list", {
             );
             if (cursor === 0 && page.moved !== undefined) yield* Console.error(page.moved.note);
             if (cursor === 0 && page.hold !== undefined) {
-              const { reason, cause, messageCount, personMust } = page.hold;
-              yield* Console.error(
-                `Queue held (${cause ?? reason}), ${messageCount} waiting. A person must do this in the app: ${personMust}`,
-              );
+              yield* Console.error(holdSentence(page.hold));
             }
             queued.push(...page.items);
             cursor = page.nextCursor;
