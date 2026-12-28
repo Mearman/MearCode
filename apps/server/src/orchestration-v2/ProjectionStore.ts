@@ -2756,7 +2756,7 @@ export function threadShellFromProjection(
   const pendingBackgroundTasks = derivePendingBackgroundWork({
     latestRun,
     providerThreads: projection.providerThreads,
-    providerSessions: projection.providerSessions,
+    bound: { threadId: projection.thread.id, providerSessions: projection.providerSessions },
     turnItems: projection.turnItems,
     activeProviderThreadId: projection.thread.activeProviderThreadId,
     runs,
@@ -15072,7 +15072,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                         ? null
                         : { id: latestRunId, ordinal: 0, status },
                     providerThreads: providerThreadsByThreadId.get(thread.id) ?? [],
-                    providerSessions: providerSessionsByThreadId.get(thread.id) ?? [],
+                    bound: {
+                      threadId: thread.id,
+                      providerSessions: providerSessionsByThreadId.get(thread.id) ?? [],
+                    },
                     turnItems: pendingTurnItemsByThreadId.get(thread.id) ?? [],
                     activeProviderThreadId: thread.activeProviderThreadId,
                     hasActiveRun: false,
@@ -15357,7 +15360,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ...derivePendingBackgroundWork({
             latestRun: latestRunForBackground,
             providerThreads,
-            providerSessions: providerSessionsByThreadId.get(thread.id) ?? [],
+            bound: {
+              threadId: thread.id,
+              providerSessions: providerSessionsByThreadId.get(thread.id) ?? [],
+            },
             turnItems: pendingTurnItems,
             activeProviderThreadId: thread.activeProviderThreadId,
             hasActiveRun: row.active_run_id !== null,

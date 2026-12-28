@@ -153,10 +153,16 @@ type PendingBackgroundWorkProviderThread = Pick<
   "id" | "pendingBackgroundTasks" | "rollbackKeptBackgroundWork"
 > &
   Partial<
-    Pick<OrchestrationV2ProviderThread, "providerInstanceId" | "providerSessionId" | "ownerNodeId">
+    Pick<
+      OrchestrationV2ProviderThread,
+      "appThreadId" | "providerInstanceId" | "providerSessionId" | "ownerNodeId"
+    >
   >;
 
-type PendingBackgroundWorkProviderSession = Pick<OrchestrationV2ProviderSession, "id" | "status">;
+interface PendingBackgroundWorkBoundSessions {
+  readonly threadId: ThreadId;
+  readonly providerSessions: ReadonlyArray<Pick<OrchestrationV2ProviderSession, "id" | "status">>;
+}
 
 type PendingBackgroundWorkTurnItem = {
   readonly id: OrchestrationV2TurnItem["id"] | string;
@@ -294,26 +300,28 @@ export const isLiveProviderSession = (
 
 /**
  * Whether a thread behind the active one still lists work. A session that ended can leave its
- * roster behind, so only a live session's counts.
+ * roster behind, so only a live session's counts. A delegate's provider threads are listed too,
+ * and their work is the delegate's.
  */
 function worksBehindActiveThread(
   thread: PendingBackgroundWorkProviderThread,
-  sessions: ReadonlyArray<PendingBackgroundWorkProviderSession> | undefined,
+  bound: PendingBackgroundWorkBoundSessions | undefined,
 ): boolean {
   return (
+    bound !== undefined &&
+    thread.appThreadId === bound.threadId &&
     (thread.ownerNodeId ?? null) === null &&
-    (sessions?.some(
+    bound.providerSessions.some(
       (session) => session.id === thread.providerSessionId && isLiveProviderSession(session),
-    ) ??
-      false)
+    )
   );
 }
 
 export function derivePendingBackgroundWork(input: {
   readonly latestRun: PendingBackgroundWorkRun | null | undefined;
   readonly providerThreads: ReadonlyArray<PendingBackgroundWorkProviderThread>;
-  /** The sessions bound to the thread. Without them only the active provider thread's roster counts. */
-  readonly providerSessions?: ReadonlyArray<PendingBackgroundWorkProviderSession>;
+  /** The thread and the sessions bound to it. Without them only the active provider thread's roster counts. */
+  readonly bound?: PendingBackgroundWorkBoundSessions;
   readonly turnItems: ReadonlyArray<PendingBackgroundWorkTurnItem>;
   readonly activeProviderThreadId?: string | null;
   readonly hasActiveRun?: boolean;
@@ -344,8 +352,7 @@ export function derivePendingBackgroundWork(input: {
     (thread) =>
       (!rewound &&
         (input.activeProviderThreadId == null || thread.id === input.activeProviderThreadId)) ||
-      (thread.id !== input.activeProviderThreadId &&
-        worksBehindActiveThread(thread, input.providerSessions)),
+      (thread.id !== input.activeProviderThreadId && worksBehindActiveThread(thread, input.bound)),
   );
 
   for (const providerThread of providerThreads) {

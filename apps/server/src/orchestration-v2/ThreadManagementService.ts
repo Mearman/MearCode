@@ -2613,7 +2613,7 @@ const make = Effect.gen(function* () {
       derivePendingBackgroundWork({
         latestRun,
         providerThreads: child.providerThreads,
-        providerSessions: child.providerSessions,
+        bound: { threadId: child.thread.id, providerSessions: child.providerSessions },
         turnItems: child.turnItems,
         activeProviderThreadId: child.thread.activeProviderThreadId,
         runs: child.runs,

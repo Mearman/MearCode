@@ -6044,7 +6044,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           derivePendingBackgroundWork({
             latestRun: latestStartedRun,
             providerThreads: projection.providerThreads,
-            providerSessions: projection.providerSessions,
+            bound: {
+              threadId: projection.thread.id,
+              providerSessions: projection.providerSessions,
+            },
             turnItems: projection.turnItems.filter(
               (item) => item.type !== "subagent" || item.origin !== "app_owned",
             ),

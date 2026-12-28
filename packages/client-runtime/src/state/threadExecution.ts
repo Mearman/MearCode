@@ -560,7 +560,7 @@ export function deriveThreadStructureRuntime(
     derivePendingBackgroundWork({
       latestRun: latestRunProjection,
       providerThreads: projection.providerThreads,
-      providerSessions: projection.providerSessions,
+      bound: { threadId: projection.thread.id, providerSessions: projection.providerSessions },
       turnItems: projection.turnItems,
       activeProviderThreadId: projection.thread.activeProviderThreadId,
       runs: projection.runs,
@@ -1002,7 +1002,7 @@ export function deriveThreadPendingBackgroundTasks(
         (task) => !foregroundTaskIds.has(task.taskId),
       ),
     })),
-    providerSessions: projection.providerSessions,
+    bound: { threadId: projection.thread.id, providerSessions: projection.providerSessions },
     turnItems: projection.turnItems.filter(
       (item) => item.runId === null || !liveRunIds.has(item.runId),
     ),

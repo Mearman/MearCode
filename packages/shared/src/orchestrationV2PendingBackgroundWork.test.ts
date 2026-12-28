@@ -625,16 +625,24 @@ describe("deriveRunningSubagentCount", () => {
   ] as const)(
     "with a %s session behind the active one and a %s run, lists %j",
     (status, runStatus, expected) => {
-      const thread = (name: string) => ({
+      const thread = (name: string, appThreadId = "thread") => ({
         id: name as never,
+        appThreadId: appThreadId as never,
         providerSessionId: `session:${name}` as never,
         ownerNodeId: null,
         pendingBackgroundTasks: [{ taskId: name, kind: "command" as const }],
       });
       const tasks = derivePendingBackgroundWork({
         latestRun: { id: "run-1" as never, ordinal: 1, status: runStatus },
-        providerThreads: [thread("active"), thread("behind")],
-        providerSessions: [{ id: "session:behind" as never, status }],
+        // A delegate's provider threads are among those of the thread that started it.
+        providerThreads: [thread("active"), thread("behind"), thread("delegate", "child")],
+        bound: {
+          threadId: "thread" as never,
+          providerSessions: ["behind", "delegate"].map((name) => ({
+            id: `session:${name}` as never,
+            status,
+          })),
+        },
         turnItems: [],
         activeProviderThreadId: "active",
       });
