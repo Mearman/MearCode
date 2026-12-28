@@ -804,11 +804,7 @@ it.live("a move goes over the link that was there when it was accepted, and no n
             call: (...call) =>
               peer
                 .call(...call)
-                .pipe(
-                  Effect.tap(() =>
-                    Ref.getAndSet(meanwhile, Effect.void).pipe(Effect.flatMap((run) => run)),
-                  ),
-                ),
+                .pipe(Effect.tap(() => Effect.flatten(Ref.getAndSet(meanwhile, Effect.void)))),
           }),
       );
       yield* linkTo(a.links, b, "full-access");

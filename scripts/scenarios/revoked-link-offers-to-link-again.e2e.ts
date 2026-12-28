@@ -88,6 +88,7 @@ test("A revoked link says so and can be made again", WEB, async ({ t3, app, scre
     await screen.getByRole("button", "Link", { exact: true }).last().tap();
     await expect(screen.getByText("Linked Scenario", { exact: true })).toBeVisible();
     await expect(screen.getByText(/no longer accepts this link/)).toBeHidden();
+    await expect(screen.getByPlaceholder("Paste the code")).toBeHidden();
     await app.screenshot("linked-again");
   } finally {
     await server.stop();
