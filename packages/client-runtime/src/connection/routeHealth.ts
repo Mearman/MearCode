@@ -15,6 +15,9 @@ function failureRank(error: ConnectionAttemptError, answered: boolean): number {
     // A T3 Connect or tunnel refusal cannot explain why a direct route failed.
     return error.hop === "relay" || error.hop === "tunnel" ? 0 : 7;
   }
+  // This device did not get past T3 Connect, which says nothing about the machine, whatever T3
+  // Connect answered.
+  if (error.hop === "relay" || error.failureCause === "sign_in_missing") return 1;
   // The machine or its proxy answered, even if the answer could not be read.
   if (
     answered ||
@@ -24,19 +27,42 @@ function failureRank(error: ConnectionAttemptError, answered: boolean): number {
     return 6;
   }
   switch (error.failureCause) {
-    // Read from the system. It explains one route, and not that the machine itself is off.
-    case "certificate_untrusted":
-    case "local_network_ios":
-      return 4;
+    case undefined:
+      return error.hop === "server" ? 3 : 1;
+    case "relay_error":
+    case "not_linked":
+    case "tunnel_not_enabled":
+      return 1;
     case "certificate_possible":
     case "local_network_macos":
     case "local_network_browser":
       return 2;
-    case undefined:
-      return error.hop === "server" ? 3 : 1;
+    // Read from the system. It explains one route, and not that the machine itself is off.
+    case "certificate_untrusted":
+    case "local_network_ios":
+      return 4;
     // T3 Connect reported it about the machine or its tunnel.
-    default:
+    case "tunnel_down":
+    case "tunnel_pending":
+    case "origin_unreachable":
+    case "invalid_response":
+    case "dns":
+    case "tls":
+    case "refused":
+    case "timeout":
+    case "unknown":
       return 5;
+    // Only the machine itself says these.
+    case "approval_pending":
+    case "server_error":
+    case "clock_skew":
+    case "session_expired":
+    case "session_revoked":
+    case "missing_credential":
+    case "dpop_proof_rejected":
+    case "app_outdated":
+    case "host_outdated":
+      return 6;
   }
 }
 

@@ -100,6 +100,42 @@ describe("explainingFailure", () => {
     }
   });
 
+  it("ranks a failure on this device's way to T3 Connect under every direct route's", () => {
+    const failed = (
+      fields: Omit<ConstructorParameters<typeof ConnectionTransientError>[0], "detail">,
+      answered = false,
+    ) => ({ error: new ConnectionTransientError({ ...fields, detail: "x" }), answered });
+    const own = [
+      failed({ reason: "session-pending", hop: "device", failureCause: "sign_in_missing" }),
+      failed({ reason: "relay-unavailable", hop: "relay", failureCause: "relay_error" }),
+      failed({
+        reason: "relay-unavailable",
+        hop: "relay",
+        failureCause: "relay_error",
+        httpStatus: 503,
+      }),
+      failed({ reason: "relay-unavailable", hop: "relay", httpStatus: 429 }),
+      failed({ reason: "timeout", hop: "relay" }),
+      // The address answered its check, and then the token for it could not be had.
+      failed({ reason: "relay-unavailable", hop: "relay", failureCause: "relay_error" }, true),
+      failed({ reason: "session-pending", hop: "device", failureCause: "sign_in_missing" }, true),
+    ];
+    const direct = [
+      failed({ reason: "network", hop: "device", failureCause: "local_network_ios" }),
+      failed({ reason: "network", hop: "server", failureCause: "certificate_untrusted" }),
+      failed({ reason: "network", hop: "server", failureCause: "certificate_possible" }),
+      failed({ reason: "network", hop: "server" }),
+    ];
+    for (const relay of own) {
+      for (const route of direct) {
+        expect(explainingFailure([relay, route], relay.error)).toBe(route.error);
+        expect(explainingFailure([relay, route], route.error)).toBe(route.error);
+      }
+      // Neither says more than the other, so what the attempt ended in stays.
+      expect(explainingFailure([relay], silence)).toBe(silence);
+    }
+  });
+
   it("keeps a wait for approval, which says what happens next", () => {
     const pending = new ConnectionTransientError({ reason: "approval-pending", detail: "approve" });
     expect(explainingFailure(recorded, pending)).toBe(pending);
