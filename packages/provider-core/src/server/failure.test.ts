@@ -110,6 +110,14 @@ it("names a context that is too large, and no other failure, by what the provide
   ]) {
     assert.isUndefined(kindOf(input), input.message);
   }
+  const agentText = {
+    _tag: "AcpRequestError",
+    code: -32603,
+    errorMessage: "prompt is too long: x",
+  };
+  const failure = makeProviderFailure({ cause: Cause.fail(agentText), class: "provider_error" });
+  assert.equal(failure.kind, "context_too_large");
+  assert.notInclude(failure.message, agentText.errorMessage);
 });
 
 it("does not expose arbitrary cause messages and preserves explicit messages", () => {

@@ -66,6 +66,10 @@ const CONTEXT_TOO_LARGE_CODES: ReadonlySet<string> = new Set([
 const CONTEXT_TOO_LARGE_MESSAGE =
   /\bprompt is too long\b|\bmaximum context length\b|\bcontext_length_exceeded\b|\bexceeds? (?:(?:the|this|your) )?(?:model's )?context (?:window|limit|length)\b|\binput token count\b[^\n]{0,40}\bexceeds\b|\bout of room in the model's context window\b/iu;
 
+// For an agent whose own text is not shown.
+const CONTEXT_TOO_LARGE_EXPLANATION =
+  "The conversation exceeds the model's context window. Compact it, start a fresh session with /clear, or continue in a new thread.";
+
 const PROVIDER_FAILURE_CATEGORIES: Partial<
   Record<string, { readonly summary: string; readonly guidance: string }>
 > = {
@@ -253,6 +257,14 @@ function curatedCauseMessages(cause: unknown): {
         // ACP reserves -32000 for auth_required; the agent's own text is not shown.
         case "AcpRequestError": {
           const request = cause as Record<string, unknown>;
+          const answered = [request.errorMessage, stringField(request.data, "details")];
+          if (
+            answered.some(
+              (text) => typeof text === "string" && CONTEXT_TOO_LARGE_MESSAGE.test(text),
+            )
+          ) {
+            return { known: CONTEXT_TOO_LARGE_EXPLANATION, category: categoryMessage() };
+          }
           if (
             request.code === -32603 &&
             (request.method === "session/new" ||
