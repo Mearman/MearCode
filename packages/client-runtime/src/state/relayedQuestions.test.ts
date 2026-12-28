@@ -1,20 +1,27 @@
-import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, NodeId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
+  OrchestrationV2RuntimeRequest,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import * as Option from "effect/Option";
+import * as Cause from "effect/Cause";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it } from "vite-plus/test";
 
+import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
+import type { LinkedThreadView } from "../linkedThread.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
 import { PrimaryConnectionTarget } from "../connection/model.ts";
 import { threadKey } from "./entities.ts";
 import { type EnvironmentThreadShell, presentThreadShell } from "./models.ts";
-import { v2Now, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+import { v2Now, v2Projection, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+import type { LinkedThreadViewTarget } from "./peerLinks.ts";
 import { childrenNotRelayed, createRelayedQuestionsAtom } from "./relayedQuestions.ts";
 import type { PendingThreadRequests, ThreadPendingUserInput } from "./threadRequests.ts";
+import { initialThreadStreamState } from "./threadStream.ts";
 
 const here = EnvironmentId.make("here");
 const there = EnvironmentId.make("there");
@@ -30,6 +37,41 @@ const request: ThreadPendingUserInput = {
   responseCapability: "live",
   dismissible: false,
 };
+
+/** The asking thread as the environment that links to it streams it. */
+const linkedView = (
+  status: OrchestrationV2RuntimeRequest["status"] | "absent",
+  error: unknown = null,
+) =>
+  AsyncResult.success<LinkedThreadView>({
+    thread: {
+      ...initialThreadStreamState,
+      projection: {
+        ...v2Projection,
+        runtimeRequests:
+          status === "absent"
+            ? []
+            : [
+                {
+                  id: requestId,
+                  nodeId: NodeId.make("node"),
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "user_input",
+                  status,
+                  responseCapability: { type: "message" },
+                  createdAt: v2Now,
+                  resolvedAt: null,
+                },
+              ],
+      },
+    },
+    snapshot: null,
+    error,
+    history: { loading: false, failed: false },
+    loadedHistory: null,
+    loadEarlier: () => undefined,
+  });
 
 const askingShell = (openIds: ReadonlyArray<string> | null) =>
   presentThreadShell(there, {
@@ -73,8 +115,18 @@ function setup() {
   const pending = Atom.make<PendingThreadRequests | null>({ approvals: [], userInputs: [request] });
   const failed = Atom.make(false);
   const answered = Atom.make<ReadonlyArray<string>>([]);
+  const phase = Atom.make<EnvironmentConnectionPhase | undefined>("connected");
+  const linked = Atom.make<AsyncResult.AsyncResult<LinkedThreadView, unknown>>(
+    AsyncResult.initial(),
+  );
+  const linkedReads: Array<LinkedThreadViewTarget> = [];
   const questionsAtom = createRelayedQuestionsAtom({
     catalogValueAtom: catalog,
+    connectionPhaseAtom: () => phase,
+    linkedThreadViewAtom: (target) => {
+      linkedReads.push(target);
+      return linked;
+    },
     snapshotAtom: () => snapshot,
     threadShellAtom: (ref) => shells(threadKey(ref)),
     pendingRequestsAtom: () => pending,
@@ -98,6 +150,9 @@ function setup() {
     pending,
     failed,
     answered,
+    phase,
+    linked,
+    linkedReads,
     askerShell: shells(threadKey(asker)),
     states: () => registry.get(questionsAtom).map(({ state }) => state.type),
     read: () => registry.get(questionsAtom),
@@ -150,6 +205,65 @@ it("says why a question cannot be shown yet", () => {
     entries: new Map([...entries].filter(([id]) => id !== there)),
   });
   expect(read()).toMatchObject([{ title: "Title when relayed", state: { type: "unreachable" } }]);
+  registry.dispose();
+});
+
+it("says that the asking machine is out of reach instead of loading without end", () => {
+  const { registry, phase, snapshot, linked, askerShell, states } = setup();
+  for (const lost of ["reconnecting", "offline", "error"] as const) {
+    registry.set(phase, lost);
+    registry.set(askerShell, askingShell([requestId]));
+    expect(states()).toEqual(["unreachable"]);
+    // Answered before the connection was lost.
+    for (const shell of [askingShell(["another"]), askingShell(null), null]) {
+      registry.set(linked, AsyncResult.initial());
+      registry.set(askerShell, shell);
+      expect(states()).toEqual([]);
+      // Asked after it was lost, which the linking machine knows, also once it loses the thread too.
+      for (const error of [null, new Error("did not answer")]) {
+        registry.set(linked, linkedView("pending", error));
+        expect(states()).toEqual(["unreachable"]);
+      }
+    }
+    registry.set(linked, AsyncResult.initial());
+  }
+  registry.set(snapshot, null);
+  expect(states()).toEqual(["unreachable"]);
+
+  registry.set(askerShell, askingShell([requestId]));
+  registry.set(phase, "connected");
+  expect(states()).toEqual(["ready"]);
+  registry.dispose();
+});
+
+it("drops a question closed on a machine this client only reaches through the linking one", () => {
+  const { registry, phase, linked, linkedReads, states } = setup();
+  registry.set(phase, "offline");
+  expect(linkedReads.at(-1)).toEqual({
+    environmentId: here,
+    input: { environmentId: there, threadId: asker.threadId },
+  });
+  registry.set(linked, linkedView("absent"));
+  expect(states()).toEqual([]);
+  // The relay can arrive before the question does.
+  registry.set(linked, linkedView("pending"));
+  expect(states()).toEqual(["unreachable"]);
+  // A lost stream keeps the thread as it was, which says nothing about a newer question.
+  registry.set(linked, linkedView("absent", new Error("did not answer")));
+  expect(states()).toEqual(["unreachable"]);
+  const gone = { _tag: "PeerLinkThreadReadError", reason: "thread_not_found" };
+  registry.set(linked, AsyncResult.failure(Cause.fail(gone)));
+  expect(states()).toEqual([]);
+  registry.set(linked, AsyncResult.failure(Cause.fail({ ...gone, reason: "unknown_link" })));
+  expect(states()).toEqual(["unreachable"]);
+  registry.set(linked, linkedView("resolved"));
+  expect(states()).toEqual([]);
+
+  // Closed for good, so nothing reads its thread again.
+  linkedReads.length = 0;
+  registry.set(phase, "reconnecting");
+  expect(states()).toEqual([]);
+  expect(linkedReads).toEqual([]);
   registry.dispose();
 });
 

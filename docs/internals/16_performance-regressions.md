@@ -8,6 +8,7 @@ One benchmark per surface, a CI gate on wire size, and a startup profiler:
 | Web client             | `vp run report:client`            | [`scripts/metrics/web`](../../scripts/metrics/web)                                         |
 | Mobile client          | `vp run mobile:metrics`           | [`scripts/metrics/mobile`](../../scripts/metrics/mobile)                                   |
 | Wire transfer (RX+TX)  | `vp run report:wire`              | [`scripts/metrics/wire`](../../scripts/metrics/wire)                                       |
+| Direct connection      | CI (`ci.yml` Test job)            | [`packages/client-runtime/benchmarks`](../../packages/client-runtime/benchmarks)           |
 | Thread payload budgets | CI (`thread-transfer-report.yml`) | [`apps/server/benchmarks`](../../apps/server/benchmarks) `TransferBudget*`                 |
 | Web startup chunks     | CI (`ci.yml` Build job)           | [`apps/web/scripts/verify-eager-chunks.ts`](../../apps/web/scripts/verify-eager-chunks.ts) |
 | Cold start             | `vp run profile:startup`          | [`scripts/profile-startup.mjs`](../../scripts/profile-startup.mjs)                         |
@@ -36,6 +37,47 @@ and client-side subscription, prefetch, Ack, and refetch efficiency is enforced 
 whenever changing wire schemas, RPC streaming, compression, config/settings/shell sync, or client
 query/subscription wiring; CI publishes all three measurements in the single PR comment managed by
 [`thread-transfer-report.yml`](../../.github/workflows/thread-transfer-report.yml).
+
+A whole connect, from an empty device to the thread list, the open thread and the first waiting
+request on several machines, is measured in
+[`directConnection.benchmark.ts`](../../packages/client-runtime/benchmarks/directConnection.benchmark.ts),
+which runs the client runtime against real servers over shaped links and adds its report to the CI
+job summary. Its budgets are exact, for a saving as much as for a cost, and hold what does not
+depend on timing: WebSockets, what the open thread's machine is asked before the thread, and the
+round in which the list, the thread and the request are asked for. A round is one more answer that
+the client has to wait for before it can ask. A client asks a second time when an answer is slow, so
+those attempts are in the report and not in the budgets. Bytes, TCP connections, summed round trips
+and the order across machines vary between runs, so they are only reported.
+
+Run it on macOS or Linux; it is skipped on Windows:
+
+```sh
+cd packages/client-runtime
+vp test run --config vite.benchmark.config.ts
+```
+
+It prints the report, then fails on the first client whose counts moved. Each client's budget is in
+its entry of `CLIENTS` in the benchmark: when a change means to move one, set it to the new counts in
+the same change.
+
+What each client mounts first is listed by hand in
+[`firstScreens.ts`](../../packages/client-runtime/benchmarks/directConnection/firstScreens.ts), and
+where its app does so in
+[`firstScreenReads.ts`](../../packages/client-runtime/benchmarks/directConnection/firstScreenReads.ts).
+A change to an app's first screen belongs in both files.
+[`first-screen-reads.test.ts`](../../scripts/first-screen-reads.test.ts) checks the second against
+the apps' sources. From the repository root:
+
+```sh
+vp test run scripts/first-screen-reads.test.ts
+```
+
+It fails when an app gains or loses a live subscription that is not listed, and when what an app
+mounts for every machine, such as a row of its thread list, uses a read that is listed for the open
+thread's machine alone. The benchmark compares the list with what each machine was asked for.
+Neither can see a changed condition on a listed read, a new one-shot query, or a row that reaches a
+read through a second module. The benchmark's folders are not Git repositories, so what an app asks
+only for a repository, such as the diff behind web's **Changes** row, is not measured.
 
 Core wire invariants:
 
