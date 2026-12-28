@@ -173,7 +173,22 @@ if (provider === "copilot") {
   }
 }
 if (provider === "opencode2") {
-  for (const args of [["--help"], ["session", "--help"], ["export", "--help"], ["import", "--help"]]) { const done = run("a", [process.env.V2_BIN!, ...args]); info(`help ${args.join(" ")}`, done.stdout + done.stderr); }
+  const config = (bash: string) => JSON.stringify({ $schema: "https://opencode.ai/config.json", autoupdate: false, permission: { bash }, model: "stub/stub", provider: { stub: { npm: "@ai-sdk/openai-compatible", name: "stub", options: { baseURL: URL_, apiKey: "x" }, models: { stub: { name: "stub", tool_call: true, limit: { context: 100000, output: 1000 } } } } } });
+  for (const side of ["a", "b"] as const) FS.writeFileSync(at(`folder-${side}`, "opencode.json"), config(side === "a" ? "allow" : "deny"));
+  const open = (side: "a" | "b", ...args: string[]) => run(side, ["opencode2", ...args], { OPENCODE_DISABLE_AUTOUPDATE: "1" });
+  info("run help", open("a", "run", "--help").stdout); info("import help", open("a", "session", "import", "--help").stdout.slice(0, 700));
+  open("a", "run", "--standalone", "--auto", "REMEMBER-ALPHA RUNTOOL");
+  const listed = open("a", "session", "list", "--standalone").stdout; const id = /ses_\w+/.exec(listed)?.[0];
+  if (id === undefined) check("a session is made", false, listed);
+  else {
+    const out = open("a", "session", "export", "--standalone", id).stdout; const all = JSON.parse(out.slice(out.indexOf("{")));
+    info("top level", Object.fromEntries(Object.entries(all).map(([key, value]) => [key, Array.isArray(value) ? `${value.length} entries` : value]))); info("export", tidy(out));
+    const next = `${id.slice(0, -8)}MovedOne`; let text = JSON.stringify(all).replaceAll(id, next).replaceAll(at("folder-a"), at("folder-b")); 
+    for (const old of new Set(text.match(/\b(?:msg|prt|evt)_\w+/g) ?? [])) text = text.replaceAll(old, `${old.slice(0, -4)}Mvd1`);
+    const file = at("two.json"); FS.writeFileSync(file, text); const loaded = open("b", "session", "import", "--standalone", file);
+    check("import takes the session under a new id", loaded.status === 0 && open("b", "session", "list", "--standalone").stdout.includes(next), tidy(loaded.stdout + loaded.stderr).slice(-500));
+    const sent = await since(() => open("b", "run", "--standalone", "--session", next, "GO-ON")); const main = judge("whole export", sent); info("tools offered", (main?.body.tools ?? []).map((entry: any) => entry.function?.name));
+  }
 }
 stub.kill();
 console.log(`\n===== ${provider}: ${failures.length === 0 ? "every check passed" : `did not hold: ${failures.join("; ")}`}`);
