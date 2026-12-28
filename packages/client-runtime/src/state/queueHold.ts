@@ -1,6 +1,7 @@
 import type { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerConfig } from "@t3tools/contracts/server";
+import { providersShareNativeThread } from "@t3tools/shared/model";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
   describeQueueHold,
@@ -37,7 +38,7 @@ type Command<Input, E> = (request: {
 export interface HeldProviderSettings {
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
-  /** Set when the thread's project turned the provider off, so the machine's switch does not help. */
+  /** Null for the machine's settings. Set when the project turned the provider off itself. */
   readonly projectId: ProjectId | null;
 }
 
@@ -61,7 +62,7 @@ export interface QueueHoldCard<E> {
   } | null;
 }
 
-type HoldConfig = Pick<ServerConfig, "environment" | "settings"> | null;
+type HoldConfig = Pick<ServerConfig, "environment" | "providers" | "settings"> | null;
 
 function holdFacts(projection: ThreadStructure, config: HoldConfig) {
   return {
@@ -70,6 +71,8 @@ function holdFacts(projection: ThreadStructure, config: HoldConfig) {
       : {
           isProviderDisabled: (instanceId: ProviderInstanceId) =>
             instanceDisabledForProject(config.settings, projection.thread.projectId, instanceId),
+          sharesNativeThread: (from: ProviderInstanceId, to: ProviderInstanceId) =>
+            providersShareNativeThread(config.providers, from, to),
         }),
     // A watched pull request keeps no provider session busy, so it does not hold the queue.
     hasBackgroundWork: () =>

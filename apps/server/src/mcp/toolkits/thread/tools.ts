@@ -189,6 +189,7 @@ const QueueTool = Tool.make("t3_queue", {
     ...commandTool.dependencies,
     FileSystem.FileSystem,
     ProjectService.ProjectService,
+    ProviderRegistry.ProviderRegistry,
     ServerSettings.ServerSettingsService,
   ],
 }).annotate(Tool.Destructive, true);

@@ -49,6 +49,7 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
+import { providersShareNativeThread } from "@t3tools/shared/model";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { describeQueueHold, type QueueHold } from "@t3tools/shared/queueHold";
 import type { QueueEntry } from "@t3tools/shared/queueWait";
@@ -582,9 +583,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           const shell = yield* threads
             .getThreadShell(projection.thread.id)
             .pipe(Effect.mapError(unavailable));
+          const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
           const hold = describeQueueHold(projection, {
             now: yield* DateTime.now,
             isProviderDisabled,
+            sharesNativeThread: (from, to) => providersShareNativeThread(providers, from, to),
             workspaceMissing: yield* workspaceFolderMissing(shell),
             // A watched pull request keeps no provider session busy, so it does not hold the queue.
             hasBackgroundWork: () =>

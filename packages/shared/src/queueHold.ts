@@ -7,7 +7,6 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type * as DateTime from "effect/DateTime";
 
-import { modelSelectionsEqual } from "./model.ts";
 import { latestExecutedRun } from "./orchestrationV2ThreadError.ts";
 import {
   followsCurrentConversation,
@@ -65,6 +64,8 @@ export interface QueueHoldFacts {
   readonly workspaceMissing?: boolean;
   readonly isProviderDisabled?: (instanceId: ProviderInstanceId) => boolean;
   readonly hasBackgroundWork?: () => boolean;
+  /** Whether both instances run over one native history, so a switch resumes the session's thread. */
+  readonly sharesNativeThread?: (from: ProviderInstanceId, to: ProviderInstanceId) => boolean;
 }
 
 type QueueHoldProjection = QueueWaitProjection &
@@ -75,27 +76,36 @@ type QueueHoldProjection = QueueWaitProjection &
     >;
   };
 
-/** Whether starting the run would replace the session, which has to wait for its background work. */
-function replacesSession(projection: QueueHoldProjection, run: OrchestrationV2Run): boolean {
+/**
+ * Whether starting the run ends the session to resume its native thread on another instance, which
+ * has to wait for its background work. A provider with its own history gets a session beside the
+ * busy one, and no adapter restarts a session for another model of the same instance.
+ */
+function restartsSession(
+  projection: QueueHoldProjection,
+  run: OrchestrationV2Run,
+  sharesNativeThread: QueueHoldFacts["sharesNativeThread"],
+): boolean {
   if (run.freshContext === true) return false;
   const { thread } = projection;
-  const selection = queuedRunModelSelection(projection, run);
-  if (!modelSelectionsEqual(selection, thread.modelSelection)) return true;
+  const { instanceId } = queuedRunModelSelection(projection, run);
+  const message = projection.messages.find(({ id }) => id === run.userMessageId);
   // A run that follows the thread can find the picker ahead of the session it would continue.
-  const active = projection.providerThreads.find(({ id }) => id === thread.activeProviderThreadId);
+  const current = followsCurrentConversation(message)
+    ? projection.providerThreads.find(({ id }) => id === thread.activeProviderThreadId)
+        ?.providerInstanceId
+    : thread.modelSelection.instanceId;
   return (
-    active !== undefined &&
-    active.providerInstanceId !== selection.instanceId &&
-    followsCurrentConversation(
-      projection.messages.find((message) => message.id === run.userMessageId),
-    )
+    current !== undefined &&
+    current !== instanceId &&
+    sharesNativeThread?.(current, instanceId) === true
   );
 }
 
 /**
  * Why the server would hold the queue again at this run, though it accepts a resume or a send.
- * Only the provider knows whether a new model needs a new session, so the background work counts
- * only for a run that the server has already held for it.
+ * The tasks a thread lists are not exactly what keeps its session busy, so they count only for a
+ * run that the server has already held for them.
  */
 function reheldAt(
   projection: QueueHoldProjection,
@@ -107,7 +117,7 @@ function reheldAt(
     return { kind: "enable_provider", providerInstanceId: instanceId };
   }
   return queueHoldCauseOf(run) === "background_work" &&
-    replacesSession(projection, run) &&
+    restartsSession(projection, run, facts.sharesNativeThread) &&
     facts.hasBackgroundWork?.() === true
     ? { kind: "end_background_work" }
     : null;

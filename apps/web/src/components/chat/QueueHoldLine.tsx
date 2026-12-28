@@ -22,7 +22,7 @@ import { ThreadNowLine } from "./ThreadNow";
 export function QueueHoldLine(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
-  readonly serverConfig: Pick<ServerConfig, "environment" | "settings"> | null;
+  readonly serverConfig: Pick<ServerConfig, "environment" | "providers" | "settings"> | null;
   readonly canOperateThread: boolean;
   readonly disabled: boolean;
   readonly workspaceMissing: boolean;
