@@ -16,10 +16,9 @@ import type {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 
+import { contextBoundaryOrdinal, scheduledRunTaskId } from "@t3tools/shared/threadConversation";
 import {
-  contextBoundaryOrdinal,
   providerThreadsRetiredByCompaction,
-  scheduledRunTaskId,
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
 

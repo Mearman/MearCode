@@ -618,6 +618,38 @@ describe("deriveRunningSubagentCount", () => {
     expect(deriveRunningSubagentCount(input)).toBe(1);
   });
 
+  it.each([
+    ["ready", "completed", ["active", "behind"]],
+    ["ready", "rolled_back", ["behind"]],
+    ["stopped", "completed", ["active"]],
+  ] as const)(
+    "with a %s session behind the active one and a %s run, lists %j",
+    (status, runStatus, expected) => {
+      const thread = (name: string, appThreadId = "thread") => ({
+        id: name as never,
+        appThreadId: appThreadId as never,
+        providerSessionId: `session:${name}` as never,
+        ownerNodeId: null,
+        pendingBackgroundTasks: [{ taskId: name, kind: "command" as const }],
+      });
+      const tasks = derivePendingBackgroundWork({
+        latestRun: { id: "run-1" as never, ordinal: 1, status: runStatus },
+        // A delegate's provider threads are among those of the thread that started it.
+        providerThreads: [thread("active"), thread("behind"), thread("delegate", "child")],
+        bound: {
+          threadId: "thread" as never,
+          providerSessions: ["behind", "delegate"].map((name) => ({
+            id: `session:${name}` as never,
+            status,
+          })),
+        },
+        turnItems: [],
+        activeProviderThreadId: "active",
+      });
+      expect(tasks.map(({ taskId }) => taskId)).toEqual(expected);
+    },
+  );
+
   it("returns 0 when the latest run is rolled back and skips items from rolled-back runs", () => {
     expect(
       deriveRunningSubagentCount({

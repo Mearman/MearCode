@@ -97,13 +97,13 @@ import { latestBackgroundTurns } from "./latestBackgroundTurns.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
 import { isToolOutputExpired, projectTurnItemForDetail } from "./WireProjection.ts";
+import { makeSessionBackgroundWork } from "./sessionBackgroundWork.ts";
 import {
-  answeringRestartContinuation,
   cancelledBeforeStart,
+  contextBoundaryOrdinal,
   neverStarted,
-  restartContinuedRunIds,
-} from "./RestartBackgroundNote.ts";
-import { contextBoundaryOrdinal } from "./contextBoundary.ts";
+} from "@t3tools/shared/threadConversation";
+import { answeringRestartContinuation, restartContinuedRunIds } from "./RestartBackgroundNote.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import { linkCeilingOf, withLinkAnswer, withLinkAnswers } from "../policy/linkAccess.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -822,6 +822,7 @@ const make = Effect.gen(function* () {
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const { busyProviderThreads } = makeSessionBackgroundWork(sessions);
   const commandOutput = yield* CommandOutputHub.CommandOutputHub;
   const withLiveRows = (rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>) =>
     Effect.forEach(rows, (row) =>
@@ -2823,9 +2824,12 @@ const make = Effect.gen(function* () {
     };
   });
 
-  // Mirrors what Orchestrator's thread.stop would change; a clause missing here leaves that work running.
+  // Mirrors what the records tell Orchestrator's thread.stop to change; a clause missing here leaves
+  // that work running. Work that only a session's probe reports is asked for beside it.
   const childNeedsStop = (
-    child: ProjectionRecords<"runs" | "providerThreads" | "turnItems" | "subagents">,
+    child: ProjectionRecords<
+      "runs" | "providerThreads" | "providerSessions" | "turnItems" | "subagents"
+    >,
   ): boolean => {
     if (child.thread.deletedAt !== null) return false;
     const latestRun = child.runs.findLast((run) => run.status !== "queued");
@@ -2864,6 +2868,7 @@ const make = Effect.gen(function* () {
       derivePendingBackgroundWork({
         latestRun,
         providerThreads: child.providerThreads,
+        bound: { threadId: child.thread.id, providerSessions: child.providerSessions },
         turnItems: child.turnItems,
         activeProviderThreadId: child.thread.activeProviderThreadId,
         runs: child.runs,
@@ -2910,6 +2915,8 @@ const make = Effect.gen(function* () {
         ? yield* orchestrator.listIdleAppOwnedChildThreadIds(input.threadId)
         : [],
     );
+    // Work can go on in a live session without a record of it, so idle records do not settle those.
+    const attachedThreadIds = yield* sessions.attachedThreadIds;
     const stoppedChildThreadIds = new Set<ThreadId>();
     for (const task of subagents) {
       if (task.origin !== "app_owned") continue;
@@ -2952,14 +2959,20 @@ const make = Effect.gen(function* () {
       // Follow-up tasks reuse a child thread; walk its subtree only once.
       if (stoppedChildThreadIds.has(threadId)) continue;
       stoppedChildThreadIds.add(threadId);
-      if (idleChildThreadIds.has(threadId) && !activeChildThreadIds.has(threadId)) continue;
+      if (
+        idleChildThreadIds.has(threadId) &&
+        !activeChildThreadIds.has(threadId) &&
+        !attachedThreadIds.has(threadId)
+      ) {
+        continue;
+      }
       yield* Effect.gen(function* () {
         let shouldStop = activeChildThreadIds.has(threadId);
         let hasAppOwnedChildren = true;
         if (!shouldStop) {
           const child = yield* orchestrator.getThreadRecords(
             threadId,
-            ["runs", "providerThreads", "turnItems", "subagents"],
+            ["runs", "providerThreads", "providerSessions", "turnItems", "subagents"],
             {
               turnItemTypes: ["command_execution", "dynamic_tool", "subagent", "link_request"],
               turnItemStatuses: ["pending", "running", "waiting"],
@@ -2975,7 +2988,9 @@ const make = Effect.gen(function* () {
             itemRunIds.length === 0
               ? { runs: [] }
               : yield* orchestrator.getThreadRecords(threadId, ["runs"], { runIds: itemRunIds });
-          shouldStop = childNeedsStop({ ...child, runs: [...itemRuns, ...child.runs] });
+          shouldStop =
+            childNeedsStop({ ...child, runs: [...itemRuns, ...child.runs] }) ||
+            (child.thread.deletedAt === null && (yield* busyProviderThreads(child)).length > 0);
           hasAppOwnedChildren = child.subagents.some(
             (childTask) => childTask.origin === "app_owned",
           );

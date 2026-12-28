@@ -181,7 +181,14 @@ Queued messages appear at the end of the thread (web/desktop) or above the compo
 
 Each queued message shows its place in line, why it has not started yet, and any automatic notices ahead of it.
 
-If you stop the agent or the server restarts, queued messages pause in order. Click **Resume** in an empty composer (or send a new message) to continue. When the provider supports native continuation, **Resume** continues without sending a new prompt.
+If you stop the agent, a turn fails, its provider is disabled or the server restarts, queued messages pause in order. The thread then says why, how many messages wait, and what to do:
+
+- **Resume queue** runs them in order.
+- Where something has to come first, it says so and offers that step, such as retrying the worktree setup, continuing the thread after a usage limit or enabling the provider.
+
+A new message also runs the paused messages. The composer says how many before you send, and **Cancel held messages** removes them instead.
+
+You can also click **Resume** in an empty composer to continue. When the provider supports native continuation, **Resume** continues without sending a new prompt.
 
 ## Commands and skills
 
