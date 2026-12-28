@@ -298,7 +298,7 @@ export function SavedBackendListRow({
       label={environment.label}
       dimmed={!enabled}
       subtitle={
-        <span className="flex min-w-0 items-center gap-1">
+        <span className="flex min-w-0 items-center gap-1 max-sm:flex-wrap">
           <Tooltip>
             {/* The status can change while the tooltip is open, and base-ui only
                 re-measures the popup when the trigger's payload changes. */}
@@ -307,7 +307,7 @@ export function SavedBackendListRow({
               render={
                 <span
                   className={cn(
-                    "min-w-0 truncate",
+                    "min-w-0 wrap-anywhere max-sm:basis-full max-sm:whitespace-normal sm:truncate",
                     enabled &&
                       status.tone === "error" &&
                       !resumingServerUpdate &&
@@ -323,7 +323,7 @@ export function SavedBackendListRow({
               {statusTooltip}
             </TooltipPopup>
           </Tooltip>
-          <span aria-hidden className="shrink-0">
+          <span aria-hidden className="shrink-0 max-sm:hidden">
             ·
           </span>
           <button
