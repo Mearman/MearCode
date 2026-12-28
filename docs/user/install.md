@@ -33,6 +33,8 @@ curl -fsSL https://github.com/Mearman/MearCode/releases/latest/download/install.
 
 If `T3CODE_HOME` is set (for example in a shell that an agent in T3 Code runs), run `unset T3CODE_HOME` first, or the script installs into the folder that variable names. <!-- product-name: keep -->
 
+A release's macOS files can be added some hours after the rest. Until then, the script, `mearcode update` and Homebrew give a Mac the newest version that has them.
+
 To pin a version, set `T3CODE_VERSION` on the `sh` side of the pipe:
 
 ```bash
@@ -77,7 +79,7 @@ brew trust mearman/mearcode
 brew install --cask mearcode-app
 ```
 
-The macOS build is not notarised: after the first blocked launch, allow it in System Settings > Privacy & Security. It cannot update itself, so update it with `brew upgrade` or a new download. The Windows installer is unsigned, so SmartScreen asks before it runs.
+If the newest release has no `.dmg` yet, take the one from the release before it. The macOS build is not notarised: after the first blocked launch, allow it in System Settings > Privacy & Security. It cannot update itself, so update it with `brew upgrade` or a new download. The Windows installer is unsigned, so SmartScreen asks before it runs.
 
 ### The `mearcode` command
 
