@@ -2050,102 +2050,137 @@ it.effect("a parent resumes its cut turn before it gets a delegated result after
   );
 });
 
+const continuation = (threadId: ThreadId, runId: RunId) => ({
+  id: `effect:restart-continuation:${runId}`,
+  commandId: CommandId.make(`continue:${runId}`),
+  threadId,
+  request: { type: "provider-runtime.continue" as const, sourceRunId: runId },
+});
+
+// A cut turn with agent work queued behind it, whose continuation is stored but not claimed.
+const seedCutTurn = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  overrides: Partial<OrchestrationV2Run> = {},
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  yield* startThread(threadId);
+  yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make("queue-behind-cut"),
+    threadId,
+    messageId: MessageId.make("message:queued-behind-cut"),
+    text: "scheduled work",
+    attachments: [],
+    dispatchMode: { type: "queue_after_active" },
+    createdBy: "agent",
+    creationSource: "server",
+  });
+  const now = yield* DateTime.now;
+  const source: OrchestrationV2Run = {
+    ...(yield* orchestrator.getThreadProjection(threadId)).runs[0]!,
+    status: "cancelled",
+    startedAt: now,
+    completedAt: now,
+    ...overrides,
+  };
+  yield* (yield* EventSink.EventSinkV2).writeWithEffects({
+    events: [
+      {
+        id: EventId.make("cut:source"),
+        type: "run.updated",
+        threadId,
+        runId: source.id,
+        occurredAt: now,
+        payload: source,
+      },
+    ],
+    effects: [continuation(threadId, source.id)],
+  });
+  return source;
+});
+
+/** Adds a run with its own stored continuation. By default a restart cut it before it started. */
+const seedContinuedRun = Effect.fnUntraced(function* (
+  source: OrchestrationV2Run,
+  name: string,
+  overrides: Partial<OrchestrationV2Run>,
+) {
+  const runId = RunId.make(`run:${name}`);
+  yield* (yield* EventSink.EventSinkV2).writeWithEffects({
+    events: [
+      {
+        id: EventId.make(`cut:${name}`),
+        type: "run.created",
+        threadId: source.threadId,
+        runId,
+        occurredAt: yield* DateTime.now,
+        payload: {
+          ...source,
+          id: runId,
+          userMessageId: MessageId.make(`message:${name}`),
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "cancelled",
+          startedAt: null,
+          restartContinuationOfRunId: source.id,
+          restartRetryPending: true,
+          ...overrides,
+        },
+      },
+    ],
+    effects: [continuation(source.threadId, runId)],
+  });
+  return runId;
+});
+
+// Stores results without the worker, which leaves what a server that dies before settling leaves.
+const storeResults = Effect.fnUntraced(function* (settle: "succeed" | "fail" = "succeed") {
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const workerId = "died";
+  const stored: Array<string> = [];
+  while (true) {
+    const claimed = Option.getOrUndefined(yield* outbox.claimNext({ workerId }));
+    if (claimed === undefined) break;
+    stored.push(claimed.id);
+    yield* settle === "fail"
+      ? outbox.fail({ effectId: claimed.id, workerId, error: "still down" })
+      : outbox.succeed({ effectId: claimed.id, workerId });
+  }
+  return stored;
+});
+
+const cutTurnLayer = (
+  activated: Deferred.Deferred<void>,
+  options: Pick<
+    NonNullable<Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2]>,
+    "wrapProjectionStore"
+  > = {},
+) =>
+  ProviderReplayHarness.layerWithRegistry(
+    { name: "cut-turn" },
+    ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    { runEffectWorker: false, continueThreadsAfterServerUpdate: true, ...options },
+  ).pipe(Layer.provide(Layer.succeed(ServerActivation, Deferred.await(activated))));
+
 it.effect.each([
   { name: "that succeeded", settle: "succeed", newer: false },
   { name: "that failed", settle: "fail", newer: false },
   { name: "with a newer one pending", settle: "succeed", newer: true },
 ] as const)(
   "startup settles a stored continuation $name, after a server died before settling it",
-  ({ settle, newer }) => {
-    const activated = Deferred.makeUnsafe<void>();
-    return Effect.gen(function* () {
+  ({ settle, newer }) =>
+    Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
-      const eventSink = yield* EventSink.EventSinkV2;
       const threadId = ThreadId.make("stranded-continuation");
-      yield* startThread(threadId);
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("queue-behind-cut"),
-        threadId,
-        messageId: MessageId.make("message:queued-behind-cut"),
-        text: "scheduled work",
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-        createdBy: "agent",
-        creationSource: "server",
+      const source = yield* seedCutTurn(threadId, {
+        restartRetryPending: true,
+        status: settle === "fail" ? "failed" : "cancelled",
+        ...(settle === "fail" ? { restartContinuationOfRunId: RunId.make("run:cut-before") } : {}),
       });
-      const source = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
-      const now = yield* DateTime.now;
-      const continuation = (runId: RunId) => ({
-        id: `effect:restart-continuation:${runId}`,
-        commandId: CommandId.make(`continue:${runId}`),
-        threadId,
-        request: { type: "provider-runtime.continue" as const, sourceRunId: runId },
-      });
-      yield* eventSink.writeWithEffects({
-        events: [
-          {
-            id: EventId.make("stranded:source"),
-            type: "run.updated",
-            threadId,
-            runId: source.id,
-            occurredAt: now,
-            payload: {
-              ...source,
-              status: settle === "fail" ? "failed" : "cancelled",
-              startedAt: now,
-              completedAt: now,
-              restartRetryPending: true,
-              ...(settle === "fail"
-                ? { restartContinuationOfRunId: RunId.make("run:cut-before") }
-                : {}),
-            },
-          },
-        ],
-        effects: [continuation(source.id)],
-      });
-      // The start of the cut turn is claimed first. Storing the results without the worker leaves
-      // what a server that dies before the follow-up leaves.
-      const workerId = "died";
-      const settled: Array<string> = [];
-      while (true) {
-        const claimed = Option.getOrUndefined(yield* outbox.claimNext({ workerId }));
-        if (claimed === undefined) break;
-        settled.push(claimed.request.type);
-        yield* settle === "fail"
-          ? outbox.fail({ effectId: claimed.id, workerId, error: "still down" })
-          : outbox.succeed({ effectId: claimed.id, workerId });
-      }
-      assert.include(settled, "provider-runtime.continue");
-      const newerRunId = RunId.make("run:newer-continuation");
-      if (newer) {
-        yield* eventSink.writeWithEffects({
-          events: [
-            {
-              id: EventId.make("stranded:newer"),
-              type: "run.created",
-              threadId,
-              runId: newerRunId,
-              occurredAt: now,
-              payload: {
-                ...source,
-                id: newerRunId,
-                ordinal: 3,
-                userMessageId: MessageId.make("message:newer-continuation"),
-                rootNodeId: null,
-                activeAttemptId: null,
-                status: "cancelled",
-                startedAt: null,
-                completedAt: now,
-                restartContinuationOfRunId: source.id,
-                restartRetryPending: true,
-              },
-            },
-          ],
-          effects: [continuation(newerRunId)],
-        });
-      }
+      assert.include(yield* storeResults(settle), continuation(threadId, source.id).id);
+      const newerRunIds = newer
+        ? [yield* seedContinuedRun(source, "newer-continuation", { ordinal: 3 })]
+        : [];
 
       yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
       const held = (yield* orchestrator.getThreadProjection(threadId)).runs[1]!;
@@ -2155,7 +2190,7 @@ it.effect.each([
       const { runs } = yield* orchestrator.getThreadProjection(threadId);
       assert.deepEqual(
         runs.flatMap((run) => (run.restartRetryPending === true ? [run.id] : [])),
-        newer ? [newerRunId] : [],
+        newerRunIds,
         "only a continuation still to be tried leaves its run waiting",
       );
       assert.equal(
@@ -2163,14 +2198,141 @@ it.effect.each([
         newer ? "queued" : "starting",
         "the queue waits for a pending continuation and nothing else",
       );
-    }).pipe(
-      Effect.provide(
-        ProviderReplayHarness.layerWithRegistry(
-          { name: "stranded-continuation" },
-          ProviderAdapterRegistry.layerFromAdapters([adapter]),
-          { runEffectWorker: false, continueThreadsAfterServerUpdate: true },
-        ).pipe(Layer.provide(Layer.succeed(ServerActivation, Deferred.await(activated)))),
-      ),
-    );
-  },
+    }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
 );
+
+it.effect.each([
+  { name: "releases", stopped: false },
+  { name: "keeps, after a Stop,", stopped: true },
+])("$name the queue of a cut turn whose unstarted continuation is refused", ({ stopped }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("unstarted-continuation");
+    const source = yield* seedCutTurn(threadId);
+    const unstarted = yield* seedContinuedRun(source, "unstarted", { ordinal: 3 });
+    if (stopped) {
+      const now = yield* DateTime.now;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("cut:stop"),
+            type: "turn-item.updated",
+            threadId,
+            runId: source.id,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("item:cut:stop"),
+              threadId,
+              runId: source.id,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 9,
+              status: "completed",
+              title: "Interrupt requested",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "run_interrupt_request",
+              message: "Stopped by user",
+            },
+          },
+        ],
+      });
+    }
+    assert.include(yield* storeResults(), continuation(threadId, unstarted).id);
+    yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+    yield* orchestrator.recoverDelegatedTasks;
+    const { runs } = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(
+      runs.flatMap((run) => (run.ordinal === 2 ? [[run.status, run.queueHeld === true]] : [])),
+      [stopped ? ["queued", true] : ["starting", false]],
+    );
+  }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
+);
+
+it.effect.each(["completed", "cancelled"] as const)(
+  "the last continuation to settle releases the queue, though it was for an older %s run",
+  (status) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("two-continuations");
+      const source = yield* seedCutTurn(threadId, { restartRetryPending: true });
+      yield* storeResults();
+      const { restartRetryPending: _, ...ran } = source;
+      const older = yield* seedContinuedRun(ran, "older", {
+        ordinal: 0,
+        status,
+        startedAt: source.startedAt,
+      });
+      const queued = orchestrator
+        .getThreadProjection(threadId)
+        .pipe(Effect.map(({ runs }) => runs.find((run) => run.ordinal === 2)?.status));
+
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+      yield* orchestrator.recoverDelegatedTasks;
+      assert.equal(yield* queued, "queued");
+
+      assert.deepEqual(yield* storeResults(), [continuation(threadId, older).id]);
+      yield* orchestrator.settleRestartContinuation({ threadId, sourceRunId: older });
+      assert.equal(yield* queued, "starting");
+    }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
+);
+
+it.effect("a cut run's late reaction leaves the queue to the pending continuation", () => {
+  const activated = Deferred.makeUnsafe<void>();
+  const reacted = Deferred.makeUnsafe<void>();
+  const settledRunId = RunId.make("run:settled");
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("late-reaction");
+    const source = yield* seedCutTurn(threadId);
+    yield* seedContinuedRun(source, "settled", { ordinal: 3 });
+    yield* storeResults();
+    yield* seedContinuedRun(source, "pending", {
+      ordinal: 4,
+      restartContinuationOfRunId: settledRunId,
+    });
+    yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+    // Clears the settled run's mark, and that update is what its reaction answers.
+    yield* orchestrator.recoverDelegatedTasks;
+    const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+      (run) => run.ordinal === 2,
+    )!;
+    const { queueHeld: _, ...unheld } = queued;
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        {
+          id: EventId.make("cut:unheld"),
+          type: "run.updated",
+          threadId,
+          runId: queued.id,
+          occurredAt: yield* DateTime.now,
+          payload: unheld,
+        },
+      ],
+    });
+
+    yield* Deferred.succeed(activated, undefined);
+    yield* Deferred.await(reacted);
+    const { runs } = yield* orchestrator.getThreadProjection(threadId);
+    assert.equal(runs.find((run) => run.id === queued.id)?.status, "queued");
+  }).pipe(
+    Effect.provide(
+      cutTurnLayer(activated, {
+        wrapProjectionStore: (store) => ({
+          ...store,
+          // The reaction looks for dropped steers right after it has decided on the queue.
+          getThreadRecords: (threadId, fields, filter) =>
+            (filter?.turnItemStatuses?.includes("cancelled") === true &&
+            filter.turnItemRunIds?.includes(settledRunId) === true
+              ? Deferred.succeed(reacted, undefined)
+              : Effect.void
+            ).pipe(Effect.andThen(store.getThreadRecords(threadId, fields, filter))),
+        }),
+      }),
+    ),
+  );
+});
