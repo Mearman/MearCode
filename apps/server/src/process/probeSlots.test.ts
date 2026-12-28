@@ -365,7 +365,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         yield* fileSystem.chmod(command, 0o755);
         yield* ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
           spawner.exitCode(
-            ChildProcess.make(name, [], { env: { PATH: `${commands}:/usr/bin:/bin` } }),
+            ChildProcess.make(name, [], { env: { PATH: `${commands}/:/usr/bin:/bin` } }),
           ),
         ).pipe(
           Effect.provide(NonBlockingSpawner.layer),
