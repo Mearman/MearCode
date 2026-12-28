@@ -80,6 +80,8 @@ export interface ForceStopBuilder {
   readonly meanwhile?: ReadonlyArray<CommandBuilder>;
   /** Checks the thread as the agent is killed: its work is settled, and its session not yet released. */
   readonly atKill?: (projection: OrchestrationV2ThreadProjection) => void;
+  /** The thread has an agent process of its own, which the kill ends. */
+  readonly kills?: true;
 }
 
 export type StoryCommand = CommandBuilder | ForceStopBuilder;
@@ -391,7 +393,7 @@ export const Thread = {
 
   forceStop: (
     threadId: ThreadId,
-    options: Pick<ForceStopBuilder, "meanwhile" | "atKill"> = {},
+    options: Pick<ForceStopBuilder, "meanwhile" | "atKill" | "kills"> = {},
   ): ForceStopBuilder => ({
     _tag: "ForceStopBuilder",
     label: "force stop",

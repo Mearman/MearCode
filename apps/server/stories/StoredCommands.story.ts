@@ -804,10 +804,87 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
       Story.succeed(Provider.unloadThread),
       Story.emit(Provider.turnCompleted(other)),
       Story.runs(t, ["completed", "interrupted"]),
+      Story.projection(t, ({ turnItems }) =>
+        assert.equal(turnItems.find((item) => item.id === "cmd:dev-server")?.status, "interrupted"),
+      ),
     );
   });
 
-  it.effect("unloads a shared agent's thread that ignores the Stop, then starts its queue", () => {
+  it.effect(
+    "closes an agent of the thread's own that ignores the Stop, then starts its queue",
+    () => {
+      const t = Thread.ref("stored-force-stop-own-agent");
+      const opens = [
+        Story.call(Provider.openSession, { threadId: t }),
+        Story.succeed(Provider.openSession),
+      ];
+      return Story.make({
+        name: "stored-force-stop-own-agent",
+        providers: {
+          claude: {
+            driver: "claudeAgent",
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+            scriptOpenSession: true,
+          },
+        },
+      })(
+        Story.when(Thread.create(t)),
+        Story.when(Thread.send(t, "first")),
+        ...opens,
+        Story.turnStarts(t, "first"),
+        Story.when(Thread.queue(t, "waiting")),
+        Story.when(Thread.forceStop(t)),
+        Story.call(Provider.interruptTurn, { threadId: t, requestRuntimeRestart: true }),
+        Story.notCalled(Provider.startTurn),
+        Story.advance("5 seconds"),
+        processEnds(t),
+        // The agent may still work in the old session, so the queued message gets a new one.
+        ...opens,
+        Story.turnStarts(t, /waiting$/),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.runs(t, ["interrupted", "completed"]),
+      );
+    },
+  );
+
+  it.effect("stops work left on a shared agent before its next turn, after killing another", () => {
+    const t = Thread.ref("stored-force-stop-two-agents");
+    const model = (key: string) => ({
+      instanceId: ProviderInstanceId.make(key),
+      model: "test-model",
+    });
+    const story = Story.make({
+      name: "stored-force-stop-two-agents",
+      providers: {
+        codex: { ...codex, hasPendingBackgroundWorkForThread: Effect.succeed(true) },
+        claude: {
+          driver: "claudeAgent",
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+        },
+      },
+    });
+    const { codex: shared, claude: own } = story.providers;
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.emit(Provider.commandItem(t, { id: "cmd:dev-server", command: "vp dev" })),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.switchProvider(t, model("claude"))),
+      Story.when(Thread.send(t, "second")),
+      Story.turnStarts(t, /second$/, { provider: own }),
+      Story.when(Thread.queue(t, "waiting", { modelSelection: model("codex") })),
+      Story.when(Thread.forceStop(t, { kills: true })),
+      Story.call(shared.interruptTurn, { threadId: t, requestRuntimeRestart: true }),
+      Story.notCalled(Provider.startTurn),
+      Story.succeed(shared.interruptTurn),
+      Story.call(own.interruptTurn, { threadId: t }),
+      Story.succeed(own.interruptTurn),
+      Story.turnStarts(t, /waiting$/, { provider: shared }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["completed", "interrupted", "completed"]),
+    );
+  });
+
+  it.effect("starts the queue of a shared agent's thread that ignores the Stop", () => {
     const t = Thread.ref("stored-force-stop-ignored");
     const other = Thread.ref("stored-force-stop-ignored-other");
     return story(
@@ -816,9 +893,9 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
       Story.when(Thread.queue(t, "waiting")),
       Story.when(Thread.forceStop(t)),
       Story.call(Provider.interruptTurn, { threadId: t }),
+      Story.notCalled(Provider.startTurn),
       Story.advance("5 seconds"),
-      Story.call(Provider.unloadThread, { threadId: t }),
-      Story.succeed(Provider.unloadThread),
+      // The queued message uses the thread, so it is not unloaded.
       Story.turnStarts(t, /waiting$/),
       Story.emit(Provider.turnCompleted(t)),
       Story.emit(Provider.turnCompleted(other)),
