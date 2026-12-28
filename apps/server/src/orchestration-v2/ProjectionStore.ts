@@ -7774,31 +7774,39 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           `;
           for (const row of rows) messageOrdinals.set(row.message_id, row.ordinal);
         }
-        const itemIdOf = (message: OrchestrationV2ConversationMessage) =>
-          IdAllocator.derive.userTurnItem({ messageId: message.id });
-        const itemOrdinals = new Map(turnItems.map((item) => [item.id, item.ordinal]));
-        const itemized = new Set(turnItems.map(messageIdForTurnItem));
         // A notification's item does not name its message, and a window can leave the item of a user message out. The item's id follows from the message's.
-        const unplaced = messages.filter(
-          (message) =>
-            message.role === "user" &&
-            !messageOrdinals.has(message.id) &&
-            !itemized.has(message.id) &&
-            (window !== undefined || message.notification !== undefined),
-        );
-        const absent = unplaced.map(itemIdOf).filter((id) => !itemOrdinals.has(id));
-        if (messages.length > 1 && absent.length > 0) {
-          const rows = yield* sql<{ turn_item_id: string; ordinal: number }>`
-            SELECT item.turn_item_id, item.ordinal
-            FROM json_each(${encodeIdList(absent)}) AS wanted
-            CROSS JOIN orchestration_v2_projection_turn_items AS item
-              ON item.turn_item_id = wanted.value
-          `;
-          for (const row of rows) itemOrdinals.set(TurnItemId.make(row.turn_item_id), row.ordinal);
-        }
-        for (const message of unplaced) {
-          const ordinal = itemOrdinals.get(itemIdOf(message));
-          if (ordinal !== undefined) messageOrdinals.set(message.id, ordinal);
+        const unnamed =
+          messages.length > 1
+            ? messages.filter(
+                (message) =>
+                  message.role === "user" &&
+                  !messageOrdinals.has(message.id) &&
+                  (window !== undefined || message.notification !== undefined),
+              )
+            : [];
+        if (unnamed.length > 0) {
+          const messageByItem = new Map(
+            unnamed.map(({ id }) => [IdAllocator.derive.userTurnItem({ messageId: id }), id]),
+          );
+          const absent = new Set(messageByItem.keys());
+          for (const item of turnItems) {
+            const messageId = messageByItem.get(item.id);
+            if (messageId === undefined) continue;
+            messageOrdinals.set(messageId, item.ordinal);
+            absent.delete(item.id);
+          }
+          if (absent.size > 0) {
+            const rows = yield* sql<{ turn_item_id: string; ordinal: number }>`
+              SELECT item.turn_item_id, item.ordinal
+              FROM json_each(${encodeIdList([...absent])}) AS wanted
+              CROSS JOIN orchestration_v2_projection_turn_items AS item
+                ON item.turn_item_id = wanted.value
+            `;
+            for (const row of rows) {
+              const messageId = messageByItem.get(TurnItemId.make(row.turn_item_id));
+              if (messageId !== undefined) messageOrdinals.set(messageId, row.ordinal);
+            }
+          }
         }
         const orderedMessages = sortMessagesByTurnItemOrder(messages, turnItems, messageOrdinals);
         const projection = {
