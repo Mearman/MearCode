@@ -51,6 +51,7 @@ import { useTheme } from "../../ui/theme.ts";
 import { chooseOption, promptSecret, showAlert } from "../../ui/uikit.ts";
 import { Note, SettingsPage, TextBlock } from "./controls.tsx";
 import { type SettingsTarget, settingsTargetsAtom } from "./EnvironmentPicker.tsx";
+import { saveEnvironmentSettings } from "./saveEnvironmentSettings.ts";
 import { sourceControlMarks } from "./sourceControlIcons/index.ts";
 
 type Navigation = StackNavigationProp<SettingsRoutes>;
@@ -564,20 +565,10 @@ function AppSignInRow(props: {
   };
 
   const signOut = () =>
-    void runAtomCommand(
-      appAtomRegistry,
-      serverEnvironment.updateSettings,
-      {
-        environmentId,
-        // Send the whole map; other hosts' redaction markers preserve their sessions.
-        input: {
-          patch: {
-            sourceControlHosts: { [definition.kind]: { signIns: { ...signIns, [host]: "" } } },
-          },
-        },
-      },
-      { label: `sign out of ${appSignIn.appName}` },
-    );
+    void saveEnvironmentSettings(environmentId, {
+      // Send the whole map; other hosts' redaction markers preserve their sessions.
+      sourceControlHosts: { [definition.kind]: { signIns: { ...signIns, [host]: "" } } },
+    });
 
   const onPress = () => {
     if (signedIn) {

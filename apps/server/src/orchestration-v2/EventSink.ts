@@ -1,3 +1,4 @@
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import {
   CommandId,
   ProviderThreadId,
@@ -18,9 +19,13 @@ import {
   OrchestrationV2ProviderGoal,
   OrchestrationV2ProviderThreadNativeMetadata,
   OrchestrationV2StoredEvent,
+  OrchestrationV2CommandExtraScope,
+  type OrchestrationV2CommandOutcome,
+  type OrchestrationV2ResolveCommandInput,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { ThreadTokenUsageSnapshot } from "@t3tools/contracts/providerRuntime";
+import type * as Arr from "effect/Array";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as Context from "effect/Context";
@@ -44,12 +49,14 @@ import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventS
 import { projectStoredEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
+import { isProviderSignOutPrompt } from "./CommandPolicy.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isImportedHome } from "../homeImport/importedHome.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as ThreadChanges from "./ThreadChanges.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>()(
@@ -104,6 +111,11 @@ type EffectCancellation = Omit<
   Parameters<EffectOutbox.EffectOutboxV2Shape["cancelUnsettled"]>[0],
   "threadId"
 >;
+
+const encodeScopes = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Array(OrchestrationV2CommandExtraScope)),
+);
+const WITHDRAWN_DETAIL = "Withdrawn before it arrived.";
 
 export interface EventSinkV2Shape {
   /** Items that are not provider snapshots, such as a consumer's own control items, never batch. */
@@ -258,6 +270,8 @@ export interface EventSinkV2Shape {
     readonly cancelUnsettledEffects?: EffectCancellation;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    /** The command is a Stop of its own although its type does not say so. */
+    readonly forceStop?: true;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -275,10 +289,36 @@ export interface EventSinkV2Shape {
     readonly error: string;
     readonly reason?: string;
   }) => Effect.Effect<CommandReceiptStore.CommandReceiptV2, EventSinkV2Error>;
+  /** Who last changed the thread's modes and last stopped it. */
+  readonly readThreadChanges: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ThreadChanges.ThreadChanges, EventSinkV2Error>;
   /** The reason stored with a rejected receipt, if it had one. */
   readonly readRefusalReason: (
     commandId: CommandId,
   ) => Effect.Effect<string | undefined, EventSinkV2Error>;
+  /**
+   * Runs as a command arrives, before its receipt is read. A refusal that a withdrawal stored under
+   * its id gives way unless the withdrawal named this thread and type and, for a command that needs
+   * `scope`, was made by someone who has it. The scope is noted, so that what becomes of the command
+   * is told only to who has that, and a later withdrawal by anyone else stores no refusal.
+   */
+  readonly admitCommand: (input: {
+    readonly commandId: CommandId;
+    /** Absent for a launch that leaves the id to the server and for a project's command, which no withdrawal can name. */
+    readonly threadId: ThreadId | undefined;
+    readonly commandType: string;
+    readonly scope: OrchestrationV2CommandExtraScope | undefined;
+  }) => Effect.Effect<void, EventSinkV2Error>;
+  /**
+   * What became of a command or, with `withdraw`, a refusal stored in its place, in one transaction
+   * with the receipt that a commit of the same id would take. A receipt that needs a scope the
+   * caller lacks is as unknown to it as one that does not exist.
+   */
+  readonly resolveCommand: (
+    input: OrchestrationV2ResolveCommandInput,
+    caller: { readonly scopes: ReadonlyArray<string> },
+  ) => Effect.Effect<OrchestrationV2CommandOutcome, EventSinkV2Error>;
   readonly commitProjectCommand: (input: {
     readonly commandId: CommandId;
     readonly projectId: ProjectId;
@@ -749,6 +789,7 @@ const layerBase: Layer.Layer<
     const applyStoredEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
+        yield* ThreadChanges.recordModeChanges(sql, storedEvents);
         yield* projectionStore.applyStoredEvents(storedEvents);
         // Read lineage here, on the connection this transaction holds; see makeRunOutcomeRecorder.
         return yield* runOutcomes.prepare(storedEvents);
@@ -1384,13 +1425,100 @@ const layerBase: Layer.Layer<
         return { receipt: existing.value, storedEvents };
       });
 
+    const storeExtraScope = (commandId: CommandId, scope: OrchestrationV2CommandExtraScope) => sql`
+      INSERT OR IGNORE INTO fork_command_scopes (command_id, scope) VALUES (${commandId}, ${scope})
+    `;
+
+    const extraScopeOf = (commandId: CommandId) =>
+      sql<{ readonly scope: OrchestrationV2CommandExtraScope }>`
+        SELECT scope FROM fork_command_scopes WHERE command_id = ${commandId}
+      `.pipe(Effect.map((rows) => rows[0]?.scope));
+
+    const refusalReasonOf = (commandId: CommandId) =>
+      sql<{ readonly reason: string }>`
+        SELECT reason FROM fork_command_refusals WHERE command_id = ${commandId}
+      `.pipe(Effect.map((rows) => rows[0]?.reason));
+
+    // The enclosing operation opens the transaction and owns the span.
+    const storeRejectedReceipt = Effect.fnUntraced(function* (
+      input: Parameters<EventSinkV2Shape["commitRejectedCommand"]>[0],
+    ) {
+      const sequence = yield* eventStore.latestSequence({ threadId: input.threadId });
+      const receipt: CommandReceiptStore.CommandReceiptV2 = {
+        commandId: input.commandId,
+        threadId: input.threadId,
+        commandType: input.commandType,
+        acceptedAt: input.rejectedAt,
+        resultSequence: sequence,
+        status: "rejected",
+        error: input.error,
+      };
+      const inserted = yield* commandReceipts.insertIfAbsent(receipt);
+      if (inserted) {
+        if (input.reason !== undefined) {
+          yield* sql`
+            INSERT OR REPLACE INTO fork_command_refusals (command_id, reason)
+            VALUES (${input.commandId}, ${input.reason})
+          `;
+        }
+        return receipt;
+      }
+      const existing = yield* commandReceipts.getByCommandId(input.commandId);
+      return Option.getOrElse(existing, () => receipt);
+    });
+
+    /**
+     * Whether the id is free for this command after all: a withdrawal had stored a refusal under it
+     * that is not about this command. Where one that is about it came later, its refusal is stored
+     * instead. Runs in the caller's transaction, which owns the span.
+     */
+    const withdrawalGivesWay = Effect.fnUntraced(function* ({
+      commandId,
+      threadId,
+      commandType,
+      scope,
+    }: Parameters<EventSinkV2Shape["admitCommand"]>[0]) {
+      const receipt = Option.getOrUndefined(yield* commandReceipts.getByCommandId(commandId));
+      if (receipt === undefined || (yield* refusalReasonOf(commandId)) !== "withdrawn")
+        return false;
+      const stoppedIn =
+        threadId !== undefined &&
+        (yield* sql`
+          SELECT 1 FROM fork_command_withdrawals
+          WHERE command_id = ${commandId} AND thread_id = ${threadId}
+            AND command_type = ${commandType}
+            AND ${
+              scope === undefined
+                ? sql`1 = 1`
+                : sql`EXISTS (SELECT 1 FROM json_each(held_scopes) WHERE value = ${scope})`
+            }
+          LIMIT 1
+        `).length > 0
+          ? threadId
+          : undefined;
+      if (stoppedIn === receipt.threadId && receipt.commandType === commandType) return false;
+      yield* sql`DELETE FROM orchestration_command_receipts WHERE command_id = ${commandId}`;
+      // The scope was forgotten with the receipt.
+      if (scope !== undefined) yield* storeExtraScope(commandId, scope);
+      if (stoppedIn === undefined) return true;
+      yield* storeRejectedReceipt({
+        commandId,
+        threadId: stoppedIn,
+        commandType,
+        rejectedAt: yield* DateTime.now,
+        error: WITHDRAWN_DETAIL,
+        reason: "withdrawn",
+      });
+      return false;
+    });
+
     const commitCommandEffect = Effect.fn("orchestrationV2.EventSink.commitCommand")(function* (
       input: Parameters<EventSinkV2Shape["commitCommand"]>[0],
     ) {
       const result = yield* commitThenPublish(
         [input.threadId, ...projectedThreadIds(input.events)],
         Effect.gen(function* () {
-          const reserved = yield* commandReceipts.insertIfAbsent({
+          const reserve = commandReceipts.insertIfAbsent({
             commandId: input.commandId,
             threadId: input.threadId,
             commandType: input.commandType,
@@ -1399,7 +1527,16 @@ const layerBase: Layer.Layer<
             status: "accepted",
             error: null,
           });
-          if (!reserved) {
+          // An id can be withdrawn for another thread or type while its command is planned.
+          if (
+            !(yield* reserve) &&
+            !(
+              (yield* withdrawalGivesWay({
+                ...input,
+                scope: yield* extraScopeOf(input.commandId),
+              })) && (yield* reserve)
+            )
+          ) {
             const existing = yield* existingCommandResult(input.commandId);
             return { ...existing, committed: false as const, cancelledEffectIds: [] };
           }
@@ -1481,6 +1618,7 @@ const layerBase: Layer.Layer<
             );
           }
           const outcomes = yield* applyStoredEvents(storedEvents);
+          yield* ThreadChanges.recordStop(sql, { ...input, storedEvents });
           const cancelledEffectIds = yield* cancelUnsettledEffects(
             input.threadId,
             input.cancelUnsettledEffects,
@@ -1522,36 +1660,190 @@ const layerBase: Layer.Layer<
     const commitRejectedCommandEffect = Effect.fn(
       "orchestrationV2.EventSink.commitRejectedCommand",
     )(function* (input: Parameters<EventSinkV2Shape["commitRejectedCommand"]>[0]) {
-      return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          const sequence = yield* eventStore.latestSequence({ threadId: input.threadId });
-          const receipt: CommandReceiptStore.CommandReceiptV2 = {
-            commandId: input.commandId,
-            threadId: input.threadId,
-            commandType: input.commandType,
-            acceptedAt: input.rejectedAt,
-            resultSequence: sequence,
-            status: "rejected",
-            error: input.error,
-          };
-          const inserted = yield* commandReceipts.insertIfAbsent(receipt);
-          if (inserted) {
-            if (input.reason !== undefined) {
-              yield* sql`
-                INSERT OR REPLACE INTO fork_command_refusals (command_id, reason)
-                VALUES (${input.commandId}, ${input.reason})
-              `;
-            }
-            return receipt;
+      yield* withdrawalGivesWay({ ...input, scope: yield* extraScopeOf(input.commandId) });
+      return yield* storeRejectedReceipt(input);
+    }, sql.withTransaction);
+
+    const admitCommandEffect = Effect.fn("orchestrationV2.EventSink.admitCommand")(function* (
+      input: Parameters<EventSinkV2Shape["admitCommand"]>[0],
+    ) {
+      const { commandId, scope } = input;
+      yield* withdrawalGivesWay(input);
+      if (scope === undefined) return;
+      // One that ran, or was refused for what it is, was decided without the need for this scope.
+      const decided =
+        Option.isSome(yield* commandReceipts.getByCommandId(commandId)) &&
+        (yield* refusalReasonOf(commandId)) !== "withdrawn";
+      if (!decided) yield* storeExtraScope(commandId, scope);
+    }, sql.withTransaction);
+
+    const resolveCommandEffect = Effect.fn("orchestrationV2.EventSink.resolveCommand")(function* (
+      input: OrchestrationV2ResolveCommandInput,
+      caller: { readonly scopes: ReadonlyArray<string> },
+    ) {
+      const { commandId, threadId, sent, extraScope } = input;
+      // A shell's log id also names the policy its rows were read under.
+      const historyHeld =
+        input.cursors.length > 0 &&
+        input.cursors.every(({ eventLogId, sequence }) =>
+          eventStore.holdsCursor({ sequence, eventLogId: eventLogId.replace(/@.*$/, "") }),
+        );
+      // The command that carries the effect comes first. A launch into a thread that exists claims
+      // the thread before it sends its message, so an accepted claim alone has run nothing.
+      const steps: Arr.NonEmptyReadonlyArray<{
+        readonly commandId: CommandId;
+        readonly commandType: string;
+      }> =
+        sent.type === "command"
+          ? [{ commandId, commandType: sent.commandType }]
+          : sent.reuseExistingThread === true
+            ? [
+                {
+                  commandId: CommandReceiptStore.initialMessageCommandId(commandId),
+                  commandType: "message.dispatch",
+                },
+                { commandId, commandType: "thread.metadata.update" },
+              ]
+            : [{ commandId, commandType: "thread.create" }];
+      const heldScopes = OrchestrationV2CommandExtraScope.literals.filter((scope) =>
+        caller.scopes.includes(scope),
+      );
+      const signsProviderOut = (id: CommandId) =>
+        eventStore.readByCommandId({ commandId: id }).pipe(
+          Stream.runFold(
+            () => false,
+            (found, { event }) =>
+              found || (event.type === "message.updated" && isProviderSignOutPrompt(event.payload)),
+          ),
+        );
+      // Unknown to a caller that lacks the scope the command turned out to need. A sign-out accepted
+      // before scopes were stored shows only in its events.
+      const isHidden = Effect.fnUntraced(function* (id: CommandId) {
+        const scope = yield* extraScopeOf(id);
+        if (scope !== undefined) return !caller.scopes.includes(scope);
+        return !caller.scopes.includes(AuthProvidersManageScope) && (yield* signsProviderOut(id));
+      });
+      const wasWithdrawn = (step: (typeof steps)[number]) =>
+        sql<{ readonly extra_scope: string; readonly holds: number }>`
+          SELECT extra_scope, EXISTS (
+            SELECT 1 FROM json_each(held_scopes) WHERE value = ${extraScope ?? ""}
+          ) AS holds
+          FROM fork_command_withdrawals
+          WHERE command_id = ${step.commandId} AND thread_id = ${threadId}
+            AND command_type = ${step.commandType}
+        `.pipe(
+          Effect.map((rows) =>
+            rows.some((row) =>
+              extraScope === undefined
+                ? row.extra_scope === "" || caller.scopes.includes(row.extra_scope)
+                : row.holds === 1,
+            ),
+          ),
+        );
+      const withdrawnOutcome = Effect.gen(function* (): Effect.fn.Return<
+        OrchestrationV2CommandOutcome,
+        unknown
+      > {
+        // Withdrawn here, but it may have run in the history that was lost.
+        if (!historyHeld) return { outcome: "unknown-history" };
+        // Every withdrawal covers all steps, so the first one tells who withdrew.
+        const covered = new Set(
+          (yield* sql<{ readonly scope: string }>`
+            SELECT DISTINCT held.value AS scope
+            FROM fork_command_withdrawals, json_each(held_scopes) AS held
+            WHERE command_id = ${steps[0].commandId} AND thread_id = ${threadId}
+              AND command_type = ${steps[0].commandType}
+          `).map((row) => row.scope),
+        );
+        const needs = OrchestrationV2CommandExtraScope.literals.filter(
+          (scope) => !caller.scopes.includes(scope) || !covered.has(scope),
+        );
+        return needs.length === 0
+          ? { outcome: "rejected", reason: "withdrawn", detail: WITHDRAWN_DETAIL }
+          : { outcome: "withdrawn-unless", needs };
+      });
+      const readOutcome = Effect.gen(function* (): Effect.fn.Return<
+        OrchestrationV2CommandOutcome | "withdrawn" | undefined,
+        unknown
+      > {
+        for (const [index, step] of steps.entries()) {
+          const receipt = Option.getOrUndefined(
+            yield* commandReceipts.getByCommandId(step.commandId),
+          );
+          const reason = yield* refusalReasonOf(step.commandId);
+          // A refusal that a withdrawal stored says nothing about a command it does not stop.
+          if (
+            receipt?.threadId !== threadId ||
+            receipt.commandType !== step.commandType ||
+            reason === "withdrawn" ||
+            (yield* isHidden(step.commandId))
+          ) {
+            if (yield* wasWithdrawn(step)) return "withdrawn";
+            continue;
           }
-          const existing = yield* commandReceipts.getByCommandId(input.commandId);
-          return Option.getOrElse(existing, () => receipt);
+          if (receipt.status === "accepted") {
+            if (index > 0) continue;
+            return { outcome: "accepted", sequence: receipt.resultSequence };
+          }
+          return {
+            outcome: "rejected",
+            ...(reason === undefined ? {} : { reason }),
+            ...(receipt.error === null ? {} : { detail: receipt.error }),
+          };
+        }
+        return undefined;
+      });
+      return yield* sql.withTransaction(
+        Effect.gen(function* (): Effect.fn.Return<OrchestrationV2CommandOutcome, unknown> {
+          const found = yield* readOutcome;
+          if (found !== undefined && found !== "withdrawn") return found;
+          if (input.withdraw !== true) {
+            if (found === "withdrawn") return yield* withdrawnOutcome;
+            return historyHeld ? { outcome: "not-seen" } : { outcome: "unknown-history" };
+          }
+          // Recorded even where the receipt is another command's, or the answer would change from
+          // the one for an id that nobody has used.
+          const rejectedAt = yield* DateTime.now;
+          for (const step of steps) {
+            yield* sql`
+              INSERT OR IGNORE INTO fork_command_withdrawals
+                (command_id, thread_id, command_type, extra_scope, held_scopes)
+              VALUES (${step.commandId}, ${threadId}, ${step.commandType}, ${extraScope ?? ""},
+                ${encodeScopes(heldScopes)})
+            `;
+            if (yield* isHidden(step.commandId)) continue;
+            yield* storeRejectedReceipt({
+              ...step,
+              threadId,
+              rejectedAt,
+              error: WITHDRAWN_DETAIL,
+              reason: "withdrawn",
+            });
+          }
+          const outcome = yield* withdrawnOutcome;
+          // A deletion forgets the thread's withdrawals, and this one came after it.
+          yield* sql`
+            DELETE FROM fork_command_withdrawals
+            WHERE thread_id = ${threadId} AND EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_threads
+              WHERE thread_id = ${threadId} AND deleted_at IS NOT NULL
+            )
+          `;
+          return outcome;
         }),
       );
     });
 
     const usedByThreadCommand = (commandId: CommandId) =>
       Effect.fail(`Command ${commandId} was already used by a thread command.` as const);
+    // A withdrawal names a thread, so it is never about a project's command.
+    const withdrawalLeavesProject = ({
+      commandId,
+      commandType,
+    }: {
+      readonly commandId: CommandId;
+      readonly commandType: string;
+    }) => withdrawalGivesWay({ commandId, commandType, threadId: undefined, scope: undefined });
     const existingProjectReceipt = (commandId: CommandId) =>
       commandReceipts.getProjectByCommandId(commandId).pipe(
         Effect.flatMap(
@@ -1577,7 +1869,8 @@ const layerBase: Layer.Layer<
             status: "accepted",
             error: null,
           };
-          if (!(yield* commandReceipts.insertIfAbsent(reserved))) {
+          const reserve = commandReceipts.insertIfAbsent(reserved);
+          if (!(yield* reserve) && !((yield* withdrawalLeavesProject(input)) && (yield* reserve))) {
             return { receipt: yield* existingProjectReceipt(input.commandId), event: undefined };
           }
           const event = yield* eventStore.appendProjectEvent(input.event);
@@ -1605,7 +1898,10 @@ const layerBase: Layer.Layer<
           Effect.gen(function* () {
             const existing = yield* commandReceipts.getProjectByCommandId(input.commandId);
             if (Option.isSome(existing)) return { receipt: existing.value, committed: false };
-            if (Option.isSome(yield* commandReceipts.getByCommandId(input.commandId))) {
+            if (
+              Option.isSome(yield* commandReceipts.getByCommandId(input.commandId)) &&
+              !(yield* withdrawalLeavesProject(input).pipe(sql.withTransaction))
+            ) {
               return yield* usedByThreadCommand(input.commandId);
             }
             yield* beforeCommit;
@@ -1629,7 +1925,8 @@ const layerBase: Layer.Layer<
             status: "rejected",
             error: input.error,
           };
-          return (yield* commandReceipts.insertIfAbsent(receipt))
+          const reserve = commandReceipts.insertIfAbsent(receipt);
+          return (yield* reserve) || ((yield* withdrawalLeavesProject(input)) && (yield* reserve))
             ? receipt
             : yield* existingProjectReceipt(input.commandId);
         }),
@@ -1977,12 +2274,28 @@ const layerBase: Layer.Layer<
               }),
           ),
         ),
+      readThreadChanges: (threadId) =>
+        ThreadChanges.readThreadChanges(sql, [threadId]).pipe(
+          Effect.map((changes) => changes.get(threadId) ?? ThreadChanges.NO_THREAD_CHANGES),
+          Effect.mapError((cause) => new EventSinkStreamError({ threadId, cause })),
+        ),
       readRefusalReason: (commandId) =>
-        sql<{ readonly reason: string }>`
-          SELECT reason FROM fork_command_refusals WHERE command_id = ${commandId}
-        `.pipe(
-          Effect.map((rows) => rows[0]?.reason),
+        refusalReasonOf(commandId).pipe(
           Effect.mapError((cause) => new EventSinkStreamError({ cause })),
+        ),
+      admitCommand: (input) =>
+        admitCommandEffect(input).pipe(
+          Effect.mapError(
+            (cause) =>
+              new EventSinkWriteError({ commandId: input.commandId, eventCount: 0, cause }),
+          ),
+        ),
+      resolveCommand: (input, caller) =>
+        resolveCommandEffect(input, caller).pipe(
+          Effect.mapError(
+            (cause) =>
+              new EventSinkWriteError({ commandId: input.commandId, eventCount: 0, cause }),
+          ),
         ),
       readByCommandId: (input) =>
         eventStore.readByCommandId(input).pipe(

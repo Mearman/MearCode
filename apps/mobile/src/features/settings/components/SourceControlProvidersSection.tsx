@@ -30,6 +30,7 @@ import { useAtomCommand } from "../../../state/use-atom-command";
 import { ConnectionFormField } from "../../connection/ConnectionFormField";
 import { SourceControlIcon } from "../../projects/SourceControlIcon";
 import type { SettingsTarget } from "../settings-environment-filter";
+import { useSaveEnvironmentSettings } from "../useSaveEnvironmentSettings";
 import { SettingsProviderRow } from "./SettingsProviderRow";
 import { SettingsSection } from "./SettingsSection";
 
@@ -81,9 +82,7 @@ function EnvironmentProviders(props: {
     sourceControlEnvironment.discovery({ environmentId, input: {} }),
   );
   const canUpdate = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    label: "save source control providers",
-  });
+  const save = useSaveEnvironmentSettings();
   const navigation = useNavigation();
   const items = discovery.data?.sourceControlProviders ?? [];
   const offered = environment.serverConfig.settings.offeredSourceControlProviders;
@@ -130,9 +129,8 @@ function EnvironmentProviders(props: {
               value: isSourceControlProviderOffered(offered, item.kind),
               disabled,
               onValueChange: (value) =>
-                void updateSettings({
-                  environmentId,
-                  input: { patch: { offeredSourceControlProviders: { [item.kind]: value } } },
+                void save(environmentId, {
+                  offeredSourceControlProviders: { [item.kind]: value },
                 }),
             }}
           />

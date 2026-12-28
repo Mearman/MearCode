@@ -8,6 +8,7 @@ import { getMessages, T, useGT } from "gt-react";
 import { type KeyboardEvent } from "react";
 
 import { formatEnvironmentQueryError } from "../../state/query";
+import { useSaveServerSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
@@ -48,7 +49,7 @@ export function McpSignInAction({
   // Codex config overrides split keys on every dot, so a dotted name cannot be turned off there.
   const ownServer = settings != null && !isT3McpServer(settings, server) && !server.includes(".");
   const turnedOff = settings != null && isAgentMcpServerOff(settings, server);
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings);
+  const updateSettings = useSaveServerSettings();
   if (!allowed) return null;
 
   return (

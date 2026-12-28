@@ -41,6 +41,7 @@ import * as SpeechService from "./SpeechService.ts";
 import * as MathSpeech from "./MathSpeech.ts";
 import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
 import { rawAsset } from "../rawAsset.ts";
+import { invalidEntryRefusal } from "../serverSettings.ts";
 
 const parseAudio = Option.liftThrowable(decodeSpeechUpload);
 const isTextGenerationError = Schema.is(TextGenerationError);
@@ -78,7 +79,7 @@ const mapSpeechError = <A, R>(effect: Effect.Effect<A, SpeechService.SpeechError
           error,
           error.operation === "model download"
             ? SpeechModelStore.describeSpeechModelDownloadFailure(error.cause)
-            : undefined,
+            : invalidEntryRefusal(error),
         ),
     }),
   );
@@ -327,7 +328,11 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
           }
           yield* cloud
             .setKey(args.params.provider, args.payload.key)
-            .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
+            .pipe(
+              Effect.catch((error) =>
+                failEnvironmentInternal("internal_error", error, invalidEntryRefusal(error)),
+              ),
+            );
         }),
       )
       .handle(

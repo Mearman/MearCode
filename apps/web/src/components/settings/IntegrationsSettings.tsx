@@ -922,6 +922,7 @@ function DeviceIntegrationControls({
   const [pending, setPending] = useState<
     "hub" | "check" | "agent" | "update-hub" | "update-agent" | null
   >(null);
+  const messages = useMessages();
   const { busy } = deviceHubReadiness(state);
 
   const update = async (
@@ -950,15 +951,24 @@ function DeviceIntegrationControls({
       return result?.status !== "fulfilled" || result.value._tag === "Failure";
     });
     if (failed.length > 0) {
+      const reasons = new Set(
+        results.flatMap((result) =>
+          result.status === "fulfilled" && result.value._tag === "Failure"
+            ? [formatEnvironmentQueryError(result.value.cause, messages)]
+            : [],
+        ),
+      );
       toastManager.add({
         type: "error",
         title: gt`Device settings not saved on all environments`,
-        description: gt`Could not update ${{ environments: failed.map((environment) => environment.label).join(", ") }}.`,
+        description: [
+          gt`Could not update ${{ environments: failed.map((environment) => environment.label).join(", ") }}.`,
+          ...reasons,
+        ].join(" "),
       });
     }
   };
 
-  const messages = useMessages();
   const [updateError, setUpdateError] = useState<{ tool: "hub" | "agent"; message: string } | null>(
     null,
   );
