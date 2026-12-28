@@ -3,6 +3,7 @@ import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchest
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { UNREADABLE_WORKTREE_PATH } from "@t3tools/contracts/unreadableFolder";
 import type { ModelListSource } from "@t3tools/shared/listedModels";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -289,13 +290,16 @@ describe("run recovery", () => {
   };
   const choices = (
     projection: OrchestrationV2ThreadProjection,
-    options: Partial<Pick<Parameters<typeof runRecoveryChoices>[0], "kind" | "canOperate">> = {},
+    options: Partial<
+      Pick<Parameters<typeof runRecoveryChoices>[0], "kind" | "canOperate" | "projectFolder">
+    > = {},
   ) =>
     runRecoveryChoices({
       kind: "not_started",
       thread: {
         projectId: base.thread.projectId,
         providerInstanceId: base.thread.providerInstanceId,
+        worktreePath: projection.thread.worktreePath,
         runtime: thread(undefined).runtime,
         archivedAt: null,
         handoff: null,
@@ -303,6 +307,7 @@ describe("run recovery", () => {
         source: v2ThreadShell,
       },
       recovery: selectRunRecovery(projection),
+      projectFolder: "/work/shop",
       config,
       canOperate: true,
       canMoveThreads: true,
@@ -331,6 +336,22 @@ describe("run recovery", () => {
     const running = withRun("running");
     const unreadable = { ...running, thread: { ...running.thread, unreadableFields: ["branch"] } };
     expect(choices(unreadable)).toEqual({ canRetry: false, providers: [], canMove: false });
+  });
+
+  it("offers nothing that stops a run in the project's folder while that cannot be read", () => {
+    const running = withRun("running");
+    const inFolder = (worktreePath: string | null) => ({
+      ...running,
+      thread: { ...running.thread, worktreePath },
+    });
+    const unreadable = { projectFolder: UNREADABLE_WORKTREE_PATH };
+    expect(choices(inFolder(null), unreadable)).toEqual({
+      canRetry: false,
+      providers: [],
+      canMove: false,
+    });
+    // A worktree of its own does not need the project's folder.
+    expect(choices(inFolder("/work/tree"), unreadable)).toMatchObject({ canRetry: true });
   });
 
   it("offers no retry where a person's own turn would skip what holds the task back", () => {

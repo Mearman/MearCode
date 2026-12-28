@@ -32,6 +32,7 @@ import {
 } from "./runLiveness.ts";
 import { canContinueRun } from "./threadExecution.ts";
 import { workspacePreparationRetryRunIds } from "./turnItemPresentation.ts";
+import { shownThreadFolder } from "./threadPlace.ts";
 import { threadHasUnreadableSettings } from "./unreadableThread.ts";
 
 /** Longer than the server gives a provider to confirm a Stop before it ends the turn itself. */
@@ -105,7 +106,12 @@ export function runRecoveryChoices(input: {
   /** What the card is about: a silent run, or one that stopped on its usage limit. */
   readonly kind: RunLivenessPresentation["kind"] | "limited";
   readonly thread: Parameters<typeof threadCanMoveNow>[0] &
-    Pick<EnvironmentThreadShell, "projectId" | "providerInstanceId">;
+    Pick<
+      EnvironmentThreadShell,
+      "projectId" | "providerInstanceId" | "worktreePath" | "unreadableFields"
+    >;
+  /** The folder of the thread's project, or null while this client does not have the project. */
+  readonly projectFolder: string | null;
   readonly recovery: ReturnType<typeof selectRunRecovery>;
   readonly config: ModelListSource | null | undefined;
   /** This client may start and stop turns on the machine. */
@@ -114,7 +120,10 @@ export function runRecoveryChoices(input: {
   readonly canMoveThreads: boolean;
 }): RunRecoveryChoices {
   const { thread, recovery } = input;
-  if (recovery === null || !input.canOperate) {
+  // The Stop would work, and nothing after it: neither a turn nor a move can use such a folder.
+  const isFolderUnreadable =
+    input.projectFolder !== null && shownThreadFolder(thread, input.projectFolder) === null;
+  if (recovery === null || !input.canOperate || isFolderUnreadable) {
     return { canRetry: false, providers: [], canMove: false };
   }
   return {

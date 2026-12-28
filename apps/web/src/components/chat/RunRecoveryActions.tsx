@@ -1,5 +1,5 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   presentRunLiveness,
   type RunLivenessPresentation,
@@ -19,6 +19,7 @@ import { msg, useMessages } from "gt-react";
 import { HourglassIcon } from "lucide-react";
 import { useState } from "react";
 
+import { useProject } from "../../state/entities";
 import { environmentPresentations } from "../../state/presentation";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { runRecovery } from "../../state/runRecovery";
@@ -87,9 +88,11 @@ export function RunRecoveryActions({
     thread.environmentId,
   );
   const linked = useLinkedEnvironments(thread.environmentId);
+  const project = useProject(scopeProjectRef(thread.environmentId, thread.projectId));
   const choices = runRecoveryChoices({
     kind,
     thread,
+    projectFolder: project?.workspaceRoot ?? null,
     recovery: useAtomValue(
       environmentThreadDetails.structureValueAtom(threadRef, selectRunRecovery),
     ),

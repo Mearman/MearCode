@@ -2010,6 +2010,13 @@ const make = Effect.gen(function* () {
       return Effect.forEach(undo.toReversed(), (step) => step, { discard: true });
     });
     return yield* Effect.gen(function* () {
+      if (isInUnreadableFolder(input.repoRoot)) {
+        return yield* new HandoffGitStepError({
+          step: "rev-parse",
+          detail:
+            "The project's folder there cannot be read. Set it again on that environment, then hand off again.",
+        });
+      }
       const repoRoot = yield* outPath(input.repoRoot, ["rev-parse", "--show-toplevel"]);
       const resolvedCommonDir = yield* outPath(repoRoot, [
         "rev-parse",

@@ -241,6 +241,25 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     }),
   );
 
+  it.effect("says that the project's folder cannot be read where a thread arrives", () =>
+    Effect.gen(function* () {
+      const handoff = yield* HandoffGit.HandoffGit;
+      const refused = yield* handoff
+        .apply({
+          repoRoot: UNREADABLE_WORKTREE_PATH,
+          worktreePath: "/worktrees/moved",
+          handoffId: "unreadable",
+          bundlePath: "/moved.bundle",
+          branch: null,
+          tip: "0".repeat(40),
+          snapshot: "0".repeat(40),
+        })
+        .pipe(Effect.flip);
+      assert.include(refused.message, "folder there cannot be read");
+      assert.notInclude(refused.message, UNREADABLE_WORKTREE_PATH);
+    }),
+  );
+
   it.effect("refuses to move a thread mid-merge and keeps the conflict", () =>
     Effect.scoped(
       Effect.gen(function* () {
